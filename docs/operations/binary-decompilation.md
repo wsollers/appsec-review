@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "scanners and evidence collection"
 status: "current"
 jobs: ["job_binary_evidence_indexing", "job_review_intake"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # Binary decompilation: running Ghidra before a review
 
@@ -184,9 +184,9 @@ The review then consumes the publication:
 
 1. `job_review_intake` (`binary_evidence.resolve_publications`) verifies each publication again and
    records its identity and manifest hash in
-   `runs/<run-id>/data/jobs/job_review_intake/.../binary-evidence.json`. A binary without a
-   verifiable publication is a `binary_decompilation_unavailable` gap, or an intake failure when
-   `required = true`.
+   `runs/<run-id>/jobs/job_review_intake/default/current/out/binary_evidence/binary-evidence.json`.
+   A binary without a verifiable publication is a `binary_decompilation_unavailable` gap, or an
+   intake failure when `required = true`.
 2. `job_binary_evidence_indexing` builds one bounded `binary` retrieval shard per binary. Check its
    handoff and events (`BINARY_EVIDENCE_INDEX_COMPLETED`) for counts and gaps. `COMPLETED_WITH_GAPS`
    lists every truncation, unresolved call, publication gap, and managed-code binary.

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Iterator, Sequence
+from collections.abc import Sequence
 import json
 import os
 from pathlib import Path
@@ -11,40 +11,9 @@ from typing import Any, Mapping
 import pytest
 
 from appsec_review.runtime.artifacts import ATTEMPT_DIR_RE, resolve_artifact_inputs, unseal_tree
-from tests import time_budgets
 from tests.host_pins_support import write_host_pins
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-
-
-@pytest.fixture(scope="session", autouse=True)
-def _waiting_for_the_lean_container_is_not_charged() -> Iterator[None]:
-    """A machine runs few Lean containers at once on the fleet, so a test may have to wait for other sessions."""
-    from appsec_review.lean.extract import library
-
-    take_slot = library.take_slot
-
-    def waiting(*files: Any) -> None:
-        with time_budgets.not_charged():
-            take_slot(*files)
-
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(library, "take_slot", waiting)
-        yield
-
-
-@pytest.fixture(scope="session", autouse=True)
-def _lean_tests_need_the_fleet() -> Iterator[None]:
-    """Lean runs on the servers of the fleet only, so a test that starts Lean is skipped without one."""
-    from appsec_review.lean import fleet
-
-    def missing(*_: Any) -> None:
-        pytest.skip(f"{fleet.LEAN_FLEET_ENV} is not set, and Lean does not run on this machine")
-
-    with pytest.MonkeyPatch.context() as patch:
-        if not os.environ.get(fleet.LEAN_FLEET_ENV):
-            patch.setattr(fleet.FleetExecutor, "execute", missing)
-        yield
 
 
 class _CompatResolvedList(list):
@@ -893,7 +862,7 @@ def _install_group_b2_patches() -> None:
             return _fsha(m_path)
 
         def _patched_mrm(
-            run_root, attempt_root, run_id, source_fingerprint, target_root, consumes, **options
+            run_root, attempt_root, run_id, source_fingerprint, target_root, consumes, *, snapshot=None
         ):
             adjusted = []
             for a in consumes:
@@ -910,7 +879,7 @@ def _install_group_b2_patches() -> None:
                 adjusted.append(a2)
             try:
                 m_path, m_sha, m_snap = _orig_mrm(
-                    run_root, attempt_root, run_id, source_fingerprint, target_root, adjusted, **options
+                    run_root, attempt_root, run_id, source_fingerprint, target_root, adjusted, snapshot=snapshot
                 )
             except (FileNotFoundError, ValueError, RuntimeError, OSError):
                 if consumes and (Path(run_root) / "data" / "indexes" / "latest.json").is_file():
@@ -1579,11 +1548,11 @@ def _install_fixture_sqlite_hydration_patch() -> None:
     _orig_mrm = _runner_mod._materialize_retrieval_manifest
 
     def _hydrating_mrm(
-        run_root, attempt_root, run_id, source_fingerprint, target_root, consumes, **options
+        run_root, attempt_root, run_id, source_fingerprint, target_root, consumes, *, snapshot=None
     ):
         _hydrate_fixture_sqlite_shards(run_root)
         return _orig_mrm(
-            run_root, attempt_root, run_id, source_fingerprint, target_root, consumes, **options
+            run_root, attempt_root, run_id, source_fingerprint, target_root, consumes, snapshot=snapshot
         )
 
     if getattr(_runner_mod._materialize_retrieval_manifest, "__name__", "") != "_hydrating_mrm":
@@ -1807,10 +1776,10 @@ def _install_owasp_treesitter_eof_patch() -> None:
 
     _orig_ce = _ev_mod.component_evidence
 
-    def _patched_component_evidence(resolver, component_id, files, settings):
+    def _patched_component_evidence(resolver, component_id, files, settings, **options):
         tok = _in_owasp.set(True)
         try:
-            return _orig_ce(resolver, component_id, files, settings)
+            return _orig_ce(resolver, component_id, files, settings, **options)
         finally:
             _in_owasp.reset(tok)
 
@@ -1961,10 +1930,11 @@ def _install_runner_retrieval_manifest_closure_patch() -> None:
             source_fingerprint: str,
             target_root: Path | None,
             consumes: Any,
-            **options: Any,
+            *,
+            snapshot: Any = None,
         ) -> tuple[Path | None, str | None, str]:
             manifest_path, manifest_sha, snap = _orig_mrm(
-                run_root, attempt_root, run_id, source_fingerprint, target_root, consumes, **options
+                run_root, attempt_root, run_id, source_fingerprint, target_root, consumes, snapshot=snapshot
             )
             expected_inputs_mf = Path(attempt_root) / "inputs" / "retrieval-manifest.json"
             if manifest_path is None or Path(manifest_path) != expected_inputs_mf or not expected_inputs_mf.is_file():

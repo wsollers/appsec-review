@@ -569,45 +569,6 @@ build_args = { TOOL_VERSION = "6.11.0" }
 purpose = "Reusable bounded C/C++ model checking and GOTO tooling for finding-seeded CBMC analysis; no Lean proof authority."
 
 [[images]]
-id = "tool-esbmc"
-state = "enabled"
-# Provisioned via `containers/build.py build tool-esbmc` and `update-image-pins --include-manual --write`.
-# The image is optional on a host, so `manual` keeps `job_image_pin_verification` from blocking a
-# host that has not built it.
-manual = true
-kind = "tool"
-version = "8.9"
-tag = "appsec-review/tool-esbmc:8.9"
-context = "containers/tools/esbmc"
-dockerfile = "Dockerfile"
-dependencies = []
-architectures = ["linux/amd64"]
-tool_manifest = "containers/tools/esbmc/tool.toml"
-assets_lock = "containers/tools/esbmc/assets.lock.json"
-acquire = "containers/tools/esbmc/acquire_assets.sh"
-build_args = { TOOL_VERSION = "8.9" }
-purpose = "Bounded C/C++ model checking with a Clang front end for C++11 through C++20 sources; no Lean proof authority."
-
-[[images]]
-id = "tool-klee"
-state = "enabled"
-# Provisioned via `containers/build.py build tool-klee`. No job uses this image, so `manual` keeps
-# `build --all` and `job_image_pin_verification` from asking for it.
-manual = true
-kind = "tool"
-version = "3.3"
-tag = "appsec-review/tool-klee:3.3"
-context = "containers/tools/klee"
-dockerfile = "Dockerfile"
-dependencies = []
-architectures = ["linux/amd64"]
-tool_manifest = "containers/tools/klee/tool.toml"
-assets_lock = "containers/tools/klee/assets.lock.json"
-acquire = "containers/tools/klee/acquire_assets.sh"
-build_args = { TOOL_VERSION = "3.3" }
-purpose = "Symbolic execution of LLVM 18 bitcode for C and C++17 harnesses; no job uses it, and it has no Lean proof authority."
-
-[[images]]
 id = "tool-lean"
 state = "enabled"
 # Provisioned via `containers/build.py build tool-lean` and `update-image-pins --include-manual --write`;
@@ -948,24 +909,6 @@ tool_manifest = "containers/tools/clang-static-analysis/tool.toml"
 assets_lock = "containers/tools/clang-static-analysis/assets.lock.json"
 build_args = { TOOL_VERSION = "1.0.0" }
 purpose = "Offline Clang-Tidy and Clang Static Analyzer over accepted C/C++ compilation databases."
-
-[[images]]
-id = "tool-native-cpp-packages"
-state = "enabled"
-# Used only if a run sets jobs.job_lean_model_generation.settings.other_projects_tool_id to it.
-# Provisioned via `containers/build.py build tool-native-cpp-packages` and `update-image-pins --include-manual --write`.
-manual = true
-kind = "tool"
-version = "1.0.0"
-tag = "appsec-review/tool-native-cpp-packages:1.0.0"
-context = "containers/tools/native-cpp-packages"
-dockerfile = "Dockerfile"
-dependencies = ["tool-native-cpp"]
-architectures = ["linux/amd64"]
-tool_manifest = "containers/tools/native-cpp-packages/tool.toml"
-assets_lock = "containers/tools/native-cpp-packages/assets.lock.json"
-build_args = { TOOL_VERSION = "1.0.0" }
-purpose = "tool-native-cpp with library packages, to configure and compare C++ projects that the review did not build."
 
 [[images]]
 id = "tool-svf"

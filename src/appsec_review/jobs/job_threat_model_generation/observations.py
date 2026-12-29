@@ -40,6 +40,7 @@ from appsec_review.runtime.units import UnitContext
 from appsec_review.storage import file_sha256
 from appsec_review.threat_model.contract import JOB_ID, canonical
 from appsec_review.threat_model.documents import Documents, plain
+from appsec_review.threat_model.index_view import DEBUG_SYMBOL_INPUT
 from appsec_review.threat_model.sarif import (
     PRIORITY_TO_SEVERITY,
     STRIDE_CODE,
@@ -138,6 +139,25 @@ def _resolve_component_id(
         if pc is not None and pc.get("slug"):
             return f"piece:{pc['slug']}"
     return None
+
+
+def verify_upstream_relations(unit: UnitContext) -> None:
+    """Fail before any work if an input relation points at an entity no input holds.
+
+    Publication refuses such a manifest, so the job would otherwise do all its work first. The
+    check reuses the shard validation the later reads need anyway.
+    """
+    if getattr(unit.job, "input_manifest_path", None) is None:
+        return
+    path, sha256 = resolve_context_manifest(unit.job)
+    try:
+        load_verified_manifest(unit.job.run_root, path, sha256)
+    except ValueError as error:
+        if "relation closure mismatch" not in str(error):
+            raise
+        raise ValueError(
+            f"an accepted input relates to an entity that is in none of this job's inputs ({error}); "
+            "the job that published that entity is missing from CONSUMES or was replaced") from error
 
 
 def _resolve_upstream_manifest(
@@ -385,10 +405,12 @@ def publish_threat_model_observations(
     if upstream_resolved is not None:
         up_path, up_sha = upstream_resolved
         up_doc, _ = load_verified_manifest(unit.job.run_root, up_path, up_sha)
+        # The many debug symbol shards stay out: a reader skips a manifest over its size bound, a
+        # consumer of symbols declares them itself, and nothing published here points at a symbol.
         identities = [
             IndexIdentity(**{**item, "gaps": tuple(item.get("gaps", ()))})
             for item in up_doc.get("indexes", ())
-            if item.get("producer", {}).get("job") != JOB_ID
+            if item.get("producer", {}).get("job") not in {JOB_ID, DEBUG_SYMBOL_INPUT[0]}
         ]
         if effective_target_root is None and up_doc.get("target_root"):
             effective_target_root = Path(str(up_doc["target_root"]))

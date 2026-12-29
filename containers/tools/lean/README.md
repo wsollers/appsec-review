@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "images and deployment"
 status: "current"
 jobs: []
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # Reusable Lean 4 formalization and proof-checking image
 
@@ -30,33 +30,6 @@ writable `/scratch`.
 - `/opt/lean-cache/stdlib` and `/opt/lean-cache/mathlib4`: read-only (`0555` directories,
   `0444` files) pre-compiled `.olean`/`.ilean` cache directories so review jobs never compile
   Lean standard library or Mathlib4 from source during a review run.
-
-## Where Lean runs
-
-[`LeanContainerRunner`](../../../src/appsec_review/lean/runner.py) sends every command to a fleet of
-servers, also for the proof checker and the comparisons of models with native code. It never starts a Lean container on the review host, and it does not fall back to local
-Docker. The fleet client is a folder outside this repository that holds `fleet.py`; set
-`APPSEC_REVIEW_LEAN_FLEET` to its absolute path. For Dagster, put the setting in
-`deploy/dagster/.env`: `lifecycle.py` then adds
-[`compose.lean-fleet.yaml`](../../../deploy/dagster/compose.lean-fleet.yaml), which mounts the client
-read-only and its `spool` folder writable in the code location. Existing containers need
-`lifecycle.py reload` to pick it up.
-
-- The servers must hold the same image ID as this host's pin (or its local tag when there is no pin).
-  The ID is sent with every run, so a server without that image fails the run instead of using another.
-- After each run the server reports the limits Docker applied to the container. A run whose image, user,
-  network, mounts, capabilities, memory, CPU, process, `/tmp` or file size limits differ from the request is
-  an error. The container runs as `1000:1000` on the servers instead of `10001:10001`.
-- When the setting is missing, the fleet is down, or a run gives no usable result, the outcome is
-  `execution_error`. The jobs report that as a check that could not run, never as a failed proof.
-- A run that prints more than the server accepts is stopped there. Its outcome is `oom`, a limit that was
-  reached, and the receipt's fleet status is `output_limit`.
-- The proof checker runs code that a proof brought along. Its containers stop every process that is left and
-  delete links, pipes and unreadable files before their folder is sent back, and no file may exceed 256 MiB.
-- `APPSEC_REVIEW_LEAN_CONTAINERS` limits how many Lean containers one machine has on the fleet at once.
-- Stopping or killing the review cancels its run on the server.
-- `execution.json` receipts gain a `fleet` block with the server, its status, the attempt count, the applied limits
-  and the hash of the client.
 
 ## Runtime resource caps vs. central catalog policy
 
@@ -95,8 +68,7 @@ To provision and pin `tool-lean` on a review host:
 python3 containers/build.py --validate-only
 python3 containers/build.py fetch tool-lean
 # Optional: stage full APT closure, native lean4checker, and Mathlib4 v4.37.1 .olean cache
-# This step runs Lean in a local container, so it stops unless you allow that on this machine.
-LEAN_BUILD_ON_THIS_MACHINE=1 containers/tools/lean/acquire_assets.sh --with-lean4checker --with-mathlib4
+containers/tools/lean/acquire_assets.sh --with-lean4checker --with-mathlib4
 python3 containers/build.py build tool-lean
 appsec-review update-image-pins --include-manual --write
 ```
@@ -106,11 +78,11 @@ Once `appsec-review/tool-lean:4.37.1` is recorded in host-local `deploy/dagster/
 
 ## Smoke and security checks
 
-`containers/build.py smoke` and `security` skip `tool-lean`, because they start containers on this
-machine. Check that the image starts on the fleet instead:
+Run startup and security boundary checks on a provisioned host:
 
 ```bash
-python3 "$APPSEC_REVIEW_LEAN_FLEET/fleet.py" run -- /opt/lean/bin/lake --version
+python3 containers/build.py smoke tool-lean
+python3 containers/build.py security tool-lean
 ```
 
 The deterministic functional smoke helper ([`smoke.py`](../../fixtures/lean/smoke.py)) validates:

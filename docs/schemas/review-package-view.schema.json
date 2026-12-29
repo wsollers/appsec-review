@@ -331,6 +331,47 @@
             }
           ]
         },
+        "tool_path": {
+          "description": "Present only when a lead without a correlated dataflow path has path steps the tool itself reported. Not a verified dataflow_path and not labelled rows: cite_as is the label of the lead that reported the path. A step without an accepted source location has at null and may name an unconfirmed file.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["basis", "note", "paths", "omitted_paths"],
+          "properties": {
+            "basis": {"const": "reported_by_tool"},
+            "note": {"type": "string"},
+            "omitted_paths": {"$ref": "#/$defs/count"},
+            "paths": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["cite_as", "tool", "step_count", "omitted_steps", "steps"],
+                "properties": {
+                  "cite_as": {"type": ["string", "null"], "pattern": "^L[1-9][0-9]*$"},
+                  "tool": {"type": "string"},
+                  "step_count": {"$ref": "#/$defs/count"},
+                  "omitted_steps": {"$ref": "#/$defs/count"},
+                  "steps": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": ["step", "role", "at", "message"],
+                      "properties": {
+                        "step": {"type": "integer", "minimum": 1},
+                        "role": {"enum": ["source", "step", "sink"]},
+                        "at": {"type": ["string", "null"]},
+                        "message": {"type": ["string", "null"]},
+                        "unconfirmed_file": {"type": "string"},
+                        "code": {"type": "array", "items": {"type": "string"}}
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
         "function": {
           "oneOf": [
             {"type": "null"},

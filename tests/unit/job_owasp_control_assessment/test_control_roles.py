@@ -62,7 +62,7 @@ def test_qualification_routes_real_catalog_controls_by_derived_roles(catalogs) -
         # Routed chapters are applicable; a chapter routed only to other roles is positively not applicable.
         assert row["outcome"] == ("applicable" if routed else "not_applicable"), (row["control_id"], row["reason"])
     assert {row["outcome"] for row in asvs if engine.chapter_of(row["control_id"]) == "V1"} == {"applicable"}
-    assert {row["outcome"] for row in asvs if engine.chapter_of(row["control_id"]) == "V11"} == {"not_applicable"}
+    assert {row["outcome"] for row in asvs if engine.chapter_of(row["control_id"]) == "V9"} == {"not_applicable"}
 
 
 def test_network_service_roles_intersect_every_admitted_chapter(catalogs) -> None:

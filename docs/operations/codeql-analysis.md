@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "code intelligence"
 status: "current"
 jobs: ["job_code_graph_index", "job_codeql_analysis", "job_evidence_collection", "job_language_build", "job_project_build", "job_review_data_indexing", "job_review_prioritization"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # Cross-language CodeQL analysis
 
@@ -13,8 +13,8 @@ after `job_artifact_indexing`, `job_cpp_symbol_index`, and `job_tree_sitter_ast`
 `job_target_catalog`, `job_language_build`, `job_cpp_compiled_analysis`, and
 `job_evidence_collection` outputs, without waiting on unconsumed `job_clang_static_analysis`,
 `job_debug_symbol_indexing`, `job_artifact_security_analysis`, `job_post_build_security_assessment`,
-or `job_change_context_analysis`), with `concurrency = 4` (`4x` parallel `codeql.export` and scope
-execution) in Dagster's `wave1_review`. The job never
+or `job_change_context_analysis`), in Dagster's `wave1_review`. Up to `settings.concurrency` (4 in the
+base recipe) database, query and export actions run at once. The job never
 discovers a second target snapshot: it plans from declared `Job.consumes` `Artifact` inputs
 (`src/appsec_review/jobs/artifacts.py`, including `BUILD_WORKSPACES` with `kind="dir"`) and
 verifies every source hash before use. The shared implementation lives in `src/appsec_review/codeql/`
@@ -32,6 +32,10 @@ three steps, and its execution step schedules internal actions rather than separ
    `database_source` query profiles, bounded SARIF normalization and optional graph export.
 3. `acceptance.publish_handoff` composes the retrieval manifest and publishes scope, query and
    export dispositions inside the immutable instance directory (`current/out/`).
+
+If one of these steps faults, it is retried once. A second fault fails the job and stops the review
+(`Job.stop_on_fault`), so a planning or publication defect is fixed and restarted rather than sealed
+as an empty analysis. A scope whose database, query set or export fails is still a named gap.
 
 Input admission requires the accepted target-catalog, language-build, artifact-indexing and
 C++-compiled-analysis handoffs, plus the catalog-document and language-build receipt datasets
@@ -69,8 +73,9 @@ the build capability; it selects `source` only for a declared source/no-build ca
 `SKIPPED_NA`, and missing extractors, replayable commands, toolchains, databases, SARIF, or required
 evidence remain `GAP`. The planner reconciles all accepted C/C++, Go, Java/Kotlin and C# source
 identities against receipt-backed scopes and decisions. Files without a matching receipt retain
-an explicit missing-build-inventory decision and gap (or `SKIPPED_POLICY` when disabled), never an
-implicit buildless/autobuild scope.
+an explicit missing-build-inventory decision and gap (or `SKIPPED_POLICY` when disabled). They never
+get an autobuild scope. Only C# has a fallback without a build, and it is an explicit decision (see
+[C# without a build](#c-without-a-build)).
 Any `GAP` decision, retained plan/publication gap, failed scope or incomplete export makes
 `acceptance.publish_handoff` and the job `COMPLETED_WITH_GAPS`, including plan-only Visual Basic,
 F# and Swift coverage gaps. Zero observations or zero runnable scopes do not erase missing coverage.
@@ -89,6 +94,57 @@ Visual Basic and F# are not implied by C# coverage. PHP and raw WebAssembly are 
 the live pinned runtime reports the Ruby extractor and the locked official Ruby query pack; a
 missing extractor or pack is a coverage gap, never clean Ruby coverage.
 
+### C# without a build
+
+`build` stays the first choice for C#. With `settings.csharp_source_fallback = true` (the default), the
+C# files that no usable build covers are put in one source-only scope: executor mode `none`, CodeQL
+`--build-mode=none`. Files of a successful build stay in their build scope, and no file is in two scopes.
+
+- `plan.json` has the decision `source:csharp` and, under `source_fallbacks`, the file count, the reasons
+  (for example no matching build receipt) and the image. The published summary repeats `source_fallbacks`.
+- The database and each query result carry a gap: the results come from source-only extraction, package,
+  framework and generated-code references may be unresolved, and missing results are not evidence of
+  safety. For example, SQL queries through an unresolved database library are not reported.
+- With the [Windows analysis container](#windows-analysis-container) on, the scope runs there. Its image has the
+  .NET runtime, and the library types of .NET, ASP.NET Core and .NET Framework 4.8.
+- On other hosts it runs in the runtime of the `dotnet` build image, because the extractor needs `dotnet`. If that
+  image has no pinned ID, or the declared component releases are missing, the files stay a gap. This image has
+  no .NET Framework types: SQL injection through `System.Data.SqlClient` is then not found.
+- The container has no network. The extractor tries a package restore for each project; a failed restore
+  is not an error, and the references of that project stay unresolved.
+- If the build replay of a C# scope fails, times out or captures no source file, a second source-only scope takes
+  exactly its files, except files that another C# scope has in a finished database. The plan is written before
+  the replay, so this scope is not in `plan.json`: `source_fallbacks` in the published summary has its reason and
+  the replaced scope IDs, and `graph-exports.json` lists it under `fallback_scopes`. With
+  `csharp_source_fallback = false`, a failed C# replay stops the review as for the other languages.
+- A failed extraction is a gap that counts the files as not assessed. It does not stop the other scopes.
+- A failed or timed-out query set, or graph export, on a source-only scope is a gap with the scope and the file
+  count. The results of the other query sets are kept. The same holds for results that are malformed or, after
+  reduction, still over their limits. Every other fault stops the review: a link or a replaced file in the
+  output, an export whose hash differs from its manifest, a changed target snapshot, a fault of the container or
+  its volumes, and any error the job does not know. Every query failure on a built scope also stops it.
+- The same rule holds for the database step and for a build replay with a fallback. Only a non-zero exit, a
+  timeout or an extraction that captured no file is a gap or starts the fallback.
+- A Windows analysis image built before the .NET runtime was added fails with a gap that says to rebuild it. The
+  scope does not move to the Linux image.
+- A review without builds (`no_build`) keeps C# as `SKIPPED_POLICY`, because the package restore evaluates the
+  target's project files.
+
+### Threat models for C#
+
+CodeQL's default threat model covers remote input only. `settings.csharp_threat_models` names the CodeQL threat
+models that the C# queries add to it, for built and source-only scopes. The default is `["file"]`: programs often
+open files that other people made. The command line, environment and registry are not sources, so a
+command-line tool can have no results although it passes its arguments to a shell.
+
+- Allowed values are `local` and its parts `commandargs`, `database`, `environment`, `file`, `stdin` and
+  `windows-registry`. An empty list keeps remote input only.
+- The added models are in the query policy of each C# result and in the identity of its query checkpoint. Other
+  languages keep their arguments and identities.
+- CodeQL 2.27.0 knows `File`, `FileInfo` and `FileStream` as file sources, but not `new StreamReader(path)`.
+- The setting is not written to the frozen configuration of a run unless it is configured, so sealed jobs stay
+  reusable. If `job_codeql_analysis` runs again, only its C# queries are new work.
+
 ## Runtime and checkpoints
 
 The licensed base image is operator-provided. No proprietary payload is committed. The configured
@@ -102,7 +158,7 @@ fail explicitly. Required image layering uses the separately configured
 be replaced by an uncustomized base image. A derived image layers that payload onto each accepted build image and runs as a distinct non-root
 user on Docker's bridge network so manual builds can restore declared dependencies,
 read-only root filesystem, dropped capabilities, bounded memory/CPU/PIDs, and bounded head/tail
-logs. Builds need that egress until a dependency proxy is hosted (see [TODO](../TODO.md)).
+logs. The source-only C# scope has no network. Builds need that egress until a dependency proxy is hosted (see [TODO](../TODO.md)).
 
 The runtime `/tmp` tmpfs is `noexec`, except for a database replay that runs Gradle (a `gradle` or
 `gradlew` launcher, or a recorded `GRADLE_USER_HOME`). The accepted build environment keeps the
@@ -257,8 +313,11 @@ Go, C# and Rust also run independently hash-pinned `security-extended` profiles 
 under `languages.<language>.additional_queries` and present with the same suite hash in
 `containers/tools/codeql/assets.lock.json`), and C/C++ runs the discovered `cert-cpp` custom
 profile. The C/C++ default profile uses
-`cpp-code-scanning.qls`, while the custom profile uses `cert-cpp-default.qls`. Database identities exclude all query inputs, so a query-suite change reuses a verified database
-while a build recipe, dependency, environment, extractor, source, or runtime change invalidates it.
+`cpp-code-scanning.qls`, while the custom profile uses `cert-cpp-default.qls`. Database identities
+exclude all query inputs, so a query-suite change leaves a verified database valid, while a build
+recipe, dependency, environment, extractor, source, or runtime change invalidates it. Checkpoints
+belong to one attempt: a new attempt creates its databases again unless the predecessor path below
+supplies them.
 Each scope publishes its database as an immutable zero-copy `CODEQL_DATABASE` (`codeql_database`,
 `kind="dir"`, `appsec-review/codeql-database-dir/1`) directory clump under
 `jobs/job_codeql_analysis/<scope_instance>/current/out/codeql_database/database`, without per-file
@@ -338,6 +397,46 @@ Escaping, dangling, cyclic, and unpinned links still fail; manifest paths cannot
 Integrity errors identify the scope and offending link. No target or retained build workspace is
 modified. Regression coverage lives in `tests/test_codeql_analysis.py`.
 
+## Windows analysis container
+
+A host with a Windows Docker engine can run the CodeQL steps in a Windows container. The job, queries,
+coverage checks, receipts and outputs are the same as with the Linux image. Each step's files are copied
+into a new container with no internet access and the results are copied back; the container is then removed.
+
+It covers databases imported from a Windows build, databases that need no build (for example Python and
+JavaScript), the tool inventory, all query sets, and graph export with its query compilation. A database
+captured by a Windows build script of `job_project_build` is imported without further settings; other
+finished databases are listed under `settings.external_databases`
+([declaration](job_project_build.md#windows-build-script-declarations-and-imported-codeql-runs)). A scope that
+replays a captured Linux build stays on the Linux image, because its compiler runs there. The Linux image is
+therefore still required.
+
+Turn it on for one host in the untracked `APPSEC_REVIEW_EXCLUSIONS_FILE` (`data/local-exclusions.toml`):
+
+```toml
+[jobs.job_codeql_analysis.settings.windows_analysis]
+enabled = true
+docker_context = "windows-codeql"
+docker_network = "appsec-build-offline"
+docker_image = "audit-codeql-windows-analysis:custom-2.27.0"
+docker_image_id = "sha256:<image ID on this host>"
+```
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `isolation` | `process` | Windows container isolation: `process` or `hyperv` |
+| `concurrency` | 1 | Windows CodeQL containers at the same time |
+| `cpu_count` | 0 | CPUs per container; 0 uses the step's thread count |
+| `memory_overhead_mb` | 3072 | Memory added to CodeQL's own `ram_mb` |
+| `disk_gb` | 120 | Container disk size, and the free space needed per container |
+
+The settings may change when a run is restarted; the change is recorded as a `coverage` change. `review-start`
+refuses if the Windows engine, image ID, network, memory or free disk is not as configured.
+
+Windows and WSL share the host's memory, and WSL keeps files it has read in memory. Set
+`APPSEC_REVIEW_WSL_CACHE_LIMIT` in `deploy/dagster/.env` and run `scripts/configure-wsl-cache-limit.sh` so that
+WSL gives this memory back when Windows runs short of memory, earlier while Windows containers run.
+
 ## Graph export step
 
 The export action inside `execution.scopes` runs the supplied graph export pack
@@ -346,9 +445,10 @@ makes its query profiles eligible; its export waits for that scope's query norma
 can include their observations as seeds. Other scopes need not finish first. With global execution
 safety inactive, an export admission timeout records a scoped failed export and retains usable
 SARIF results. Active fail-stop and cancellation still propagate instead of publishing a fallback.
-The job-level topology is planning, ready-scope execution, then acceptance. Resource admission
-still applies; [current conservative limits](performance-assurance.md#scheduling-and-limits)
-do not permit two ordinary actions to overlap. Its design is
+The job-level topology is planning, ready-scope execution, then acceptance. An action starts only when
+its CPU, memory and staging space can be [reserved](performance-assurance.md#scheduling-and-limits), so
+fewer than `settings.concurrency` may run. An action in the Windows container reserves only the transfer
+on the Linux side. Its design is
 [code-graph precomputation](../architecture/code-graph-precomputation.md) section 7. C/C++, C#,
 Go, Java/Kotlin, JavaScript/TypeScript, Python, Ruby and Rust have pinned packs. Every other
 language (Swift, Actions, and any language without a pin) records the export disposition
@@ -361,7 +461,7 @@ Configuration lives in `appsec-review.toml`:
 
 - `[jobs.job_codeql_analysis.settings.export_queries]` sets `enabled`, `row_limit` (rows decoded
   per export query), `max_bytes` (total export bytes per scope) and `timeout_seconds` (the runner
-  `export` action). The defaults equal the `GraphSettings` contract: 200000, 268435456 and 1800.
+  `export` action). The base recipe sets 200000, 268435456 and 7200.
 - `[[jobs.job_codeql_analysis.settings.languages.<language>.export_queries]]` must equal
   `export_query_packs.<language>` in `containers/tools/codeql/assets.lock.json` field for field.
   At most one pack is allowed per language. `cpp`, `csharp`, `go`, `java`, `javascript`, `python`,
@@ -372,8 +472,8 @@ Configuration lives in `appsec-review.toml`:
   the supplied lock, pack tree, suite or runner. Relevant operator release declarations determine
   reuse, and missing declarations disable it.
 
-For each exportable scope, the job stages lightweight scratch under
-`data/codeql/scopes/<scope-id>/export/` and passes the scope's immutable `CODEQL_DATABASE`
+For each exportable scope, the job stages lightweight scratch under `scopes/<scope-id>/export/` in the
+execution step's folder of the attempt and passes the scope's immutable `CODEQL_DATABASE`
 (`codeql_database`, `kind="dir"`) directory as `database_source`. `_stage_readonly_database_mounts`
 bind-mounts `src.zip` and `db-<lang>/default/*` relations read-only into the container scratch
 wrapper (with a writable `cache/` directory, never copying the database tree),
@@ -400,7 +500,7 @@ Raw exports are the `codeql_graph_export` dataset (`artifact_only`). Their rows 
 internal ids and are never served; `job_code_graph_index` normalizes them. Consumers find them in
 the accepted handoff in three places:
 
-- `outputs["execution.scopes"].graph_export_artifact` points to `artifacts/codeql/graph-exports.json`
+- `outputs["execution.scopes"].graph_export_artifact` points to the attempt's `out/codeql_graph_export/graph-exports.json`
   (`appsec-review/codeql-graph-exports/1`), with one record per scope. The handoff preserves this
   reference and binds its path and SHA-256 in `artifacts`. Readers also accept the legacy
   `outputs["export.scopes"].artifact` reference.
@@ -469,9 +569,8 @@ project, the database and the scope.
 - **`compile` action.** `codeql_runner.py compile` compiles the whole pack with
   `codeql query compile --threads` into the cache and writes nothing else. It has its own
   timeout, CPU and memory limits (`compile_timeout_seconds` 3600, `compile_threads` 8,
-  `compile_ram_mb` 8192 in `[codeql_analysis.export_queries]`) so a cold compile does not consume
-  the export timeout or the two-thread evaluation cap. These settings do not enter the export
-  identity.
+  `compile_ram_mb` 8192 in `[jobs.job_codeql_analysis.settings.export_queries]`) so a cold compile does
+  not consume the export timeout. These settings do not enter the export identity.
 - **Job behaviour.** `job_codeql_analysis` runs the `compile` action once per pack identity per
   process (per-key lock, in-memory memo) before the first export action. A compile that fails or
   times out makes that export `FAILED` with a named gap; it is never read as "no flows".
@@ -545,7 +644,9 @@ scripts/compile-codeql-queries.sh --ram 6000 --threads 4 graph-export-cpp
 
 Everything runs on Linux Docker. On Windows the PowerShell twin always runs the bash script inside
 WSL (`-Distro`, else the distribution of a `\\wsl.localhost\<distro>\` checkout, else the WSL
-default); Windows-native Docker is not supported. Under `pwsh` on Linux it runs the bash script
+default); this script does not use Windows-native Docker. The [Windows analysis
+container](#windows-analysis-container) has its own compile cache and compiles the graph-export pack in its first
+review, in a few minutes. Under `pwsh` on Linux it runs the bash script
 directly. Per-pack logs go to `runs/container-builds/<timestamp>-packs-<pid>/logs/<pack>.warm.log`.
 Exit codes: `0` compiled or cached, `1` a pack failed, `2` usage error, `3` refused because another
 compile is running.
@@ -557,8 +658,16 @@ By default the export is seeded from finding locations instead of running over t
 
 - `mode`: `seeded` (default) or `whole_program`.
 - `seed_depth`: call-graph steps (callers and callees) from each seed function; default 3,
-  `0` exports the seed functions only, capped by `max_seed_depth` (8).
-- `seed_limit`: maximum distinct seeds per scope (default 200); the overflow is a named gap.
+  `0` exports the seed functions only, capped by `max_seed_depth` (8). A scope where that reaches
+  more than 25,000 functions is exported at a smaller depth, with a `seed_depth_reduced` gap. Seed lines in heavily
+  instantiated templates are left out when that is still too many (`broad_seeds_left_out`).
+- `seed_limit`: maximum distinct seeds per scope (default 400); the overflow is a named gap.
+
+The export may use as many `threads` and as much `ram_mb` as the query sets, because it repeats the
+same program-wide analyses; too little memory makes CodeQL write its working data to disk and read
+it back. All queries first share one process for 90% of `timeout_seconds`. If that is not enough,
+finished results are kept and the unfinished queries share one second process for the remaining
+time. Queries still unfinished are named gaps.
 
 Seeds combine accepted upstream observations with the current scope's own normalized CodeQL
 observations; prior seeded-producer observations are excluded from the upstream pass. Structural
@@ -611,7 +720,7 @@ hash from the event's `query_metrics` field, or a `query_metrics_gap` reason:
 | Action | Source | Per-query data | Limits |
 | --- | --- | --- | --- |
 | analyze | Runner `query-timings.json` (`appsec-review/codeql-query-timings/1`), parsed from `database analyze` progress lines (`[N/M eval T] Evaluation done`, `Found in cache`), plus accepted SARIF | evaluation ms per query path (cache hits are `REUSED`); result count per rule id | runtimes are keyed by query path and result counts by rule id, which are not joined; at most 5000 timing rows; a failed or timed-out analyze, or an older runner, yields a named gap |
-| export | Accepted `export-manifest.json` | `evaluate_ms + decode_ms`, row and exported counts, truncation per query id | a manifest row without `evaluate_ms` is a named gap |
+| export | Accepted `export-manifest.json` | `evaluate_ms + decode_ms`, row and exported counts, truncation per query id; failed and timed-out queries are listed as `FAILED` or `TIMED_OUT` | a manifest row without `evaluate_ms` is a named gap |
 | compile | Runner compile summary on stdout (`appsec-review/codeql-compile/1`) | compile ms per query file | cache hits report no time and are named as a gap |
 | database | — | not applicable | — |
 
@@ -629,7 +738,7 @@ twice.
 
 SARIF 2.1 results, rule metadata, severities, fingerprints, suppressions, baseline state, locations,
 and code-flow steps are normalized into immutable `observations` shards. Each step records its
-SARIF `code_flow` index (normalizer `appsec-review/codeql-sarif-normalizer/3`), so alternative paths
+SARIF `code_flow` index (normalizer `appsec-review/codeql-sarif-normalizer/4`), so alternative paths
 for one result stay separable; `job_review_prioritization` keeps the shortest flow per source and
 sink as a verified semantic path. Exact path matches are
 distinguished from suffix matches; ambiguity and unmapped locations remain gaps. Exact admitted
@@ -673,10 +782,51 @@ The [interchange provenance upgrade](../architecture/job-interchange.md) retains
 file and resolves each normalized observation to its original RFC 6901 result pointer, parser,
 execution receipt, and retained byte identity. Common metadata supplements SARIF rules, flows,
 suppressions, fingerprints, and source locations rather than replacing them. The normalizer upgrade
-uses `appsec-review/codeql-sarif-normalizer/3`; historical results retain their recorded version.
+uses `appsec-review/codeql-sarif-normalizer/4`; historical results retain their recorded version.
 Database and query checkpoint schema/identity are unchanged. A normalizer/provenance-only
 change invalidates derived observations, not an otherwise valid CodeQL database checkpoint.
 SARIF ingestion is not a new external exporter, and raw SARIF bodies are not added to inference.
+
+#### Which rules run
+
+Every query set runs only the rules rated at or above `minimum_codeql_query_level` (default `HIGH`), less
+a short curated list of rules left out by name. The choice is made before evaluation and published as
+`query_selection`; it is a policy, not a coverage gap. [CodeQL rule triage](codeql-rule-triage.md) has the
+rating rules, the list and how to change either.
+
+#### Results over the size limits
+
+One rule that matches most of a large code base can push a query set over `sarif_bytes_limit` or
+`result_limit`. The set then still succeeds, with fewer results from its largest rules:
+
+- `src/appsec_review/codeql/sarif_bounds.py` reads the file in small pieces, so memory use does not
+  grow with its size. Files up to 64 times each limit are accepted.
+- Results in code that is not first-party are counted and left out first, as normalization would do.
+- If that is not enough, every rule gets the same maximum share, starting at 1/20 of each limit and
+  halved until the results fit. A rule within its share keeps everything; a larger one keeps an
+  evenly spread sample. No rule is named in the code or configuration.
+- The bounded file is `sarif/results.sarif`. CodeQL's own file stays beside it as
+  `results.unbounded.sarif`, bound by hash and size.
+- `sarif_reduction` in the query checkpoint and the published scope lists, for each rule, how many
+  results CodeQL wrote and how many were left out, kept and dropped. Query metrics report the counts
+  CodeQL wrote. If any first-party result was dropped, a `sarif_reduced` gap names the rules and counts.
+
+CodeQL writes SARIF only after every query of a set has finished, so one endless query would lose the
+whole set. Each query action therefore runs `codeql/query_runner.py`, staged into its scratch folder,
+which loads the image's own runner and replaces only the analyze step (Linux and Windows alike, with no
+image rebuild):
+
+- It first narrows the set to the rules that should run (see above).
+- It stops the set when no other query has finished for an hour, or when the set is close to
+  `query_timeout_seconds` (a quarter of the limit, at most an hour, is left for writing results).
+- It then writes SARIF for the finished queries with `codeql database interpret-results`, which never
+  evaluates a query.
+- The set succeeds with a `queries_unfinished` gap that names the queries that did not finish.
+  `unfinished_queries` in the query checkpoint and the published scope records them and the reason.
+- A set in which no query finished fails as before. No query is named in the code or configuration.
+
+A SARIF file within both limits is used unchanged. A damaged file, or one that cannot be reduced, fails the
+query set with the reason, and CodeQL's file is kept.
 
 When a failed action left bounded SARIF, it is retained as incomplete diagnostic evidence with no
 normalized finding observations; an oversized failed report is an explicit native-output gap.
@@ -739,21 +889,24 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 
 | Exact path relative to this job (unless global) | Base default | Category | Bounds |
 | --- | --- | --- | --- |
-| `settings.concurrency` | `2` | execution | 1..16 |
-| `settings.database_timeout_seconds` | `1800` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.concurrency` | `4` | execution | 1..16 |
+| `settings.database_timeout_seconds` | `7200` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.export_queries.compile_ram_mb` | `8192` | execution | positive integer; exact parser/cross-field bounds† |
 | `settings.export_queries.compile_threads` | `8` | execution | positive integer; exact parser/cross-field bounds† |
 | `settings.export_queries.compile_timeout_seconds` | `3600` | execution | positive integer; exact parser/cross-field bounds† |
+| `settings.csharp_source_fallback` | `true` (not in the base recipe) | coverage | boolean |
+| `settings.csharp_threat_models` | `["file"]` (not in the base recipe) | coverage | list of CodeQL [threat models](#threat-models-for-c) |
 | `settings.export_queries.max_bytes` | `268435456` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.export_queries.row_limit` | `200000` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.export_queries.timeout_seconds` | `1800` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.export_queries.timeout_seconds` | `7200` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.inventory_timeout_seconds` | `300` | execution | positive integer; exact parser/cross-field bounds† |
+| `settings.minimum_codeql_query_level` | `HIGH` (not in the base recipe) | coverage | `CRITICAL`, `HIGH`, `MEDIUM`, `LOW` or `ALL` |
 | `settings.output_bytes` | `8388608` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.query_timeout_seconds` | `1800` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.ram_mb` | `4096` | execution | >=2048 MiB |
+| `settings.query_timeout_seconds` | `14400` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.ram_mb` | `8192` | execution | >=2048 MiB |
 | `settings.result_limit` | `100000` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.sarif_bytes_limit` | `268435456` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.threads` | `2` | execution | 1..32 |
+| `settings.threads` | `4` | execution | 1..32 |
 
 † The [executing job/parser](../../src/appsec_review/config/codeql.py) remains the bounds authority, including hard maxima, numeric types and cross-field checks; compatibility never widens it. A type-only range in this table is not permission to bypass stricter parser limits.
 

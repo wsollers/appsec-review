@@ -264,7 +264,8 @@ class Sandbox:
             "images": {ops.image_tag(): {"id": "sha256:img", "created": "2026-10-20T00:00:00.000000000Z"},
                        "img:p1": {"id": "sha256:" + "a" * 64, "created": "x"}},
             "volumes": volumes if volumes is not None else [f"{PROJECT}_postgres-data", f"{PROJECT}_dagster-storage"],
-            "exec": [probe or {"match": "claude -p", "stdout": "ok\n"}, {"match": "dagster job launch", "stdout": "launched"}],
+            "exec": [probe or {"match": "claude -p", "stdout": "ok\n"}, {"match": "dagster job launch", "stdout": "launched"},
+                     {"match": "appsec_review.codeql.windows_preflight", "stdout": '{"enabled": false}'}],
         }
         self.save()
 

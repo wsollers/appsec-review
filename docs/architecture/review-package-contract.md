@@ -4,7 +4,7 @@ kind: "architecture"
 subsystem: "review inference and guidance"
 status: "current"
 jobs: ["job_artifact_security_analysis", "job_ci_configuration_analysis", "job_code_graph_index", "job_cpg_analysis", "job_dependency_intelligence", "job_document_issue_analysis", "job_inference_security_review", "job_profile_data", "job_review_package_assembly", "job_svf_alias_analysis", "job_test_coverage"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # Review package and finding-lead contract
 
@@ -39,7 +39,11 @@ distinct content-addressed manifests (`review-package-manifest/2` for catalog pa
 for inference packages), independent membership checks, and separate consumers. The document
 packages are consumed by `job_document_issue_analysis`, which retains private candidates and
 publishes a bounded provisional `document_navigation` projection for inference's own source-scoped
-packages. Inference does not consume those document hunts directly. A declared route, test assertion, or
+packages. Inference does not consume those document hunts directly. Its `threat_model_hunt` variant
+has no scanner lead either: `model_checks` holds source locations that the generated threat model cites for
+an authentication or key-material step (`model_check` facts of `threat_boundaries`). Its packages name every
+candidate trust boundary in `scope.trust_boundaries` and set `trust_boundary_id` only when there is exactly
+one; the inference producer described below still leaves it `null`. A declared route, test assertion, or
 exact route registration is not proof of control enforcement.
 
 For this separate catalog-derived producer (`src/appsec_review/review_packages.py`), the
@@ -60,8 +64,16 @@ projections; assembly does not read protected capture bytes.
 Catalog scanner packages grant the produced artifact IDs already in their own
 `scope.artifact_ids`/`build_context.artifact_ids`, not every artifact in the run. A scoped lookup
 still requires the actual typed, admitted producer inputs and exact shard hashes; neither an
-artifact name in a fact, a manifest ancestor nor an available `latest.json` grants a new input.
-Missing optional build context adds a named gap and no artifact grant.
+artifact name in a fact, a manifest ancestor nor an available `current` output of another job grants a new
+input.
+Missing optional build context adds a named gap and no artifact grant. The gap names the kind of file
+(`c-family-source-files`, `header-files` or `other-source-files`), so the packages of one kind share one
+manifest gap; the job's gap record adds how many packages carry it.
+
+A `build_provenance/compile_flags` fact applies to every source it names. The package copies its compiler,
+standard, optimization, warning, hardening and other flags; search paths and defines stay in the referenced
+fact and are counted in `omitted_tokens`. When a file has both kinds of fact, its commands come from the
+`compile_flags` fact.
 
 ## Source of each field
 
@@ -74,7 +86,7 @@ Missing optional build context adds a named gap and no artifact grant.
 | `lead_menu[].advisory_context` (lane A only) | `review/advisories.py` over the accepted `dependency_advisories` facts that cite the lead's observation: up to three advisories, each with the OSV summary, fixed versions and aliases; CVE ids; NVD records (status, dates, bounded description, CWEs, up to six CVSS metrics with family, version, vector, base score and severity); KEV entries (listed, date added, due date, ransomware use, name); EPSS entries (score, percentile, score date); per-join status; the snapshot id and staleness of each feed; and the fact's gaps. `null` when no accepted fact cites the lead. Reference context only (R3: indirect for every predicate). |
 | `lead_menu[].advisory_summary` | The compact form on every lead (the only advisory form on hunt menus): CVE ids, KEV flag (`null` when unknown), highest EPSS percentile and max CVSS base score; `null` without an advisory fact. |
 | `lead_menu[].weaknesses` | One block per CWE in `rule_cwe` (origin `rule` when the scanner states it, `cert_rule` when the scanner names only a CERT rule and [`data/reference/taxonomy/cert-cwe.json`](../../data/reference/taxonomy/cert-cwe.json) gives the CWE) and in the joined NVD records (origin `nvd`), at most eight: CWE id, name and abstraction from the run-pinned MITRE catalog (`source: mitre_catalog`), else from accepted `reference_intelligence` facts, else `unresolved`. |
-| `lead_menu[].admission_reasons` (lane A only) | `reported_severity` when the scanner-reported value is admitted, `assessed_severity` when an audited triage assessment is admitted (both when both qualify under `lanes.lead_admission_basis = "either"`), `kev_listed` when the advisory is KEV-listed and `lead_admission_kev` is on, and `first_check_looks_real`, `first_check_true_but_harmless`, `first_check_undecided`, `first_check_no_source`, `first_check_unchecked` or, with `first_check.admit_not_real`, `first_check_does_not_look_real` when only the [first check](../operations/lead-severity-triage.md#first-check-of-every-lead) admits the lead. A lead that the first check rates below the vetting setting is in no package. |
+| `lead_menu[].admission_reasons` (lane A only) | `reported_severity` when the scanner-reported value is admitted, `assessed_severity` when an audited triage assessment is admitted (both when both qualify under `lanes.lead_admission_basis = "either"`), `kev_listed` when the advisory is KEV-listed and `lead_admission_kev` is on, and `first_check_looks_real`, `first_check_true_but_harmless`, `first_check_undecided`, `first_check_no_source`, `first_check_unchecked` or, with `first_check.admit_not_real`, `first_check_does_not_look_real` when the [first check](../operations/lead-severity-triage.md#first-check-of-every-lead) lets the lead through: alone when no severity qualifies, after the severity reasons when `first_check.check_admitted` had the lead checked first. A lead that the first check rates below the vetting setting is in no package. |
 | `lane`, `lead_family`, `rank` | `finding_lead` packages are lane `lead` with a non-null family and `rank: null`. `hunt` packages are lane `hunt` with `lead_family: null` and carry the unit's `review-unit-rank/5` rank and basis. |
 | `persona`, `stack_profile` | Always `null` at assembly. Routing fills them later; assembly never guesses them. |
 | `evidence`, `context` | Accepted observation, priority, CodeQL, source, build and precomputed shard identities; `find`, `trace`, `resolve_evidence`, `query_codeql`, `query_hotspots`, `query_precomputed`. A cited relation is a nomination until it resolves to a source line or hash-verified run artifact. |
@@ -92,12 +104,10 @@ wiring, `review/units.py` also emits `test_coverage`, `profile_hotspot`, `depend
 `review/units.py::SIGNAL_CONTEXT_ROLES`, and `review-packages.schema.json` enumerates them for
 `inference_context.role`; `tests/review/test_packages.py` keeps the two in step.
 
-The `bounded_analysis` role carries conditional ESBMC and CBMC `review_signal` context, not another
-scanner lead. `review/bounded_analysis.py` joins a result only to its exact accepted seed observation,
+The `bounded_analysis` role carries conditional CBMC `review_signal` context, not another scanner
+lead. `review/bounded_analysis.py` joins a result only to its exact accepted seed observation,
 path, file hash and line span. The view retains assumptions, property/trace bounds and
-`counterexample_candidate`, `bounded_pass`, `inconclusive` or `not_attempted` judgments. An ESBMC
-entry also names its engine, the bounds, the branches reached and the stubs; a pass carries the
-conditions under which ESBMC can miss a bug, such as an overrun from one struct member into another.
+`counterexample_candidate`, `bounded_pass`, `inconclusive` or `not_attempted` judgments.
 Missing exact-seed results are gaps, never a safe verdict; this context cannot itself confirm a
 finding or satisfy an unrestricted runtime claim. On hunt partitions, unit-wide `bounded_analysis`
 entries live in `unit_context` while each partition's `coverage_gaps` carries only the
@@ -224,7 +234,7 @@ embedded identity is evidence only when a cell cites it and it re-resolves.
 
 The proposed `buffer_bound` role in
 [`graph-alias-slice-layout-modes.md`](graph-alias-slice-layout-modes.md) (chunk G7) planned to
-claim version 5. It now needs version 6.
+claim version 5. Versions 5, 6 and 7 are taken, so it needs a later one.
 
 `input_fingerprint` hashes canonical JSON of the accepted manifest hash, package scope, all
 sorted referenced shard hashes (including every applying graph shard), lead IDs, rule versions
@@ -253,7 +263,9 @@ the path's flows, sinks, guards, ranges and entry points, and to the call sites 
 the path. The source is a slice of the path's functions. See
 [`dataflow-bounded-slices.md`](dataflow-bounded-slices.md) for the details.
 
-A lead without such a path gets a `dataflow_slice` gap `dataflow_path_unavailable`. It is then selected
+A lead without such a path gets a `dataflow_slice` gap `dataflow_path_unavailable`. If the tool that reported the
+lead gave its own steps, `neighborhood.tool_path` carries them, bounded and marked as not verified by the graph,
+and the gap says `tool_path_unmatched` instead. In both cases the lead is then selected
 by *location and function scope*, to `max_call_depth`, as follows:
 
 - `function`: the lead's function symbol, name, path, start line, file hash and `basis`
@@ -271,7 +283,9 @@ by *location and function scope*, to `max_call_depth`, as follows:
   unknown, never excluded;
 - `corroboration`: other observations on the same line (strongest first, at most 16);
 - `build`: compiler, ordered flags and hardening flags from the accepted `build_provenance` command facts that
-  compile the file (`package-build-summary/1`), or a `build_provenance` gap;
+  compile the file (`package-build-summary/1`), or a `build_provenance` gap. `native_options` is present, and
+  `complete` false, when the build did not record the compiler's own options, so that an empty `hardening` list is
+  not read as missing hardening;
 - `omitted`: per-section counts of rows removed by the bounds.
 
 Each row is an identity, a line and a one-line summary (`fact-summary/1`, `review/fact_summary.py`). A guard summary
@@ -379,7 +393,8 @@ The three view bounds live next to the package bounds:
    `missing` gap and a stale feed a `stale` gap, with ids from `make_id("gap", 1, ...)`. Then
    normalize every accepted lead of every family with its versioned rule
    `appsec-review/lead-family/<family>/<n>` from `review/lead_families.py::FAMILY_RULES`.
-   OWASP uses `lead-family/owasp_control/2` for provisional evidence-bound hypotheses:
+   OWASP uses `lead-family/owasp_control/4` for provisional evidence-bound hypotheses, one per
+   [failing function](owasp-control-workbench.md#one-lead-per-failing-function):
 
    | Family | Accepted records | Reported severity |
    |---|---|---|
@@ -389,7 +404,7 @@ The three view bounds live next to the package bounds:
    | `dependency_advisory` | dependency-class observations (OSV, Grype) | the advisory's own CVSS band, else the pinned NVD CVSS band (v4.0, v3.1, v3.0, then v2; basis `nvd-cvss-band`), else its severity label |
    | `ci_rule` | `job_ci_configuration_analysis` observations | native label |
    | `post_build_hardening` | deterministic `build_security` checks with status `FAIL` | native label if published, else `unknown` |
-   | `owasp_control` | assessment-mode `control_evidence` with `not_satisfied`, an eligible anchored hypothesis and re-resolving original evidence | provisional hypothesis label if published, else `unknown`; not final severity |
+   | `owasp_control` | assessment-mode `control_evidence` with `not_satisfied`, or `cannot_verify` with a `dispute` (only the independent reviewer failed it), an eligible anchored hypothesis and re-resolving original evidence | provisional hypothesis label if published, else `unknown`; not final severity |
    | `secret` | secret-scanner observations (`tool-gitleaks`; any observation of class `secret`) | `unknown` (basis `no-native-severity`): the scanner reports none, and an unmapped label stays `unknown`, never low. Rule CWE `CWE-798`. |
    | `config_scanner` | Dockerfile and IaC misconfiguration observations (hadolint, checkov, trivy) | `normalize_reported_severity` (checkov reports none: `unknown`) |
 
@@ -428,6 +443,31 @@ The three view bounds live next to the package bounds:
    replaced by `<redacted:n chars>`, indentation, names and call structure kept (a multi-line span is replaced line
    by line), so the model can reason about where the credential is used but never sees it. Residual: the typed
    retrieval tools (`read_excerpt`, locators) read the file themselves and are not redacted by this rule.
+   Outside a flagged line, in messages, reports and agent text, a source path or a code symbol is not a credential
+   just because it is long and holds digits. A path with a known file suffix keeps its readable segments (either
+   separator, with or without a line number), and only a segment that reads as random characters or matches a known
+   key pattern is hidden. No knowledge of the target is needed. A field that holds a path by contract goes through
+   `redact_path_field`, which skips the prose rules. A random segment shorter than about 16 characters inside a
+   path cannot always be told from a name.
+   Report text goes through one more step (`redact_keeping_technology_names`, used by `sanitize_report_text` and
+   `sanitize_report_path`). In a path to a known kind of file, a segment with a public technology word in it (`Win32`,
+   `Aes128`, `D3D12`, `Rfc6520`, `V12.0.0`) is judged without that word, so `KTMixer_XAudio2.cpp` stays readable. The
+   rest must have no digit and nearly all of its letters in words. The rules about the surroundings still apply to it.
+   In the other direction, a name of 14 characters or more whose rest is mostly not words is hidden even when the
+   technology word alone made it pass before. Model requests do not use this step, so their bytes do not change, and
+   text prepared for a model can still hide such a name.
+   A passphrase made of words has the shape of a symbol, so the surroundings decide first
+   (`review/credential_context.py`): a value that a credential word presents (`pw = "..."`, `The password is ...`,
+   `login("root", "...")`, `--pass ...`, a name and its value on two lines) is hidden, and in doubt it stays hidden.
+   Only a path to a known kind of file stays readable there. The user information of a URL (`scheme://user:value@`,
+   `scheme://value@`) is always hidden, except a pure template such as `{password}`. So is the password that a
+   well-known command takes on its command line, matched on the command name and the option together
+   (`review/command_secrets.py`: `net use`, `schtasks /rp`, `openssl -k` and `-passin pass:`, `mysql -pVALUE`,
+   `sshpass -p`, `curl -u user:VALUE`, `psexec -p`, `cmdkey /pass:` and similar); a variable or a source path stays
+   readable there. In prose, a snake_case word with a digit is hidden only right after a credential word
+   (`The password is ...`), because prose names functions and fields that way. Residual: a word-like value with no
+   credential word near it, for example an option of an unknown tool, reads as a symbol; a snake_case value in
+   backticks or without a digit reads as code.
    Without an accepted `scanner_correlation` shard, duplicate state is recomputed with
    `build_scanner_correlation`, suppression is `unknown`, and a `partial` gap is recorded. When
    the shard is present, its lead facts must cover exactly the accepted source-SAST
@@ -437,9 +477,12 @@ The three view bounds live next to the package bounds:
 3. **Lane A.** Admit every lead whose reported or assessed severity is in `admit_severities` (default
    `critical`, `high`, `unknown`) under `admission_basis` (`lanes.lead_admission_basis`: `either` by
    default, `reported` for the earlier effective-severity policy, `assessed`) from every family, plus every lead whose advisory is KEV-listed
-   when `admit_kev` (`lanes.lead_admission_kev`, default `true`) is set, and create exactly one
-   `finding_lead` package per admitted lead, including suppressed, duplicate, unresolved-location and
-   unknown-severity records. Preserve the original identity, native and reported severity, and the
+   when `admit_kev` (`lanes.lead_admission_kev`, default `true`) is set. Every admitted lead goes in exactly
+   one `finding_lead` package, including suppressed, duplicate, unresolved-location and unknown-severity
+   records. Leads of one defect site share a package: the same file, within `packages.lead_cluster_lines`
+   lines (default `8`), the same function, and the same sink or weakness class. One package holds at most
+   `max_leads_per_package` leads (default `16`), and a group that is too large is split.
+   Preserve the original identity, native and reported severity, and the
    assessment reason or unresolved triage gap separately.
    Duplicate and suppression state is context, not a reason to remove the package.
 4. **Lane B.** Build accepted graph-operation units with exact source sites and bounded generated
@@ -448,12 +491,14 @@ The three view bounds live next to the package bounds:
    Rank units by `review-unit-rank/5`: the sum of available signals
    in integer points 0–1000 (LPS, SII, hotspot, distinct invoked operation sites under the retained
    `tag_density` setting name, lead hints by effective severity (`lead_hint_high` for critical and high,
-   then medium/low/info),
+   then medium/low/info; members of a repeated pattern add none),
    `advisory_kev` = 250 when any advisory lead in the unit is KEV-listed, and `advisory_epss` =
    250 times the highest EPSS percentile), then the count of known signals, then the unit's lead count,
    distinct scanners, first path and operation line, then unit key. A
-   missing signal is `unknown` with reason `producer_unavailable`, `no_record` or
-   `feed_unavailable`, never zero; a unit without advisory leads scores a true zero for both
+   missing signal is `unknown` with reason `producer_unavailable`, `no_record`,
+   `feed_unavailable` or `history_unavailable:<reason>`, never zero. `no_record` means the file's
+   source has history but none for that file; `history_unavailable:<reason>` means its source has no
+   history at all, with the source's own reason, such as `history_unavailable:no_git_metadata`; a unit without advisory leads scores a true zero for both
    advisory signals. With `hunt_max_units = "all"` every unit receives hunt packages in this
    order; under an integer every unit beyond it is a `skipped` gap with reason `below_hunt_cutoff`. A unit
    has one hunt package per share of its source (`max_view_source_lines`), and `next_partition` names
@@ -474,7 +519,9 @@ The three view bounds live next to the package bounds:
    `settings.source_dispositions`, T-165); a lead located in a vendored, SDK, generated or test file,
    or matching a stylistic rule class (`settings.lead_filters`, T-167), is listed in the manifest's
    `admission` as `not_admitted` with `residual_coverage: outside_review_scope` and its `exclusion`
-   reason, counted under `counts.dispositions`, and never a gap.
+   reason, counted under `counts.dispositions`, and never a gap. A lead without a source path follows the
+   [origin that indexing decided](indexing-and-query-reuse.md#whose-code-a-bytecode-finding-is-in): a library
+   finding is excluded, an `undecided` one stays in scope and is counted apart from `first_party`.
    The manifest retains source identities and `coverage_scope` even below the hunt cutoff.
    Operation-only review is not whole-file coverage. Generated model identities remain
    routing context; `review/behavior.py` verifies their origin, hashes and original citations.
@@ -598,12 +645,18 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 | --- | --- | --- | --- |
 | `settings.max_dependencies_per_package` | `500` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.max_entry_points_per_package` | `200` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.max_findings_per_package` | `500` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_findings_per_package` | `200` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.max_guards_per_package` | `500` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.max_page_size` | `20` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.max_scopes` | `5000` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.max_sinks_per_package` | `400` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_sinks_per_package` | `200` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.max_units_per_scope` | `500` | coverage | positive integer; exact parser/cross-field bounds† |
+
+A host reviewing a very large target can raise `max_sinks_per_package`, `max_guards_per_package`,
+`max_findings_per_package` and `max_dependencies_per_package` in its untracked
+`APPSEC_REVIEW_EXCLUSIONS_FILE`, also for a run that already started. The same file takes the element,
+threat and bundle limits of `job_threat_model_generation`, the fact and search limits of
+`job_review_data_indexing` and the discovery, evidence and tag limits of `job_owasp_control_assessment`. This is a stopgap until these jobs process their input in batches.
 
 † The [executing job/parser](../../src/appsec_review/jobs/job_review_package_assembly/job.py) remains the bounds authority, including hard maxima, numeric types and cross-field checks; compatibility never widens it. A type-only range in this table is not permission to bypass stricter parser limits.
 

@@ -5,6 +5,7 @@ from copy import deepcopy
 from dataclasses import replace
 import json
 from pathlib import Path
+import re
 from types import SimpleNamespace
 
 import pytest
@@ -14,6 +15,10 @@ from appsec_review.config.operational import operational_changes
 from appsec_review.config.timeouts import (
     SHARED_TIMEOUT_JOBS, TimeoutSettings, apply_shared_timeouts, parse_timeouts, retrieval_limits,
 )
+from appsec_review.jobs.cataloging import source_fingerprint
+from appsec_review.jobs.job_review_intake import build_job as build_intake
+from appsec_review.runtime import GraphRunner
+from appsec_review.runtime.configuration import configuration_snapshot, persist_configuration_revision
 from appsec_review.runtime.resume import job_config_sha256
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -142,13 +147,14 @@ def test_a_stage_without_a_total_cap_ends_when_nothing_finishes():
         assert _value(document, f"{HUNT}/budgets.stage_stall_seconds") == 7200, profile
 
 
-def test_a_continued_run_accepts_the_shared_timeouts_and_keeps_its_finished_jobs():
+@pytest.mark.parametrize("profile", ["", *_OLD_PROFILES], ids=lambda name: name or "base")
+def test_a_continued_run_accepts_the_shared_timeouts_and_keeps_its_finished_jobs(profile):
     """The frozen configuration has a number per job and no ``[timeouts]``."""
-    config = load_config(ROOT / "appsec-review.toml", profile="copilot-dev", overlay="")
-    now = json.loads(config.resolved_json)
+    now = _resolved(profile or None)
     frozen = deepcopy(now)
     del frozen["timeouts"]
-    for path, seconds in {**_OLD_BASE, **_OLD_PROFILES["copilot-dev"]}.items():
+    before = {**_OLD_BASE, **_OLD_PROFILES.get(profile, {})}
+    for path, seconds in before.items():
         _set(frozen, path, seconds)
     del frozen["jobs"][CLUB]["settings"]["deadlines"]["stage_stall_seconds"]
     del frozen["jobs"][HUNT]["settings"]["budgets"]["stage_stall_seconds"]
@@ -157,7 +163,48 @@ def test_a_continued_run_accepts_the_shared_timeouts_and_keeps_its_finished_jobs
 
     assert {change["job_id"] for change in changes} - {None} <= SHARED_TIMEOUT_JOBS
     assert {(change["before"], change["after"]) for change in changes
-            if change["job_id"] == CLUB and change["path"][-1] == "club_deadline_seconds"} == {(28800, 0)}
+            if change["job_id"] == CLUB and change["path"][-1] == "club_deadline_seconds"} == {
+                (before[f"{CLUB}/deadlines.club_deadline_seconds"], 0)}
+
+
+def test_a_restarted_run_works_with_the_new_limits_and_not_with_its_frozen_ones(tmp_path):
+    root = tmp_path / "repo"
+    root.mkdir()
+    for entry in ROOT.iterdir():
+        if entry.name not in {"appsec-review.toml", "data", "runs", "targets", "test", ".git"}:
+            (root / entry.name).symlink_to(entry)
+    (root / "data").mkdir()
+    (root / "data" / "reference").symlink_to(ROOT / "data" / "reference")
+    source = root / "appsec-review.toml"
+    current = (ROOT / "appsec-review.toml").read_text(encoding="utf-8")
+    old = re.sub(r"(?ms)^\[timeouts\]\n.*?(?=^\[)", "", current)
+    old = re.sub(r'(?m)^stage_stall_seconds = "stage_stall"\n', "", old)
+    old = re.sub(r"(?m)^(club_deadline_seconds|timeout_seconds) = 0\b", r"\1 = 28800", old)
+    old = re.sub(r'(?m)^(\w+_seconds) = "\w+"', r"\1 = 77", old)
+    source.write_text(old, encoding="utf-8")
+    frozen = load_config(source, overlay="")
+    target = tmp_path / "target"
+    target.mkdir()
+    (target / "main.c").write_text("int main(void) { return 0; }\n", encoding="utf-8")
+    intake = replace(build_intake(), input_identity=lambda _target: "v1", external_input_identity=None)
+    run_id = GraphRunner(frozen, [intake]).run(
+        target_root=target, source_fingerprint=source_fingerprint(target))["run_id"]
+    run_root = frozen.runtime.runs_dir / run_id
+    old_club = load_config(_snapshot=configuration_snapshot(run_root)).job(CLUB).typed_settings
+    assert (old_club.club_deadline_seconds, old_club.stage_stall_seconds) == (28800, 0)
+
+    source.write_text(current, encoding="utf-8")
+    config = load_config(source, overlay="")
+    persist_configuration_revision(config, run_root)
+    restarted = load_config(_snapshot=configuration_snapshot(run_root, config.resolved_sha256))
+
+    for effective in (config, restarted):
+        club, hunt = (effective.job(name).typed_settings for name in (CLUB, HUNT))
+        assert (club.club_deadline_seconds, club.stage_stall_seconds) == (0, 7200)
+        assert (hunt.budgets.timeout_seconds, hunt.budgets.stage_stall_seconds) == (0, 7200)
+        assert effective.timeouts == TimeoutSettings()
+        settings = json.loads(effective.resolved_json)["jobs"]
+        assert "77" not in re.findall(r'_seconds": (\d+)', json.dumps(settings))
 
 
 def test_the_shared_table_is_no_part_of_a_finished_jobs_identity(tmp_path):

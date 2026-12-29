@@ -23,12 +23,12 @@ from __future__ import annotations
 import csv
 import hashlib
 from collections import Counter
-from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, is_dataclass
 import io
 import json
 from pathlib import Path, PurePosixPath
-from typing import Any, Protocol, TypeVar
+from typing import Any, Protocol
 
 from appsec_review.indexing.store import ShardSet
 from appsec_review.retrieval.observations import (
@@ -36,8 +36,11 @@ from appsec_review.retrieval.observations import (
 )
 from appsec_review.retrieval.index import MANIFEST_SCHEMA
 from appsec_review.storage import canonical_json, file_sha256
+from appsec_review.storage.validation import verified_digest
 
-_T = TypeVar("_T")
+from .selection import folder_counts, is_scanner_blind_spot, selection_order
+
+
 
 CODEQL_JOB = "job_codeql_analysis"
 CLANG_STATIC_JOB = "job_clang_static_analysis"
@@ -49,6 +52,7 @@ SEEDED_PRODUCER_SCANNERS = frozenset({"codeql"})
 OBSERVATION_INDEX = "observations"
 MAX_SOURCES_PER_SEED = 8
 MAX_FUNCTIONS_PER_SEED = 8
+MAX_PATH_LOOKUPS = 1000
 RESOLVED, UNRESOLVED = "resolved", "unresolved"
 FILE_NOT_IN_DATABASE, OVER_LIMIT = "file_not_in_database", "over_limit"
 LEDGER_STATUSES = (RESOLVED, UNRESOLVED, FILE_NOT_IN_DATABASE, OVER_LIMIT)
@@ -181,6 +185,7 @@ class ScopeSeeds:
     seeds: tuple[Seed, ...] = ()
     total: int = 0
     dropped: int = 0
+    folders: tuple[tuple[str, int, int], ...] = ()
 
     @property
     def rows(self) -> tuple[tuple[str, int, int], ...]:
@@ -409,8 +414,10 @@ def _structural_shards(run_root: Path, manifests: Iterable[Mapping[str, Any]]) -
             shard_path = (root / str(shard.get("relative_path", ""))).resolve()
             if root not in shard_path.parents or not shard_path.is_file() or shard_path.is_symlink():
                 raise SeedIntegrityError("seed structural shard is unavailable")
-            if file_sha256(shard_path) != shard.get("sha256"):
-                raise SeedIntegrityError("seed structural shard identity changed")
+            try:
+                verified_digest(root, shard_path, str(shard.get("sha256")))
+            except ValueError as exc:
+                raise SeedIntegrityError("seed structural shard identity changed") from exc
             _add_shard(found, (str(shard["name"]), str(shard.get("shard_id", "default"))), shard)
     return [found[key] for key in sorted(found)]
 
@@ -429,7 +436,9 @@ def _structural_fallback_seeds(
     if not shards:
         return {scope_id: [] for scope_id in scope_ids}
     store = ShardSet(run_root, shards)
-    for entity in store.entities(store.shards, kinds=("hotspot", "ast_node", "symbol")):
+    # A few files are found through the path index; for many, one ordered scan is cheaper than sorting them.
+    paths = sorted(by_path) if len(by_path) <= MAX_PATH_LOOKUPS else None
+    for entity in store.entities(store.shards, kinds=("hotspot", "ast_node", "symbol"), paths=paths):
         kind = str(entity.get("kind") or "")
         payload = entity["payload"] if isinstance(entity.get("payload"), Mapping) else {}
         location = entity.get("location")
@@ -575,7 +584,8 @@ def _ingest_observations(
         severity = normalize_reported_severity(payload)["value"]
         source = SeedSource(scanner_of(payload), rule_of(payload), severity, str(entity["identity"]),
                             "upstream_observation" if exclude_seeded_producers else "current_observation")
-        rank = SEVERITY_ORDER.get(severity, _UNKNOWN_RANK)
+        rank = (_UNKNOWN_RANK if is_scanner_blind_spot(source.scanner, source.rule)
+                else SEVERITY_ORDER.get(severity, _UNKNOWN_RANK))
         for scope_id, relative in owners:
             collected[scope_id].setdefault((relative, start, end), _Accumulator()).add(rank, source)
     return tuple(sorted(outside)), unlocated
@@ -588,8 +598,13 @@ def prepare_seeds(
     *,
     include_structural_fallbacks: bool = False,
     eligible_suffixes: Iterable[str] | None = None,
+    fallback_below: int | None = None,
 ) -> PreparedSeeds:
-    """Read shared evidence once under the caller's admitted read scope; retain only immutable candidates."""
+    """Read shared evidence once under the caller's admitted read scope; retain only immutable candidates.
+
+    ``fallback_below`` is the caller's seed limit: a scope that already has that many observation seeds
+    can never use a structural fallback, so none is read for it.
+    """
     manifest_list = list(manifests)
     allowed_suffixes = _resolve_eligible_suffixes(scopes, eligible_suffixes)
     by_path = _scope_paths(scopes)
@@ -602,8 +617,11 @@ def prepare_seeds(
         exclude_seeded_producers=True,
         allowed_suffixes=allowed_suffixes,
     )
-    fallbacks = (_structural_fallback_seeds(run_root, manifest_list, by_path, [s.scope_id for s in scopes])
-                 if include_structural_fallbacks else {})
+    short = [scope for scope in scopes
+             if fallback_below is None or len(collected[scope.scope_id]) < fallback_below]
+    fallbacks = (_structural_fallback_seeds(run_root, manifest_list, _scope_paths(short),
+                                            [scope.scope_id for scope in short])
+                 if include_structural_fallbacks and short else {})
     observations = tuple((scope_id, tuple(
         Seed(*span, tuple(sorted(value.sources.values(), key=SeedSource.key)[:MAX_SOURCES_PER_SEED]), value.rank)
         for span, value in sorted(found.items()))) for scope_id, found in sorted(collected.items()))
@@ -623,25 +641,6 @@ def prepare_seeds(
         outside,
         unlocated,
     )
-
-
-def spread_over_files(ranked: Iterable[_T], *, group: Callable[[_T], Hashable],
-                      path: Callable[[_T], str]) -> list[_T]:
-    """Reorder ``ranked`` so each group takes one seed per file in turn, not one file after another.
-
-    ``ranked`` is already sorted, with every group contiguous. A limit then drops the later seeds of the
-    busiest files; cutting a path-sorted list instead drops every file late in the alphabet.
-    """
-    items = list(ranked)
-    groups: dict[Hashable, int] = {}
-    turns: Counter[tuple[Hashable, str]] = Counter()
-    order: list[tuple[int, int, int]] = []
-    for position, item in enumerate(items):
-        key = group(item)
-        owner = (key, path(item))
-        order.append((groups.setdefault(key, len(groups)), turns[owner], position))
-        turns[owner] += 1
-    return [items[position] for _, _, position in sorted(order)]
 
 
 def extract_seeds(
@@ -667,6 +666,7 @@ def extract_seeds(
             scopes,
             include_structural_fallbacks=include_structural_fallbacks,
             eligible_suffixes=allowed_suffixes,
+            fallback_below=seed_limit,
         )
     elif (
         prepared.run_root != run_root.resolve()
@@ -693,10 +693,10 @@ def extract_seeds(
 
     selected: dict[str, ScopeSeeds] = {}
     for scope_id, found in collected.items():
-        ranked = spread_over_files(
-            sorted(found.items(), key=lambda item: (seed_path_tier(item[0][0]), item[1].rank, item[0])),
-            group=lambda item: (seed_path_tier(item[0][0]), item[1].rank),
-            path=lambda item: item[0][0],
+        ranked = selection_order(
+            found.items(),
+            span=lambda item: item[0],
+            priority=lambda item: (seed_path_tier(item[0][0]), item[1].rank),
         )
         kept = ranked[:seed_limit]
         chosen: dict[tuple[str, int, int], Seed] = {
@@ -715,7 +715,10 @@ def extract_seeds(
                 if len(chosen) >= seed_limit:
                     break
         seeds = tuple(chosen[key] for key in sorted(chosen))
-        selected[scope_id] = ScopeSeeds(scope_id, seeds, max(len(ranked), len(seeds)), len(ranked) - len(kept))
+        dropped = len(ranked) - len(kept)
+        folders = (folder_counts((span[0] for span, _ in ranked), (span[0] for span, _ in kept))
+                   if dropped else ())
+        selected[scope_id] = ScopeSeeds(scope_id, seeds, max(len(ranked), len(seeds)), dropped, folders)
     return SeedPlan(
         selected, len(set(prepared.outside_locations) | set(outside)), prepared.unlocated + unlocated,
         shared_identity=prepared.identity,
@@ -866,7 +869,10 @@ def seeded_section(*, depth: int, seed_limit: int, scope_seeds: ScopeSeeds, plan
             "resolved_seed_count": counts[RESOLVED], "neighborhood_function_count": len(members),
             "depth_histogram": {str(key): histogram[key] for key in sorted(histogram)},
             "seeds": ledger, "status_counts": {key: counts[key] for key in LEDGER_STATUSES if counts[key]},
-            "gaps": gaps, "accounting": plan.accounting(scope_seeds.scope_id)}
+            "gaps": gaps, "accounting": plan.accounting(scope_seeds.scope_id),
+            **({"selection_by_folder": [{"folder": name, "candidates": total, "selected": kept}
+                                        for name, total, kept in scope_seeds.folders]}
+               if scope_seeds.folders else {})}
 
 
 def skipped_section(*, depth: int, seed_limit: int, scope_seeds: ScopeSeeds, plan: SeedPlan) -> dict[str, Any]:

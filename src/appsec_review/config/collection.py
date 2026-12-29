@@ -22,7 +22,7 @@ SUPPORTED_PRODUCERS = frozenset({
     "job_cpp_symbol_index", "job_post_build_security_assessment", "job_codeql_analysis",
     "job_sanitizer_build", "job_review_prioritization", "job_code_graph_index", "job_security_tagging",
     "job_owasp_control_assessment", "job_threat_model_generation", "job_threat_model_report",
-    "job_cpg_analysis", "job_svf_alias_analysis",
+    "job_cpg_analysis", "job_svf_alias_analysis", "job_library_reachability",
 })
 
 
@@ -35,9 +35,6 @@ def publication_prefix(graph: Mapping[str, tuple[str, ...]], jobs: Mapping[str, 
 
     if PUBLICATION_JOB not in graph:
         raise CollectionUnavailable(f"collection requires an enabled {PUBLICATION_JOB}")
-    # On by default in a review, but its traces are analysis seeded by scanner findings, not gathered evidence.
-    graph = {name: tuple(parent for parent in parents if parent != "job_esbmc_analysis")
-             for name, parents in graph.items() if name != "job_esbmc_analysis"}
     selected = {PUBLICATION_JOB, *upstream_closure(PUBLICATION_JOB, graph, set(graph))}
     if "job_cbmc_analysis" in selected:
         raise CollectionUnavailable("collection does not admit job_cbmc_analysis: scanner-seeded counterexample traces")

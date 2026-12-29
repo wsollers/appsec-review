@@ -8,6 +8,7 @@ import bz2
 import gzip
 import io
 import lzma
+import re
 from pathlib import Path, PurePosixPath
 import struct
 import tarfile
@@ -486,6 +487,15 @@ _AR_HEADER = 60
 _AR_SPECIAL = {"/", "//", "/SYM64/", "__.SYMDEF", "__.SYMDEF SORTED", "__.SYMDEF_64"}
 
 
+_AR_LONG_NAME_END = re.compile(rb"\0|/\n")
+
+
+def _ar_long_name(table: bytes, start: int) -> str:
+    """Read one long member name; GNU tables end names with ``/\\n``, Microsoft tables with NUL."""
+    end = _AR_LONG_NAME_END.search(table, start)
+    return table[start:end.start() if end else None].decode("utf-8", "replace")
+
+
 def _ar_members(path: Path, limits: ArchiveLimits, *, thin: bool) -> tuple[list[dict[str, Any]], int, list[str]]:
     """List Unix ar members (GNU, BSD, and thin) from headers only; member data is never read
     beyond the GNU long-name table, and nothing is extracted."""
@@ -530,9 +540,7 @@ def _ar_members(path: Path, limits: ArchiveLimits, *, thin: bool) -> tuple[list[
                     break
                 name = stream.read(min(length, 4096)).split(b"\0", 1)[0].decode("utf-8", "replace")
             elif raw_name.startswith("/") and raw_name[1:].isdigit():
-                start = int(raw_name[1:])
-                end = long_names.find(b"/\n", start)
-                name = long_names[start:end if end >= 0 else None].decode("utf-8", "replace")
+                name = _ar_long_name(long_names, int(raw_name[1:]))
             else:
                 name = raw_name[:-1] if raw_name.endswith("/") and raw_name not in _AR_SPECIAL else raw_name
             if raw_name not in _AR_SPECIAL and raw_name != "//":
@@ -923,9 +931,7 @@ def _inspect_ar_packaged_configs(
                 payload_offset = data_offset + bsd_len
                 payload_size = size - bsd_len
             elif raw_name.startswith("/") and raw_name[1:].isdigit():
-                start = int(raw_name[1:])
-                end = long_names.find(b"/\n", start)
-                name = long_names[start:end if end >= 0 else None].decode("utf-8", "replace")
+                name = _ar_long_name(long_names, int(raw_name[1:]))
             else:
                 name = raw_name[:-1] if raw_name.endswith("/") else raw_name
             if member_index >= limits.members:

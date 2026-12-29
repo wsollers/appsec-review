@@ -364,14 +364,15 @@ def test_structured_check_resolves_original_accepted_record_and_pointer(publicat
 
 
 @pytest.mark.parametrize("flavor", [
-    "component", "build", "mapping", "shared", "declared-build", "declared-shared",
+    "mapping", "shared", "declared-build", "declared-excluded",
     "unknown-build", "unknown-component",
 ])
 def test_ambiguous_shared_and_conflicting_ownership_fails_closed(publication, flavor):
-    if flavor in {"declared-build", "declared-shared", "unknown-build", "unknown-component"}:
+    if flavor in {"declared-build", "declared-excluded", "unknown-build", "unknown-component"}:
         payload = {
             "declared-build": {"component_id": COMPONENT, "build_unit_id": "native-main"},
-            "declared-shared": {"subject": {"component_ownership": "shared", "component_id": COMPONENT}},
+            "declared-excluded": {"subject": {"component_ownership": "unowned", "component_id": COMPONENT,
+                                              "component_ownership_basis": "source-disposition:third_party"}},
             "unknown-build": {"build_unit_id": "unknown"},
             "unknown-component": {"component_id": "unknown"},
         }[flavor]
@@ -382,20 +383,36 @@ def test_ambiguous_shared_and_conflicting_ownership_fails_closed(publication, fl
     else:
         bound = resolver(publication)
         identity = publication.ids[PATH]
-        if flavor == "component":
-            bound.scope = replace(bound.scope, components=(*bound.scope.components,
-                replace(bound.scope.components[0], component_id="component:other", root="svc")))
-        elif flavor == "build":
-            bound.scope = replace(bound.scope, build_units=(*bound.scope.build_units,
-                replace(next(item for item in bound.scope.build_units if item.root == "svc"),
-                        build_unit_id="another-unit")))
-        elif flavor == "mapping":
+        if flavor == "mapping":
             source(publication, loc=location(publication, ambiguous=True))
             bound = resolver(publication)
         else:
             identity = publication.ids[".github/workflows/ci.yml"]
     with pytest.raises(ValueError, match="ambiguous|no component ownership|disagrees|unknown"):
         bound.materialize(identity, component_id=COMPONENT)
+
+
+def test_source_in_a_folder_shared_by_projects_binds_to_each_of_them(publication):
+    """Two projects and two build files in one folder must not make its sources unusable."""
+    item = record(publication, EntityKind.SYMBOL, "foreign-build",
+                  {"component_id": COMPONENT, "build_unit_id": "native-main"}, location(publication))
+    foreign = publish(publication, "analysis", "foreign-build", [item], job="job_tree_sitter_ast")
+    bound = resolver(publication)
+    original = next(item for item in bound.scope.build_units if item.root == "svc")
+    bound.scope = replace(
+        bound.scope,
+        components=(*bound.scope.components,
+                    replace(bound.scope.components[0], component_id="component:other", root="svc")),
+        build_units=(*bound.scope.build_units, replace(original, build_unit_id="another-unit")))
+    for component_id in (COMPONENT, "component:other"):
+        value = bound.materialize(publication.ids[PATH], component_id=component_id)
+        assert value["reference"]["component_id"] == component_id
+        assert value["reference"]["build_unit_id"] is None
+        assert bound.resolve(value["reference"], component_id=component_id) == value
+    with pytest.raises(ValueError, match="different or unresolved component"):
+        bound.materialize(publication.ids[PATH], component_id="component:absent")
+    with pytest.raises(ValueError, match="build unit disagrees"):
+        bound.materialize(foreign, component_id=COMPONENT)
 
 
 def test_authentic_unrelated_same_component_reference_resolves_but_does_not_prove_entailment(publication):
@@ -433,8 +450,7 @@ def test_tag_cloud_priorities_and_graph_are_bounded_routing_not_proof(publicatio
                for item in limited["components"])
     assert all(sum(item["component_id"] == component["component_id"] for item in limited["evidence"]) <= 1
                for component in limited["components"])
-    assert "at least" in " ".join(limited["limitations"])
-    assert "omitted" in " ".join(limited["limitations"])
+    assert f"{COMPONENT}: routing cap reached; 1 priority/graph context records omitted" in limited["limitations"]
     source(
         publication,
         path="svc/api/util.py",
@@ -445,6 +461,44 @@ def test_tag_cloud_priorities_and_graph_are_bounded_routing_not_proof(publicatio
     assert f"{COMPONENT}: evidence cap reached; 1 complete recognized subjects omitted" in (
         exact_source_cap["limitations"]
     )
+
+
+def test_loading_opens_each_shard_once_and_builds_the_shard_set_once_per_read(publication, monkeypatch):
+    """A record without an own index is checked in every shard, on each use; the load must not reopen them all."""
+    from appsec_review.indexing import store
+    from appsec_review.retrieval import core as retrieval_core
+    from appsec_review.storage.validation import validation_scope
+
+    records = [record(publication, EntityKind.EVIDENCE_ARTIFACT, f"check-{number}",
+                      {"component_id": COMPONENT, "checks": [{"check_id": f"check-{number}", "status": "PASS"}]})
+               for number in range(3)]
+    publish(publication, "evidence", "checks", records)
+    opened, built, read = {}, [], []
+    keep, build, entities = (
+        retrieval_core.RetrievalCore._keep_pooled, store.ShardSet.__init__, store.ShardSet.entities)
+
+    def count_open(self, pool, key, *args):
+        opened[key] = opened.get(key, 0) + 1
+        return keep(self, pool, key, *args)
+
+    def count_build(*args, **kwargs):
+        built.append(1)
+        build(*args, **kwargs)
+
+    def count_read(*args, **kwargs):
+        read.append(1)
+        return entities(*args, **kwargs)
+
+    monkeypatch.setattr(retrieval_core, "MAX_POOLED_SHARDS_PER_THREAD", 2)
+    monkeypatch.setattr(retrieval_core.RetrievalCore, "_keep_pooled", count_open)
+    monkeypatch.setattr(store.ShardSet, "__init__", count_build)
+    monkeypatch.setattr(store.ShardSet, "entities", count_read)
+    with validation_scope(publication.run_root):
+        result = inputs(publication)
+    assert {item.identity.value for item in records} <= {
+        item["reference"]["source_identity"] for item in result["evidence"]}
+    assert len(opened) > 2 and set(opened.values()) == {1}
+    assert len(built) < len(read) / 2
 
 
 def test_unlocated_graph_scope_is_routing_context_and_not_static_proof(publication):
@@ -545,3 +599,26 @@ def test_redaction_handles_credentials_and_keeps_canonical_names(text, secret, n
     safe, changed = redact(text)
     assert changed and secret not in safe
     assert name in safe
+
+
+def test_copies_of_a_resolver_parse_and_redact_each_text_once(publication, monkeypatch):
+    from appsec_review.owasp_workbench import evidence as module
+    from appsec_review.owasp_workbench.assessment import _clone_part_resolver
+
+    first = resolver(publication)
+    first.prepare()
+    parsed, redacted = [], []
+    for name, seen in (("parse_subjects", parsed), ("redact_source_text", redacted)):
+        original = getattr(module, name)
+        monkeypatch.setattr(module, name, lambda text, *args, _original=original, _seen=seen, **options: (
+            _seen.append(text), _original(text, *args, **options))[1])
+    for cached in (module._redact_short, module._redact_long):
+        cached.cache_clear()
+    copies = [_clone_part_resolver(first) for _ in range(3)]
+    records = [copy.materialize(publication.ids[PATH], component_id=COMPONENT) for copy in copies]
+    assert records[0] == records[1] == records[2]
+    data = (publication.target / PATH).read_bytes()
+    assert len({id(copy._subjects(data, file_sha256(publication.target / PATH), "Python")) for copy in copies}) == 1
+    assert len({id(copy.project_files()) for copy in copies}) == 1
+    assert len(parsed) == 1
+    assert redacted and len(redacted) == len(set(redacted))

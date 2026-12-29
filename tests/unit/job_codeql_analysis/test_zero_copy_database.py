@@ -272,19 +272,13 @@ def test_codeql_runner_make_host_accessible_ignores_erofs(tmp_path: Path, monkey
     fake_scratch.mkdir()
     ro_file.write_bytes(b"abc")
 
-    orig_Path = mod.Path
     orig_chmod = Path.chmod
-
-    def _fake_path(arg: str | Path) -> Path:
-        if str(arg) == "/scratch":
-            return fake_scratch
-        return orig_Path(arg)
 
     def _fake_chmod(self: Path, mode: int, *, follow_symlinks: bool = True) -> None:
         if self == ro_file:
             raise OSError(errno.EROFS, "Read-only file system", str(self))
         orig_chmod(self, mode, follow_symlinks=follow_symlinks)
 
-    monkeypatch.setattr(mod, "Path", _fake_path)
+    monkeypatch.setattr(mod, "SCRATCH_ROOT", fake_scratch)
     monkeypatch.setattr(Path, "chmod", _fake_chmod)
     mod._make_host_accessible()

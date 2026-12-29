@@ -57,7 +57,8 @@ PDF = b"%PDF-1.5\n" + b"synthetic executive report " * 4 + b"\n%%EOF\n"
 EXCERPT = "SECRET_EXCERPT_memcpy(buf, input, length);"
 
 
-def fake_executor(seen: list, *, render_status: int = 0, pdf: bytes | None = PDF, timed_out: bool = False):
+def fake_executor(seen: list, *, render_status: int = 0, pdf: bytes | None = PDF, timed_out: bool = False,
+                  image_id: str = IMAGE_ID):
     """A ContainerExecutor whose docker runner writes a PDF into the scratch mount instead of running an image."""
 
     class FixtureExecutor(ContainerExecutor):
@@ -68,7 +69,7 @@ def fake_executor(seen: list, *, render_status: int = 0, pdf: bytes | None = PDF
         def runner(argv, timeout):
             seen.append(tuple(argv))
             if argv[1:3] == ("image", "inspect"):
-                return CommandOutcome(0, IMAGE_ID.encode(), b"")
+                return CommandOutcome(0, image_id.encode(), b"")
             if "run" in argv:
                 mounts = [argv[i + 1] for i, value in enumerate(argv) if value == "--mount"]
                 spec = next(item for item in mounts if "dst=/scratch" in item)
@@ -110,8 +111,9 @@ def _setup_run(
     max_pdf_bytes: int = 16777216,
     dossier: bool = False,
     verified: dict[str, Any] | None = None,
+    run_id: str = "run-report",
 ) -> SimpleNamespace:
-    root = tmp_path / "run-report"
+    root = tmp_path / run_id
     verified = deepcopy(verified) if verified is not None else verified_document()
     verified["run_id"] = root.name
     for name in verified["inputs"]:
@@ -412,7 +414,7 @@ def test_units_execute_clean_and_gapped_flows_and_claim_every_written_file(
     tex = (fx.root / files["latex"]["path"]).read_text(encoding="utf-8")
     assert "Application security review" in tex and "Synthetic finding 0" in tex
 
-    for art in (item for item in report_job.PRODUCES if not item.optional):
+    for art in report_job.PRODUCES:
         art_dir = fx.root / ATTEMPT / "out" / art.name
         assert art_dir.is_dir() and any(art_dir.iterdir())
 
@@ -444,7 +446,7 @@ def test_units_execute_clean_and_gapped_flows_and_claim_every_written_file(
     gap_dir = fx_gap.root / ATTEMPT / "out/final_report_publications"
     assert not (gap_dir / "final-report.pdf").exists() and (gap_dir / "final-report.tex").is_file()
     assert (gap_dir / "report.log").is_file() and not (gap_dir / "scratch").exists()
-    for art in (item for item in report_job.PRODUCES if not item.optional):
+    for art in report_job.PRODUCES:
         art_dir = fx_gap.root / ATTEMPT / "out" / art.name
         assert art_dir.is_dir() and any(art_dir.iterdir())
 

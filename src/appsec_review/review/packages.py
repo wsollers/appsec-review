@@ -3,7 +3,8 @@
 Lane A: every accepted lead of every family whose normalized reported severity is in the admitted
 list (default critical, high, unknown), and every KEV-listed advisory lead when
 ``admit_kev`` is set, gets exactly one ``finding_lead`` package, including suppressed and
-duplicate leads; each lead records its ``admission_reasons``. Lane B: ranked review units above
+duplicate leads; each lead records its ``admission_reasons``. With ``first_check.check_admitted`` the first check
+may set such a lead aside; its answer is then the residual coverage. Lane B: ranked review units above
 the cutoff get one ``hunt`` package per share of their source, and every lead of the unit is listed with
 the share it points at, in the package's lead menu or, when that is full, in the unit context. Lane A
 leads carry the bounded ``advisory_context``; hunt-menu leads carry the compact ``advisory_summary``;
@@ -31,7 +32,9 @@ A finding-lead neighborhood (``package-neighborhood/3``) is bounded by the lead'
 ``dataflow_path`` facts when it has any (``bound.kind == "dataflow_path"``): flows, sinks, entries
 and the calls between the paths' functions only, plus a composed ``slice`` (``review.slicing``) of the
 path's lines. Without a correlated path it keeps the call-depth neighborhood and names a
-``dataflow_slice`` ``dataflow_path_unavailable`` gap. The manifest counts packages by bound.
+``dataflow_slice`` ``dataflow_path_unavailable`` gap. When the tool observation itself reported path steps,
+the record also carries them, bounded, as ``tool_path`` (``review.tool_paths``): the tool's own path, not a
+``dataflow_path``, and the gap is ``tool_path_unmatched`` instead. The manifest counts packages by bound.
 
 Schema v7 (T-5000) stops embedding unit-wide material in every hunt partition. ``_Assembler.hunts``
 publishes each hunted unit's context entries, source identities and unit-wide retrieval entity ids
@@ -56,10 +59,10 @@ named gap; a membership or integrity failure raises :class:`IntegrityError`.
 from __future__ import annotations
 
 from bisect import bisect_left, bisect_right
-from collections import Counter, defaultdict
+from collections import Counter, OrderedDict, defaultdict
 from contextlib import closing
 import copy
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, fields, replace
 from functools import cached_property, lru_cache
 import hashlib
@@ -87,12 +90,12 @@ from appsec_review.retrieval.model import EntityKind, LogicalIdentity
 from appsec_review.retrieval.observations import REPORTED_SEVERITIES, SEVERITY_ORDER
 from appsec_review.retrieval.short_rows import GRAPH_MISSES
 from appsec_review.review import advisories as advisory_reference
-from appsec_review.review.dispositions import DISPOSITION_RULE, FIRST_PARTY
+from appsec_review.review.dispositions import DISPOSITION_RULE, FIRST_PARTY, UNDECIDED
 from appsec_review.review.fact_summary import SUMMARY_RULE, is_own_declaration, summarize_fact
 from appsec_review.review.identity import sha256_hex
 from appsec_review.review.lead_families import (
     FAMILIES, FAMILY_RULES, FIRST_CHECK_REASONS, FIRST_CHECK_RESIDUALS, SET_ASIDE_BY_GATE, Lead, LeadCollection,
-    collect_leads, lead_manifest_group_key,
+    collect_leads, lead_manifest_group_key, scanner_of,
 )
 from appsec_review.review.memory_context import C_FAMILY_SUFFIXES, MEMORY_CONTEXT_RULE, MemoryContext
 from appsec_review.review.models import (
@@ -104,6 +107,9 @@ from appsec_review.review.neighborhood import (
 )
 from appsec_review.review.ranking import DEFAULT_RANK_WEIGHTS, RankWeights
 from appsec_review.review.references import CweReference
+from appsec_review.review.repeated_patterns import (
+    RESIDUAL as REPEATED_PATTERN_RESIDUAL, grouped_members, reviewed_patterns,
+)
 from appsec_review.review.schemas import (
     MANIFEST_SCHEMA_FILE, UNIT_CONTEXT_SCHEMA_FILE, validate as validate_schema,
 )
@@ -123,6 +129,10 @@ from appsec_review.review.slicing.spans import Header as SpanHeader, function_ex
 from appsec_review.review.source_windows import (
     SourceBudget, SourceText, SourceWindow, UnitSource, UnitWindows, assign as assign_windows, holds_program,
     never_shown,
+)
+from appsec_review.review.tool_paths import (
+    PACKAGE_TIERS, compact_tool_path, merge_tool_paths, omitted_tool_path_gap, reduce_tool_path, tool_path_gap,
+    unread_tool_path_gap,
 )
 from appsec_review.review.units import (
     CUTOFF_REASON, RANK_RULE, ContextEntry, RankedUnit, ReviewUnit, Signal, _priority_score, _unit_key,
@@ -613,23 +623,51 @@ def severity_admission(lead: Lead, settings: PackageSettings) -> list[str]:
 
 
 def admission_reasons(lead: Lead, settings: PackageSettings) -> list[str]:
-    """Why lane A admits ``lead``: reported and/or assessed severity, a KEV listing, the first check, or nothing."""
+    """Why lane A admits ``lead``: reported and/or assessed severity, a KEV listing, the first check, or nothing.
+
+    A lead that was checked although its severity qualifies (``first_check_first``) has both reasons when the check
+    lets it through, and none when it does not.
+    """
     if lead.first_check in SET_ASIDE_BY_GATE:           # the first check keeps what another reason admits
         return []
     reasons = severity_admission(lead, settings)
     if settings.admit_kev and lead.kev_listed is True:
         reasons.append("kev_listed")
-    if lead.first_check in FIRST_CHECK_REASONS:         # only leads the rules above leave out have such a state
+    elif reasons and lead.first_check in FIRST_CHECK_RESIDUALS:
+        return []
+    if lead.first_check in FIRST_CHECK_REASONS:
         reasons.append(FIRST_CHECK_REASONS[lead.first_check])
     if not reasons and settings.exploration_enabled and lead.effective_severity in {"medium", "low"}:
         reasons.append("exploration_reserve")
     return reasons
 
 
+def first_check_first(lead: Lead, settings: PackageSettings, check_admitted: str) -> bool:
+    """Whether ``first_check.check_admitted`` wants ``lead``, which admission takes, checked before its review.
+
+    ``assessed``: the assessed severity alone admits it, and its scanner reported a known severity that does not.
+    ``all``: any reason admits it. A KEV-listed lead always goes to the review directly.
+    """
+    if check_admitted == "none" or lead.kev_listed is True:
+        return False
+    return check_admitted == "all" or (
+        severity_admission(lead, settings) == ["assessed_severity"]
+        and lead.reported_severity not in {"unknown", *settings.admit_severities})
+
+
+def reviewable_leads(collection: LeadCollection) -> list[Lead]:
+    """The leads judged on their own: a repeated pattern (``review/repeated_patterns.py``) counts by representatives."""
+    grouped = grouped_members(collection.repeated_patterns)
+    return [lead for lead in collection.leads if lead.observation_id not in grouped]
+
+
 def admitted_leads(collection: LeadCollection, settings: PackageSettings) -> list[Lead]:
-    urgent = [lead for lead in collection.leads
+    """The lane A leads."""
+    leads = reviewable_leads(collection)
+    urgent = [lead for lead in leads
               if admission_reasons(lead, settings) and admission_reasons(lead, settings) != ["exploration_reserve"]]
-    populations = [sorted((lead for lead in collection.leads if lead.effective_severity == severity
+    populations = [sorted((lead for lead in leads if lead.effective_severity == severity
+                           and lead.first_check not in FIRST_CHECK_RESIDUALS
                            and admission_reasons(lead, settings) == ["exploration_reserve"]),
                           key=lambda lead: lead.observation_id) for severity in ("medium", "low")]
     exploratory = [lead for pair in zip_longest(*populations) for lead in pair if lead is not None]
@@ -743,6 +781,7 @@ def compact_coverage_gaps(gaps: Sequence[ScopeGap], subject: str, tier: int = 0)
 
 MAX_CONTROL_ASSESSMENT_TIER = 4
 MAX_COMPACTED_CONTROL_BYTES = 4096
+MAX_COMPACTED_FAILURES = 8
 OVERSIZED_CONTROL_ASSESSMENT_BYTES = 16_384
 _SCHEMA_ARTIFACT_KEYS = (
     "identity", "name", "path", "workspace_path", "sha256", "build_unit_id", "provenance", "provenance_omitted",
@@ -808,6 +847,15 @@ def _compact_citation_item(item: Any, *, drop_excerpt: bool) -> Any:
     return copied
 
 
+def _around_failures(row: Mapping[str, Any]) -> dict[str, Any]:
+    """The row without its failed answers: each is told on its own, next to the function it is about."""
+    failed = {str(item["obligation_id"]) for item in row["failures"]}
+    return {**row, "message": f"{row['failure_count']} failed answer(s) of this control are told one by one, with their function",
+            "obligations": [item for item in row["obligations"]
+                            if str(item["obligation"]["obligation_id"]) not in failed],
+            "observations": [item for item in row["observations"] if str(item.get("obligation_id")) not in failed]}
+
+
 def compact_control_assessment(assessment: Mapping[str, Any], tier: int) -> dict[str, Any]:
     """Deterministically compact an oversized OWASP ``control_assessment`` to fit byte budgets.
 
@@ -818,6 +866,8 @@ def compact_control_assessment(assessment: Mapping[str, Any], tier: int) -> dict
     """
     if tier <= 0:
         return dict(assessment)
+    if assessment.get("failures"):
+        assessment = {**assessment, "failures": list(assessment["failures"])[:MAX_COMPACTED_FAILURES]}
 
     if tier >= MAX_CONTROL_ASSESSMENT_TIER:
         up = assessment.get("accepted_upstream_manifest") or {}
@@ -831,7 +881,7 @@ def compact_control_assessment(assessment: Mapping[str, Any], tier: int) -> dict
         for obs in (assessment.get("observations") or ())[:1]:
             if isinstance(obs, Mapping):
                 entry: dict[str, Any] = {}
-                for k in ("observation_id", "obligation_id", "kind", "severity"):
+                for k in ("observation_id", "obligation_id", "kind", "severity", "dispute"):
                     if k in obs:
                         entry[k] = obs[k]
                 if "mechanism" in obs and obs["mechanism"] is not None:
@@ -856,12 +906,16 @@ def compact_control_assessment(assessment: Mapping[str, Any], tier: int) -> dict
             "workbench_reference": dict(wb),
         }
         for key in (
-            "control_identity", "component_id", "applicability", "production_eligible", "verified_gap",
-            "execution_completion", "coverage_completeness", "unresolved_evidence", "evidence_truncated",
-            "rule_cwe", "interpretation",
+            "control_identity", "component_id", "applicability", "production_eligible", "verified_gap", "untrusted_input",
+            "failure", "failures", "failure_count", "failures_without_lead", "failures_beyond_fact_bound", "execution_completion", "coverage_completeness", "unresolved_evidence", "evidence_truncated",
+            "rule_cwe", "interpretation", "dispute",
         ):
             if key in assessment:
                 minimal[key] = assessment[key]
+        if "failures" in minimal:
+            minimal["failures"] = minimal["failures"][:MAX_COMPACTED_FAILURES // 2]
+        if "failure" in minimal:
+            minimal["failure"] = {key: value for key, value in minimal["failure"].items() if key != "answers"}
         if "message" in assessment and assessment["message"] is not None:
             minimal["message"] = _clip_control_text(assessment["message"], 240)
         if len(canonical_json(minimal)) > MAX_COMPACTED_CONTROL_BYTES:
@@ -1548,7 +1602,7 @@ class _ScaReachabilityContext:
                 elif kind == "review_signal" and payload.get("signal_kind") == "sca_reachability":
                     rec = (identity, sha, payload)
                     adv_keys = {str(payload.get("advisory_id") or "").strip().upper()}
-                    for cid in payload.get("cve_ids") or ():
+                    for cid in (*(payload.get("cve_ids") or ()), *(payload.get("aliases") or ())):
                         if isinstance(cid, str) and cid.strip():
                             adv_keys.add(cid.strip().upper())
                     adv_keys.discard("")
@@ -1623,7 +1677,7 @@ class _ScaReachabilityContext:
                     continue
                 rec = (str(row["identity"]), sha, res)
                 adv_keys = {str(res.get("advisory") or res.get("advisory_id") or "").strip().upper()}
-                for cid in res.get("cve_ids") or ():
+                for cid in (*(res.get("cve_ids") or ()), *(res.get("aliases") or ())):
                     if isinstance(cid, str) and cid.strip():
                         adv_keys.add(cid.strip().upper())
                 adv_keys.discard("")
@@ -1892,6 +1946,7 @@ def lead_record(lead: Lead, component_id: str, build_unit_id: str | None, *,
         "component_id": component_id, "build_unit_id": build_unit_id,
         "suppression_status": lead.suppression_status if lead.suppression_status in SUPPRESSION_STATES else "unknown",
         "duplicate_of": duplicate, "location_exact": lead.location_exact, "flow_ids": list(lead.flow_ids),
+        **({"reported_flow": True} if lead.reported_flow and not lead.flow_ids else {}),
     }
 
 
@@ -2486,7 +2541,8 @@ class GraphContext:
 
         A lead with correlated (``bridged``/``partial``) ``dataflow_path`` facts is bounded by those paths
         (:meth:`path_neighborhood`); any other lead keeps the call-depth neighborhood and a named
-        ``dataflow_path_unavailable`` gap. The slice itself is composed by the package assembler.
+        ``dataflow_path_unavailable`` gap. The slice itself, and the tool's own reported path of a lead without
+        correlated paths, are added by the package assembler.
         """
         paths = sorted(identity for identity in self.correlated.get(observation_id, ()) if identity in self.facts)
         if self.available and path and line and paths:
@@ -2801,6 +2857,7 @@ _SLICE_UNAVAILABLE_PREFIXES = (GAP_PATH_UNAVAILABLE, GAP_NOT_APPLICABLE, GAP_SOU
                                slice_anchors.GAP_FUNCTION_UNRESOLVED)
 _PRECISION_RANK = {"lexical": 1, "syntax": 2, "compiler": 3, "path": 4}
 MAX_GAP_REASON = 1000
+MAX_CACHED_TOOL_PATHS = 4096       # compact records, about 10 KB each at most
 
 
 def slice_gap(reason: str, subject: str) -> ScopeGap:
@@ -3341,6 +3398,9 @@ class _Assembler:
         self.admitted_ids: frozenset[str] = frozenset(admitted_ids)
         self._source_text_cache: dict[str, tuple[tuple[str, ...], str] | None] = {}
         self.unit_windows: dict[str, UnitWindows] = {}
+        # Compact tool paths of the observations of recently read files, by (shard name, shard id, path).
+        self._tool_paths: OrderedDict[tuple[str, str, str], dict[str, dict[str, Any]]] = OrderedDict()
+        self._source_identities: dict[str, str] | None = None
         self.slice_strategies = load_slice_strategies(settings.slice_strategies)
         if slice_sources is None:
             try:
@@ -3407,9 +3467,11 @@ class _Assembler:
             result = load_control_assessment(scope.run_root, scope.target_snapshot, result, cache=control_cache)
             if not control_evidence_candidate(result):
                 continue
-            cid = str(result.get("component_id"))
+            if result.get("failures") and not result.get("failures_beyond_fact_bound"):
+                result = _around_failures(result)
+            owners = (result.get("failure") or {}).get("components") or [str(result.get("component_id"))]
             resolved = {item["source_identity"] for item in result["evidence"] if item["resolved"]}
-            sources = set()
+            sources: dict[str, str] = {}
             for item in result["obligations"]:
                 if not item["obligation"].get("supported") or not item["obligation"].get("subject_id"):
                     continue
@@ -3420,10 +3482,11 @@ class _Assembler:
                                 and ref.get("source_identity") in resolved):
                             source = scope.source_for(ref.get("locator", {}).get("path"))
                             if source:
-                                sources.add(source.identity)
-            for source_id in sorted(sources):
-                self.control_context[(cid, source_id)].append(context_entry(
-                    row["identity"], "control_context", shard_sha, control_assessment=result))
+                                sources[source.identity] = source.path
+            for source_id, path in sorted(sources.items()):
+                for owner in sorted({owner for cid in owners for owner in scope.review_components(cid, path)}):
+                    self.control_context[(owner, source_id)].append(context_entry(
+                        row["identity"], "control_context", shard_sha, control_assessment=result))
         for shard in scope.producer("security_tagging").shards:
             for row in scope.store.entities((shard,), kinds=("tag_assignment",)):
                 subject = row["payload"].get("subject") or {}
@@ -3572,6 +3635,14 @@ class _Assembler:
         if record["bound"]["kind"] == "dataflow_path":
             record["slice"], slice_gaps = self.lead_slice(record["bound"]["paths"])
             gaps.extend(slice_gap(reason, subject) for reason in slice_gaps)
+        elif lead.reported_flow:
+            gaps = [gap for gap in gaps if not gap.reason.startswith(GAP_PATH_UNAVAILABLE)]
+            tool_path = self.tool_path(lead)
+            if tool_path is not None:
+                record["tool_path"] = tool_path       # its gap depends on the byte budget: ``finding_leads``
+            else:
+                gaps.append(ScopeGap(SLICE_PRODUCER, subject, "unavailable",
+                                     unread_tool_path_gap(record["bound"]["call_depth"])))
         rows, dropped = self.corroboration(lead)
         record["corroboration"] = [row.record() for row in rows]
         record["omitted"]["corroboration"] = dropped
@@ -3609,6 +3680,31 @@ class _Assembler:
                                      "unknown for it, not absent"))
         return record, entries, gaps
 
+    def tool_path(self, lead: Lead) -> dict[str, Any] | None:
+        """The bounded path the lead's own observation reported (``package-tool-path/1``), or None.
+
+        Observations are read one file at a time through the path index, and only their compact paths are kept.
+        """
+        if not lead.path:
+            return None
+        key = (lead.shard_name, lead.shard_id, lead.path)
+        if key not in self._tool_paths:
+            if self._source_identities is None:
+                self._source_identities = {item.path: item.identity for item in self.scope.source_files}
+            shards = self.scope.select(lambda shard: shard["name"] == lead.shard_name
+                                       and str(shard.get("shard_id", "default")) == lead.shard_id)
+            found: dict[str, dict[str, Any]] = {}
+            for row in self.scope.store.entities(shards, kinds=("tool_observation",), paths=[lead.path]):
+                compact = compact_tool_path(row["identity"], scanner_of(row["payload"]), row["payload"],
+                                            self._source_identities)
+                if compact is not None:
+                    found[row["identity"]] = compact
+            self._tool_paths[key] = found
+            while len(self._tool_paths) > 1 and sum(map(len, self._tool_paths.values())) > MAX_CACHED_TOOL_PATHS:
+                self._tool_paths.popitem(last=False)
+        self._tool_paths.move_to_end(key)
+        return self._tool_paths[key].get(lead.observation_id)
+
     def merged_neighborhood(self, built: Sequence[tuple[dict[str, Any], list[ContextEntry], list[ScopeGap]]],
                             members: set[str], subject: str
                             ) -> tuple[dict[str, Any], list[ContextEntry], list[ScopeGap]]:
@@ -3618,9 +3714,13 @@ class _Assembler:
         Rows merge by identity per section and the omitted counts add up. A member with correlated dataflow
         paths makes the merged bound ``dataflow_path`` over the union of the paths, and the slice is then
         recomposed over that union. The anchor keeps its function and chain unless it has none and a member
-        does. Members are menu entries, so they leave the corroboration rows.
+        does. Members are menu entries, so they leave the corroboration rows. The members' own tool paths are
+        kept together, bounded, whatever the merged bound is.
         """
         record, entries, gaps = built[0]
+        tool_path = merge_tool_paths(item[0].get("tool_path") for item in built)
+        if tool_path is not None:
+            record["tool_path"] = tool_path
         entries = list(entries)
         gaps = list(gaps)
         paths_before = list(record["bound"]["paths"])
@@ -4144,6 +4244,8 @@ class _Assembler:
         if unit is not None:
             context.append(context_entry(unit.identity, "build_unit"))
         paths = tuple(dict.fromkeys([*(member.path for member in leads if member.path), *sca_paths]))
+        context.extend(context_entry(item.identity, "component")
+                       for item in self.scope.shared_owners(component_id, paths))
         tags = self.scoped_tags(component_id, sources, paths)
         context.extend(tags)
         routing_tags = self.routing_names(tags, leads)
@@ -4329,6 +4431,8 @@ class _Assembler:
                         section_bytes.update((name, len(canonical_json(neighborhood[name])))
                                              for name in self.NEIGHBORHOOD_TRIM_ORDER)
                     section = self.trim_neighborhood(neighborhood, nb_entries, floor)
+                    if section is None and neighborhood.pop("tool_path", None) is not None:
+                        return True              # the tool's path leaves before the anchor rows do
                     if section is None:
                         section = self.trim_neighborhood(neighborhood, nb_entries)
                         if section is None:
@@ -4367,11 +4471,19 @@ class _Assembler:
             granted = set(json.loads(body)["retrieval"]["entity_ids"]) - members
             return self.lead_context_document(scope_record, paths, everything, gaps, granted)
 
+        full_tool_path, tool_tier = neighborhood.get("tool_path"), 0
         if beyond:
             complete = complete_lists()
         while True:
+            tool_gaps = []
+            if full_tool_path is not None:
+                depth = neighborhood["bound"]["call_depth"]
+                shown = neighborhood.get("tool_path")
+                tool_gaps = [ScopeGap(SLICE_PRODUCER, partition_key, "partial", tool_path_gap(shown, depth)
+                                      if shown is not None else omitted_tool_path_gap(full_tool_path, depth))]
             own_gaps = [
                 *cap_gaps,
+                *tool_gaps,
                 *self.trim_gaps(
                     lead.family, partition_key, trimmed_context, trimmed_rows, breached, control_tier=control_tier,
                     kept_context=len(capped), neighborhood=neighborhood,
@@ -4391,6 +4503,11 @@ class _Assembler:
                 break
             if complete is None:
                 complete = complete_lists()
+                continue
+            # The tool's path shrinks to one source and sink before any other evidence goes.
+            if "tool_path" in neighborhood and tool_tier < len(PACKAGE_TIERS) - 1:
+                tool_tier += 1
+                neighborhood["tool_path"] = reduce_tool_path(full_tool_path, *PACKAGE_TIERS[tool_tier])
                 continue
             # One build action can list the commands of a whole build, so commands go before build and link rows.
             if provenance_commands > 1 or provenance_rows > 1:
@@ -4730,8 +4847,10 @@ class _Assembler:
         menus: list[list] = [[] for _ in shares]
         for item in [] if scanner_blind else all_leads:
             menus[_share_of(item[0], shares)].append(item)
+        grouped = grouped_members(self.collection.repeated_patterns)
         for found in menus:                      # what a package has no room for goes from the end
-            found.sort(key=lambda item: (item[0].observation_id in self.admitted_ids, item[0].duplicate_of is not None,
+            found.sort(key=lambda item: (item[0].observation_id in grouped, item[0].observation_id in self.admitted_ids,
+                                         item[0].duplicate_of is not None,
                                          SEVERITY_ORDER[item[0].reported_severity], item[0].observation_id))
         unit_base_context: Sequence[ContextEntry] = unit.context
         if scanner_blind:
@@ -5122,6 +5241,7 @@ def _merge_operation_signals(
     chunk: Sequence[ReviewUnit],
     merged_leads: Sequence[Lead],
     weights: RankWeights,
+    repeated: Collection[str] = frozenset(),
 ) -> tuple[Signal, ...]:
     merged: list[Signal] = []
     for template in chunk[0].signals:
@@ -5138,7 +5258,7 @@ def _merge_operation_signals(
             if template.value is None:
                 merged.append(template)
             else:
-                merged.append(lead_hints(merged_leads, weights))
+                merged.append(lead_hints(merged_leads, weights, repeated))
         else:
             vals = [
                 sig.value
@@ -5150,7 +5270,8 @@ def _merge_operation_signals(
     return tuple(merged)
 
 
-def _coalesce_operation_chunk(chunk: Sequence[ReviewUnit], settings: PackageSettings) -> ReviewUnit:
+def _coalesce_operation_chunk(chunk: Sequence[ReviewUnit], settings: PackageSettings,
+                              repeated: Collection[str] = frozenset()) -> ReviewUnit:
     if len(chunk) == 1:
         return chunk[0]
     from appsec_review.review.behavior import RULE as BEHAVIOR_RULE
@@ -5193,7 +5314,7 @@ def _coalesce_operation_chunk(chunk: Sequence[ReviewUnit], settings: PackageSett
     merged_ctx = tuple(ctx_by_key[key] for key in sorted(ctx_by_key))
     merged_paths = tuple(dict.fromkeys(path for unit in chunk for path in unit.paths))
     merged_sources = tuple(sorted({sid for unit in chunk for sid in unit.source_ids}))
-    merged_signals = _merge_operation_signals(chunk, merged_leads, settings.rank_weights)
+    merged_signals = _merge_operation_signals(chunk, merged_leads, settings.rank_weights, repeated)
     merged_key = _unit_key(base.component_id, base.trust_boundary_id, base.build_unit_id, merged_op_id)
     return replace(
         base,
@@ -5208,7 +5329,8 @@ def _coalesce_operation_chunk(chunk: Sequence[ReviewUnit], settings: PackageSett
     )
 
 
-def _coalesce_operation_units(units: Sequence[ReviewUnit], settings: PackageSettings) -> list[ReviewUnit]:
+def _coalesce_operation_units(units: Sequence[ReviewUnit], settings: PackageSettings,
+                              repeated: Collection[str] = frozenset()) -> list[ReviewUnit]:
     """Coalesce sibling single-function ``operation-*`` units in the same source file into cohesive Hunt units."""
     if settings.lead_cluster_lines == 0 or settings.max_operations_per_hunt_package <= 1:
         return list(units)
@@ -5251,14 +5373,14 @@ def _coalesce_operation_units(units: Sequence[ReviewUnit], settings: PackageSett
                 len(current_chunk) >= max_ops
                 or len(current_ctx_keys | unit_ctx_keys) > max_ctx
             ):
-                coalesced.append(_coalesce_operation_chunk(current_chunk, settings))
+                coalesced.append(_coalesce_operation_chunk(current_chunk, settings, repeated))
                 current_chunk = [unit]
                 current_ctx_keys = set(unit_ctx_keys)
             else:
                 current_chunk.append(unit)
                 current_ctx_keys |= unit_ctx_keys
         if current_chunk:
-            coalesced.append(_coalesce_operation_chunk(current_chunk, settings))
+            coalesced.append(_coalesce_operation_chunk(current_chunk, settings, repeated))
     coalesced.sort(key=lambda item: item.key)
     return coalesced
 
@@ -5295,11 +5417,12 @@ def rank_hunt_candidates(scope: AcceptedScope, settings: PackageSettings, collec
             context[(entry.role, entry.id)] = entry
         routed_units.append(replace(unit, signals=signals,
                                     context=tuple(context[key] for key in sorted(context))))
-    routed_units = _coalesce_operation_units(routed_units, settings)
+    repeated = frozenset(grouped_members(effective_collection.repeated_patterns))
+    routed_units = _coalesce_operation_units(routed_units, settings, repeated)
     ranked_units = (
         rank_units(routed_units, scanner_blind=True)
         if settings.hunt_scanner_blind
-        else rank_units(routed_units)
+        else rank_units(routed_units, repeated=repeated)
     )
     return HuntCandidates(ranked_units, tuple((*operation_gaps, *model_gaps)), model_identity)
 
@@ -5310,7 +5433,7 @@ def sorted_collection(collection: LeadCollection) -> LeadCollection:
                           collection.gaps, collection.available, collection.correlation_audit,
                           collection.correlation_shards, collection.non_lead_counts,
                           tuple(sorted(collection.excluded, key=lambda item: item.lead.observation_id)),
-                          cert_rules_without_cwe=collection.cert_rules_without_cwe)
+                          collection.repeated_patterns, collection.cert_rules_without_cwe)
 
 
 def assemble_packages(scope: AcceptedScope, settings: PackageSettings | None = None, *,
@@ -5348,6 +5471,30 @@ def assemble_packages(scope: AcceptedScope, settings: PackageSettings | None = N
                  "not reviewed in lane A and reaches lane B only through its unit")
         for lead in collection.leads
         if lead.effective_severity == "unknown" and lead.observation_id not in admitted_ids)
+    reviewed_groups = reviewed_patterns(collection.repeated_patterns, admitted_ids)
+    represented_by = {member: representatives[0]
+                      for pattern, representatives in reviewed_groups for member in pattern.members}
+    # The other sites of a group whose representatives the first check set aside share that answer; no severity rule
+    # leaves them out.
+    set_aside: dict[str, Lead] = {}
+    lead_of = {lead.observation_id: lead for lead in collection.leads}
+    for pattern in collection.repeated_patterns:
+        checked = next((lead_of[lead_id] for lead_id in pattern.representatives
+                        if lead_of[lead_id].first_check in FIRST_CHECK_RESIDUALS), None)
+        members = [lead_id for lead_id in pattern.members if severity_admission(lead_of[lead_id], settings)]
+        if checked is None or not members or not admitted_ids.isdisjoint(pattern.representatives):
+            continue
+        set_aside.update(dict.fromkeys(members, checked))
+        assembler.extra_gaps.append(ScopeGap(
+            "repeated_patterns", pattern.group_id, "partial",
+            f"{pattern.statement}; {pattern.scanner} {pattern.rule_id}: {pattern.shape}; the first check took none of "
+            f"its {len(pattern.representatives)} representative(s) further, and its {len(members)} other site(s) were "
+            "not checked themselves; excluded-leads.json lists every site"))
+    assembler.extra_gaps.extend(
+        ScopeGap("repeated_patterns", pattern.group_id, "partial",
+                 f"{pattern.statement}; {pattern.scanner} {pattern.rule_id}: {pattern.shape}; "
+                 f"{len(representatives)} representative(s) in lane A; excluded-leads.json lists every site")
+        for pattern, representatives in reviewed_groups)
     site_groups = cluster_leads(admitted, assembler.graph.enclosing_functions, settings.lead_cluster_lines,
                                 site=assembler.graph.lead_site)
     consolidated_groups = assembler.consolidate_lead_groups(site_groups)
@@ -5440,6 +5587,7 @@ def assemble_packages(scope: AcceptedScope, settings: PackageSettings | None = N
                                 and lead.kev_listed is True
                                 and lead.reported_severity not in settings.admit_severities) for family in FAMILIES}
     settings_record = {**settings.record(), "scanner_blind": True} if effective_scanner_blind else settings.record()
+    undecided = sum(lead.unlocated_disposition == UNDECIDED for lead in collection.leads)
     document: dict[str, Any] = {
         "schema": MANIFEST_SCHEMA, "assembly_rule": ASSEMBLY_RULE, "package_schema": PACKAGE_SCHEMA,
         "run_id": scope.run_id, "manifest_sha256": scope.manifest_sha256, "target_snapshot": scope.target_snapshot,
@@ -5448,15 +5596,22 @@ def assemble_packages(scope: AcceptedScope, settings: PackageSettings | None = N
             *({"lead_id": lead.observation_id, "effective_severity": lead.effective_severity,
                "reported_severity": lead.reported_severity, "assessed_severity": lead.assessed_value,
                "status": "admitted" if lead.observation_id in admitted_ids else "not_admitted",
-               "reasons": admission_reasons(lead, settings),
+               "reasons": [] if lead.observation_id in set_aside else admission_reasons(lead, settings),
                "residual_coverage": "review_pending" if lead.observation_id in admitted_ids
+               else REPEATED_PATTERN_RESIDUAL if lead.observation_id in represented_by
+               else FIRST_CHECK_RESIDUALS[set_aside[lead.observation_id].first_check]
+               if lead.observation_id in set_aside
                else FIRST_CHECK_RESIDUALS[lead.first_check] if lead.first_check in FIRST_CHECK_RESIDUALS
                else "exploration_reserve_cutoff" if admission_reasons(lead, settings)
                else "unassessed_unknown" if lead.effective_severity == "unknown"
                else "outside_admission_policy",
                **({"package_id": clustered_siblings[lead.observation_id][0],
                    "canonical_lead_id": clustered_siblings[lead.observation_id][1]}
-                  if lead.observation_id in clustered_siblings else {})} for lead in collection.leads),
+                  if lead.observation_id in clustered_siblings else {}),
+               **({"canonical_lead_id": represented_by[lead.observation_id]}
+                  if lead.observation_id in represented_by else {}),
+               **({"canonical_lead_id": set_aside[lead.observation_id].observation_id}
+                  if lead.observation_id in set_aside else {})} for lead in collection.leads),
             # Leads outside the review scope (T-165 dispositions, T-167 stylistic classes): not admitted
             # by scope, with the reason; the observation remains scanner coverage, never a gap.
             *({"lead_id": item.lead.observation_id, "effective_severity": item.lead.effective_severity,
@@ -5485,7 +5640,8 @@ def assemble_packages(scope: AcceptedScope, settings: PackageSettings | None = N
                    **({"cert_rules_without_cwe": dict(collection.cert_rules_without_cwe)}
                       if collection.cert_rules_without_cwe else {}),
                    "dispositions": {"rule": DISPOSITION_RULE, "files": scope.disposition_counts(),
-                                    "leads": {FIRST_PARTY: len(collection.leads),
+                                    "leads": {FIRST_PARTY: len(collection.leads) - undecided,
+                                              **({UNDECIDED: undecided} if undecided else {}),
                                               **collection.exclusion_counts()}},
                    "packages": {"finding_lead": sum(1 for item in packages if item.kind == "finding_lead"),
                                 "hunt": sum(1 for item in packages if item.kind == "hunt")},

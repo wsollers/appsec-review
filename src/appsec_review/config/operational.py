@@ -58,6 +58,8 @@ OPERATIONAL_SETTINGS = (
     OperationalSetting('job_independent_review_club', ('settings', 'deadlines', 'stage_stall_seconds'), category='coverage', value_type='nonnegative_integer'),
     OperationalSetting('job_independent_review_club', ('settings', 'deadlines', 'worker_assignment_timeout_seconds'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_independent_review_club', ('settings', 'models', 'default', 'timeout_seconds'), category='coverage', value_type='positive_integer'),
+    OperationalSetting('job_independent_review_club', ('settings', 'models', 'astra', 'timeout_seconds'), category='coverage', value_type='positive_integer'),
+    OperationalSetting('job_independent_review_club', ('settings', 'models', 'fast', 'timeout_seconds'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_independent_review_club', ('settings', 'teams'), category='execution', value_type='positive_integer_or_auto'),
     OperationalSetting('job_codeql_analysis', ('settings', 'concurrency'), category='execution', value_type='positive_integer'),
     OperationalSetting('job_codeql_analysis', ('settings', 'threads'), category='execution', value_type='positive_integer'),
@@ -65,6 +67,9 @@ OPERATIONAL_SETTINGS = (
     OperationalSetting('job_codeql_analysis', ('settings', 'inventory_timeout_seconds'), category='execution', value_type='positive_integer'),
     OperationalSetting('job_codeql_analysis', ('settings', 'database_timeout_seconds'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_codeql_analysis', ('settings', 'query_timeout_seconds'), category='coverage', value_type='positive_integer'),
+    OperationalSetting('job_codeql_analysis', ('settings', 'minimum_codeql_query_level'), category='coverage', value_type='codeql_query_level'),
+    OperationalSetting('job_codeql_analysis', ('settings', 'csharp_source_fallback'), category='coverage', value_type='boolean'),
+    OperationalSetting('job_codeql_analysis', ('settings', 'csharp_threat_models'), category='coverage', value_type='codeql_threat_models'),
     OperationalSetting('job_codeql_analysis', ('settings', 'export_queries', 'compile_threads'), category='execution', value_type='positive_integer'),
     OperationalSetting('job_codeql_analysis', ('settings', 'export_queries', 'compile_ram_mb'), category='execution', value_type='positive_integer'),
     OperationalSetting('job_codeql_analysis', ('settings', 'export_queries', 'compile_timeout_seconds'), category='execution', value_type='positive_integer'),
@@ -72,6 +77,10 @@ OPERATIONAL_SETTINGS = (
     OperationalSetting('job_project_build', ('settings', 'command_timeout_seconds'), category='execution', value_type='positive_integer'),
     OperationalSetting('job_language_build', ('settings', 'command_timeout_seconds'), category='execution', value_type='positive_integer'),
     OperationalSetting('job_project_build', ('settings', 'image_build_timeout_seconds'), category='execution', value_type='positive_integer'),
+    OperationalSetting('job_project_build', ('settings', 'windows_build_script', 'timeout_seconds'), category='execution', value_type='positive_integer'),
+    OperationalSetting('job_results_repository_push', ('settings', 'timeout_seconds'), category='execution', value_type='positive_integer'),
+    OperationalSetting('job_results_repository_push', ('settings', 'max_files'), category='coverage', value_type='positive_integer'),
+    OperationalSetting('job_results_repository_push', ('settings', 'max_total_bytes'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_review_prioritization', ('settings', 'syntax_metrics_reservation', 'io_slots'), category='execution', value_type='nonnegative_integer'),
     OperationalSetting('job_threat_model_generation', ('settings', 'reservation', 'io_slots'), category='execution', value_type='nonnegative_integer'),
     OperationalSetting(None, ('runtime', 'operation_progress_interval_seconds'), category='execution', value_type='nonnegative_number'),
@@ -101,6 +110,7 @@ OPERATIONAL_SETTINGS = (
     OperationalSetting(None, ('binary_decompilation', 'pids_limit'), category='execution', value_type='positive_integer'),
     OperationalSetting(None, ('binary_decompilation', 'timeout_seconds'), category='coverage', value_type='positive_integer'),
     OperationalSetting(None, ('inventory', 'max_file_bytes'), category='coverage', value_type='positive_integer'),
+    OperationalSetting('job_artifact_security_analysis', ('settings', 'blint_memory'), category='execution', value_type='memory'),
     OperationalSetting('job_artifact_security_analysis', ('settings', 'diagnostic_tail_bytes'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_artifact_security_analysis', ('settings', 'osv_memory'), category='execution', value_type='memory'),
     OperationalSetting('job_artifact_security_analysis', ('settings', 'parser_input_limit_bytes'), category='coverage', value_type='positive_integer'),
@@ -132,24 +142,6 @@ OPERATIONAL_SETTINGS = (
     OperationalSetting('job_cbmc_analysis', ('settings', 'max_trace_value_chars'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_cbmc_analysis', ('settings', 'max_translation_units'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_cbmc_analysis', ('settings', 'total_timeout_seconds'), category='coverage', value_type='positive_integer'),
-    OperationalSetting('job_esbmc_analysis', ('settings', 'command_timeout_seconds'), category='coverage', value_type='positive_integer'),
-    OperationalSetting('job_esbmc_analysis', ('settings', 'max_functions'), category='coverage', value_type='positive_integer'),
-    OperationalSetting('job_esbmc_analysis', ('settings', 'max_instructions'), category='coverage', value_type='positive_integer'),
-    OperationalSetting('job_esbmc_analysis', ('settings', 'max_output_bytes'), category='coverage', value_type='positive_integer'),
-    OperationalSetting('job_esbmc_analysis', ('settings', 'max_properties'), category='coverage', value_type='positive_integer'),
-    OperationalSetting('job_esbmc_analysis', ('settings', 'max_property_summaries'), category='coverage', value_type='positive_integer'),
-    OperationalSetting('job_esbmc_analysis', ('settings', 'max_scopes'), category='coverage', value_type='positive_integer'),
-    OperationalSetting('job_esbmc_analysis', ('settings', 'max_seeds_per_scope'), category='coverage', value_type='positive_integer'),
-    OperationalSetting('job_esbmc_analysis', ('settings', 'max_source_bytes'), category='coverage', value_type='positive_integer'),
-    OperationalSetting('job_esbmc_analysis', ('settings', 'max_source_files'), category='coverage', value_type='positive_integer'),
-    OperationalSetting('job_esbmc_analysis', ('settings', 'max_trace_steps'), category='coverage', value_type='positive_integer'),
-    OperationalSetting('job_esbmc_analysis', ('settings', 'max_trace_value_chars'), category='coverage', value_type='positive_integer'),
-    OperationalSetting('job_esbmc_analysis', ('settings', 'max_translation_units'), category='coverage', value_type='positive_integer'),
-    OperationalSetting('job_esbmc_analysis', ('settings', 'total_timeout_seconds'), category='coverage', value_type='positive_integer'),
-    OperationalSetting('job_esbmc_analysis', ('settings', 'max_proof_runs'), category='coverage', value_type='positive_integer'),
-    OperationalSetting('job_esbmc_analysis', ('settings', 'max_dependencies'), category='coverage', value_type='positive_integer'),
-    OperationalSetting('job_esbmc_analysis', ('settings', 'function_timeout_seconds'), category='coverage', value_type='positive_integer'),
-    OperationalSetting('job_esbmc_analysis', ('settings', 'memory_mib'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_change_context_analysis', ('settings', 'ownership', 'line_attribution_max_file_bytes'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_change_context_analysis', ('settings', 'ownership', 'line_attribution_max_files'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_change_context_analysis', ('settings', 'ranking_top_components'), category='coverage', value_type='positive_integer'),
@@ -190,6 +182,7 @@ OPERATIONAL_SETTINGS = (
     OperationalSetting('job_debug_symbol_indexing', ('settings', 'reader', 'max_output_bytes'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_debug_symbol_indexing', ('settings', 'reader', 'max_records'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_debug_symbol_indexing', ('settings', 'reader', 'max_records_total'), category='coverage', value_type='positive_integer'),
+    OperationalSetting('job_debug_symbol_indexing', ('settings', 'reader', 'memory'), category='execution', value_type='memory'),
     OperationalSetting('job_dependency_intelligence', ('settings', 'command_token_limit'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_dependency_intelligence', ('settings', 'dependency_limit'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_dependency_intelligence', ('settings', 'inference_candidate_bytes'), category='coverage', value_type='positive_integer'),
@@ -249,9 +242,11 @@ OPERATIONAL_SETTINGS = (
     OperationalSetting('job_dossier_publication', ('settings', 'max_source_excerpts'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_dossier_publication', ('settings', 'max_text_chars'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_evidence_collection', ('settings', 'cppcheck_max_files_per_invocation'), category='coverage', value_type='positive_integer'),
+    OperationalSetting('job_evidence_collection', ('settings', 'cppcheck_memory'), category='execution', value_type='memory'),
     OperationalSetting('job_evidence_collection', ('settings', 'max_findings_per_scope'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_evidence_collection', ('settings', 'osv_max_lockfiles_per_invocation'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_evidence_collection', ('settings', 'osv_memory'), category='execution', value_type='memory'),
+    OperationalSetting('job_evidence_collection', ('settings', 'sast_memory'), category='execution', value_type='memory'),
     OperationalSetting('job_evidence_collection', ('settings', 'tool_retries'), category='execution', value_type='nonnegative_integer'),
     OperationalSetting('job_final_publication_gate', ('settings', 'max_packages'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_final_report_publication', ('settings', 'markdown_evidence_ids'), category='coverage', value_type='positive_integer'),
@@ -280,6 +275,7 @@ OPERATIONAL_SETTINGS = (
     OperationalSetting('job_inference_security_review', ('settings', 'first_check', 'admit_true_but_harmless'), category='coverage', value_type='boolean'),
     OperationalSetting('job_inference_security_review', ('settings', 'first_check', 'admit_undecided'), category='coverage', value_type='boolean'),
     OperationalSetting('job_inference_security_review', ('settings', 'first_check', 'batch_size'), category='coverage', value_type='positive_integer'),
+    OperationalSetting('job_inference_security_review', ('settings', 'first_check', 'check_admitted'), category='coverage', value_type='first_check_admitted'),
     OperationalSetting('job_inference_security_review', ('settings', 'first_check', 'enabled'), category='coverage', value_type='boolean'),
     OperationalSetting('job_inference_security_review', ('settings', 'first_check', 'max_context_lines'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_inference_security_review', ('settings', 'first_check', 'max_excerpt_lines'), category='coverage', value_type='positive_integer'),
@@ -298,7 +294,10 @@ OPERATIONAL_SETTINGS = (
     OperationalSetting('job_inference_security_review', ('settings', 'models', 'default', 'max_output_tokens'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_inference_security_review', ('settings', 'models', 'default', 'max_queries'), category='coverage', value_type='nonnegative_integer'),
     OperationalSetting('job_inference_security_review', ('settings', 'models', 'default', 'max_turns'), category='coverage', value_type='positive_integer'),
+    OperationalSetting('job_inference_security_review', ('settings', 'models', 'blue', 'timeout_seconds'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_inference_security_review', ('settings', 'models', 'default', 'timeout_seconds'), category='coverage', value_type='positive_integer'),
+    OperationalSetting('job_inference_security_review', ('settings', 'models', 'fallback', 'timeout_seconds'), category='coverage', value_type='positive_integer'),
+    OperationalSetting('job_inference_security_review', ('settings', 'models', 'strong', 'timeout_seconds'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_inference_security_review', ('settings', 'models', 'first_check', 'max_input_tokens'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_inference_security_review', ('settings', 'models', 'first_check', 'max_output_tokens'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_inference_security_review', ('settings', 'models', 'first_check', 'max_queries'), category='coverage', value_type='nonnegative_integer'),
@@ -527,6 +526,9 @@ OPERATIONAL_SETTINGS = (
     OperationalSetting('job_source_history_analysis', ('settings', 'symbols', 'max_file_bytes'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_source_history_analysis', ('settings', 'symbols', 'max_files'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_source_history_analysis', ('settings', 'symbols', 'max_nodes_per_file'), category='coverage', value_type='positive_integer'),
+    OperationalSetting('job_library_reachability', ('settings', 'max_paths'), category='coverage', value_type='positive_integer'),
+    OperationalSetting('job_library_reachability', ('settings', 'memory_mib'), category='execution', value_type='positive_integer'),
+    OperationalSetting('job_library_reachability', ('settings', 'processes'), category='execution', value_type='positive_integer'),
     OperationalSetting('job_svf_alias_analysis', ('settings', 'andersen_time_limit_seconds'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_svf_alias_analysis', ('settings', 'compile_timeout_seconds'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_svf_alias_analysis', ('settings', 'link_timeout_seconds'), category='coverage', value_type='positive_integer'),
@@ -678,6 +680,24 @@ OPERATIONAL_SETTINGS = (
     OperationalSetting('job_owasp_control_assessment', ('settings', 'max_obligations_per_batch'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_owasp_control_assessment', ('settings', 'high_reasoning_tokens_per_subject'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_owasp_control_assessment', ('settings', 'standard_tokens_per_subject'), category='coverage', value_type='positive_integer'),
+    OperationalSetting('job_owasp_control_assessment', ('settings', 'max_assessor_rounds'), category='coverage', value_type='positive_integer'),
+    OperationalSetting('job_owasp_control_assessment', ('settings', 'cannot_verify_review_share'), category='coverage', value_type='share'),
+    OperationalSetting('job_owasp_control_assessment', ('settings', 'first_pass_profile'), category='coverage', value_type='identifier_or_empty'),
+    OperationalSetting('job_owasp_control_assessment', ('settings', 'control_groups', 'low'), category='coverage', value_type='control_list'),
+    OperationalSetting('job_owasp_control_assessment', ('settings', 'control_groups', 'medium'), category='coverage', value_type='control_list'),
+    OperationalSetting('job_owasp_control_assessment', ('settings', 'control_groups', 'low_effort'), category='coverage', value_type='group_effort'),
+    OperationalSetting('job_owasp_control_assessment', ('settings', 'control_groups', 'medium_effort'), category='coverage', value_type='group_effort'),
+    OperationalSetting('job_owasp_control_assessment', ('settings', 'control_groups', 'high_effort'), category='coverage', value_type='group_effort'),
+    OperationalSetting('job_owasp_control_assessment', ('settings', 'control_groups', 'sample_share'), category='coverage', value_type='share'),
+    OperationalSetting('job_owasp_control_assessment', ('settings', 'control_groups', 'model_profile'), category='coverage', value_type='identifier_or_empty'),
+    OperationalSetting('job_owasp_control_assessment', ('settings', 'models', 'quick', 'enabled'), category='coverage', value_type='boolean'),
+    OperationalSetting('job_owasp_control_assessment', ('settings', 'models', 'quick', 'max_input_tokens'), category='coverage', value_type='positive_integer'),
+    OperationalSetting('job_owasp_control_assessment', ('settings', 'models', 'quick', 'max_output_tokens'), category='coverage', value_type='positive_integer'),
+    OperationalSetting('job_owasp_control_assessment', ('settings', 'models', 'quick', 'model'), category='coverage', value_type='identifier'),
+    OperationalSetting('job_owasp_control_assessment', ('settings', 'models', 'quick', 'provider'), category='coverage', value_type='identifier'),
+    OperationalSetting('job_owasp_control_assessment', ('settings', 'models', 'quick', 'reasoning'), category='coverage', value_type='identifier'),
+    OperationalSetting('job_owasp_control_assessment', ('settings', 'models', 'quick', 'retries'), category='coverage', value_type='nonnegative_integer'),
+    OperationalSetting('job_owasp_control_assessment', ('settings', 'models', 'quick', 'timeout_seconds'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_inference_security_review', ('settings', 'budgets', 'min_requests_per_turn'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_inference_security_review', ('settings', 'budgets', 'max_requests_per_turn'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_inference_security_review', ('settings', 'budgets', 'max_window_lines'), category='coverage', value_type='positive_integer'),
@@ -794,55 +814,6 @@ OPERATIONAL_SETTINGS = (
     OperationalSetting('job_lean_finding_verification', ('settings', 'retry', 'retry_on_timeout'), category='coverage', value_type='boolean'),
     OperationalSetting('job_lean_finding_verification', ('settings', 'retry', 'retry_on_provider_error'), category='coverage', value_type='boolean'),
     OperationalSetting('job_lean_finding_verification', ('settings', 'retry', 'retry_on_invalid_output'), category='coverage', value_type='boolean'),
-    OperationalSetting('job_lean_proposition_freeze', ('settings', 'workers'), category='execution', value_type='positive_integer'),
-    OperationalSetting('job_lean_proposition_freeze', ('settings', 'max_statement_tries'), category='coverage', value_type='positive_integer'),
-    OperationalSetting('job_lean_proposition_freeze', ('settings', 'max_excerpt_lines'), category='coverage', value_type='positive_integer'),
-    OperationalSetting('job_lean_proposition_freeze', ('settings', 'memory'), category='execution', value_type='memory'),
-    OperationalSetting('job_lean_proposition_freeze', ('settings', 'memory_swap'), category='execution', value_type='memory'),
-    OperationalSetting('job_lean_proposition_freeze', ('settings', 'lean_num_threads'), category='execution', value_type='positive_integer'),
-    OperationalSetting('job_lean_proposition_freeze', ('settings', 'lean_memory_mb'), category='execution', value_type='positive_integer'),
-    OperationalSetting('job_lean_proposition_freeze', ('settings', 'lean_max_heartbeats'), category='coverage', value_type='positive_integer'),
-    OperationalSetting('job_lean_proposition_freeze', ('settings', 'models', 'default', 'max_input_tokens'), category='coverage', value_type='positive_integer'),
-    OperationalSetting('job_lean_proposition_freeze', ('settings', 'models', 'default', 'max_output_tokens'), category='coverage', value_type='positive_integer'),
-    OperationalSetting('job_lean_proposition_freeze', ('settings', 'models', 'default', 'max_queries'), category='coverage', value_type='nonnegative_integer'),
-    OperationalSetting('job_lean_proposition_freeze', ('settings', 'models', 'default', 'max_turns'), category='coverage', value_type='positive_integer'),
-    OperationalSetting('job_lean_proposition_freeze', ('settings', 'models', 'default', 'timeout_seconds'), category='coverage', value_type='positive_integer'),
-    OperationalSetting('job_lean_proposition_freeze', ('settings', 'models', 'default', 'thinking_min_output_tokens'), category='coverage', value_type='nonnegative_integer'),
-    OperationalSetting('job_lean_proposition_freeze', ('settings', 'retry', 'max_attempts'), category='coverage', value_type='positive_integer'),
-    OperationalSetting('job_lean_proposition_freeze', ('settings', 'retry', 'retry_on_timeout'), category='coverage', value_type='boolean'),
-    OperationalSetting('job_lean_proposition_freeze', ('settings', 'retry', 'retry_on_provider_error'), category='coverage', value_type='boolean'),
-    OperationalSetting('job_lean_proposition_freeze', ('settings', 'retry', 'retry_on_invalid_output'), category='coverage', value_type='boolean'),
-    OperationalSetting('job_lean_statement_check', ('settings', 'max_source_characters'), category='coverage', value_type='positive_integer'),
-    OperationalSetting('job_lean_statement_check', ('settings', 'parallel_questions'), category='execution', value_type='positive_integer'),
-    OperationalSetting('job_lean_statement_check', ('settings', 'models', 'default', 'max_input_tokens'), category='coverage', value_type='positive_integer'),
-    OperationalSetting('job_lean_statement_check', ('settings', 'models', 'default', 'max_output_tokens'), category='coverage', value_type='positive_integer'),
-    OperationalSetting('job_lean_statement_check', ('settings', 'models', 'default', 'max_queries'), category='coverage', value_type='nonnegative_integer'),
-    OperationalSetting('job_lean_statement_check', ('settings', 'models', 'default', 'max_turns'), category='coverage', value_type='positive_integer'),
-    OperationalSetting('job_lean_statement_check', ('settings', 'models', 'default', 'timeout_seconds'), category='coverage', value_type='positive_integer'),
-    OperationalSetting('job_lean_statement_check', ('settings', 'retry', 'max_attempts'), category='coverage', value_type='positive_integer'),
-    OperationalSetting('job_lean_statement_check', ('settings', 'retry', 'retry_on_timeout'), category='coverage', value_type='boolean'),
-    OperationalSetting('job_lean_statement_check', ('settings', 'retry', 'retry_on_provider_error'), category='coverage', value_type='boolean'),
-    OperationalSetting('job_lean_statement_check', ('settings', 'retry', 'retry_on_invalid_output'), category='coverage', value_type='boolean'),
-    OperationalSetting('job_lean_fact_proof', ('settings', 'workers'), category='execution', value_type='positive_integer'),
-    OperationalSetting('job_lean_fact_proof', ('settings', 'total_seconds'), category='coverage', value_type='positive_integer'),
-    OperationalSetting('job_lean_determination', ('settings', 'workers'), category='execution', value_type='positive_integer'),
-    OperationalSetting('job_lean_determination', ('settings', 'tries_per_function'), category='coverage', value_type='positive_integer'),
-    OperationalSetting('job_lean_determination', ('settings', 'proof_seconds'), category='coverage', value_type='positive_integer'),
-    OperationalSetting('job_lean_determination', ('settings', 'rounds'), category='coverage', value_type='positive_integer'),
-    OperationalSetting('job_lean_determination', ('settings', 'cases'), category='coverage', value_type='positive_integer'),
-    OperationalSetting('job_lean_determination', ('settings', 'seed'), category='coverage', value_type='nonnegative_integer'),
-    OperationalSetting('job_lean_determination', ('settings', 'edits'), category='coverage', value_type='positive_integer'),
-    OperationalSetting('job_lean_determination', ('settings', 'total_seconds'), category='coverage', value_type='positive_integer'),
-    OperationalSetting('job_lean_determination', ('settings', 'models', 'default', 'max_input_tokens'), category='coverage', value_type='positive_integer'),
-    OperationalSetting('job_lean_determination', ('settings', 'models', 'default', 'max_output_tokens'), category='coverage', value_type='positive_integer'),
-    OperationalSetting('job_lean_determination', ('settings', 'models', 'default', 'max_queries'), category='coverage', value_type='nonnegative_integer'),
-    OperationalSetting('job_lean_determination', ('settings', 'models', 'default', 'max_turns'), category='coverage', value_type='positive_integer'),
-    OperationalSetting('job_lean_determination', ('settings', 'models', 'default', 'timeout_seconds'), category='coverage', value_type='positive_integer'),
-    OperationalSetting('job_lean_determination', ('settings', 'models', 'default', 'thinking_min_output_tokens'), category='coverage', value_type='nonnegative_integer'),
-    OperationalSetting('job_lean_determination', ('settings', 'retry', 'max_attempts'), category='coverage', value_type='positive_integer'),
-    OperationalSetting('job_lean_determination', ('settings', 'retry', 'retry_on_timeout'), category='coverage', value_type='boolean'),
-    OperationalSetting('job_lean_determination', ('settings', 'retry', 'retry_on_provider_error'), category='coverage', value_type='boolean'),
-    OperationalSetting('job_lean_determination', ('settings', 'retry', 'retry_on_invalid_output'), category='coverage', value_type='boolean'),
     OperationalSetting('job_tree_sitter_ast', ('settings', 'max_generated_files'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_tree_sitter_ast', ('settings', 'max_generated_total_bytes'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_tree_sitter_ast', ('settings', 'max_cfg_functions_per_file'), category='coverage', value_type='positive_integer'),
@@ -875,7 +846,14 @@ RETIRED_OPERATIONAL_SETTINGS: tuple[OperationalSetting, ...] = (
 )
 
 # Existing operational settings whose default values were newly materialized in resolved_document.
-_IMPLICIT_OPERATIONAL_DEFAULTS: dict[tuple[str, ...], int | float] = {
+_IMPLICIT_OPERATIONAL_DEFAULTS: dict[tuple[str, ...], int | float | str | list[str]] = {
+    ('jobs', 'job_codeql_analysis', 'settings', 'minimum_codeql_query_level'): "HIGH",
+    ('jobs', 'job_codeql_analysis', 'settings', 'csharp_source_fallback'): True,
+    ('jobs', 'job_codeql_analysis', 'settings', 'csharp_threat_models'): ["file"],
+    ('jobs', 'job_artifact_security_analysis', 'settings', 'blint_memory'): "4g",
+    ('jobs', 'job_debug_symbol_indexing', 'settings', 'reader', 'max_dump_bytes'): 2147483648,
+    ('jobs', 'job_debug_symbol_indexing', 'settings', 'reader', 'max_records_total'): 4000000,
+    ('jobs', 'job_debug_symbol_indexing', 'settings', 'reader', 'memory'): "4g",
     ('runtime', 'operation_progress_interval_seconds'): 60.0,
     ('runtime', 'operation_sample_interval_seconds'): 1.0,
     ('jobs', 'job_owasp_control_assessment', 'settings', 'min_requests_per_turn'): 1,
@@ -887,6 +865,9 @@ _IMPLICIT_OPERATIONAL_DEFAULTS: dict[tuple[str, ...], int | float] = {
     ('jobs', 'job_owasp_control_assessment', 'settings', 'max_obligations_per_batch'): 48,
     ('jobs', 'job_owasp_control_assessment', 'settings', 'high_reasoning_tokens_per_subject'): 1250,
     ('jobs', 'job_owasp_control_assessment', 'settings', 'standard_tokens_per_subject'): 250,
+    ('jobs', 'job_owasp_control_assessment', 'settings', 'max_assessor_rounds'): 16,
+    ('jobs', 'job_owasp_control_assessment', 'settings', 'cannot_verify_review_share'): 1.0,
+    ('jobs', 'job_owasp_control_assessment', 'settings', 'first_pass_profile'): '',
     # 0: a run frozen before the stall limit had only the total cap.
     ('jobs', 'job_independent_review_club', 'settings', 'deadlines', 'stage_stall_seconds'): 0,
     ('jobs', 'job_inference_security_review', 'settings', 'budgets', 'stage_stall_seconds'): 0,
@@ -932,8 +913,6 @@ _IMPLICIT_OPERATIONAL_DEFAULTS: dict[tuple[str, ...], int | float] = {
     ('jobs', 'job_artifact_indexing', 'settings', 'max_strings_per_artifact'): 4000,
     ('jobs', 'job_artifact_indexing', 'settings', 'max_symbols_per_artifact'): 10000,
     ('jobs', 'job_cbmc_analysis', 'settings', 'max_proof_runs'): 64,
-    ('jobs', 'job_esbmc_analysis', 'settings', 'max_proof_runs'): 64,
-    ('jobs', 'job_esbmc_analysis', 'settings', 'memory_mib'): 512,
     ('jobs', 'job_evidence_collection', 'settings', 'cppcheck_max_files_per_invocation'): 5000,
     ('jobs', 'job_tree_sitter_ast', 'settings', 'max_generated_files'): 1024,
     ('jobs', 'job_tree_sitter_ast', 'settings', 'max_generated_total_bytes'): 67108864,
@@ -966,6 +945,7 @@ _IMPLICIT_OPERATIONAL_DEFAULTS: dict[tuple[str, ...], int | float] = {
     ('jobs', 'job_inference_security_review', 'settings', 'first_check', 'admit_true_but_harmless'): True,
     ('jobs', 'job_inference_security_review', 'settings', 'first_check', 'admit_not_real'): False,
     ('jobs', 'job_inference_security_review', 'settings', 'first_check', 'outage_fallback_model'): "",
+    ('jobs', 'job_inference_security_review', 'settings', 'first_check', 'check_admitted'): "none",
 }
 
 
@@ -1033,6 +1013,7 @@ def _implicit_section_defaults() -> dict[tuple[str, ...], Mapping[str, Any]]:
             "admit_undecided": True,
             "admit_not_real": False,
             "outage_fallback_model": "",
+            "check_admitted": "none",
             "batch_size": 10,
             "model_profile": "first_check",
             "max_function_lines": 160,
@@ -1054,6 +1035,40 @@ def _implicit_section_defaults() -> dict[tuple[str, ...], Mapping[str, Any]]:
             "timeout_seconds": TimeoutSettings().quick_model_seconds,
             "thinking_min_output_tokens": 4096,
         },
+        # A run without control groups asked every control in full.
+        ("jobs", "job_owasp_control_assessment", "settings", "control_groups"): {
+            "low": [], "medium": [], "low_effort": "full", "medium_effort": "full", "high_effort": "full",
+            "sample_share": 0.1, "model_profile": "",
+        },
+        # The optional cheaper model of the OWASP workbench; a run without it has none.
+        ("jobs", "job_owasp_control_assessment", "settings", "models", "quick"): {
+            "enabled": False,
+            "provider": "claude-cli",
+            "model": "claude-haiku-5-5",
+            "reasoning": "low",
+            "max_input_tokens": 100_000,
+            "max_output_tokens": 8_000,
+            "timeout_seconds": 120,
+            "retries": 1,
+        },
+        # A run frozen before this job existed: the same as the job switched off.
+        ("jobs", "job_library_reachability"): {
+            "name": "library_reachability",
+            "workers": 1,
+            "settings": {
+                "enabled": False,
+                "processes": 8,
+                "memory_mib": 4096,
+                "max_paths": 5,
+                "cache_root": "data/caches/library-reachability",
+                "releases_root": "data/library-releases",
+                "environment": [],
+            },
+            "steps": {
+                "analyse": {"workers": 1, "tasks": {"libraries": {}}},
+                "acceptance": {"workers": 1, "tasks": {"publish_handoff": {}}},
+            },
+        },
     }
 
 
@@ -1062,6 +1077,23 @@ def _valid_operational_value(setting: OperationalSetting, value: Any) -> bool:
         return isinstance(value, str) and re.fullmatch(r"[1-9][0-9]*[mg]", value) is not None
     if setting.value_type == "boolean":
         return type(value) is bool
+    if setting.value_type == "codeql_query_level":
+        from appsec_review.codeql.query_policy import LEVELS
+        return isinstance(value, str) and value.upper() in LEVELS
+    if setting.value_type == "codeql_threat_models":
+        from appsec_review.codeql.query_policy import parse_threat_models
+        try:
+            return parse_threat_models(value) is not None
+        except ValueError:
+            return False
+    if setting.value_type == "first_check_admitted":
+        from appsec_review.review.lead_triage_settings import CHECK_ADMITTED
+        return isinstance(value, str) and value in CHECK_ADMITTED
+    if setting.value_type == "control_list":
+        return isinstance(value, (list, tuple)) and all(isinstance(item, str) and item for item in value)
+    if setting.value_type == "group_effort":
+        from .owasp import GroupEffort
+        return isinstance(value, str) and value in {item.value for item in GroupEffort}
     if setting.value_type == "identifier_or_empty" and value == "":
         return True
     if setting.value_type in {"identifier", "identifier_or_empty"}:
@@ -1082,6 +1114,8 @@ def _valid_operational_value(setting: OperationalSetting, value: Any) -> bool:
         return value == "all" or (type(value) is int and value > 0)
     if setting.value_type == "positive_integer_or_auto":
         return value == "auto" or (type(value) is int and value > 0)
+    if setting.value_type == "share":
+        return type(value) in (int, float) and 0 <= value <= 1
     integral = setting.value_type.endswith("integer")
     numeric = type(value) is int if integral else type(value) in (int, float)
     return numeric and (type(value) is int or math.isfinite(value)) and (
@@ -1097,6 +1131,47 @@ def _canonical(value: Any) -> bytes:
                       ensure_ascii=False, allow_nan=False).encode("utf-8")
 
 
+_CODEQL_WINDOWS_ANALYSIS = ("jobs", "job_codeql_analysis", "settings", "windows_analysis")
+
+
+def _require_windows_analysis(value: Any) -> None:
+    from .codeql import parse_windows_analysis
+    try:
+        parse_windows_analysis(value)
+    except ValueError as exc:
+        raise MaterialConfigurationChange(
+            f"operational setting must be valid: {'.'.join(_CODEQL_WINDOWS_ANALYSIS)}: {exc}") from exc
+
+
+_RISK_EXCEPTIONS = ("risk_exceptions",)
+_DECLARED_ENTRY_POINTS = ("declared_entry_points",)
+# Hashes that pin a data file shipped with the code. A repaired file changes its pin and makes its job run again.
+_ASSET_PINS = (
+    ("jobs", "job_codeql_analysis", "settings", "asset_lock_sha256"),
+    ("jobs", "job_security_tagging", "settings", "taxonomy", "capability_rules_sha256"),
+)
+
+
+def _require_risk_exceptions(value: Any) -> None:
+    from .risk_exceptions import parse_risk_exceptions
+    try:
+        parse_risk_exceptions(value)
+    except ValueError as exc:
+        raise MaterialConfigurationChange(f"operational setting must be valid: {exc}") from exc
+
+
+def _require_declared_entry_points(value: Any) -> None:
+    from .declared_entry_points import parse_declared_entry_points
+    try:
+        parse_declared_entry_points(value)
+    except ValueError as exc:
+        raise MaterialConfigurationChange(f"operational setting must be valid: {exc}") from exc
+
+
+_HOST_LISTS = {_RISK_EXCEPTIONS: _require_risk_exceptions,
+               _DECLARED_ENTRY_POINTS: _require_declared_entry_points}
+
+
 def _development(path: tuple[str, ...]) -> bool:
     """``jobs.<job>.development``: loader-validated, development-profile-only input overrides."""
     return len(path) >= 3 and path[0] == "jobs" and path[2] == "development"
@@ -1108,12 +1183,13 @@ def operational_changes(before: Mapping[str, Any], after: Mapping[str, Any]) -> 
         raise ValueError("resolved configuration must be an object")
     from .development import DEVELOPMENT_PROFILES, parse_job_development, reject_development
     for doc in (before, after):
-        overlay = doc.get("configuration_overlay")
-        if isinstance(overlay, Mapping) and isinstance(overlay.get("document"), Mapping):
-            try:
-                reject_development(overlay["document"], "configuration_overlay")
-            except ValueError as exc:
-                raise MaterialConfigurationChange(str(exc)) from exc
+        for layer_key in ("configuration_overlay", "configuration_exclusions"):
+            layer_meta = doc.get(layer_key)
+            if isinstance(layer_meta, Mapping) and isinstance(layer_meta.get("document"), Mapping):
+                try:
+                    reject_development(layer_meta["document"], layer_key)
+                except ValueError as exc:
+                    raise MaterialConfigurationChange(str(exc)) from exc
     declarations = {setting.resolved_path: setting for setting in OPERATIONAL_SETTINGS}
     source_declarations = {setting.source_path: setting for setting in OPERATIONAL_SETTINGS}
     retired_declarations = {setting.resolved_path: setting for setting in RETIRED_OPERATIONAL_SETTINGS}
@@ -1137,7 +1213,7 @@ def operational_changes(before: Mapping[str, Any], after: Mapping[str, Any]) -> 
     def compare(left: Any, right: Any, path: tuple[str, ...]) -> None:
         if _canonical(left) == _canonical(right):
             return
-        if path in (("configuration_profile",), ("configuration_overlay",)):
+        if path in (("configuration_profile",), ("configuration_overlay",), ("configuration_exclusions",)):
             if not isinstance(left, Mapping) or not isinstance(right, Mapping):
                 material.append(".".join(path))
                 return
@@ -1160,9 +1236,9 @@ def operational_changes(before: Mapping[str, Any], after: Mapping[str, Any]) -> 
                 if key in first and key in second and _canonical(first[key]) == _canonical(second[key]):
                     continue
                 if _development(key):
-                    if path == ("configuration_overlay",):
+                    if path in (("configuration_overlay",), ("configuration_exclusions",)):
                         raise MaterialConfigurationChange(
-                            "development input overrides are not allowed in configuration_overlay")
+                            f"development input overrides are not allowed in {path[0]}")
                     left_jobs = (left.get("document") or {}).get("jobs")
                     right_jobs = (right.get("document") or {}).get("jobs")
                     left_dev = left_jobs.get(key[1], {}).get("development") if isinstance(left_jobs, Mapping) and isinstance(left_jobs.get(key[1]), Mapping) else None
@@ -1177,11 +1253,15 @@ def operational_changes(before: Mapping[str, Any], after: Mapping[str, Any]) -> 
                                 "operational setting must retain " + retired_prof.value_type + ": "
                                 + ".".join((*path, "document", *key)))
                     continue
-                if key == ("jobs", "job_codeql_analysis", "settings", "asset_lock_sha256"):
+                if key in _ASSET_PINS:
                     for present in ([first[key]] if key in first else []) + ([second[key]] if key in second else []):
                         if not isinstance(present, str) or not re.fullmatch(r"[0-9a-f]{64}", present):
                             raise MaterialConfigurationChange(
                                 "operational setting must retain sha256: " + ".".join((*path, "document", *key)))
+                    continue
+                if key[:4] == _CODEQL_WINDOWS_ANALYSIS or (
+                        path == ("configuration_exclusions",) and key[:1] in _HOST_LISTS):
+                    # The effective table is validated and recorded below.
                     continue
                 if (len(key) == 6
                         and key[:4] == ("jobs", "job_codeql_analysis", "settings", "languages")
@@ -1214,11 +1294,24 @@ def operational_changes(before: Mapping[str, Any], after: Mapping[str, Any]) -> 
             changes.append({"job_id": path[1], "path": list(path[2:]), "category": "development",
                             "before": left, "after": right})
             return
-        if path == ("jobs", "job_codeql_analysis", "settings", "asset_lock_sha256"):
+        if path in _ASSET_PINS:
             if (not isinstance(left, str) or not re.fullmatch(r"[0-9a-f]{64}", left)
                     or not isinstance(right, str) or not re.fullmatch(r"[0-9a-f]{64}", right)):
                 raise MaterialConfigurationChange("operational setting must retain sha256: " + ".".join(path))
-            changes.append({"job_id": "job_codeql_analysis", "path": ["settings", "asset_lock_sha256"],
+            changes.append({"job_id": path[1], "path": list(path[2:]),
+                            "category": "coverage", "before": left, "after": right})
+            return
+        if path in _HOST_LISTS:
+            for present in (left, right):
+                if present is not None:
+                    _HOST_LISTS[path](present)
+            changes.append({"job_id": None, "path": list(path), "category": "coverage",
+                            "before": left, "after": right})
+            return
+        if path == _CODEQL_WINDOWS_ANALYSIS:
+            for present in (left, right):
+                _require_windows_analysis(present)
+            changes.append({"job_id": "job_codeql_analysis", "path": ["settings", "windows_analysis"],
                             "category": "coverage", "before": left, "after": right})
             return
         if (len(path) == 6
@@ -1248,8 +1341,10 @@ def operational_changes(before: Mapping[str, Any], after: Mapping[str, Any]) -> 
             for key in sorted(set(left) | set(right)):
                 child_path = (*path, key)
                 if key not in left or key not in right:
-                    if not path and key in ("configuration_profile", "configuration_overlay"):
+                    if not path and key in ("configuration_profile", "configuration_overlay", "configuration_exclusions"):
                         compare(left.get(key, {}), right.get(key, {}), (key,))
+                    elif child_path == _CODEQL_WINDOWS_ANALYSIS or child_path in _HOST_LISTS:
+                        compare(left.get(key), right.get(key), child_path)
                     elif _development(child_path):
                         compare(left.get(key), right.get(key), child_path)
                     elif child_path in _IMPLICIT_OPERATIONAL_DEFAULTS and child_path in declarations:

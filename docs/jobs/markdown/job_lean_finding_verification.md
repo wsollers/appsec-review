@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "review inference and guidance"
 status: "current"
 jobs: ["job_lean_finding_verification"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 
 # job_lean_finding_verification — Visual Architecture & Dataflow Dossier
@@ -192,21 +192,26 @@ flowchart LR
    (`ctx.read_json_inputs(...)`, `ctx.iter_jsonl_inputs(...)`, `ctx.dir_inputs(...)`).
 2. When upstream formalization is `not_applicable`, short-circuit candidate dispatch so `acceptance`
    publishes a schema-valid `not_applicable` summary (`ProducerStatus.NOT_APPLICABLE`) with zero
-   model or container calls. Otherwise, select the confirmed and supported issues of the stream, one per
-   claim and also those without a finding package (`max_candidates = "all"`)
+   model or container calls. `enabled = false` does the same. When the formalization summary is
+   missing, the kernel check is skipped with a gap and the findings are `inconclusive`. Otherwise,
+   select the findings (`max_candidates`, `"all"` by default) deterministically
    and intersect their resolved source paths and line spans against `lean_formalization_coverage`,
    partitioning out-of-scope items (`Excluded`, `Unsupported`, or unmodeled spans) immediately as
-   `unmodeled_scope` (`proof_strength = "NONE"`, `correspondence_status = "UNMODELED"`).
+   `unmodeled_scope` (`proof_strength = "NONE"`, `correspondence_status = "UNMODELED"`). Findings
+   promoted by the independent club and eligible claims of the ledger are included. Modeled findings
+   come first, then those whose spans overlap the modeled lines most closely, then confirmed before
+   other findings, then by claim ID. When a numeric `max_candidates` leaves some out, a gap says how many.
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W0 | `load.select_candidates` | **DET** | `1` / `application` | _none (entry)_ | In-process / undeclared (`T-147`) · [`fault_barrier.py#L226`](../../../src/appsec_review/lean/fault_barrier.py#L226) |
+| W0 | `load.select_candidates` | **DET** | `1` / `application` | _none (entry)_ | In-process / undeclared (`T-147`) · [`fault_barrier.py#L227`](../../../src/appsec_review/lean/fault_barrier.py#L227) |
 
 ### Step 2: `formulate` (1 task)
 
 1. In `formulate.lean_obligations`, iterate over `Partial` modeled candidates selected by `load`
    (or record deterministic fallback state when `enable_model_formulation = false`).
-2. Dispatch `lean_obligation_writer` (bounded to `max_excerpt_lines = 120` and
+   With `enable_model_formulation = false`, modeled findings end as `inconclusive` with a gap.
+2. Dispatch `lean_obligation_writer` (bounded to `max_excerpt_lines = 240` and
    `max_lean_module_bytes = 65536`) under the global `appsec-review/llm-response-contract/1` and
    3-attempt response remediation loop, recording transcripts, validated proposals
    (`appsec-review/lean-obligation-proposal/1`), and candidate `.lean` modules under
@@ -214,17 +219,18 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W1 | `formulate.lean_obligations` | **DET** | `1` / `application` | `load.select_candidates` | In-process / undeclared (`T-147`) · [`fault_barrier.py#L254`](../../../src/appsec_review/lean/fault_barrier.py#L254) |
+| W1 | `formulate.lean_obligations` | **DET** | `1` / `application` | `load.select_candidates` | In-process / undeclared (`T-147`) · [`fault_barrier.py#L255`](../../../src/appsec_review/lean/fault_barrier.py#L255) |
 
 ### Step 3: `check` (1 task)
 
 1. In `check.kernel_verify`, validate each formulated `.lean` obligation deterministically before
    execution: enforce module byte caps, restrict imports to declared target/Mathlib modules, and
-   scan safety theorems against `FORBIDDEN_SAFETY_PROOF_TACTICS` (`native_decide`, `bv_decide`,
-   `sorry`, `admit`, `axiom `).
+   refuse every obligation whose text contains `sorry`, `admit`, `axiom`, `native_decide`,
+   `bv_decide`, `#eval`, `#reduce`, `#print`, `#check`, `IO.`, `System.`, `run_cmd`, `run_elab` or
+   its own `import` line (imports belong in `lean_imports`).
 2. Execute `lake env lean -DwarningAsError=true -M 3072 -T 200000` inside offline `tool-lean`
    (`--network none`, `--read-only`, `--cpus 2`, `LEAN_NUM_THREADS=2`, `--memory 4g`,
-   `--memory-swap 4g`, `command_timeout_seconds = 180`) mounting the sealed `lean_build_cache`
+   `--memory-swap 4g`, `command_timeout_seconds = "quick_tool"`, 300 s) mounting the sealed `lean_build_cache`
    read-only, then replay compiled `.olean` outputs with `leanchecker` (`require_leanchecker = true`)
    and parse `#print axioms <declaration_name>` to reject `sorryAx`, `Lean.ofReduceBool`, and
    `Lean.trustCompiler`.
@@ -236,7 +242,7 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W2 | `check.kernel_verify` | **LLM** | `1` / `application` | `load.select_candidates`, `formulate.lean_obligations` | In-process / undeclared (`T-147`) · [`fault_barrier.py#L294`](../../../src/appsec_review/lean/fault_barrier.py#L294) |
+| W2 | `check.kernel_verify` | **LLM** | `1` / `application` | `load.select_candidates`, `formulate.lean_obligations` | In-process / undeclared (`T-147`) · [`fault_barrier.py#L295`](../../../src/appsec_review/lean/fault_barrier.py#L295) |
 
 ### Step 4: `acceptance` (1 task)
 
@@ -255,7 +261,7 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W3 | `acceptance.publish_handoff` | **SEAL** | `1` / `application` | `load.select_candidates`, `formulate.lean_obligations`, `check.kernel_verify` | In-process / undeclared (`T-147`) · [`fault_barrier.py#L359`](../../../src/appsec_review/lean/fault_barrier.py#L359) |
+| W3 | `acceptance.publish_handoff` | **SEAL** | `1` / `application` | `load.select_candidates`, `formulate.lean_obligations`, `check.kernel_verify` | In-process / undeclared (`T-147`) · [`fault_barrier.py#L361`](../../../src/appsec_review/lean/fault_barrier.py#L361) |
 
 ---
 
@@ -290,7 +296,7 @@ flowchart LR
 | `job_code_graph_index` | `alternate_cpg_index` | `appsec-review/alternate-cpg/1` | `optional` | `gap` |
 | `job_codeql_analysis` | `codeql_predecessor_import` | `appsec-review/codeql-predecessor-import/1` | `optional` | `gap` |
 | `job_codeql_analysis` | `codeql_graph_export` | `appsec-review/codeql-graph-export/1` | `optional` | `gap` |
-| `job_codeql_analysis` | `codeql_observations` | `appsec-review/codeql-sarif-normalizer/3` | `required` | `reject` |
+| `job_codeql_analysis` | `codeql_observations` | `appsec-review/codeql-sarif-normalizer/4` | `required` | `reject` |
 | `job_codeql_analysis` | `codeql_plan_and_summary` | `appsec-review/codeql-analysis-handoff/1` | `required` | `reject` |
 | `job_cpg_analysis` | `cpg_graph_coverage` | `appsec-review/retrieval-index/2` | `required` | `reject` |
 | `job_cpg_analysis` | `cpg_scope_coverage` | `appsec-review/cpp-index-coverage/1` | `optional` | `gap` |
@@ -321,7 +327,7 @@ flowchart LR
 | `job_review_data_indexing` | `cross_domain_links` | `appsec-review/retrieval-index/2` | `required` | `reject` |
 | `job_review_data_indexing` | `precomputed_products` | `appsec-review/retrieval-index/2` | `required` | `reject` |
 | `job_review_data_indexing` | `index_manifest` | `appsec-review/retrieval-manifest/2` | `required` | `reject` |
-| `job_review_data_indexing` | `validation_snapshot` | `appsec-review/validation-snapshot/1` | `optional` | `gap` |
+| `job_review_data_indexing` | `validation_snapshot` | `appsec-review/validation-snapshot/2` | `optional` | `gap` |
 | `job_review_prioritization` | `priority_items` | `appsec-review/retrieval-index/2` | `required` | `reject` |
 | `job_review_prioritization` | `prioritization_documents` | `appsec-review/review-prioritization/1` | `required` | `reject` |
 | `job_security_tagging` | `tag_assignments` | `appsec-review/tag-assignment/1` | `required` | `reject` |
@@ -380,14 +386,15 @@ flowchart LR
 
 | Key | Default Value |
 | --- | --- |
-| `command_timeout_seconds` | `180` |
+| `command_timeout_seconds` | `quick_tool` |
 | `enable_model_formulation` | `true` |
 | `enabled` | `true` |
+| `formulation_workers` | `6` |
 | `lean_max_heartbeats` | `200000` |
 | `lean_memory_mb` | `3072` |
 | `lean_num_threads` | `2` |
-| `max_candidates` | `64` |
-| `max_excerpt_lines` | `120` |
+| `max_candidates` | `all` |
+| `max_excerpt_lines` | `240` |
 | `max_lean_module_bytes` | `65536` |
 | `memory` | `4g` |
 | `memory_swap` | `4g` |
@@ -426,7 +433,7 @@ kills stream `appsec-review/producer-gap/1` records to `gaps.jsonl` and produce
   `EXCERPT_MISMATCH` so downstream consumers never treat an abstract projection proof as source
   refutation.
 - **Unverified or timed-out obligations (`inconclusive`):** Failed tactic elaboration, `sorryAx` or
-  forbidden native-decide axioms, 180s container timeouts, 4 GiB OOM kills, or 3-retry response
+  forbidden native-decide axioms, a container timeout (`command_timeout_seconds`), 4 GiB OOM kills, or 3-retry response
   remediation exhaustion yield `verdict = "inconclusive"` (`proof_strength = "NONE"`) with retained
   cell and container receipts under `out/lean_verification_cells/`.
 
@@ -454,7 +461,8 @@ kills stream `appsec-review/producer-gap/1` records to `gaps.jsonl` and produce
 
 Each execution evaluates all selected candidates in a fresh
 `jobs/job_lean_finding_verification/default/attempt_<NNNN>/` directory without salvaging individual
-cells across attempts, seals `out/` read-only (`chmod a-w`), and atomically flips
+cells across attempts (identical requests can
+[reuse paid answers](../../operations/recovery-repair.md#reusing-paid-answers-after-a-restart)), seals `out/` read-only (`chmod a-w`), and atomically flips
 `current -> attempt_<NNNN>`. `ResumePlanner` reuses `current` when `status.json`,
 `source_fingerprint`, `job_config_sha256`, and upstream `job_inference_security_review` +
 `job_lean_formalization` `current` attempt bindings match. Running

@@ -46,7 +46,7 @@ def _index_fixture(tmp_path, target, binary, debug, export, tool, source="tiny.c
         calls.append(target)
         return extract_symbols(binary_path, debug_path, target=target,
                                settings={**settings, "tools": full_reader_settings["tools"]},
-                               runner=fixture_runner(export))
+                               runner=fixture_runner(export, tmp_path))
 
     result = build_job(extractor=extractor).execute(context)
     assert result["failed_units"] == []
@@ -66,8 +66,8 @@ def _index_fixture(tmp_path, target, binary, debug, export, tool, source="tiny.c
 
 @pytest.mark.parametrize("target,binary,debug,export,tool", [
     ("clang", "tiny.elf", None, "tiny.dwarf.txt", "llvm_dwarfdump"),
-    ("msvc", "tiny.exe", "tiny.pdb", "tiny.pdb.yaml", "llvm_pdbutil"),
-    ("msvc", "msvc-tiny.exe", "msvc-tiny.pdb", "msvc-tiny.pdb.yaml", "llvm_pdbutil"),
+    ("msvc", "tiny.exe", "tiny.pdb", "tiny.pdb", "native_pdb"),
+    ("msvc", "msvc-tiny.exe", "msvc-tiny.pdb", "msvc-tiny.pdb", "native_pdb"),
 ])
 def test_real_formats_flow_through_default_enabled_job_with_telemetry(
         tmp_path, target, binary, debug, export, tool):
@@ -135,8 +135,8 @@ def test_real_formats_flow_through_default_enabled_job_with_telemetry(
 
 @pytest.mark.parametrize("target,binary,debug,export,tool", [
     ("clang", "inline.elf", None, "inline.dwarf.txt", "llvm_dwarfdump"),
-    ("msvc", "inline.exe", "inline.pdb", "inline.pdb.yaml", "llvm_pdbutil"),
-    ("msvc", "msvc-inline.exe", "msvc-inline.pdb", "msvc-inline.pdb.yaml", "llvm_pdbutil"),
+    ("msvc", "inline.exe", "inline.pdb", "inline.pdb", "native_pdb"),
+    ("msvc", "msvc-inline.exe", "msvc-inline.pdb", "msvc-inline.pdb", "native_pdb"),
 ])
 def test_genuine_inline_ranges_survive_publication_and_address_queries(
         tmp_path, target, binary, debug, export, tool):

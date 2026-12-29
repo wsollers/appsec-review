@@ -151,6 +151,7 @@
             "enum": [
               "review_pending",
               "exploration_reserve_cutoff",
+              "repeated_pattern",
               "outside_admission_policy",
               "unassessed_unknown",
               "first_check_true_but_harmless",
@@ -163,13 +164,15 @@
             ]
           },
           "exclusion": {
-            "description": "Only for a lead outside the review scope: its non-first-party disposition (T-165) or stylistic (T-167).",
+            "description": "Only for a lead outside the review scope: its non-first-party disposition (T-165) or stylistic (T-167); a secret scanner hit that shows an ordinary code name (ordinary_code); or a lead under an active risk exception (accepted_risk).",
             "enum": [
               "vendored",
               "sdk",
               "generated",
               "test",
-              "stylistic"
+              "stylistic",
+              "ordinary_code",
+              "accepted_risk"
             ]
           },
           "exclusion_detail": {
@@ -182,7 +185,7 @@
             "pattern": "^finding_lead-[0-9a-f]{64}$"
           },
           "canonical_lead_id": {
-            "description": "Canonical primary lead_id when clustered into a multi-lead finding_lead package.",
+            "description": "Canonical primary lead_id when clustered into a multi-lead finding_lead package, or the first lane A representative of a repeated_pattern lead.",
             "type": "string",
             "minLength": 1
           }
@@ -611,7 +614,7 @@
           }
         },
         "dispositions": {
-          "description": "Accepted source files per disposition, and leads kept in scope (first_party) or excluded per reason (a disposition or stylistic).",
+          "description": "Accepted source files per disposition, and leads kept in scope (first_party, and undecided for a lead without a source path whose origin no evidence decides) or excluded per reason (a disposition or stylistic).",
           "type": "object",
           "additionalProperties": false,
           "required": [

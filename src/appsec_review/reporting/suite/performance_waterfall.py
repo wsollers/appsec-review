@@ -11,6 +11,7 @@ import math
 import re
 from typing import Any
 
+from appsec_review.reporting.revision_display import revision_from_fields
 from appsec_review.reporting.suite._common import (
     PALETTE,
     PIPELINE_STAGES,
@@ -987,9 +988,6 @@ def _normalize_single_run(
     )
 
     raw_repo = str(s1_run.get("target_repo") or s1_run.get("target_root") or s1_run.get("repo") or "")
-    raw_commit = str(s1_run.get("target_commit") or s1_run.get("target_sha") or s1_run.get("commit") or "")
-    if len(raw_commit) >= 32 and all(c in "0123456789abcdefABCDEF" for c in raw_commit):
-        raw_commit = raw_commit[:12]
 
     raw_run_status = (
         s1_run.get("run_status")
@@ -1001,7 +999,7 @@ def _normalize_single_run(
         "run_id": run_id,
         "profile": str(s1_run.get("profile") or s1_run.get("profile_name") or "default"),
         "target_repo": raw_repo,
-        "target_commit": raw_commit,
+        **revision_from_fields(s1_run).report_fields(),
         "run_status": str(raw_run_status).strip().upper(),
         "first_job_started_at": first_iso or str(par_in.get("first_job_started_at") or ""),
         "last_job_finished_at": last_iso or str(par_in.get("last_job_finished_at") or ""),
@@ -2517,10 +2515,11 @@ def render_performance_waterfall_html(bundle: Mapping[str, Any]) -> str:
     wall_sub_html = " &middot; ".join(wall_sub_parts) if wall_sub_parts else f"Job span {esc(_fmt_hms(prim['job_span_s']))}"
 
     target_pill = ""
-    if prim["target_repo"] or prim["target_commit"]:
+    has_revision = prim["target_revision_kind"] != "unknown"
+    if prim["target_repo"] or has_revision:
         t_txt = prim["target_repo"]
-        if prim["target_commit"]:
-            t_txt = f"{t_txt} @ {prim['target_commit']}" if t_txt else prim["target_commit"]
+        if has_revision:
+            t_txt = f"{t_txt} · {prim['target_revision']}" if t_txt else prim["target_revision"]
         target_pill = f'<span class="hpill mono">{esc(t_txt)}</span>'
 
     peer_pill = ""

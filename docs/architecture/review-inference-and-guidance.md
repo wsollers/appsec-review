@@ -4,7 +4,7 @@ kind: "architecture"
 subsystem: "review inference and guidance"
 status: "current"
 jobs: ["job_document_issue_analysis", "job_inference_security_review", "job_owasp_control_assessment", "job_poc_generation", "job_remediation_planning", "job_remediation_validation", "job_review_data_indexing", "job_review_package_assembly", "job_review_prioritization", "job_security_tagging", "job_threat_model_generation"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # Review inference and guidance
 
@@ -125,8 +125,8 @@ their bytes. See [selection and provenance](guidance-procedures.md#selection-and
 Model/provider, reasoning, budgets and execution settings remain in typed central configuration
 and the frozen run, not free-form prompts. Registered worker contracts are not evidence of
 dispatch. The [worker inventory](worker-prompt-contracts.md#dispatch-inventory) distinguishes
-deterministic and dormant roles; notably, the project-build repair helper exists but is not
-called by the current project-build unit path.
+deterministic and dormant roles. The project build job calls its image-repair worker only after a
+failed first build of an isolated native unit.
 
 ### Model turns cannot grant themselves tools
 
@@ -168,8 +168,8 @@ protected bodies and counts omitted presentation items. It is not a second grant
 for source custody and output validation.
 
 The [cell executor](../../src/appsec_review/review/cells.py) owns bounded turns, cumulative
-`transcript_byte_ceiling` enforcement (preventing multi-turn prompt bloat before hitting upstream
-token caps), schema validation, automatic per-thread `worker_scope()` warm `CopilotClient` reuse,
+transcript byte limits (`max_transcript_bytes`; they stop a long conversation from growing into the
+model's token limit), schema validation, automatic per-thread `worker_scope()` warm `CopilotClient` reuse,
 microsecond `JobBudget` lock discipline, retrieval receipts and terminal outcomes. Ordinary unresolved work has explicit gaps, not
 fabricated evidence. Integrity errors block publication. An active
 [first-error controller](../../src/appsec_review/runtime/execution_safety.py) can stop execution
@@ -229,7 +229,9 @@ again, and may include a supported claim without confirming it. An explicitly un
 can yield `not_convened`; a selected failed or missing judge verdict cannot use that route.
 
 Attack-chain composition and challenges (`chain_composer` -> `chain_refuter` ->
-`chain_weakest_link_verifier`) run before sealing the review ledger. Chain-cell
+`chain_weakest_link_verifier`) run before sealing the review ledger. The composer is called only when
+at least two scored claims could form a chain that the accepted native build (or a commissioned
+producer) can connect; otherwise the step ends without a model call. Chain-cell
 accounting is checked independently and excluded from base-review completeness calculation.
 The review publishes supported packages as an unconfirmed verification backlog and confirmed
 packages as remediation intake. `EMPTY` and `DEGRADED` are never clean-target outcomes.
@@ -385,7 +387,7 @@ flowchart TD
   upstream --> private["job_document_issue_analysis: private candidates + provisional navigation"]
   upstream --> packages["job_inference_security_review: Lane A & Lane B packages"]
   private -->|"late source-scoped navigation, not findings"| packages
-  cbmc["job_esbmc_analysis / job_cbmc_analysis (opt-in): conditional exact-seed results"] --> packages
+  cbmc["job_cbmc_analysis: conditional exact-seed results"] --> packages
   registry["Registry + typed config + evidence-and-graph-querying skill"] --> bundle["Verified immutable guidance bundle"]
   bundle --> cells["Parallel lead/hunt cells; one round by default"]
   packages --> cells

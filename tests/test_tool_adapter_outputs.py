@@ -162,6 +162,23 @@ def test_evidence_blint_invocation_and_parser_match_blint_340(tmp_path: Path) ->
                       "coverage_gap": "blint produced no per-binary analysis report for the selected binaries"}]
 
 
+def test_oversized_blint_metadata_is_a_named_gap_and_keeps_everything_else(tmp_path: Path, monkeypatch) -> None:
+    _blint_reports(tmp_path)
+    normal = (tmp_path / "case083-metadata.json").stat().st_size
+    monkeypatch.setattr(blint_report, "MAX_METADATA_BYTES", normal)
+    (tmp_path / "large.exe-metadata.json").write_text(
+        json.dumps({**BLINT_METADATA, "exceptions": ["x" * normal]}), encoding="utf-8")
+    adapter = adapter_registry()["tool-blint"]
+    adapter.collector(tmp_path)
+    payload = (tmp_path / "blint-report.json").read_bytes()
+    assert [item["report"] for item in json.loads(payload)["analyzed"]] == ["case083-metadata.json"]
+    records = adapter.parse(payload)
+    assert [item["rule_id"] for item in records if not item.get("gap_only")] == [
+        "CHECK_NX", "CHECK_PIE", "CHECK_ABI_FLOOR"]
+    gap, = (item["coverage_gap"] for item in records if item.get("gap_only"))
+    assert "large.exe" in gap and "exceeds" in gap
+
+
 def test_blint_artifact_support_is_native_binaries_only() -> None:
     items = [("elf", "a", "elf"), ("jar", "b.jar", "jvm-archive"), ("class", "C.class", "jvm-class"),
              ("wheel", "c.whl", "python-wheel"), ("ar", "libx.a", "ar-archive")]

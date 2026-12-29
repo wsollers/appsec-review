@@ -4,7 +4,7 @@ kind: "process"
 subsystem: "testing and operations"
 status: "current"
 jobs: []
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # System review: the orchestrator prompt and component map
 
@@ -113,11 +113,11 @@ paths are under `src/appsec_review/` unless they start with another top-level di
 - **Code:** `runtime/`, `interchange.py`, `storage/`, `provenance.py`, `jobs/completion_contracts.py`,
   `jobs/engine_contracts.py`, `jobs/accepted_review.py`, `jobs/bound_artifacts.py`,
   `jobs/cataloging.py`.
-- **Jobs:** none of its own; it is the layer beneath all 65 registered jobs.
+- **Jobs:** none of its own; it is the layer beneath all 55 registered jobs.
 - **Docs:** `docs/architecture/job-interchange.md`, `job-input-contracts.md`,
   `job-consumer-read-paths.md`, `docs/operations/recovery-repair.md`.
-- **Look for:** places a job can bypass `runtime.consume.accepted_upstream` or read another
-  job's `latest.json`; drift between availability, supply, read and citation; free-text gaps or
+- **Look for:** places a job reads another job's files without declaring them in `consumes`, or reads an
+  `attempt_*` directory instead of `current`; drift between availability, supply, read and citation; free-text gaps or
   non-`ProducerStatus` terminal words; resume and invalidation holes (an input changes and a
   downstream job is wrongly reused); non-atomic publication; lock and concurrency hazards;
   contract machinery that no job uses.
@@ -192,8 +192,7 @@ paths are under `src/appsec_review/` unless they start with another top-level di
   `container_runtime/raw_traces.py`, `containers/build-capture/`, `containers/buildenv/`,
   `deploy/windows/`.
 - **Jobs:** `job_project_build`, `job_language_build`, `job_build_iteration`,
-  `job_sanitizer_build`, `job_artifact_indexing`. Also confirm the status of
-  `jobs/job_wasm_build/`, which exists as a directory but is not in the registered-jobs table.
+  `job_sanitizer_build`, `job_artifact_indexing`.
 - **Docs:** `docs/architecture/build-environments-and-execution-capture.md`,
   `build-topology-and-iterations.md`, `native-build-output-discovery.md`,
   `docs/operations/project-build.md`, `language-build.md`, `sanitizer-build.md`,
@@ -226,8 +225,7 @@ paths are under `src/appsec_review/` unless they start with another top-level di
 - **Code:** `binary_decompilation/`, `debug_symbols/`, `blint_report.py`, `jobs/cpp_seeded.py`,
   `graph/svf_crosscheck.py`, `retrieval/debug_symbols.py`, `retrieval/debug_symbol_index.py`,
   `containers/analysis/`.
-- **Jobs:** `job_cpp_compiled_analysis`, `job_clang_static_analysis`, `job_cbmc_analysis`,
-  `job_esbmc_analysis`, `job_svf_alias_analysis`,
+- **Jobs:** `job_cpp_compiled_analysis`, `job_clang_static_analysis`, `job_cbmc_analysis`, `job_svf_alias_analysis`,
   `job_debug_symbol_indexing`, `job_binary_evidence_indexing`,
   `job_artifact_security_analysis`, `job_post_build_security_assessment`.
 - **Docs:** `docs/architecture/clang-static-analysis.md`, `svf-alias-producer.md`,
@@ -298,12 +296,13 @@ paths are under `src/appsec_review/` unless they start with another top-level di
   and deployment facts about the target.
 - **Code:** `owasp_workbench/`, `threat_model/`, `deployment/`, `mcp/owasp.py`,
   `config/owasp.py`.
-- **Jobs:** `job_owasp_control_assessment`, `job_threat_model_generation` (default disabled).
+- **Jobs:** `job_owasp_control_assessment`, `job_threat_model_generation`,
+  `job_threat_model_report`.
 - **Docs:** `docs/architecture/owasp-control-workbench.md`,
   `dfd-and-threat-model-generation.md`, `docs/operations/owasp-control-assessment.md`,
   `threat-model-generation.md`, `docs/deployment-inventory.md`.
 - **Look for:** whether control and threat output changes what the review hunts for or is only
-  an artifact; why threat-model generation is disabled and what enabling it needs; controls
+  an artifact; controls
   marked satisfied on weak evidence; deployment, listener and trust-boundary facts the review
   needs and nothing produces.
 
@@ -329,7 +328,9 @@ paths are under `src/appsec_review/` unless they start with another top-level di
   `teams.py`, `claims.py`, `ledger.py`, `adjudication.py`, `judge.py`, `admission.py`,
   `independence.py`, `red_discovery.py`, `evidence.py`, `obligations.py`, `attack_chains.py`,
   `scoring/`.
-- **Jobs:** `job_inference_security_review`.
+- **Jobs:** `job_inference_security_review`, `job_independent_review_club`,
+  `job_source_only_judgment`, `job_lean_formalization`, `job_lean_finding_verification` (code
+  shared by the Lean jobs: `lean/`).
 - **Docs:** `docs/architecture/inference-security-review.md`, `review-protocol-v2.md`,
   `review-judge-and-poc.md`, `red-discovery-output.md`,
   `docs/operations/inference-security-review.md`,
@@ -359,7 +360,8 @@ paths are under `src/appsec_review/` unless they start with another top-level di
 - **Purpose:** the final gate, dossiers, the final report, OpenVEX export and rendering.
 - **Code:** `reporting/`, `media_assets.py`, `containers/report/`, `scripts/render-report.*`.
 - **Jobs:** `job_final_publication_gate`, `job_dossier_publication`,
-  `job_final_report_publication`, `job_openvex_export`.
+  `job_final_report_publication`, `job_openvex_export`, `job_detailed_finding_report`,
+  `job_results_repository_push` (shipped disabled).
 - **Docs:** `docs/operations/final-report.md`, `dossier-publication.md`, `report-rendering.md`,
   `openvex-export.md`, `docs/architecture/dossier-data-inventory.md`, `openvex-export.md`.
 - **Look for:** whether a reader can check a finding line by line from the report alone; gaps
@@ -412,7 +414,7 @@ Each brief contains, in this order:
 3. That component's block from section 4, verbatim, and the ids and one-line purposes of the
    components it borders, so it can name seams without reviewing the neighbours.
 4. The reading order: `AGENTS.md`; the component's docs; then the code. For each job: `job.py`,
-   `datasets.py`, every step module, its `[jobs.<job_id>]` table in `appsec-review.toml`, its
+   its artifacts in `jobs/artifacts.py`, every step module, its `[jobs.<job_id>]` table in `appsec-review.toml`, its
    entry in `tests/job-test-map.json`, and one representative test file.
 5. The questions in "The lenses" below.
 6. The output format in section 6, verbatim, and the path to write it to (section 8).

@@ -106,15 +106,6 @@
       "acceptance": [],
       "live": []
     },
-    "job_esbmc_analysis": {
-      "unit": [
-        "tests/unit/job_esbmc_analysis/test_esbmc_analysis.py",
-        "tests/unit/job_esbmc_analysis/test_esbmc_switch.py"
-      ],
-      "integration": [],
-      "acceptance": [],
-      "live": []
-    },
     "job_change_context_analysis": {
       "unit": [
         "tests/unit/job_change_context_analysis/test_regressions.py",
@@ -306,6 +297,7 @@
     },
     "job_dependency_intelligence": {
       "unit": [
+        "tests/unit/job_dependency_intelligence/test_archive_components.py",
         "tests/unit/job_dependency_intelligence/test_coordinate_consumers.py",
         "tests/unit/job_dependency_intelligence/test_publication_contract.py",
         "tests/unit/job_dependency_intelligence/test_contract.py",
@@ -333,12 +325,7 @@
     "job_detailed_finding_report": {
       "unit": [
         "tests/unit/job_detailed_finding_report/test_contract_and_settings.py",
-        "tests/unit/job_detailed_finding_report/test_detailed_finding_report.py",
-        "tests/unit/job_detailed_finding_report/test_lean_decisions.py",
-        "tests/unit/lean_determination/test_decision_report.py",
-        "tests/unit/lean_determination/test_determination_times.py",
-        "tests/unit/lean_determination/test_library_advisories.py",
-        "tests/unit/lean_determination/test_nothing_judged.py"
+        "tests/unit/job_detailed_finding_report/test_detailed_finding_report.py"
       ],
       "integration": [],
       "acceptance": [],
@@ -422,12 +409,7 @@
         "tests/unit/job_final_report_publication/test_contract_and_settings.py",
         "tests/unit/job_final_report_publication/test_job_units.py",
         "tests/unit/job_final_report_publication/test_report_and_render.py",
-        "tests/unit/job_final_report_publication/test_report_custody.py",
-        "tests/unit/job_final_report_publication/test_lean_decisions.py",
-        "tests/unit/lean_determination/test_decision_report.py",
-        "tests/unit/lean_determination/test_determination_times.py",
-        "tests/unit/lean_determination/test_library_advisories.py",
-        "tests/unit/lean_determination/test_nothing_judged.py"
+        "tests/unit/job_final_report_publication/test_report_custody.py"
       ],
       "integration": [],
       "acceptance": [
@@ -593,128 +575,27 @@
       "acceptance": [],
       "live": []
     },
-    "job_lean_claim_intake": {
-      "unit": [
-        "tests/unit/job_lean_claim_intake/test_claim_intake.py",
-        "tests/unit/job_lean_claim_intake/test_scan_source.py",
-        "tests/unit/lean_determination/test_continuity.py",
-        "tests/unit/lean_determination/test_source_search.py"
-      ],
-      "integration": [],
-      "acceptance": [],
-      "live": []
-    },
-    "job_lean_history": {
-      "unit": [
-        "tests/unit/job_lean_history/test_history.py"
-      ],
-      "integration": [],
-      "acceptance": [],
-      "live": []
-    },
-    "job_lean_model_generation": {
-      "unit": [
-        "tests/unit/job_lean_model_generation/test_boundary.py",
-        "tests/unit/job_lean_model_generation/test_contract.py",
-        "tests/unit/job_lean_model_generation/test_job.py",
-        "tests/unit/job_lean_model_generation/test_other_projects.py",
-        "tests/unit/job_lean_model_generation/test_project.py"
-      ],
-      "integration": [],
-      "acceptance": [],
-      "live": []
-    },
-    "job_lean_correspondence": {
-      "unit": [
-        "tests/unit/job_lean_correspondence/test_comparing.py",
-        "tests/unit/job_lean_correspondence/test_contract.py",
-        "tests/unit/job_lean_correspondence/test_correspond.py",
-        "tests/unit/job_lean_correspondence/test_described.py",
-        "tests/unit/job_lean_correspondence/test_job.py",
-        "tests/unit/job_lean_correspondence/test_shared.py"
-      ],
-      "integration": [],
-      "acceptance": [],
-      "live": []
-    },
-    "job_lean_statement_check": {
-      "unit": [
-        "tests/unit/job_lean_statement_check/test_answers.py",
-        "tests/unit/job_lean_statement_check/test_command.py",
-        "tests/unit/job_lean_statement_check/test_compiled_versions.py",
-        "tests/unit/job_lean_statement_check/test_contract.py",
-        "tests/unit/job_lean_statement_check/test_job.py",
-        "tests/unit/job_lean_statement_check/test_job_gaps.py",
-        "tests/unit/job_lean_statement_check/test_missing_functions.py",
-        "tests/unit/job_lean_statement_check/test_questions.py",
-        "tests/unit/job_lean_statement_check/test_reported_inputs.py",
-        "tests/unit/job_lean_statement_check/test_shared_facts.py",
-        "tests/unit/job_lean_statement_check/test_signatures.py",
-        "tests/unit/job_lean_statement_check/test_thread_sources.py"
-      ],
-      "integration": [],
-      "acceptance": [],
-      "live": []
-    },
-    "job_lean_coverage_indexing": {
-      "unit": [
-        "tests/unit/job_lean_coverage_indexing/test_access.py",
-        "tests/unit/job_lean_coverage_indexing/test_decisions.py",
-        "tests/unit/job_lean_coverage_indexing/test_index.py",
-        "tests/unit/job_lean_coverage_indexing/test_invisible.py",
-        "tests/unit/job_lean_coverage_indexing/test_placement.py",
-        "tests/unit/job_lean_coverage_indexing/test_readers.py",
-        "tests/unit/job_lean_coverage_indexing/test_saved_run.py"
-      ],
-      "integration": [],
-      "acceptance": [],
-      "live": []
-    },
-    "job_lean_determination": {
-      "unit": [
-        "tests/unit/job_lean_determination/test_contract.py",
-        "tests/unit/job_lean_determination/test_facts.py",
-        "tests/unit/job_lean_determination/test_job.py",
-        "tests/unit/job_lean_determination/test_measure.py",
-        "tests/unit/job_lean_determination/test_pieces.py",
-        "tests/unit/job_lean_determination/test_proving.py",
-        "tests/unit/job_lean_determination/test_rounds.py",
-        "tests/unit/job_lean_determination/test_shared_facts.py",
-        "tests/unit/job_lean_determination/test_two_jobs.py"
-      ],
-      "integration": [],
-      "acceptance": [],
-      "live": []
-    },
-    "job_lean_fact_proof": {
-      "unit": [
-        "tests/unit/job_lean_determination/test_contract.py",
-        "tests/unit/job_lean_determination/test_facts.py",
-        "tests/unit/job_lean_determination/test_shared_facts.py",
-        "tests/unit/job_lean_determination/test_two_jobs.py"
-      ],
-      "integration": [],
-      "acceptance": [],
-      "live": []
-    },
-    "job_lean_round_record": {
-      "unit": [
-        "tests/unit/job_lean_round_record/test_after_determination.py",
-        "tests/unit/job_lean_round_record/test_contract.py",
-        "tests/unit/job_lean_round_record/test_job.py",
-        "tests/unit/job_lean_round_record/test_records.py",
-        "tests/unit/lean_determination/test_run_record.py",
-        "tests/unit/lean_determination/test_uncovered_claims.py"
-      ],
-      "integration": [],
-      "acceptance": [],
-      "live": []
-    },
     "job_lean_formalization": {
       "unit": [
         "tests/unit/job_lean_formalization/test_lean_formalization.py",
         "tests/unit/job_lean_formalization/test_fault_containment.py",
         "tests/unit/lean/test_lean_container_contract.py"
+      ],
+      "integration": [],
+      "acceptance": [],
+      "live": []
+    },
+    "job_library_reachability": {
+      "unit": [
+        "tests/unit/job_library_reachability/test_consumers.py",
+        "tests/unit/job_library_reachability/test_job.py",
+        "tests/unit/test_library_fix_commits.py",
+        "tests/unit/test_library_reachability.py",
+        "tests/unit/test_library_reachability_evidence.py",
+        "tests/unit/test_library_reachability_fixes.py",
+        "tests/unit/test_library_reachability_rules.py",
+        "tests/unit/test_library_reachability_walk.py",
+        "tests/unit/test_library_reachability_workers.py"
       ],
       "integration": [],
       "acceptance": [],
@@ -906,6 +787,14 @@
       "acceptance": [
         "tests/test_remediation_jobs.py::test_real_runner_publishes_build_checked_without_changing_original_state_or_shipment"
       ],
+      "live": []
+    },
+    "job_results_repository_push": {
+      "unit": [
+        "tests/unit/job_results_repository_push/test_job.py"
+      ],
+      "integration": [],
+      "acceptance": [],
       "live": []
     },
     "job_review_data_indexing": {
@@ -1218,18 +1107,6 @@
       "live": [
         "tests/integration/test_tree_sitter_ast_live.py"
       ]
-    },
-    "job_lean_proposition_freeze": {
-      "unit": [
-        "tests/unit/job_lean_proposition_freeze/test_contract.py",
-        "tests/unit/job_lean_proposition_freeze/test_rounds.py",
-        "tests/unit/job_lean_proposition_freeze/test_statements.py"
-      ],
-      "integration": [
-        "tests/integration/job_lean_proposition_freeze/test_freeze_in_container.py"
-      ],
-      "acceptance": [],
-      "live": []
     }
   },
   "common_contracts": {
@@ -1400,6 +1277,7 @@
         "job_image_pin_verification",
         "job_inference_security_review",
         "job_language_build",
+        "job_library_reachability",
         "job_model_connectivity",
         "job_openvex_export",
         "job_owasp_control_assessment",
@@ -1472,6 +1350,7 @@
         "job_image_pin_verification",
         "job_inference_security_review",
         "job_language_build",
+        "job_library_reachability",
         "job_model_connectivity",
         "job_openvex_export",
         "job_owasp_control_assessment",

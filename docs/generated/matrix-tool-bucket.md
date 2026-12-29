@@ -4,7 +4,7 @@ kind: "generated"
 subsystem: "runtime interchange"
 status: "current"
 jobs: []
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 
 <!-- generated from: appsec-review.toml, containers/catalog.toml, pipeline/guidance/registry.json, tests/job-test-map.json, src/appsec_review/runtime/registry.py, src/appsec_review/runtime/contracts.py, src/appsec_review/runtime/artifacts.py, src/appsec_review/jobs/artifacts.py, src/appsec_review/guidance/workers.py, src/appsec_review/mcp/schema.py, src/appsec_review/orchestration/topology.py, src/appsec_review/orchestration/dagster/adapter.py, docs/intelligence-buckets.json, src/appsec_review/tool_inputs.py, src/appsec_review/jobs/cataloging.py, src/appsec_review/review/capability.py by scripts/generate-docs.py; do not edit -->
@@ -25,7 +25,6 @@ Bindings are source declarations, not observed launches. Input compatibility is 
 | `tool-clangd-indexer` | `symbols_and_calls` | Undeclared; see gap<br>Undeclared; see gap | Undeclared; see gap | enabled | [T-147](../TODO.md), [T-157](../TODO.md) |
 | `tool-cppcheck` | `scanner_observations` | `job_evidence_collection`<br>`job_evidence_collection.source_sast.cppcheck_scan` | `C`, `C++`, `C/C++` | enabled | None |
 | `tool-cve-bin-tool` | `dependencies_and_advisories` | Undeclared; see gap<br>Undeclared; see gap | Not applicable (source-backed) | enabled | [T-147](../TODO.md) |
-| `tool-esbmc` | `scanner_observations` | Undeclared; see gap<br>Undeclared; see gap | Undeclared; see gap | enabled | [T-147](../TODO.md), [T-157](../TODO.md) |
 | `tool-exe-viewer` | `artifacts_and_binary` | Undeclared; see gap<br>Undeclared; see gap | Undeclared; see gap | enabled | [T-147](../TODO.md), [T-157](../TODO.md) |
 | `tool-ghidra` | `artifacts_and_binary` | Undeclared; see gap<br>Undeclared; see gap | Undeclared; see gap | enabled | [T-147](../TODO.md), [T-157](../TODO.md) |
 | `tool-git` | `history` | Undeclared; see gap<br>Undeclared; see gap | Undeclared; see gap | enabled | [T-147](../TODO.md), [T-157](../TODO.md) |
@@ -35,11 +34,9 @@ Bindings are source declarations, not observed launches. Input compatibility is 
 | `tool-hadolint` | `scanner_observations` | `job_evidence_collection`<br>`job_evidence_collection.configuration.hadolint_scan` | Undeclared; see gap | enabled | [T-157](../TODO.md) |
 | `tool-infer` | `scanner_observations` | Undeclared; see gap<br>Undeclared; see gap | Undeclared; see gap | enabled | [T-147](../TODO.md), [T-157](../TODO.md) |
 | `tool-joern` | `dataflow` | Undeclared; see gap<br>Undeclared; see gap | Undeclared; see gap | enabled | [T-147](../TODO.md), [T-157](../TODO.md) |
-| `tool-klee` | `scanner_observations` | Undeclared; see gap<br>Undeclared; see gap | Undeclared; see gap | enabled | [T-147](../TODO.md), [T-157](../TODO.md) |
 | `tool-lean` | `review_products` | Undeclared; see gap<br>Undeclared; see gap | Undeclared; see gap | enabled | [T-147](../TODO.md), [T-157](../TODO.md) |
 | `tool-mobsfscan` | `scanner_observations` | `job_evidence_collection`<br>`job_evidence_collection.source_sast.mobsfscan_scan` | `Java`, `Kotlin`, `Swift` | enabled | None |
 | `tool-native-cpp` | `build_and_deployment` | Undeclared; see gap<br>Undeclared; see gap | Undeclared; see gap | enabled | [T-147](../TODO.md), [T-157](../TODO.md) |
-| `tool-native-cpp-packages` | `build_and_deployment` | Undeclared; see gap<br>Undeclared; see gap | Undeclared; see gap | enabled | [T-147](../TODO.md), [T-157](../TODO.md) |
 | `tool-opengrep` | `scanner_observations` | `job_evidence_collection`<br>`job_evidence_collection.source_sast.opengrep_scan` | `C`, `C++`, `C/C++` (+1 in JSON) | enabled | None |
 | `tool-osv-scanner` | `dependencies_and_advisories` | `job_evidence_collection`<br>`job_evidence_collection.vulnerability_matching.osv_scanner_scan` | Undeclared; see gap | enabled | [T-157](../TODO.md) |
 | `tool-phpcs` | `scanner_observations` | `job_evidence_collection`<br>`job_evidence_collection.source_sast.phpcs_scan` | `PHP` | enabled | None |

@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 from appsec_review.indexing.build_facts import build_command_facts
+from appsec_review.indexing.compile_facts import build_compile_facts
 from appsec_review.indexing.derive import publish_derived
 from appsec_review.indexing.products_base import AcceptedShards, to_derived
 from appsec_review.indexing.sast import build_scanner_correlation
@@ -29,6 +30,7 @@ from appsec_review.retrieval import (
 )
 from appsec_review.retrieval.core import RetrievalIntegrityError
 from appsec_review.retrieval.model import canonical_json
+from appsec_review.review.neighborhood import BuildContext
 from appsec_review.review_packages import assemble_review_packages, verify_review_packages
 from appsec_review.storage import atomic_json, file_sha256
 from tests.handoff_fixture import write_fixture_handoff
@@ -60,6 +62,7 @@ def _fixture(
     fact_state=None,
     top_gaps=(),
     other_action=False,
+    extractor_log=None,
 ):
     root = tmp_path / "runs" / "2026-11-19-5176"
     target = tmp_path / "target"
@@ -281,6 +284,14 @@ def _fixture(
         )
         if fact_state is not None:
             product.facts[0].coverage = fact_state
+    if extractor_log is not None:
+        shard("source", "catalog", "job_target_catalog", [EntityRecord(
+            identity(EntityKind.SOURCE_FILE, "main.c"), "main.c", "main.c", "", {}, location)])
+        log = root / "database" / "log" / "extractor" / "1.log"
+        log.parent.mkdir(parents=True)
+        log.write_text(extractor_log, encoding="utf-8")
+        product = build_compile_facts(AcceptedShards(root, shards, snapshot), root, [{"captured_codeql_database": {
+            "language": "cpp", "run_database_path": "database", "source_prefix": "D:\\src"}}])
 
     scanner = build_scanner_correlation(
         AcceptedShards(root, shards, snapshot),
@@ -475,15 +486,18 @@ def test_scoped_artifact_read_requires_declared_pin_and_exact_bytes(tmp_path, fa
 
 def test_optional_build_absence_does_not_invent_artifact_grants(tmp_path):
     fixture = _fixture(tmp_path, build=False)
-    output, _, packages, _ = _publish(fixture)
+    output, manifest, packages, _ = _publish(fixture)
     assert output["terminal_status"] == "COMPLETED_WITH_GAPS"
     for package in packages:
         assert package["scope"]["artifact_ids"] == []
         assert fixture.artifact not in package["retrieval"]["entity_ids"]
-        assert any(
-            gap["reason"] == "no source-matched safe build-action facts"
-            for gap in package["coverage_gaps"]
-        )
+        assert {item["match"] for item in package["build_context"]["bindings"]} == {"unresolved"}
+        assert [gap["reason"] for gap in package["coverage_gaps"] if gap["producer"] == "build_provenance"] == [
+            "no accepted build fact names the source file"]
+    # One gap for all packages of this kind of file.
+    assert len(packages) > 1
+    assert [gap["scope"] for gap in manifest["coverage_gaps"] if gap["producer"] == "build_provenance"] == [
+        "c-family-source-files"]
 
 
 def test_publication_rejects_missing_admitted_indexing_handoff(tmp_path):
@@ -501,3 +515,31 @@ def test_empty_package_manifest_rejects_removed_coverage(tmp_path):
     atomic_json(directory / "manifest.json", {**manifest, "coverage_gaps": []})
     with pytest.raises(ValueError, match="manifest integrity mismatch"):
         verify_review_packages(core, directory)
+
+
+def test_packages_and_reviewers_get_the_flags_of_a_windows_build(tmp_path):
+    many = " ".join(f"-DOPTION_{number}" for number in range(80))
+    fixture = _fixture(tmp_path, build=False, extractor_log=(
+        "[E 0] Current directory: D:\\src\n[E 0] Command: extractor.exe --mimic @-\n"
+        f"[E 0] Processed command line: extractor.exe {many} --c++17 --no_exceptions -- MAIN.C\n"))
+    _, manifest, packages, _ = _publish(fixture)
+    assert packages
+    for package in packages:
+        build = package["build_context"]
+        command, = build["command_facts"]
+        assert [item["safe_value"] for item in command["ordered_tokens"]] == ["<unknown>", "--c++17", "--no_exceptions"]
+        assert command["omitted_tokens"] == 80
+        assert build["action_ids"] == [command["build_action_id"]]
+        assert {item["match"] for item in build["bindings"]} == {"source_file"}
+        assert command["build_action_id"] in package["retrieval"]["entity_ids"]
+    assert not [gap for gap in manifest["coverage_gaps"] if gap["reason"].startswith("no ")
+                and gap["producer"] == "build_provenance"]
+
+    store = AcceptedShards(fixture.root, fixture.shards, fixture.context.evidence_target_snapshot).store
+    scope = SimpleNamespace(store=store, select=lambda matches: [shard for shard in store.shards if matches(shard)])
+    summary = BuildContext(scope).summary("main.c")
+    assert summary["compiler"] == "<unknown>" and summary["hardening"] == []
+    assert summary["native_options"] == "not recorded; compile-time hardening is unknown, not absent"
+    # The flags that say most about the program survive the bound; the cut is counted.
+    assert {"--c++17", "--no_exceptions"} <= set(summary["flags"])
+    assert summary["flags_omitted"] == 82 - len(summary["flags"]) > 0 and not summary["complete"]

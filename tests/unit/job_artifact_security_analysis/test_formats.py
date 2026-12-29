@@ -108,6 +108,26 @@ def test_zero_size_and_normal_ar_members_advance(tmp_path):
     assert parsed["expanded_bytes"] == 7
 
 
+@pytest.mark.parametrize("terminator", [b"\0", b"/\n"], ids=["msvc-nul", "gnu-slash"])
+def test_ar_long_names_end_at_the_writers_own_terminator(tmp_path, terminator):
+    first, second = "build/objects/first_long_member.obj", "build/objects/second_long_member.obj"
+    table = first.encode() + terminator + second.encode() + terminator
+    path = tmp_path / "long.lib"
+    path.write_bytes(b"!<arch>\n" + _ar_entry("//", table) + _ar_entry("/0", b"abc")
+                     + _ar_entry(f"/{len(first) + len(terminator)}", b"abcd"))
+    parsed = inspect_archive(path)
+    assert parsed["safe"] is True and parsed["gaps"] == []
+    assert [row["path"] for row in parsed["members"]] == [first, second]
+
+
+def test_gap_text_taken_from_target_bytes_cannot_invalidate_the_record():
+    from appsec_review.runtime.artifacts import coerce_producer_gap
+
+    gap = coerce_producer_gap("unsafe member name: a\0b\x1b[0m\nnext", job_id="job_artifact_security_analysis")
+    text = str(gap)
+    assert "\0" not in text and "\x1b" not in text
+
+
 @pytest.mark.parametrize("length", ["-1", "5"])
 def test_ar_bsd_name_length_cannot_trigger_unbounded_or_outside_member_reads(tmp_path, length):
     path = tmp_path / "bsd.a"

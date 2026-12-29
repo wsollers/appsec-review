@@ -78,7 +78,6 @@ UNVERIFIED_IMAGE = "sha256:" + "0" * 64
 WEB_PORT_VARIABLE = "APPSEC_DAGSTER_WEB_PORT"
 DEFAULT_WEB_PORT = 3000
 CBMC_VARIABLE = "APPSEC_REVIEW_CBMC"
-ESBMC_VARIABLE = "APPSEC_REVIEW_ESBMC"
 EFFECTIVE_MEMORY_MAX_VARIABLE = "APPSEC_REVIEW_EFFECTIVE_MEMORY_MAX_BYTES"
 DEFAULT_SLICE_MEMORY_MAX_PATHS: tuple[Path, ...] = (
     Path("/sys/fs/cgroup/appsecreview.slice/appsecreview-services.slice/memory.max"),
@@ -101,6 +100,7 @@ _MEM_UNIT_FACTORS = {
     "tib": 1024**4,
 }
 _MEM_LIMIT_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*([A-Za-z]{0,3})\s*$")
+_COMPOSE_DEFAULT_RE = re.compile(r"^\$\{([A-Za-z_][A-Za-z0-9_]*):-([^}]*)\}$")
 
 
 def parse_mem_limit_bytes(raw: str | int | None) -> int | None:
@@ -123,7 +123,8 @@ def parse_mem_limit_bytes(raw: str | int | None) -> int | None:
     return val if 0 < val < (1 << 60) else None
 
 
-def compose_code_location_mem_limit_bytes(compose_path: Path) -> int | None:
+def compose_code_location_mem_limit_bytes(compose_path: Path, values: Mapping[str, str] | None = None) -> int | None:
+    """The code-location ``mem_limit``, resolving a ``${NAME:-default}`` reference against ``values``."""
     try:
         lines = Path(compose_path).read_text(encoding="utf-8").splitlines()
     except OSError:
@@ -145,6 +146,9 @@ def compose_code_location_mem_limit_bytes(compose_path: Path) -> int | None:
         if stripped.startswith("mem_limit:"):
             _, _, raw_val = stripped.partition(":")
             raw_val = raw_val.split("#", 1)[0].strip().strip("'\"")
+            reference = _COMPOSE_DEFAULT_RE.match(raw_val)
+            if reference is not None:
+                raw_val = (values or {}).get(reference.group(1)) or reference.group(2)
             return parse_mem_limit_bytes(raw_val)
     return None
 
@@ -154,8 +158,12 @@ def resolve_effective_memory_max_bytes(
     slice_paths: Sequence[Path] = DEFAULT_SLICE_MEMORY_MAX_PATHS,
     compose_path: Path | None = None,
     environ: Mapping[str, str] | None = None,
+    environment_file: Path | None = None,
 ) -> tuple[int | None, str | None]:
-    """Read live host systemd slice ``memory.max`` and warn when lower than ``compose.yaml`` ``mem_limit``."""
+    """Read live host systemd slice ``memory.max`` and warn when lower than ``compose.yaml`` ``mem_limit``.
+
+    A per-host ``mem_limit`` follows Compose's precedence: ``environ``, then ``environment_file``.
+    """
     slice_candidates: list[tuple[Path, int]] = []
     for spath in slice_paths:
         try:
@@ -169,7 +177,11 @@ def resolve_effective_memory_max_bytes(
     live_slice_bytes = min((val for _, val in slice_candidates), default=None)
     live_slice_path = next((p for p, val in slice_candidates if val == live_slice_bytes), None)
     compose_mem_bytes = (
-        compose_code_location_mem_limit_bytes(compose_path)
+        compose_code_location_mem_limit_bytes(compose_path, {
+            **(read_environment(environment_file)
+               if environment_file is not None and environment_file.is_file() else {}),
+            **(environ or {}),
+        })
         if compose_path is not None
         else None
     )
@@ -200,7 +212,7 @@ def resolve_effective_memory_max_bytes(
     return effective_bytes, warning
 
 
-def parse_switch_setting(variable: str, raw: str | None) -> bool | None:
+def parse_cbmc_setting(raw: str | None) -> bool | None:
     if raw is None:
         return None
     normalized = raw.strip().lower()
@@ -210,7 +222,7 @@ def parse_switch_setting(variable: str, raw: str | None) -> bool | None:
         return True
     if normalized in {"false", "0"}:
         return False
-    raise ValueError(f"{variable} must be 'true' or 'false': {raw!r}")
+    raise ValueError(f"{CBMC_VARIABLE} must be 'true' or 'false': {raw!r}")
 
 
 def reject_native_environment() -> None:

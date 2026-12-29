@@ -36,6 +36,9 @@ if TYPE_CHECKING:
 
 OOM_GUARD_ENV = "APPSEC_REVIEW_OOM_GUARD"
 REDUCED_CONCURRENCY_ENV = "APPSEC_REVIEW_REDUCED_CONCURRENCY"
+# Set beside it for a retry whose fault had nothing to do with memory; model calls are then only halved.
+RETRY_FAULT_ENV = "APPSEC_REVIEW_RETRY_FAULT"
+RETRY_NOT_MEMORY = "not_memory"
 EFFECTIVE_MEMORY_MAX_BYTES_ENV = "APPSEC_REVIEW_EFFECTIVE_MEMORY_MAX_BYTES"
 OOM_WORKER_PID_ENV = "APPSEC_REVIEW_OOM_WORKER_PID"
 OOM_WORKER_START_METHOD_ENV = "APPSEC_REVIEW_OOM_WORKER_START_METHOD"
@@ -67,9 +70,12 @@ _FAIL_CLOSED_CLASS_SUFFIXES = (
     "AdmissionError",
     "PolicyError",
     "UnitOutputContractError",
+    "JobStoppedByFaultError",
     "GraphLookupBuildError",
     "PackageAssemblyError",
+    "SecurityTaggingError",
     "LeadCheckOutageError",
+    "OwaspAssessmentError",
 )
 
 _FAIL_CLOSED_VALUE_ERROR_SUBSTRINGS = (
@@ -147,6 +153,15 @@ class FaultRecord:
     worker_pgid: int | None = None
     traceback_text: str = ""
 
+    @property
+    def may_be_memory(self) -> bool:
+        """False only when the fault names another cause; a worker that just died may have run out of memory."""
+        if self.cgroup_oom_kill_delta:
+            return True
+        if self.fault_type == "resource_oserror":
+            return f"[Errno {errno.ENOMEM}]" in self.error_summary
+        return self.fault_type != "unit_exception"
+
     def telemetry_details(
         self,
         *,
@@ -187,6 +202,12 @@ def is_reduced_concurrency_enabled(env: Mapping[str, str] | None = None) -> bool
     source = os.environ if env is None else env
     raw = str(source.get(REDUCED_CONCURRENCY_ENV, "")).strip().lower()
     return raw in {"1", "true", "yes", "on"}
+
+
+def is_memory_retry(env: Mapping[str, str] | None = None) -> bool:
+    """Whether this is the retry of a unit whose fault was, or may have been, a lack of memory."""
+    source = os.environ if env is None else env
+    return is_reduced_concurrency_enabled(env) and source.get(RETRY_FAULT_ENV) != RETRY_NOT_MEMORY
 
 
 def in_isolated_worker(env: Mapping[str, str] | None = None) -> bool:
@@ -599,7 +620,7 @@ def limit_malloc_arenas(count: int) -> bool:
         return False
 
 
-def retry_environment_overrides(sqlite_tmpdir: Path) -> dict[str, str]:
+def retry_environment_overrides(sqlite_tmpdir: Path, *, memory_fault: bool = True) -> dict[str, str]:
     sqlite_tmpdir.mkdir(parents=True, exist_ok=True)
     try:
         os.chmod(sqlite_tmpdir, 0o700)
@@ -607,6 +628,7 @@ def retry_environment_overrides(sqlite_tmpdir: Path) -> dict[str, str]:
         pass
     return {
         REDUCED_CONCURRENCY_ENV: "1",
+        **({} if memory_fault else {RETRY_FAULT_ENV: RETRY_NOT_MEMORY}),
         "OMP_NUM_THREADS": "1",
         "OPENBLAS_NUM_THREADS": "1",
         "MKL_NUM_THREADS": "1",
@@ -1127,6 +1149,10 @@ def _split_step_task(unit_id: str) -> tuple[str | None, str | None]:
     return unit_id or None, None
 
 
+class JobStoppedByFaultError(RuntimeError):
+    """A job the review cannot do without faulted, was retried once, and faulted again."""
+
+
 def execute_with_oom_guard(
     fn: Callable[[], Any],
     *,
@@ -1146,9 +1172,13 @@ def execute_with_oom_guard(
     clock_fn: Callable[[], float] = time.monotonic,
     max_quiesce_seconds: float | None = None,
     poll_quiesce_seconds: float | None = None,
+    stop_on_fault: bool = False,
     on_worker_death: Callable[[int, str], None] | None = None,
 ) -> GuardedExecutionOutcome:
-    """Execute ``fn`` with Layer-1 fault trap, graceful quiesce, reduced-concurrency retry, and gap fallback."""
+    """Execute ``fn`` with Layer-1 fault trap, graceful quiesce, reduced-concurrency retry, and gap fallback.
+
+    With ``stop_on_fault`` a second fault raises instead of reporting a degraded outcome.
+    """
     step_id, task_id = _split_step_task(unit_id)
     pipeline = PipelineLog(run_root)
     effective_cleanup = tuple(cleanup_dirs) or (attempt_root,)
@@ -1224,7 +1254,7 @@ def execute_with_oom_guard(
 
     # Step C ??? Retry at Reduced Concurrency (attempt_number: 2)
     sqlite_tmpdir = scratch_root / "sqlite_tmp"
-    retry_env = retry_environment_overrides(sqlite_tmpdir)
+    retry_env = retry_environment_overrides(sqlite_tmpdir, memory_fault=fault_1.may_be_memory)
     pipeline.write(
         "EXECUTION_RETRY_STARTED",
         run_id=run_id,
@@ -1313,7 +1343,8 @@ def execute_with_oom_guard(
         orchestrator=orchestrator,
         message=(
             f"Retry faulted again in {job_id}.{unit_id} "
-            f"(exit_code={fault_2.exit_code}, signal={fault_2.signal_name}); proceeding with gaps"
+            f"(exit_code={fault_2.exit_code}, signal={fault_2.signal_name}); "
+            + ("stopping the review" if stop_on_fault else "proceeding with gaps")
         ),
         details={
             **fault_2.telemetry_details(
@@ -1326,6 +1357,11 @@ def execute_with_oom_guard(
             "duration_ms": retry_duration_ms,
         },
     )
+    if stop_on_fault:
+        raise JobStoppedByFaultError(
+            f"{job_id}.{unit_id} failed twice, and the review cannot continue without this job: "
+            f"{fault_2.error_summary}"
+        )
     return GuardedExecutionOutcome(
         degraded=True,
         value=None,
@@ -1804,6 +1840,7 @@ __all__ = [
     "in_isolated_worker",
     "is_fail_closed_exception",
     "is_fail_closed_exit_code",
+    "is_memory_retry",
     "is_reduced_concurrency_enabled",
     "quiesce_for_retry",
     "repair_truncated_gaps_stream",

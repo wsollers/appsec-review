@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 import hashlib
@@ -15,16 +15,16 @@ import stat
 from typing import Any, Literal
 import uuid
 
-from appsec_review import private_index
 from appsec_review.fault_context import activity
 from appsec_review.interchange import GAP_SCHEMA, GapCode, ProducerGap
-from appsec_review.storage.atomic import atomic_json
+from appsec_review.storage.atomic import atomic_bytes, atomic_json
 
 ArtifactKind = Literal["file", "json", "jsonl", "sqlite", "dir"]
 
 RUN_METADATA_SCHEMA = "appsec-review/run-metadata/1"
 INSTANCE_STATUS_SCHEMA = "appsec-review/instance-status/1"
 MAX_STATUS_JSON_BYTES = 16 * 1024
+FINISH_STARTED = ".finish-started"
 
 COMPLETED_TERMINAL_STATUSES = frozenset({
     "SUCCEEDED",
@@ -39,6 +39,7 @@ _INSTANCE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 _STEP_SEGMENT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 _ATTEMPT_DIR_RE = re.compile(r"^attempt_([0-9]{4,})$")
 ATTEMPT_DIR_RE = _ATTEMPT_DIR_RE
+_GIT_COMMIT_RE = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
 _VALID_KINDS = frozenset({"file", "json", "jsonl", "sqlite", "dir"})
 
 
@@ -165,6 +166,11 @@ def run_metadata_path(run_root: Path) -> Path:
     return Path(run_root) / "run.json"
 
 
+def valid_git_commit(value: Any) -> str | None:
+    """``value`` if it is a full lowercase Git object id (SHA-1 or SHA-256), else ``None``."""
+    return value if isinstance(value, str) and _GIT_COMMIT_RE.fullmatch(value) else None
+
+
 def write_run_metadata(
     run_root: Path,
     *,
@@ -181,17 +187,19 @@ def write_run_metadata(
     """Write ``runs/<run_id>/run.json`` once at run initialization.
 
     ``target_sha`` is the digest of the target's files and never stands in for an unknown commit.
+    ``target_git_sha`` is the commit established at launch, and ``null`` when there is none.
     """
     path = run_metadata_path(run_root)
     if path.is_file():
         return path
     effective_fp = source_fingerprint if source_fingerprint != "none" or target_sha is None else target_sha
+    commit = valid_git_commit(target_git_sha)
     payload: dict[str, Any] = {
         "schema": RUN_METADATA_SCHEMA,
         "run_id": run_id,
         "created_at": created_at or datetime.now(UTC).isoformat(),
         "source_fingerprint": effective_fp,
-        "target_git_sha": target_git_sha or "none",
+        "target_git_sha": commit if commit != effective_fp else None,
         "resolved_config_sha256": resolved_config_sha256,
         "image_digests": dict(sorted((image_digests or {}).items())),
     }
@@ -344,8 +352,22 @@ def seal_tree(root: Path) -> int:
     return file_count
 
 
-def unseal_tree(root: Path) -> None:
-    """Restore owner write bits on a sealed tree (intended for test fixture cleanup)."""
+def mark_finish_started(attempt_root: Path) -> bool:
+    """Record durably that a finish of this attempt has started; return whether one had started before.
+
+    A process killed while it seals leaves sealed files and no status. Only this record tells the repeat,
+    which may be a new process, that those files are leftovers.
+    """
+    marker = Path(attempt_root) / FINISH_STARTED
+    if os.path.lexists(marker):
+        return True
+    atomic_bytes(marker, b"")
+    fsync_dir(marker.parent)
+    return False
+
+
+def unseal_tree(root: Path, *, keep: Callable[[Path, os.stat_result], bool] | None = None) -> None:
+    """Restore owner write bits on a sealed tree, except on files for which ``keep`` is true."""
     target = Path(root)
     if not target.exists():
         return
@@ -361,7 +383,7 @@ def unseal_tree(root: Path) -> None:
             fpath = dirpath / filename
             try:
                 fst = fpath.lstat()
-                if not stat.S_ISLNK(fst.st_mode):
+                if not stat.S_ISLNK(fst.st_mode) and not (keep is not None and keep(fpath, fst)):
                     os.chmod(fpath, stat.S_IMODE(fst.st_mode) | 0o600)
             except OSError:
                 pass
@@ -415,6 +437,15 @@ def unlink_job_current_symlinks(run_root: Path, job_id: str) -> list[str]:
     return invalidated
 
 
+def _gap_text(value: Any) -> str:
+    """Escape control characters, so a hostile file name in a gap cannot make the gap itself invalid."""
+    text = "".join(
+        char if char.isprintable() or char in "\n\t" else char.encode("unicode_escape", "backslashreplace").decode("ascii")
+        for char in str(value)
+    )
+    return text.strip()
+
+
 def coerce_producer_gap(
     gap: ProducerGap | Mapping[str, Any] | str,
     *,
@@ -428,7 +459,7 @@ def coerce_producer_gap(
     if isinstance(gap, ProducerGap):
         return gap
     if isinstance(gap, str):
-        reason = gap.strip() or "unspecified producer gap"
+        reason = _gap_text(gap) or "unspecified producer gap"
         resolved_code = code or GapCode.PRODUCER_REPORTED_GAP.value
         gap_id = hashlib.sha256(
             f"{job_id}\0{unit_id or ''}\0{scope_id or ''}\0{resolved_code}\0{reason}".encode("utf-8")
@@ -442,7 +473,7 @@ def coerce_producer_gap(
             retryable=bool(retryable),
         )
     if isinstance(gap, Mapping):
-        reason = str(gap.get("reason") or gap.get("message") or gap.get("detail") or "unspecified producer gap").strip()
+        reason = _gap_text(gap.get("reason") or gap.get("message") or gap.get("detail") or "") or "unspecified producer gap"
         resolved_code = str(gap.get("code") or code or GapCode.PRODUCER_REPORTED_GAP.value)
         if resolved_code not in {member.value for member in GapCode}:
             resolved_code = GapCode.PRODUCER_REPORTED_GAP.value
@@ -707,15 +738,8 @@ def completed_instances(run_root: Path, job_id: str) -> list[tuple[str, Path, di
     return results
 
 
-def resolve_artifact_inputs(run_root: Path, artifact: Artifact, *, reader: str | None = None) -> list[ResolvedInput]:
-    """Deterministically resolve ``0..N`` completed upstream instances for ``artifact``.
-
-    ``reader`` names the job that reads. Only artifacts of ``private_index.PRIVATE_JOBS`` need it.
-    """
-    if private_index.is_private(artifact.job) and not private_index.may_read(reader):
-        private_index.record_issue(run_root, job_id=reader, asked="direct_open",
-                                   request=[artifact.job, artifact.name])
-        return []
+def resolve_artifact_inputs(run_root: Path, artifact: Artifact) -> list[ResolvedInput]:
+    """Deterministically resolve ``0..N`` completed upstream instances for ``artifact``."""
     instances = completed_instances(run_root, artifact.job)
     if not instances:
         if artifact.optional:
@@ -777,6 +801,7 @@ __all__ = [
     "instance_root",
     "iter_instance_gaps",
     "job_instances_root",
+    "mark_finish_started",
     "next_attempt_dir",
     "read_instance_status",
     "resolve_artifact_inputs",
@@ -789,6 +814,7 @@ __all__ = [
     "unlink_current_symlink",
     "unlink_job_current_symlinks",
     "unseal_tree",
+    "valid_git_commit",
     "validate_instance_name",
     "validate_job_id",
     "validate_relative_output_filename",

@@ -15,7 +15,6 @@ import pytest
 
 from tests.container_fixture import copy_containers
 from tests.handoff_fixture import _normalize_configuration_manifest
-from appsec_review import private_index
 from appsec_review.graph.contract import GRAPH_INDEX, Family
 from appsec_review.indexing import fts_worker, input_matrix, inventory, matrix, products
 from appsec_review.indexing.build_facts import classify_command, classify_environment
@@ -41,9 +40,7 @@ FOLLOW_UP_SETS = ("hotspot_context", "review_package", "redacted_secret_exposure
                   "deployment_exposure", "test_intent")
 TOOL = ROOT / "containers" / "tools" / "sqlite-fts" / "sqlite_fts.py"
 SNAPSHOT = "target-sha256:" + "7" * 64
-DOWNSTREAM = ("job_lean_claim_intake", "job_lean_proposition_freeze", "job_lean_statement_check",
-              "job_lean_fact_proof", "job_lean_determination", "job_lean_finding_verification", "job_lean_round_record",
-              "job_source_only_judgment", "job_poc_generation",
+DOWNSTREAM = ("job_source_only_judgment", "job_lean_finding_verification", "job_poc_generation",
               "job_remediation_planning", "job_remediation_validation", "job_dossier_publication", "job_final_publication_gate",
               "job_openvex_export", "job_final_report_publication", "job_detailed_finding_report")
 
@@ -134,6 +131,7 @@ def test_dependency_inventory_osv_match_publishes_unverified_cve_lead(tmp_path: 
             "GHSA-widget", "2026-01-02", "2026-01-01", None, "candidate advisory",
             json.dumps({"affected": [{"package": {"name": "widget"}, "ranges": []}]})))
         database.execute("INSERT INTO package VALUES (?, ?, ?)", ("GHSA-widget", "npm", "widget"))
+        database.execute("INSERT INTO package VALUES (?, ?, ?)", ("GHSA-widget", "Maven", "org.widget:widget"))
         database.execute("INSERT INTO alias VALUES (?, ?)", ("GHSA-widget", "CVE-2026-1234"))
 
     shards = ShardSet(tmp_path, (asdict(identity),))
@@ -156,6 +154,12 @@ def test_dependency_inventory_osv_match_publishes_unverified_cve_lead(tmp_path: 
     assert payload["result"]["reference_summary"]["cve_ids"] == ["CVE-2026-1234"]
     assert any("applicability_unverified" in gap for gap in payload["gaps"])
     assert any(relation.target_id == dependency.value for relation in derived.relations)
+
+    published, problem = products.published_maven_packages(context)
+    assert problem is None
+    assert published("org.widget:widget") == "listed as a published package by GHSA-widget in OSV snapshot osv-fixture"
+    assert published("widget") is None      # an npm package of that name is no Maven package
+    assert "osv" in products.product_rule("scanner_correlation").feeds
 
 
 @dataclass
@@ -288,7 +292,7 @@ def test_input_source_matrix_matches_design_document_and_registry() -> None:
     section = document.split("### Input-source and retrieval matrix", 1)[1].split("\n\n")
     table = next(part for part in section if part.lstrip().startswith("| Input source"))
     rows = [line for line in table.splitlines() if line.startswith("| ") and not line.startswith("| Input source")
-            and not line.startswith("|---") and not any(f"`{job}`" in line for job in private_index.PRIVATE_JOBS)]
+            and not line.startswith("|---")]
     club_rows = sum(1 for item in input_matrix.INPUT_SOURCES if item[1] == ('job_independent_review_club',))
     assert len(rows) in {len(input_matrix.INPUT_SOURCES), len(input_matrix.INPUT_SOURCES) - club_rows}
     from appsec_review.runtime.registry import builtin_registry
@@ -296,7 +300,7 @@ def test_input_source_matrix_matches_design_document_and_registry() -> None:
     named = {input_matrix.resolve_producer(producer, registered)
              for _source, producers, *_ in input_matrix.INPUT_SOURCES for producer in producers}
     assert input_matrix.INTERNAL_PRODUCERS == frozenset({"job_build_iteration"})
-    assert registered - input_matrix.INTERNAL_PRODUCERS - private_index.PRIVATE_JOBS - {
+    assert registered - input_matrix.INTERNAL_PRODUCERS - {
         "job_review_data_indexing", "job_review_package_assembly", "job_document_issue_analysis"} <= named
     assert {producer for producer in named if producer.startswith("job_")} <= registered
 
@@ -589,7 +593,6 @@ def test_inventory_reports_shard_conflicts_repairs_and_upstream_warnings(tmp_pat
 
 def test_downstream_review_consumers_preserve_certified_completion_order() -> None:
     from appsec_review.orchestration.topology import wave1_dependencies
-    from appsec_review.private_index import PRIVATE_JOBS
     from appsec_review.runtime.registry import builtin_jobs, builtin_registry
 
     planned = {producer for _source, producers, *_ in input_matrix.INPUT_SOURCES for producer in producers
@@ -597,9 +600,7 @@ def test_downstream_review_consumers_preserve_certified_completion_order() -> No
     assert not {f"planned:{job}" for job in DOWNSTREAM} & planned
     named = {producer for _source, producers, *_ in input_matrix.INPUT_SOURCES for producer in producers}
     assert set(DOWNSTREAM) <= named
-    # The matrix is review evidence, so it leaves out the index that reviewers must not learn of.
-    assert not PRIVATE_JOBS & named
-    projected = [item for item in input_matrix.downstream_consumers() if item[0] not in PRIVATE_JOBS]
+    projected = input_matrix.downstream_consumers()
     assert [consumer for consumer, _ in projected] == list(DOWNSTREAM)
     graph = wave1_dependencies(set(builtin_jobs()))
     pre_downstream = set(graph) - set(DOWNSTREAM)

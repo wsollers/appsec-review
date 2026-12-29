@@ -5,8 +5,9 @@ mapping is keyed by lead family, producer (the scanner identity), native rule or
 result kind, never by family alone: a scanner family that includes a path query does not make its
 point-in-code results evidence of reachability.
 
-Result kind is ``path`` when the accepted lead carries data-flow steps (``flow_ids``, a SARIF
-``codeFlows`` result), else ``point``. Rows are matched in order, the first match wins, and a lead
+Result kind is ``path`` when the accepted lead carries data-flow steps (``flow_ids``, or
+``reported_flow`` when the observation has a SARIF ``codeFlows`` result the correlation facts kept no
+identity for), else ``point``. Rows are matched in order, the first match wins, and a lead
 that matches no row, including every unknown family or rule, gets the narrowest default: no
 predicate. (Each family below ends with a catch-all row that names its own narrowest set, usually
 ``affected_construct`` only.)
@@ -71,9 +72,9 @@ RULES: tuple[RuleRow, ...] = (
 )
 
 
-def result_kind(flow_ids: Any) -> str:
+def result_kind(flow: Any) -> str:
     """``path`` when the lead carries data-flow steps, else ``point``."""
-    return "path" if flow_ids else "point"
+    return "path" if flow else "point"
 
 
 def predicates_for(family: str, producer: str, rule: str, result: str,
@@ -88,7 +89,7 @@ def predicates_for(family: str, producer: str, rule: str, result: str,
 def lead_predicates(lead: Mapping[str, Any], rules: tuple[RuleRow, ...] = RULES) -> tuple[Predicate, ...]:
     """The predicates for one lead-menu entry (``review.packages.lead_record``)."""
     return predicates_for(str(lead.get("lead_family", "")), str(lead.get("scanner", "")),
-                          str(lead.get("rule_id", "")), result_kind(lead.get("flow_ids")), rules)
+                          str(lead.get("rule_id", "")), result_kind(lead.get("flow_ids") or lead.get("reported_flow")), rules)
 
 
 def table_record(rules: tuple[RuleRow, ...] = RULES) -> dict[str, Any]:

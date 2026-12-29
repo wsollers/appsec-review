@@ -25,11 +25,13 @@ from appsec_review.graph.contract import Family
 from appsec_review.retrieval import EntityKind, EntityRecord, RelationKind as IndexRelation, RelationRecord
 from appsec_review.retrieval.core import RetrievalCore
 from appsec_review.retrieval.model import LogicalIdentity
-from appsec_review.review import package_view
+from appsec_review.review import package_view, tool_rules
 from appsec_review.review.identity import sha256_hex
-from appsec_review.review.models import IntegrityError
+from appsec_review.review.models import IntegrityError, Predicate
 from appsec_review.review.neighborhood import NEIGHBORHOOD_RULE
-from appsec_review.review.package_view import VIEW_RULE, VIEW_SCHEMA, ViewLimits, build_view
+from appsec_review.review.package_view import (
+    VIEW_RULE, VIEW_SCHEMA, ViewLimits, audit_scanner_blind_leakage, build_view,
+)
 from appsec_review.review.packages import (
     PackageSettings,
     ASSEMBLY_RULE, MANIFEST_SCHEMA, PACKAGE_SCHEMA, GraphContext, GraphSettings, assemble_packages,
@@ -535,3 +537,120 @@ def test_the_facade_reads_tree_sitter_rows_and_producer_flows_of_the_file(tmp_pa
     assert len(sources.syntax_rows("native/src/absent.c")) == 0
     assert [item["identity"] for item in sources.ir_flows(PARSE)] == [flow.identity.value]
     assert sources.ir_flows("native/src/absent.c") == []
+
+
+# -- the tool's own reported path, without a correlated dataflow path ---------------------------------------------
+HANDLER = "svc/api/handler.py"
+REPORTED = ((0, HANDLER, 2, "request field"), (0, "sys/include/reader.h", None, "call to read_all"),
+            (0, PARSE, 2, "s"), (0, PARSE, 5, "size of the write"))
+
+
+def _reported(tmp_path, flows, settings: PackageSettings = ALONE, line: int = 5):
+    fixture = build_accepted_index_set(tmp_path, codeql_flows=flows, codeql_line=line)
+    publish_dataflow(fixture)
+    assembly = assemble_packages(accept_manifest(fixture.run_root), settings)
+    return fixture, assembly, RetrievalCore(fixture.runs_dir, fixture.run_id)
+
+
+def test_an_unmatched_tool_path_reaches_the_reviewer_as_the_tools_own_report(dataflow, tmp_path) -> None:
+    fixture, assembly, core = _reported(tmp_path, REPORTED)
+    package = _package(assembly, fixture, "codeql_high")
+    jsonschema.Draft202012Validator(SCHEMA).validate(package)
+    plain = _package(dataflow[3], dataflow[0], "codeql_high")
+    neighborhood = dict(package["neighborhood"])
+    stored = neighborhood.pop("tool_path")
+    assert neighborhood == plain["neighborhood"]                         # call-depth rows and bound are unchanged
+    assert stored["basis"] == "reported_by_tool" and stored["graph_verified"] is False
+    [gap] = _slice_gaps(package)
+    assert gap["state"] == "partial" and gap["reason"].startswith("tool_path_unmatched: ")
+    assert "tool_path_unmapped: 1 shown step(s)" in gap["reason"] and "dataflow_path_unavailable" not in gap["reason"]
+
+    view = build_view(package, core, LIMITS)
+    shown = view.document["neighborhood"]["tool_path"]
+    [path] = shown["paths"]
+    assert view.labels[path["cite_as"]] == fixture.ids["codeql_high"]     # what a reviewer cites resolves
+    assert [(step["step"], step["role"], step["at"], step["message"]) for step in path["steps"]] == [
+        (1, "source", f"{HANDLER}:2", "request field"), (2, "step", None, "call to read_all"),
+        (3, "step", f"{PARSE}:2", "s"), (4, "sink", f"{PARSE}:5", "size of the write")]
+    assert path["steps"][1]["unconfirmed_file"] == "reader.h"
+    assert "5| int q(int n) { return n * 4; }" in path["steps"][-1]["code"]
+    assert not any("label" in step for step in path["steps"])
+    assert {HANDLER, PARSE} <= view.locator_paths
+    assert view.document["neighborhood"]["flows"] == []                  # not presented as a dataflow_path
+
+
+def test_a_reported_path_makes_the_lead_a_path_result_without_a_flow_identity(dataflow, tmp_path) -> None:
+    fixture, assembly, _core = _reported(tmp_path, REPORTED)
+    [lead] = _package(assembly, fixture, "codeql_high")["lead_menu"]
+    assert lead["flow_ids"] == [] and lead["reported_flow"] is True
+    assert Predicate.SOURCE_TO_SINK_REACHABILITY in tool_rules.lead_predicates(lead)
+    [plain] = _package(dataflow[3], dataflow[0], "codeql_high")["lead_menu"]
+    assert "reported_flow" not in plain
+    assert tool_rules.lead_predicates(plain) == (Predicate.AFFECTED_CONSTRUCT,)
+
+
+def test_a_tool_path_changes_no_package_of_another_lead(dataflow, tmp_path) -> None:
+    fixture, assembly, core = _reported(tmp_path, REPORTED)
+    for key in ("sast_critical", "sast_high"):                           # a correlated path; no path at all
+        package, before = _package(assembly, fixture, key), _package(dataflow[3], dataflow[0], key)
+        for name in ("neighborhood", "coverage_gaps", "lead_menu", "context", "retrieval"):
+            assert package[name] == before[name]
+        assert "tool_path" not in build_view(package, core, LIMITS).document["neighborhood"]
+
+
+def test_long_and_alternative_tool_paths_are_bounded_and_counted(tmp_path) -> None:
+    flows = [(flow, PARSE, 1 + step % 5, f"step {step} of {flow}") for flow in range(4) for step in range(40)]
+    fixture, assembly, core = _reported(tmp_path, flows)
+    package = _package(assembly, fixture, "codeql_high")
+    stored = package["neighborhood"]["tool_path"]
+    assert len(stored["paths"]) == 2 and stored["omitted_paths"] == 2
+    for path in stored["paths"]:
+        assert len(path["steps"]) == 12 and path["omitted_steps"] == 28
+        assert (path["steps"][0]["step"], path["steps"][-1]["step"]) == (1, 40)
+        assert [step["step"] for step in path["steps"]] == sorted(step["step"] for step in path["steps"])
+    assert "tool_path_bounded: 56 step(s) and 2 path(s) left out" in _slice_gaps(package)[0]["reason"]
+
+    full = build_view(package, core, LIMITS)
+    size = len(json.dumps(full.document, sort_keys=True, ensure_ascii=False).encode())
+    small = build_view(package, core, ViewLimits(size - 1200, 160, 6))
+    steps = small.document["neighborhood"]["tool_path"]["paths"][0]["steps"]
+    assert (steps[0]["role"], steps[-1]["role"]) == ("source", "sink")
+    assert small.document["omitted"]["tool_path_steps"] > 0
+    assert set(small.document["omitted"]) <= {"tool_path_steps", "tool_path_code"}      # no other row was dropped
+    assert any("tool_path_steps=" in row["text"] for row in small.document["material_gaps"])
+
+
+def test_a_tool_path_shrinks_before_any_other_evidence_leaves_a_full_package(tmp_path) -> None:
+    flows = [(flow, PARSE, 1 + step % 5, "a long message " * 9) for flow in range(2) for step in range(12)]
+    fixture, assembly, _core = _reported(tmp_path / "full", flows)
+    package = _package(assembly, fixture, "codeql_high")
+    full = max(len(item.body) for item in assembly.packages if fixture.ids["codeql_high"] in item.lead_ids)
+    limited = assemble_packages(accept_manifest(fixture.run_root),
+                                PackageSettings(lead_cluster_lines=0, max_package_bytes=full - 2500))
+    tight = _package(limited, fixture, "codeql_high")
+    path = tight["neighborhood"]["tool_path"]["paths"][0]
+    assert (path["steps"][0]["role"], path["steps"][-1]["role"]) == ("source", "sink")
+    assert path["omitted_steps"] > 0 and "tool_path_bounded: " in _slice_gaps(tight)[0]["reason"]
+    assert tight["context"] == package["context"]
+    assert ({**tight["neighborhood"], "tool_path": None} == {**package["neighborhood"], "tool_path": None})
+
+
+def test_merged_leads_keep_the_path_a_member_reported(tmp_path) -> None:
+    fixture, assembly, core = _reported(tmp_path, REPORTED, PackageSettings(), line=3)
+    package = _package(assembly, fixture, "codeql_high")
+    assert len(package["lead_menu"]) > 1 and package["neighborhood"]["bound"]["kind"] == "dataflow_path"
+    view = build_view(package, core, LIMITS)
+    [path] = view.document["neighborhood"]["tool_path"]["paths"]
+    assert view.labels[path["cite_as"]] == fixture.ids["codeql_high"]
+    assert view.document["neighborhood"]["flows"]
+
+
+def test_a_scanner_blind_view_never_shows_a_tool_path(dataflow, tmp_path) -> None:
+    fixture, assembly, core = _reported(tmp_path, REPORTED)
+    package = _package(assembly, fixture, "codeql_high")
+    blind = build_view(package, core, LIMITS, scanner_blind=True)
+    assert "tool_path" not in json.dumps(blind.document)
+    assert "tool's own" not in json.dumps(blind.document) and not audit_scanner_blind_leakage(blind.document)
+    assert audit_scanner_blind_leakage({"neighborhood": {"tool_path": package["neighborhood"]["tool_path"]}})
+    before = build_view(_package(dataflow[3], dataflow[0], "codeql_high"), dataflow[4], LIMITS, scanner_blind=True)
+    assert blind.document["material_gaps"] == before.document["material_gaps"]

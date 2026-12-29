@@ -1,0 +1,78 @@
+schema = "appsec-review/check-card/1"
+id = "integer-arithmetic"
+version = 1
+title = "Integer arithmetic on sizes and limits"
+intent = "A size, count, offset or limit that is computed must keep its true value."
+cwes = ["CWE-190", "CWE-191", "CWE-195", "CWE-369", "CWE-681"]
+capecs = ["CAPEC-92"]
+languages = ["c", "cpp", "rust", "go", "csharp", "java"]
+applies_to = [
+  "recognizer:c_allocation_size/1", "sink:allocation_size", "sink:integer_conversion", "tag:func:memory:allocate",
+]
+
+[notes]
+rust = "Release builds wrap silently unless overflow checks are switched on; look for checked arithmetic and for casts with `as`."
+csharp = "Arithmetic wraps silently outside a checked context."
+java = "Arithmetic and narrowing casts wrap silently; look for the exact variants."
+go = "Arithmetic and conversions wrap silently."
+
+[[items]]
+id = "sum-or-product"
+owner = "inference"
+question = "Can a sum, product or shift that forms a size or limit exceed its type?"
+problem = "Values from outside can make the result wrap to a small number that is then used as a size or limit."
+ruled_out = "The operands are limited before the operation, or an operation that reports overflow is used and its report is obeyed."
+attacker = "Choose two numbers whose product just passes the largest value."
+facts = ["function", "types", "value_source"]
+controls = ["V1.4.2"]
+cwes = ["CWE-190"]
+
+[[items]]
+id = "difference"
+owner = "inference"
+question = "Can a subtraction go below zero where the result is unsigned or used as a length?"
+problem = "The smaller value is not guaranteed to be the one subtracted."
+ruled_out = "The order of the two values is checked first, on every path."
+facts = ["function", "types", "value_source"]
+controls = ["V1.4.2"]
+cwes = ["CWE-191"]
+
+[[items]]
+id = "narrowing"
+owner = "inference"
+question = "Does a value lose bits when it is stored in or passed as a smaller type?"
+problem = "A larger value is cut by an assignment, a cast or a parameter type and the cut value is used as a size or index."
+ruled_out = "The value is compared with the limits of the smaller type first."
+facts = ["function", "callees", "types"]
+controls = ["V1.4.2"]
+cwes = ["CWE-681", "CWE-190"]
+
+[[items]]
+id = "sign"
+owner = "inference"
+question = "Can a negative number pass a limit check, or turn into a huge one?"
+problem = "A signed value is only compared with an upper limit, or is converted to unsigned after the check."
+ruled_out = "The type is unsigned throughout, or the lower limit is checked as well."
+facts = ["function", "types", "value_source"]
+controls = ["V1.4.2"]
+cwes = ["CWE-195"]
+
+[[items]]
+id = "check-order"
+owner = "inference"
+question = "Is the value checked before the arithmetic, and is the checked value the one that is used?"
+problem = "The check uses the result that has already wrapped, or the size is computed again in another way."
+ruled_out = "The check is made on the operands, and one computed value serves both check and use."
+facts = ["function", "sizes"]
+controls = ["V1.4.2"]
+cwes = ["CWE-190"]
+
+[[items]]
+id = "divisor"
+owner = "inference"
+question = "Can a value from outside be zero, or the one overflowing case, in a division or remainder?"
+problem = "Nothing excludes zero before the division."
+ruled_out = "Zero is refused before the division on every path."
+facts = ["function", "value_source"]
+controls = ["V1.4.2"]
+cwes = ["CWE-369"]

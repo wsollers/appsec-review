@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import ast
 from bisect import bisect_right
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from pathlib import PurePosixPath
@@ -36,8 +36,17 @@ from appsec_review.graph.contract import (
     fact_identity,
     validate_payload,
 )
+from appsec_review.graph.catalog import LANGUAGE_ALIASES
 from appsec_review.graph.crosscheck import SourceFile
 from appsec_review.graph.normalize import CoverageRow
+from appsec_review.jobs.job_code_graph_index.build_membership import (
+    COMPILED,
+    NOT_COMPILED,
+    NOT_COMPILED_GAP,
+    file_membership,
+    membership_gaps,
+)
+from appsec_review.process_launch import PROCESS_LAUNCHES, launch_family
 from appsec_review.retrieval.model import (
     EntityKind,
     EntityRecord,
@@ -48,6 +57,7 @@ from appsec_review.retrieval.model import (
     canonical_json,
 )
 from appsec_review.review.dispositions import FIRST_PARTY, SourceDispositions
+from appsec_review.sql_execution import SQL_TEXT, is_sql_execution, query_position
 
 SYNTACTIC_MODELS_RULE = "graph-syntactic-models/1"
 METHOD_SYNTACTIC_MODEL = "tree-sitter-model-exact"
@@ -64,19 +74,35 @@ _UDP_MEMBER_FUNCS = frozenset({"receive_from", "async_receive_from", "receive", 
 _CLIENT_TYPE_RE = re.compile(
     r"(?:^|::|\b)(?:httplib::)?(?:SSLClient|HttpsClient|HttpClient|Client)\b"
 )
-_SERVER_TYPE_RE = re.compile(
-    r"(?:^|::|\b)(?:httplib::)?(?:SSLServer|Server|SimpleApp|App|Router|HttpAppFramework)\b"
+# A target may define any of these names itself: an unqualified one counts only in a file that names its framework.
+_HTTP_FRAMEWORK_RE = re.compile(rb"\b(?:httplib|crow|uWS|drogon|restinio|[Pp]istache|beast)\b")
+_SERVER_TYPE = (
+    r"(?<![\w:])(?:::)?(?:(?P<qualified>(?:httplib|crow|uWS|drogon|restinio|Pistache)::(?:\w+::)*"
+    r"(?:SSLServer|Server|SimpleApp|SSLApp|App|Router|HttpAppFramework)|(?:\w+::)*Https?Server)"
+    r"|SSLServer|Server|SimpleApp|SSLApp|App|Router|HttpAppFramework)\b"
 )
+_SERVER_TYPE_RE = re.compile(_SERVER_TYPE)
+_SERVER_DECL_RE = re.compile(_SERVER_TYPE + r"[\s>*&]+(?P<name>[A-Za-z_]\w*)\s*[;=({,)]")
+_SERVER_CONSTRUCTION_RE = re.compile(
+    r"(?P<name>[A-Za-z_]\w*)\s*=\s*(?:new\s+|(?:std::)?make_(?:unique|shared)\s*<\s*)?" + _SERVER_TYPE + r"\s*[>({]")
+_ROUTE_REQUEST_PARAM_RE = re.compile(
+    r"(?<![\w:])(?:::)?(?P<qualified>httplib::Request|crow::request|uWS::HttpRequest)\b|(?<![\w:])Request\b")
 _CLIENT_VAR_RE = re.compile(
     r"^(?:http_?cli(?:ent)?|https_?cli(?:ent)?|ssl_?cli(?:ent)?|cli|client)_?$",
     re.IGNORECASE,
 )
 _STANDALONE_HTTP_PARAM_RE = re.compile(
-    r"(?:beast::)?http::request\b|(?:Pistache::)?(?:Rest|Http)::Request\b|(?:drogon::)?HttpRequestPtr\b"
+    r"(?<![\w:])(?:::)?(?:(?P<qualified>(?:boost::)?beast::http::request|Pistache::(?:Rest|Http)::Request"
+    r"|drogon::HttpRequestPtr)|(?P<beast>http::request)|(?P<pistache>(?:Rest|Http)::Request)"
+    r"|(?P<drogon>HttpRequestPtr))\b"
 )
 _RESPONSE_PARAM_RE = re.compile(
     r"\b(?:Response|ResponseWriter|response|res|resp|writer)\b"
 )
+
+# Any program can have a ``Client``. These are HTTP clients also in a file that names no HTTP library.
+_HTTP_CLIENT_TYPE_RE = re.compile(r"\b(?:httplib::(?:SSL)?Client|SSLClient|Https?Client)\b")
+_HTTP_CLIENT_VAR_RE = re.compile(r"^(?:https?|ssl)_?cli(?:ent)?_?$", re.IGNORECASE)
 
 _MAC_IDENT_RE = re.compile(
     r"(?:^|_)(?:hmac|mac|sig|signature|digest|auth_tag|expected_mac|computed_mac|"
@@ -152,19 +178,7 @@ _CPP_MEMORY_SINKS: Mapping[str, tuple[int, str, str, tuple[int, ...]]] = {
 }
 
 _CPP_EXEC_SINKS: Mapping[str, tuple[int, str]] = {
-    "system": (0, "cpp.sink.api.system"),
-    "popen": (0, "cpp.sink.api.popen"),
-    "_popen": (0, "cpp.sink.api.popen"),
-    "execl": (0, "cpp.sink.api.execl"),
-    "execle": (0, "cpp.sink.api.execle"),
-    "execlp": (0, "cpp.sink.api.execlp"),
-    "execv": (0, "cpp.sink.api.execv"),
-    "execve": (0, "cpp.sink.api.execve"),
-    "execvp": (0, "cpp.sink.api.execvp"),
-    "execvpe": (0, "cpp.sink.api.execvpe"),
-    "fexecve": (1, "cpp.sink.api.fexecve"),
-    "posix_spawn": (1, "cpp.sink.api.posix_spawn"),
-    "posix_spawnp": (1, "cpp.sink.api.posix_spawnp"),
+    name: (position, f"cpp.sink.api.{launch_family(name)}") for name, position in PROCESS_LAUNCHES.items()
 }
 
 _CPP_32BIT_TYPE_RE = re.compile(
@@ -335,6 +349,9 @@ class _FactCollector:
             "build_unit_id": scope.get("build_unit_id"),
             "component_id": scope.get("component_id"),
         }
+        # Set per file in a native scope; None keeps the scope's own block and state.
+        self.membership: str | None = None
+        self.compiled_unit: str | None = None
         self.snapshot = target_snapshot
         self.settings = settings
         self.producer_block = {
@@ -389,6 +406,14 @@ class _FactCollector:
             return list(self.base_upstream)
         return [{"index": "source", "shard_id": f"{self.scope_id}:{path}"[:128], "sha256": source.sha256}]
 
+    def _scope_for_file(self) -> dict[str, Any]:
+        block = dict(self.scope_block)
+        if self.membership == COMPILED:
+            block["build_unit_id"] = self.compiled_unit or block["build_unit_id"]
+        elif self.membership == NOT_COMPILED:
+            block["build_unit_id"] = None
+        return block
+
     def _make_payload(
         self,
         family: Family,
@@ -399,7 +424,7 @@ class _FactCollector:
             "schema": GRAPH_FACT_SCHEMA,
             "family": family.value,
             "producer": dict(self.producer_block),
-            "scope": dict(self.scope_block),
+            "scope": self._scope_for_file(),
             "exact": True,
             "coverage_status": Coverage.COMPLETE.value,
             "gaps": [],
@@ -418,6 +443,11 @@ class _FactCollector:
             "upstream": upstream,
             "authority": AUTHORITY,
         }
+        if self.membership is not None:
+            payload["cross_check"].update(state=CrossCheckState.NOT_COVERED.value, producers=[])
+            payload["result"]["build_membership"] = self.membership
+        if self.membership == NOT_COMPILED:
+            payload.update(coverage_status=Coverage.PARTIAL.value, gaps=[NOT_COMPILED_GAP])
         payload["admissibility"] = admissibility(payload)
         validate_payload(payload)
         return payload
@@ -474,7 +504,7 @@ class _FactCollector:
                 payload={
                     "producer": Producer.TREE_SITTER.value,
                     "rule_version": SYNTACTIC_MODELS_RULE,
-                    "scope": dict(self.scope_block),
+                    "scope": self._scope_for_file(),
                     "kind": "function",
                     "qualified_name": qualified_name[:256],
                     "exact": True,
@@ -1218,6 +1248,26 @@ def _primary_buffer_ident(tokens: Sequence[_Tok], start_idx: int, end_idx: int) 
     return idents[0] if idents else None
 
 
+def _receiver_name(call: _CppCall, tokens: Sequence[_Tok], match_close: Mapping[int, int], first: int) -> str | None:
+    """The object a member call is made on: ``svr`` for ``this->svr``, ``(*svr)``, ``svr[0]`` and ``svr.Get(...)``."""
+    k = call.idx - 2
+    while k >= first:
+        if tokens[k].kind == "IDENT":
+            return tokens[k].text
+        if tokens[k].text not in {")", "]"} or k not in match_close:
+            return None
+        opening = match_close[k]
+        if tokens[k].text == "]":
+            k = opening - 1
+        elif opening - 2 > first and tokens[opening - 1].text in _HTTP_ROUTE_METHODS and tokens[opening - 2].text in {".", "->"}:
+            k = opening - 3
+        elif opening > first and tokens[opening - 1].kind == "IDENT":
+            return None
+        else:
+            k -= 1
+    return None
+
+
 def _is_cpp_32bit_type(type_text: str | None) -> bool:
     if not type_text or "*" in type_text:
         return False
@@ -1239,6 +1289,15 @@ def _extract_cpp_file(
     if not units:
         return
 
+    frameworks = {name.decode().lower() for name in _HTTP_FRAMEWORK_RE.findall(source.data)}
+    # Servers the file declares or constructs, for receivers the calling function does not declare.
+    file_servers = {
+        match["name"]
+        for pattern in (_SERVER_DECL_RE, _SERVER_CONSTRUCTION_RE)
+        for match in pattern.finditer(source.data.decode("utf-8", errors="replace"))
+        if match["qualified"] or frameworks
+    }
+    units_by_id = {u.unit_id: u for u in units}
     lambdas_by_capture_idx = {u.capture_start_idx: u for u in units if u.is_lambda and u.capture_start_idx is not None}
     fns_by_simple: dict[str, list[_CppUnit]] = defaultdict(list)
     fns_by_qual: dict[str, list[_CppUnit]] = defaultdict(list)
@@ -1295,7 +1354,9 @@ def _extract_cpp_file(
         for k in range(arg_start, arg_end):
             if k in lambdas_by_capture_idx:
                 return lambdas_by_capture_idx[k]
-        arg_idents = [tokens[k].text for k in range(arg_start, arg_end) if tokens[k].kind == "IDENT"]
+        # ``make()`` passes a call's result, not the function ``make``.
+        arg_idents = [tokens[k].text for k in range(arg_start, arg_end)
+                      if tokens[k].kind == "IDENT" and tokens[k + 1].text != "("]
         lvars = lambda_vars_by_unit.get(caller_unit.unit_id, {})
         for ident in reversed(arg_idents):
             if ident in lvars:
@@ -1355,6 +1416,25 @@ def _extract_cpp_file(
                 _TaintFlow(ep, (_StepSpec(ep.location, "source", sym, api_label),), 0)
             )
 
+    def _names_server(match: re.Match[str] | None) -> bool:
+        return match is not None and bool(match["qualified"] or frameworks)
+
+    def _is_http_server(unit: _CppUnit, call: _CppCall) -> bool:
+        if _names_server(_SERVER_TYPE_RE.match(call.receiver_text)):  # ``uWS::App().get(...)``
+            return True
+        name = _receiver_name(call, tokens, match_close, unit.body_start_idx)
+        scope: _CppUnit | None = unit
+        while name is not None and scope is not None:
+            declared = var_types_by_unit[scope.unit_id].get(name)
+            if declared is not None and "auto" not in declared.split():
+                return _names_server(_SERVER_TYPE_RE.search(declared))
+            scope = units_by_id.get(scope.enclosing_unit_id or "")
+        return name in file_servers
+
+    def _takes_http_request(handler: _CppUnit) -> bool:
+        matches = (_ROUTE_REQUEST_PARAM_RE.search(param.type_text) for param in handler.params)
+        return any(match["qualified"] or "httplib" in frameworks for match in matches if match)
+
     for unit in units:
         vtypes = var_types_by_unit[unit.unit_id]
         for call in calls_by_unit[unit.unit_id]:
@@ -1372,15 +1452,15 @@ def _extract_cpp_file(
                         _bind_route_handler(handler, call, call.method_or_func, "cpp.source.http.crow_route")
                 continue
 
-            if not call.is_member and call.qualified_callee.endswith(
-                ("Routes::Get", "Routes::Post", "Routes::Put", "Routes::Delete", "Routes::Patch", "Routes::Head")
+            if not call.is_member and "pistache" in frameworks and call.qualified_callee.split("::")[-2:] in (
+                ["Routes", method] for method in ("Get", "Post", "Put", "Delete", "Patch", "Head")
             ) and len(call.args) >= 3:
                 handler = _resolve_handler_arg(unit, call.args[2][0], call.args[2][1])
                 if handler is not None:
                     _bind_route_handler(handler, call, call.qualified_callee, "cpp.source.http.pistache_route")
                 continue
 
-            if call.method_or_func == "registerHandler" and len(call.args) >= 2:
+            if call.method_or_func == "registerHandler" and "drogon" in frameworks and len(call.args) >= 2:
                 handler = _resolve_handler_arg(unit, call.args[1][0], call.args[1][1])
                 if handler is not None:
                     _bind_route_handler(handler, call, "drogon::registerHandler", "cpp.source.http.drogon_route")
@@ -1395,7 +1475,7 @@ def _extract_cpp_file(
                 )
                 if not is_client:
                     handler = _resolve_handler_arg(unit, call.args[-1][0], call.args[-1][1])
-                    if handler is not None and (_SERVER_TYPE_RE.search(recv_type) or len(call.args) == 2):
+                    if handler is not None and (_is_http_server(unit, call) or _takes_http_request(handler)):
                         _bind_route_handler(
                             handler,
                             call,
@@ -1408,7 +1488,8 @@ def _extract_cpp_file(
         if unit.unit_id in route_bound_units or unit.is_lambda:
             continue
         for p_idx, param in enumerate(unit.params):
-            if _STANDALONE_HTTP_PARAM_RE.search(param.type_text):
+            request = _STANDALONE_HTTP_PARAM_RE.search(param.type_text)
+            if request is not None and (request["qualified"] or request.lastgroup in frameworks):
                 sym = _unit_symbol(unit)
                 ep = collector.ensure_entry_point(
                     source=source,
@@ -1444,9 +1525,13 @@ def _extract_cpp_file(
                 for a_s, a_e in call.args
             )
             is_client = not has_lambda_arg and bool(
-                _CLIENT_TYPE_RE.search(recv_type)
-                or _CLIENT_TYPE_RE.search(call.receiver_text)
-                or _CLIENT_VAR_RE.match(call.receiver_root)
+                _HTTP_CLIENT_TYPE_RE.search(recv_type)
+                or _HTTP_CLIENT_TYPE_RE.search(call.receiver_text)
+                or recv_type in {"", "auto"} and _HTTP_CLIENT_VAR_RE.match(call.receiver_root)
+                or "httplib" in frameworks and (
+                    _CLIENT_TYPE_RE.search(recv_type)
+                    or _CLIENT_TYPE_RE.search(call.receiver_text)
+                    or recv_type in {"", "auto"} and _CLIENT_VAR_RE.match(call.receiver_root))
             )
             if is_client:
                 a0_s, a0_e = call.args[0]
@@ -1570,11 +1655,19 @@ def _extract_cpp_file(
             tvars = tuple(dict.fromkeys(v for s_i, e_i in call.args for v in _idents_in_range(tokens, s_i, e_i)))
             return (SinkClass.COMMAND_EXECUTION, "CWE-78", fn, rule_id, chosen_idx, op_s, op_e, tvars)
 
-        if not call.is_member and fn in {"sqlite3_exec", "sqlite3_prepare", "sqlite3_prepare_v2", "PQexec", "mysql_query"} and call.args:
-            sql_idx = 1 if len(call.args) >= 2 else 0
-            a_s, a_e = call.args[sql_idx]
-            op_s, op_e = (tokens[a_s].start_byte, tokens[a_e - 1].end_byte) if a_s < a_e else (call.start_byte, call.end_byte)
-            tvars = tuple(dict.fromkeys(_idents_in_range(tokens, a_s, a_e)))
+        if is_sql_execution(call.qualified_callee):
+            sql_idx = query_position(call.qualified_callee)
+            if sql_idx is None:  # A helper shows its query only if the call contains the text.
+                sql_idx = next((index for index, (a_s, a_e) in enumerate(call.args)
+                                if a_s < a_e and SQL_TEXT.match(tokens[a_s].text)), None)
+            elif call.args:
+                sql_idx = min(sql_idx, len(call.args) - 1)
+            else:  # A prepared statement was given its text before.
+                sql_idx = None
+            chosen = call.args if sql_idx is None else call.args[sql_idx:sql_idx + 1]
+            op_s, op_e = ((tokens[chosen[0][0]].start_byte, tokens[chosen[-1][1] - 1].end_byte)
+                          if chosen and chosen[0][0] < chosen[-1][1] else (call.start_byte, call.end_byte))
+            tvars = tuple(dict.fromkeys(v for a_s, a_e in chosen for v in _idents_in_range(tokens, a_s, a_e)))
             return (SinkClass.SQL_QUERY, "CWE-89", fn, f"cpp.sink.sql.{fn}", sql_idx, op_s, op_e, tvars)
 
         if not call.is_member and fn in {"malloc", "realloc", "alloca", "calloc"} and call.args:
@@ -1822,7 +1915,8 @@ def _extract_cpp_file(
             if call is not None:
                 is_udp_free = not call.is_member and call.method_or_func in _UDP_FREE_FUNCS
                 is_udp_mem = call.is_member and call.method_or_func in _UDP_MEMBER_FUNCS
-                is_beast_read = not call.is_member and call.qualified_callee.endswith(("http::read", "http::async_read"))
+                is_beast_read = (not call.is_member and "beast" in frameworks and
+                                 call.qualified_callee.split("::")[-2:] in (["http", "read"], ["http", "async_read"]))
                 if is_udp_free or is_udp_mem or is_beast_read:
                     sym = _unit_symbol(unit)
                     api_name = call.qualified_callee if is_beast_read else call.method_or_func
@@ -2195,7 +2289,7 @@ def _extract_python_file(
         if recv == "random" and simple in {"random", "randint", "randrange", "choice", "choices", "getrandbits", "seed", "randbytes"}:
             op = call_node.args[0] if call_node.args else call_node
             return (SinkClass.CRYPTO_MISUSE, "CWE-338", dotted, f"py.sink.prng.random_{simple}", 0 if call_node.args else None, op, _py_expr_idents(call_node))
-        if dotted.endswith(("ARC4.new", "DES.new", "DES3.new", "hashes.MD5", "hashes.SHA1", "algorithms.ARC4", "algorithms.TripleDES")):
+        if ".".join(dotted.split(".")[-2:]) in {"ARC4.new", "DES.new", "DES3.new", "hashes.MD5", "hashes.SHA1", "algorithms.ARC4", "algorithms.TripleDES"}:
             op = call_node.args[0] if call_node.args else call_node
             return (SinkClass.CRYPTO_MISUSE, "CWE-327", dotted, "py.sink.crypto.weak_cipher", 0 if call_node.args else None, op, _py_expr_idents(call_node))
 
@@ -2701,8 +2795,14 @@ def supplement_scope_graph_facts(
     tool_version: str = "builtin",
     upstream: Sequence[Mapping[str, str]] = (),
     dispositions: SourceDispositions | None = None,
+    build_membership: Mapping[str, Any] | None = None,
 ) -> SyntacticModelResult:
-    """Supplement one CodeQL scope's graph facts with missing C/C++ and Python HTTP/UDP/crypto/sink/path facts."""
+    """Supplement one CodeQL scope's graph facts with missing C/C++ and Python HTTP/UDP/crypto/sink/path facts.
+
+    A native scope is one build. ``build_membership`` (``build_membership.build_memberships``) lists the
+    files that build read; facts of other files are kept but not direct-eligible. Without a list, the
+    facts are kept as they are and marked as unknown.
+    """
     cfg = settings or GraphSettings()
     collector = _FactCollector(
         scope=scope,
@@ -2718,11 +2818,16 @@ def supplement_scope_graph_facts(
     classify_disp = dispositions.classify if dispositions is not None else None
     scope_lang = str(scope.get("language") or "")
     max_depth = max(1, min(cfg.max_call_depth, 4))
+    native = LANGUAGE_ALIASES.get(scope_lang.strip().lower()) == "cpp"
+    if build_membership is not None and build_membership.get("compiled") is not None:
+        build_membership = {**build_membership, "compiled": frozenset(build_membership["compiled"])}
+    collector.compiled_unit = (build_membership or {}).get("build_unit_id")
 
     for path in sorted(sources):
         if classify_disp is not None and classify_disp(path) != FIRST_PARTY:
             continue
         lang = _canonical_language(scope_lang, path)
+        collector.membership = file_membership(build_membership, path) if native and lang == "cpp" else None
         if lang == "cpp":
             _extract_cpp_file(source=sources[path], path=path, collector=collector, max_depth=max_depth)
         elif lang == "python":
@@ -2744,7 +2849,9 @@ def supplement_scope_graph_facts(
         by_family[fact.family].append(fact)
     kept_facts: list[GraphFact] = []
     for fam in Family:
-        ordered = sorted(by_family.get(fam, ()), key=lambda item: item.identity.value)
+        # Files the build did not compile come last, so the cap never drops a compiled fact for one of them.
+        ordered = sorted(by_family.get(fam, ()), key=lambda item: (
+            item.payload["result"].get("build_membership") == NOT_COMPILED, item.identity.value))
         kept_facts.extend(ordered[:cap])
     kept_facts.sort(key=lambda item: item.identity.value)
     kept_symbols = sorted(collector.symbols_by_id.values(), key=lambda item: item.identity.value)
@@ -2759,6 +2866,13 @@ def supplement_scope_graph_facts(
         if rel.relation_id in existing_rel_ids or (rel.source_id in local_ids and rel.target_id in local_ids):
             kept_relations.append(rel)
 
+    member_counts: dict[str, Counter[str]] = defaultdict(Counter)
+    for fact in kept_facts:
+        if (state := fact.payload["result"].get("build_membership")) is not None:
+            member_counts[fact.family.value][state] += 1
+    member_gaps = {family: membership_gaps(build_membership, family, counts)
+                   for family, counts in sorted(member_counts.items())}
+
     out_coverage: list[CoverageRow] = []
     for row in coverage:
         added_fam = int(collector.added_counts.get(row.family.value, 0))
@@ -2767,6 +2881,9 @@ def supplement_scope_graph_facts(
             continue
         fam_count = sum(1 for f in kept_facts if f.family is row.family)
         new_counts = {**dict(row.counts), "syntactic_models": int(row.counts.get("syntactic_models", 0)) + added_fam}
+        row_gaps = member_gaps.get(row.family.value, [])
+        if not_compiled := member_counts[row.family.value][NOT_COMPILED]:
+            new_counts["syntactic_not_compiled"] = not_compiled
         if row.status is Coverage.UNAVAILABLE:
             gap = f"syntactic_models_supplement: {added_fam} {row.family.value} fact(s) synthesized from accepted source"
             out_coverage.append(
@@ -2774,7 +2891,7 @@ def supplement_scope_graph_facts(
                     scope_id=row.scope_id,
                     family=row.family,
                     status=Coverage.PARTIAL,
-                    gaps=tuple(dict.fromkeys([*row.gaps, gap])),
+                    gaps=tuple(dict.fromkeys([*row.gaps, gap, *row_gaps])),
                     facts=fam_count,
                     counts=new_counts,
                 )
@@ -2784,8 +2901,8 @@ def supplement_scope_graph_facts(
                 CoverageRow(
                     scope_id=row.scope_id,
                     family=row.family,
-                    status=row.status,
-                    gaps=row.gaps,
+                    status=Coverage.PARTIAL if row_gaps else row.status,
+                    gaps=tuple(dict.fromkeys([*row.gaps, *row_gaps])),
                     facts=fam_count,
                     counts=new_counts,
                 )
@@ -2799,6 +2916,7 @@ def supplement_scope_graph_facts(
         summary={
             "rule": SYNTACTIC_MODELS_RULE,
             "added": {k: v for k, v in sorted(collector.added_counts.items()) if v},
+            **({"gaps": gaps} if (gaps := [gap for values in member_gaps.values() for gap in values]) else {}),
         },
     )
 

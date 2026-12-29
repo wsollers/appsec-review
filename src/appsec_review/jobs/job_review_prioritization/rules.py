@@ -12,6 +12,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 import re
 
+from appsec_review.process_launch import PROCESS_LAUNCHES
+
 
 RULES_IDENTITY = "appsec-review/review-heuristics/1"
 OBSERVED = "observed_syntax"
@@ -53,8 +55,7 @@ _FS = ("fs", "fsp", "promises", "os", "ioutil", "Files", "File", "Directory", "s
 CALL_RULES: tuple[CallRule, ...] = (
     # --- sinks -------------------------------------------------------------------------------
     _rule("sink.command_exec.c-family", "sink", "command_exec", C_FAMILY,
-          ("system", "popen", "_popen", "execl", "execlp", "execle", "execv", "execvp", "execve", "ShellExecuteA",
-           "ShellExecuteW", "CreateProcessA", "CreateProcessW", "WinExec"), bare=True),
+          PROCESS_LAUNCHES, bare=True),
     _rule("sink.command_exec.java", "sink", "command_exec", {"java"}, ("exec",), qualifiers=("getRuntime", "Runtime")),
     _rule("sink.command_exec.java-processbuilder", "sink", "command_exec", {"java"}, ("ProcessBuilder",), bare=True),
     _rule("sink.command_exec.csharp", "sink", "command_exec", {"csharp"}, ("Start",), qualifiers=("Process",)),

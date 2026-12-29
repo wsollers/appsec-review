@@ -816,6 +816,7 @@ def test_open_team_post_followup_consumes_cross_team_answer_and_rejects_sast_lea
         run_id=run_root.name,
         attempt_id="attempt_0001",
         club_deadline_seconds=settings.club_deadline_seconds,
+        stage_stall_seconds=settings.stage_stall_seconds,
         worker_assignment_timeout_seconds=settings.worker_assignment_timeout_seconds,
     ) as store:
         mgr_holder: list[ClubManager] = []

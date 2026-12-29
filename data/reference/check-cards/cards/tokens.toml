@@ -1,0 +1,135 @@
+schema = "appsec-review/check-card/1"
+id = "tokens"
+version = 1
+title = "Signed tokens and login through another service"
+intent = "A token counts only if it was made by the expected issuer, for this program, for this purpose, and now."
+cwes = ["CWE-347", "CWE-351", "CWE-666", "CWE-672", "CWE-1390"]
+capecs = ["CAPEC-21", "CAPEC-218", "CAPEC-463", "CAPEC-475"]
+languages = ["any"]
+applies_to = [
+  "tag:func:authn:jwt", "tag:func:authn:oauth2-client", "tag:func:authn:oidc", "tag:func:authn:saml",
+  "interaction:auth_verify", "recognizer:c_login_check/1",
+]
+
+[always_ask]
+area = "authentication"
+reason = "The check of a token is one place that decides who everybody is."
+
+[[items]]
+id = "signature"
+owner = "inference"
+question = "Is the signature checked before any content of the token is used?"
+problem = "Content is read first, or a missing or failed signature is accepted."
+ruled_out = "One checking call comes before every use."
+facts = ["function", "callers", "callees"]
+controls = ["V9.1.1", "V6.8.2"]
+cwes = ["CWE-347"]
+
+[[items]]
+id = "fixed-method"
+owner = "inference"
+question = "Is the method that signed the token compared with a fixed list in the program?"
+problem = "The token names its own method, 'none' is accepted, or a public key is taken as the secret of a keyed hash."
+ruled_out = "The list is fixed for this use, and each key works only with its own kind of method."
+facts = ["function", "callees", "configuration"]
+controls = ["V9.1.2"]
+cwes = ["CWE-347"]
+
+[[items]]
+id = "trusted-key"
+owner = "inference"
+question = "Does the key that checks the token come from a source set in the program?"
+problem = "A key, certificate or key address inside the token is used as given."
+ruled_out = "The key belongs to the configured issuer, and any address in the token is compared with a fixed list."
+facts = ["function", "callees", "value_source", "configuration"]
+controls = ["V9.1.3"]
+cwes = ["CWE-345"]
+
+[[items]]
+id = "audience"
+owner = "inference"
+question = "Is the token checked to be meant for this service?"
+problem = "A token made for another service or client is accepted."
+ruled_out = "The receiver named in the token, or by the service that is asked about it, is compared with this service's own id."
+facts = ["function", "configuration"]
+controls = ["V9.2.3", "V10.3.1", "V10.5.4"]
+cwes = ["CWE-1023"]
+
+[[items]]
+id = "purpose"
+owner = "inference"
+question = "Is the token checked to be of the kind that this use needs?"
+problem = "An identity token opens an interface, or an access token proves who the user is."
+ruled_out = "The kind is read from the checked token and compared with the one expected here."
+facts = ["function", "callers"]
+controls = ["V9.2.2"]
+cwes = ["CWE-351"]
+
+[[items]]
+id = "user-key"
+owner = "inference"
+question = "Is the user looked up by the issuer and the issuer's lasting user id together?"
+problem = "A mail address, a name or an id without its issuer selects the account, so two issuers can name the same user."
+ruled_out = "Both are part of the key, and the id is one that the issuer never gives to another user."
+facts = ["function", "callees", "types"]
+controls = ["V6.8.1", "V10.5.2", "V10.3.3"]
+cwes = ["CWE-290", "CWE-694"]
+
+[[items]]
+id = "issuer-settings"
+owner = "inference"
+question = "Is the issuer named in fetched settings of a login service compared exactly with the configured one?"
+problem = "Settings that name another issuer are used."
+ruled_out = "The two are compared as a whole and a difference ends the sign-in, or no settings are fetched."
+facts = ["function", "callees", "configuration"]
+controls = ["V10.5.3"]
+cwes = ["CWE-346"]
+
+[[items]]
+id = "validity-span"
+owner = "inference"
+question = "Is the present time compared with the start and the end of validity in the token?"
+problem = "An old or not yet valid token works, or a missing end counts as no limit."
+ruled_out = "Both times are checked with a small allowance, before the content is used."
+facts = ["function", "callees"]
+controls = ["V9.2.1"]
+cwes = ["CWE-672", "CWE-666"]
+
+[[items]]
+id = "withdrawn"
+owner = "inference"
+question = "How long does a token still work after it was withdrawn?"
+problem = "It works to the end of a long life."
+ruled_out = "Withdrawal is looked up at each use, or the life is only minutes."
+facts = ["function", "callees", "configuration"]
+cwes = ["CWE-672"]
+
+[[items]]
+id = "strength"
+owner = "inference"
+question = "Is the required strength or age of the sign-in checked?"
+problem = "A weaker or older sign-in is accepted for a sensitive action, or a missing statement counts as enough."
+ruled_out = "The statement in the token is compared with the requirement, and a missing one counts as the weakest."
+facts = ["function"]
+controls = ["V6.8.4", "V10.3.4"]
+cwes = ["CWE-1390"]
+
+[[items]]
+id = "answer-belongs"
+owner = "inference"
+question = "Does the answer of the login service belong to the request that this browser started?"
+problem = "A code or token from another start, browser or user is accepted, or the value that ties them can be guessed."
+ruled_out = "A random value made for this one start and kept with the session is compared, or proves the exchange (PKCE)."
+facts = ["function", "callees"]
+controls = ["V10.1.2", "V10.2.1"]
+cwes = ["CWE-352", "CWE-345"]
+
+[[items]]
+id = "token-reach"
+owner = "inference"
+question = "Which parts can get hold of the access and refresh tokens?"
+problem = "A page in the browser, a log or a service that has no use for them receives them."
+ruled_out = "Only the part that calls with them holds them, and the browser gets at most a session id."
+facts = ["callers", "callees"]
+controls = ["V10.1.1"]
+cwes = ["CWE-522"]

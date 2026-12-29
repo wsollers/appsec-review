@@ -59,8 +59,9 @@ from appsec_review.jobs.job_codeql_analysis.job import (
 )
 from appsec_review.jobs.job_codeql_analysis.planning import CodeQLPlan, CodeQLScope, PLAN_SCHEMA, SCOPE_SCHEMA
 from appsec_review.retrieval import IndexBuilder, IndexIdentity, write_manifest
+from appsec_review.runtime.resources import ImagePreparationUnavailable
 from appsec_review.storage import atomic_json, canonical_json, file_sha256
-from tests.codeql_database_support import archive_workspace
+from tests.codeql_database_support import archive_workspace, record_query_selection
 from tests.handoff_fixture import write_fixture_handoff
 
 
@@ -333,15 +334,18 @@ def test_workspace_source_and_symlink_custody_guards(tmp_path: Path) -> None:
     with pytest.raises(FrameworkIntegrityError, match="source identity changed"):
         _verify_scope_sources(unit, _scope(({"path": "app.py", "sha256": "0" * 64},)))
 
-    # _copy_clean_target skips .git and rejects symlinks.
+    # _copy_clean_target skips .git and Perforce client files, and rejects symlinks.
     git_dir = unit.job.target_root / ".git"
     git_dir.mkdir()
     (git_dir / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+    (unit.job.target_root / ".P4CONFIG").write_text("P4USER=fixture-user\n", encoding="utf-8")
+    (unit.job.target_root / ".p4ignore").write_text("*.o\n", encoding="utf-8")
     ws = tmp_path / "clean-ws"
     ws.mkdir()
     (ws / "stale.txt").write_text("old", encoding="utf-8")
     _copy_clean_target(unit, ws)
     assert (ws / "app.py").is_file() and not (ws / ".git").exists() and not (ws / "stale.txt").exists()
+    assert (ws / ".p4ignore").is_file() and not (ws / ".P4CONFIG").exists()
 
     link.symlink_to(src)
     with pytest.raises(FrameworkIntegrityError, match="unsupported symlink"):
@@ -692,6 +696,7 @@ def test_build_job_plan_execute_scopes_and_publish_handlers_end_to_end(
             elif action == "query":
                 sarif_dir = scratch_root / "sarif"
                 sarif_dir.mkdir(parents=True, exist_ok=True)
+                record_query_selection(scratch_root)
                 atomic_json(
                     sarif_dir / "results.sarif",
                     {
@@ -858,9 +863,17 @@ def test_build_job_plan_runtime_failure_and_admitted_recovery(
     plan_fn, exec_fn, pub_fn = (u.handler for u in job.units)
 
     if True:
-        # Runtime failure in plan records a named gap instead of crashing.
+        # A runtime failure stops the job: an empty inventory would plan no analysis at all.
+        with pytest.raises(RuntimeError, match="daemon unreachable"):
+            plan_fn(unit)
+
+        # A host with no approved image builder is a known limit, recorded as a named gap.
+        def no_builder(*_a: Any, **_k: Any) -> Any:
+            raise ImagePreparationUnavailable("no operator-approved builder")
+
+        monkeypatch.setattr(mod, "_resolve_image", no_builder)
         plan_out = plan_fn(unit)
-        assert any("CodeQL runtime dependency is unavailable (RuntimeError)" in g for g in plan_out["gaps"])
+        assert "no operator-approved builder" in plan_out["gaps"]
 
         # Capability validation failure (exit_code != 0), invalid inventory schema, and export lock mismatch.
         fake_image = CodeQLImage(
@@ -892,7 +905,7 @@ def test_build_job_plan_runtime_failure_and_admitted_recovery(
         with pytest.raises(FrameworkIntegrityError, match="extractor inventory is invalid"):
             plan_fn(unit)
 
-        monkeypatch.setattr(mod, "_resolve_image", lambda *_a, **_k: (_ for _ in ()).throw(RuntimeError("daemon unreachable")))
+        monkeypatch.setattr(mod, "_resolve_image", no_builder)
         orig_mismatches = mod.export_lock_mismatches
         monkeypatch.setattr(mod, "export_lock_mismatches", lambda *_a, **_k: ["cpp:export_nodes"])
         with pytest.raises(FrameworkIntegrityError, match="graph export query assets differ from the lock"):

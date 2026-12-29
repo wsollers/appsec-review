@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "reporting and metrics"
 status: "current"
 jobs: ["job_detailed_finding_report"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 
 # job_detailed_finding_report — Visual Architecture & Dataflow Dossier
@@ -146,10 +146,11 @@ flowchart LR
 2. Optionally read the consumed `job_code_graph_index` `alternate_cpg` artifact via
    `Job.consumes`; when absent or degraded, stream a bounded `appsec-review/producer-gap/1`
    qualification rather than inventing call-graph edges or reading unverified files.
+3. Read the Lean results that the gate bound, only to show their status and count.
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W0 | `load.accepted_inputs` | **DET** | `1` / `application` | _none (entry)_ | In-process / undeclared (`T-147`) · [`job.py#L1103`](../../../src/appsec_review/jobs/job_detailed_finding_report/job.py#L1103) |
+| W0 | `load.accepted_inputs` | **DET** | `1` / `application` | _none (entry)_ | In-process / undeclared (`T-147`) · [`job.py#L1104`](../../../src/appsec_review/jobs/job_detailed_finding_report/job.py#L1104) |
 
 ### Step 2: `report` (3 tasks)
 
@@ -161,6 +162,8 @@ flowchart LR
    materialize deterministic `3a`, `3b` (up to `max_fanout_nodes`), and `3c` (up to `max_cfg_nodes`)
    diagram bundles (`.svg`, `.mmd`, `.dot`) under `out/detailed_finding_reports/diagrams/<defect_slug>/`
    plus `detailed-finding-report.json`.
+   Findings hidden by a [risk exception](../../operations/risk-exceptions.md) are left out. Without control-flow
+   blocks, a diagram says that the guard state isn't shown.
 2. In `report.render`, render `detailed-finding-report.md` and self-contained
    `detailed-finding-report.html` embedding the inline SVG slices and explicit gap notices when a
    slice has no accepted graph backing.
@@ -170,9 +173,9 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W1 | `report.assemble` | **DET** | `1` / `application` | `load.accepted_inputs` | In-process / undeclared (`T-147`) · [`job.py#L1164`](../../../src/appsec_review/jobs/job_detailed_finding_report/job.py#L1164) |
-| W2 | `report.render` | **DET** | `1` / `application` | `load.accepted_inputs`, `report.assemble` | In-process / undeclared (`T-147`) · [`job.py#L1262`](../../../src/appsec_review/jobs/job_detailed_finding_report/job.py#L1262) |
-| W2 | `report.render_pdf` | **DET** | `1` / `application` | `load.accepted_inputs`, `report.assemble` | In-process / undeclared (`T-147`) · [`job.py#L1323`](../../../src/appsec_review/jobs/job_detailed_finding_report/job.py#L1323) |
+| W1 | `report.assemble` | **DET** | `1` / `application` | `load.accepted_inputs` | In-process / undeclared (`T-147`) · [`job.py#L1165`](../../../src/appsec_review/jobs/job_detailed_finding_report/job.py#L1165) |
+| W2 | `report.render` | **DET** | `1` / `application` | `load.accepted_inputs`, `report.assemble` | In-process / undeclared (`T-147`) · [`job.py#L1264`](../../../src/appsec_review/jobs/job_detailed_finding_report/job.py#L1264) |
+| W2 | `report.render_pdf` | **DET** | `1` / `application` | `load.accepted_inputs`, `report.assemble` | In-process / undeclared (`T-147`) · [`job.py#L1326`](../../../src/appsec_review/jobs/job_detailed_finding_report/job.py#L1326) |
 
 ### Step 3: `acceptance` (1 task)
 
@@ -186,7 +189,7 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W3 | `acceptance.publish_handoff` | **SEAL** | `1` / `application` | `load.accepted_inputs`, `report.assemble`, `report.render`, `report.render_pdf` | In-process / undeclared (`T-147`) · [`job.py#L1391`](../../../src/appsec_review/jobs/job_detailed_finding_report/job.py#L1391) |
+| W3 | `acceptance.publish_handoff` | **SEAL** | `1` / `application` | `load.accepted_inputs`, `report.assemble`, `report.render`, `report.render_pdf` | In-process / undeclared (`T-147`) · [`job.py#L1394`](../../../src/appsec_review/jobs/job_detailed_finding_report/job.py#L1394) |
 
 ---
 
@@ -222,7 +225,7 @@ flowchart LR
 | `max_fanout_nodes` | `12` |
 | `max_pdf_bytes` | `67108864` |
 | `render_pdf` | `true` |
-| `render_timeout_seconds` | `600` |
+| `render_timeout_seconds` | `long_tool` |
 
 ### Epistemic Gaps & Fail Gates
 
@@ -238,7 +241,7 @@ sibling defect diagrams and the JSON, Markdown and HTML publications.
    `job_final_publication_gate`, `job_code_graph_index`, and `job_language_build` `current` attempt
    bindings and artifact hashes and never mounts or reads the live target checkout.
 2. **B. Independent comparison:** Compare the published defect count and IDs against the gate's
-   `publishable_findings` bucket and verify that each defect owns deterministic `3a`, `3b`, and
+   `publishable` bucket and verify that each defect owns deterministic `3a`, `3b`, and
    `3c` diagram records matching the bound dossier evidence, `alternate_cpg`, or headless
    `tool-exe-viewer` binary graph slice.
 3. **C. Gaps:** Reconcile streamed `gaps.jsonl` (`appsec-review/producer-gap/1`) records with

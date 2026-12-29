@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "testing and operations"
 status: "current"
 jobs: ["job_project_build"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # Performance and customer-evidence assurance
 
@@ -263,7 +263,7 @@ reuse that admission. A standalone query without such admission verifies the sha
 a previous query's digest cache does not authorize the next query or hide an intervening mutation.
 
 At the gather point (`job_review_data_indexing`, extended with `DOCUMENT_NAVIGATION` at
-`job_document_issue_analysis`), `VALIDATION_SNAPSHOT` (`appsec-review/validation-snapshot/1`,
+`job_document_issue_analysis`), `VALIDATION_SNAPSHOT` (`appsec-review/validation-snapshot/2`,
 `src/appsec_review/storage/validation_snapshot.py`) seals a per-file validation map
 (`FileValidationRecord`: path, resolved path, SHA-256, size, `mtime_ns`, `ctime_ns`, `dev`, `ino`,
 `mode`) plus pre-verified shard, manifest, handoff and configuration records. Every post-gather
@@ -272,10 +272,21 @@ Python job process (`JobContext.validation_snapshot_copy()`), worker thread
 (`OperatorMcpAdapter` / `RetrievalMcpAdapter`) receives an independent `dict` copy over frozen
 records, verifying provenance via O(1) stat-stamp checks without shared-lock contention or
 first-principles re-hashing while failing closed on tampering.
-Reading the file keeps only its records in memory. The bodies of handoffs, manifests and shards stay in
-the sealed file (`src/appsec_review/storage/stored_json.py`) and are read when one is asked for; asking for
-one job's body still parses that whole body. Writing streams the same canonical bytes, so the
-digest doesn't depend on how the snapshot was built or read.
+
+The snapshot holds only the identity of each accepted handoff (job, attempt, path, SHA-256 and small
+fields), not its result data. When a job needs a handoff's data, it is rebuilt from the attempt's files
+and must have the recorded SHA-256; a changed or missing file is refused. Rebuilding is repeated for each
+use, so that no process keeps the results of all jobs in memory.
+
+A run that already has a `validation-snapshot/1` file can continue: the file is still read, its embedded
+handoff data is skipped, and handoffs are checked in the same way. It isn't rewritten. A snapshot of any
+other version, or one that can't be parsed, is not used; jobs then check the files themselves, as they
+do before the snapshot exists.
+
+Building the snapshot reads the index shards side by side
+([worker count](job-tuning.md#pools-for-tools-sqlite-files-and-containers)) and doesn't hash a shard again that this job has already
+verified, or that has a [receipt](../architecture/indexing-and-query-reuse.md#shard-validation-receipts) for its current file
+stamp. The snapshot has the same bytes for any worker count.
 
 Managed inventory accounts for accepted publications rather than walking arbitrary scratch.
 Its report says `audit_scope = "accepted_publications"` and `scratch_audited = false`; those are
@@ -585,10 +596,12 @@ establish available production capacity.
 
 A capacity overlay may set `review_policy.resources.*` for one host. The checked-in
 [`test/acceptance/prod-capacity-overlay.toml`](../../test/acceptance/prod-capacity-overlay.toml)
-raises `io_slots` to 4, so four 2-CPU/1,536 MiB scanners fit the CPU and memory budget, and lowers
-the Dagster `scanner` pool to match. The admission ledger is shared across runs on the host and
-admits against the lowest limit among active leases, so a concurrent run without the overlay
-restores one-slot admission. A scanner's admission wait counts against its tool `timeout_seconds`;
+sets `io_slots` and the Dagster `scanner` pool to 4. The checked-in value of both is now 6, so this
+overlay lowers them. The admission ledger is shared across runs on the host and
+admits against the lowest limit among active leases, so one run with the overlay holds
+a concurrent run without it to four slots. A scanner's admission wait has its own limit
+(`admission_timeout_seconds = 3600` in `containers/runtime-policy.toml`) and does not count against
+the tool's `timeout_seconds`;
 an admission timeout is a named gap. With the image builder service enabled, overlap with a build on
 the same engine is still rejected regardless of `io_slots`, and a native operator contract must
 declare the same budget.
@@ -596,8 +609,9 @@ Persistent service/daemon overhead also consumes the aggregate budget while the 
 [`test/acceptance/smoke-capacity-overlay.toml`](../../test/acceptance/smoke-capacity-overlay.toml)
 takes the same `io_slots` and `scanner` values and raises `review_teams` to 8 for smoke-target
 reviews on the 24-CPU review host; the same shared-ledger rule applies to it.
-With even one CPU held for that lifetime inside the eight-CPU budget, an eight-CPU compiled
-database or export-compilation action cannot be admitted while the service remains alive.
+The checked-in budget is 12 CPUs, so an eight-CPU export-compilation action still fits beside one CPU
+held for that lifetime. On a host whose configuration sets the budget to eight CPUs it doesn't fit,
+and the action cannot be admitted while the service remains alive.
 An admission timeout is missing coverage, not successful compiled analysis or an equal-coverage
 performance result. The operator must resolve this configuration conflict before rollout using
 separately authorized capacity or a verified lifecycle arrangement that actually stops the

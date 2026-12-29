@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "review inference and guidance"
 status: "current"
 jobs: ["job_final_publication_gate", "job_final_report_publication", "job_inference_security_review", "job_language_build", "job_poc_generation"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # Operating proof-of-concept generation
 
@@ -98,8 +98,9 @@ run's frozen settings.
 
 The review handoff lists `poc_candidates` (design section 4; produced by the judge work of
 `job_inference_security_review`): every claim whose state is `supported` or `confirmed`, whose judge verdict is
-`red_correct`, or `not_convened` when no judge was convened (also `partly` when the producer is
-configured to include it), that carries a resolved `poc_basis` and
+`red_correct`, or `not_convened` when no judge was convened (also `partly` while the review's
+`poc_candidates.accept_partly` is true, as shipped; a confirmed claim is also taken with `partly` or
+`unresolved`), that carries a resolved `poc_basis` and
 that the policy asks to document. The reader (`jobs/job_poc_generation/candidates.py`, schema
 [`poc-candidate.schema.json`](../schemas/poc-generation/poc-candidate.schema.json)) is strict:
 
@@ -328,12 +329,12 @@ bound by an earlier accepted attempt.
 | `enabled` | membership in the automatic graph; `true` for new configurations |
 | `workers` | validations and compile checks at the same time; the [shared dispatcher](job-tuning.md#how-many-calls-and-workers-run-at-once) decides how many writers run |
 | `max_candidates` | candidates attempted per run: `"all"` or a positive integer |
-| `accepted_judge_verdicts` | verdicts a candidate may carry; `["red_correct", "not_convened"]` |
+| `accepted_judge_verdicts` | verdicts a candidate may carry; `["red_correct", "not_convened", "partly", "unresolved"]` |
 | `models.<profile>`, `roles.poc_writer.model_profile` | provider, model, reasoning, token, query, turn and timeout limits of the writer |
 | `retry` | `max_attempts` and which failures are retried |
 | `bounds` | lines, bytes, includes, function count (`max_functions`), list items, text characters, string literals, loop iterations, array elements, violations, per-turn retrieval request bounds, source window lines, declaration rows/name length and harness byte budget |
 | `policy` | `allowed_std_headers`, `project_header_suffixes`, `project_calls`, `call_allowlist`, `type_allowlist`, `call_denylist.<category>` |
-| `build` | `compile_check` (shipped `false`), command timeout and output bytes, workspace file and byte bounds, `ast_compilers`, `debug_flags`, `sanitizer_flags`, `runtime_libraries`, `runtime_symbol_prefixes`, `object_limit`, `scratch_directory` |
+| `build` | `compile_check` (shipped `true`), command timeout and output bytes, workspace file and byte bounds, `ast_compilers`, `debug_flags`, `sanitizer_flags`, `runtime_libraries`, `runtime_symbol_prefixes`, `object_limit`, `scratch_directory` |
 | `brief` | the package view and brief byte bounds, source lines, type declarations and declaration lines |
 
 The shipped writer profile uses the model the rest of the pipeline already depends on, so enabling the job adds no model
@@ -405,7 +406,7 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 | `settings.models.default.timeout_seconds` | `"quick_model"` (900) | coverage | a [shared timeout](job-tuning.md#shared-timeouts) or a positive integer; exact parser/cross-field bounds† |
 | `settings.retry.max_attempts` | `2` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.retry.retry_on_timeout` | `true` | coverage | true or false; existing retry validation |
-| `settings.workers` | `1` | execution | positive integer; exact parser/cross-field bounds† |
+| `settings.workers` | `10` | execution | positive integer; exact parser/cross-field bounds† |
 | `settings.retry.retry_on_provider_error` | `true` | coverage | true/false; maximum attempts and deadline still apply |
 | `settings.retry.retry_on_invalid_output` | `true` | coverage | true/false; maximum attempts and deadline still apply |
 

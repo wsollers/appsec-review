@@ -16,12 +16,13 @@ from typing import Any, Iterable, Mapping
 from urllib.parse import urlsplit
 
 from appsec_review.retrieval.model import normalize_relative_path
+from appsec_review.retrieval.source_text import SourceEncodingError, decode_source_text
 from appsec_review.indexing.document_interfaces import (
     DocumentParseError, idl_operations, json_document, structured_operations,
 )
 
 
-PARSER_IDENTITY = "target-documents/5"
+PARSER_IDENTITY = "target-documents/6"
 ADDITIONAL_INTERFACE_KINDS = frozenset({"asyncapi", "protobuf", "graphql"})
 KINDS = frozenset({"design", "threat_model", "dfd", "openapi", "postman", "unit_test"}) | ADDITIONAL_INTERFACE_KINDS
 _TEXT_SUFFIXES = {".md", ".markdown", ".rst", ".adoc", ".asciidoc", ".org", ".txt"}
@@ -226,9 +227,9 @@ def collect_target_documents(
         if hashlib.sha256(raw).hexdigest() != sha:
             raise InventoryIntegrityError(f"accepted target source hash mismatch: {path}")
         try:
-            content = raw.decode("utf-8-sig")
-        except UnicodeDecodeError:
-            gaps.append({"path": path, "reason": "decode_error", "detail": "UTF-8 required"})
+            content = decode_source_text(raw).text.removeprefix("\ufeff")
+        except SourceEncodingError:
+            gaps.append({"path": path, "reason": "decode_error", "detail": "text encoding is not supported"})
             continue
         lines = content.splitlines()
 

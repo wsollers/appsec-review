@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "scanners and evidence collection"
 status: "current"
 jobs: ["job_language_build", "job_test_coverage"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # Operating test-coverage ingestion
 
@@ -56,7 +56,8 @@ report bytes nor their hashes are rewritten.
 Oversized JSON integer tokens and excessive JSON nesting produce artifact-scoped
 `malformed_coverage` gaps without aborting valid siblings.
 
-The accepted output is under the job attempt's `artifacts/test-coverage/` directory. Retrieval
+The accepted output (`accepted-test-coverage.json`) and its `index-manifest.json` are in the job
+attempt's `out/test_coverage_handoff/`; the retrieval shards are in `out/test_coverage/`. Retrieval
 shards use the `analysis` index and `test-coverage-` prefix, exposed through
 `query_engineering_signals signal_family=test_coverage` with optional exact source-path filtering.
 File cells retain `producer_path`, accepted artifact path/hash, and catalog file identity; only the

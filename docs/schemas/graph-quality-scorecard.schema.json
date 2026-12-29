@@ -37,6 +37,7 @@
       "properties": {
         "scopes": {"$ref": "#/$defs/count"},
         "first_party_functions": {"$ref": "#/$defs/count"},
+        "functions_without_location": {"$ref": "#/$defs/count"},
         "call_sites": {"$ref": "#/$defs/count"},
         "call_sites_agreed": {"$ref": "#/$defs/count"},
         "call_sites_codeql_only": {"$ref": "#/$defs/count"},
@@ -64,6 +65,7 @@
         "export_status": {"type": "string"},
         "functions": {"type": "array", "items": {"$ref": "#/$defs/function"}},
         "functions_omitted": {"$ref": "#/$defs/count"},
+        "functions_without_location": {"$ref": "#/$defs/count"},
         "call_sites": {
           "type": "object",
           "additionalProperties": false,
@@ -80,6 +82,16 @@
         },
         "paths": {"type": "array", "items": {"$ref": "#/$defs/path"}},
         "paths_omitted": {"$ref": "#/$defs/count"},
+        "broken_code_flows": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["total", "rule_not_modelled", "mismatch"],
+          "properties": {
+            "total": {"$ref": "#/$defs/count"},
+            "rule_not_modelled": {"$ref": "#/$defs/count"},
+            "mismatch": {"$ref": "#/$defs/count"}
+          }
+        },
         "correlation": {
           "type": "object",
           "additionalProperties": false,

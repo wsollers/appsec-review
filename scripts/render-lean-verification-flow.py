@@ -39,7 +39,7 @@ PANELS = (
             ("lake_replay", "cache_out"),
         ),
         (
-            ("b01_base", "subsystem", "Async baseline formalization (job_lean_formalization, workers = 2)",
+            ("b01_base", "subsystem", "Baseline check (job_lean_formalization)",
              ("py_excerpt", "cov_parser", "lake_replay", "cache_out", "cov_out")),
         ),
         (),
@@ -80,7 +80,7 @@ PANELS = (
             ("verdict_pass", "down_join"),
         ),
         (
-            ("b02_fork", "subsystem", "Forked Lean verifier (job_lean_finding_verification, workers = 2)",
+            ("b02_fork", "subsystem", "Forked check (job_lean_finding_verification)",
              ("ob_writer", "kern_check", "verdict_cx", "verdict_ref", "verdict_pass")),
         ),
         (
@@ -120,26 +120,6 @@ PANELS = (
         (),
         "#5b3e82",
     ),
-    (
-        "04   Optional declaration history (job_lean_history)",
-        "Metadata comparison only. No checkout, proof replay, source verdict, or feedback into finding decisions.",
-        (
-            ("authored", "external_entity", "Authored contract",
-             "Assumptions and owners", "Revisions and prior digests"),
-            ("baseline", "data_store", "Accepted baseline",
-             "Summary and coverage", "Separate Lean axiom audit"),
-            ("history", "process", "Compare declarations",
-             "Match law and module", "Propagate dependency changes"),
-            ("report", "data_store", "lean-history.json",
-             "Current, stale, missing", "or unknown metadata"),
-            ("owner", "external_entity", "Owner review",
-             "Choose prior digests", "for the next submission"),
-        ),
-        (("authored", "history"), ("baseline", "history"), ("history", "report"), ("report", "owner")),
-        (("b04_history", "subsystem", "job_lean_history (opt-in)", ("history", "report")),),
-        (),
-        "#215e8d",
-    ),
 )
 
 
@@ -171,10 +151,9 @@ def render() -> str:
         "Lean 4 baseline formalization verification, forked finding verification, and 3-layer fault barrier"
     )
     ET.SubElement(doc, "desc", id="desc").text = (
-        "Four panels illustrate baseline target formalization verification in job_lean_formalization, "
+        "Three panels illustrate baseline target formalization verification in job_lean_formalization, "
         "forked candidate finding verification and epistemic verdicts in job_lean_finding_verification, "
-        "the 3-layer non-halting fault barrier with 2 CPU / 4 GiB offline tool-lean caps, "
-        "and separate opt-in declaration metadata history in job_lean_history."
+        "and the 3-layer non-halting fault barrier with 2 CPU / 4 GiB offline tool-lean caps."
     )
     arrow = ET.SubElement(
         ET.SubElement(doc, "defs"),

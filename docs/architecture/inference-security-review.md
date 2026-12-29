@@ -4,7 +4,7 @@ kind: "architecture"
 subsystem: "review inference and guidance"
 status: "current"
 jobs: ["job_code_graph_index", "job_cpg_analysis", "job_document_issue_analysis", "job_dossier_publication", "job_final_publication_gate", "job_final_report_publication", "job_independent_review_club", "job_inference_security_review", "job_poc_generation", "job_remediation_planning", "job_remediation_validation", "job_review_data_indexing", "job_review_intake", "job_review_package_assembly", "job_tree_sitter_ast"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # Near-terminal inference security review
 
@@ -194,9 +194,9 @@ contracts and the implemented slice's limits are:
 
 No remediation or report job may reinterpret a claim state or a `ship-block-policy/1` status. It
 projects the accepted state and provenance from this job. Central `indexing/input_matrix.py`
-now names actual remediation/dossier producers and the pre-gate consumer graph. Older
-`datasets.py::PLANNED_CONSUMERS` metadata still records the original four reservations; its
-`planned` status is not a current build-status claim and full metadata reconciliation is pending.
+now names actual remediation/dossier producers and the pre-gate consumer graph.
+`PLANNED_CONSUMERS` in the job's `stages.py` still marks five later jobs `planned`; that word is
+not a statement about whether they are built.
 Gate `/2` now replaces unconditional absence text with verified five-capability accounting;
 current report `/4` consumes only that certified snapshot (older `/2` and `/3` validators remain).
 See
@@ -325,6 +325,19 @@ settings keep them out `first_check_undecided`; without a first check
 still lists it, so an operator can tell "reported medium, assessed high, admitted" from "reported medium,
 assessed medium, excluded". Messages are omitted so a secret lead's literal never leaves the redacted
 projections.
+
+**Repeated patterns.** `collect_leads` groups static-analysis leads (CodeQL and the source-SAST scanners) that
+repeat one code pattern (`review/repeated_patterns.py`, `repeated-pattern/1`): the same scanner, rule, severity and
+message template, and the same shape in the accepted source of how the named variable gets its value and is later
+dereferenced. A group needs at least 25 leads. Three to ten representatives, spread over directories and files and
+over the calls the values come from, stay ordinary leads. The other members form no lead-lane package; they fill
+only the room distinct leads leave on hunt menus, add nothing to a hunt unit's rank (no `lead_hints` points, not
+counted in the lead and scanner tie-breaks; the representatives still count), and `excluded-leads.json` lists each with its location, group
+and representative (`repeated_pattern`). A lead with a data flow, a counterexample or an unreadable source line is
+never grouped. Members are not labelled safe: SAST accounting records them as `incomplete:repeated_pattern`, and the
+gaps and the final report state "N further sites of the same pattern, not individually reviewed". No second pass
+runs when a representative's claim is supported or confirmed; the accounting and the final report then name the
+claim whose pattern the remaining sites repeat.
 
 - A **finding-lead package** consolidates related defect-site and manifest leads cohesively
   (`max_leads_per_package = 16`, `packages.lead_cluster_lines`, `cluster_leads`) with deduplicated
@@ -739,7 +752,9 @@ Lane B (hunt): ranked review units ─► hunt packages ─► configured panel 
   admitted with the reason `first_check_looks_real`, one that is right without a visible effect with
   `first_check_true_but_harmless`, one without a judgement with `first_check_undecided`, `first_check_no_source` or
   `first_check_unchecked`; the others carry the result as `residual_coverage`, or are admitted with
-  `first_check_does_not_look_real` where `first_check.admit_not_real` is set. Admission applies to **every** lead family:
+  `first_check_does_not_look_real` where `first_check.admit_not_real` is set. The members of a repeated pattern are
+  not checked: they follow their representatives, which are. A lead that was checked although its severity qualifies
+  has both reasons when it passes, and only the `residual_coverage` when it does not. Admission applies to **every** lead family:
   - source SAST;
   - CodeQL;
   - artifact scanners;
@@ -1710,8 +1725,8 @@ red results, normalized hypotheses, blue results, blind verifier results, adjudi
 PoC plans/attempts/results, deterministic `finding_paths` chain manifests (plus historical chain proposals/refutations when replaying legacy ledgers), audits, and ledger events. A shard receipt
 contains schema, producer step/task/attempt, fingerprint, content hash, row count, dependency hashes,
 coverage/gaps, and validator version. The accepted job manifest composes only reverified shards,
-then a serialized publisher writes the claim-ledger head, package manifests, `handoff.json`, and
-finally advances `latest.json`. A manifest is a cacheable description, not authority by itself; a
+then a serialized publisher writes the claim-ledger head and package manifests, and the runtime
+finally switches the job's `current` link to the attempt. A manifest is a cacheable description, not authority by itself; a
 reader re-hashes and revalidates it.
 
 ## Attack-chain composition and refutation
@@ -1981,7 +1996,8 @@ or scores anything.
 ## Proposed source, package, and schema locations
 
 This tree is the original proposal. The implemented layout differs: the job package holds
-`job.py`, `stages.py`, `teams.py`, `datasets.py` and `schemas.py`; `review/` holds `accounting`,
+`job.py`, `stages.py`, `teams.py`, `chains.py`, `schemas.py` and helper modules for audit, bounded
+comparison and publication, evidence, finding paths, guards and the club; `review/` holds `accounting`,
 `advisories`, `budget`, `capability`, `cells`, `claims`, `evidence`, `identity`, `independence`,
 `lead_families`, `ledger`, `models`, `obligations`, `packages`, `ranking`, `red_discovery`,
 `references`, `scope`, `ship_block`, `teams`, `units` and the `scoring/` package
@@ -2255,7 +2271,7 @@ Three questions are kept apart, because answering the first does not answer the 
 - **Support.** Does the content establish the proposition without anyone interpreting it? A source
   span proves the construct is at that location; whether a loop bounds the copy is a judgment.
 
-Relevance and support are the closed, versioned `predicate-admission/1` table
+Relevance and support are the closed, versioned `predicate-admission/2` table
 (`review/admission.py`), pinned in the obligation policy hash. Each `(kind, predicate)` cell is one of:
 
 - `direct`: the application can establish the proposition from the entity's structured content.
@@ -2505,8 +2521,8 @@ resolve to the same model.
   `verifier-result`, `adjudication`, `score-package`, `finding-package`, and the job
   manifest/handoff. Each role's `final.result` schema is the only output that role can produce;
   the allowed transitions follow from it.
-- **Input.** The input is the accepted index set at `runs/<run-id>/data/indices/accepted.json`
-  (`appsec-review/accepted-index-set/1`). The job resolves the attempt-pinned input manifest
+- **Input.** The input is the accepted index manifest, the `index_manifest` output of
+  `job_review_data_indexing`. The job resolves the attempt-pinned input manifest
   through `retrieval/core.py::resolve_context_manifest` and falls back to
   `resolve_accepted_manifest` only when none is pinned.
   Slice 1 implements review-package-contract assembly steps 1–6 inside `scope.*` and
@@ -2640,7 +2656,7 @@ These record how slice 1 meets the decisions above where the decisions leave a c
   and a `coverage_gap` (`reference:mitre_cwe`) in the completeness ledger record it; the fallback is
   never silent. Each lead with a CWE carries `weaknesses` blocks (CWE id, name, abstraction) from the
   pinned catalog, else from accepted `reference_intelligence` facts.
-- **Advisory enrichment.** `dependency_advisories` (`dependency-advisories/2`) resolves each
+- **Advisory enrichment.** `dependency_advisories` (`dependency-advisories/5`) resolves each
   advisory's CVE ids from the advisory id or its OSV aliases and joins the run-pinned NVD
   (`index/nvd.sqlite`: CVSS, CWEs, description, `vulnStatus`, dates), KEV (`index/kev.sqlite`) and
   EPSS (`index/epss.sqlite`) snapshots. Every join records its feed reference and its own gaps
@@ -2725,7 +2741,7 @@ both lanes, and one score dimension. It does not execute PoCs, run variant hunts
   `source_to_sink_reachability`, besides `affected_construct`, and only for a path result, per
   `review/tool_rules.py`; OWASP PRECOMPUTED interpretations are indirect for **every** final
   predicate, including `missing_or_ineffective_guard`, and
-  `ci_rule`/`post_build_hardening` for `configuration_enables`), from source constructs the model cites (analyst-assessed for everything but the construct itself, `predicate-admission/1`), and, for C/C++ scopes with an
+  `ci_rule`/`post_build_hardening` for `configuration_enables`), from source constructs the model cites (analyst-assessed for everything but the construct itself, `predicate-admission/2`), and, for C/C++ scopes with an
   accepted graph export, from direct-eligible graph facts (`evidence-admissibility/3`,
   [`code-graph-precomputation.md`](code-graph-precomputation.md)): `dataflow_path`, `entry_point`,
   `sink_site`, `call_site`, `guard_fact` and `range_fact`. `sink_up` and `entry_down` launch per
@@ -2809,7 +2825,7 @@ will be enforced in code.
    status, policy version and `policy_sha256`, the evaluated conditions, the inputs (with the
    deciding score id) and citations, and CVSS/NVD reference context under `displayed_context` with
    `decides = false`. The handoff counts findings per status and lane (`ship_block`). Schemas:
-   `finding-package/2`, `inference-review-handoff/2`.
+   `finding-package/2`, `inference-review-handoff/3`.
 2. **Verifier independence — decided and implemented.** A different provider is not required. For ship-blocking
    candidates the verifier must use a different model profile than the red cells, so their errors
    are less correlated. `provider_distinct` is still recorded, and provider distinctness becomes
@@ -2919,6 +2935,7 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 | `settings.first_check.admit_true_but_harmless` | `false` | coverage | true/false |
 | `settings.first_check.admit_undecided` | `true` | coverage | true/false |
 | `settings.first_check.batch_size` | `10` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.first_check.check_admitted` | `assessed` | coverage | `none`, `assessed` or `all`; absent in an older run means `none` |
 | `settings.first_check.enabled` | `true` | coverage | true/false |
 | `settings.first_check.max_context_lines` | `400` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.first_check.max_excerpt_lines` | `80` | coverage | positive integer; exact parser/cross-field bounds† |
@@ -2979,8 +2996,8 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 | `settings.packages.max_view_bytes` | `49152` | coverage | 4096..1048576; cross-field checks apply |
 | `settings.packages.max_view_source_lines` | `160` | coverage | 10..2000; cross-field checks apply |
 | `settings.packages.max_view_type_declarations` | `6` | coverage | 0..32; cross-field checks apply |
-| `settings.packages.unit_max_files` | `200` | coverage | 1..100000; cross-field checks apply |
-| `settings.pre_vetting.batch_size` | `20` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.packages.unit_max_files` | `2000` | coverage | 1..100000; cross-field checks apply |
+| `settings.pre_vetting.batch_size` | `20` | coverage | positive integer; exact parser/cross-field bounds� |
 | `settings.pre_vetting.model_profile` | `first_check` | coverage | name of a `settings.models` profile |
 | `settings.red_output.max_chain_seeds` | `4` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.red_output.max_chain_steps` | `8` | coverage | positive integer; exact parser/cross-field bounds† |

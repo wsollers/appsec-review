@@ -3,8 +3,8 @@ title: "The filtered issue stream"
 kind: "architecture"
 subsystem: "review inference and guidance"
 status: "current"
-jobs: ["job_detailed_finding_report", "job_dossier_publication", "job_final_publication_gate", "job_final_report_publication", "job_inference_security_review", "job_lean_claim_intake", "job_lean_finding_verification", "job_poc_generation", "job_remediation_planning", "job_remediation_validation", "job_source_only_judgment"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+jobs: ["job_detailed_finding_report", "job_dossier_publication", "job_final_publication_gate", "job_final_report_publication", "job_inference_security_review", "job_lean_finding_verification", "job_poc_generation", "job_remediation_planning", "job_remediation_validation", "job_source_only_judgment"]
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # The filtered issue stream
 
@@ -133,7 +133,6 @@ weakness type if its severity after vetting is still below the setting. A findin
 | [`job_poc_generation`](../operations/job_poc_generation.md) | The review's PoC candidates that are in the stream |
 | [`job_remediation_planning`](../operations/job_remediation_planning.md), [`job_remediation_validation`](../operations/job_remediation_validation.md) | Confirmed and supported findings |
 | [`job_lean_finding_verification`](../operations/job_lean_finding_verification.md) | Confirmed and supported issues, also those without a finding package |
-| [`job_lean_claim_intake`](../operations/job_lean_claim_intake.md) | The run's own findings. The others are listed as excluded |
 | [`job_dossier_publication`](../operations/job_dossier_publication.md), [`job_final_publication_gate`](../operations/job_final_publication_gate.md) | The list against which they check what the PoC and remediation jobs delivered |
 
 The SAST review and the club can both find the same issue. It has one `issue_id`, because the id is made from the

@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "reporting and metrics"
 status: "current"
 jobs: []
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # Five-minute review monitoring
 
@@ -156,9 +156,6 @@ status command, names its observation time and resolves conflicting evidence exp
 - Quiet logs are not proof of a dead worker. Reports show elapsed/last-event/progress age and
   observed blockage events, not an automatic recovery decision. Future/stale observations and
   terminal conflicts need reconciliation with the owning dispatch.
-- A line about requests for `lean_coverage` means that a job asked for the
-  [Lean coverage index](job_lean_coverage_indexing.md) without permission. It got no data and went on. Look
-  for the grant or call in that job's code. It is no reason to stop or restart the run.
 - This monitor deliberately does **not** walk every receipt, invoke native validators or rebuild
   `run-metrics/7` each poll. It marks receipt verification unassessed: reported job status is not
   validated evidence, successful reuse, a security finding, completeness assurance or review quality.

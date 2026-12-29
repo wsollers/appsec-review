@@ -19,6 +19,7 @@ from .sources import (
 
 _REPOSITORY = re.compile(r"[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}")
 _REVISION = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
+UNOWNED_PATHS_GAP = "history_paths_unowned"
 
 
 def github_repository(url: str, api_base: str) -> str | None:
@@ -87,6 +88,24 @@ def _safe_root(target: Path, root: str) -> Path:
     return candidate
 
 
+def unowned_coverage(unowned: int, inventoried: int) -> dict[str, Any]:
+    return {"gap": UNOWNED_PATHS_GAP, "unowned_file_count": unowned, "inventoried_file_count": inventoried,
+            "detail": f"{UNOWNED_PATHS_GAP}: {unowned} of {inventoried} inventoried files "
+                      "are outside every history source"}
+
+
+def unowned_source(components: Sequence[Mapping[str, Any]], coverage: Mapping[str, Any]) -> dict[str, Any]:
+    """Describe the inventoried files outside every discovered source; the caller counts them.
+
+    Discovery cannot see these files because it never walks the target tree.
+    """
+    return {"source_id": ".", "root": ".",
+            "component_id": next((item["component_id"] for item in components if item["root"] == "."), None),
+            "identity": {}, "manifest_sha256": None, "pinned_revision": None, "review_export": None,
+            "github_repository": None,
+            "git": GitSource("GAP", UNOWNED_PATHS_GAP, observations=(coverage["detail"],)).as_dict()}
+
+
 def discover_sources(*, target: Path, repository: Path, acquisition: Mapping[str, Any] | None,
                      components: Sequence[Mapping[str, Any]], api_base: str,
                      acquisition_sha256: str | None = None) -> list[dict[str, Any]]:
@@ -128,7 +147,8 @@ def discover_sources(*, target: Path, repository: Path, acquisition: Mapping[str
             if (candidate / ".git").exists() or (candidate / ".git").is_symlink():
                 found.append(root)
         # A root repository owns its nested catalog components; separate nested repositories still
-        # get their own lane, with longest-root ownership assigned by the caller.
+        # get their own lane, with longest-root ownership assigned by the caller. Without a root
+        # repository the caller also adds ``unowned_source`` for inventoried files outside them all.
         for root in found or ["."]:
             component = next((item["component_id"] for item in components if item["root"] == root), None)
             specifications.append({"source_id": root, "component_id": component, "root": root})

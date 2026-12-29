@@ -14,7 +14,9 @@ from appsec_review.jobs.job_review_prioritization import rules, scoring
 from appsec_review.observability.findings.contracts import AttackerPosition
 from appsec_review.owasp_workbench import crosswalk as asvs
 from appsec_review.threat_model import contract
-from appsec_review.threat_model.contract import BoundaryKind, ElementKind, Interaction, Origin, PieceKind, Stride
+from appsec_review.threat_model.contract import (
+    AuthProof, BoundaryKind, ElementKind, Interaction, Origin, PieceKind, Stride,
+)
 from appsec_review.threat_model.reference import (
     CROSSWALK_FILE, ElementTemplate, FUNCTIONAL_PIECES_FILE, INTERACTION_CATALOG_FILE, PieceRule, REFERENCE_DIRECTORY,
     SHA256_KEYS, THREAT_TEMPLATES_FILE, BoundaryRule, Reference, Template, load_reference, load_reference_from,
@@ -349,7 +351,7 @@ def test_prioritization_signal_keys_are_values_the_upstream_job_emits() -> None:
 def test_callee_names_are_sorted_exact_and_agree_with_the_graph_catalog() -> None:
     reference = _reference()
     names = reference.callee_names()
-    assert list(names) == sorted(set(names)) and 36 <= len(names) <= 120
+    assert list(names) == sorted(set(names)) and 36 <= len(names) <= 200
     for name, expected in (("accept", Interaction.NETWORK_LISTEN), ("recv", Interaction.NETWORK_RECEIVE),
                            ("getaddrinfo", Interaction.NETWORK_CONNECT), ("dlopen", Interaction.CODE_LOAD),
                            ("luaL_loadfile", Interaction.CODE_LOAD), ("getenv", Interaction.ENVIRONMENT_READ),
@@ -390,3 +392,16 @@ def test_functional_piece_rules_cover_all_piece_kinds_deterministically() -> Non
     for kind in PieceKind:
         rule = reference.piece_rule_for(kind)
         assert isinstance(rule, PieceRule) and rule.kind is kind and rule.slug and rule.name and rule.summary
+
+
+def test_checking_an_identity_is_told_apart_from_signing_in_to_a_service():
+    rules = _reference()
+    for name in ("LogonUserW", "AcceptSecurityContext", "BeginAuthSession", "jwt_decode"):
+        assert rules.interaction_for_callee(name) is Interaction.AUTH_VERIFY
+    for name in ("InitializeSecurityContextW", "ldap_simple_bind_s", "LoginWithXbox", "EOS_Auth_Login"):
+        assert rules.interaction_for_callee(name) is Interaction.NETWORK_CONNECT
+    assert rules.proof_for_callee("LogonUserW") is AuthProof.IDENTITY
+    for name in ("SSL_CTX_set_psk_server_callback", "SSL_set_psk_server_callback",
+                 "SSL_CTX_set_psk_find_session_callback", "SSL_set_psk_find_session_callback"):
+        assert rules.interaction_for_callee(name) is Interaction.AUTH_VERIFY
+        assert rules.proof_for_callee(name) is AuthProof.SHARED_KEY

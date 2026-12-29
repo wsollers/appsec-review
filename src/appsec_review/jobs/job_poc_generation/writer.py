@@ -23,7 +23,6 @@ from pathlib import Path, PurePosixPath
 import subprocess
 from typing import Any, Protocol
 
-from appsec_review import private_index
 from appsec_review.inference import ModelOutputError, ReviewModelRequest
 from appsec_review.inference.cyber_filter import is_json_embedded_cyber_refusal
 from appsec_review.inference.errors import (
@@ -45,6 +44,7 @@ from appsec_review.inference.response_remediation import (
     resolve_response_remediation_attempts,
 )
 from appsec_review.inference.usage import total_reported
+from appsec_review.retrieval.source_text import SourceEncodingError, decode_source_lossy, decode_source_text
 from appsec_review.storage import atomic_bytes, canonical_json
 
 from .brief import ANSWER_SCHEMA, Brief, BriefTooLarge, check_brief_size
@@ -875,17 +875,11 @@ def _run_attempt(
             break
         responses = []
         for index, item in enumerate(turn["requests"]):
-            asked = (private_index.asked_for(item.get("tool"), item.get("parameters"))
-                     if isinstance(item, Mapping) else None)
-            if asked is not None:
-                private_index.record_issue(run_root, job_id="job_poc_generation", asked=asked, request=item,
-                                           role=ROLE, attempt=attempt.number, cell_id=cell_id, turn=turn_number)
             if attempt.queries >= profile.max_queries:
                 responses.append({"index": index, "status": "denied", "code": "query_cap_exceeded",
                                   "reason": "the query budget is spent; answer with a final turn"})
                 continue
-            if asked is None:
-                attempt.queries += 1
+            attempt.queries += 1
             try:
                 engine.deadline.remaining()
                 outcome, denial = _answer_request(attempt, item, reader, bounds=effective_bounds)
@@ -894,10 +888,10 @@ def _run_attempt(
                 attempt.status, attempt.reason, attempt.failure = "cap_reached", exc.code, exc
                 completed_attempts.append(attempt)
                 return completed_attempts, False
-            call = {"index": index, "tool": item.get("tool") if isinstance(item, Mapping) and asked is None else None,
+            call = {"index": index, "tool": item.get("tool") if isinstance(item, Mapping) else None,
                     "status": outcome["status"], "code": outcome.get("code")}
             entry["retrievals"].append(call)
-            if denial and asked is None:
+            if denial:
                 attempt.denials += 1
                 key = f"{denial}:{_sha(item)}"
                 attempt.denied[key] = attempt.denied.get(key, 0) + 1
@@ -1129,8 +1123,8 @@ class WorkspaceReader:
         if data is None:
             return None
         try:
-            lines = data.decode("utf-8").splitlines()
-        except UnicodeDecodeError:
+            lines = decode_source_text(data).text.splitlines()
+        except SourceEncodingError:
             return None
         end = min(end_line, len(lines))
         return {"path": logical.as_posix(), "lines": f"{start_line}-{end}",
@@ -1162,7 +1156,7 @@ class NonNativeWorkspaceReader:
         data = workspace_bytes(self.workspace, self.manifest, rel, byte_limit=self.byte_limit)
         if data is None:
             return None
-        lines = data.decode("utf-8", "replace").splitlines()
+        lines = decode_source_lossy(data).splitlines()
         clamped_end = min(len(lines), end_line)
         if start_line > len(lines):
             return {"path": rel, "start_line": start_line, "end_line": start_line, "lines": []}
@@ -1186,7 +1180,7 @@ class NonNativeWorkspaceReader:
             data = workspace_bytes(self.workspace, self.manifest, rel, byte_limit=self.byte_limit)
             if data is None:
                 continue
-            lines = data.decode("utf-8", "replace").splitlines()
+            lines = decode_source_lossy(data).splitlines()
             for idx, ln in enumerate(lines):
                 if pat.search(ln):
                     end = min(len(lines), idx + 20)

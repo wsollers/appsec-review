@@ -32,7 +32,7 @@ from appsec_review.observability import PipelineLog
 from appsec_review.observability.spans import _ACTIVE
 from appsec_review.retrieval._query_work import _QUERY
 from appsec_review.retrieval.core import (
-    _ACTIVE_MCP, _CALLER, RetrievalCore, RetrievalGap, RetrievalIntegrityError, ShardGroup, _IndexGroups,
+    _ACTIVE_MCP, _CALLER, OPEN_LIMIT_S, RetrievalCore, RetrievalGap, RetrievalIntegrityError, ShardGroup, _IndexGroups,
 )
 from appsec_review.retrieval.worker_process import CLOSE_GRACE_S, packed, unpacked_error
 from appsec_review.runtime import capacity
@@ -126,11 +126,15 @@ class LookupWorkers:
         self._control = Connection(ours.detach())
         try:
             self._control.send_bytes(packed(self.view))
+            if not self._control.poll(OPEN_LIMIT_S):
+                self._helper.kill()
+                raise TimeoutError(f"it was not ready after {OPEN_LIMIT_S:.0f} s")
             state, result = self._control.recv()
         except (EOFError, OSError) as error:
             self._stop_helper()
+            why = f"{error}, " if isinstance(error, TimeoutError) else ""
             raise RuntimeError(f"the lookup helper process ended while it opened the indexes "
-                               f"(exit status {self._helper.returncode})") from error
+                               f"({why}exit status {self._helper.returncode})") from error
         if state == "failed":
             self._stop_helper()
             raise unpacked_error(result)
@@ -510,7 +514,7 @@ class WorkerRetrievalCore(RetrievalCore):
     def _close_current_thread_pool(self) -> None:
         """Nothing to close: the calling process has no index connections."""
 
-    def warm_shard_digests(self, *, max_workers: int = 4) -> None:
+    def warm_shard_digests(self, *, max_workers: int = 4, counts: bool = True) -> None:
         """Done by the helper before it split off the first worker."""
 
     prepare_graph_lookup = _close_current_thread_pool

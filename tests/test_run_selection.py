@@ -94,8 +94,7 @@ def test_collection_preserves_the_full_profiles_publication_prefix(checkout: Pat
     collection = configs.for_run(SimpleNamespace(job_name=COLLECTION_GRAPH, tags={}))
     assert review is configs.base and collection.resolved_sha256 != review.resolved_sha256
     assert collection.collection_only and "collection_only" not in json.loads(review.resolved_json)
-    # Collection leaves the second model checker out even though a review runs it by default.
-    normal = wave1_dependencies(set(active_job_ids(review, review.jobs)) - {"job_esbmc_analysis"})
+    normal = wave1_dependencies(set(active_job_ids(review, review.jobs)))
     ancestors, pending = set(), [PUBLICATION_JOB]
     while pending:
         child = pending.pop()
@@ -106,8 +105,6 @@ def test_collection_preserves_the_full_profiles_publication_prefix(checkout: Pat
     assert {"job_language_build", "job_dependency_intelligence", "job_debug_symbol_indexing"} <= ancestors
     assert not {"job_inference_security_review", "job_poc_generation"} & ancestors
     before, after = json.loads(review.resolved_json), json.loads(collection.resolved_json)
-    assert before["jobs"]["job_esbmc_analysis"]["settings"].pop("enabled") is True
-    assert after["jobs"]["job_esbmc_analysis"]["settings"].pop("enabled") is False
     assert before["jobs"] == after["jobs"]
     assert required_models(before) == required_models(after)
     with pytest.raises(ValueError, match="complete graph"):
@@ -259,6 +256,7 @@ def test_the_launch_guard_refuses_a_budget_that_would_clamp_even_with_force(chec
     with pytest.raises(ops.OpsError, match="lease-1") as refused:
         ops.guard_resource_budget([], code, "dev", "")
     assert refused.value.code == ops.REFUSED and "--force does not override" in str(refused.value)
+    ops.guard_resource_budget([], code, "dev", "", released=("lease-1",))  # a dry run would release it first
 
 
 def test_the_launch_guard_compares_active_runs_by_their_tags(checkout: Path, monkeypatch) -> None:

@@ -17,10 +17,10 @@ from __future__ import annotations
 
 from appsec_review.config.limits import AUTO, CountOrAuto
 from appsec_review.config.timeouts import retrieval_limits
-from appsec_review.interchange import GapCode, bounded_gap_messages, producer_gap
+from appsec_review.interchange import GapCode, ProducerStatus, bounded_gap_messages, producer_gap
 
 from collections import defaultdict
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 import json
 import math
 from pathlib import Path, PurePosixPath
@@ -73,6 +73,7 @@ from appsec_review.jobs.artifacts import (
     REVIEW_DECISIONS,
     REVIEW_VERIFICATION_COVERAGE,
     SCORES_AND_FINDINGS,
+    TAGGING_DOCUMENTS,
     VERIFIER_HANDOFFS,
 )
 from appsec_review.jobs.job_security_tagging.crosswalk import load_crosswalk
@@ -99,7 +100,7 @@ from appsec_review.review.issue_gate import IssueGate, ReachStep
 from appsec_review.review.issue_stream import (
     LANES as ISSUE_LANES, RECORDS_FILE, gate_decisions, merge_records, read_records,
 )
-from appsec_review.review.lead_families import collect_leads, with_triage
+from appsec_review.review.lead_families import collect_leads
 from appsec_review.review.lead_first_check import (
     LeadCheckOutageError, first_check_gaps, first_check_states, load_first_check_guidance, run_first_check,
 )
@@ -118,11 +119,15 @@ from appsec_review.review.packages import (
     resolve_sca_review_lens, verify_package_manifest,
 )
 from appsec_review.review.packages import (
-    GraphContext, admission_reasons, admitted_leads, rank_hunt_candidates, sorted_collection,
+    GraphContext, admission_reasons, admitted_leads, first_check_first, rank_hunt_candidates, reviewable_leads,
+    sorted_collection,
 )
 from appsec_review.review.reach_judgment_sources import AcceptedFunctionSources
 from appsec_review.review.references import load_cwe_reference
 from appsec_review.review.result_cache import cache_from_settings
+from appsec_review.review.risk_exceptions import (
+    RECORD_NAME, TrackerExceptions, job_policy, review_exceptions_record, review_tracker_exceptions,
+)
 from appsec_review.review.scoring.cwe_impact import ImpactCatalog
 from appsec_review.review.scope import AcceptedScope, ScopeGap, accept_manifest
 from appsec_review.review.slicing.sources import AcceptedSliceSources
@@ -130,7 +135,7 @@ from appsec_review.review.teams import ReviewTeamSemaphore
 from appsec_review.review.scoring.evidence_source import AcceptedEvidenceSource
 from appsec_review.review.warrants import PredicateWarrant, WARRANT_RULE_VERSION, warrant_from_json
 from appsec_review.runtime import Artifact, DispatchClass, Job, TargetAccess, Unit, UnitExecutor
-from appsec_review.runtime.artifacts import unit_step_dir
+from appsec_review.runtime.artifacts import completed_instances, unit_step_dir
 from appsec_review.runtime.capacity import Slots, model_slots
 from appsec_review.runtime.oom_guard import in_isolated_worker, limit_malloc_arenas
 from appsec_review.runtime.units import UnitContext
@@ -140,6 +145,7 @@ from appsec_review.storage.atomic import atomic_chunks
 from appsec_review.storage.rows import document_chunks, read_document
 
 from . import audit, bounded_publication, chain_check, chains, stages
+from .file_owners import with_file_owners
 from .schemas import SchemaSet, SCHEMA_DIRECTORY
 from .teams import (
     WARRANTS_SCHEMA,
@@ -298,7 +304,9 @@ def _scope(unit: UnitContext) -> AcceptedScope:
     if pinned is not None and scope.manifest_sha256 != pinned:
         raise IntegrityError("accepted manifest changed during the review attempt")
     _check_isolation(scope)
-    return scope
+    if not completed_instances(unit.job.run_root, TAGGING_DOCUMENTS.job):
+        return scope  # The scope already names security tagging as a missing producer.
+    return with_file_owners(scope, [item.path for item in unit.job.inputs(TAGGING_DOCUMENTS)])
 
 
 def _excluded(scope: AcceptedScope) -> set[str]:
@@ -345,11 +353,17 @@ def _lane_assembly_gaps(
             if gap.producer in _HUNT_ASSEMBLY_GAP_PRODUCERS
         ]
         return list(dict.fromkeys(selected))
+    # First, so that the bound on recorded gap messages never cuts the count of sites nobody reviewed.
     selected = [
+        f"{gap.producer}:{gap.scope}: {gap.state}: {gap.reason}"
+        for gap in assembly_gaps
+        if gap.producer == "repeated_patterns"
+    ]
+    selected.extend(
         f"{gap.producer}:{gap.scope}: {gap.state}"
         for gap in assembly_gaps
-        if gap.producer not in _HUNT_ASSEMBLY_GAP_PRODUCERS
-    ]
+        if gap.producer not in {*_HUNT_ASSEMBLY_GAP_PRODUCERS, "repeated_patterns"}
+    )
     if reference.gap:
         selected.insert(
             0,
@@ -786,7 +800,8 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
         """Audited severity for leads the scanner left unknown (``review/lead_triage.py``), then the first check and
         rating of every lead before it can get a package (``review/lead_first_check.py``). A lead rated severe enough
         also has to pass reachability (``review/lead_gate.py``); without the first check no lead is filtered here,
-        only the claims about it later.
+        only the claims about it later. For the leads that ``check_admitted`` names the answers decide although
+        admission would take them.
 
         An undecided lead stays unknown, a lead without an answer is recorded as such and still reviewed, each with a
         named gap. Only a model that cannot be reached fails the job (``LeadCheckOutageError``),
@@ -800,7 +815,7 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
             return {"artifact": _write(unit, "lead-triage.json", document, artifact=LEAD_TRIAGE), "enabled": False,
                     "counts": document["counts"], "gaps": gaps, "terminal_status": _status(gaps)}
         scope = _scope(unit)
-        collection = collect_leads(scope, filters=settings.lead_filters)
+        collection = collect_leads(scope, filters=settings.lead_filters, exceptions=job_policy(unit))
         turn = {
             "infer": infer or _default_infer(), "reference": load_cwe_reference(unit.job.run_root),
             "schemas": SchemaSet(repo(unit) / SCHEMA_DIRECTORY), "shared": SharedArtifacts.for_job(unit.job),
@@ -851,20 +866,25 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
 
     def first_check(unit: UnitContext, collection, document: Mapping[str, Any], core: RetrievalCore,
                     turn: Mapping[str, Any]):
-        """The first check over all leads, with what the package step's own admission makes of them."""
+        """The first check over all leads, with what the package step's own admission makes of them. The leads that
+        ``check_admitted`` wants checked before their review are named apart: their answers decide for them."""
         settings = _settings(unit)
-        if document["enabled"]:
-            assessed = assessments_from_document(document)
-            collection = replace(collection, leads=tuple(with_triage(lead, assessed.get(lead.observation_id))
-                                                         for lead in collection.leads))
+        if document["enabled"]:         # an assessed severity can move a lead into or out of a repeated pattern
+            collection = collect_leads(_scope(unit), assessments_from_document(document),
+                                       filters=settings.lead_filters, exceptions=job_policy(unit))
         policy = PackageSettings.from_review_settings(settings)
-        admitted = {lead.observation_id: admission_reasons(lead, policy) for lead in admitted_leads(collection, policy)}
+        admitted: dict[str, list[str]] = {}
+        would_admit: dict[str, list[str]] = {}
+        for lead in admitted_leads(collection, policy):
+            check = first_check_first(lead, policy, settings.first_check.check_admitted)
+            (would_admit if check else admitted)[lead.observation_id] = admission_reasons(lead, policy)
         guidance = load_first_check_guidance(repo(unit))
         pin_bundle(unit.job.run_root, guidance.bundle, files={"prompt.md": guidance.text})
         sources = AcceptedLookSources(
             core, settings=settings.first_check, job_id=JOB_ID,
             secret_paths=secret_paths((*collection.leads, *(item.lead for item in collection.excluded))))
-        return run_first_check(collection.leads, admitted, settings=settings.first_check,
+        return run_first_check(reviewable_leads(collection), admitted, would_admit=would_admit,
+                               settings=settings.first_check,
                                profile=settings.models[settings.first_check.model_profile], sources=sources,
                                guidance=guidance, vetting=unit.job.config.vetting,
                                on_estimate=lambda estimate: unit.job.events.write(
@@ -875,7 +895,8 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
         first-check outcomes; admission reads both."""
         document = _read(unit.job.run_root, unit.output("triage.lead_severity")["artifact"])
         return collect_leads(scope, assessments_from_document(document) if document.get("enabled") else None,
-                             filters=_settings(unit).lead_filters, first_check=first_check_states(document))
+                             filters=_settings(unit).lead_filters, first_check=first_check_states(document),
+                             exceptions=job_policy(unit))
 
     # hunting campaign plan ----------------------------------------------------------------------
     def plan_hunt_campaign(unit: UnitContext) -> Mapping[str, Any]:
@@ -1278,7 +1299,10 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
                             "lead_admission_basis": settings.lanes.lead_admission_basis,
                             "lead_admission_kev": settings.lanes.lead_admission_kev,
                             "exploration_enabled": settings.lanes.exploration_enabled,
-                            "exploration_reserve": settings.lanes.exploration_reserve})
+                            "exploration_reserve": settings.lanes.exploration_reserve,
+                            "first_check": {"enabled": settings.first_check.enabled,
+                                            "check_admitted": settings.first_check.check_admitted}},
+                    triage=_read(unit.job.run_root, unit.output("triage.lead_severity")["artifact"]))
                 result["excluded_leads"] = _write(
                     unit, "excluded-leads.json", excluded_doc, artifact=INFERENCE_REVIEW_PACKAGES
                 )
@@ -1299,6 +1323,7 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
                     unit.job.run_root,
                     repository_root=repo(unit),
                     stage_hint="isr.assemble_lead_packages",
+                    risk_exceptions=TrackerExceptions.during_review(job_policy(unit), excluded_doc),
                 )
             return result
 
@@ -1403,6 +1428,7 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
             run_root,
             repository_root=repo(unit),
             stage_hint=f"isr.{lane.value}_review",
+            risk_exceptions=review_tracker_exceptions(unit),
         )
         return lane_out
 
@@ -1850,6 +1876,7 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
             unit.job.run_root,
             repository_root=repo(unit),
             stage_hint="isr.publish_claim_ledger",
+            risk_exceptions=review_tracker_exceptions(unit),
         )
         return ledger_out
 
@@ -2025,9 +2052,10 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
                                   reachability_limits=issue_gate["reachability_limits"],
                                   vetted_without_record=without_record,
                                   **{lane: issue_gate["lanes"][lane] for lane in ISSUE_LANES})
+        collection = triaged_collection(unit, scope)
         sast_terminal_doc = build_sast_alert_accounting(
             manifest=_read(unit.job.run_root, lead_packages["package_manifest"]),
-            collection=triaged_collection(unit, scope),
+            collection=collection,
             lead_packages_doc=lead_packages,
             lane_doc=lanes_docs[0],
             projection_doc={**projection.to_json(("claims",)), "cell_packages": {
@@ -2039,6 +2067,9 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
         sast_terminal_ref = _write(
             unit, "sast-alert-accounting.json", sast_terminal_doc, artifact=SCORES_AND_FINDINGS
         )
+        exceptions_record = review_exceptions_record(unit, scope, collection)
+        if exceptions_record is not None:
+            _write(unit, RECORD_NAME, exceptions_record, artifact=SCORES_AND_FINDINGS)
         handoff = stages.build_handoff(
             run_id=unit.job.run_id, manifest_sha256=accepted["manifest_sha256"],
             configuration_sha256=semantic_settings_sha256(settings), projection=projection, accounting=accounting,
@@ -2131,6 +2162,7 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
             unit.job.run_root,
             repository_root=repo(unit),
             stage_hint="isr.publish_handoff",
+            risk_exceptions=TrackerExceptions.of(job_policy(unit), exceptions_record, findings_decided=False),
         )
         return {"schema": SCHEMA, "artifact": artifact, "status": handoff["status"],
                 "review_incomplete": accounting.review_incomplete, "ledger_head_sha256": projection.head,
@@ -2177,6 +2209,7 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
             unit.job.run_root,
             repository_root=repo(unit),
             stage_hint="isr.club_verification",
+            risk_exceptions=review_tracker_exceptions(unit),
         )
         return preverify_out
 

@@ -43,7 +43,6 @@ from .executive_candidates import (
 from appsec_review.review.secret_redaction import redact_code_secrets
 from .executive_posture import build_attack_chain_cards, build_executive_posture
 from .html import _badge, _block, _radar_chart, csp_header_for_script, css as base_css
-from .lean_marks import LABEL as LEAN_LABEL, MARK, NONE_LEFT, SECTION as LEAN_SECTION, SET_APART, FindingMark
 from .model import Box, Para, RadarAxis, RadarChart, RadarLegendRow, RadarSeries
 from .technical_evidence import Citation, PathRow, attack_path, citations, provider_scores, source_location, standards
 from .text import clean, esc, esc_line, metric_text
@@ -319,8 +318,6 @@ class _CardModel:
     severity_floor: str = ""
     is_slim_reproducer: bool = False
     dossier_html_href: str = ""
-    lean_mark: FindingMark | None = None
-    set_apart: bool = False
 
 
 def _words(value: Any) -> str:
@@ -1248,8 +1245,6 @@ def _build_card_models(
             severity_floor=sev_floor,
             is_slim_reproducer=is_slim_reproducer,
             dossier_html_href=dossier_link_map.get(resolved_dossier_id, ""),
-            lean_mark=item.get(MARK),
-            set_apart=bool(item.get(SET_APART)),
         )
 
     cards: list[_CardModel] = []
@@ -1260,7 +1255,6 @@ def _build_card_models(
     backlog_sorted = sorted(
         backlog_items,
         key=lambda b: (
-            bool(b.get(SET_APART)),
             _SEVERITY_RANK.get(_norm_sev((b.get("ship_block") or {}).get("technical_severity") or b.get("severity")), 99),
             _SHIP_BLOCK_RANK.get(str((b.get("ship_block") or {}).get("status") or "needs_verification"), 99),
             str(b.get("finding_package_id") or ""),
@@ -1299,7 +1293,7 @@ def _render_truncation_banner_html(funnel: Mapping[str, Any]) -> str:
         ("Profile", prof_str),
         ("Skipped medium leads", _fmt_int(trunc.get("skipped_medium_leads"))),
         ("Skipped low leads", _fmt_int(trunc.get("skipped_low_leads"))),
-        ("Severity-policy skips", _fmt_int(trunc.get("skipped_severity_policy_total"))),
+        ("Left out by severity policy or first check", _fmt_int(trunc.get("skipped_severity_policy_total"))),
         ("Excluded observations", _fmt_int(trunc.get("excluded_observations_total"))),
         ("Truncated packages", _fmt_int(trunc.get("truncated_packages_count"))),
         ("Capped remediations", _fmt_int(trunc.get("capped_remediation_candidates"))),
@@ -1666,8 +1660,6 @@ def _render_card_html(card: _CardModel) -> str:
         if card.dossier_html_href
         else ""
     )
-    lean_pill = f'<span class="fc-pill">Lean: {esc_line(card.lean_mark.label)}</span>' if card.lean_mark else ""
-    lean_row = f"<dt>{LEAN_LABEL}</dt><dd>{esc_line(card.lean_mark.text)}</dd>" if card.lean_mark else ""
     header_html = (
         f'<header class="fc-header">'
         f'<div class="fc-title-row">'
@@ -1682,7 +1674,7 @@ def _render_card_html(card: _CardModel) -> str:
         f'<span class="fc-pill {poc_cls}">{esc_line(poc_badge_txt)}</span>'
         f'<span class="fc-pill {fix_cls}">{esc_line(fix_badge_txt)}</span>'
         f'<span class="fc-pill"><code>{esc_line(card.primary_line_label)}</code></span>'
-        f"{lean_pill}{dossier_pill}"
+        f"{dossier_pill}"
         "</div>"
         "</header>"
     )
@@ -1708,7 +1700,7 @@ def _render_card_html(card: _CardModel) -> str:
         '<dl class="kv">'
         f"<dt>Accepted state</dt><dd>{esc_line(_words(card.state))}</dd>"
         f"<dt>Technical severity</dt><dd>{esc_line(tech_sev_dd)}</dd>"
-        f"<dt>Independently confirmed</dt><dd>{esc_line(card.verification_text)}</dd>{lean_row}"
+        f"<dt>Independently confirmed</dt><dd>{esc_line(card.verification_text)}</dd>"
         "</dl>",
     ]
     if card.missing_factors:
@@ -2194,30 +2186,19 @@ def render_workbench_html(
         ("limitations", "Coverage and limitations"),
         ("provenance", "References and provenance"),
     ]
-    apart_cards = [card for card in cards if card.set_apart]
-    main_cards = [card for card in cards if not card.set_apart]
-    if apart_cards:
-        toc_items[2:3] = [("findings", f"Developer workbench findings ({len(main_cards)})"),
-                          ("lean-refuted", f"{LEAN_SECTION} ({len(apart_cards)})")]
     toc_html = "".join(
         f'<li class="l1"><a href="#{esc_line(anchor)}">{esc_line(lbl)}</a></li>'
         for anchor, lbl in toc_items
     )
 
     cards_html = (
-        _scrub_html_redactions("\n".join(_render_card_html(c) for c in main_cards))
-        if main_cards
+        _scrub_html_redactions("\n".join(_render_card_html(c) for c in cards))
+        if cards
         else (
             '<div class="wb-empty" data-empty-findings="true">'
-            + (esc_line(NONE_LEFT) if apart_cards else
-               f"No confirmed or verification-backlog findings recorded. {esc_line(not_clean_notice)}")
-            + "</div>"
+            f"No confirmed or verification-backlog findings recorded. {esc_line(not_clean_notice)}"
+            "</div>"
         )
-    )
-    apart_html = (
-        f'<h2 class="l1" id="lean-refuted">{LEAN_SECTION}</h2>\n<div class="wb-cards">'
-        + _scrub_html_redactions("\n".join(_render_card_html(c) for c in apart_cards)) + "</div>"
-        if apart_cards else ""
     )
 
     pre_coverage_html = "\n".join(
@@ -2296,7 +2277,6 @@ def render_workbench_html(
         _render_toolbar_html(cards),
         '<div id="wb-empty-filter" class="wb-empty" hidden>No findings match the active search or filter criteria.</div>',
         f'<div class="wb-cards" id="wb-cards">{cards_html}</div>',
-        *((apart_html,) if apart_html else ()),
         tail_blocks_html,
         '<details class="provenance-details wb-global-provenance" open>'
         "<summary>Run-level artifact bindings &amp; certified dossier references</summary>"

@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator
+from collections.abc import ItemsView, Iterable, Iterator, Mapping
+from dataclasses import replace
 from pathlib import Path
 import random
 import sqlite3
@@ -355,3 +356,111 @@ def test_default_public_interface_bounds_executemany_batches(
     builder.build()
     assert batch_lengths
     assert max(batch_lengths) <= 1_000
+
+
+def _sorted_shard(path: Path, entities: list[EntityRecord], relations: list[RelationRecord], *,
+                  batch_size: int = 4) -> tuple[IndexBuilder, str]:
+    builder = IndexBuilder(path, name="analysis", fingerprint="1" * 64, target_snapshot=SNAPSHOT,
+                           shard_id="unit", batch_size=batch_size)
+    builder.add_sorted_records(SinglePassStream(entities), SinglePassStream(relations))
+    builder.add_coverage("cpg", "partial", "one gap")
+    return builder, builder.build()
+
+
+@pytest.mark.parametrize("count", (0, 1, 25, 400))
+def test_sorted_records_give_the_staged_writer_bytes(tmp_path: Path, count: int) -> None:
+    entities, relations = _make_dataset(count)
+    staged = IndexBuilder(tmp_path / "staged" / "shard.sqlite", name="analysis", fingerprint="1" * 64,
+                          target_snapshot=SNAPSHOT, shard_id="unit", batch_size=4)
+    staged.add_entities(entities)
+    staged.add_relations(relations)
+    staged.add_coverage("cpg", "partial", "one gap")
+    expected = staged.build()
+
+    path = tmp_path / "sorted" / "shard.sqlite"
+    builder, digest = _sorted_shard(
+        path, sorted(entities, key=lambda item: item.identity.value),
+        sorted(relations, key=lambda item: item.relation_id))
+
+    assert digest == expected == file_sha256(path)
+    assert builder.entity_count == staged.entity_count == count
+    assert builder.max_live_entity_batch <= 4 and builder.max_live_relation_batch <= 4
+    assert [item.name for item in path.parent.iterdir()] == [path.name]
+
+
+@pytest.mark.parametrize("fault", ("entity order", "entity repeat", "relation order", "relation repeat"))
+def test_sorted_records_refuse_any_other_order(tmp_path: Path, fault: str) -> None:
+    entities, relations = _make_dataset(9)
+    entities.sort(key=lambda item: item.identity.value)
+    relations.sort(key=lambda item: item.relation_id)
+    records: list[EntityRecord] | list[RelationRecord] = entities if fault.startswith("entity") else relations
+    if fault.endswith("order"):
+        records.reverse()
+    else:
+        records.insert(4, records[3])  # type: ignore[arg-type]
+    path = tmp_path / "shard" / "shard.sqlite"
+
+    with pytest.raises(ValueError, match="not in unique key order"):
+        _sorted_shard(path, entities, relations)
+
+    assert not path.exists()
+
+
+def test_sorted_records_do_not_mix_with_other_records(tmp_path: Path) -> None:
+    entities, relations = _make_dataset(3)
+    builder = IndexBuilder(tmp_path / "shard.sqlite", name="analysis", fingerprint="1" * 64,
+                           target_snapshot=SNAPSHOT)
+    builder.add_sorted_records(entities[:1], ())
+    builder.add_entity(entities[1])
+    with pytest.raises(ValueError, match="mixes sorted streams"):
+        builder.build()
+
+
+class _DecodedPayload(Mapping[str, object]):
+    """A payload that counts its decodes, as a compressed producer payload does."""
+
+    def __init__(self, data: dict[str, object]) -> None:
+        self._data = data
+        self.decodes = 0
+
+    def __getitem__(self, key: str) -> object:
+        self.decodes += 1
+        return self._data[key]
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._data)
+
+    def __len__(self) -> int:
+        return len(self._data)
+
+    def items(self) -> ItemsView[str, object]:
+        self.decodes += 1
+        return self._data.items()
+
+
+def test_sorted_writer_decodes_each_payload_once_and_writes_the_same_shard(tmp_path: Path) -> None:
+    entities, relations = _make_dataset()
+    digests = []
+    payloads: list[_DecodedPayload] = []
+    for lazy in (False, True):
+        builder = IndexBuilder(
+            tmp_path / str(lazy) / "shard.sqlite", name="analysis", fingerprint="1" * 64,
+            target_snapshot=SNAPSHOT, shard_id="unit",
+        )
+        streams: list[list[EntityRecord] | list[RelationRecord]] = []
+        for records, key in ((entities, lambda r: r.identity.value), (relations, lambda r: r.relation_id)):
+            ordered = sorted(records, key=key)
+            if lazy:
+                payloads += [_DecodedPayload(dict(record.payload)) for record in ordered]
+                ordered = [
+                    replace(record, payload=payload)
+                    for record, payload in zip(ordered, payloads[-len(ordered):], strict=True)
+                ]
+            streams.append(ordered)
+        for payload in payloads:
+            payload.decodes = 0
+        builder.add_sorted_records(streams[0], streams[1])
+        digests.append(builder.build())
+
+    assert digests[0] == digests[1]
+    assert {payload.decodes for payload in payloads} == {1}

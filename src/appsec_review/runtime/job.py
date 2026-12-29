@@ -11,7 +11,6 @@ import threading
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Protocol
 
-from appsec_review import private_index
 from appsec_review.fault_context import activity
 from appsec_review.config import JobConfig, ToolCapabilityConfig
 from appsec_review.config.assurance import ComponentReleases, ReviewPolicy
@@ -117,7 +116,7 @@ class JobContext:
 
     @property
     def upstream_handoffs(self) -> Mapping[str, str]:
-        from appsec_review.indexing.store import accepted_handoff
+        from appsec_review.indexing.store import accepted_handoff_sha256
 
         claim_file = Path(self.attempt_root) / "claim.json"
         if claim_file.is_file():
@@ -132,9 +131,9 @@ class JobContext:
                 result: dict[str, str] = {}
                 for up_job, inst_map in dict(c_doc.get("upstream_attempts") or {}).items():
                     if inst_map:
-                        acc = accepted_handoff(Path(self.run_root), str(up_job))
-                        if acc is not None:
-                            result[str(up_job)] = acc.sha256
+                        sha256 = accepted_handoff_sha256(Path(self.run_root), str(up_job))
+                        if sha256 is not None:
+                            result[str(up_job)] = sha256
                 return MappingProxyType(result)
         return MappingProxyType({})
 
@@ -311,22 +310,12 @@ class JobContext:
                     ]
         return None
 
-    def _denied(self, job_id: str, request: list[str]) -> bool:
-        """True, with a logged issue, when this job may not read ``job_id`` even if it declares it."""
-        if not private_index.is_private(job_id) or private_index.may_read(self.config.job_id):
-            return False
-        private_index.record_issue(self.run_root, job_id=self.config.job_id, attempt=self.attempt_id,
-                                   asked="direct_open", request=request)
-        return True
-
     def inputs(self, artifact: Artifact) -> list[ResolvedInput]:
-        if isinstance(artifact, Artifact) and self._denied(artifact.job, [artifact.job, artifact.name]):
-            return []
         self._require_consumed(artifact)
         override = self._development_override_inputs(artifact)
         if override is not None:
             return override
-        return resolve_artifact_inputs(self.run_root, artifact, reader=self.config.job_id)
+        return resolve_artifact_inputs(self.run_root, artifact)
 
     def require_inputs(self, artifact: Artifact) -> list[ResolvedInput]:
         resolved = self.inputs(artifact)
@@ -359,8 +348,6 @@ class JobContext:
 
     def upstream_statuses(self, job_id: str) -> dict[str, dict[str, Any]]:
         validate_job_id(job_id)
-        if self._denied(job_id, [job_id, "status"]):
-            return {}
         if self.consumes and all(a.job != job_id for a in self.consumes):
             raise ValueError(f"{self.config.job_id} does not declare any Artifact from {job_id!r}")
         return {
@@ -370,8 +357,6 @@ class JobContext:
 
     def iter_upstream_gaps(self, job_id: str) -> Iterator[tuple[str, ProducerGap]]:
         validate_job_id(job_id)
-        if self._denied(job_id, [job_id, "gaps"]):
-            return
         if self.consumes and all(a.job != job_id for a in self.consumes):
             raise ValueError(f"{self.config.job_id} does not declare any Artifact from {job_id!r}")
         for inst_name, _attempt_dir, _status in completed_instances(self.run_root, job_id):
@@ -402,8 +387,8 @@ class Job:
     always_execute: bool = False
     propagate_handoff: bool = True
     strict_gaps: bool = True
-    index_optional: bool = False
-    """Start even when the run has no review data index. The job checks for itself whether it needs it."""
+    # A second fault fails this job, so the review stops, instead of sealing it with gaps.
+    stop_on_fault: bool = False
     input_validators: tuple[JobValidator, ...] = ()
     output_validators: tuple[JobValidator, ...] = ()
     schema_identity: str = "appsec-review/job-result/1"
@@ -415,10 +400,16 @@ class Job:
     worker_lookup: Callable[[str, str], int] | None = None
     input_identity: Callable[[Path | None], str] | None = None
     run_input_identity: Callable[[Path | None, Path], str] | None = None
-    external_input_identity: Callable[[Path | None, Path, Path], str | None] | None = None
+    external_input_identity: Callable[[Path | None, Path, Path], str] | None = None
+    # Units whose rows stay in their own result.json; the attempt result holds a reference to it.
+    internal_units: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         validate_job_artifacts(self)
+        if unknown := set(self.internal_units) - {unit.unit_id for unit in self.units}:
+            raise ValueError(f"internal_units names undeclared units: {self.job_id}: {sorted(unknown)}")
+        if self.internal_units and (self.result_transform is not None or self.output_validators):
+            raise ValueError(f"internal_units cannot be combined with a reader of the whole result: {self.job_id}")
         if sum(
             item is not None
             for item in (self.input_identity, self.run_input_identity, self.external_input_identity)

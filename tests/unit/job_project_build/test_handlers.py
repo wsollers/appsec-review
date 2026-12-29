@@ -695,7 +695,7 @@ def test_load_accepted_builds_validates_artifact_enforcement_and_execution_mode(
         "source_fingerprint": "f" * 40,
         "execution_graph": {"edges": []},
         "probe_receipts": [],
-        "build_dispatches": [{"build_unit_id": BUILD_UNIT}],
+        "build_dispatches": [{"build_unit_id": BUILD_UNIT, "family": "native"}],
     }
     art_path, art_ref = _publish_builds(run_root, doc)
 
@@ -712,6 +712,10 @@ def test_load_accepted_builds_validates_artifact_enforcement_and_execution_mode(
     )
     load_accepted_builds(run_root, for_execution=True)
     assert checked == [BUILD_UNIT]
+    load_accepted_builds(run_root, for_execution=True, families={"python"})
+    assert checked == [BUILD_UNIT]
+    load_accepted_builds(run_root, for_execution=True, families={"native"})
+    assert checked == [BUILD_UNIT, BUILD_UNIT]
 
     # Tampered artifact bytes fail closed
     atomic_json(art_path, {**doc, "probe_receipts": [{"family": "native", "commands": [{"ordinal": 1}], "enforcement": []}]})

@@ -17,6 +17,7 @@ from appsec_review.codeql import execution_metrics as metrics
 from appsec_review.jobs.job_codeql_analysis import job as codeql_job
 from appsec_review.observability import PipelineLog, aggregate_run_metrics
 from appsec_review.storage import atomic_json, file_sha256
+from tests.codeql_database_support import record_query_selection
 from tests.test_codeql_export_step import (
     NATIVE, RUNNER, FakeExecutor, _database, _scope, _unit,
 )
@@ -175,6 +176,7 @@ class _AnalyzeExecutor:
         if not code and not timed_out:
             atomic_json(scratch_root / "sarif" / "results.sarif",
                         _sarif("cpp/a", results=({"ruleId": "cpp/a"}, {"ruleId": "cpp/a"})))
+            record_query_selection(scratch_root)
             (scratch_root / metrics.QUERY_TIMINGS_NAME).write_text(json.dumps({
                 "schema": metrics.QUERY_TIMINGS_SCHEMA, "expected_query_count": 1, "truncated": False,
                 "queries": [{"ordinal": 1, "query": "codeql/cpp/A", "eval_ms": 900, "cached": False}]}),

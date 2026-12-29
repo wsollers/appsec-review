@@ -83,14 +83,16 @@ def submission_identity(root: Path, *, target: str, profile: str, overlay: str,
                         recording: str, image_id: str, project: str, url: str,
                         application_run_id: str | None, compiler_target: str = "clang",
                         collection_only: bool = False, no_build: bool = False,
-                        cbmc: bool | None = None, esbmc: bool | None = None) -> dict:
+                        cbmc: bool | None = None) -> dict:
     if compiler_target not in ("clang", "msvc"):
         raise ValueError("compiler_target must be clang or msvc")
     def git_identity(path: Path, *, target_checkout: bool = False) -> str:
+        ceiling_env = {**os.environ, "GIT_CEILING_DIRECTORIES": str(path.resolve().parent)}
+
         def git(*arguments: str) -> str:
             result = subprocess.run(
                 ["git", "-C", str(path), *arguments], capture_output=True, text=True,
-                timeout=30, check=False)
+                env=ceiling_env, timeout=30, check=False)
             if result.returncode:
                 raise ValueError(f"cannot establish Git identity for {path}")
             return result.stdout.strip()
@@ -103,6 +105,54 @@ def submission_identity(root: Path, *, target: str, profile: str, overlay: str,
         if git("status", "--porcelain", "--untracked-files=all" if target_checkout else "--untracked-files=no"):
             raise ValueError(f"submission requires unchanged tracked source and a clean target: {path}")
         return head
+
+    def target_tree_sha256(path: Path) -> str:
+        """Deterministic content digest for a non-Git target export (for example Perforce); never invokes Git."""
+        import stat as _stat
+
+        resolved = path.resolve(strict=True)
+        if path.is_symlink() or not resolved.is_dir():
+            raise ValueError(f"submission target must be a real directory: {path}")
+        full_hash_ceiling = 64 * 1024 * 1024
+        edge_window = 4 * 1024 * 1024
+        tree = hashlib.sha256(b"appsec-review/gitless-target-tree/1\0")
+        file_count = 0
+
+        def link(entry: Path) -> None:
+            # Bound by its target text and never followed, as in the target catalog snapshot.
+            tree.update(f"S\0{entry.relative_to(resolved).as_posix()}\0{os.readlink(entry)}\n"
+                        .encode("utf-8", "surrogateescape"))
+
+        for root_str, dirnames, filenames in os.walk(resolved, topdown=True, followlinks=False):
+            dirnames.sort()
+            filenames.sort()
+            cur_dir = Path(root_str)
+            for dname in dirnames:
+                if (cur_dir / dname).is_symlink():
+                    link(cur_dir / dname)
+            for fname in filenames:
+                fpath = cur_dir / fname
+                st = fpath.lstat()
+                if _stat.S_ISLNK(st.st_mode):
+                    link(fpath)
+                    continue
+                if not _stat.S_ISREG(st.st_mode):
+                    raise ValueError(f"submission target contains a non-regular entry: {fpath}")
+                rel = fpath.relative_to(resolved).as_posix()
+                size = int(st.st_size)
+                file_count += 1
+                with fpath.open("rb") as stream:
+                    if size <= full_hash_ceiling:
+                        fhash = hashlib.file_digest(stream, "sha256").hexdigest()
+                        tree.update(f"F\0{rel}\0{size}\0{fhash}\n".encode("utf-8"))
+                    else:
+                        head_sha = hashlib.sha256(stream.read(edge_window)).hexdigest()
+                        stream.seek(max(0, size - edge_window))
+                        tail_sha = hashlib.sha256(stream.read(edge_window)).hexdigest()
+                        tree.update(f"L\0{rel}\0{size}\0{head_sha}\0{tail_sha}\n".encode("utf-8"))
+        if file_count == 0:
+            raise ValueError(f"submission target directory is empty: {path}")
+        return tree.hexdigest()
 
     def mounted_path(value: str, prefix: str, local: Path) -> Path:
         if not value.startswith(prefix + "/"):
@@ -120,9 +170,16 @@ def submission_identity(root: Path, *, target: str, profile: str, overlay: str,
     overlay_path = mounted_path(overlay, "/opt/app/test/acceptance", root / "test" / "acceptance") if overlay else None
     if not image_id.startswith("sha256:") or len(image_id) != 71:
         raise ValueError("running code-location immutable image identity is unavailable")
+    dot_git = target_path / ".git"
+    if dot_git.is_symlink():
+        raise ValueError(f"submission target .git symlink is not permitted: {target_path}")
+    has_target_git = dot_git.exists()
+    target_commit = git_identity(target_path, target_checkout=True) if has_target_git else None
+    target_snapshot = None if has_target_git else target_tree_sha256(target_path)
     return {
         "repository_root": str(root.resolve()), "source_commit": git_identity(root),
-        "target_root": str(target_path), "target_commit": git_identity(target_path, target_checkout=True),
+        "target_root": str(target_path), "target_commit": target_commit,
+        **({"target_snapshot_sha256": target_snapshot} if target_snapshot is not None else {}),
         "target": target, "project": project, "url": url, "code_location_image_id": image_id,
         "application_run_id": application_run_id,
         "configuration": {
@@ -134,7 +191,6 @@ def submission_identity(root: Path, *, target: str, profile: str, overlay: str,
             **({"collection_only": True} if collection_only else {}),
             **({"no_build": True} if no_build else {}),
             **({"cbmc": cbmc} if cbmc is not None else {}),
-            **({"esbmc": esbmc} if esbmc is not None else {}),
         },
     }
 
@@ -193,7 +249,7 @@ def host_pins_identity(root: Path) -> str:
 
 
 def effective_configuration(path: Path, *, profile: str | None = None, no_build: bool = False,
-                            cbmc: bool | None = None, esbmc: bool | None = None) -> dict:
+                            cbmc: bool | None = None) -> dict:
     from appsec_review.config.host_pins import apply_host_pins, load_host_pins
     import tomllib
     document = tomllib.loads(path.read_text(encoding="utf-8"))
@@ -203,16 +259,14 @@ def effective_configuration(path: Path, *, profile: str | None = None, no_build:
             prof_doc = tomllib.loads(profile_path.read_text(encoding="utf-8"))
             if isinstance(prof_doc.get("build_capture"), dict) and "mode" in prof_doc["build_capture"]:
                 document.setdefault("build_capture", {})["mode"] = prof_doc["build_capture"]["mode"]
-            for job_id in ("job_cbmc_analysis", "job_esbmc_analysis"):
-                chosen = prof_doc.get("jobs", {}).get(job_id, {}).get("settings", {})
-                if isinstance(chosen, dict) and isinstance(chosen.get("enabled"), bool):
-                    if job_id in document.get("jobs", {}):
-                        document["jobs"][job_id].setdefault("settings", {})["enabled"] = chosen["enabled"]
+            prof_cbmc = prof_doc.get("jobs", {}).get("job_cbmc_analysis", {}).get("settings", {})
+            if isinstance(prof_cbmc, dict) and isinstance(prof_cbmc.get("enabled"), bool):
+                if "job_cbmc_analysis" in document.get("jobs", {}):
+                    document["jobs"]["job_cbmc_analysis"].setdefault("settings", {})["enabled"] = prof_cbmc["enabled"]
     if no_build:
         document.setdefault("build_capture", {})["mode"] = "disabled"
-    for job_id, choice in (("job_cbmc_analysis", cbmc), ("job_esbmc_analysis", esbmc)):
-        if choice is not None and job_id in document.get("jobs", {}):
-            document["jobs"][job_id].setdefault("settings", {})["enabled"] = bool(choice)
+    if cbmc is not None and "job_cbmc_analysis" in document.get("jobs", {}):
+        document["jobs"]["job_cbmc_analysis"].setdefault("settings", {})["enabled"] = bool(cbmc)
     apply_host_pins(document, load_host_pins(path.parent))
     return document
 
@@ -321,7 +375,7 @@ def show_run(run: dict) -> None:
 def submit(run_id: str, url: str, *,
            stop_on_first_error: bool = False, no_probe: bool = False,
            collection_only: bool = False, no_build: bool = False,
-           cbmc: bool | None = None, esbmc: bool | None = None) -> None:
+           cbmc: bool | None = None) -> None:
     import ops
 
     args = ops.build_parser().parse_args(["review-start", "--url", url, "--id-wait", "0"])
@@ -329,7 +383,6 @@ def submit(run_id: str, url: str, *,
     args.collection_only = collection_only
     args.no_build = no_build
     args.cbmc = cbmc
-    args.esbmc = esbmc
     args.stop_on_first_error = stop_on_first_error
     args.no_probe = no_probe  # default: the same model login probe review-start runs before the intent
     ops.cmd_review_start(args)
@@ -347,12 +400,11 @@ def main() -> int:
     parser.add_argument("--collection-only", action="store_true", help="submit only through catalog publication")
     parser.add_argument("--no-build", action="store_true",
                         help="submit a source-only review without executing target builds")
-    for name in ("cbmc", "esbmc"):
-        group = parser.add_mutually_exclusive_group()
-        group.add_argument(f"--{name}", dest=name, action="store_true", default=None,
-                           help=f"enable job_{name}_analysis for this review")
-        group.add_argument(f"--no-{name}", dest=name, action="store_false", default=None,
-                           help=f"disable job_{name}_analysis for this review")
+    cbmc_group = parser.add_mutually_exclusive_group()
+    cbmc_group.add_argument("--cbmc", dest="cbmc", action="store_true", default=None,
+                            help="enable job_cbmc_analysis for this review")
+    cbmc_group.add_argument("--no-cbmc", dest="cbmc", action="store_false", default=None,
+                            help="disable job_cbmc_analysis for this review")
     parser.add_argument("--no-probe", action="store_true",
                         help="submit only: skip the model login probe that runs before the submission is recorded")
     args = parser.parse_args()
@@ -372,8 +424,7 @@ def main() -> int:
                 reconcile_submission(run_id, args.url)
                 return 0
             submit(run_id, args.url, stop_on_first_error=args.stop_on_first_error, no_probe=args.no_probe,
-                   collection_only=args.collection_only, no_build=args.no_build, cbmc=args.cbmc,
-                   esbmc=args.esbmc)
+                   collection_only=args.collection_only, no_build=args.no_build, cbmc=args.cbmc)
         except ops.OpsError as error:
             print(f"error: {error}", file=sys.stderr, flush=True)
             return error.code

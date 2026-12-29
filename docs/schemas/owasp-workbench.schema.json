@@ -98,7 +98,7 @@
                    "evidence_used", "obligations", "observations", "disagreements", "gaps", "limitations"],
       "properties": {
         "assessment_mode": {"$ref": "#/$defs/mode"},
-        "control_status": {"enum": ["satisfied", "not_satisfied", "cannot_verify", "not_assessed"]},
+        "control_status": {"enum": ["satisfied", "not_satisfied", "not_applicable", "cannot_verify", "not_assessed"]},
         "verification_status": {"enum": ["independently_assessed", "dissent", "pending", "unresolved", "qualification_only", "not_required"]},
         "coverage_completeness": {"enum": ["scoped", "partial", "unresolved", "not_applicable", "fixture_only"]},
         "execution_completion": {"type": "string", "minLength": 1},

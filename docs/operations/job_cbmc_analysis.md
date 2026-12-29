@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "code intelligence"
 status: "current"
 jobs: ["job_cbmc_analysis"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # CBMC bounded analysis
 
@@ -15,9 +15,6 @@ leads before review indexing. It is **disabled by default** (`settings.enabled =
 CBMC `goto-cc` supports C and C++98 only and checks unconstrained function-entry harnesses),
 uses no model, and never executes a target binary. See the
 [design and artifact contract](../architecture/cbmc-bounded-analysis.md).
-
-For C++11 and later, use [`job_esbmc_analysis`](job_esbmc_analysis.md). It takes the same inputs, is
-on by default and has its own switch. The two jobs don't affect each other.
 
 ## Provisioning and configuration
 
@@ -237,9 +234,9 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `acceptance` | `acceptance.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_cbmc_analysis/job.py#L1198) |
-| `analyze` | `analyze.bounded_checks` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_cbmc_analysis/job.py#L1177) |
-| `load` | `load.accepted_inputs` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_cbmc_analysis/job.py#L1162) |
+| `acceptance` | `acceptance.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_cbmc_analysis/job.py#L1143) |
+| `analyze` | `analyze.bounded_checks` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_cbmc_analysis/job.py#L1122) |
+| `load` | `load.accepted_inputs` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_cbmc_analysis/job.py#L1107) |
 
 ### Accepted input declarations
 
@@ -249,7 +246,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 | `job_cpp_compiled_analysis` | `cpp_plan_and_summary` | `appsec-review/cpp-compiled-analysis/2` | current_out | required | reject |
 | `job_cpp_compiled_analysis` | `cpp_case_material` | `application/octet-stream` | current_out | optional | gap |
 | `job_evidence_collection` | `static_tool_observations` | `appsec-review/retrieval-index/2` | current_out | required | reject |
-| `job_codeql_analysis` | `codeql_observations` | `appsec-review/codeql-sarif-normalizer/3` | current_out | required | reject |
+| `job_codeql_analysis` | `codeql_observations` | `appsec-review/codeql-sarif-normalizer/4` | current_out | required | reject |
 | `job_clang_static_analysis` | `clang_static_observations` | `appsec-review/retrieval-index/2` | current_out | required | reject |
 
 ### Published dataset declarations
@@ -310,7 +307,7 @@ flowchart LR
   input3 -. schema .-> input_schema3
   producer4["job_codeql_analysis"]
   input4["codeql_observations"]
-  input_schema4["appsec-review/codeql-sarif-normalizer/3"]
+  input_schema4["appsec-review/codeql-sarif-normalizer/4"]
   producer4 --> input4 --> job
   input4 -. schema .-> input_schema4
   producer5["job_clang_static_analysis"]

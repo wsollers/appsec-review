@@ -123,102 +123,6 @@ def test_cbmc_smoke_rejects_incomplete_or_inconsistent_results(cbmc_smoke, defec
         )
 
 
-@pytest.fixture
-def esbmc_smoke():
-    path = ROOT / "containers" / "fixtures" / "esbmc" / "smoke.py"
-    spec = importlib.util.spec_from_file_location("esbmc_smoke", path)
-    assert spec and spec.loader
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-_ESBMC_ROWS = {
-    "safe": ("PASSED", "Access to object out of bounds"),
-    "unsafe": ("FAILED", "Access to object out of bounds"),
-    "incomplete": ("FAILED", "unwinding assertion loop 3"),
-}
-_ESBMC_STEPS = {"violations": [{"steps": [{"type": "violation"}]}]}
-
-
-def _esbmc_output(expected: str, *, rows: bool = True, verdict: str | None = None, code: int | None = None):
-    status, description = _ESBMC_ROWS[expected]
-    row = f"  {status} [check_lookup.assertion.1]  line   9  {description}\n" if rows else ""
-    word = verdict or ("SUCCESSFUL" if expected == "safe" else "FAILED")
-    default = 0 if expected == "safe" else 1
-    return subprocess.CompletedProcess(
-        ["esbmc"], default if code is None else code, f"{row}\nVERIFICATION {word}\n", "")
-
-
-@pytest.mark.parametrize("expected", ["safe", "unsafe", "incomplete"])
-def test_esbmc_smoke_accepts_the_result_each_case_should_give(esbmc_smoke, expected: str) -> None:
-    esbmc_smoke.check_result(_esbmc_output(expected), expected=expected, report=_ESBMC_STEPS)
-
-
-@pytest.mark.parametrize("defect", ["exit", "verdict", "empty", "bound-as-bug", "bug-as-bound", "no-steps"])
-def test_esbmc_smoke_rejects_incomplete_or_inconsistent_results(esbmc_smoke, defect: str) -> None:
-    expected, completed, report = {
-        "exit": ("safe", _esbmc_output("safe", code=6), None),
-        "verdict": ("safe", _esbmc_output("safe", verdict="UNKNOWN"), None),
-        "empty": ("safe", _esbmc_output("safe", rows=False), None),
-        "bound-as-bug": ("unsafe", _esbmc_output("incomplete"), _ESBMC_STEPS),
-        "bug-as-bound": ("incomplete", _esbmc_output("unsafe"), _ESBMC_STEPS),
-        "no-steps": ("unsafe", _esbmc_output("unsafe"), {"violations": []}),
-    }[defect]
-    with pytest.raises(RuntimeError):
-        esbmc_smoke.check_result(completed, expected=expected, report=report)
-
-
-@pytest.fixture
-def klee_smoke():
-    path = ROOT / "containers" / "fixtures" / "klee" / "smoke.py"
-    spec = importlib.util.spec_from_file_location("klee_smoke", path)
-    assert spec and spec.loader
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-def _klee_output(completed: int, partial: int, *, code: int = 0, summary: bool = True):
-    text = (f"\nKLEE: done: total instructions = 90\nKLEE: done: completed paths = {completed}\n"
-            f"KLEE: done: partially completed paths = {partial}\nKLEE: done: generated tests = 2\n")
-    return subprocess.CompletedProcess(["klee"], code, "", text if summary else "")
-
-
-_KLEE_ERROR = ["test000001.ktest", "test000002.ktest", "test000002.ptr.err"]
-_KLEE_EARLY = ["test000001.ktest", "test000002.early", "test000002.ktest"]
-
-
-@pytest.mark.parametrize("expected, partial, files, error", [
-    ("safe", 0, ["test000001.ktest"], ""),
-    ("unsafe", 1, _KLEE_ERROR, "ptr"),
-    ("incomplete", 1, _KLEE_EARLY, ""),
-])
-def test_klee_smoke_accepts_the_result_each_case_should_give(klee_smoke, expected, partial, files, error) -> None:
-    klee_smoke.check_result(_klee_output(1, partial), files, expected=expected, paths=1, error=error)
-
-
-@pytest.mark.parametrize("defect", [
-    "exit", "no-summary", "too-few-paths", "error-as-safe", "cut-short-as-safe", "error-as-incomplete",
-    "no-error", "other-error", "no-input",
-])
-def test_klee_smoke_rejects_incomplete_or_inconsistent_results(klee_smoke, defect: str) -> None:
-    clean = ["test000001.ktest"]
-    completed, files, expected, error = {
-        "exit": (_klee_output(1, 0, code=1), clean, "safe", ""),
-        "no-summary": (_klee_output(1, 0, summary=False), clean, "safe", ""),
-        "too-few-paths": (_klee_output(0, 0), clean, "safe", ""),
-        "error-as-safe": (_klee_output(1, 1), _KLEE_ERROR, "safe", ""),
-        "cut-short-as-safe": (_klee_output(1, 1), _KLEE_EARLY, "safe", ""),
-        "error-as-incomplete": (_klee_output(1, 1), _KLEE_ERROR, "incomplete", ""),
-        "no-error": (_klee_output(1, 0), clean, "unsafe", "ptr"),
-        "other-error": (_klee_output(1, 1), _KLEE_ERROR, "unsafe", "overflow"),
-        "no-input": (_klee_output(1, 1), ["test000002.ptr.err"], "unsafe", "ptr"),
-    }[defect]
-    with pytest.raises(RuntimeError):
-        klee_smoke.check_result(completed, files, expected=expected, paths=1, error=error)
-
-
 def test_android_buildenv_recipe_is_hash_locked_and_its_identity_is_host_owned() -> None:
     catalog = container_build.load_catalog()
     image = catalog["by_id"]["audit-buildenv-android"]
@@ -702,7 +606,7 @@ def test_selected_ids_skips_manual_images_on_all_unless_include_manual() -> None
         for item in catalog["images"]
         if item.get("state") == "enabled" and item.get("manual") and item["architectures"] == ["linux/amd64"]
     }
-    assert {"tool-esbmc", "tool-klee", "tool-report-latex", "tool-svf", "tool-joern"} <= manual_enabled
+    assert {"tool-report-latex", "tool-svf", "tool-joern"} <= manual_enabled
     assert default_all.isdisjoint(manual_enabled)
     assert with_manual - default_all == manual_enabled
     assert "audit-buildenv-msvc" not in with_manual

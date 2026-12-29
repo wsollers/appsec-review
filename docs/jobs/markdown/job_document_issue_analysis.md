@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "review inference and guidance"
 status: "current"
 jobs: ["job_document_issue_analysis"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 
 # job_document_issue_analysis — Visual Architecture & Dataflow Dossier
@@ -139,7 +139,7 @@ flowchart LR
   DS2 --> MCP2
   MCP3["MCP: query_precomputed"]:::mcp
   DS2 --> MCP3
-  DS3["validation_snapshot<br/>appsec-review/validation-snapshot/1<br/>(artifact_only)"]:::art
+  DS3["validation_snapshot<br/>appsec-review/validation-snapshot/2<br/>(artifact_only)"]:::art
   PS0 --> DS3
   DS3 --> MCP0
   DS3 --> MCP1
@@ -210,7 +210,7 @@ flowchart LR
 | `job_code_graph_index` | `alternate_cpg_index` | `appsec-review/alternate-cpg/1` | `optional` | `gap` |
 | `job_codeql_analysis` | `codeql_predecessor_import` | `appsec-review/codeql-predecessor-import/1` | `optional` | `gap` |
 | `job_codeql_analysis` | `codeql_graph_export` | `appsec-review/codeql-graph-export/1` | `optional` | `gap` |
-| `job_codeql_analysis` | `codeql_observations` | `appsec-review/codeql-sarif-normalizer/3` | `required` | `reject` |
+| `job_codeql_analysis` | `codeql_observations` | `appsec-review/codeql-sarif-normalizer/4` | `required` | `reject` |
 | `job_codeql_analysis` | `codeql_plan_and_summary` | `appsec-review/codeql-analysis-handoff/1` | `required` | `reject` |
 | `job_cpg_analysis` | `cpg_graph_coverage` | `appsec-review/retrieval-index/2` | `required` | `reject` |
 | `job_cpg_analysis` | `cpg_scope_coverage` | `appsec-review/cpp-index-coverage/1` | `optional` | `gap` |
@@ -241,7 +241,7 @@ flowchart LR
 | `job_review_data_indexing` | `cross_domain_links` | `appsec-review/retrieval-index/2` | `required` | `reject` |
 | `job_review_data_indexing` | `precomputed_products` | `appsec-review/retrieval-index/2` | `required` | `reject` |
 | `job_review_data_indexing` | `index_manifest` | `appsec-review/retrieval-manifest/2` | `required` | `reject` |
-| `job_review_data_indexing` | `validation_snapshot` | `appsec-review/validation-snapshot/1` | `optional` | `gap` |
+| `job_review_data_indexing` | `validation_snapshot` | `appsec-review/validation-snapshot/2` | `optional` | `gap` |
 | `job_review_prioritization` | `priority_items` | `appsec-review/retrieval-index/2` | `required` | `reject` |
 | `job_review_prioritization` | `prioritization_documents` | `appsec-review/review-prioritization/1` | `required` | `reject` |
 | `job_security_tagging` | `tag_assignments` | `appsec-review/tag-assignment/1` | `required` | `reject` |
@@ -284,7 +284,7 @@ flowchart LR
 | `document_drift_issues` | `analysis` | `appsec-review/document-drift-issue/1` | `artifact_only` | — | `coverage`, `query_dataset_inventory` |
 | `document_issue_ledger` | `analysis` | `appsec-review/document-issue-ledger/1` | `artifact_only` | — | `coverage`, `query_dataset_inventory` |
 | `document_navigation` | `analysis` | `appsec-review/retrieval-index/2` | `indexed` | `precomputed` | `query_doc_drift`, `query_precomputed` |
-| `validation_snapshot` | `analysis` | `appsec-review/validation-snapshot/1` | `artifact_only` | — | `coverage`, `query_dataset_inventory` |
+| `validation_snapshot` | `analysis` | `appsec-review/validation-snapshot/2` | `artifact_only` | — | `coverage`, `query_dataset_inventory` |
 
 ---
 
@@ -296,11 +296,11 @@ flowchart LR
 | --- | --- |
 | `max_comment_bytes` | `32768` |
 | `max_comments_per_file` | `4000` |
-| `max_issue_records` | `200000` |
+| `max_issue_records` | `500000` |
 | `max_prose_bytes` | `32768` |
-| `max_prose_records` | `200000` |
+| `max_prose_records` | `500000` |
 | `max_source_file_bytes` | `1048576` |
-| `max_source_files` | `200000` |
+| `max_source_files` | `500000` |
 
 ### Epistemic Gaps & Fail Gates
 
@@ -312,7 +312,9 @@ no custom retryability classification.
 | --- | --- |
 | `UNADJUDICATED_GAP` statement in the handler | Entire ledger, including an empty one: finding publication is not implemented in this path. This is a coverage cost, not a clean result. |
 | `accepted source index is unavailable` | No implementation mapping source. |
-| `source mapping truncated`, `source mapping skipped oversized file`, `source mapping skipped undecodable file` | Accepted source inventory or named path omitted by a bound/encoding limit. |
+| `source mapping truncated`, `source mapping skipped oversized file`, `source mapping skipped undecodable file` | Accepted source inventory or named path omitted by a bound/encoding limit. Files are read as UTF-8, or as Windows-1252 when they are not UTF-8. |
+| `document navigation projection truncated: N records beyond M` | The navigation shard holds at most `max_issue_records` records. The ledger and the drift file stay complete. |
+| `document issue gaps summarized: N additional unique gap(s) recorded in ledger and drift artifacts` | More than 2,000 unique gaps. The rest are in the ledger and drift files. |
 | `implementation mapping ambiguous; no behavior conclusion`, `implementation mapping unmapped; no behavior conclusion` | Document subject has multiple or no matching source routes. |
 | Inherited package `coverage_gaps` | Preserve their producer, scope, state and reason; only the unique-match premapping gap is superseded. |
 

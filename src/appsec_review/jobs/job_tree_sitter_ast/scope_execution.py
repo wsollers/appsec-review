@@ -37,7 +37,7 @@ from appsec_review.storage.validation import (
     verified_digest,
 )
 
-from .cfg import cfg_builder_identity
+from .cfg import active_cfg_limits, cfg_builder_identity
 from .model import GrammarLock, Scope, is_vendor_source_path, scope_fingerprint, split_scope
 from .normalize import (
     NORMALIZER_SCHEMA,
@@ -45,12 +45,17 @@ from .normalize import (
     neutralize_cpp_extern_c_guards,
     normalize_scope,
 )
+from .normalize_process import normalize_in_process, restore_source_digests
 
 
 ExecutorFactory = Callable[[UnitContext], ContainerExecutor]
 SCHEMA = "appsec-review/tree-sitter-ast/1"
-MAX_CONCURRENT_NORMALIZATIONS = 1
+MAX_CONCURRENT_NORMALIZATIONS = 4
 _NORMALIZATION_SEMAPHORE = threading.BoundedSemaphore(MAX_CONCURRENT_NORMALIZATIONS)
+# A parsed output takes several times its size in memory, so this process holds one large one at a time.
+_OUTPUT_LOAD_LOCK = threading.Lock()
+# Below this size, starting a process costs more than normalizing the scope here.
+_SEPARATE_PROCESS_MIN_OUTPUT_BYTES = 4 * 1024 * 1024
 _DEFAULT_FILE_SHA256 = file_sha256
 _HEX64_CHARS = frozenset("0123456789abcdef")
 
@@ -927,26 +932,27 @@ def _parse_scope_scoped(
     with _NORMALIZATION_SEMAPHORE:
         container_output: Any = None
         source_bytes: dict[str, bytes] | None = None
+        separate_process = output_path.stat().st_size >= _SEPARATE_PROCESS_MIN_OUTPUT_BYTES
         try:
-            with output_path.open("rb") as output_stream:
-                container_output = json.load(output_stream)
-            if cached_parser is not None and isinstance(container_output, dict):
-                container_output["scope_id"] = scope.scope_id
-            _validate_container_output(container_output, scope=scope, grammar=grammar,
-                asset_lock=loaded["asset_lock"], image_id=loaded["image_id"],
-                execution_image_id=execution_image_id)
-            if neutralized_hashes:
-                for record in container_output.get("records", ()):
-                    if isinstance(record, dict) and record.get("path") in neutralized_hashes:
-                        expected_prep_sha, orig_sha = neutralized_hashes[record["path"]]
-                        if record.get("sha256") != expected_prep_sha:
-                            raise ValueError("Tree-sitter output file digest does not match prepared input")
-                        record["sha256"] = orig_sha
-            parsed_paths = {
-                record.get("path")
-                for record in container_output.get("records", ())
-                if record.get("status") != "TRUNCATED"
-            }
+            with _OUTPUT_LOAD_LOCK:
+                with output_path.open("rb") as output_stream:
+                    container_output = json.load(output_stream)
+                if cached_parser is not None and isinstance(container_output, dict):
+                    container_output["scope_id"] = scope.scope_id
+                _validate_container_output(container_output, scope=scope, grammar=grammar,
+                    asset_lock=loaded["asset_lock"], image_id=loaded["image_id"],
+                    execution_image_id=execution_image_id)
+                restore_source_digests(container_output, neutralized_hashes)
+                parsed_paths = {
+                    record.get("path")
+                    for record in container_output.get("records", ())
+                    if record.get("status") != "TRUNCATED"
+                }
+                if measurement is not None:
+                    measurement.record_output(unit.job.run_root, container_output)
+                if separate_process:
+                    container_output = None
+                    _release_unused_heap()
             parsed_files = [item for item in active_files if item["path"] in parsed_paths]
             source_bytes = (
                 {item["path"]: generated_bytes[item["path"]] for item in parsed_files}
@@ -960,16 +966,13 @@ def _parse_scope_scoped(
             )
             generated_bytes.clear()
             verified_target_sources.clear()
-            if measurement is not None:
-                measurement.record_output(unit.job.run_root, container_output)
-            artifact, identity, counts = normalize_scope(
-                run_root=unit.job.run_root,
-                target_snapshot=unit.job.source_fingerprint,
-                scope=scope,
-                grammar=grammar,
-                fingerprint=fingerprint,
-                container_output=container_output,
-                producer={
+            arguments = {
+                "run_root": unit.job.run_root,
+                "target_snapshot": unit.job.source_fingerprint,
+                "scope": scope,
+                "grammar": grammar,
+                "fingerprint": fingerprint,
+                "producer": {
                     "job": "job_tree_sitter_ast",
                     "scope_id": scope.scope_id,
                     "language": scope.language,
@@ -977,17 +980,28 @@ def _parse_scope_scoped(
                     "grammar": asdict(grammar),
                     "cfg_builder": cfg_builder,
                 },
-                artifact_path=artifact_path,
-                index_path=index_path,
-                source_bytes=source_bytes,
-                dispositions=disp,
-                cfg_dir=tool_io_dir / "cfg" / fingerprint,
-                consume_input=True,
-                skip_vendor_ast=skip_vendor_ast,
+                "artifact_path": artifact_path,
+                "index_path": index_path,
+                "source_bytes": source_bytes,
+                "dispositions": disp,
+                "cfg_dir": tool_io_dir / "cfg" / fingerprint,
+                "consume_input": True,
+                "skip_vendor_ast": skip_vendor_ast,
+            }
+            artifact, identity, counts = (
+                normalize_in_process(
+                    output_path=output_path,
+                    neutralized=neutralized_hashes,
+                    cfg_limits=active_cfg_limits(),
+                    arguments=arguments,
+                )
+                if separate_process
+                else normalize_scope(container_output=container_output, **arguments)
             )
         finally:
             container_output = None
             source_bytes = None
+            arguments = {}
             generated_bytes.clear()
             verified_target_sources.clear()
             _release_unused_heap()

@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Iterator, Mapping, Sequence
+from dataclasses import dataclass
+from functools import partial
 import hashlib
+import os
+from pathlib import Path
 from typing import Any
 
 from appsec_review.graph.catalog import LANGUAGE_ALIASES
@@ -12,8 +16,10 @@ from appsec_review.retrieval import EntityKind, LogicalIdentity, SourceLocation
 from appsec_review.retrieval.source_resolution import source_native
 from appsec_review.retrieval.syntax_contract import SCHEMA as SYNTAX_SCHEMA
 from appsec_review.review.dispositions import FIRST_PARTY, SourceDispositions
+from appsec_review.runtime import host_sizing
 from appsec_review.seeding.ledger import MAX_SOURCES_PER_SEED
 from appsec_review.storage import canonical_json
+from appsec_review.storage.validation import validation_scope
 from appsec_review.swift_policy import SWIFT_KNOWN_GAP, is_swift_path
 
 from .behavior import Origin, SelectionCards, behavior_evidence
@@ -22,6 +28,11 @@ from .producers import (
     _is_excluded_disposition_site, _resolving_span, _site_subjects,
 )
 from .taxonomy import CapabilityRules, OperationRule, Vocabulary, assignment, merge_assignments
+
+
+_SHARD_READERS = 4
+# Less than this is read before the other processes would have started.
+_PARALLEL_READ_BYTES = 512 * 1024 * 1024
 
 
 def _selection_origin(card: Mapping[str, Any]) -> Origin:
@@ -173,12 +184,130 @@ def _syntax_span(location: SourceLocation, source: SourceFile, syntax: Mapping[s
             and source.data[start:end] == syntax["written_name"].encode("utf-8"))
 
 
+@dataclass(frozen=True, slots=True)
+class _ShardRead:
+    """One accepted shard and the rules its rows are matched with."""
+
+    index: str
+    position: int
+    shard: Mapping[str, Any]
+    rules: tuple[OperationRule, ...]
+    names: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class _ShardRow:
+    """What the collector keeps of one row: its site when it is a candidate, or the gap it causes.
+
+    The site names its shard by position in the list of reads.
+    """
+
+    identity: str
+    digest: bytes
+    site: tuple[SourceLocation, Row, int, list[OperationRule]] | None = None
+    gap: str | None = None
+
+
+def _shard_reads(indexes: AcceptedIndexes, rules: tuple[OperationRule, ...]) -> list[_ShardRead]:
+    reads: list[_ShardRead] = []
+    for shard in indexes.shards("graph"):
+        producer = shard.get("producer", {})
+        if (producer.get("job") == "job_code_graph_index" and not producer.get("kind")
+                and producer.get("family") in (None, "call_site", "sink_site")):
+            reads.append(_ShardRead("graph", len(reads), shard, rules))
+    for shard in indexes.shards("analysis"):
+        producer = shard.get("producer", {})
+        if producer.get("job") != "job_tree_sitter_ast":
+            continue
+        language = LANGUAGE_ALIASES.get(str(producer.get("language", "")).strip().lower())
+        written = tuple(r for r in rules if r.language == language and r.written_calls)
+        names = tuple(sorted({name for r in written for name in r.names}))
+        if names:
+            reads.append(_ShardRead("analysis", len(reads), shard, written, names))
+    return reads
+
+
+def _read_shard(indexes: AcceptedIndexes, target_snapshot: str, dispositions: SourceDispositions,
+                enable_swift: bool, limit: int, read: _ShardRead) -> Iterator[_ShardRow | str]:
+    """Every row of one shard in the shard's order, then the text of the gap when there are more than ``limit``."""
+    index, shard = read.index, read.shard
+    rows = (indexes.each_written_call(shard, read.names, limit) if index == "analysis"
+            else indexes.each_row(shard, ("call_site", "sink_site"), limit))
+    for row in rows:
+        if row is None:
+            yield f"behavior:entity_bound: {index}/{shard.get('shard_id')}: {limit}"
+            return
+        site = gap = None
+        digest = hashlib.sha256(canonical_json([row.native_id, row.payload, row.location])).digest()
+        try:
+            matched = ([r for r in read.rules if row.payload["syntax"]["written_name"] in r.names]
+                       if index == "analysis" else _graph_matches(row, read.rules))
+            if matched and not _is_excluded_disposition_site(row, target_snapshot, dispositions):
+                location = (_syntax_location(row, shard, target_snapshot) if index == "analysis"
+                            else _graph_location(row, target_snapshot))
+                if dispositions.classify(location.path) == FIRST_PARTY:
+                    if index == "graph" and row.payload["admissibility"]["direct_eligible"] is not True:
+                        raise ValueError("graph site is not direct eligible")
+                    if index == "graph" and shard["producer"]["scope_id"] != row.payload["scope"]["scope_id"]:
+                        raise ValueError("graph scope differs from its accepted shard")
+                    if not enable_swift and (is_swift_path(location.path) or matched[0].language == "swift"):
+                        gap = SWIFT_KNOWN_GAP
+                    else:
+                        site = location, row, read.position, matched
+        except (ValueError, KeyError, TypeError, AttributeError) as exc:
+            gap = f"behavior:invalid_site: {row.identity}: {exc}"
+        yield _ShardRow(row.identity, digest, site, gap)
+
+
+def _read_shard_in_process(indexes: AcceptedIndexes, target_snapshot: str, dispositions: SourceDispositions,
+                           enable_swift: bool, limit: int, read: _ShardRead) -> Iterator[_ShardRow | str]:
+    with validation_scope(indexes.run_root):  # A shard that is opened twice is checked once.
+        yield from _read_shard(indexes, target_snapshot, dispositions, enable_swift, limit, read)
+
+
+def _shard_bytes(run_root: Path, shard: Mapping[str, Any]) -> int:
+    try:
+        return os.stat(run_root / str(shard["relative_path"])).st_size
+    except OSError:
+        return 0  # Opening the shard reports it.
+
+
+def _shard_rows(indexes: AcceptedIndexes, reads: Sequence[_ShardRead], target_snapshot: str,
+                dispositions: SourceDispositions, enable_swift: bool, limit: int,
+                scratch: Path | None) -> Iterable[_ShardRow | str]:
+    """The rows of every shard in order, read by several processes when that is worth starting them."""
+    settings = target_snapshot, dispositions, enable_swift, limit
+    pool, kind = "tagging-shard-readers", host_sizing.READER_PROCESSES
+    workers = 1
+    if scratch is not None and len(reads) > 1:
+        from appsec_review.jobs.job_code_graph_index.cpg_spill import (
+            SpillArea, no_reader_processes, read_in_processes,
+        )
+        total = sum(_shard_bytes(indexes.run_root, read.shard) for read in reads)
+        reason = (no_reader_processes() if total >= _PARALLEL_READ_BYTES else
+                  f"{total >> 20} MiB of shards are read before more processes would have started")
+        workers = (host_sizing.one_worker(pool, kind, len(reads), reason) if reason is not None else
+                   host_sizing.workers(pool, kind, len(reads), fixed=min(_SHARD_READERS, os.cpu_count() or 1)))
+    if scratch is None or workers < 2:
+        with host_sizing.held(workers):
+            for read in reads:
+                yield from _read_shard(indexes, *settings, read)
+        return
+    with host_sizing.held(workers), SpillArea(scratch) as area:
+        yield from read_in_processes(partial(_read_shard_in_process, indexes.for_reader(), *settings), reads, area,
+                                     workers=workers, pool=pool)
+
+
 def collect_behavior_facts(indexes: AcceptedIndexes, scope: Scope, vocabulary: Vocabulary,
                            rules: CapabilityRules, limit: int, *,
                            enable_swift: bool = False,
                            selection_cards: SelectionCards | None = None,
-                           dispositions: SourceDispositions | None = None) -> tuple[list[dict[str, Any]], list[str]]:
-    """Independent operations only. No acquisition success, release pairing, ownership or thread-safety claim."""
+                           dispositions: SourceDispositions | None = None,
+                           scratch: Path | None = None) -> tuple[list[dict[str, Any]], list[str]]:
+    """Independent operations only. No acquisition success, release pairing, ownership or thread-safety claim.
+
+    ``scratch`` is a private directory; with it, several processes may read the shards. The result is the same.
+    """
     if not rules.operation_rules:
         return [], []
     active_dispositions = scope.dispositions if dispositions is None else dispositions
@@ -188,53 +317,21 @@ def collect_behavior_facts(indexes: AcceptedIndexes, scope: Scope, vocabulary: V
     pending = []
     seen: dict[str, bytes] = {}
     conflicts: set[str] = set()
-    for index in ("graph", "analysis"):
-        for shard in indexes.shards(index):
-            producer = shard.get("producer", {})
-            if index == "analysis":
-                if producer.get("job") != "job_tree_sitter_ast":
-                    continue
-                language = LANGUAGE_ALIASES.get(str(producer.get("language", "")).strip().lower())
-                written = [r for r in rules.operation_rules if r.language == language and r.written_calls]
-                names = tuple(sorted({name for r in written for name in r.names}))
-                if not names:
-                    continue
-                rows, truncated = indexes.written_calls(shard, names, limit)
-            else:
-                if (producer.get("job") != "job_code_graph_index" or producer.get("kind")
-                        or producer.get("family") not in (None, "call_site", "sink_site")):
-                    continue
-                rows, truncated = indexes.rows(shard, ("call_site", "sink_site"), limit)
-            if truncated:
-                gaps.add(f"behavior:entity_bound: {index}/{shard.get('shard_id')}: {limit}")
-            for row in rows:
-                digest = hashlib.sha256(canonical_json([row.native_id, row.payload, row.location])).digest()
-                if seen.setdefault(row.identity, digest) != digest:
-                    conflicts.add(row.identity)
-                try:
-                    matched = ([r for r in written if row.payload["syntax"]["written_name"] in r.names]
-                               if index == "analysis" else _graph_matches(row, rules.operation_rules))
-                    if not matched:
-                        continue
-                    if _is_excluded_disposition_site(row, scope.target_snapshot, active_dispositions):
-                        continue
-                    location = (_syntax_location(row, shard, scope.target_snapshot) if index == "analysis"
-                                else _graph_location(row, scope.target_snapshot))
-                    if active_dispositions.classify(location.path) != FIRST_PARTY:
-                        continue
-                    if index == "graph" and row.payload["admissibility"]["direct_eligible"] is not True:
-                        raise ValueError("graph site is not direct eligible")
-                    if index == "graph" and producer["scope_id"] != row.payload["scope"]["scope_id"]:
-                        raise ValueError("graph scope differs from its accepted shard")
-                    if not enable_swift and (is_swift_path(location.path) or matched[0].language == "swift"):
-                        gaps.add(SWIFT_KNOWN_GAP)
-                        continue
-                    pending.append((location, row, shard, matched))
-                except (ValueError, KeyError, TypeError, AttributeError) as exc:
-                    gaps.add(f"behavior:invalid_site: {row.identity}: {exc}")
+    reads = _shard_reads(indexes, rules.operation_rules)
+    for item in _shard_rows(indexes, reads, scope.target_snapshot, active_dispositions, enable_swift, limit, scratch):
+        if isinstance(item, str):
+            gaps.add(item)
+            continue
+        if seen.setdefault(item.identity, item.digest) != item.digest:
+            conflicts.add(item.identity)
+        if item.gap is not None:
+            gaps.add(item.gap)
+        if item.site is not None:
+            pending.append(item.site)
 
     cached_key = source = source_error = None
-    for location, row, shard, matched in sorted(pending, key=lambda item: (item[0].path, item[1].identity)):
+    for location, row, position, matched in sorted(pending, key=lambda item: (item[0].path, item[1].identity)):
+        shard = reads[position].shard
         if row.identity in conflicts:
             gaps.add(f"behavior:conflicting_site: {row.identity}")
             continue
@@ -262,8 +359,7 @@ def collect_behavior_facts(indexes: AcceptedIndexes, scope: Scope, vocabulary: V
                     raise ValueError("graph location does not resolve to the exact accepted span")
                 p = row.payload
                 graph_scope = p["scope"]
-                owners = scope.ownership(location.path).component_ids
-                if graph_scope["component_id"] and owners and graph_scope["component_id"] not in owners:
+                if scope.disagrees(location.path, graph_scope["component_id"]):
                     raise ValueError("graph scope and source ownership disagree")
                 block = p["result"].get("caller" if row.kind == "call_site" else "enclosing_function")
                 if isinstance(block, Mapping) and block.get("symbol") is not None:

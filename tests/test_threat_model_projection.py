@@ -15,7 +15,8 @@ from appsec_review.config import JobConfig, load_config
 from appsec_review.config.loader import parse_threat_model_settings
 from appsec_review.indexing.derive import publish_derived
 from appsec_review.indexing.products import ProductContext, product_rule
-from appsec_review.indexing.store import ShardSet, accepted_handoff
+from appsec_review.indexing.store import ShardSet, accepted_handoff, clear_handoff_memo
+from appsec_review.interchange import GapCode, producer_gap
 from appsec_review.jobs.artifacts import (
     GENERATED_DFD,
     GENERATED_MODEL_EVIDENCE,
@@ -42,6 +43,7 @@ from appsec_review.storage import atomic_json, file_sha256
 from appsec_review.threat_model.index_view import UpstreamIntegrityError, _infer_legacy_shard_owner
 from appsec_review.threat_model.validate import validate_documents
 from tests.handoff_fixture import write_fixture_handoff
+from tests.threat_model_support import with_socket_arguments
 
 ROOT = Path(__file__).resolve().parents[1]
 RUN_ID = "2026-11-15-0036"
@@ -165,8 +167,11 @@ class SyntheticAttempt:
         fingerprint = hashlib.sha256(f"{producer}/{index}/{shard_id}/{self._shard_seq}".encode()).hexdigest()
         path = self.run_root / "data" / "indices" / index / f"{producer}-{shard_id}-{fingerprint[:8]}.sqlite"
         builder = IndexBuilder(path, name=index, fingerprint=fingerprint, target_snapshot=SNAPSHOT, shard_id=shard_id)
-        for item in entities:
+        records, relations = with_socket_arguments(entities)
+        for item in records:
             builder.add_entity(item)
+        for relation in relations:
+            builder.add_relation(relation)
         builder.add_coverage("unit", "complete")
         sha = builder.build()
         unit = f"index.shard{self._shard_seq}"
@@ -387,6 +392,39 @@ def test_canonical_handler_documents_survive_index_publication_and_retrieval(tmp
             boundary_id=bid, path=row.payload["result"]["source_paths"][0]
         )["results"]
         assert core.query_threat_boundaries(boundary_id=bid, subject=component.identity.value)["results"]
+
+
+def _add_gap_record(attempt_root: Path) -> None:
+    (attempt_root / "gaps.jsonl").write_text(json.dumps(producer_gap(
+        GapCode.PRODUCER_REPORTED_GAP, "publication lost two documents")) + "\n")
+
+
+def _mark_unit_degraded(attempt_root: Path) -> None:
+    result = json.loads((attempt_root / "result.json").read_bytes())
+    atomic_json(attempt_root / "result.json", {
+        **result, "degraded_units": ["publish.documents"], "gaps": ["publication lost two documents"]})
+
+
+@pytest.mark.parametrize("degrade, unit", [(_add_gap_record, ""), (_mark_unit_degraded, "publish.documents")])
+def test_a_degraded_publication_is_reported_and_the_model_is_still_used(
+    tmp_path: Path, monkeypatch, degrade, unit: str
+) -> None:
+    attempt, (dfd, _, _, _), complete, catalog, _, _, _ = _published(tmp_path, monkeypatch)
+    degrade(attempt.attempt_root)
+    clear_handoff_memo()
+    state = threat_model_status(attempt.run_root)
+    assert state["status"] == "degraded"
+    assert "incomplete" in state["gaps"][0] and unit in state["gaps"][0]
+    assert state["gaps"][1:] == ["publication lost two documents", *complete["gaps"]]
+
+    shards = ShardSet(attempt.run_root, [asdict(s) for s in catalog])
+    rule = product_rule("threat_boundaries")
+    product = ProductContext(attempt.run_root, SNAPSHOT, shards, {}, {}, {}, 100, rule.version, threat_model=state)
+    derived = rule.build(product, rule.select(shards))
+    rows = [row for row in derived.entities if row.payload["fact_type"] == "threat_boundary"]
+    assert {row.payload["result"]["boundary_id"] for row in rows} == {boundary["id"] for boundary in dfd["boundaries"]}
+    assert any("the generated threat model is incomplete" in gap for gap in derived.gaps)
+    assert all("the generated threat model is incomplete" in json.dumps(row.payload) for row in rows)
 
 
 def test_source_ownership_requires_digest_and_citations_require_admitted_shards(tmp_path: Path, monkeypatch) -> None:

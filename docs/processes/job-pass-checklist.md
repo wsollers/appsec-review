@@ -4,7 +4,7 @@ kind: "process"
 subsystem: "testing and operations"
 status: "current"
 jobs: []
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # The job-by-job pass: checklist
 
@@ -34,7 +34,7 @@ A unit test for a job, in this repository, means:
 
 - the real configuration (`appsec-review.toml`, copied under `tmp_path` with any profile it needs)
   and the real `JobRunner`/`GraphRunner`; run trees are produced by publishing, never by writing
-  `latest.json` or `handoff.json` by hand;
+  `status.json` or a `current` link by hand;
 - a fake only at the external boundary (provider check, Docker runner, model call, network);
   never a fake of the behaviour under test;
 - no Docker engine, no model, no network, no `targets/` checkout; under a few seconds;
@@ -51,7 +51,7 @@ job's schema and the control-layer schema. `pytest --cov=appsec_review.jobs.<job
 Every failure path the job has is driven through the runner and asserted:
 
 - the attempt fails (or publishes `COMPLETED_WITH_GAPS` when that is the contract), the evidence
-  written before the failure is kept, no `latest.json` is published for a failed attempt, and
+  written before the failure is kept, `current` does not move to a failed attempt, and
   `resume` after the cause is removed publishes a second attempt;
 - `tests/telemetry_support.assert_job_lifecycle(run_root, job_id, terminal=..., attempts=...)` on
   the success path, every failure path and the resume path: it validates every `pipeline.jsonl`

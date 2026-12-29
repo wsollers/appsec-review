@@ -14,7 +14,7 @@ import pytest
 from appsec_review.config import PlanningFeedbackSettings
 import appsec_review.inference as inference
 from appsec_review.inference import ModelOutputError, ModelRequest, ModelResult
-from appsec_review.inference.errors import ExecutionLimit, ProviderError
+from appsec_review.inference.errors import ExecutionLimit, PromptLimitExceeded, ProviderError
 from appsec_review.jobs.build_discovery import discover_build_units
 from appsec_review.jobs.build_topology import compile_build_topology
 from appsec_review.jobs.job_target_catalog.reader import read_artifact
@@ -857,6 +857,17 @@ def test_proposal3_transport_repair_signal_has_no_original_exception_chain(tmp_p
     assert secret not in str(caught.value)
     assert getattr(caught.value, "raw_response", None) is None
     assert getattr(caught.value, "rejected_output", None) is None
+
+
+def test_proposal3_transport_keeps_prompt_limit_counts_for_planning(monkeypatch):
+    def send(request, *, timeout_seconds):
+        raise PromptLimitExceeded(tokens=300000, cap=256000)
+
+    monkeypatch.setitem(inference.PROVIDERS, "offline-scripted", send)
+    _, request, _, _ = _inputs()
+    with pytest.raises(PromptLimitExceeded) as caught:
+        inference.infer(request, timeout_seconds=5)
+    assert (caught.value.tokens, caught.value.cap) == (300000, 256000)
 
 
 def test_proposal3_transport_unexpected_failure_still_latches_before_any_repair(tmp_path, monkeypatch):

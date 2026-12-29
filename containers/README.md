@@ -4,13 +4,13 @@ kind: "operations"
 subsystem: "images and deployment"
 status: "current"
 jobs: ["job_image_pin_verification"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # Container packaging
 
 `catalog.toml` is the inventory for every image built by `build.py`. For the legacy audit it
-accounts for all 42 audited legacy image variants. The current enabled inventory contains 54
-images: 39 tool images, four shared runtime bases, and eleven build environments including the
+accounts for all 42 audited legacy image variants. The current enabled inventory contains 51
+images: 36 tool images, four shared runtime bases, and eleven build environments including the
 [manual Windows MSVC build environment](buildenv/msvc/README.md). An
 entry is always `enabled`, `deferred`, `replaced`, or `retired`; absence is not a decision.
 
@@ -33,28 +33,13 @@ consumer is enabled or provides complete coverage. For example, `tool-report-lat
 [`job_cbmc_analysis`](../docs/operations/job_cbmc_analysis.md) consumes it for automatic,
 bounded analysis of eligible accepted scanner seeds; this does not change the Lean proof lane.
 
-[`tool-esbmc`](tools/esbmc/README.md) is a second bounded model checker with a Clang front end, for
-the C++11 to C++20 sources CBMC rejects. [`job_esbmc_analysis`](../docs/operations/job_esbmc_analysis.md)
-uses it and is on by default. The image is marked `manual = true`, so `job_image_pin_verification` does
-not block a host that has not built it; the job records a gap there instead.
-
-[`tool-klee`](tools/klee/README.md) runs LLVM bitcode of C and C++17 harnesses with symbolic inputs. No
-job uses it. It is `manual = true` too, so nothing builds or requires it unless you ask for it.
-
-[`tool-native-cpp-packages`](tools/native-cpp-packages/README.md) is `tool-native-cpp` with more library
-packages. [`job_lean_model_generation`](../docs/operations/job_lean_model_generation.md) configures C++
-projects in it that the review did not build, if its setting `other_projects_tool_id` names the image. It is
-`manual = true` as well.
-
 [`tool-lean`](tools/lean/README.md) packages Lean 4 (`v4.37.1`, `lake`, `lean`, `leanchecker`,
 and the read-only `/opt/lean-cache/mathlib4` `.olean` cache) for offline formalization build
 replay, axiom auditing, and bounded finding-obligation verification. It is marked `manual = true`
 so unprovisioned hosts are not blocked by `job_image_pin_verification` (`containers/build.py build tool-lean`
 and `appsec-review update-image-pins --include-manual --write` provision and pin it on a host),
 and `LeanContainerRunner` overrides per-invocation memory to `4g` (`--memory-swap 4g`) alongside
-`--cpus 2`, `LEAN_NUM_THREADS=2`, `-M 3072`, and `-T 200000`. Lean runs only on a fleet of servers,
-never in a container on the review host; see
-[Where Lean runs](tools/lean/README.md#where-lean-runs).
+`--cpus 2`, `LEAN_NUM_THREADS=2`, `-M 3072`, and `-T 200000`.
 
 [`tool-exe-viewer`](tools/exe-viewer/README.md) packages `peelf_viewer` v1.1.0 from
 `https://github.com/wsollers/exe_viewer` (release archive pinned in
@@ -154,13 +139,13 @@ once per host, the first time the image is built there, and again after a re-loc
 files that no longer match first (the helpers produce what is missing and keep what exists), then
 verifies the result; bytes that no
 longer match mean the upstream moved, and re-locking is a reviewed edit, not something the launcher
-does. Seven images have one: `tool-native-cpp`, `tool-report-latex`, `tool-cbmc`, `tool-esbmc`, `tool-klee` and `tool-svf` (`.deb` closures
+does. Six images have one: `tool-native-cpp`, `tool-report-latex`, `tool-cbmc`, `tool-lean` and `tool-svf` (`.deb` closures
 resolved against the Ubuntu **snapshot** service inside a pinned image by their `acquire_assets.sh`,
 with the host's CA bundle lent read-only; the lock URL is the archive root, which marks the artifact
 as not fetchable) and `tool-tree-sitter` (`acquire_assets.sh` downloads the two
 hash-locked wheels and runs `acquire_assets.py` in the pinned base for the grammar libraries; its lock
 has no `artifacts` list, the wheels and grammars themselves are the local files). The helpers may use
-the network; these seven tool-image build steps do not. `tool-sqlite-fts` has no asset lock.
+the network; these six tool-image build steps do not. `tool-sqlite-fts` has no asset lock.
 
 ## Rule and query packs
 
@@ -187,7 +172,12 @@ not prove our queries still compile against the library the image ships. See
 
 `runtime-policy.toml` is the packaging acceptance boundary: no network, non-root UID/GID 10001,
 read-only root, all capabilities dropped, `no-new-privileges`, bounded CPU/memory/PIDs/time/output,
-a read-only target mount, and one writable scratch mount. Image definitions package tools only.
+a read-only target mount, and one writable scratch mount. The policy's values apply to
+every image, with one exception: an `[execution]` table in a `tool.toml` names other limits that a job may
+apply when it starts the tool. The jobs that share `jobs/cpp_index_scopes.py` apply the whole table (`tool-clangd-indexer`
+and `tool-clang-static-analysis`: 4 CPUs, 4 GiB, 512 PIDs, 900 seconds). `job_artifact_security_analysis`
+reads only its `timeout_seconds` (`tool-cve-bin-tool`: 1800) and uses the smaller of that value and its own
+`settings.timeout_seconds` (600 by default). Image definitions package tools only.
 Application jobs own arguments and translate tool output into findings.
 
 At application execution, `ContainerExecutor` uses the application's non-root numeric UID/GID

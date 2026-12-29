@@ -3,8 +3,8 @@ title: "Dossier data, queries and provenance"
 kind: "architecture"
 subsystem: "reporting and metrics"
 status: "historical"
-jobs: ["job_artifact_indexing", "job_artifact_security_analysis", "job_binary_evidence_indexing", "job_build_environment_analysis", "job_cbmc_analysis", "job_change_context_analysis", "job_ci_configuration_analysis", "job_clang_static_analysis", "job_code_graph_index", "job_codeql_analysis", "job_cpg_analysis", "job_cpp_compiled_analysis", "job_cpp_symbol_index", "job_debug_symbol_indexing", "job_dependency_intelligence", "job_detailed_finding_report", "job_document_issue_analysis", "job_dossier_publication", "job_esbmc_analysis", "job_evidence_collection", "job_final_publication_gate", "job_final_report_publication", "job_image_pin_verification", "job_inference_security_review", "job_language_build", "job_model_connectivity", "job_openvex_export", "job_owasp_control_assessment", "job_poc_generation", "job_post_build_security_assessment", "job_profile_data", "job_project_build", "job_remediation_planning", "job_remediation_validation", "job_review_data_indexing", "job_review_intake", "job_review_package_assembly", "job_review_prioritization", "job_sanitizer_build", "job_security_tagging", "job_source_history_analysis", "job_svf_alias_analysis", "job_target_acquisition", "job_target_analysis_plan", "job_target_catalog", "job_test_coverage", "job_third_party_data_sync", "job_threat_model_generation", "job_threat_model_report", "job_tree_sitter_ast"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+jobs: ["job_artifact_indexing", "job_artifact_security_analysis", "job_binary_evidence_indexing", "job_build_environment_analysis", "job_cbmc_analysis", "job_change_context_analysis", "job_ci_configuration_analysis", "job_clang_static_analysis", "job_code_graph_index", "job_codeql_analysis", "job_cpg_analysis", "job_cpp_compiled_analysis", "job_cpp_symbol_index", "job_debug_symbol_indexing", "job_dependency_intelligence", "job_detailed_finding_report", "job_document_issue_analysis", "job_dossier_publication", "job_evidence_collection", "job_final_publication_gate", "job_final_report_publication", "job_image_pin_verification", "job_inference_security_review", "job_language_build", "job_model_connectivity", "job_openvex_export", "job_owasp_control_assessment", "job_poc_generation", "job_post_build_security_assessment", "job_profile_data", "job_project_build", "job_remediation_planning", "job_remediation_validation", "job_review_data_indexing", "job_review_intake", "job_review_package_assembly", "job_review_prioritization", "job_sanitizer_build", "job_security_tagging", "job_source_history_analysis", "job_svf_alias_analysis", "job_target_acquisition", "job_target_analysis_plan", "job_target_catalog", "job_test_coverage", "job_third_party_data_sync", "job_threat_model_generation", "job_threat_model_report", "job_tree_sitter_ast"]
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # Dossier data, queries and provenance
 
@@ -36,7 +36,7 @@ and reconciliation with main `799ea3c2` for debug symbols and native SBOM eviden
 standalone OpenVEX integration over completed main `c47e3fea`. Operative OpenVEX default-policy
 rows are reconciled at `74d93127`, containing landed main `83e67b23`; historical evidence below
 retains its original source attribution.
-The inventory at the current reconciled source contains **50 registered/configured
+The inventory at that source contained **50 registered/configured
 jobs, 201 dataset kinds, 31 public retrieval tools, 19 logical SQLite indexes and 16 allowed
 query sets (10 produced, 6 pending)**. This is a catalog of implemented input surfaces,
 **not** evidence that a particular run produced them. Chain, remediation and dossier producers,
@@ -169,7 +169,7 @@ pagination/truncation; exhausted bounds are never evidence of absence.
 | --- | --- | --- |
 | `search` | required `query`; `indexes`, `kinds` | FTS over accepted sanitized text; query 1-4096 characters. |
 | `find` | `identity`, `kind`, `name`, `path`, `indexes` | Exact structured lookup of canonical `asr:<kind>:<sha256>` identities and source locations. |
-| `read_excerpt` | required `identity`; `context_lines` 0-20 | Hash-verified UTF-8 excerpt; no `limit`/`cursor`; changed bytes are rejected, long excerpts explicitly truncated. |
+| `read_excerpt` | required `identity`; `context_lines` 0-20 | Hash-verified excerpt, decoded as UTF-8, UTF-16 with a byte order mark, or Windows-1252; no `limit`/`cursor`; changed bytes are rejected, long excerpts explicitly truncated. |
 | `trace` | required `identity`; `relations`, `depth` 1-8 | Typed bounded relationships; no cursor. |
 | `resolve_evidence` | required `identity` | Observation/artifact/finding to supporting identities; no cursor; retain unresolved dependencies and coverage gaps. |
 | `coverage` | `indexes` | Accepted producer, entity/relation counts and scoped coverage/gaps. |
@@ -352,7 +352,7 @@ No single file named after an index should be assumed when it has multiple shard
 | `links` | `job_review_data_indexing`: `links-<family>` | Typed cross-domain representation, source, advisory, syntax and history links; `trace`, `resolve_evidence`. |
 | `precomputed` | `job_review_data_indexing`: `qs-<query_set>` | Ten currently commissioned bounded products below, each pinned to the exact shards/rules/settings it read; `query_precomputed`. |
 | `inventory` | `job_review_data_indexing` inventory; `job_dependency_intelligence`: `dependency-intelligence*` | Dataset/audit/coverage matrices and dependency/repository/Scorecard context. Distinguish inventory producer and entity kind; `query_dataset_inventory`, artifact/precomputed joins. |
-| `graph` | `job_code_graph_index`: `graph-<scope_id>-<family>`, `graph-<scope_id>-database`, `graph-<scope_id>-producers` | CodeQL-first normalized facts, database cards, bounded producer-neighborhood copies; `query_code_graph`, database/neighborhood tools. |
+| `graph` | `job_code_graph_index`: `graph-<scope_id>-<family>`, `graph-<scope_id>-sink_site-graph`, `graph-<scope_id>-database`, `graph-<scope_id>-producers` | CodeQL-first normalized facts, database cards, bounded producer-neighborhood copies; `query_code_graph`, database/neighborhood tools. |
 | `binary` | `job_binary_evidence_indexing`: `binary-<binary_id>` (128-character shard-id cap) | `binary_function`, `binary_call_site`, `binary_import`, `binary_string`, `CONTAINS`/`CALLS`/`REFERENCES`; existing `search`, `find`, `trace`, `read_excerpt`, `coverage`, not a new binary query tool or CodeQL graph shard. |
 
 OWASP remains a separate accepted JSON-shard store, not a nineteenth SQLite index. Its six families
@@ -388,7 +388,7 @@ use the exact tools above, especially `query_dataset_inventory`.
 | Query set | Effective accepted inputs / output now | Evidence ceiling |
 | --- | --- | --- |
 | `symbol_links` | Catalog/clangd symbols joined to accepted Tree-sitter syntax, definitions, call/reference counts and mapping metadata. | Name/line-only joins remain ambiguous; no universal overload/template/indirect-dispatch resolution. |
-| `build_provenance` | Artifact/build/build-security/source relations; exact representation links; classified build commands/environment facts from accepted language/project receipts and capture events. | Public facts omit raw argv/env. Missing source maps or ambiguous producing actions remain gaps; no deployment identity is inferred. |
+| `build_provenance` | Artifact/build/build-security/source relations; exact representation links; classified build commands/environment facts from accepted language/project receipts and capture events; compiler flags per source file from compile databases and CodeQL extractor logs. | Public facts omit raw argv/env. Missing source maps or ambiguous producing actions remain gaps; no deployment identity is inferred. |
 | `artifact_inventory` | Accepted catalogs/archive members grouped by build unit, family/format/hash, bounded artifact lists and omissions. | Inventory is not vulnerability, runtime use or reachability evidence. |
 | `dependency_advisories` | Accepted scanner package/advisory pairs and dependency inventory joined to verified run-pinned OSV, NVD, KEV, EPSS and cve-bin-tool reference context; versions, aliases, fixed-version hints, CVSS and feed freshness. | An advisory does not establish the target version, vulnerable code use or reachability. Missing joins/freshness are explicit. |
 | `scanner_correlation` | Source-SAST observations, suppression/duplicate mappings, exact source spans, syntax, dispositions; complete partitioned high/critical and unknown lead menus plus membership audit. | Nominates claims; tool findings are direct only for the rule's predicate mapping. A complete lead menu cannot be silently truncated. |
@@ -424,7 +424,7 @@ the pin a finding used. See [dependency intelligence](dependency-intelligence.md
 
 ## 6. Per-dataset visibility and retention
 
-All 65 registered jobs now declare first-class Python `Artifact` constants in
+All registered jobs declare first-class Python `Artifact` constants in
 [`src/appsec_review/jobs/artifacts.py`](../../src/appsec_review/jobs/artifacts.py) (`ARTIFACTS_BY_JOB`,
 defined via [`src/appsec_review/runtime/artifacts.py`](../../src/appsec_review/runtime/artifacts.py)
 and bound on each job's `PRODUCES` / `Job.produces` tuple), replacing the retired per-job
@@ -468,7 +468,6 @@ sanitized public references do not make those bytes public.
 | [`job_artifact_security_analysis`](../../src/appsec_review/jobs/job_artifact_security_analysis/job.py) | `artifact_security_observations` | `artifact_security_results`, `artifact_security_acceptance` | `artifact_scanner_io` |
 | [`job_cpp_compiled_analysis`](../../src/appsec_review/jobs/job_cpp_compiled_analysis/job.py) | `cpp_build_graph`, `clang_ast`, `llvm_ir`, `infer_observations`, `binary_symbols`, `cpp_blocked_branches` | `cpp_plan_and_summary` A(s) | `cpp_case_material` |
 | [`job_cbmc_analysis`](../../src/appsec_review/jobs/job_cbmc_analysis/job.py) | `cbmc_results`, `cbmc_coverage` | `cbmc_plan`, `cbmc_summary` | `cbmc_raw` |
-| [`job_esbmc_analysis`](../../src/appsec_review/jobs/job_esbmc_analysis/job.py) | `esbmc_results`, `esbmc_coverage` | `esbmc_plan`, `esbmc_summary` | `esbmc_raw` |
 | [`job_clang_static_analysis`](../../src/appsec_review/jobs/job_clang_static_analysis/job.py) | `clang_static_observations`, `clang_static_scope_coverage` | `clang_static_summary` | `clang_static_raw` |
 | [`job_cpp_symbol_index`](../../src/appsec_review/jobs/job_cpp_symbol_index/job.py) | `clangd_symbols`, `clangd_coverage` | `clangd_summary` | `clangd_tool_io` |
 | [`job_binary_evidence_indexing`](../../src/appsec_review/jobs/job_binary_evidence_indexing/job.py) | `binary_functions` | `binary_pseudo_c`, `binary_evidence_summary` | none |

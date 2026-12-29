@@ -1,0 +1,25 @@
+# Large native target host capacity overlay: lets two CodeQL containers run at once on a review host
+# with 16 CPUs and 47 GiB of RAM in WSL.
+#
+# Select with:
+#   scripts/stack-restart.sh --overlay large-native-capacity-overlay.toml
+#   scripts/review-start.sh --overlay large-native-capacity-overlay.toml
+#
+# This overlay needs a bigger host than the defaults. deploy/dagster/capacity/large-native.toml lists the
+# memory limits, and lifecycle.py and review-start refuse to go on when the host is below them.
+#
+# An overlay is capacity only (loader.py:overlay_capacity_keys). Models, reasoning and budgets belong
+# to the runtime profile (docs/operations/model-profiles.md).
+#
+# Dagster pools keep their checked-in values: the CodeQL job is one step with its own concurrency
+# setting, so no pool limits how many CodeQL containers run together.
+
+[review_policy.resources]
+# A CodeQL compile or export reserves 8 CPUs; a database build or query reserves 4. Two at the larger
+# size need 16. The actions slice still has a quota of 8 CPUs, so two large ones share it and run slower.
+cpu = 16
+# Each CodeQL container reserves 9728 MiB: 8192 tool RAM, 1024 overhead and 512 staging. Two need 19456.
+# The checked-in 16384 admits only one. This must stay below the actions slice (21 GiB = 21504 MiB).
+memory_mb = 19456
+io_slots = 6
+staging_memory_mb = 512

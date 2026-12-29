@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 import heapq
 import random
 import threading
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -27,6 +28,12 @@ class Machine:
     def read(self) -> Room:
         return self.room
 
+    def forget(self) -> None:
+        pass
+
+    def sample(self) -> None:
+        pass
+
     def copilot_worker_bytes(self) -> int:
         return 200 * MIB
 
@@ -45,6 +52,43 @@ def fast_polls(monkeypatch):
     monkeypatch.setattr(capacity, "_POLL_SECONDS", 0.01)
     monkeypatch.delenv(REDUCED_CONCURRENCY_ENV, raising=False)
     monkeypatch.delenv(worker.MAX_COPILOT_DAEMONS_ENV, raising=False)
+
+
+class Host:
+    """A machine with four processors whose kernel counters follow the clock."""
+
+    def __init__(self, root) -> None:
+        self.now, self.busy, self.used, self.slept = 1000.0, 0.0, 0.0, []
+        self.cgroup, self.proc = root / "cgroup", root / "proc"
+        self.cgroup.mkdir()
+        self.proc.mkdir()
+        self.write()
+
+    def write(self) -> None:
+        idle = round((4 * self.now - self.used) * 100)
+        (self.cgroup / "cpu.stat").write_text(f"usage_usec {round(self.used * 1e6)}\n", encoding="ascii")
+        (self.proc / "stat").write_text(f"cpu {round(self.used * 100)} 0 0 {idle} 0 0 0 0\n", encoding="ascii")
+
+    def run(self, seconds: float, busy: float | None = None) -> None:
+        self.busy = self.busy if busy is None else busy
+        self.now += seconds
+        self.used += seconds * self.busy
+        self.write()
+
+    def sleep(self, seconds: float) -> None:
+        self.slept.append(seconds)
+        self.run(seconds)
+
+    def dispatcher(self) -> Dispatcher:
+        machine = capacity.Machine(CapacitySettings(), cgroup_root=self.cgroup, proc_root=self.proc,
+                                   clock=lambda: self.now, sleep=self.sleep)
+        return Dispatcher(CapacitySettings(), machine=machine, clock=lambda: self.now, log=lambda event: None)
+
+
+@pytest.fixture
+def host(tmp_path, monkeypatch):
+    monkeypatch.setattr(capacity.os, "cpu_count", lambda: 4)
+    return Host(tmp_path)
 
 
 def _dispatcher(clock, start=2, **options):
@@ -414,3 +458,82 @@ def test_lookup_pools_of_all_views_share_one_worker_count(monkeypatch) -> None:
         monkeypatch.setattr(dispatcher, "lookup_workers", lookup_workers)
         assert core.workers_allowed(2, 4) == 3
     assert asked == [(5, 4)]
+
+
+def test_a_closed_pool_leaves_no_thread_behind(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Forked readers are only used while the process has a single thread."""
+    monkeypatch.setattr(capacity, "_POLL_SECONDS", 0.01)
+    asking = threading.Event()
+
+    def slots(live: int, waiting: int) -> int:
+        if threading.current_thread().name == "closing-size":
+            asking.set()
+            time.sleep(0.3)
+        return 1
+
+    before = set(threading.enumerate())
+    with CapacityExecutor(slots, thread_name_prefix="closing") as pool:
+        futures = [pool.submit(asking.wait, 5) for _ in range(2)]
+        assert all(future.result() for future in futures)
+    assert set(threading.enumerate()) <= before
+
+
+@pytest.mark.parametrize("before, now", [(4.0, 0.0), (0.0, 4.0)])
+def test_a_pool_sees_the_present_processor_load_not_that_of_the_step_before(host, before, now):
+    dispatcher = host.dispatcher()
+    dispatcher.free_room()
+    host.run(600, busy=before)
+    host.busy = now
+    assert dispatcher.free_room(sample_processors=True).processors == pytest.approx(4.0 - now, abs=0.1)
+    assert host.slept == [1.0]
+
+
+def test_many_quick_pools_wait_for_one_processor_sample_at_most(host):
+    dispatcher, host.busy = host.dispatcher(), 1.0
+    for _ in range(58):
+        assert dispatcher.free_room(sample_processors=True).processors == pytest.approx(3.0, abs=0.1)
+        host.run(0.2)
+    assert len(host.slept) <= 1 and sum(host.slept) <= 1.0
+
+
+def test_pools_that_start_together_share_one_processor_sample(host):
+    dispatcher = host.dispatcher()
+    threads = [threading.Thread(target=dispatcher.free_room, kwargs={"sample_processors": True}) for _ in range(8)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(WAIT)
+    assert host.slept == [1.0]
+
+
+def test_model_calls_never_wait_for_a_processor_sample(host):
+    dispatcher = host.dispatcher()
+    for _ in range(3):
+        dispatcher.slots(1, 5)
+        dispatcher.lookup_workers(1, 5)
+        dispatcher.daemons()
+        assert dispatcher.send(lambda request, *, timeout_seconds: "done", _request(), 5) == "done"
+        host.run(600, busy=4.0)
+    assert host.slept == []
+
+
+def test_without_processor_counters_nothing_waits_and_no_old_value_is_used(host):
+    dispatcher = host.dispatcher()
+    assert dispatcher.free_room(sample_processors=True).processors == 4.0
+    host.slept.clear()
+    (host.cgroup / "cpu.stat").unlink()
+    (host.proc / "stat").unlink()
+    host.now += 600
+    assert dispatcher.free_room(sample_processors=True) == Room(None, None)
+    assert host.slept == []
+
+
+def test_a_clock_set_back_does_not_keep_an_old_processor_reading(host):
+    dispatcher = host.dispatcher()
+    host.busy = 4.0
+    assert dispatcher.free_room(sample_processors=True).processors == pytest.approx(0.0, abs=0.1)
+    host.now, host.busy = 10.0, 0.0
+    host.used = 0.0
+    host.write()
+    assert dispatcher.free_room(sample_processors=True).processors == pytest.approx(4.0, abs=0.1)
+    assert sum(host.slept) <= 2.0

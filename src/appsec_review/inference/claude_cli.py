@@ -12,10 +12,13 @@ import time
 from typing import Any, Mapping, Sequence
 
 from .cyber_filter import build_policy_detail, is_cyber_policy_rejection
-from .request import ModelRequest, ModelResult, ReviewModelRequest, plan_wire, review_user_text
+from .request import ModelRequest, ModelResult, ReviewModelRequest, review_user_text
 from .untrusted_boundary import sanitize_transport_request
+from appsec_review.start_refusal import names_start_refusal
+
 from .errors import (
     ExecutionContractError, FailureCategory, ModelOutputError, ModelTimeout, ProviderError, failure_category,
+    is_start_refusal, process_limit_error,
 )
 from .usage import Usage, reported_cache_write, token_count
 
@@ -225,10 +228,15 @@ def send(request: ModelRequest | ReviewModelRequest, *, timeout_seconds: int, bi
         raise ProviderError("configured Claude CLI is unavailable", code="cli_unavailable")
     sanitized, _ = sanitize_transport_request(request)
     prompt = (review_user_text(sanitized)
-              if isinstance(sanitized, ReviewModelRequest) else plan_wire(sanitized)[1])
+              if isinstance(sanitized, ReviewModelRequest) else json.dumps(_plan_prompt(sanitized), sort_keys=True))
     return _run(executable, prompt, request.schema, model=request.model, reasoning=request.reasoning,
                 timeout_seconds=timeout_seconds, auth_mode=auth_mode,
                 retained_bytes=retained_reply_bytes(request.max_output_tokens))
+
+
+def _plan_prompt(request: ModelRequest) -> dict[str, Any]:
+    from .request import plan_prompt
+    return plan_prompt(request)
 
 
 _GITHUB_TOKEN_NAMES = ("GH_TOKEN", "GITHUB_TOKEN", "COPILOT_GITHUB_TOKEN")
@@ -266,12 +274,11 @@ def _run(executable: str, prompt: str, schema: str, *, model: str, reasoning: st
                     raw_message=combined_err,
                 ),
             )
+        if names_start_refusal(completed.stderr or ""):
+            raise process_limit_error()
         raise ProviderError("Claude CLI exited with a nonzero status", code="cli_exit")
     try:
         proposal = parse_model_payload(completed.stdout, schema)
-        if _stop_reason(_envelope(completed.stdout)) == "max_tokens":
-            # The object that parsed may be one the model was still going to correct or replace.
-            raise ModelOutputError("Claude CLI answer was cut off at the output limit")
     except ModelOutputError as exc:
         raise contract_failure(exc, completed.stdout, retained_bytes=retained_bytes) from exc
     usage = {}
@@ -364,7 +371,9 @@ def _invoke(argv: list[str], *, input: str, environment: Mapping[str, str],
         raise ModelTimeout("Claude CLI call timed out") from None
     except UnicodeError:
         raise ModelOutputError("Claude CLI returned invalid text") from None
-    except OSError:
+    except OSError as error:
+        if is_start_refusal(error):
+            raise process_limit_error() from None
         raise ProviderError("Claude CLI could not be started or read", code="cli_io") from None
     safety.check_running()
     return result

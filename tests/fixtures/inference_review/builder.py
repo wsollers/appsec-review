@@ -42,7 +42,7 @@ from dataclasses import asdict, dataclass, field
 import json
 import random
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Iterable, Mapping
 
 from appsec_review.indexing import products
 from appsec_review.indexing.derive import publish_derived
@@ -321,7 +321,8 @@ def _load_fixture_config(config: Path | None):
 
 def build_accepted_index_set(base: Path, *, run_id: str = RUN_ID, omit: Iterable[str] = (),
                              runs_dir: Path | None = None,
-                             seed: int | None = None, history_change_count: int = 9,
+                             seed: int | None = None, history_change_count: int = 9, history_score: float = 0.9,
+                             history_sources: dict[str, str | None] | None = None,
                              omit_feeds: Iterable[str] = (), stale_feeds: Iterable[str] = ("osv",),
                              kev_cves: Iterable[str] = KEV_CVES, nvd_records: Iterable[dict] = NVD_RECORDS,
                              mitre_weaknesses: dict[str, tuple] | None = None,
@@ -329,7 +330,10 @@ def build_accepted_index_set(base: Path, *, run_id: str = RUN_ID, omit: Iterable
                              secrets: bool = False, secret_extra: dict[str, Any] | None = None,
                              third_party: bool = False, config: Path | None = None,
                              facets: bool | str = False,
-                             publish_v1_packages: bool = True) -> FixtureRun:
+                             codeql_flows: Iterable[tuple[int, str, int | None, str]] = (), codeql_line: int = 5,
+                             publish_v1_packages: bool = True,
+                             extra_components: Mapping[str, tuple[str, str]] | None = None) -> FixtureRun:
+    """``extra_components`` adds accepted components as ``{component_id: (root, manifest)}``."""
     omit = frozenset(omit)
     unknown = omit - set(SHARDS)
     if unknown:
@@ -407,7 +411,10 @@ def build_accepted_index_set(base: Path, *, run_id: str = RUN_ID, omit: Iterable
         EntityRecord(LogicalIdentity.parse(ids["component:svc"]), "component:0001", "component:0001", "svc",
                      {"component_id": "component:0001", "root": "svc", "manifest": "svc/pyproject.toml"}),
         EntityRecord(LogicalIdentity.parse(ids["component:native"]), "component:0002", "component:0002", "native",
-                     {"component_id": "component:0002", "root": "native", "manifest": "native/Makefile"})])
+                     {"component_id": "component:0002", "root": "native", "manifest": "native/Makefile"}),
+        *(EntityRecord(LogicalIdentity.derive(EntityKind.COMPONENT, SNAPSHOT, {"component_id": cid}), cid, cid, root,
+                       {"component_id": cid, "root": root, "manifest": manifest})
+          for cid, (root, manifest) in (extra_components or {}).items())])
     ids["unit:py-svc"] = LogicalIdentity.derive(EntityKind.BUILD_ACTION, SNAPSHOT, {"id": "py-svc"}).value
     ids["unit:native-main"] = LogicalIdentity.derive(EntityKind.BUILD_ACTION, SNAPSHOT, {"id": "native-main"}).value
     shard("build", "build", "default", catalog, [
@@ -479,10 +486,19 @@ def build_accepted_index_set(base: Path, *, run_id: str = RUN_ID, omit: Iterable
           [observation("sast_duplicate", "tool-opengrep", "c.strcpy-og", "HIGH", "native/src/parse.c", 3,
                        rule_mapping={"cwe": ["CWE-120"]}, language="C")],
           [observed("sast_duplicate", "native/src/parse.c")])
+    # The path steps codeql_high reports, as (code flow, file, line or None for an unmapped step, message).
+    flows = []
+    for ordinal, (code_flow, path, line, message) in enumerate(codeql_flows, start=1):
+        where = ({"path": path, "start_line": line, "file_sha256": file_sha256(target / path)} if line else
+                 {"path": None, "start_line": None, "candidates": [path], "ambiguous": False})
+        flows.append({"ordinal": ordinal, "code_flow": code_flow, "thread_flow": 0, "message": message,
+                      "location": where, "supporting": True})
     shard("codeql", "observations", "codeql-cpp-native", {"job": "job_codeql_analysis", "language": "cpp",
                                                           "build_unit_id": "native-main"},
-          [observation("codeql_high", "codeql", "cpp/unbounded-write", None, "native/src/parse.c", 5,
-                       producer="codeql", producer_level="warning", security_severity="8.1", language="C")])
+          [observation("codeql_high", "codeql", "cpp/unbounded-write", None, "native/src/parse.c", codeql_line,
+                       producer="codeql", producer_level="warning", security_severity="8.1", language="C",
+                       **({"flows": flows, "supporting_relations": [step["ordinal"] for step in flows]}
+                          if flows else {}))])
 
     def advisory(key: str, advisory_id: str, **extra: Any) -> EntityRecord:
         ids[key] = _identity(EntityKind.TOOL_OBSERVATION, key)
@@ -522,12 +538,18 @@ def build_accepted_index_set(base: Path, *, run_id: str = RUN_ID, omit: Iterable
     ids["history:parse"] = LogicalIdentity.derive(EntityKind.HISTORY_SIGNAL, SNAPSHOT,
                                                   {"scope": "file", "path": "native/src/parse.c"}).value
     ids["hotspot:parse"] = _identity(EntityKind.HOTSPOT, "hotspot:file:native/src/parse.c")
-    shard("history", "history", "git-history", {"job": "job_source_history_analysis", "vcs": "git"}, [
+    history_rows = [
         EntityRecord(LogicalIdentity.parse(ids["history:parse"]), "file:native/src/parse.c", "parse.c", "history",
-                     {"change_count": history_change_count, "sii": {"rank": 1, "tier": 1, "score": 0.9}},
+                     {"change_count": history_change_count, "sii": {"rank": 1, "tier": 1, "score": history_score}},
                      location("native/src/parse.c", 1)),
         EntityRecord(LogicalIdentity.parse(ids["hotspot:parse"]), "hotspot:file:native/src/parse.c", "parse.c",
-                     "hotspot", {"rank": 1, "tier": 1, "score": 0.8}, location("native/src/parse.c", 1))])
+                     "hotspot", {"rank": 1, "tier": 1, "score": 0.8}, location("native/src/parse.c", 1))]
+    # One shard per source root; a root with a reason has no history, as the history job records it.
+    for root, gap in (history_sources or {".": None}).items():
+        producer = {"job": "job_source_history_analysis", "vcs": "git", **({} if root == "." else {"source_id": root})}
+        shard("history", "history", "git-history" if root == "." else f"git-history-{root}", producer,
+              history_rows if gap is None else [],
+              coverage=("git-history", "unavailable" if gap else "complete", gap))
     tags = []
     for number, (path, tag) in enumerate((("svc/api/handler.py", "asvs:v5-input"),
                                           ("svc/api/handler.py", "cwe:89"), ("native/src/parse.c", "cwe:120"))):

@@ -14,6 +14,7 @@ from appsec_review.jobs.job_inference_security_review import build_job
 from appsec_review.jobs.job_inference_security_review import job as review_job
 from appsec_review.observability.events import PipelineLog
 from appsec_review.retrieval.worker_process import open_retrieval_core
+from appsec_review.runtime import capacity
 from appsec_review.runtime.artifacts import unseal_tree
 from appsec_review.runtime.registry import builtin_registry
 from appsec_review.runtime.runner import JobRunner
@@ -81,6 +82,8 @@ def test_a_killed_review_continues_without_paying_twice(review, tmp_path, monkey
     monkeypatch.setattr(os, "fsync", lambda _descriptor: None)
     # The lookup helper process takes seconds to start; opening the core here gives the same answers.
     monkeypatch.setattr(review_job, "open_worker_core", open_retrieval_core)
+    # Fixed worker counts: measuring the host before every task is slow and differs per machine.
+    monkeypatch.setattr(capacity, "dispatcher", lambda: None)
     monkeypatch.setenv(recording.MODE_ENVIRONMENT, "reuse")
 
     def attempt(name: str, last_call: int | None = None) -> tuple[int, list[list[str]]]:

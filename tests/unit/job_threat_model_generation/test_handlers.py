@@ -70,6 +70,7 @@ from appsec_review.threat_model.reference import load_reference
 from appsec_review.threat_model.render import render_markdown, render_mermaid
 from appsec_review.threat_model.validate import validate_documents
 from tests.handoff_fixture import write_fixture_handoff
+from tests.threat_model_support import with_socket_arguments
 
 ROOT = Path(__file__).resolve().parents[3]
 RUN_ID = "2026-11-15-0036"
@@ -214,8 +215,11 @@ class SyntheticAttempt:
         fingerprint = hashlib.sha256(f"{producer}/{index}/{shard_id}/{self._shard_seq}".encode()).hexdigest()
         path = self.run_root / "data" / "indices" / index / f"{producer}-{shard_id}-{fingerprint[:8]}.sqlite"
         builder = IndexBuilder(path, name=index, fingerprint=fingerprint, target_snapshot=SNAPSHOT, shard_id=shard_id)
-        for item in entities:
+        records, relations = with_socket_arguments(entities)
+        for item in records:
             builder.add_entity(item)
+        for relation in relations:
+            builder.add_relation(relation)
         builder.add_coverage("unit", "complete")
         unit = f"indexing.shard{self._shard_seq}"
         return IndexIdentity(
@@ -393,7 +397,7 @@ def test_execute_all_units_publishes_validated_documents_and_resolving_views(tmp
     assert otm_doc["otmVersion"] == "0.2.0" and otm_doc["threats"]
     sarif_doc = json.loads(sarif_path.read_bytes())
     assert sarif_doc["version"] == "2.1.0" and len(sarif_doc["runs"][0]["results"]) == len(model["threats"])
-    assert svg_path.is_file() and "<svg" in svg_path.read_text(encoding="utf-8")
+    assert svg_path.is_file() is ctx.config.typed_settings.emit_svg
     assert dot_path.is_file() and "digraph" in dot_path.read_text(encoding="utf-8")
     assert result["artifacts"][f"{EXPORT_DIRECTORY}/threat-model.tm7"]["sha256"] == file_sha256(tm7_path)
     assert result["artifacts"][f"{EXPORT_DIRECTORY}/threat-model.otm.json"]["sha256"] == file_sha256(otm_path)
@@ -407,7 +411,7 @@ def test_execute_all_units_publishes_validated_documents_and_resolving_views(tmp
         p_ev = json.loads((out / "generated_model_evidence" / "pieces" / slug / "evidence.json").read_bytes())
         p_res = json.loads((out / "threat_model_documents" / "pieces" / slug / "result.json").read_bytes())
         validate_documents(p_dfd, p_model, p_ev, p_res)
-        assert (out / "generated_model_views" / "pieces" / f"{slug}.svg").is_file()
+        assert (out / "generated_model_views" / "pieces" / f"{slug}.svg").is_file() is ctx.config.typed_settings.emit_svg
         assert (out / "generated_model_views" / "pieces" / f"{slug}.md").is_file()
 
     ledger = {(row["producer"], row["output_kind"]): row["state"] for row in result["input_ledger"]}
@@ -462,6 +466,25 @@ def test_execute_all_units_publishes_validated_documents_and_resolving_views(tmp
         assert parsed_payload["scanner"] == "threat-model-stride"
         assert parsed_payload["authority"] == "routing_context"
         assert parsed_payload["common"]["payload_schema"] == "appsec-review/threat-model-observation/1"
+
+
+def test_the_published_manifest_leaves_out_the_debug_symbol_shards_it_read(tmp_path: Path) -> None:
+    attempt, symbols = SyntheticAttempt(tmp_path), "job_debug_symbol_indexing"
+    attempt.accept_catalog()
+    syntax = attempt.accept_syntax()
+    symbol = _entity(EntityKind.SYMBOL, "s1", {
+        "record_kind": "symbol", "artifact_identity": "asr:executable:" + "1" * 64, "artifact_sha256": "a" * 64,
+        "debug_sha256": "b" * 64, "compiler_target": "clang", "native_key": "s1", "address_ranges": []})
+    shard = attempt.shard(symbols, "debug_symbols", "one", [symbol])
+    attempt.accept(symbols, [shard])
+    read = attempt.attempt_root / "inputs" / "retrieval-manifest.json"
+    read.parent.mkdir(parents=True)
+    write_manifest(read, run_id=RUN_ID, target_snapshot=SNAPSHOT, target_root=tmp_path, indexes=[syntax, shard])
+    context = replace(attempt.job_context(), input_manifest_path=read, input_manifest_sha256=file_sha256(read))
+
+    published = build_job().handler(context)["outputs"][PUBLISH]["index_manifest"]
+    document = json.loads((attempt.run_root / published["path"]).read_bytes())
+    assert {item["producer"]["job"] for item in document["indexes"]} == {SYNTAX, JOB_ID}
 
 
 def test_render_truncation_and_redacted_build_points_report_structured_gaps(tmp_path: Path) -> None:

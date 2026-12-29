@@ -4,7 +4,7 @@ kind: "generated"
 subsystem: "testing and operations"
 status: "current"
 jobs: []
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 
 <!-- generated from: document frontmatter by scripts/generate-docs.py; do not edit -->
@@ -28,7 +28,6 @@ last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 | [Collation pass: facet tags for first-party units before hunting](collation-pass.md) | review inference and guidance | current |
 | [Cross-language CodeQL architecture](cross-language-codeql.md) | code intelligence | historical |
 | [Dataflow-bounded package slices](dataflow-bounded-slices.md) | code intelligence | current |
-| [DDNet UDP stack: components and contracts](ddnet-udp-components.md) | scanners and evidence collection | current |
 | [Build-bound debug-symbol indexing](debug-symbol-indexing.md) | code intelligence | current |
 | [Dependency intelligence enhancement design](dependency-intelligence-enhancement.md) | scanners and evidence collection | current |
 | [Dependency intelligence](dependency-intelligence.md) | scanners and evidence collection | current |
@@ -37,7 +36,6 @@ last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 | [Target document analysis and finding handoff](document-evidence-analysis.md) | scanners and evidence collection | current |
 | [Dossier data, queries and provenance](dossier-data-inventory.md) | reporting and metrics | historical |
 | [Engineering security signals](engineering-security-signals.md) | scanners and evidence collection | current |
-| [Finding-seeded ESBMC bounded analysis](esbmc-bounded-analysis.md) | code intelligence | current |
 | [Evidence completion and remediation](evidence-completion-and-remediation.md) | review inference and guidance | current |
 | [Evidence sources, dataflow precomputation, and model-facing retrieval](evidence-sources-and-dataflow-retrieval.md) | runtime interchange | historical |
 | [The filtered issue stream](filtered-issue-stream.md) | review inference and guidance | current |
@@ -53,6 +51,7 @@ last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 | [Job interchange and native-result provenance](job-interchange.md) | runtime interchange | current |
 | [Jobs and runtime](jobs-and-runtime.md) | runtime interchange | current |
 | [Lean formalization and forked finding verification](lean-formalization-verification.md) | scanners and evidence collection | current |
+| [Known vulnerabilities in bundled libraries](library-reachability.md) | scanners and evidence collection | current |
 | [LLM response contracts, input verification, and 3-attempt remediation](llm-response-remediation.md) | review inference and guidance | current |
 | [Native build-output discovery and named build-output exclusions](native-build-output-discovery.md) | target acquisition and build | current |
 | [Native vendored dependency discovery and SPDX enrichment](native-sbom.md) | scanners and evidence collection | historical |
@@ -93,5 +92,4 @@ last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 | [Effective worker prompt contracts](worker-prompt-contracts.md) | review inference and guidance | current |
 | [Bounded static deployment inventory](../deployment-inventory.md) | scanners and evidence collection | current |
 | [How an appsec-review run works](../overview.md) | overview | current |
-| [Work plan: deciding vulnerabilities on generated Lean models](../plans/lean-vulnerability-determination.md) | scanners and evidence collection | current |
 | [Deliver native Windows/MSVC builds](../plans/windows-msvc-build.md) | target acquisition and build | current |

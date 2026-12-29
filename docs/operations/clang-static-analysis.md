@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "scanners and evidence collection"
 status: "current"
 jobs: ["job_clang_static_analysis", "job_cpp_compiled_analysis"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # Operating Clang static analysis
 
@@ -35,7 +35,7 @@ launched; a scope with no compile commands at all is `unavailable`.
 
 Operators should inspect the accepted summary's counts and gaps, then query `observations` coverage
 for `clang-static:<project-id>`. Raw action documents, execution receipts, and rewritten compilation
-databases remain under `data/clang-static/` as protected run artifacts. Published retrieval records
+databases remain under the attempt's `out/clang_static_raw/` as protected run artifacts. Published retrieval records
 contain only bounded, source-mapped observations and resolving hashes.
 
 Both frontends run in the accepted, rebased compile directory, including build subdirectories;
@@ -73,7 +73,8 @@ The inspected format authority is
 [LLVM 18.1.8 PlistDiagnostics.cpp](https://github.com/llvm/llvm-project/blob/llvmorg-18.1.8/clang/lib/StaticAnalyzer/Core/PlistDiagnostics.cpp);
 `PlistSupport.h` defines the emitted inclusive range endpoint convention.
 
-Retries reuse a scope checkpoint only when its identity (accepted scope, tool identity, checker
+Only retries inside one job attempt can use a scope checkpoint; a new attempt runs every scope again
+([attempt-local scopes](analyzer-attempt-scopes.md)). A checkpoint is reused only when its identity (accepted scope, tool identity, checker
 selection, bounds, and adapter) matches and every referenced run artifact still verifies. A changed
 checker set or compile database produces a new immutable shard. Wrapper documents, raw streams and
 detached native references are verified too; missing evidence is an integrity failure, not a cache hit.
@@ -114,19 +115,14 @@ or unexpected identities remain incomplete. Clang-tidy reads a one-command compi
 each action, so two flag/cwd variants of one file cannot masquerade as repeated success for one variant.
 In the code-graph index, checks in the reviewed table `graph/analyzers.py` can corroborate a
 CodeQL `sink_site` or add an inexact analyzer-only one (`docs/architecture/seeded-neighborhoods.md`
-section 9). The `clang-static.py` change alters the `tool-clang-static-analysis` image
-identity: an operator must rebuild this image, verify its new image/release identity and refresh the
-host binding before use. `Dockerfile` copies the wrapper into `/opt/appsec`; reloading mounted Python
-alone does not update it. The package asset lock is unchanged. Application-source changes separately
-require the normal signed-source reload. These are manual rollout/acceptance steps, not unit-test
-gates. Contract: `docs/architecture/seeded-neighborhoods.md`.
+section 9). Contract: `docs/architecture/seeded-neighborhoods.md`.
 
-**Hard pre-live gap:** old baked wrappers do not satisfy the current note/path or exactly-once
-compile-context outcome contract. Before any live use, rebuild the affected tooling image, verify
-its source/release and observed image identity, update the host binding under the configured signing
-policy, and complete authorized native acceptance using non-empty reports. A Python reload or
-passing synthetic units does not satisfy this requirement. No such rollout or positive native
-acceptance is claimed by these offline regressions.
+The job copies `containers/tools/clang-static-analysis/clang-static.py` from the mounted checkout into
+the container's scratch folder and runs that copy with the image's Python. The copy's SHA-256 is part
+of the scope identity. A wrapper change therefore needs a source reload, not an image rebuild. The
+copy baked into the image at `/opt/appsec/clang-static.py` runs only when the checkout has no such
+file. A change to the analyzers themselves still needs an image rebuild and the normal verified
+image-pin rollout.
 
 The [canonical job page](job_clang_static_analysis.md) distinguishes full-mode partial-result
 reuse from seeded failure retry and records the independent acceptance checks.
@@ -141,8 +137,8 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 | --- | --- | --- | --- |
 | `settings.max_diagnostics_per_scope` | `10000` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.max_output_bytes` | `16777216` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.seeded_bounds.include_scan_files` | `4000` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.seeded_bounds.unit_limit` | `64` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.seeded_bounds.include_scan_files` | `25000` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.seeded_bounds.unit_limit` | `50000` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.workers` | `4` | execution | positive integer; exact parser/cross-field bounds† |
 
 † The [executing job/parser](../../src/appsec_review/jobs/job_clang_static_analysis/job.py) remains the bounds authority, including hard maxima, numeric types and cross-field checks; compatibility never widens it. A type-only range in this table is not permission to bypass stricter parser limits.

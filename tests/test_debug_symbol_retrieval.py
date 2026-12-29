@@ -418,3 +418,33 @@ def test_public_schema_closed_modes_and_no_name_or_paths():
     assert schema["required"] == ["mode"]
     assert set(schema["properties"]["mode"]["enum"]) == {mode.value for mode in QueryMode}
     assert not set(schema["properties"]) & {"name", "path", "sql", "regex", "url"}
+
+
+def _observation_rows(steps):
+    flows = [{"ordinal": ordinal, "code_flow": 0, "thread_flow": 0, "message": f"step {ordinal}", "supporting": [],
+              "location": {"path": "src/reader.c", "start_line": ordinal + 1}} for ordinal in range(steps)]
+    observation = _id(EntityKind.TOOL_OBSERVATION, "finding").value
+    row = {"entity": {"identity": observation, "kind": "tool_observation", "producer": "codeql",
+                      "payload": {"rule_id": "example/unbounded-size", "flows": flows}}, "relationships": []}
+    response = {"schema_version": 1, "run_id": RUN, "index_fingerprint": "a" * 64, "results": [row],
+                "next_cursor": None, "truncated": False, "coverage_gaps": []}
+    capability = CellCapability.issue(
+        run_id=RUN, manifest_sha256="a" * 64, package_id="p", package_sha256="b" * 64, role="independent_verifier",
+        round=0, tools=["resolve_evidence"], indexes=["observations"], entities=[observation], graph_scopes=(),
+        max_queries=5, max_turns=3, page_size=2, max_depth=2, max_result_bytes=8000)
+    return response, capability
+
+
+def test_an_observation_with_a_long_reported_path_is_bounded_not_withheld():
+    response, capability = _observation_rows(400)
+    bounded, withheld = _bound("resolve_evidence", response, capability, granted=set())
+    assert not withheld and "oversized_item" not in bounded and bounded["truncated"]
+    assert len(json.dumps(bounded).encode()) <= 8000
+    flows = bounded["results"][0]["entity"]["payload"]["flows"]
+    assert (flows[0]["message"], flows[-1]["message"]) == ("step 0", "step 399")
+    [gap] = bounded["coverage_gaps"]
+    assert f"{400 - len(flows)} of 400 reported step(s)" in json.dumps(gap)
+    assert len(response["results"][0]["entity"]["payload"]["flows"]) == 400         # the stored row is untouched
+
+    short, capability = _observation_rows(3)
+    assert _bound("resolve_evidence", short, capability, granted=set())[0]["results"] == short["results"]

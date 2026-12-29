@@ -3,8 +3,8 @@ title: "Code intelligence"
 kind: "architecture"
 subsystem: "code intelligence"
 status: "current"
-jobs: ["job_binary_evidence_indexing", "job_cbmc_analysis", "job_clang_static_analysis", "job_code_graph_index", "job_codeql_analysis", "job_cpg_analysis", "job_cpp_compiled_analysis", "job_cpp_symbol_index", "job_esbmc_analysis", "job_svf_alias_analysis", "job_tree_sitter_ast"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+jobs: ["job_binary_evidence_indexing", "job_cbmc_analysis", "job_clang_static_analysis", "job_code_graph_index", "job_codeql_analysis", "job_cpg_analysis", "job_cpp_compiled_analysis", "job_cpp_symbol_index", "job_svf_alias_analysis", "job_tree_sitter_ast"]
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # Code intelligence
 
@@ -75,10 +75,14 @@ into vendored code resolve, while query results in non-`first_party` files are c
 `excluded_results` instead of published. Failed-query SARIF can be retained as
 incomplete diagnostic evidence without producing successful observations; zero observations is
 explicitly not a clean classification. Manual database creation uses admitted replay/environment
-identities rather than inventing a build command.
+identities rather than inventing a build command. Captured and buildless scopes run in the Linux
+CodeQL image (source-only C# always does), or in a Windows container that the operator configures in
+`[jobs.job_codeql_analysis.settings.windows_analysis]`. When `job_project_build` runs a declared
+Windows build script, the same execution also produces the captured database that this job analyses
+(see [build execution](build-environments-and-execution-capture.md#windows-build-scripts-and-container-hosts)).
 
 The [graph producer](../../src/appsec_review/jobs/job_code_graph_index/job.py) reads accepted exports,
-normalizes them with the graph catalog (`appsec-review/graph-catalog/1` revision 2, classifying
+normalizes them with the graph catalog (`appsec-review/graph-catalog/1` revision 4, classifying
 `send`/`sendto`/`sendmsg`/`write`/`writev` as `network_output` and `fwrite` as `file_write`, with
 each `dataflow_path` copying its sink site's classification under [T-5017](../TODO.md)) and source
 mapping, drops non-`first_party` facts with per-family `excluded_<disposition>` counts while
@@ -94,26 +98,22 @@ or a Joern function row does not make it an independent primary dataflow result.
 
 Cross-checking is specific, not a generic vote. The
 [call cross-check](../../src/appsec_review/graph/crosscheck.py) uses supported clangd/AST/IR
-evidence plus `tree-sitter` syntax call expressions matched by exact span (agreeing on matching
-callee text, `partial` when text differs, and emitting bounded `secondary_only` facts without
+evidence plus `tree-sitter` syntax call expressions matched by exact span or, in C and C++, by callee-name
+position (agreeing on matching callee text, `partial` when text differs, `not_covered` for implicit and
+macro-expanded calls, and emitting bounded `secondary_only` facts without
 contradicting); the [SVF cross-check](../../src/appsec_review/graph/svf_crosscheck.py) distinguishes
 closed-world contradiction from open-world absence. Uncovered and secondary-only sites remain explicit.
 Disagreement can remove direct eligibility; incomplete sources do not refute an otherwise positive
 fact. Seeded mode records seeds, unresolved selections, depth/frontier bounds and omitted extent.
 No-seed execution is not whole-program fallback, and a seeded neighborhood is not complete coverage.
 
-[`job_cbmc_analysis`](cbmc-bounded-analysis.md) runs after the accepted native/scanner producers
-and before review indexing. It compiles original accepted source to GOTO, maps seeds to the
+[`job_cbmc_analysis`](cbmc-bounded-analysis.md) is off in the checked-in recipe
+(`settings.enabled = false`). When an operator turns it on, it runs after the accepted
+native/scanner producers and before review indexing. It compiles original accepted source to GOTO, maps seeds to the
 engine's function identifiers, and applies explicit safety/unwinding checks within central budgets.
 Its `review_signal` records are indirect context, not another scanner lead or a commissioned
 semantic proof. Review packages join by exact seed identities and source hashes; raw solver output
 stays protected. See [operations](../operations/job_cbmc_analysis.md) for provisioning and limits.
-
-[`job_esbmc_analysis`](esbmc-bounded-analysis.md) takes the same inputs and has the same place in the
-graph, and is on by default. It reads C and modern C++ through a Clang front end, checks one function
-at a time from a generated harness, and records the bounds, the branches reached and the reasons a
-pass can be wrong. Its results join review packages in the same way. See
-[operations](../operations/job_esbmc_analysis.md).
 
 **Publication, retrieval and non-facts**
 
@@ -246,14 +246,45 @@ cross-checks, source identities and occurrence spans remain attached. Non-call s
 `REFERENCES` are not invocation edges. Qualified functions, overload signatures and translation-unit
 identities are not merged by nearby line numbers.
 
+A call that CodeQL, clangd or SCIP resolved keeps that target, also when the target lies outside the
+project. Only the other Tree-sitter calls are matched to a function by what the source says: the written
+qualifier, the class of the calling function and its bases, the type of the receiver, constructors,
+enclosing namespaces and the number of arguments. Each such edge records which rule linked it. A call that
+only its name connects to a function is marked `name_only` and has the tier `syntactic_fallback`. See
+[how a call gets its target](../operations/code-graph-index.md#how-a-call-gets-its-target).
+
 The job precomputes bounded entry-to-sink paths (default 10 call hops; maximum 16) and exposes
 on-demand backward/forward program slices. Traversals bound states, frontier and edge inspections
 separately from output limits; cut branches are gaps, not evidence that no path exists.
+A path never returns to a function that did not make the call, and its `path_kind` tells a chain of calls from one
+that first hands data back to callers or that has a step of unknown direction or into a closure.
+The build streams one source file at a time through scratch files, so its memory does not follow the
+size of the target. The two query tools walk a compact on-disk index of the published graph, which the
+review club and the inference review build once before their first lookup.
 Content-derived paths keep alternate JSONL and SQLite publications immutable across equal-count
 rebuilds. See [the operating contract](../operations/code-graph-index.md#alternate-graph-context).
 The syntax and graph producers expose
 `query_cfg_function`, `query_guard_dominators`, `query_cpg_slice`, and `query_call_paths` through
 `RetrievalCore`.
+Several processes read the Tree-sitter shards of a large target at the same time, one shard each, and the
+build takes their rows in shard order, so the result does not depend on them. A process that fails, or ends
+without a result, fails the build. The node, edge and relation records of a large graph are prepared the same
+way, in batches that are stored in order. These processes are new Python processes, not copies of the
+publishing process, because its telemetry thread could hold a lock that a copy would wait on forever.
+
+A path search has a budget of 1,024 states. When the precomputed search exceeds it, the job shares the stored
+paths between the entry functions, in rounds, and gives each function its own part of a larger budget. Each class
+of sinks that an entry function reaches within the call limit also gets a path. These paths come from a search
+from all entry functions at once that has no budget, so a common kind of sink can't hide a rare one. Unexamined
+branches stay listed as `alternate_cpg_*_limit` gaps, `alternate_cpg_paths_not_followed` names a language where no
+entry function has an outgoing call or flow edge, and `alternate_cpg_sink_class_without_path` names the classes
+of sinks without a stored path and why. See
+[the operating contract](../operations/code-graph-index.md#alternate-graph-context) for the order.
+
+The interactive path tool `query_call_paths` keeps a single budget for its search over all paths. If that search
+stops early, a second bounded search goes straight to each kind of sink that it has not reached, or only by a weak
+step. An answer without a path says if the graph has no way, if the shortest one is over the call limit, or if the
+search was cut.
 
 ## Dataflow
 

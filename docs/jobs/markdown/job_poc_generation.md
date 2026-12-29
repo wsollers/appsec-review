@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "review inference and guidance"
 status: "current"
 jobs: ["job_poc_generation"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 
 # job_poc_generation — Visual Architecture & Dataflow Dossier
@@ -202,22 +202,21 @@ flowchart LR
 ### Step 1: `load` (1 task)
 
 1. In `load.verify_inputs`, resolve declared `Job.consumes` `Artifact`s (`SCORES_AND_FINDINGS`,
-   `REVIEW_PACKAGES`, `ACCEPTED_SCOPE`, and related `job_inference_security_review` outputs, plus
+   `INFERENCE_REVIEW_PACKAGES`, `REVIEW_ACCEPTED_SCOPE`, and related `job_inference_security_review`
+   outputs, the results and witnesses of `job_lean_finding_verification`, plus
    optional `BUILD_WORKSPACES` `kind="dir"` clumps from `job_language_build` and retrieval shards)
    via `ctx.inputs(...)`, `ctx.read_json_inputs(...)`, `ctx.sqlite_inputs(...)`, and
    `ctx.dir_inputs(...)` from `jobs/<upstream>/*/current/out/<artifact>/`. Missing required
    candidate fields are rejected rather than treated as an empty candidate list.
-2. Keep the candidates that are in the filtered issue stream, one per claim. The event of this step counts
-   the others in `left_out_count`.
-   Order confirmed candidates before supported candidates, then by claim ID. Plan the bounded
-   prefix (`max_candidates`) and retain every omitted claim. Record resolved `job_language_build`
+2. Order confirmed candidates before supported candidates, then by claim ID. Plan all of
+   them, or the first `max_candidates` when that is a number, and retain every omitted claim. Record resolved `job_language_build`
    `BUILD_WORKSPACES` / receipt identity when available.
 3. Write the immutable `inputs.json` snapshot into the attempt step directory and retain
    candidate-bound and build-availability reasons.
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W0 | `load.verify_inputs` | **LLM** | `1` / `application` | _none (entry)_ | In-process / undeclared (`T-147`) · [`job.py#L297`](../../../src/appsec_review/jobs/job_poc_generation/job.py#L297) |
+| W0 | `load.verify_inputs` | **LLM** | `1` / `application` | _none (entry)_ | In-process / undeclared (`T-147`) · [`job.py#L299`](../../../src/appsec_review/jobs/job_poc_generation/job.py#L299) |
 
 ### Step 2: `plan` (1 task)
 
@@ -227,14 +226,19 @@ flowchart LR
    `insufficient_evidence`.
 3. Build a bounded source/declaration/compile-context brief under `out/poc_writer_cells/briefs/`.
    If no basis entry/path identity resolves in the package view, do not commission a writer.
+4. When Lean corroborated the finding with a counterexample, add its bindings and the expected
+   violation as `lean_counterexample`. They are shortened or left out when the brief would exceed
+   `max_brief_bytes`.
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W1 | `plan.briefs` | **DET** | `1` / `application` | `load.verify_inputs` | In-process / undeclared (`T-147`) · [`job.py#L371`](../../../src/appsec_review/jobs/job_poc_generation/job.py#L371) |
+| W1 | `plan.briefs` | **DET** | `1` / `application` | `load.verify_inputs` | In-process / undeclared (`T-147`) · [`job.py#L374`](../../../src/appsec_review/jobs/job_poc_generation/job.py#L374) |
 
 ### Step 3: `write` (1 task)
 
-1. In `write.poc_writer`, commission only nonterminal plans under the bounded worker pool.
+1. In `write.poc_writer`, commission only nonterminal plans. The
+   [shared dispatcher](../../operations/job-tuning.md#how-many-calls-and-workers-run-at-once) decides how many writers
+   run; `settings.workers` sizes the validations and compile checks.
 2. Load the job's pinned writer guidance and use in-process retrieval from the accepted workspace/
    header/declaration view. The writer returns two functions or an allowed decline, not tools.
 3. Validate response shape and retain receipt (`out/poc_writer_cells/receipts/`), guidance
@@ -242,7 +246,7 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W2 | `write.poc_writer` | **LLM** | `1` / `application` | `plan.briefs` | In-process / undeclared (`T-147`) · [`job.py#L407`](../../../src/appsec_review/jobs/job_poc_generation/job.py#L407) |
+| W2 | `write.poc_writer` | **LLM** | `1` / `application` | `plan.briefs` | In-process / undeclared (`T-147`) · [`job.py#L410`](../../../src/appsec_review/jobs/job_poc_generation/job.py#L410) |
 
 ### Step 4: `validate` (1 task)
 
@@ -256,7 +260,7 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W3 | `validate.policy` | **DET** | `1` / `application` | `load.verify_inputs`, `plan.briefs`, `write.poc_writer` | In-process / undeclared (`T-147`) · [`job.py#L464`](../../../src/appsec_review/jobs/job_poc_generation/job.py#L464) |
+| W3 | `validate.policy` | **DET** | `1` / `application` | `load.verify_inputs`, `plan.briefs`, `write.poc_writer` | In-process / undeclared (`T-147`) · [`job.py#L472`](../../../src/appsec_review/jobs/job_poc_generation/job.py#L472) |
 
 ### Step 5: `compile` (1 task)
 
@@ -268,10 +272,12 @@ flowchart LR
    functions or run generated code.
 3. Retain actual command/result diagnostics and object/symbol identities. Tool/workspace
    unavailability limits assurance to generated artifacts; clean scratch afterward.
+4. Compiler options that load or run something the build supplied are not repeated. They are listed
+   under `dropped_compiler_options`; if one could carry macros or include paths, that is also a gap.
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W4 | `compile.build_check` | **CONTAINER** | `1` / `cpp_build` | `plan.briefs`, `validate.policy` | In-process / undeclared (`T-147`) · [`job.py#L495`](../../../src/appsec_review/jobs/job_poc_generation/job.py#L495) |
+| W4 | `compile.build_check` | **CONTAINER** | `1` / `cpp_build` | `plan.briefs`, `validate.policy` | In-process / undeclared (`T-147`) · [`job.py#L503`](../../../src/appsec_review/jobs/job_poc_generation/job.py#L503) |
 
 ### Step 6: `package` (1 task)
 
@@ -284,7 +290,7 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W5 | `package.files` | **DET** | `1` / `application` | `load.verify_inputs`, `plan.briefs`, `write.poc_writer`, `validate.policy`, `compile.build_check` | In-process / undeclared (`T-147`) · [`job.py#L527`](../../../src/appsec_review/jobs/job_poc_generation/job.py#L527) |
+| W5 | `package.files` | **DET** | `1` / `application` | `load.verify_inputs`, `plan.briefs`, `write.poc_writer`, `validate.policy`, `compile.build_check` | In-process / undeclared (`T-147`) · [`job.py#L535`](../../../src/appsec_review/jobs/job_poc_generation/job.py#L535) |
 
 ### Step 7: `publish` (1 task)
 
@@ -300,7 +306,7 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W6 | `publish.publish_handoff` | **SEAL** | `1` / `application` | `load.verify_inputs`, `package.files` | In-process / undeclared (`T-147`) · [`job.py#L546`](../../../src/appsec_review/jobs/job_poc_generation/job.py#L546) |
+| W6 | `publish.publish_handoff` | **SEAL** | `1` / `application` | `load.verify_inputs`, `package.files` | In-process / undeclared (`T-147`) · [`job.py#L554`](../../../src/appsec_review/jobs/job_poc_generation/job.py#L554) |
 
 ---
 
@@ -335,7 +341,7 @@ flowchart LR
 | `job_code_graph_index` | `alternate_cpg_index` | `appsec-review/alternate-cpg/1` | `optional` | `gap` |
 | `job_codeql_analysis` | `codeql_predecessor_import` | `appsec-review/codeql-predecessor-import/1` | `optional` | `gap` |
 | `job_codeql_analysis` | `codeql_graph_export` | `appsec-review/codeql-graph-export/1` | `optional` | `gap` |
-| `job_codeql_analysis` | `codeql_observations` | `appsec-review/codeql-sarif-normalizer/3` | `required` | `reject` |
+| `job_codeql_analysis` | `codeql_observations` | `appsec-review/codeql-sarif-normalizer/4` | `required` | `reject` |
 | `job_codeql_analysis` | `codeql_plan_and_summary` | `appsec-review/codeql-analysis-handoff/1` | `required` | `reject` |
 | `job_cpg_analysis` | `cpg_graph_coverage` | `appsec-review/retrieval-index/2` | `required` | `reject` |
 | `job_cpg_analysis` | `cpg_scope_coverage` | `appsec-review/cpp-index-coverage/1` | `optional` | `gap` |
@@ -366,7 +372,7 @@ flowchart LR
 | `job_review_data_indexing` | `cross_domain_links` | `appsec-review/retrieval-index/2` | `required` | `reject` |
 | `job_review_data_indexing` | `precomputed_products` | `appsec-review/retrieval-index/2` | `required` | `reject` |
 | `job_review_data_indexing` | `index_manifest` | `appsec-review/retrieval-manifest/2` | `required` | `reject` |
-| `job_review_data_indexing` | `validation_snapshot` | `appsec-review/validation-snapshot/1` | `optional` | `gap` |
+| `job_review_data_indexing` | `validation_snapshot` | `appsec-review/validation-snapshot/2` | `optional` | `gap` |
 | `job_review_prioritization` | `priority_items` | `appsec-review/retrieval-index/2` | `required` | `reject` |
 | `job_review_prioritization` | `prioritization_documents` | `appsec-review/review-prioritization/1` | `required` | `reject` |
 | `job_security_tagging` | `tag_assignments` | `appsec-review/tag-assignment/1` | `required` | `reject` |
@@ -431,7 +437,7 @@ flowchart LR
 | `brief` | `{6 keys}` |
 | `build` | `{12 keys}` |
 | `enabled` | `true` |
-| `max_candidates` | `96` |
+| `max_candidates` | `all` |
 | `models` | `{1 keys}` |
 | `policy` | `{6 keys}` |
 | `retry.max_attempts` | `2` |
@@ -495,7 +501,8 @@ to run these generated functions; this job's compile-only policy is unchanged.
 
 ### Resume & Invalidation
 
-There is no standalone PoC result cache or sub-job unit salvage. Each execution runs all planned
+There is no standalone PoC result cache or sub-job unit salvage; identical requests can
+[reuse paid answers](../../operations/recovery-repair.md#reusing-paid-answers-after-a-restart). Each execution runs all planned
 candidates inside a fresh `jobs/job_poc_generation/default/attempt_<NNNN>/` directory with clean
 scratch stages, binding basis, package, brief, source, settings, guidance and image identities
 before sealing `attempt_<NNNN>` read-only (`chmod a-w`) and atomically flipping

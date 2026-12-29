@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "target acquisition and build"
 status: "current"
 jobs: ["job_project_build"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # Unity discovery, inventory and builds
 
@@ -130,7 +130,8 @@ they are not Unity Editor compilation or activation evidence.
 Unit command (Linux checkout with its own installed test environment):
 
 ```bash
-.venv/bin/python -m pytest -q tests/test_unity_inventory.py tests/test_unity_build.py \
+.venv/bin/python -m pytest -q \
+  tests/unit/job_dependency_intelligence/test_unity_inventory.py tests/test_unity_build.py \
   tests/test_unity_workflow.py --basetemp=test/tmp/unity-unit
 ```
 

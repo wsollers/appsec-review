@@ -12,6 +12,7 @@ report remains on disk as run-owned evidence.
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import replace
 from datetime import datetime, timezone
 import gc
 import hashlib
@@ -23,14 +24,21 @@ from typing import Any
 
 from appsec_review import osv_matching
 from appsec_review.indexing import fts_worker, input_matrix, matrix, products
+from appsec_review.indexing.component_owners import accepted_component_owners
 from appsec_review.indexing.behavior import PROJECTION_RULE as BEHAVIOR_PROJECTION_RULE
 from appsec_review.indexing.build_facts import build_command_facts, capture_events
+from appsec_review.indexing.compile_facts import (
+    build_compile_facts, build_receipts as accepted_build_receipts, input_identity as compile_record_identity)
 from appsec_review.indexing.derive import Derived, fact, publish_derived
-from appsec_review.indexing.inventory import InventoryInputs, accepted_owasp_publication, build_inventory, dataset_id
+from appsec_review.indexing.history_coverage import history_coverage
+from appsec_review.indexing.inventory import (
+    InventoryInputs, accepted_owasp_publication, build_inventory, dataset_id, truncation_count,
+)
 from appsec_review.indexing.links import LINK_RULES, LinkContext, rule_versions
 from appsec_review.indexing.metrics import build_metric_vectors
 from appsec_review.indexing.products_base import AcceptedShards, merge_product, to_derived
 from appsec_review.indexing.sast import build_scanner_correlation
+from appsec_review.interchange import ProducerStatus
 from appsec_review.jobs.job_review_data_indexing.reference_intelligence import (
     build_reference_intelligence,
     load_owasp_mitre_crosswalk,
@@ -39,10 +47,14 @@ from appsec_review.indexing.store import (
     AcceptedHandoff,
     ShardSet,
     accepted_handoff,
+    accepted_handoff_outline,
+    admit_handoff_outlines,
     as_identity,
     clear_handoff_memo,
     digest,
+    gap_reason_text,
     handoff_manifests,
+    save_handoff_outlines,
     shard_key,
 )
 from appsec_review.jobs.artifacts import (
@@ -60,12 +72,11 @@ from appsec_review.jobs.artifacts import (
     SANITIZER_BUILD_SUMMARY,
     VALIDATION_SNAPSHOT,
 )
-from appsec_review.private_index import PRIVATE_JOBS
 from appsec_review.retrieval.core import resolve_context_manifest
 from appsec_review.retrieval.index import load_verified_manifest, write_manifest
 from appsec_review.retrieval.model import EntityKind, EntityRecord, LogicalIdentity, RelationKind, RelationRecord
 from appsec_review.runtime import Job, Unit, UnitContext, UnitExecutor, resolved_job_is_enabled
-from appsec_review.runtime.artifacts import Artifact
+from appsec_review.runtime.artifacts import Artifact, completed_instances, iter_instance_gaps
 from appsec_review.runtime.contracts import DispatchClass, TargetAccess
 from appsec_review.storage import atomic_bytes, atomic_json, canonical_json, file_sha256
 from appsec_review.storage.shared import SharedArtifacts
@@ -116,7 +127,6 @@ _UPSTREAM_REVIEW_JOBS = (
     "job_cpp_symbol_index",
     "job_clang_static_analysis",
     "job_cbmc_analysis",
-    "job_esbmc_analysis",
     "job_cpg_analysis",
     "job_svf_alias_analysis",
     "job_evidence_collection",
@@ -126,6 +136,7 @@ _UPSTREAM_REVIEW_JOBS = (
     "job_security_tagging",
     "job_owasp_control_assessment",
     "job_threat_model_generation",
+    "job_library_reachability",
 )
 
 CONSUMES = tuple(
@@ -137,6 +148,7 @@ CONSUMES = tuple(
 SCHEDULE_AFTER = (
     "job_binary_evidence_indexing",
     "job_dependency_intelligence",
+    "job_library_reachability",
     "job_owasp_control_assessment",
     "job_profile_data",
     "job_sanitizer_build",
@@ -630,8 +642,12 @@ def _resolve_owasp_control_gaps_artifact(
     return None
 
 
-def owasp_status(run_root: Path) -> dict[str, Any]:
-    accepted = accepted_handoff(run_root, "job_owasp_control_assessment")
+# The load step reports on these handoffs after it has reconciled them, so it keeps them until then.
+_REPORTED_HANDOFFS = ("job_owasp_control_assessment", "job_threat_model_generation", "job_sanitizer_build")
+
+
+def owasp_status(run_root: Path, accepted: AcceptedHandoff | None = None) -> dict[str, Any]:
+    accepted = accepted or accepted_handoff(run_root, "job_owasp_control_assessment")
     owasp_doc = dict(accepted_owasp_publication(run_root, accepted))
     gaps_artifact = _resolve_owasp_control_gaps_artifact(run_root, accepted)
     if gaps_artifact is not None:
@@ -639,9 +655,39 @@ def owasp_status(run_root: Path) -> dict[str, Any]:
     return owasp_doc
 
 
-def threat_model_status(run_root: Path) -> dict[str, Any]:
+def _threat_model_shortfall(
+    run_root: Path, handoff: Mapping[str, Any], reported: Sequence[Any]
+) -> tuple[list[str], list[str]]:
+    """The units that ended degraded, and the producer gaps that the generated model does not report itself."""
+    documents: list[Mapping[str, Any]] = [handoff]
+    gaps: list[Any] = []
+    for _instance, attempt_dir, _status in completed_instances(run_root, "job_threat_model_generation"):
+        try:
+            result = json.loads((attempt_dir / "result.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            result = None
+        if isinstance(result, Mapping):
+            documents.append(result)
+        gaps.extend(gap.as_dict() for gap in iter_instance_gaps(attempt_dir))
+    units: list[str] = []
+    for document in documents:
+        units.extend(str(unit) for unit in document.get("degraded_units") or ())
+        gaps.extend(document.get("gaps") or ())
+        for unit_id, output in (document.get("outputs") or {}).items():
+            if isinstance(output, Mapping) and (
+                    output.get("degraded_after_retry_fault")
+                    or output.get("terminal_status") in {ProducerStatus.DEGRADED, ProducerStatus.FAILED}):
+                units.append(str(unit_id))
+    known = {gap.get("gap_id") for gap in reported if isinstance(gap, Mapping)} - {None}
+    known.update(gap_reason_text(gap) for gap in reported)
+    missing = [gap_reason_text(gap) for gap in gaps
+               if not (isinstance(gap, Mapping) and gap.get("gap_id") in known) and gap_reason_text(gap) not in known]
+    return list(dict.fromkeys(units)), list(dict.fromkeys(missing))
+
+
+def threat_model_status(run_root: Path, accepted: AcceptedHandoff | None = None) -> dict[str, Any]:
     """Load and hash-verify accepted job_threat_model_generation artifacts when present."""
-    accepted = accepted_handoff(run_root, "job_threat_model_generation")
+    accepted = accepted or accepted_handoff(run_root, "job_threat_model_generation")
     if accepted is None:
         return {"status": "unavailable", "reason": "job_threat_model_generation has no accepted handoff in this run"}
     outputs = accepted.handoff.get("outputs") or {}
@@ -662,17 +708,26 @@ def threat_model_status(run_root: Path) -> dict[str, Any]:
         if not isinstance(ref, Mapping) or not isinstance(ref.get("path"), str) or not isinstance(ref.get("sha256"), str):
             continue
         loaded[key] = _read(run_root, ref)
+    raw_gaps = (loaded.get("result") or {}).get("gaps") or ()
+    degraded_units, producer_gaps = _threat_model_shortfall(run_root, accepted.handoff, raw_gaps)
     if not loaded.get("dfd") and not loaded.get("threat_model"):
         return {"status": "unavailable", "handoff_sha256": accepted.sha256,
-                "reason": "job_threat_model_generation handoff carries no dfd.json or threat-model.json"}
-    raw_gaps = (loaded.get("result") or {}).get("gaps") or ()
+                "reason": "job_threat_model_generation handoff carries no dfd.json or threat-model.json",
+                "gaps": producer_gaps}
     gap_summaries = [
         str(g.get("summary") or g.get("detail") or g.get("reason") or g.get("code") or g)
         if isinstance(g, Mapping) else str(g)
         for g in raw_gaps
     ]
+    degraded = bool(degraded_units or producer_gaps)
+    if degraded:
+        # First, because a consumer that shows only a few gaps must not lose it.
+        gap_summaries = [
+            "the generated threat model is incomplete: job_threat_model_generation ended degraded"
+            + (f" in {', '.join(degraded_units)}" if degraded_units else ""),
+            *producer_gaps, *gap_summaries]
     return {
-        "status": "accepted",
+        "status": "degraded" if degraded else "accepted",
         "handoff_sha256": accepted.sha256,
         "dfd": loaded.get("dfd") or {},
         "threat_model": loaded.get("threat_model") or {},
@@ -713,7 +768,8 @@ def _select_sanitizer_summary_reference(handoff: Mapping[str, Any]) -> Mapping[s
     return ranked[0][2]
 
 
-def sanitizer_status(run_root: Path, snapshot: str, *, disabled: bool = False) -> dict[str, Any]:
+def sanitizer_status(run_root: Path, snapshot: str, *, disabled: bool = False,
+                     accepted: AcceptedHandoff | None = None) -> dict[str, Any]:
     """Read only the admitted summary, never the protected build tree or a floating handoff."""
     from appsec_review.jobs.engineering_contracts import SANITIZER_BUILD_HANDOFF_SCHEMA
     from appsec_review.runtime.artifacts import completed_instances
@@ -722,7 +778,7 @@ def sanitizer_status(run_root: Path, snapshot: str, *, disabled: bool = False) -
     job_id = "job_sanitizer_build"
     if disabled:
         return {"status": "disabled", "reason": "sanitizer build is disabled in this run"}
-    accepted = accepted_handoff(run_root, job_id)
+    accepted = accepted or accepted_handoff(run_root, job_id)
     if accepted is None:
         return {"status": "unavailable", "reason": "no admitted sanitizer build handoff"}
     handoff = accepted.handoff
@@ -889,6 +945,8 @@ def _supplement_control_evidence(
 ) -> Derived:
     if not isinstance(gap_artifact, Mapping) or not gap_artifact.get("path") or not gap_artifact.get("sha256"):
         return derived
+    from appsec_review.owasp_workbench.engine import REACH_NOT_SHOWN
+
     gap_doc = _read(run_root, gap_artifact)
     if not isinstance(gap_doc, Mapping) or gap_doc.get("schema") != "appsec-review/owasp-control-gap/1":
         return derived
@@ -959,6 +1017,9 @@ def _supplement_control_evidence(
             snapshot,
             {"query_set": "control_evidence", "key": fact_key},
         )
+        reach = gap_entry.get("untrusted_input")
+        confirmation = {**({"verified_gap": True} if reach != REACH_NOT_SHOWN else {}),
+                        **({"untrusted_input": reach} if reach else {})}
         existing_idx = entity_index_by_id.get(target_identity.value)
         if existing_idx is not None:
             existing_ent = derived.entities[existing_idx]
@@ -966,7 +1027,7 @@ def _supplement_control_evidence(
             existing_result["lead_eligible"] = bool(
                 existing_result.get("lead_eligible", gap_entry.get("lead_eligible", False))
             )
-            existing_result["verified_gap"] = True
+            existing_result.update(confirmation)
             existing_result["cwe_ids"] = list(gap_entry.get("cwe_ids") or ())
             existing_result["asvs_id"] = gap_entry.get("asvs_id")
             existing_result["gap_id"] = gap_entry.get("gap_id")
@@ -999,7 +1060,7 @@ def _supplement_control_evidence(
             "verification_status": str(gap_entry.get("verification_status") or "independently_assessed"),
             "lead_eligible": lead_elig,
             "production_eligible": lead_elig,
-            "verified_gap": True,
+            **confirmation,
             "unresolved_evidence": 0,
             "control_identity": control_identity,
             "component_id": component_id,
@@ -1163,8 +1224,6 @@ def build_job(*, providers: Providers = registry_providers,
         if manifest.get("target_snapshot") != unit.job.source_fingerprint:
             raise ValueError("accepted index snapshot differs from the graph target snapshot")
         job_ids, declarations, consumes = providers()
-        # A reviewer can query what this step writes, so it does not differ when such a job exists.
-        job_ids = tuple(job_id for job_id in job_ids if job_id not in PRIVATE_JOBS)
         registered_jobs = job_ids
         config_sha = getattr(unit.job, "resolved_config_sha256", None)
         resolved_doc = _resolved_document(run_root, config_sha)
@@ -1172,7 +1231,7 @@ def build_job(*, providers: Providers = registry_providers,
             run_root, include_disabled=True, expected_sha256=config_sha).items() if job_id in job_ids}
         resolved_jobs = (resolved_doc.get("jobs") or {})
         disabled = {job_id for job_id, value in resolved_jobs.items()
-                    if job_id not in PRIVATE_JOBS and not resolved_job_is_enabled(job_id, value)}
+                    if not resolved_job_is_enabled(job_id, value)}
         from appsec_review.runtime.registry import builtin_jobs
         jobs_map = builtin_jobs()
         active_steps = _resolved_steps(run_root, expected_sha256=config_sha)
@@ -1181,7 +1240,6 @@ def build_job(*, providers: Providers = registry_providers,
              if name not in jobs_map or jobs_map[name].dispatch is DispatchClass.REVIEW_GRAPH}
             - downstream_jobs()
             - input_matrix.ASYNC_NON_INDEXED_JOBS
-            - PRIVATE_JOBS
         )
         job_ids = tuple(job_id for job_id in job_ids if job_id in active)
         declarations = {job_id: values for job_id, values in declarations.items() if job_id in active}
@@ -1190,6 +1248,7 @@ def build_job(*, providers: Providers = registry_providers,
         upstream_job_ids = [job_id for job_id in job_ids if job_id != JOB_ID]
         handoff_summaries: dict[str, dict[str, Any] | None] = {jid: None for jid in upstream_job_ids}
         unit_statuses_map: dict[str, dict[str, str]] = {}
+        reported: dict[str, AcceptedHandoff | None] = {}
         collection = {}
         try:
             if resolved_doc.get("collection_only") is True:
@@ -1236,6 +1295,7 @@ def build_job(*, providers: Providers = registry_providers,
                             "completion_status": value.handoff.get("completion_status"),
                         }
                         unit_statuses_map[job_id] = _unit_statuses(run_root, value)
+                reported = {job_id: handoffs.get(job_id) for job_id in _REPORTED_HANDOFFS}
                 del handoffs
             else:
                 by_key = {shard_key(item): item for item in manifest["indexes"]}
@@ -1253,6 +1313,8 @@ def build_job(*, providers: Providers = registry_providers,
                     }
                     unit_statuses_map[job_id] = _unit_statuses(run_root, handoff)
                     _reconcile_job_handoff(run_root, job_id, handoff, by_key, restored_by_key, raw_conflicts)
+                    if job_id in _REPORTED_HANDOFFS:
+                        reported[job_id] = handoff
                     del handoff
                 accepted = [dict(item) for item in manifest["indexes"]]
                 restored = [restored_by_key[key] for key in sorted(restored_by_key)]
@@ -1278,7 +1340,7 @@ def build_job(*, providers: Providers = registry_providers,
             resolved_source_dispositions = SourceDispositions.from_mapping(raw_dispositions)
             mismatch = sorted(set(job_ids) ^ set(job_steps))
             owasp_doc = (
-                owasp_status(run_root)
+                owasp_status(run_root, reported.pop("job_owasp_control_assessment", None))
                 if "job_owasp_control_assessment" in active
                 else {
                     "status": "unavailable",
@@ -1311,9 +1373,11 @@ def build_job(*, providers: Providers = registry_providers,
                 },
                 "consumes": {job_id: list(values) for job_id, values in consumes.items()},
                 "handoffs": handoff_summaries,
-                "feeds": feeds, "owasp": owasp_doc, "threat_model": threat_model_status(run_root),
+                "feeds": feeds, "owasp": owasp_doc, "threat_model": threat_model_status(
+                    run_root, reported.pop("job_threat_model_generation", None)),
                 "sanitizer": sanitizer_status(run_root, manifest["target_snapshot"],
-                                               disabled="job_sanitizer_build" in disabled),
+                                              disabled="job_sanitizer_build" in disabled,
+                                              accepted=reported.pop("job_sanitizer_build", None)),
                 "unit_statuses": unit_statuses_ordered,
                 "source_dispositions": (
                     resolved_source_dispositions.record() if resolved_source_dispositions.configured else None
@@ -1324,7 +1388,9 @@ def build_job(*, providers: Providers = registry_providers,
             unit.job.events.write("DATASET_INPUTS_LOADED", shard_count=len(accepted), restored_count=len(restored),
                                   conflict_count=len(conflicts), job_count=len(job_ids))
             gaps = [f"restored dropped shard {'/'.join(shard_key(item))}" for item in restored]
-            return {"artifact": _artifact(run_root, path), "shard_count": len(accepted), "restored": len(restored),
+            return {"artifact": _artifact(run_root, path),
+                    "handoff_outlines": save_handoff_outlines(run_root, unit.job.attempt_root),
+                    "shard_count": len(accepted), "restored": len(restored),
                     "gaps": gaps, "terminal_status": "SUCCEEDED"}
         finally:
             clear_handoff_memo()
@@ -1379,6 +1445,10 @@ def build_job(*, providers: Providers = registry_providers,
                  for feed in rule.feeds}, document["owasp"] if rule.owasp else {}, max_facts, version,
                 osv_version_matching, threat_model=tm_doc if rule.threat_model else {},
                 source_dispositions=source_dispositions, unit_statuses=unit_statuses)
+            boundary_owners = accepted_component_owners(view) if rule.threat_model else None
+            if boundary_owners is not None:
+                context = replace(context, component_owners=boundary_owners.lookup,
+                                  component_owner_problem=boundary_owners.problem)
             selected = rule.select(store)
             inputs: dict[str, Any] = {
                 "shards": ShardSet.identities(selected), "max_facts": max_facts,
@@ -1390,7 +1460,10 @@ def build_job(*, providers: Providers = registry_providers,
                 "owasp": document["owasp"].get("manifest_sha256") if rule.owasp else None}
             if rule.threat_model:
                 inputs["threat_model"] = tm_doc.get("handoff_sha256")
-                inputs["projection_rule"] = "counted-boundary-detail/2"
+                if tm_doc.get("status") == "degraded":
+                    inputs["threat_model_gaps"] = list(tm_doc.get("gaps") or ())
+                inputs["projection_rule"] = "counted-boundary-detail/3"
+                inputs["component_owners"] = boundary_owners.identity if boundary_owners is not None else None
                 inputs["behavior_projection_rule"] = BEHAVIOR_PROJECTION_RULE
                 inputs["projection_shard_jobs"] = [
                     (s["name"], s.get("shard_id", "default"), s.get("producer", {}).get("job")) for s in selected]
@@ -1430,21 +1503,52 @@ def build_job(*, providers: Providers = registry_providers,
                 if isinstance(syntax_reference, Mapping):
                     syntax = _read(run_root, syntax_reference)
                 evidence = accepted_handoff(run_root, "job_evidence_collection")
+                from appsec_review.indexing.bytecode_origin import ORIGIN_RULE, NativeOrigins, project_sources
                 from appsec_review.indexing.sast import scanner_handoff_payload
                 scanner = scanner_handoff_payload(run_root, evidence.handoff) if evidence else None
                 dispositions = list((scanner or {}).get("dispositions") or [])
                 scanner_gaps = tuple(scanner.get("gaps") or ()) if scanner is not None else (
                     "accepted scanner domain handoff unavailable; scanner dispositions are unknown",)
-                inputs.update(sast_shards=ShardSet.identities([*view.select("observations"), *view.select("priority")]),
+                owners = accepted_component_owners(view)
+                if owners.problem:
+                    scanner_gaps += (f"component ownership: {owners.problem}; scanner leads keep the older "
+                                     "folder-root component",)
+                catalog = accepted_handoff(run_root, "job_target_catalog")
+                archives_reference = next(
+                    (ref for ref in ((catalog.handoff.get("artifacts") if catalog is not None else None) or ())
+                     if isinstance(ref, Mapping) and Path(str(ref.get("path", ""))).name == "artifact-inputs.json"),
+                    None)
+                source_shards = view.select("source", job="job_target_catalog")
+                inputs.update(origin_rule=ORIGIN_RULE, origin_sources=ShardSet.identities(source_shards),
+                              origin_archives=(archives_reference or {}).get("sha256"),
+                              sast_shards=ShardSet.identities([*view.select("observations"), *view.select("priority")]),
                               syntax_sha256=(syntax_reference or {}).get("sha256"), dispositions=digest(dispositions),
-                              scanner_gaps=scanner_gaps,
+                              scanner_gaps=scanner_gaps, component_owners=owners.identity,
                               menu_partition_size=int(settings["menu_partition_size"]))
-                build = lambda: to_derived(build_scanner_correlation(
-                    view, syntax, dispositions, settings, version, scanner_gaps=scanner_gaps,
-                    source_dispositions=source_dispositions), snapshot, max_facts)
+
+                def build() -> Derived:
+                    published, feed_problem = products.published_maven_packages(context)
+                    native_origins = NativeOrigins(
+                        run_root, project_sources(view.entities(source_shards, ("source_file",)), syntax,
+                                                  source_dispositions), source_dispositions,
+                        _read(run_root, archives_reference) if archives_reference is not None else None, published)
+                    correlation = build_scanner_correlation(
+                        view, syntax, dispositions, settings, version, scanner_gaps=scanner_gaps,
+                        source_dispositions=source_dispositions, component_owners=owners.lookup,
+                        origins=native_origins.origins)
+                    for gap in native_origins.gaps:
+                        correlation.partial(gap)
+                    if feed_problem and native_origins.gaps:
+                        correlation.partial(f"bytecode origin: {feed_problem}")
+                    return to_derived(correlation, snapshot, max_facts)
             elif query_set == "history_context":
                 inputs["metric_shards"] = ShardSet.identities([*view.select("history"), *view.select("priority")])
                 inputs["composition_rule"] = "final-fact-budget/1"
+                # Only a target with missing history enters the reuse identity: its earlier products named
+                # an unmatched record instead of the upstream reason.
+                if (history := view.select("history", shard_prefix="git-history")) \
+                        and history_coverage(view, history).names_gaps:
+                    inputs["history_gap_rule"] = "history-unavailable-reason/1"
 
                 def build() -> Derived:
                     return _bound_composed_product(merge_product(
@@ -1458,12 +1562,18 @@ def build_job(*, providers: Providers = registry_providers,
                               captures=sorted(capture_events(run_root, handoffs)),
                               max_build_exec_events=int(settings["max_build_exec_events"]),
                               max_commands_per_action=int(settings["max_commands_per_action"]))
+                build_records = accepted_build_receipts(run_root)
+                inputs["compile_records"] = compile_record_identity(run_root, build_records)
+                inputs["source_shards"] = ShardSet.identities(view.select("source", job="job_target_catalog"))
 
                 def build() -> Derived:
-                    return _bound_composed_product(merge_product(rule.build(context, selected), build_command_facts(
+                    derived = merge_product(rule.build(context, selected), build_command_facts(
                         view, run_root, handoffs, max_events=int(settings["max_build_exec_events"]),
                         max_commands=int(settings["max_commands_per_action"])), snapshot,
-                        area="build_provenance:command_facts"), query_set, max_facts)
+                        area="build_provenance:command_facts")
+                    return _bound_composed_product(merge_product(
+                        derived, build_compile_facts(view, run_root, build_records), snapshot,
+                        area="build_provenance:compile_flags"), query_set, max_facts)
             elif query_set == "control_evidence":
                 gap_artifact = (document.get("owasp") or {}).get("control_gaps_artifact")
                 if isinstance(gap_artifact, Mapping) and gap_artifact.get("sha256"):
@@ -1495,11 +1605,12 @@ def build_job(*, providers: Providers = registry_providers,
             status = {"SUCCEEDED": "complete", "UNAVAILABLE": "unavailable"}.get(published["terminal_status"], "partial")
             unit.job.events.write("PRECOMPUTED_PRODUCT_PUBLISHED", query_set=query_set, status=status,
                                   fact_count=published["counts"].get("entities", 0), reused=published["reused"],
-                                  gap_count=len(published["gaps"]),
+                                  gap_count=_gap_total(published),
                                   owasp_manifest_sha256=inputs["owasp"], unit_id=unit.unit_id)
             return {"query_set": query_set, "rule_version": version, "status": status,
                     "fact_count": published["counts"].get("entities", 0), "reused": published["reused"],
-                    "counts": published["counts"], "gaps": published["gaps"], "index_identity": published["index_identity"],
+                    "counts": published["counts"], "gaps": published["gaps"], "gap_count": _gap_total(published),
+                    "index_identity": published["index_identity"],
                     "terminal_status": "SUCCEEDED" if status == "complete" else "COMPLETED_WITH_GAPS"}
         return handler
 
@@ -1551,7 +1662,9 @@ def build_job(*, providers: Providers = registry_providers,
         consumes = {job_id: tuple(upstream for upstream in values if upstream in active)
                     for job_id, values in consumes.items() if job_id in active}
         try:
-            handoffs = {job_id: accepted_handoff(run_root, job_id) for job_id in document["registry_jobs"] if job_id != JOB_ID}
+            admit_handoff_outlines(run_root, unit.output("load.accepted_inputs").get("handoff_outlines"))
+            handoffs = {job_id: accepted_handoff_outline(run_root, job_id)
+                        for job_id in document["registry_jobs"] if job_id != JOB_ID}
             artifacts_by_job = {
                 job_id: tuple(item for item in values if isinstance(item, Artifact))
                 for job_id, values in declarations.items()
@@ -1630,7 +1743,9 @@ def build_job(*, providers: Providers = registry_providers,
             document["registered_jobs"], jobs, reconcile_rows, product_status, JOB_ID,
             disabled_jobs=document.get("disabled_jobs", ()))
         try:
-            consumer_handoffs = {job_id: accepted_handoff(unit.job.run_root, job_id)
+            admit_handoff_outlines(unit.job.run_root,
+                                   unit.output("load.accepted_inputs").get("handoff_outlines"))
+            consumer_handoffs = {job_id: accepted_handoff_outline(unit.job.run_root, job_id)
                                  for job_id in document["registry_jobs"] if job_id != JOB_ID}
             matrices = {"schema": "appsec-review/coverage-matrices/2", "target_snapshot": document["target_snapshot"],
                         "languages": matrix.language_matrix(
@@ -1947,14 +2062,20 @@ _SELF_OUTPUT_META: dict[str, dict[str, Any]] = {
 }
 
 
+def _gap_total(output: Mapping[str, Any]) -> int:
+    """Every gap found, including those left out of the bounded list."""
+    return int(output.get("gap_count", len(output["gaps"])))
+
+
 def _self_rows(run_id: str, snapshot: str, product_outputs: Sequence[Mapping[str, Any]],
                link_outputs: Sequence[Mapping[str, Any]],
                completed_artifacts: Mapping[str, Mapping[str, Any]]) -> list[dict[str, Any]]:
     """Inventory rows for this job's own indexed outputs, which exist only after its units ran."""
     rows: list[dict[str, Any]] = []
 
-    def row(kind: str, scope: str, identity: Mapping[str, Any], state: str, gaps: Sequence[str],
+    def row(kind: str, scope: str, identity: Mapping[str, Any], state: str, item: Mapping[str, Any],
             query_set: str | None = None) -> dict[str, Any]:
+        gaps = item["gaps"]
         meta = _SELF_OUTPUT_META[kind]
         return {"schema": "appsec-review/dataset-inventory-row/1",
                 "dataset_id": dataset_id(run_id, JOB_ID, meta["step"], scope, kind), "run_id": run_id,
@@ -1969,14 +2090,14 @@ def _self_rows(run_id: str, snapshot: str, product_outputs: Sequence[Mapping[str
                           "fingerprint": identity["fingerprint"], "schema": identity["schema"]},
                 "artifacts": None, "record_count": None, "relation_count": None, "query_set": query_set,
                 "coverage": {"state": state, "reason": gaps[0] if gaps else None, "gaps": list(gaps)[:10],
-                             "gap_count": len(gaps), "truncation_count": 0}}
+                             "gap_count": _gap_total(item), "truncation_count": truncation_count(gaps)}}
 
     for item in product_outputs:
         rows.append(row("precomputed_products", item["query_set"], item["index_identity"], item["status"],
-                        item["gaps"], item["query_set"]))
+                        item, item["query_set"]))
     for item in link_outputs:
         state = {"SUCCEEDED": "complete", "UNAVAILABLE": "unavailable"}.get(item["terminal_status"], "partial")
-        rows.append(row("cross_domain_links", item["rule"], item["index_identity"], state, item["gaps"]))
+        rows.append(row("cross_domain_links", item["rule"], item["index_identity"], state, item))
 
     for kind, reference in sorted(completed_artifacts.items()):
         meta = _SELF_OUTPUT_META[kind]

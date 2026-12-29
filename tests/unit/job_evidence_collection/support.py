@@ -268,6 +268,8 @@ def make_unit_context(
         osv_memory=str(settings["osv_memory"]),
         osv_max_lockfiles_per_invocation=int(settings["osv_max_lockfiles_per_invocation"]),
         cppcheck_max_files_per_invocation=int(settings.get("cppcheck_max_files_per_invocation", 160)),
+        cppcheck_memory=str(settings.get("cppcheck_memory", "2g")),
+        sast_memory=str(settings.get("sast_memory", "3g")),
         max_findings_per_scope=int(settings.get("max_findings_per_scope", 5000)),
     )
     releases = (

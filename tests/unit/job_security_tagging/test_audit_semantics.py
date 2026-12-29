@@ -180,18 +180,19 @@ def test_real_build_artifacts_distinguish_library_and_program(tmp_path, kind):
     ("shipped_dependency", "build-output"), ("platform", "build-output"), ("deliverable", "accepted-input"),
 ])
 def test_dependency_and_unbuilt_artifacts_cannot_classify_first_party_component(tmp_path, role, origin):
-    _, records, _, document = collect(published_build(tmp_path, "static-library", role=role, origin=origin))
+    _, records, gaps, document = collect(published_build(tmp_path, "static-library", role=role, origin=origin))
     assert document["components"][0]["build_point_kinds"] == []
-    library = next(record for record in records if record["tag"] == "target:library")
-    assert library["confidence"] == "medium" and library["evidence"][0]["rests_on_absence"] is True
+    assert not any(tag.startswith("target:") for tag in component_tags(records))
+    assert any("target_class_unresolved" in gap and "no known build output" in gap for gap in gaps)
 
 
-def test_artifact_without_catalog_build_binding_is_a_gap(tmp_path):
-    _, records, gaps, document = collect(published_build(tmp_path, "static-library", bound=False))
+@pytest.mark.parametrize("kind", ["static-library", "executable"])
+def test_artifact_without_catalog_build_binding_is_a_gap_not_a_library(tmp_path, kind):
+    _, records, gaps, document = collect(published_build(tmp_path, kind, bound=False))
     assert document["components"][0]["build_point_kinds"] == []
     assert any("build_scope_unresolved" in gap for gap in gaps)
-    library = next(record for record in records if record["tag"] == "target:library")
-    assert library["confidence"] == "medium"
+    assert not any(tag.startswith("target:") for tag in component_tags(records))
+    assert any("target_class_unresolved" in gap and "no known build output" in gap for gap in gaps)
 
 
 @pytest.mark.parametrize("kind", ["static-library", "executable"])
@@ -328,8 +329,8 @@ def test_lexical_and_model_locations_resolve_raw_utf16_bytes(tmp_path, suffix):
     assert file_sha256(unit.job.target_root / "app.py") == source.sha256
 
 
-def test_invalid_utf8_is_a_gap_not_replacement_character_evidence(tmp_path):
-    unit, indexes, _ = accepted_catalog(tmp_path, {"app.py": b"import jwt # \xff\n"})
+def test_undecodable_source_is_a_gap_not_replacement_character_evidence(tmp_path):
+    unit, indexes, _ = accepted_catalog(tmp_path, {"app.py": b"import jwt # \xff\x00\n"})
     sc, records, gaps, document = collect(indexes)
     assert not any(row["basis"] == "declared" and row["tag"] == "role:auth" for row in records)
     assert any("source_unread" in gap for gap in gaps)

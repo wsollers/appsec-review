@@ -1,13 +1,17 @@
 from __future__ import annotations
 
+from dataclasses import asdict, replace
+import tracemalloc
+
 import pytest
 
 from appsec_review.graph import contract as c
 from appsec_review.graph.crosscheck import (
-    METHOD_AST_NAME, METHOD_CLANGD_SPAN, METHOD_IR_NAME, METHOD_TREE_SITTER_SPAN, SECONDARY_KINDS, CrossCheckInputs,
-    SecondaryShard, SourceFile, cross_check, link_symbols,
+    METHOD_AST_NAME, METHOD_CLANGD_SPAN, METHOD_IR_NAME, METHOD_TREE_SITTER_NAME, METHOD_TREE_SITTER_SPAN,
+    CrossCheckInputs, SecondaryShard, SharedSyntaxCalls, SourceFile, cross_check, link_symbols, read_secondary,
 )
-from appsec_review.retrieval import IndexBuilder
+from appsec_review.indexing.store import ShardSet
+from appsec_review.retrieval import EntityKind, EntityRecord, IndexBuilder, LogicalIdentity
 from appsec_review.retrieval.model import RelationKind
 from tests.fixtures.graph.secondary.builder import SCOPE, SNAPSHOT, build_secondary
 
@@ -285,13 +289,14 @@ def test_tree_sitter_agrees_at_the_exact_call_span_with_the_written_callee_name(
 
 
 def test_tree_sitter_written_name_that_differs_is_partial_never_a_contradiction(tmp_path) -> None:
-    fixture = build_secondary(tmp_path, tree_sitter_calls=(("process", "OTHER_MACRO", "other(a)", 0),))
-    facts = _facts(fixture)
+    fixture = build_secondary(tmp_path, tree_sitter_calls=(("process", "callback", "other(a)", 0),))
+    facts = {**_facts(fixture), "disagree": fixture.call("other", "process", "other(a)",
+                                                       dispatch="function_pointer_resolved")}
     result = _run(fixture, facts, tree_sitter=(fixture.read("tree_sitter"),))
     fact = _by_identity(result)[facts["disagree"].identity.value]
     assert fact.payload["cross_check"]["state"] == "partial"
     producer = _producer(fact, "tree-sitter")
-    assert producer["state"] == "partial" and "OTHER_MACRO" in producer["detail"] and "do not resolve" in producer["detail"]
+    assert producer["state"] == "partial" and "callback" in producer["detail"] and "do not resolve" in producer["detail"]
     assert not [r for r in result.relations if r.kind is RelationKind.CONTRADICTS]
     assert "cross_check_partial" in fact.payload["admissibility"]["ineligibility_reasons"]
     # A span syntax never saw is not covered, with the reason named.
@@ -346,43 +351,196 @@ def test_tree_sitter_shard_for_other_files_leaves_every_fact_not_covered_with_th
     assert result.summary["secondary_only"] == {}
 
 
-# --------------------------------------------------------------------------- compact secondary rows
+def _source_check(fixture, text, calls, syntax, *, scope=SCOPE):
+    """Cross-check CodeQL calls ``(display, dispatch, start, text)`` with syntax calls ``(start, text, callee)``."""
+    path = "src/app.cpp"
+    fixture.sources[path] = SourceFile.from_bytes(text.encode())
+    whole = fixture.location("src/net.c", "helper(n)")
 
-_SECONDARY_KEYS = {"clangd": "clangd", "llvm_ir": "ir", "clang_ast": "ast", "tree_sitter": "tree_sitter"}
+    def location(start, written):
+        assert text.startswith(written, start)
+        line = text.count("\n", 0, start) + 1
+        return replace(whole, path=path, file_sha256=fixture.sources[path].sha256, start_byte=start,
+                       end_byte=start + len(written), start_line=line, end_line=line,
+                       start_column=start + 1, end_column=start + 1 + len(written))
+
+    facts = []
+    for display, dispatch, start, written in calls:
+        fact = fixture.call("other", "process", "other(a)", callee_display=display, dispatch=dispatch)
+        identity = LogicalIdentity.derive(fact.identity.kind, SNAPSHOT, {"display": display, "start": start})
+        facts.append(replace(fact, identity=identity, location=location(start, written)))
+    rows = [{"identity": LogicalIdentity.derive(EntityKind.AST_NODE, SNAPSHOT, {"ordinal": ordinal}).value,
+             "kind": "ast_node", "location": asdict(location(start, written)),
+             "payload": {"syntax": {"category": "call_expression", "written_name": callee, "enclosing_definition": None,
+                                    "name_span": {"start_byte": start, "end_byte": start + len(callee)}}}}
+            for ordinal, (start, written, callee) in enumerate(syntax)]
+    shard = SecondaryShard(c.Producer.TREE_SITTER, "analysis", "app", "e" * 64, tuple(rows))
+    result = cross_check(facts, CrossCheckInputs(tree_sitter=(shard,)), target_snapshot=SNAPSHOT, scope=scope,
+                         sources=fixture.sources)
+    by_id = _by_identity(result)
+    targets = {r.source_id: r.target_id for r in result.relations if r.kind is RelationKind.DERIVED_FROM and r.exact}
+    matched = [targets.get(fact.identity.value) for fact in facts]
+    return result, [by_id[fact.identity.value] for fact in facts], [
+        None if target is None else [row["identity"] for row in rows].index(target) for target in matched]
 
 
-def _full_rows(fixture, key):
-    """The same shard with every stored entity field, as the index returns it."""
-    compact = fixture.read(key)
-    entities = tuple(fixture.rows(key, (SECONDARY_KINDS[compact.producer],)))
-    return SecondaryShard(compact.producer, compact.index, compact.shard_id, compact.sha256, entities,
-                          compact.relations, compact.tool_version)
+@pytest.mark.parametrize("text, calls, syntax, matched, only", [
+    pytest.param("box.Name(1);", [("Box::Name", 4, "Name")], [(0, "box.Name(1)", "box.Name")], [0], 0, id="member"),
+    pytest.param("make(1)\r\n  ->Name();", [("Box::Name", 13, "Name")],
+                 [(0, "make(1)\r\n  ->Name()", "make(1)\r\n  ->Name"), (0, "make(1)", "make")], [0], 1, id="arrow-crlf"),
+    pytest.param("ns::pick<int>(2);", [("ns::pick<int>", 4, "pick")],
+                 [(0, "ns::pick<int>(2)", "ns::pick<int>")], [0], 0, id="qualified-template"),
+    pytest.param("ns::pick<int>(2);", [("ns::pick<int>(int)", 0, "ns::pick<int>")],
+                 [(0, "ns::pick<int>(2)", "ns::pick<int>")], [0], 0, id="qualified-name-span"),
+    pytest.param("a.f(b.f());", [("B::f", 6, "f"), ("A::f", 2, "f")],
+                 [(0, "a.f(b.f())", "a.f"), (4, "b.f()", "b.f")], [1, 0], 0, id="nested-same-name"),
+    pytest.param("a.f(b.f());", [("B::f", 6, "f")],
+                 [(0, "a.f(b.f())", "a.f"), (4, "b.f()", "b.f")], [1], 1, id="outer-call-not-credited"),
+    pytest.param("x.f().f();", [("X::f", 2, "f"), ("Y::f", 6, "f")],
+                 [(0, "x.f().f()", "x.f().f"), (0, "x.f()", "x.f")], [1, 0], 0, id="chained"),
+    pytest.param("x.f().f();", [("X::f", 0, "x.f")],
+                 [(0, "x.f().f()", "x.f().f"), (0, "x.f()", "x.f")], [1], 1, id="chained-receiver-start"),
+    pytest.param("p->operator bool();", [("P::operator bool", 3, "operator bool")],
+                 [(0, "p->operator bool()", "p->operator bool")], [0], 0, id="operator"),
+    pytest.param("run(name);", [("other::name", 4, "name")], [(0, "run(name)", "run")], [None], 1, id="argument"),
+    pytest.param("box.Name(1);", [("Text::~Text", 4, "Name")],
+                 [(0, "box.Name(1)", "box.Name")], [None], 1, id="implicit-call-at-the-name"),
+])
+def test_a_cpp_call_located_at_its_callee_name_matches_the_call_that_writes_it(
+        tmp_path, text, calls, syntax, matched, only) -> None:
+    calls = [(display, "direct", start, written) for display, start, written in calls]
+    result, facts, targets = _source_check(build_secondary(tmp_path), text, calls, syntax)
+    assert targets == matched
+    for fact, target in zip(facts, matched):
+        expected = ("not_covered", METHOD_TREE_SITTER_SPAN) if target is None else ("agree", METHOD_TREE_SITTER_NAME)
+        assert (fact.payload["cross_check"]["state"], _producer(fact, "tree-sitter")["method"]) == expected
+        assert fact.payload["admissibility"]["direct_eligible"] is True
+    assert result.summary["secondary_only"] == ({"tree-sitter": only} if only else {})
 
 
-@pytest.mark.parametrize("options", [
-    {},
-    {"ast_calls": (("helper", 5), (None, 6))},
-    {"tree_sitter_calls": ()},
-    {"tree_sitter_calls": (("process", "OTHER_MACRO", "other(a)", 0),)},
-], ids=["default", "unnamed-ast-callee", "no-syntax-calls", "other-written-name"])
-def test_compact_secondary_rows_give_the_same_cross_check_as_full_rows(tmp_path, options) -> None:
-    fixture = build_secondary(tmp_path, **options)
-    facts = _facts(fixture)
-    for names in (*((name,) for name in _SECONDARY_KEYS), tuple(_SECONDARY_KEYS)):
-        compact = {name: (fixture.read(_SECONDARY_KEYS[name]),) for name in names}
-        full = {name: (_full_rows(fixture, _SECONDARY_KEYS[name]),) for name in names}
-        assert any(len(shard.entities) for (shard,) in full.values())
-        assert _run(fixture, facts, **compact) == _run(fixture, facts, **full)
+@pytest.mark.parametrize("display, dispatch, state", [
+    ("Text::Text", "direct", "not_covered"), ("va::~va", "direct", "not_covered"),
+    ("Text::operator const char *", "direct", "not_covered"), ("AssertFailed", "external_undefined", "not_covered"),
+    ("known", "direct", "agree"), ("target", "function_pointer_resolved", "partial"),
+])
+def test_another_name_written_at_an_implicit_or_macro_call_does_not_block_it(tmp_path, display, dispatch, state) -> None:
+    calls = [(display, dispatch, 0, "known(x)")]
+    result, (fact,), _ = _source_check(build_secondary(tmp_path), "known(x);", calls, [(0, "known(x)", "known")])
+    assert fact.payload["cross_check"]["state"] == state
+    assert fact.payload["admissibility"]["direct_eligible"] is (state != "partial")
+    assert result.summary["secondary_only"] == {}  # CodeQL does report a call at this span
+    fact.to_entity()
 
 
-def test_a_syntax_shard_keeps_call_expressions_and_one_row_per_parsed_path(tmp_path) -> None:
+@pytest.mark.parametrize("prefix, state", [("", "partial"), ("# define known(x) inner(x)\n", "not_covered")],
+                         ids=["function", "macro"])
+def test_another_function_written_at_the_span_stays_partial_unless_it_is_a_macro(tmp_path, prefix, state) -> None:
+    text, at = f"{prefix}known(x); known(y);", len(prefix)
+    calls = [("inner", "direct", at, "known(x)"), ("known", "direct", at + 10, "known(y)")]
+    syntax = [(at, "known(x)", "known"), (at + 10, "known(y)", "known")]
+    _, (fact, _known), _ = _source_check(build_secondary(tmp_path), text, calls, syntax)
+    assert fact.payload["cross_check"]["state"] == state
+
+
+def test_callee_name_matching_applies_to_c_and_cpp_scopes_only(tmp_path) -> None:
+    text = "box.Name(1); known(x);"
+    calls = [("Box.Name", "direct", 4, "Name"), ("inner", "direct", 13, "known(x)")]
+    syntax = [(0, "box.Name(1)", "box.Name"), (13, "known(x)", "known")]
+    result, facts, _ = _source_check(build_secondary(tmp_path), text, calls, syntax,
+                                     scope={**SCOPE, "language": "java"})
+    assert [fact.payload["cross_check"]["state"] for fact in facts] == ["not_covered", "partial"]
+    assert result.summary["secondary_only"] == {"tree-sitter": 1}
+
+
+def test_memory_does_not_grow_with_the_syntax_rows_no_comparison_uses(tmp_path) -> None:
     fixture = build_secondary(tmp_path)
-    rows = fixture.read("tree_sitter").entities
-    assert len(rows) < len(_full_rows(fixture, "tree_sitter").entities)
-    assert all("text" not in row for row in rows)
-    calls = [row for row in rows if (row["payload"].get("syntax") or {}).get("category") == "call_expression"]
-    assert len(calls) == 4
+    facts = _facts(fixture)
+    builder = IndexBuilder(tmp_path / "large.sqlite", name="analysis", fingerprint="f" * 64,
+                           target_snapshot=SNAPSHOT, shard_id="large")
+    # Other syntax in the file CodeQL exported calls in, and calls in a file it exported none in.
+    rows = [("identifier", fixture.location("src/net.c", "helper(n)")),
+            ("call_expression", replace(fixture.location("src/net.c", "helper(n)"), path="src/io.c"))]
+    for ordinal in range(3000):
+        category, location = rows[ordinal % 2]
+        builder.add_entity(EntityRecord(
+            LogicalIdentity.derive(EntityKind.AST_NODE, SNAPSHOT, {"ordinal": ordinal}), str(ordinal), category, "",
+            {"syntax": {"category": category, "written_name": "helper"}, "padding": "x" * 4096}, location))
+    builder.build()
+    shard = {"name": "analysis", "shard_id": "large", "sha256": "e" * 64, "relative_path": "large.sqlite"}
+    tracemalloc.start()
+    try:
+        large = read_secondary(ShardSet(tmp_path, [shard]), shard, c.Producer.TREE_SITTER)
+        shards = (fixture.read("tree_sitter"), large)
+        result = _run(fixture, facts, tree_sitter=shards)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert peak < 3_000_000  # the shard holds more than 12 MB of payload
+    held = tuple(replace(item, entities=tuple(item.entities), relations=tuple(item.relations)) for item in shards)
+    assert _run(fixture, facts, tree_sitter=held) == result
 
-    without_calls = build_secondary(tmp_path / "none", tree_sitter_calls=())
-    (row,) = without_calls.read("tree_sitter").entities
-    assert row["location"] == {"path": "src/net.c"} and row["payload"] == {}
+
+@pytest.mark.parametrize("located", [None, False], ids=["no-calls", "no-exact-span"])
+def test_syntax_shards_are_not_read_when_no_call_has_an_exact_span(tmp_path, monkeypatch, located) -> None:
+    fixture = build_secondary(tmp_path)
+    facts = {} if located is None else {name: replace(fact, location=None) for name, fact in _facts(fixture).items()}
+    shard = fixture.read("tree_sitter")
+
+    def refuse(self, _shard):
+        raise AssertionError("a shard was read with nothing to compare")
+
+    monkeypatch.setattr(ShardSet, "_open_shard", refuse)
+    result = _run(fixture, facts, tree_sitter=(shard,), clang_ast=(replace(shard, producer=c.Producer.CLANG_AST),))
+    assert result.relations == () and len(result.facts) == len(facts)
+    assert result.summary["producers"]["tree-sitter"] == [shard.upstream]
+    assert result.summary["gaps"] == []
+    assert {_producer(fact, "tree-sitter")["detail"] for fact in result.facts} <= {"the fact has no exact call span"}
+    assert {fact.payload["cross_check"]["state"] for fact in result.facts} <= {"not_covered"}
+
+
+def test_scopes_sharing_a_syntax_shard_read_its_calls_once_and_get_the_results_of_a_direct_read(
+        tmp_path, monkeypatch) -> None:
+    fixture = build_secondary(tmp_path)
+    fixture.sources["src/\u00e4.c"] = fixture.sources["src/io.c"]
+    builder = IndexBuilder(tmp_path / "mixed.sqlite", name="analysis", fingerprint="f" * 64,
+                           target_snapshot=SNAPSHOT, shard_id="mixed")
+    spans = [("src/net.c", "helper(b)", "helper"), ("src/net.c", "helper(n)", "h\u00e9lper"),
+             ("src/net.c", "other(a)", None), ("src/\u00e4.c", "read(0, buf, sizeof buf)", "read"),
+             ("src/io.c", "read(0, buf, sizeof buf)", "read")]
+    for ordinal, (path, needle, written) in enumerate(spans):
+        syntax = {"category": "call_expression", "written_name": written, "enclosing_definition": None}
+        builder.add_entity(EntityRecord(
+            LogicalIdentity.derive(EntityKind.AST_NODE, SNAPSHOT, {"ordinal": ordinal}), str(ordinal),
+            "call_expression", "", {"syntax": syntax, "note": ordinal}, fixture.location(path, needle)))
+    builder.build()
+    shard = {"name": "analysis", "shard_id": "mixed", "sha256": "e" * 64, "relative_path": "mixed.sqlite"}
+    shard_set = ShardSet(tmp_path, [shard])
+    # Two databases of one source tree: the second one also holds a file the first one does not.
+    scopes = [({**SCOPE, "scope_id": "codeql-a"}, ("src/net.c",)),
+              ({**SCOPE, "scope_id": "codeql-b"}, ("src/net.c", "src/\u00e4.c"))]
+    facts = [*_facts(fixture).values(), fixture.call("memcpy", "process", "memcpy(out, buf, k)", path="src/\u00e4.c",
+                                                     dispatch="external_undefined", callee_symbol=None)]
+
+    def run(shared=None):
+        return [cross_check([fact for fact in facts if fact.location.path in paths], CrossCheckInputs(tree_sitter=(
+            read_secondary(shard_set, shard, c.Producer.TREE_SITTER, shared=shared),)), target_snapshot=SNAPSHOT,
+            scope=scope, sources={path: fixture.sources[path] for path in paths}) for scope, paths in scopes]
+
+    direct = run()
+    opened = []
+    monkeypatch.setattr(ShardSet, "_open_shard", lambda self, item, _open=ShardSet._open_shard: (
+        opened.append(item["shard_id"]), _open(self, item))[1])
+    with SharedSyntaxCalls(tmp_path, {path for _, paths in scopes for path in paths}) as shared:
+        assert run(shared) == direct
+        # One read of the calls for both scopes, and one look at the located paths for each.
+        assert opened == ["mixed"] * 3
+        with pytest.raises(ValueError, match="outside the files"):
+            list(shared.rows(read_secondary(shard_set, shard, c.Producer.TREE_SITTER).entities, {"src/io.c"}))
+    assert not list(tmp_path.glob("syntax-calls-*"))
+
+    # The same missing call is one fact per scope, under its own identity, and no relation crosses the scopes.
+    only = [{fact.identity.value for fact in result.facts} - {fact.identity.value for fact in facts}
+            for result in direct]
+    assert [len(item) for item in only] == [1, 2] and not only[0] & only[1]
+    ends = [{end for r in result.relations for end in (r.source_id, r.target_id)} for result in direct]
+    assert not ends[0] & only[1] and not ends[1] & only[0]

@@ -251,6 +251,23 @@ def test_independent_publication_survives_entire_producer_run_removal(tmp_path, 
     assert _audit_attempt_receipts(consumer)
 
 
+@pytest.mark.parametrize("run", ["later", "product/later"])
+def test_a_pin_from_a_receipt_without_a_claim_finds_the_repository_above_runs(tmp_path, run):
+    with provenance_scope(owner(tmp_path, "original")):
+        pointer = snapshot(tmp_path)
+    root = tmp_path / "data/feeds/mitre"
+    consumer = owner(tmp_path, run, job="job_review_data_indexing")
+    consumer.actor.pop("claim")
+    with provenance_scope(consumer):
+        verified = verify_current(root, "mitre")
+    pin = {"feed_id": "mitre", "snapshot_id": pointer["snapshot_id"], "provenance": verified["provenance"],
+           "directory": str(root / "snapshots" / pointer["snapshot_id"]),
+           "manifest_sha256": file_sha256(root / "snapshots" / pointer["snapshot_id"] / "manifest.json")}
+    feeds.consume_pin(consumer.run_root, pin)
+    with pytest.raises(ValueError, match="configured provenance root"):
+        feeds.consume_pin(consumer.run_root, {**pin, "directory": str(tmp_path / "elsewhere")})
+
+
 def test_same_snapshot_keeps_distinct_productions_and_true_reuse(tmp_path):
     one, two, three = (owner(tmp_path, f"run-{n}") for n in (1, 2, 3))
     with provenance_scope(one):

@@ -344,6 +344,7 @@ def normalize_job_output(run_root: Path, job_id: str, masks: Masks, *,
         iter_instance_gaps,
         resolve_current_attempt,
     )
+    from appsec_review.runtime.unit_results import unit_output
 
     run_root = Path(run_root)
     attempt_root = attempt_root or locate_attempt(run_root, job_id)
@@ -359,7 +360,7 @@ def normalize_job_output(run_root: Path, job_id: str, masks: Masks, *,
     findings: Counter = Counter()
     outputs = {}
     for unit_id, output in sorted(dict(result.get("outputs", {})).items()):
-        outputs[unit_id] = _extract(output, masks, gaps, findings, unit_id)
+        outputs[unit_id] = _extract(unit_output(run_root, output), masks, gaps, findings, unit_id)
     units = {
         unit_id: {key: normalize_value(receipt.get(key), masks)
                   for key in ("status", "disposition", "producer", "terminal_status") if key in receipt}

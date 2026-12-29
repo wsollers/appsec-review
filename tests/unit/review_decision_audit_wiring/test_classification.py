@@ -139,3 +139,20 @@ def test_audit_state_never_hides_other_package_reference_or_ship_block_limitatio
     assert {"gaps_recorded", "withheld_packages", "decision_pending"} <= {
         row["limitation_id"] for row in result["limitations"]}
     assert verified["gap_ids"] == ["gap-" + HASH]
+
+
+def test_repeated_patterns_state_how_many_sites_nobody_reviewed():
+    verified = verified_document()
+    verified["_decision_audit"] = classifier.decision_audit_summary(audit_fixture(reason="disabled"), HASH)
+    group = {"rule_id": "fixture/rule", "representatives": 3, "same_pattern_claim_ids": []}
+    verified["repeated_patterns"] = [
+        {**group, "group_id": "repeated-pattern-a", "further_sites": 40},
+        {**group, "group_id": "repeated-pattern-b", "further_sites": 30, "same_pattern_claim_ids": ["claim-b"]}]
+    classification = classifier.classify(verified)
+    document = classifier.gate_document(FINAL_PUBLICATION_GATE_SCHEMA, verified, classification)
+    assert SchemaSet(ROOT / "docs/schemas/final-report").errors("final-publication-gate", document) == []
+    [row] = [row for row in document["limitations"] if row["limitation_id"] == "repeated_patterns"]
+    assert (row["kind"], row["count"]) == ("gap", 70)
+    assert row["statement"].startswith("70 further sites of the same pattern, not individually reviewed")
+    assert "30 of them repeat the pattern of a supported or confirmed claim" in row["statement"]
+    assert "claim-b" in row["statement"]

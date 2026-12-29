@@ -483,6 +483,8 @@ def _reconstruct_built_report(
         include_pieces=settings.include_pieces,
         include_roles_and_assumptions=settings.include_roles_and_assumptions,
         include_boundary_controls=settings.include_boundary_controls,
+        gaps_path=str(sys_refs["result"]["path"]),
+        model_path=str(sys_refs["threat_model"]["path"]),
     )
 
 

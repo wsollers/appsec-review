@@ -16,12 +16,15 @@ import hashlib
 import json
 from pathlib import Path
 import shutil
+from types import SimpleNamespace
+import zipfile
 from typing import Any, Iterator, Mapping, Sequence
 
 import pytest
 
 from appsec_review.indexing.store import accepted_handoff
 from appsec_review.jobs.bound_artifacts import artifact_ref
+from appsec_review.jobs.job_threat_model_generation.observations import verify_upstream_relations
 from appsec_review.retrieval import (
     EntityKind, EntityRecord, IndexBuilder, IndexIdentity, LogicalIdentity, RelationKind, RelationRecord,
     SourceLocation, write_manifest,
@@ -43,7 +46,7 @@ from appsec_review.threat_model.index_view import (
 from appsec_review.threat_model.lanes.interactions import interactions
 from appsec_review.threat_model.lanes.structure import structure
 from appsec_review.threat_model.reference import load_reference
-from appsec_review.threat_model.view import Page
+from appsec_review.threat_model.view import CallArgument, Page
 from tests.handoff_fixture import write_fixture_handoff
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -84,6 +87,39 @@ def call(key: str, written: str, line: int, *, category: str = "call_expression"
         "syntax": {"category": category, "written_name": written, "enclosing_definition": "asr:ast_node:" + "1" * 64,
                    "syntactic_qualifiers": ["serve"], "resolution": "unresolved"}},
         name="call_expression", text=f"call_expression {written}", line=line)
+
+
+def written_call(key: str, written: str, line: int, *arguments: str) -> tuple[list[EntityRecord], list[RelationRecord]]:
+    """A call with its argument list as normalize.py publishes it; ``&A::b`` and ``f()`` keep their own shape."""
+    node = call(key, written, line)
+    records, relations = [node], []
+
+    def child(parent: EntityRecord, name: str, kind: str, position: int, field: str | None = None, *,
+              named: bool = True, callee: str | None = None) -> EntityRecord:
+        payload: dict[str, Any] = {"grammar_native_type": kind, "field": field, "named": named, "language": "c"}
+        if callee is not None:
+            payload["syntax"] = {"category": "call_expression", "written_name": callee}
+        made = entity(EntityKind.AST_NODE, f"{key}/{name}", payload, name=kind, line=line)
+        records.append(made)
+        relations.append(RelationRecord(RelationKind.CONTAINS, parent.identity.value, made.identity.value, True, 1.0,
+                                        payload={"field": field, "child_index": position, "syntax_relation": True}))
+        return made
+
+    child(node, "function", "identifier", 0, "function")
+    listed = child(node, "arguments", "argument_list", 1, "arguments")
+    child(listed, "open", "(", 0, named=False)
+    for index, text in enumerate(arguments):
+        if text.startswith("&") and "::" in text:
+            pointer = child(listed, f"a{index}", "pointer_expression", 2 * index + 1)
+            child(pointer, f"a{index}/scope", "qualified_identifier", 1, "argument")
+        elif text.endswith(")"):
+            child(listed, f"a{index}", "call_expression", 2 * index + 1, callee=text.partition("(")[0])
+        elif text.startswith("//"):
+            child(listed, f"a{index}", "comment", 2 * index + 1)
+        else:
+            child(listed, f"a{index}", "identifier", 2 * index + 1)
+        child(listed, f"c{index}", ",", 2 * index + 2, named=False)
+    return records, relations
 
 
 class Run:
@@ -450,6 +486,34 @@ def test_shard_of_another_output_kind_of_the_same_producer_is_not_returned(tmp_p
     assert ast.sha256 in opened and coverage.sha256 not in opened
 
 
+def test_call_arguments_are_read_from_the_syntax_tree_of_the_calls_own_shard(tmp_path: Path) -> None:
+    run = Run(tmp_path)
+    calls = [written_call("socket", "connect", 1, "fd", "// peer", "address", "sizeof(address)"),
+             written_call("hookup", "connect", 2, "button", "&Button::clicked", "SLOT(close())"),
+             written_call("empty", "accept", 3)]
+    bare = call("bare", "accept", 4)
+    run.accept(SYNTAX[0], [
+        run.shard(SYNTAX[0], "analysis", "ts-c", [item for records, _ in calls for item in records] + [bare],
+                  [item for _, relations in calls for item in relations]),
+        run.shard(SYNTAX[0], "analysis", "ts-other", [call("other", "connect", 9)])])
+    with admitted(run):
+        view = run.view()
+        found = view.call_arguments(view.search_calls("connect", limit=9).records
+                                    + view.search_calls("accept", limit=9).records)
+        result = interactions(view, load_reference(ROOT), Limits())
+    identity = {key: calls[index][0][0].identity.value for index, key in enumerate(("socket", "hookup", "empty"))}
+    assert found == {
+        identity["socket"]: (CallArgument("identifier"), CallArgument("identifier"),
+                             CallArgument("call_expression", "sizeof")),
+        identity["hookup"]: (CallArgument("identifier"), CallArgument("pointer_expression", None, True),
+                             CallArgument("call_expression", "SLOT")),
+        identity["empty"]: (),
+    }, "a call without a recorded argument list is left out, not reported as having none"
+    (fact,) = result.facts
+    assert fact.evidence[0].entity_id == identity["socket"]
+    assert any(gap["scope_id"] == "syntax.socket_call" and gap["reason"].startswith("4 calls") for gap in result.gaps)
+
+
 def test_changed_shard_bytes_are_refused(tmp_path: Path) -> None:
     run, shards = _graph_run(tmp_path, 2)
     with pytest.raises(UpstreamIntegrityError, match="bytes changed after acceptance"):
@@ -519,7 +583,8 @@ def test_the_real_lanes_run_over_the_view(tmp_path: Path) -> None:
         "build_unit_id": UNIT, "artifact_origin": "build-output"})
     run.accept_catalog(build=[unit])
     run.accept(INDEXING, [run.shard(INDEXING, "artifacts", f"catalog-{UNIT}-native", [binary])])
-    run.accept(SYNTAX[0], [run.shard(SYNTAX[0], "analysis", "ts-c", [call("a", "recv", 42)])])
+    run.accept(SYNTAX[0], [run.shard(SYNTAX[0], "analysis", "ts-c",
+                                     *written_call("a", "recv", 42, "fd", "buffer", "size", "flags"))])
     rules = load_reference(ROOT)
     assert "recv" in rules.callee_names()
     with admitted(run):
@@ -545,8 +610,59 @@ def test_the_real_lanes_run_over_the_view(tmp_path: Path) -> None:
     assert states[GRAPH] == (InputState.ABSENT, 0)
 
 
+@pytest.mark.parametrize("as_text", [False, True], ids=["whole", "text"])
+def test_handlers_named_by_the_operator_are_found_in_the_published_code_graph(tmp_path: Path, as_text: bool) -> None:
+    def node(key: str, line: int, **extra: Any) -> EntityRecord:
+        found = {"node_kind": "function", "node_id": key, **extra}
+        return entity(EntityKind.SYMBOL, key, {"cpg_node_json": json.dumps(found)} if as_text else {"cpg_node": found},
+                      line=line)
+
+    entries = [{"position": 0, "path": "src/net.c", "line": 7, "sender": "unauthenticated_remote", "certain": True,
+                "source": "declared_entry_point"}]
+    run = Run(tmp_path)
+    run.accept(GRAPH[0], [run.shard(GRAPH[0], "analysis", "graph-c", [
+        node("plain", 3), node("handler", 7, declared_entry_points=entries)])])
+    with admitted(run):
+        view = run.view()
+        found = [item for batch in view.entity_batches(GRAPH[0], "alternate_cpg_index", "symbol", batch=1,
+                                                       containing="declared_entry_points") for item in batch]
+        (fact,) = interactions(view, load_reference(ROOT), Limits()).facts
+        assert all(view.resolves(item) for item in fact.evidence)
+    assert [item.name for item in found] == ["handler"]
+    assert (fact.attributes["interaction"], fact.attributes["source_class"], fact.attributes["path"]) == (
+        "network_receive", "unauthenticated_remote", "src/net.c")
+
+
+def _symbol(binary: str, key: str, kind: str, path: str | None = None) -> EntityRecord:
+    """A debug record as ``job_debug_symbol_indexing`` publishes it; PDB and DWARF have the same shape."""
+    return entity(EntityKind.SYMBOL, f"{binary}/{key}", {
+        "record_kind": kind, "artifact_identity": binary, "artifact_sha256": "a" * 64, "debug_sha256": "b" * 64,
+        "compiler_target": "msvc", "native_key": key, "address_ranges": [{"start": 16, "end": 32}]},
+        line=None if path is None else 3, path=path or "")
+
+
+def test_symbol_binaries_come_from_every_debug_symbol_shard(tmp_path: Path) -> None:
+    app, tool = ("asr:executable:" + digit * 64 for digit in "12")
+    run = Run(tmp_path)
+    producer = "job_debug_symbol_indexing"
+    run.accept(producer, [
+        run.shard(producer, "debug_symbols", "app-1", [
+            _symbol(app, "s1", "symbol", "src/a.cpp"), _symbol(app, "u1", "compilation_unit", "src/b.cpp"),
+            _symbol(app, "s2", "symbol")]),
+        run.shard(producer, "debug_symbols", "tool-1", [
+            _symbol(tool, "r1", "source_range", "src/b.cpp"), _symbol(tool, "s1", "symbol", "src/other.cpp")])])
+    with admitted(run):
+        view = run.view()
+        assert view.input_status(producer, "normalized_symbols").state is InputState.READ
+        # More files than one query takes, so that the batches are joined.
+        asked = ("src/a.cpp", "src/b.cpp", *(f"src/{number}.cpp" for number in range(900)))
+        assert view.symbol_binaries(asked) == {"src/a.cpp": {app}, "src/b.cpp": {app, tool}}
+        assert view.symbol_binaries(()) == {}
+
+
 def test_declared_inputs_preserve_base_order_and_append_declaration_inputs() -> None:
-    assert len(BASE_DECLARED_INPUTS) == 13
+    assert len(BASE_DECLARED_INPUTS) == 21
+    assert ("job_post_build_security_assessment", "build_security") in BASE_DECLARED_INPUTS
     assert len(DECLARATION_INPUTS) == 13
     assert DECLARED_INPUTS == BASE_DECLARED_INPUTS + DECLARATION_INPUTS
     assert DECLARATION_INPUTS == (
@@ -740,3 +856,267 @@ def test_artifacts_reads_owned_json_artifacts_reports_read_status_and_detects_ta
             view.artifacts(dep_producer, "native_spdx", limit=5)
     with pytest.raises(ValueError):
         run.view().artifacts(dep_producer, "native_spdx", limit=5)
+
+
+CODEQL_JOB, BUILD_JOB = "job_codeql_analysis", "job_language_build"
+
+
+def _publish_instance(root: Path, job: str, instance: str) -> Path:
+    """An empty completed instance in the published layout; returns its ``out`` folder."""
+    base = root / "jobs" / job / instance
+    out = base / "attempt_0001" / "out"
+    out.mkdir(parents=True)
+    atomic_json(base / "attempt_0001" / "status.json", {
+        "schema": "appsec-review/instance-status/1", "job_id": job, "instance": instance, "attempt": 1,
+        "terminal_status": "SUCCEEDED"})
+    (base / "current").symlink_to("attempt_0001")
+    return out
+
+
+def _captured_run(tmp_path: Path, *, held: int = 2, receipt: bool = True) -> Path:
+    """One script build whose capture CodeQL imported: two scope files and one other were archived."""
+    root = tmp_path / "run"
+    build = _publish_instance(root, BUILD_JOB, "default") / "language_build_receipts"
+    build.mkdir()
+    atomic_json(build / "accepted-language-builds.json", {"receipts": [
+        {"build_unit_id": "script_app", "captured_codeql_database": {"id": "script_app", "language": "cpp"}},
+        {"build_unit_id": "gradle_tool"}] if receipt else []})
+    plan = _publish_instance(root, CODEQL_JOB, "default") / "codeql_plan_and_summary"
+    plan.mkdir()
+    atomic_json(plan / "plan.json", {"scopes": [
+        {"scope_id": "scope-cpp", "language": "cpp", "mode": "imported", "build_unit_id": None,
+         "external_database_id": "script_app", "external_source_prefix": "D:\\work\\tree",
+         "files": [{"path": "src/Net.cpp"}, {"path": "src/net.h"}, {"path": "src/unused.cpp"}]},
+        {"scope_id": "scope-python", "language": "python", "mode": "none", "build_unit_id": None, "files": []}]})
+    atomic_json(plan / "summary.json", {"scopes": [
+        {"scope_id": "scope-cpp", "source_coverage": {
+            "scope_files_in_database": held, "outside_target_files_in_database": 1}}] * 2})
+    database = _publish_instance(root, CODEQL_JOB, "scope-cpp") / "codeql_database" / "database"
+    database.mkdir(parents=True)
+    with zipfile.ZipFile(database / "src.zip", "w") as archive:
+        for name in ("D_/work/tree/src/net.cpp", "D_/work/tree/src/net.h", "D_/work/tree/generated/api.h",
+                     "C_/sdk/include/winsock.h"):
+            archive.writestr(name, "")
+    return root
+
+
+def test_a_captured_build_lists_the_scope_files_its_database_archived(tmp_path: Path) -> None:
+    view = IndexEvidenceView(_captured_run(tmp_path))
+    (build,) = view.captured_builds()
+    assert (build.build_unit_id, build.scope_id, build.problem) == ("script_app", "scope-cpp", None)
+    assert build.paths == ("src/Net.cpp", "src/net.h"), "the scope's spelling; nothing it does not list"
+    assert [item.name for item in build.evidence] == ["plan.json", "summary.json", "accepted-language-builds.json"]
+    for item in build.evidence:
+        assert view.resolves(cite_artifact(item, Basis.DECLARED, "structure.captured_sources"))
+
+
+def test_archived_source_text_counts_only_with_the_digest_of_the_plan(tmp_path: Path) -> None:
+    root = _captured_run(tmp_path)
+    out = root / "jobs" / CODEQL_JOB / "{}" / "current" / "out"
+    plan = Path(str(out).format("default")) / "codeql_plan_and_summary" / "plan.json"
+    document = json.loads(plan.read_text())
+    texts = {"src/Net.cpp": "int net;\n", "src/net.h": "changed\n"}
+    for item in document["scopes"][0]["files"]:
+        item["sha256"] = hashlib.sha256(b"int net;\n").hexdigest()
+    atomic_json(plan, document)
+    with zipfile.ZipFile(Path(str(out).format("scope-cpp")) / "codeql_database" / "database" / "src.zip", "w") as archive:
+        for name, text in texts.items():
+            archive.writestr(f"D_/work/tree/{name.lower()}", text)
+    read = IndexEvidenceView(root).captured_sources("scope-cpp", (*texts, "src/unused.cpp"))
+    assert dict(read.texts) == {"src/Net.cpp": "int net;\n"} and read.unread == 2
+    assert IndexEvidenceView(root).captured_sources("scope-other", ("src/net.h",)).unread == 1
+
+
+def _capture_two_builds(root: Path, held: Mapping[str, str], options: Mapping[str, str], *,
+                        not_planned: Mapping[str, tuple[str, ...]] = {}) -> tuple[Path, list[dict[str, Any]]]:
+    """Two builds that both read every file of ``held``; returns the summary's path and rows.
+
+    ``options`` gives each scope its command line. ``not_planned`` are files a scope's build read
+    although they lie outside the folder the scope is configured for.
+    """
+    base = root / "jobs" / BUILD_JOB
+    codeql = root / "jobs" / CODEQL_JOB
+    plan_path = codeql / "default" / "current" / "out" / "codeql_plan_and_summary" / "plan.json"
+    summary_path, receipts = plan_path.with_name("summary.json"), next(base.rglob("accepted-language-builds.json"))
+    plan, summary, rows = json.loads(plan_path.read_text()), [], []
+    first = plan["scopes"][0]
+    for item in first["files"]:
+        item["sha256"] = hashlib.sha256(held.get(item["path"].lower(), "").encode()).hexdigest()
+    plan["scopes"] = []
+    for scope, unit in (("scope-cpp", "script_app"), ("scope-two", "script_two")):
+        outside = not_planned.get(scope, ())
+        plan["scopes"].append({**first, "scope_id": scope, "external_database_id": unit,
+                               "files": [item for item in first["files"] if item["path"] not in outside]})
+        rows.append({"build_unit_id": unit, "captured_codeql_database": {"id": unit, "language": "cpp"}})
+        summary.append({"scope_id": scope, "source_coverage": {
+            "scope_files_in_database": len(held) - len(outside), "outside_target_files_in_database": len(outside),
+            "extraction": {"status": "complete", "logs_read": 1}}})
+        out = codeql / scope / "attempt_0001" / "out" if scope == "scope-cpp" else _publish_instance(root, CODEQL_JOB, scope)
+        database = out / "codeql_database" / "database"
+        logs = database / "log" / "extractor"
+        logs.mkdir(parents=True)
+        (database / "codeql-database.yml").write_text('sourceLocationPrefix: "D:\\\\work\\\\tree"\n')
+        (logs / "0.log").write_text("\r\n".join((
+            "[E 0] Current directory: D:\\work\\tree", "[E 0] Command: extractor --mimic cl",
+            "[E 0] Processed command line: extractor --microsoft --microsoft_version 1938 -D_WIN32 "
+            f"{options.get(scope, '')} -- D:\\work\\tree\\src\\Net.cpp", "")), newline="")
+        with zipfile.ZipFile(database / "src.zip", "w") as archive:
+            for name, body in held.items():
+                archive.writestr(f"D_/work/tree/{name}", body)
+    atomic_json(plan_path, plan)
+    atomic_json(summary_path, {"scopes": summary})
+    atomic_json(receipts, {"receipts": rows})
+    return summary_path, summary
+
+
+def test_each_captured_build_says_whether_its_settings_keep_the_lines(tmp_path: Path) -> None:
+    root = _captured_run(tmp_path)
+    text = ("int always();\n#ifdef SERVER_BUILD\nint served();\n#else\nint shown();\n#endif\n"
+            "#if VENDOR_SWITCH(2)\nint maybe();\n#endif\n#define SET_ELSEWHERE\n")
+    header = ("#ifndef NET_H\n#define NET_H\nint n;\n#endif\n#ifndef SET_ELSEWHERE\nint m;\n#endif\n"
+              "#define SET_HERE\n#ifndef SET_HERE\nint k;\n#endif\n")
+    summary_path, summary = _capture_two_builds(
+        root, {"src/net.cpp": text, "src/net.h": header}, {"scope-cpp": "-DSERVER_BUILD=1"})
+
+    lines = {name: ("src/Net.cpp", line, line) for name, line in (("both", 1), ("server", 3), ("client", 5), ("open", 8))}
+    found = IndexEvidenceView(root).build_presence((*lines.values(), ("src/unused.cpp", 1, 1), ("docs/a.md", 1, 1)))
+    assert set(found) == set(lines.values()), "no build read the other files"
+    assert found[lines["both"]].contained == ("scope-cpp", "scope-two")
+    assert (found[lines["server"]].contained, found[lines["server"]].excluded) == (("scope-cpp",), ("scope-two",))
+    assert (found[lines["client"]].contained, found[lines["client"]].excluded) == (("scope-two",), ("scope-cpp",))
+    assert set(found[lines["open"]].unknown) == {"scope-cpp", "scope-two"} and not found[lines["open"]].contained
+
+    # A guard only this file defines lets the first read in; a macro set before or elsewhere stays open.
+    guarded, elsewhere, earlier = (("src/net.h", line, line) for line in (3, 6, 10))
+    found = IndexEvidenceView(root).build_presence((guarded, elsewhere, earlier))
+    assert found[guarded].contained == ("scope-cpp", "scope-two")
+    assert not found[elsewhere].contained and not found[earlier].contained
+
+    # Compiler logs that are not all there prove nothing about either build.
+    summary[0]["source_coverage"]["extraction"]["logs_read"] = 2
+    atomic_json(summary_path, {"scopes": summary})
+    partial = IndexEvidenceView(root).build_presence(tuple(lines.values()))
+    assert set(partial[lines["server"]].unknown) == {"scope-cpp"} and partial[lines["server"]].excluded == ("scope-two",)
+
+
+def test_a_command_line_value_that_names_a_header_macro_is_followed(tmp_path: Path) -> None:
+    text = "#include \"net.h\"\n#if TARGET_KIND != KIND_FIRST\nint second();\n#endif\n"
+    header = "#define KIND_FIRST 0\n#define KIND_SECOND 1\n"
+    root = _captured_run(tmp_path)
+    _capture_two_builds(root, {"src/net.cpp": text, "src/net.h": header}, {
+        "scope-cpp": "-DTARGET_KIND=KIND_SECOND", "scope-two": "-DTARGET_KIND=KIND_FIRST"})
+    (found,) = IndexEvidenceView(root).build_presence((("src/Net.cpp", 3, 3),)).values()
+    # The header may be read after the test, where the name still counts as 0: open, never left out.
+    assert found.excluded == ("scope-two",) and set(found.unknown) == {"scope-cpp"}
+
+
+def test_a_file_a_build_read_outside_its_scope_is_no_proof_of_absence(tmp_path: Path) -> None:
+    text = "#ifdef SERVER_BUILD\nint served();\n#endif\n"
+    held = {"src/net.cpp": "int n;\n", "src/net.h": text}
+    root = _captured_run(tmp_path)
+    _capture_two_builds(root, held, {"scope-two": "-DSERVER_BUILD"}, not_planned={"scope-two": ("src/net.h",)})
+    at = ("src/net.h", 2, 2)
+    found = IndexEvidenceView(root).build_presence((at,))[at]
+    assert found.contained == ("scope-two",) and found.excluded == ("scope-cpp",)
+
+
+@pytest.mark.parametrize("damage", ["archive", "command"])
+def test_build_records_that_cannot_be_read_settle_nothing_and_do_not_stop_the_job(tmp_path: Path, monkeypatch, damage: str,
+                                                                                  ) -> None:
+    from appsec_review.jobs.job_codeql_analysis import source_coverage
+
+    root = _captured_run(tmp_path)
+    _capture_two_builds(root, {"src/net.cpp": "int n;\n", "src/net.h": "int h;\n"}, {})
+    if damage == "archive":
+        monkeypatch.setattr(source_coverage, "_CONTENT_FILE_BYTES", 3)
+    else:
+        def refuse(line: str) -> list[str]:
+            raise ValueError("No closing quotation")
+        monkeypatch.setattr("appsec_review.jobs.job_owasp_control_assessment.recorded_builds.split_windows", refuse)
+    at = ("src/Net.cpp", 1, 1)
+    found = IndexEvidenceView(root).build_presence((at,))[at]
+    assert dict(found.unknown) == dict.fromkeys(("scope-cpp", "scope-two"), "the build's compiler records cannot be used")
+
+
+def test_a_capture_no_scope_read_leaves_its_build_open_and_one_of_another_language_does_not(tmp_path: Path) -> None:
+    root = _captured_run(tmp_path)
+    _capture_two_builds(root, {"src/net.cpp": "#if 0\nint n;\n#endif\n", "src/net.h": "int h;\n"}, {})
+    receipts = next((root / "jobs" / BUILD_JOB).rglob("accepted-language-builds.json"))
+    rows = json.loads(receipts.read_text())["receipts"]
+    atomic_json(receipts, {"receipts": [*rows, *(
+        {"build_unit_id": f"script_{language}", "captured_codeql_database": {"id": language, "language": language}}
+        for language in ("cpp", "java"))]})
+    at = ("src/Net.cpp", 2, 2)
+    found = IndexEvidenceView(root).build_presence((at,))[at]
+    assert found.excluded == ("scope-cpp", "scope-two") and set(found.unknown) == {"script_cpp"}
+
+
+def test_build_projects_are_read_from_the_accepted_catalog_document(tmp_path: Path) -> None:
+    root = tmp_path / "run"
+    documents = _publish_instance(root, "job_target_catalog", "default") / "catalog_documents"
+    documents.mkdir()
+    atomic_json(documents / "build-targets.json", {"targets": [
+        {"build_unit_id": "msbuild-1", "build_system": "msbuild", "build_points": [
+            {"kind": "project", "name": "Client", "evidence": "client/Client.vcxproj:1", "sources": ["client/a.cpp"]}]},
+        {"build_unit_id": "cmake-1", "build_system": "cmake", "build_points": [
+            {"kind": "project", "name": "Other", "sources": ["other/b.cpp"]}]}]})
+    view = IndexEvidenceView(root)
+    (project,) = view.build_projects()
+    assert (project.name, project.path, project.sources) == ("Client", "client/Client.vcxproj", ("client/a.cpp",))
+    assert view.resolves(cite_artifact(project.evidence, Basis.DECLARED, "structure.project_sources"))
+    assert IndexEvidenceView(_captured_run(tmp_path / "other")).build_projects() == ()
+
+
+def test_a_capture_that_differs_from_its_accepted_summary_lists_nothing_and_says_so(tmp_path: Path) -> None:
+    (build,) = IndexEvidenceView(_captured_run(tmp_path, held=3)).captured_builds()
+    assert (build.build_unit_id, build.scope_id, build.paths) == ("script_app", "scope-cpp", ())
+    assert build.problem == ("its CodeQL database lists 2 target files and 1 others, not the 3 and 1 the accepted "
+                             "summary recorded")
+
+
+def test_a_database_without_an_accepted_build_belongs_to_no_build(tmp_path: Path) -> None:
+    assert IndexEvidenceView(_captured_run(tmp_path, receipt=False)).captured_builds() == ()
+
+
+def test_entity_batches_page_through_every_shard_without_repeating_or_losing_a_record(tmp_path: Path) -> None:
+    run, _ = _graph_run(tmp_path, 7)
+    with admitted(run):
+        view = run.view()
+        batches = list(view.entity_batches(*GRAPH, "entry_point", batch=2))
+        whole = view.entities(*GRAPH, "entry_point", limit=100).records
+    assert max(map(len, batches)) == 2
+    read = [item for batch in batches for item in batch]
+    assert len(read) == 7 and sorted(read, key=lambda item: item.entity_id) == list(whole)
+
+
+@pytest.mark.parametrize("stored,wanted,found", [
+    ("C", ("c",), True), ("C++", ("cpp",), True), ("C/C++", ("c", "cpp"), True), ("Python", ("python",), True),
+    ("Python", ("c", "cpp"), False), ("C/C++", ("python",), False)])
+def test_call_search_matches_the_language_names_the_index_stores(
+        tmp_path: Path, stored: str, wanted: tuple[str, ...], found: bool) -> None:
+    run = Run(tmp_path)
+    node = call("one", "recv", 3)
+    node = replace(node, payload={**node.payload, "language": stored})
+    run.accept(SYNTAX[0], [run.shard(SYNTAX[0], "analysis", "default", [node])])
+    with admitted(run):
+        assert bool(run.view().search_calls("recv", limit=5, languages=wanted).records) is found
+
+
+def test_an_input_relation_to_an_entity_no_input_holds_fails_at_load_and_names_the_cause(tmp_path: Path) -> None:
+    run = Run(tmp_path)
+    finding = entity(EntityKind.TOOL_OBSERVATION, "finding")
+    tag = entity(EntityKind.TAG_ASSIGNMENT, "tag")
+    tagged = RelationRecord(RelationKind.SUPPORTS, finding.identity.value, tag.identity.value, True, 1.0, None, {})
+    tags = run.shard("job_security_tagging", "tags", "default", [tag], [tagged])
+    findings = run.shard("job_artifact_security_analysis", "observations", "artifact-security", [finding])
+
+    def load(name: str, *shards: IndexIdentity) -> None:
+        manifest = run.root / f"{name}.json"
+        write_manifest(manifest, run_id=run.root.name, target_snapshot=SNAPSHOT, target_root=tmp_path / "target",
+                       indexes=shards)
+        verify_upstream_relations(SimpleNamespace(job=SimpleNamespace(
+            run_root=run.root, input_manifest_path=manifest, input_manifest_sha256=file_sha256(manifest))))
+
+    with pytest.raises(ValueError, match="none of this job's inputs .*relation closure mismatch.*missing from CONSUMES"):
+        load("without", tags)
+    load("with", tags, findings)

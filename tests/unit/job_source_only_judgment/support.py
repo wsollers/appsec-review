@@ -8,7 +8,6 @@ from datetime import datetime, timezone
 import hashlib
 import json
 from pathlib import Path
-import shutil
 from threading import Lock
 from types import MappingProxyType
 from typing import Any
@@ -110,13 +109,8 @@ def publish(run_root: Path, job_id: str, files: Mapping[str, Any]) -> Path:
 class Runs:
     """Builds runs under one temporary directory and executes the job in them."""
 
-    def __init__(self, tmp_path: Path, *, profile_text: str = "", **settings: Any) -> None:
-        source, profile = ROOT / "appsec-review.toml", None
-        if profile_text:
-            (tmp_path / "configuration/profiles").mkdir(parents=True)
-            source, profile = Path(shutil.copy(source, tmp_path / "configuration")), "prod"
-            (tmp_path / "configuration/profiles/prod.toml").write_text(profile_text, encoding="utf-8")
-        base = load_config(source, profile=profile)
+    def __init__(self, tmp_path: Path, **settings: Any) -> None:
+        base = load_config(ROOT / "appsec-review.toml")
         mine = base.jobs[JOB]
         changed = {**mine.settings, "retry": {"max_attempts": 2, "backoff_seconds": [0]}, **settings}
         self.config = replace(

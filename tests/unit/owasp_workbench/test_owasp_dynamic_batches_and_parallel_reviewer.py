@@ -5,6 +5,8 @@ from copy import deepcopy
 from dataclasses import replace
 from hashlib import sha256
 import json
+import multiprocessing
+import os
 from pathlib import Path
 import sqlite3
 import threading
@@ -19,6 +21,7 @@ from appsec_review.config import load_config
 from appsec_review.inference import ModelResult
 from appsec_review.jobs.artifacts import OWASP_CONTROL_GAPS, OWASP_DOCUMENTS, OWASP_MODEL_RECEIPTS, OWASP_WORKBENCH
 from appsec_review.jobs.job_owasp_control_assessment import job as owasp_job
+from appsec_review.jobs.job_owasp_control_assessment import sharing as owasp_sharing
 from appsec_review.observability.events import EventLog, PipelineLog
 from appsec_review.owasp_workbench import (
     build_applicability,
@@ -247,7 +250,7 @@ def _prepare_batches_and_context(
     reviewer_key = settings["reviewer_profile"]
     settings["models"] = {
         **dict(settings["models"]),
-        reviewer_key: {**dict(settings["models"][reviewer_key]), "provider": "openai-compatible", "enabled": True, "retries": 0, "timeout_seconds": 10},
+        reviewer_key: {**dict(settings["models"][reviewer_key]), "provider": "openai-compatible", "model": "claude-sonnet-5-5", "enabled": True, "retries": 0, "timeout_seconds": 10},
     }
     job_cfg = replace(base_job_cfg, settings=settings)
 
@@ -889,6 +892,92 @@ def test_concurrent_cells_and_dagster_spool_work_stealing_evaluate_each_batch_on
             expected_ids = [batches[pos]["batch_id"] for pos in range(12) if pos % 4 == cell_idx]
             actual_ids = [b["batch_id"] for b in cell_outputs[f"validation.{cell}"]["batch_results"]]
             assert actual_ids == expected_ids
+
+
+def _run_cells(ctx: JobContext, outputs: Mapping[str, Any], infer: Any, cells: Any, *, max_workers: int | None) -> dict[str, Any]:
+    """Run each validation cell in its own process, as Dagster does; the result by cell, or its exit code."""
+    fork = multiprocessing.get_context("fork")
+    results = ctx.run_root / "cell-results"
+    results.mkdir(exist_ok=True)
+
+    def cell_process(cell: str) -> None:
+        built = owasp_job.build_job(infer=infer, max_workers=max_workers)
+        handler = next(unit.handler for unit in built.units if unit.unit_id == f"validation.{cell}")
+        atomic_json(results / f"{cell}.json", handler(_make_unit(ctx, f"validation.{cell}", outputs)))
+
+    processes = {cell: fork.Process(target=cell_process, args=(cell,)) for cell in cells}
+    for process in processes.values():
+        process.start()
+    for process in processes.values():
+        process.join(timeout=8)
+        assert process.exitcode is not None
+    return {cell: json.loads((results / f"{cell}.json").read_bytes()) if process.exitcode == 0 else process.exitcode
+            for cell, process in processes.items()}
+
+
+def _logged_infer(log: Path, *, delay: float, die_on: str | None = None) -> Any:
+    def infer(request: Any, **_kwargs: Any) -> ModelResult:
+        batch_id = str(request.cell_id).split(":")[1]
+        if request.role == "control_assessor":
+            with log.open("a", encoding="ascii") as stream:
+                stream.write(f"{os.getpid()} {batch_id}\n")
+            if batch_id == die_on and log.with_suffix(".died").exists() is False:
+                log.with_suffix(".died").touch()
+                os._exit(9)
+            time.sleep(delay)
+        return _build_turn_response(request, outcome_by_batch={})
+    return infer
+
+
+def _without_durations(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {key: _without_durations(item) for key, item in value.items() if key != "duration_ms"}
+    return [_without_durations(item) for item in value] if isinstance(value, list) else value
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="cells run in forked processes")
+def test_cell_processes_share_the_batches_and_give_the_same_results(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    results, logs = {}, {}
+    for name, max_workers in (("one", 6), ("several", None)):
+        run_root = tmp_path / name
+        ctx, outputs, _batches, boundary = _prepare_batches_and_context(
+            monkeypatch, run_root, batch_count=12, orchestration={"system": "dagster"}, compact_guidance=True)
+        monkeypatch.setattr(owasp_job, "_resolver", lambda _u, _r=boundary.resolver: _r)
+        monkeypatch.setattr(owasp_sharing.Team, "open_batches", lambda self: 1 if max_workers is None else 24)
+        results[name] = _run_cells(
+            ctx, outputs, _logged_infer(run_root / "calls", delay=0.1), owasp_job.CELLS, max_workers=max_workers)
+        logs[name] = [line.split() for line in (run_root / "calls").read_text().splitlines()]
+        assert sorted(batch for _pid, batch in logs[name]) == [f"batch-{pos:02d}" for pos in range(12)]
+        spool = ctx.attempt_root / "metadata" / "validation-spool"
+        assert not [*spool.rglob("*.claim*"), *spool.rglob("leader*.lock*"), *spool.rglob("*.tmp-*")]
+    # A fixed number of parts keeps the work in one process.
+    assert len({pid for pid, _batch in logs["one"]}) == 1
+    assert len({pid for pid, _batch in logs["several"]}) > 1
+    assert _without_durations(results["several"]) == _without_durations(results["one"])
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="cells run in forked processes")
+def test_the_batches_of_a_cell_that_dies_are_done_by_the_others(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ctx, outputs, batches, boundary = _prepare_batches_and_context(
+        monkeypatch, tmp_path / "run", batch_count=12, orchestration={"system": "dagster"}, compact_guidance=True)
+    monkeypatch.setattr(owasp_job, "_resolver", lambda _u: boundary.resolver)
+    monkeypatch.setattr(owasp_sharing.Team, "open_batches", lambda self: 1)
+    log = tmp_path / "calls"
+    infer = _logged_infer(log, delay=0.05, die_on="batch-05")
+    results = _run_cells(ctx, outputs, infer, owasp_job.CELLS, max_workers=None)
+    dead = [cell for cell, result in results.items() if result == 9]
+    assert len(dead) == 1
+    calls = [line.split()[1] for line in log.read_text().splitlines()]
+    assert calls.count("batch-05") == 2 and len(calls) == 13 and len(set(calls)) == 12
+
+    results |= _run_cells(ctx, outputs, infer, dead, max_workers=None)
+    assert len(log.read_text().splitlines()) == 13  # The new try of the cell finds every batch done.
+    assert [[item["batch_id"] for item in results[cell]["batch_results"]] for cell in owasp_job.CELLS] == [
+        [batches[pos]["batch_id"] for pos in range(index, 12, 4)] for index in range(4)]
 
 
 def test_verify_results_direct_api_ineligible_passthrough_and_error_propagation() -> None:

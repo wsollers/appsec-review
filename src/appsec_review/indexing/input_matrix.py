@@ -17,14 +17,12 @@ from __future__ import annotations
 from typing import Any, Iterable, Mapping
 
 
-# Standalone reporting and formalization jobs run asynchronously without blocking
-# ``job_review_data_indexing``. Declaration history is a leaf, not a reporting dependency.
+# Standalone visual reporting jobs that depend only on pre-indexing producers and run
+# asynchronously alongside midstream indexing, package assembly, and Hunt Club without blocking
+# ``job_review_data_indexing`` (rejoining downstream at reporting).
 ASYNC_NON_INDEXED_JOBS: frozenset[str] = frozenset({
     "job_threat_model_report",
     "job_lean_formalization",
-    "job_lean_history",
-    "job_lean_model_generation",
-    "job_lean_correspondence",
 })
 
 
@@ -82,8 +80,6 @@ INPUT_SOURCES: tuple[tuple[str, tuple[str, ...], str, tuple[str, ...], tuple[str
      ("query_observations", "query_precomputed", "coverage")),
     ("cbmc_bounded_analysis", ("job_cbmc_analysis",), "current", ("review_package",),
      ("find", "search", "coverage")),
-    ("esbmc_bounded_analysis", ("job_esbmc_analysis",), "current", ("review_package",),
-     ("find", "search", "coverage")),
     ("clangd_symbols", ("job_cpp_symbol_index",), "current", ("symbol_links",), ("core", "query_precomputed")),
     ("debug_symbols", ("job_debug_symbol_indexing",), "current", (), ("query_debug_symbols", "coverage")),
     # Ghidra pseudo-C, call neighbourhoods, imports and strings of configured third-party binaries.
@@ -110,6 +106,8 @@ INPUT_SOURCES: tuple[tuple[str, tuple[str, ...], str, tuple[str, ...], tuple[str
      ("query_artifacts", "query_observations", "query_precomputed")),
     ("dependency_vulnerability_matches", ("job_evidence_collection",), "current",
      ("dependency_advisories", "scanner_correlation"), ("query_observations", "query_artifacts", "query_precomputed")),
+    ("library_reachability", ("job_library_reachability",), "current", ("dependency_advisories",),
+     ("query_observations", "query_precomputed")),
     ("dependency_scorecards", ("job_dependency_intelligence",), "current",
      ("review_package", "hotspot_context"), ("query_artifacts", "query_precomputed", "coverage")),
     ("configuration_scans", ("job_evidence_collection",), "current",
@@ -167,16 +165,8 @@ INPUT_SOURCES: tuple[tuple[str, tuple[str, ...], str, tuple[str, ...], tuple[str
     # Verdicts reached from the source alone. Reports and metrics read them; no agent may.
     ("source_only_judgment", ("job_source_only_judgment",), "protected", (), ("coverage",)),
     ("lean_formalization", ("job_lean_formalization",), "artifact_only", (), ("coverage",)),
-    ("lean_history", ("job_lean_history",), "artifact_only", (), ("coverage",)),
-    ("lean_model_generation", ("job_lean_model_generation",), "artifact_only", (), ("coverage",)),
-    ("lean_correspondence", ("job_lean_correspondence",), "artifact_only", (), ("coverage",)),
     ("lean_finding_verification", ("job_lean_finding_verification",), "artifact_only", (), ("coverage",)),
-    ("lean_claim_intake", ("job_lean_claim_intake",), "artifact_only", (), ("coverage",)),
-    ("lean_proposition_freeze", ("job_lean_proposition_freeze",), "artifact_only", (), ("coverage",)),
-    ("lean_statement_check", ("job_lean_statement_check",), "artifact_only", (), ("coverage",)),
-    ("lean_fact_proof", ("job_lean_fact_proof",), "artifact_only", (), ("coverage",)),
-    ("lean_determination", ("job_lean_determination",), "artifact_only", (), ("coverage",)),
-    ("lean_round_record", ("job_lean_round_record",), "artifact_only", (), ("coverage",)),
+    ("results_repository_push", ("job_results_repository_push",), "artifact_only", (), ("coverage",)),
 )
 
 def downstream_consumers(producer: str = "job_inference_security_review") -> tuple[tuple[str, tuple[str, ...]], ...]:

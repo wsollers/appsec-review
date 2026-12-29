@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "code intelligence"
 status: "current"
 jobs: ["job_cpp_symbol_index"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 
 # job_cpp_symbol_index — Visual Architecture & Dataflow Dossier
@@ -21,7 +21,7 @@ last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 | **Steps / Tasks** | 3 steps / 3 tasks (max workers: `2`) |
 | **Accepted Inputs** | 18 artifacts (11 required, 7 optional) from 3 upstream producer(s) |
 | **Published Datasets** | 4 datasets (2 indexed, 2 artifact-only) |
-| **Downstream Consumers** | 14 job(s) consume sealed `current/out/` artifacts |
+| **Downstream Consumers** | 15 job(s) consume sealed `current/out/` artifacts |
 | **Retrieval Indexes / MCP** | `analysis` / `coverage`, `find`, `query_dataset_inventory`, `query_precomputed`, `trace` |
 | **Bound Tools** | Container: None · Internal: None |
 | **Model / Guidance** | None (deterministic / non-LLM) |
@@ -73,7 +73,7 @@ flowchart LR
     DN9["job_remediation_planning<br/>2 artifact(s)"]:::down
     DN10["job_review_data_indexing<br/>4 artifact(s)"]:::down
     DN11["job_review_package_assembly<br/>2 artifact(s)"]:::down
-    DN_MORE["+2 more downstream jobs"]:::down
+    DN_MORE["+3 more downstream jobs"]:::down
   end
   UP0 --> ENGINE
   UP1 --> ENGINE
@@ -174,7 +174,7 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W0 | `load.accepted_cpp` | **DET** | `1` / `application` | _none (entry)_ | In-process / undeclared (`T-147`) · [`job.py#L940`](../../../src/appsec_review/jobs/job_cpp_symbol_index/job.py#L940) |
+| W0 | `load.accepted_cpp` | **DET** | `1` / `application` | _none (entry)_ | In-process / undeclared (`T-147`) · [`job.py#L941`](../../../src/appsec_review/jobs/job_cpp_symbol_index/job.py#L941) |
 
 ### Step 2: `index` (1 task)
 
@@ -201,7 +201,8 @@ flowchart LR
    definition. Map zero-based UTF-16 positions to half-open byte spans in the same bytes whose
    accepted hash was verified, preserving CRLF and non-ASCII text. Reject out-of-range, reversed,
    mid-surrogate and clangd packed-position overflow coordinates with a source-location gap;
-   they are not external symbols. An absent end remains a point, not a whole-file span.
+   they are not external symbols. On a line with invalid UTF-8, positions resolve only up to the first
+   invalid byte; later ones are gaps. An absent end remains a point, not a whole-file span.
    Count external-only
    symbols separately; admit symbols `first_party` first under `max_symbols_per_scope` using the
    frozen disposition table (`config/first_party.py`), recording `symbols_by_disposition` and
@@ -232,7 +233,7 @@ Disposition resolution preserves the typed symbol-index bounds.
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W1 | `index.scopes` | **INDEX** | `1` / `application` | `load.accepted_cpp` | In-process / undeclared (`T-147`) · [`job.py#L949`](../../../src/appsec_review/jobs/job_cpp_symbol_index/job.py#L949) |
+| W1 | `index.scopes` | **INDEX** | `1` / `application` | `load.accepted_cpp` | In-process / undeclared (`T-147`) · [`job.py#L950`](../../../src/appsec_review/jobs/job_cpp_symbol_index/job.py#L950) |
 
 ### Step 3: `acceptance` (1 task)
 
@@ -251,7 +252,7 @@ Disposition resolution preserves the typed symbol-index bounds.
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W2 | `acceptance.publish_handoff` | **SEAL** | `1` / `application` | `load.accepted_cpp`, `index.scopes` | In-process / undeclared (`T-147`) · [`job.py#L965`](../../../src/appsec_review/jobs/job_cpp_symbol_index/job.py#L965) |
+| W2 | `acceptance.publish_handoff` | **SEAL** | `1` / `application` | `load.accepted_cpp`, `index.scopes` | In-process / undeclared (`T-147`) · [`job.py#L966`](../../../src/appsec_review/jobs/job_cpp_symbol_index/job.py#L966) |
 
 ---
 

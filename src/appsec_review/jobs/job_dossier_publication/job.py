@@ -52,10 +52,10 @@ from appsec_review.reporting.dossiers import DossierLimits, audit_relation_ids, 
 from appsec_review.reporting.dossier_render import render_dossier
 from appsec_review.reporting.dossier_receipts import verify_additional_formats
 from appsec_review.review.models import IntegrityError
-from appsec_review.runtime import Job, Unit, UnitContext, UnitExecutor
+from appsec_review.runtime import Job, Unit, UnitContext, UnitExecutor, host_sizing
+from appsec_review.runtime.capacity import CapacityExecutor
 from appsec_review.runtime.contracts import DispatchClass, TargetAccess
 from appsec_review.storage import atomic_json
-from appsec_review.storage.shared import PublicationThreadPoolExecutor
 from .inputs import bound_json, exact_patch, finding_binding, load_inputs, verify_snapshot
 from .settings import DossierPublicationSettings
 
@@ -562,8 +562,9 @@ def build_job(*, repository_root: Path | None = None, review_loader: Callable[..
         if len(prepared_dossiers) <= 1 or max_workers == 1:
             outcomes = (_render_entry(entry) for entry in prepared_dossiers)
         else:
-            worker_count = min(max_workers, len(prepared_dossiers))
-            with PublicationThreadPoolExecutor(max_workers=worker_count, thread_name_prefix="dossier-render") as pool:
+            size = host_sizing.slots("dossier-pdf", host_sizing.TOOL_CONTAINERS, fixed=max_workers,
+                                     ceiling=max_workers)
+            with CapacityExecutor(size, thread_name_prefix="dossier-render") as pool:
                 futures = [pool.submit(_render_entry, entry) for entry in prepared_dossiers]
                 outcomes = [future.result() for future in futures]
         for (kind, key, _name, model, source_count), (item, error, duration_ms) in zip(

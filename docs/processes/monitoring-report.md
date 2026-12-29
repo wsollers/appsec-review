@@ -4,7 +4,7 @@ kind: "process"
 subsystem: "reporting and metrics"
 status: "current"
 jobs: []
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # Review monitoring and job-output reports
 
@@ -112,19 +112,19 @@ the monitor).
 That chat follows newly terminal jobs in the exact dispatch and audits accepted publications,
 not files still being written. Failed/rejected attempts may supply diagnostic evidence, not
 accepted output. Discover completions at least every five minutes; process each new
-`(application, dispatch, job, attempt, handoff hash)` once and retain a durable cursor/report index.
+`(application, dispatch, job, instance, attempt)` once and retain a durable cursor/report index.
 Never redispatch jobs merely to inspect their output.
 
 For each job, reconcile:
 
-1. **Inputs:** declared contract versus admitted/supplied handoffs, configuration/source/target
+1. **Inputs:** declared contract versus the supplied upstream attempts, configuration/source/target
    identities, and actual read receipts. Keep availability, supply, read, and citation separate.
-2. **Files and accounting:** committed publication marker and referenced hashes, schemas, actual
+2. **Files and accounting:** the `current` link, `status.json` and `out/` of the job, schemas, actual
    files, row counts, partitions, duplicates, missing outputs, and meaningful consumer links.
    A successful rendering task is not proof of a PDF: inspect its receipt and actual PDF.
 3. **Meaning and physical payload invariants:** compare outputs with evidence independent of the
-   producer (target source, raw tool results, or independent counts). Checking `handoff.json`
-   hashes, receipt JSONs, aggregate counts, or `COMPLETED_WITH_GAPS` status never establishes
+   producer (target source, raw tool results, or independent counts). Checking `status.json`,
+   file hashes, receipt JSONs, aggregate counts, or `COMPLETED_WITH_GAPS` status never establishes
    usefulness. For compiled and indexed stages, directly inspect binary section headers (`readelf -S`
    `.debug_*` / `-g` flags in `compile_commands.json`), real build targets versus configure-probe
    artifacts (`CMakeScratch`/`CompilerId`), first-party file and function-body coverage inside

@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "review inference and guidance"
 status: "current"
 jobs: ["job_owasp_control_assessment"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # Operating the OWASP control-assessment stage
 
@@ -41,8 +41,9 @@ from the accepted `tags` index, derives the component roles from them (the contr
 from the chapter role map, since the ingested catalogs carry none), and gates applicability on
 the class. A component that is not `target:web-api` gets every selected ASVS control as
 `not_applicable` with the target-class citation, except that `target:network-service` (a non-HTTP
-listener) admits the transport-agnostic ASVS 5.0 chapters V1, V2, V5, V7 and V16 (ledger verdict
-`partially_applicable`, rows carry `admitted_chapters`); one that is not `target:mobile` is
+listener) admits the transport-agnostic ASVS 5.0 chapters V1, V2, V5 to V8, V11, V12 and V16 (ledger verdict
+`partially_applicable`, rows carry `admitted_chapters`) and reports the chapters that could apply but have no
+question for it (V9, V13 to V15) as `unsupported_missing_evidence`; one that is not `target:mobile` is
 `not_applicable` for MASVS; such a component produces no batch, no `OWASP_WORKER_STARTED` event and
 no `control_evidence` fact, and the job ends `SUCCEEDED` with a not-applicable ledger when the
 pinned catalogs report no gap of their own. This is implemented: `classify_components` reads the
@@ -55,7 +56,8 @@ component whose accepted sources no recogniser reads (Python and C/C++ are read;
 admitted row, an admitted control with no procedure for the component's languages is
 `unsupported_missing_evidence` naming the missing recogniser ("no C/C++ recogniser for this
 control"), and a component without a `target:*` tag is `cannot_determine` for every control and
-is not dispatched; when the tag cap dropped a target or facet record the reason is "target class
+is not dispatched, unless its records show that it receives data over a network: then it is asked what a network
+service is asked; when the tag cap dropped a target or facet record the reason is "target class
 not read: routing cap omitted tag records" and the component carries a gap. Review data indexing
 projects only attempted or reused, subject-bound assessments into `control_evidence`.
 `not_applicable`, `cannot_determine`, `unsupported_missing_evidence`, unassessed and subjectless rows
@@ -67,7 +69,8 @@ The handoff's `gaps` are missing coverage (catalog and result gaps); the method 
 under `limitations`; `coverage_disposition` is `partial` while any row is unresolved and
 `complete` otherwise. `selection.json` records a `reasons` list per family.
 Unit control outputs use `ProducerStatus` and strict `appsec-review/producer-gap/1` records,
-including the publication receipt's complete gap list. Domain rows and the workbench result
+including the publication receipt's complete gap list. Each record names its component and controls in
+`scope_id` and is written once; a pending review is a gap only if the review never answered. Domain rows and the workbench result
 artifact retain their descriptive gap text; those payloads are not additional control records.
 
 Direct CLI `start`, `resume` and `plan-resume` also select security tagging and OWASP after
@@ -103,8 +106,8 @@ synthetic integration exercise, visibly qualification-only, with no production-e
 ### Assessment flow
 
 The default `review_flow = "staged"` gives **each role its own** four model turns per
-dispatched part. The assessor's work products, reads and conclusion never seed the
-independent reviewer's context.
+dispatched part. The assessor's work products and conclusion never seed the independent
+reviewer's context; the source it looked up does, as plain evidence.
 
 | Stage | Public work product |
 |---|---|
@@ -128,14 +131,27 @@ row and obligation can be used. The application restores publication metadata fr
 the delivered record before recording the final proposal, without another read.
 The run, snapshot, component, build, source, locator (including custody) and content
 must still match. The resolver and subject checks still apply before acceptance.
+A request for source at conclusion gets one more turn that asks for the verdicts. If that fails too, the
+assessor's part ends as `round_limit` and the batch as `incomplete`.
 
-Only elaboration can request expansion; `[]` uses supplied evidence alone. A nonempty
+Only elaboration can request expansion; `[]` uses supplied evidence alone. When an assessment
+calls source missing that the request may read, the application gathers it and asks for the assessment
+once more, so a part has at most five model turns. If that fails, it concludes from the first one. A nonempty
 batch obeys the configured request, remaining-query and source bounds. Invalid work
 products retry the same stage within the configured retry policy; exhaustion leaves a
 gap, not a conclusion. Inspect `parts[].stage_receipt` on a completed or reused role
 part for the ordered `stage_products` and final proposal; a failed staged dispatch
 retains its completed products on the part. Neither a plan nor an intermediate outcome
 is a verified control result.
+
+Reads are fitted to the model's input limit. A file that is too long is given as the lines the questions are
+about, not as its first lines. If a turn asks for more than fits, the answers are shortened to whole
+lines or left out, and the model is told which. In the direct flow it can ask again; the staged flow has one read
+batch, and one more for source that an assessment calls missing. Source that was asked for and left out for lack of room is a limitation on the affected obligations, and
+`parts[].unread_sources` counts it. Chosen lines of a long file are a separate limitation and are not counted. In `pipeline.jsonl`, such an `OWASP_RETRIEVAL_COMPLETED` event has
+`returned` (`chosen_lines`, `shortened` or `not_returned`) and the lines given: `chosen_lines` (a list of ranges)
+or, for a shortened read, `returned_lines`. If you see many of these,
+use a model with a larger `max_input_tokens`, or lower `max_source_lines`.
 
 For comparison, set `review_flow = "direct"` in the OWASP settings of the base config or
 a selected model profile. This uses the prior retrieve/final loop for **both** roles.
@@ -149,8 +165,8 @@ The closed typed settings parser rejects missing required keys, unknown keys and
 values. `max_discovery_files`, `max_discovery_bytes`, `max_tag_records`,
 `min_requests_per_turn`, `max_requests_per_turn`, `max_text_chars`, `max_list_items`,
 `max_citations`, `max_hypotheses`, `max_obligations_per_batch`,
-`high_reasoning_tokens_per_subject`, `standard_tokens_per_subject`, and
-`source_dispositions` are optional and receive their typed defaults (`min_requests_per_turn`
+`high_reasoning_tokens_per_subject`, `standard_tokens_per_subject`, `max_assessor_rounds`,
+`cannot_verify_review_share`, `first_pass_profile`, `control_groups` and `source_dispositions` are optional and receive their typed defaults (`min_requests_per_turn`
 and `max_requests_per_turn` inherit from `[turn_limits]` when omitted from the job section).
 
 | Key | Default | Allowed | Meaning |
@@ -165,19 +181,23 @@ and `max_requests_per_turn` inherit from `[turn_limits]` when omitted from the j
 | `max_components_per_batch` | 5 | 1–16 | Distinct components per batch |
 | `max_components` | 10000 | 1–100000 | Components accepted for tag-based classification |
 | `max_discovery_files` | 100000 | 1–1000000 | Candidate accepted source files per component; omission counts remain explicit |
-| `max_discovery_bytes` | 8388608 | 1–16777216 | Total accepted source bytes inspected per component |
+| `max_discovery_bytes` | 8388608 | 1–67108864 | Accepted source bytes inspected per component, not counting the files that a recorded build compiled: those are always read |
 | `max_evidence_per_component` | 60 (`400` in `copilot-prod-hybrid`) | 1–1000 | Accepted evidence, tag-record and priority/graph context bounds per component; a dropped component-level target/facet record is a gap |
 | `max_tag_records` | 500000 | 1–5000000 | `tag_assignment` rows read from the `tags` index for classification; reaching it is a gap |
 | `max_source_lines` | 120 (`800` in `copilot-prod-hybrid`) | 1–2000 | Source materialization cap, recorded in publication `assessment_bounds` |
 | `max_subjects_per_control` | 8 (`32` in `copilot-prod-hybrid`) | 1–64 | Named proof subjects per control |
-| (derived) package evidence budget | `model.max_input_tokens` × 4 ÷ 2 ÷ rows in the batch | bytes | Evidence excerpts carried per package; obligations' own records first, the rest through expansion |
-| `max_batches` | 10000 | 1–100000 | Admitted validation batches (dispatched via dynamic `deque` work-stealing across `validation.cell_01..cell_04` with parallel request-part execution, `gpt-6.3-astra` timeout rescue on Gemini batches, opposing-polarity dissent gating, and `6` parallel `independent_review` workers); excluded work remains gaps |
+| (derived) package evidence budget | `model.max_input_tokens` × 4 ÷ 2 ÷ rows in the batch | bytes | Linked caller/callee excerpts carried per package beside the records its questions cite, which are always carried; the rest through expansion |
+| `max_batches` | 10000 | 1–100000 | Admitted validation batches (dispatched via dynamic `deque` work-stealing across `validation.cell_01..cell_04` with parallel request-part execution, one more try of a timed-out or failed worker part with the reviewer profile's model when that is a different one, opposing-polarity dissent gating, and as many calls at once as the [shared capacity](job-tuning.md#pools-for-model-calls) allows). When fewer than the batches with questions, the [most valuable questions](job_owasp_control_assessment.md#validation) come first; among equals the next one is of the control chapter asked about least so far, then of the component asked about least, then the one with the most new controls. Which batches are admitted never changes what a batch asks. The rest stay `cannot_verify` / `not_dispatched` with a gap, also where they repeat a question of a batch left out |
 | `max_turns` | 4 | 4–16 staged assessment; 1–16 otherwise | Model-turn ceiling per role and part, excluding bounded same-turn retries |
+| `max_assessor_rounds` | 2 | 1?16 | Rounds the assessor of the direct flow gets for a part (an answer, or a request for more source); a repair or retry is not a round. The effective limit is the smaller of this and `max_turns`. The model is told how many rounds are left, and that the last one accepts only verdicts. A part that asks for source in its last round gets one more turn that asks for the verdicts. If it still gives none, it ends as `round_limit`: its rows stay `cannot_verify`, no other model is tried, the row gap says so and the batch ends as `incomplete` instead of `succeeded`. An answer that calls readable source missing gets one more round after the reading, also when it was the last one. No effect on the reviewer or on the staged flow, whose turns are its stages. A run resolved before this setting existed counts as 16 |
+| `cannot_verify_review_share` | 0.0 | 0?1 | Share of the obligations without a verdict (the assessor answered `cannot_verify` or gave no answer) that the independent reviewer answers too. `satisfied` and `not_satisfied` are always reviewed. The sample is drawn from the row and obligation identity, so it does not depend on order, batch or host. An obligation left out stays `cannot_verify`; the row gap, the `unreviewed_cannot_verify` batch metric and the published `coverage.unreviewed_cannot_verify_obligations` count them. A run resolved before this setting existed counts as 1 |
+| `first_pass_profile` | empty (off) | empty or a configured `models` key | A cheaper model that says first which questions have nothing the control applies to; those are recorded as not assessed and are not sent to the assessor. Any doubt or failure asks the assessor. The base configuration has no such profile: add `settings.models.quick` with the keys of `models.reviewer`. An enabled profile is checked by the preflight like every other one. `coverage.questions_set_aside_by_first_pass` counts what was set aside, and `worker.first_pass` of a batch names the questions and reasons. Its miss rate is unmeasured |
+| `control_groups` | every group `full` | `low` and `medium` list controls once; efforts `full`, `sample`, `model`, `off`; `sample_share` 0?1; `model_profile` empty or a configured `models` key | How much to spend by the worst result a failure of the control could realistically have. An unlisted control is `high`; a listed name that no catalogue has changes nothing. `sample` asks a fixed share of the questions, the same ones in every run and component, and always the V16.2.5 questions about a function that [passes a secret to a logging call](job_owasp_control_assessment.md#validation); those outside the share are listed in `coverage.questions_asked_beyond_sample` and must be left out when a rate is worked out from the share; `model` asks `model_profile` instead of the assessor, which takes over what that model cannot answer, and verdicts are still reviewed; `off` asks nothing. Questions that are not asked become `not assessed` gaps, are never satisfied, and are counted in `coverage.questions_left_out_by_control_group` and `coverage.questions_left_out_by_control` |
 | `max_queries` | 12 (`24` in `copilot-prod-hybrid`) | 1–100 | Model-requested retrieval budget per investigation |
 | `min_requests_per_turn` | 1 (`[turn_limits]`) | 1–100 (`<= max_requests_per_turn`) | Minimum retrieval requests required on a `retrieve` turn (clamped to `min(min_requests_per_turn, remaining_queries)` when remaining queries are smaller); disclosed in `contract`, `capability_limits`, and `Capability & Artifact Cards` |
 | `max_requests_per_turn` | 24 (`[turn_limits]`) | 1–100 (`>= min_requests_per_turn`) | Maximum retrieval requests accepted on a `retrieve` turn; disclosed in `contract`, `capability_limits`, `remaining_budget`, and `Capability & Artifact Cards` |
 | `max_text_chars` | 8000 | 1–65536 | Character limit per staged statement and validated final or retrieval text field, including identifiers; choose a value that fits the required IDs. Disclosed in `capability_limits` |
-| `max_list_items` | 40 | 1–200 | Maximum list items per final-turn array (`assumptions`, `limitations`, `evidence_requests`, `gaps`, `dissent`, `steps`, `preconditions`, `blocking_conditions`); disclosed in `capability_limits` |
+| `max_list_items` | 40 | 1–200 | Maximum list items per final-turn array (`assumptions`, `limitations`, `evidence_requests`, `gaps`, `dissent`, `steps`, `preconditions`); disclosed in `capability_limits` |
 | `max_citations` | 24 | 1–100 | Maximum citations per subject assessment or hypothesis; disclosed in `capability_limits` |
 | `max_hypotheses` | 8 | 1–32 | Maximum adverse finding hypotheses per control-component row; disclosed in `capability_limits` |
 | `max_obligations_per_batch` | 48 | 1–512 | Total subject obligations permitted per batch before splitting |
@@ -195,11 +215,15 @@ size check: oversized batches split, and oversized single rows trim bounded cont
 order while retaining subject/reference identities. Inspect each part's receipt, estimates,
 trim/non-dispatch gaps and independent turn/query budget, not just the original batch count.
 See [request assembly](../architecture/owasp-control-workbench.md) for the exact trimming order.
-During `batching.assemble`, `component_packages` (`limitations` and `routing_context`) are scoped per
-`component_id` so one component's discovery/tag omissions never leak into unrelated component rows in
+During `batching.assemble`, the `limitations` and `routing_context` of a component are kept with its own
+`component_id`, so one component's discovery/tag omissions never leak into unrelated component rows in
 the same batch. If cumulative conversation growth exceeds `max_input_tokens` on turn `>= 1` after an
 initial call succeeded, the worker records an `OWASP_MODEL_ATTEMPT` receipt (`input_budget`),
 appends the failed attempt, and records structured `row_gaps` rather than silently ending the loop.
+A request the provider refuses as too long splits the part, like a token-cap error. An answer that goes
+over the output cap but still passes validation is kept, and its attempt is marked `output_cap_salvaged`
+(event `OWASP_OUTPUT_CAP_SALVAGED`). When a model refused the request before a fallback model answered, the
+metrics count the refused calls too.
 Enabling assessment requires both selected
 profiles enabled; enabling qualification requires both disabled. Token estimates bound requests;
 provider output, time, turn and retrieval limits are enforced. No prompt may widen these bounds.
@@ -215,10 +239,8 @@ explicit separate operation in `owasp_workbench.acquisition`; ordinary jobs/test
 upstream data. No new live upstream revalidation is claimed by offline acceptance.
 
 Inventory completeness is not procedure coverage. The reviewed static procedures are the four
-**Python** ones (ASVS `V1.2.4`, `V6.2.1`, `V8.2.1`, `V8.3.1`) and nineteen **C/C++** ones for the
-chapters a network service admits (`V1.2.5`, `V1.3.3`, `V1.3.10`, `V1.4.1`, `V1.4.2`, `V1.4.3`,
-`V2.2.1`, `V5.3.2`, `V7.2.2`, `V7.2.3`, `V7.3.1`, `V7.3.2`, `V7.4.1`, `V16.2.1`, `V16.2.5`,
-`V16.3.4`, `V16.4.1`, `V16.5.1`, `V16.5.3`), each bound to one recogniser family whose subject is a
+**Python** ones (ASVS `V1.2.4`, `V6.2.1`, `V8.2.1`, `V8.3.1`) and the **C/C++** ones for the chapters a network
+service admits ([list by family](../architecture/owasp-control-workbench.md)), each bound to one recogniser family whose subject is a
 complete function with its entry and sink lines. Recognition is narrow and lexical; excerpts must be
 materially complete, parseable or scannable, and unredacted. A control without a procedure for the
 component's languages, an unsupported language and a scanner gap (macro bodies, K&R definitions,
@@ -228,19 +250,24 @@ results.
 
 ## Outputs and interpretation
 
+`coverage.repeated_questions` counts the questions that were not sent because another component holds the same
+function with the same evidence; its answer is recorded with both. `repeated_questions_without_an_answer` counts
+those whose answer never came: they are unresolved, not clean.
+
 Inspect these run-owned paths after a run:
 
 - `data/configuration/resolved.json` and configuration manifest: frozen global settings identity;
 - `data/guidance/<sha256>/`: exact hash-pinned worker/reviewer bundles;
-- `data/indexes/owasp/accepted.json`: accepted immutable shard manifest pointing to the winning
-  attempt's `<attempt_dir>/indexes/owasp_controls.sqlite`, mode, upstream identity and resolved
-  `assessment_bounds`;
-- `jobs/job_owasp_control_assessment/attempts/<attempt_id>/owasp/receipts/<semantic-key>.json`:
-  attempt-scoped model receipts (never shared across attempts);
-- the attempt's `artifacts/owasp-workbench/`: `standards-manifest.json`, `selection.json`,
+- `jobs/job_owasp_control_assessment/default/current/out/owasp_workbench/owasp_workbench.sqlite`: the
+  assessment database of the accepted attempt;
+- `out/owasp_model_receipts/*.json` of the same attempt: attempt-scoped model receipts (never shared
+  across attempts);
+- `out/owasp_documents/`: `standards-manifest.json`, `selection.json`,
   `component-classifications.json`, `target-class-ledger.json`, `applicability.json`,
   `validation-work.json`, `finding-packages.json`, `verified-results.json`,
-  `control-results.json` and `owasp-workbench-result.json`; and
+  `control-results.json`, `owasp-workbench-result.json` and `owasp-workbench-manifest.json` (mode,
+  upstream identity and resolved `assessment_bounds`);
+- `out/owasp_control_gaps/owasp-control-gaps.json`: the named gaps;
 - `data/logs/pipeline.jsonl`: task/worker lifecycle, correlated model attempts, reuse and expansion
   dispositions; and
 - `data/telemetry/summary.json`: regenerated by `appsec-review metrics --run-id <id>`, including
@@ -254,7 +281,12 @@ correlation fields and the newline. `metric_fields_omitted_count` counts unrepor
 metric fields; `retrieval.omitted_field_count` counts unreported fields within a retained retrieval
 map. Preview omission counts refer to whole entries; displayed evidence IDs are limited to 160
 characters. For full metrics, attempts and evidence references, read the same attempt's
-`steps/validation/tasks/<cell_id>/result.json`.
+`<cell_id>/validation/result.json`.
+
+The attempt's own `result.json` does not repeat the rows of the characterization, applicability,
+batching, validation, verification and join units. It names each unit's `result.json` with its
+SHA-256; read that file for the rows, and keep it with the attempt: a missing or changed one makes
+the accepted attempt unreadable.
 
 Reconcile catalog inventory, profile selection, applicability, dispatched rows, independently
 reviewed rows, unresolved rows and eligible leads as **different denominators**. Per-row dispatch
@@ -278,7 +310,8 @@ of a missing control. Dissent, assumptions, evidence requests and limitations mu
 High/Critical or ship-blocking hypotheses are still provisional.
 
 Review data indexing projects results into PRECOMPUTED `control_evidence`; eligible adverse
-hypotheses become provisional `owasp_control` leads and enter lead/hunt packages. Original refs,
+hypotheses, and failed obligations without one, become provisional `owasp_control` leads and enter
+lead/hunt packages; each lead shows whether an independent review confirmed it. Original refs,
 scope, independent counterevidence and authority links remain intact. Every PRECOMPUTED
 interpretation is indirect for every final predicate; red/blue/verifier roles must retrieve original
 evidence and establish their own predicates. They do not inherit an OWASP verdict as direct proof.
@@ -320,14 +353,21 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 | --- | --- | --- | --- |
 | `[global] turn_limits.max_requests_per_turn` | `24` | coverage | 1..100; >=min_requests_per_turn |
 | `[global] turn_limits.min_requests_per_turn` | `1` | coverage | 1..100; <=max_requests_per_turn |
+| `settings.cannot_verify_review_share` | `0.0` | coverage | 0..1 |
+| `settings.first_pass_profile` | `""` | coverage | empty or a configured `settings.models` key; `settings.models.quick` may be added with it |
+| `settings.control_groups.low`, `.medium` | control lists of the base configuration | coverage | lists of control ids; without the table both are empty |
+| `settings.control_groups.low_effort`, `.medium_effort`, `.high_effort` | `"full"` | coverage | `full`, `sample`, `model` or `off` |
+| `settings.control_groups.sample_share` | `0.1` | coverage | 0 to 1 |
+| `settings.control_groups.model_profile` | `""` | coverage | empty or a configured `settings.models` key; needed for the effort `model` |
 | `settings.high_reasoning_tokens_per_subject` | `1250` | coverage | 50..20000; exact parser/cross-field bounds† |
+| `settings.max_assessor_rounds` | `2` | coverage | 1..16 |
 | `settings.max_batch_size` | `12` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.max_batches` | `200` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_batches` | `10000` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.max_citations` | `24` | coverage | 1..100; exact parser/cross-field bounds† |
-| `settings.max_components` | `128` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_components` | `10000` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.max_components_per_batch` | `5` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.max_discovery_bytes` | `8388608` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.max_discovery_files` | `512` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_discovery_files` | `100000` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.max_evidence_per_component` | `60` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.max_hypotheses` | `8` | coverage | 1..32; exact parser/cross-field bounds† |
 | `settings.max_list_items` | `40` | coverage | 1..200; exact parser/cross-field bounds† |
@@ -336,7 +376,7 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 | `settings.max_requests_per_turn` | `24` | coverage | 1..100; >=min_requests_per_turn |
 | `settings.max_source_lines` | `120` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.max_subjects_per_control` | `8` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.max_tag_records` | `20000` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_tag_records` | `500000` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.max_text_chars` | `8000` | coverage | 1..65536; exact parser/cross-field bounds† |
 | `settings.max_turns` | `4` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.min_requests_per_turn` | `1` | coverage | 1..100; <=max_requests_per_turn |

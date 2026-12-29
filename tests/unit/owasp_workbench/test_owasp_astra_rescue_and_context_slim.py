@@ -279,9 +279,9 @@ def test_control_assessor_dual_timeout_rescues_onto_astra_and_verifies_not_satis
 
     def timeout_carbon_succeed_astra(request: Any, *, timeout_seconds: int) -> ModelResult:
         observed_requests.append(request)
-        if str(request.model).startswith("gemini-"):
+        if request.role == "control_assessor" and str(request.model).startswith("gemini-"):
             raise ModelTimeout("Copilot call timed out")
-        assert request.model == "gpt-6.3-astra"
+        assert request.model == ("gpt-6.3-astra" if request.role == "control_assessor" else "gemini-4-neon")
         assert request.transcript == ()
         assert "worker" not in request.task_input
         return _wire_adverse_result(request)
@@ -315,7 +315,7 @@ def test_control_assessor_dual_timeout_rescues_onto_astra_and_verifies_not_satis
     assert val_result["worker"]["attempts"][3].get("rescue") is True
     assert batch_requires_independent_review(val_result) is True
 
-    # 2. Independent verification step: fresh blinded Astra session verifies not_satisfied cleanly!
+    # 2. The rescue wrote the answer on the reviewer's model, so the assessor's model reviews it, blinded.
     verified_batch = run_batch(
         repository_root=ROOT,
         run_root=tmp_path,
@@ -792,7 +792,7 @@ def test_subject_scoped_context_slims_multi_batch_finding_packages_and_retains_s
     )
 
 
-def test_dagster_multiprocess_cell_clamps_worker_threads_to_two(
+def test_an_explicit_worker_count_fixes_the_call_threads_of_a_dagster_cell(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     from tests.unit.owasp_workbench.test_owasp_dynamic_batches_and_parallel_reviewer import (
@@ -801,15 +801,14 @@ def test_dagster_multiprocess_cell_clamps_worker_threads_to_two(
         _prepare_batches_and_context,
     )
 
-    observed_pool_sizes: list[int] = []
-    real_pool = owasp_job.PublicationThreadPoolExecutor
+    observed_limits: list[int | None] = []
+    real_pool = owasp_job._part_pool
 
-    class SpyPool(real_pool):
-        def __init__(self, *args: Any, **kwargs: Any) -> None:
-            observed_pool_sizes.append(int(kwargs.get("max_workers", args[0] if args else 0)))
-            super().__init__(*args, **kwargs)
+    def spy_pool(limit: int | None, prefix: str) -> Any:
+        observed_limits.append(limit)
+        return real_pool(limit, prefix)
 
-    monkeypatch.setattr(owasp_job, "PublicationThreadPoolExecutor", SpyPool)
+    monkeypatch.setattr(owasp_job, "_part_pool", spy_pool)
     outcome_by_batch = {f"batch-{pos:02d}": "cannot_verify" for pos in range(6)}
 
     ctx, outputs, _batches, boundary = _prepare_batches_and_context(
@@ -829,4 +828,5 @@ def test_dagster_multiprocess_cell_clamps_worker_threads_to_two(
     handlers = {u.unit_id: u.handler for u in built.units}
     res = handlers["validation.cell_01"](_make_unit(ctx, "validation.cell_01", outputs))
     assert res["failed_batch_count"] == 0
-    assert observed_pool_sizes == [3]
+    # One pool for the assessor's model, one for the early reviews on the reviewer's model.
+    assert observed_limits == [owasp_job.DEFAULT_DYNAMIC_POOL_WORKERS] * 2

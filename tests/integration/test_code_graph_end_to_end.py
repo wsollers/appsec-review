@@ -53,6 +53,7 @@ from appsec_review.review.models import IntegrityError
 from appsec_review.review.scope import accept_manifest
 from appsec_review.runtime.runner import JobRunner
 from appsec_review.storage import atomic_json, file_sha256
+from tests.codeql_database_support import record_query_selection
 from tests.fixtures.inference_review.red import Proposal, red_result
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -312,6 +313,7 @@ class FakeExecutor:
             output = scratch_root / values["--output"]
             output.parent.mkdir(parents=True, exist_ok=True)
             output.write_text(json.dumps(_sarif(results)), encoding="utf-8")
+            record_query_selection(scratch_root)
         elif action == "compile":
             pass  # the export pack precompile warms a cache; the fake has nothing to compile
         elif action == "export":

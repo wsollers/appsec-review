@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -7,7 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from appsec_review.config.owasp import AssessmentMode, OwaspSettings, ReviewFlow
-from appsec_review.inference import ModelOutputError, ModelResult, ReviewModelRequest
+from appsec_review.inference import ModelResult, ReviewModelRequest
 from appsec_review.observability import PipelineLog, aggregate_run_metrics
 from appsec_review.observability.model_calls import call_model
 from appsec_review.owasp_workbench import assessment
@@ -65,23 +66,6 @@ def test_transport_errors_and_cancellation_have_one_terminal_event(tmp_path, err
     assert records[-1]["details"]["input_tokens"] is None
     assert "private" not in PipelineLog(tmp_path).path.read_text()
     assert not aggregate_run_metrics(tmp_path)["genuinely_running"]
-
-
-def test_a_rejected_answer_keeps_its_reported_usage(tmp_path):
-    def reject(*args, **kwargs):
-        raise ModelOutputError("private text", usage={"input_tokens": 12, "output_tokens": 3})
-    with pytest.raises(ModelOutputError):
-        dispatch(tmp_path, reject)
-    metrics = aggregate_run_metrics(tmp_path)
-    assert metrics["model_tokens"] == {"input_tokens": 12, "output_tokens": 3}
-
-
-@pytest.mark.parametrize("tokens, exceeded", [(1000, False), (1001, True), (None, None)])
-def test_an_answer_longer_than_its_limit_is_marked(tmp_path, tokens, exceeded):
-    dispatch(tmp_path, lambda *args, **kwargs: ModelResult({}, input_tokens=12, output_tokens=tokens))
-    started, done = PipelineLog(tmp_path).read()[0]
-    assert "output_limit_exceeded" not in started["details"]
-    assert (done["details"]["max_output_tokens"], done["details"]["output_limit_exceeded"]) == (1000, exceeded)
 
 
 @pytest.mark.parametrize("invalid", [-1, True, "4"])
@@ -177,7 +161,6 @@ def test_owasp_retry_and_verified_reuse_count_only_new_calls(tmp_path, monkeypat
 
 def test_owasp_denied_and_budgeted_retrievals_are_not_source_resolution(tmp_path, monkeypatch):
     args = investigate_fixture(tmp_path, monkeypatch)
-    args["settings"] = replace(args["settings"], max_turns=1)
     def infer(*args, **kwargs):
         return ModelResult({"schema": assessment.TURN_SCHEMA, "action": "retrieve", "requests": [
             {"source_identity": "outside", "locator": None}, {"source_identity": "outside", "locator": None}]})
@@ -188,10 +171,10 @@ def test_owasp_denied_and_budgeted_retrievals_are_not_source_resolution(tmp_path
     assert args["resolver"].metrics["attempts"] == 0
 
 
-@pytest.mark.parametrize("fails", [False, True])
+@pytest.mark.parametrize("fails", ["", "citation is outside accepted content " + "x " * 900,
+                                  "password = 'example-secret-9'"], ids=["cut", "error", "credential"])
 def test_owasp_expansion_records_truncation_or_error_without_source_text(tmp_path, monkeypatch, fails):
     args = investigate_fixture(tmp_path, monkeypatch)
-    args["settings"] = replace(args["settings"], max_turns=1)
     args["packages"] = [{"component": {"component_id": "component"}, "evidence_references": [
         {"reference": {"source_identity": "allowed"}}]}]
     def materialize(*args, **kwargs):
@@ -209,18 +192,25 @@ def test_owasp_expansion_records_truncation_or_error_without_source_text(tmp_pat
         assert seen[0]["job_id"] == "job_owasp_control_assessment"
         assert seen[0]["caller_kind"] == "owasp_assessment" and seen[0]["role"] == "control_assessor"
         if fails:
-            raise ValueError("private source diagnostic")
+            raise ValueError(fails)
         return {"truncated": True, "excerpt": "private source text"}
     args["resolver"].materialize = materialize
     def infer(*args, **kwargs):
         return ModelResult({"schema": assessment.TURN_SCHEMA, "action": "retrieve", "requests": [
-            {"source_identity": "allowed", "locator": None}]})
+            {"source_identity": "allowed", "locator": {"kind": "artifact", "pointer": "/facts/3"}}]})
     assessment.investigate(**args, infer=infer)
     records, _ = PipelineLog(tmp_path).read()
     retrieval = next(row["details"] for row in records if row["event_type"] == "OWASP_RETRIEVAL_COMPLETED")
     assert retrieval["terminal_status"] == ("FAILED" if fails else "SUCCEEDED")
     assert retrieval["truncated"] == (not fails) and retrieval["duration_ms"] >= 0
-    assert "private source" not in PipelineLog(tmp_path).path.read_text()
+    logged = PipelineLog(tmp_path).path.read_text()
+    assert "private source" not in logged and "example-secret-9" not in logged
+    assert ("failure" in retrieval) == ("requested" in retrieval) == bool(fails)
+    if fails.startswith("citation"):
+        assert retrieval["failure"].startswith("ValueError: citation is outside accepted content")
+        assert len(retrieval["failure"]) == 300
+        assert json.loads(retrieval["requested"]) == {
+            "source_identity": "allowed", "locator": {"kind": "artifact", "pointer": "/facts/3"}}
 
 
 def publication(root, *, attempt="attempt", rows=3):

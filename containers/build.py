@@ -1077,19 +1077,8 @@ def runtime_args(policy: dict[str, Any]) -> list[str]:
     return argv
 
 
-def locally_run_ids(args: argparse.Namespace, catalog: dict[str, Any]) -> list[str]:
-    ids = selected_ids(args, catalog)
-    if "tool-lean" not in ids:
-        return ids
-    print("SKIPPED tool-lean runs only on the server fleet; see containers/tools/lean/README.md")
-    ids.remove("tool-lean")
-    if not ids:
-        raise ValueError("no selected image may run on this machine")
-    return ids
-
-
 def smoke(args: argparse.Namespace, catalog: dict[str, Any]) -> int:
-    ids = locally_run_ids(args, catalog)
+    ids = selected_ids(args, catalog)
     with safe_path(catalog["runtime_policy"]).open("rb") as stream:
         policy = tomllib.load(stream)
     failures = 0
@@ -1119,7 +1108,7 @@ def smoke(args: argparse.Namespace, catalog: dict[str, Any]) -> int:
 
 
 def security_acceptance(args: argparse.Namespace, catalog: dict[str, Any]) -> int:
-    ids = locally_run_ids(args, catalog)
+    ids = selected_ids(args, catalog)
     with safe_path(catalog["runtime_policy"]).open("rb") as stream:
         policy = tomllib.load(stream)
     run_dir = RUN_ROOT / (datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ") + f"-security-{os.getpid()}")
@@ -1212,14 +1201,6 @@ def functional_smoke(ids: list[str], catalog: dict[str, Any], policy: dict[str, 
                              {0}, None, "arrayIndexOutOfBounds"),
         "tool-cbmc": ("cbmc", ["python3", "/workspace/smoke.py"],
                      {0}, None, "CBMC functional smoke passed"),
-        "tool-esbmc": ("esbmc", ["python3", "/workspace/smoke.py"],
-                       {0}, None, "ESBMC functional smoke passed"),
-        "tool-klee": ("klee", ["python3", "/workspace/smoke.py"],
-                      {0}, None, "KLEE functional smoke passed"),
-        "tool-native-cpp-packages": ("native-cpp-packages", ["/usr/bin/sh", "-c",
-                                     "cmake -S /workspace -B /scratch/build && cmake --build /scratch/build"
-                                     " && /scratch/build/packages"],
-                                     {0}, None, "packages functional smoke passed"),
         "tool-clangd-indexer": ("clangd-indexer", ["/opt/clangd/clangd_23.1.0/bin/clangd-indexer",
                                    "--executor=all-TUs", "--format=yaml",
                                    "/workspace/compile_commands.json"],

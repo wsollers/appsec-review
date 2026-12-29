@@ -37,6 +37,12 @@ The answers to the first question, for a lead that admission leaves out:
   model is gone, at the start or partway, the model named by ``outage_fallback_model`` answers the remaining leads.
   Without one, or when that is gone too, the step fails (``LeadCheckOutageError``, ``check_reachable``).
 
+For a lead that admission takes, only the rating can decide, not the answer to the first question. The setting
+``check_admitted`` changes that: with ``assessed`` for those taken only for their assessed severity, which comes from a
+rule table or a CWE and not from a look at the place; with ``all`` for every one but the KEV-listed. Their answer
+decides as it does for a left-out lead, and ``would_admit`` in their row keeps the reasons for which admission would
+have taken them without it.
+
 Leads that make the same statement about the same line, as two scanners with one rule set do, are asked about once.
 Each of them has its own row, which names the lead that was asked (``same_as``) and the model that answered
 (``answered_by``).
@@ -740,21 +746,25 @@ def _claim(entry: _Entry) -> PreVettingScore:
 
 def run_first_check(leads: Sequence[Lead], admitted: Mapping[str, Sequence[str]], *, settings: FirstCheckSettings,
                     profile: Any, infer: Callable[..., Any], sources: LookSources, reference: CweReference | None,
-                    guidance: TriageGuidance, schemas: Any, shared: SharedArtifacts | None = None,
-                    budget: JobBudget | None = None, slots: Slots = model_slots, max_attempts: int = 2,
-                    retry_on_timeout: bool = False, retry_on_provider_error: bool = False,
+                    guidance: TriageGuidance, schemas: Any, would_admit: Mapping[str, Sequence[str]] | None = None,
+                    shared: SharedArtifacts | None = None, budget: JobBudget | None = None, slots: Slots = model_slots,
+                    max_attempts: int = 2, retry_on_timeout: bool = False, retry_on_provider_error: bool = False,
                     backoff_seconds: Sequence[int] = (), response_remediation_attempts: int | None = None,
                     vetting: VettingSettings | None = None,
                     on_estimate: Callable[[Mapping[str, int]], None] | None = None) -> FirstCheckOutcome:
     """Check ``leads``; ``admitted`` names those that admission takes, with its reasons.
 
-    ``vetting`` is the job's setting. Without one, or when it holds every severity, no rating can set a lead aside and
-    the admitted leads are not sent. ``slots`` bounds the evidence reads and the requests that run at once
-    (``lead_triage.run_queue``). ``on_estimate`` gets the size of the work before the first call.
+    ``would_admit`` holds the reasons of the leads that admission takes too, but whose answer decides as it does for a
+    left-out lead. ``vetting`` is the job's setting. Without one, or when it holds every severity, no rating can set a
+    lead aside and the admitted leads are not sent. ``slots`` bounds the evidence reads and the requests that run at
+    once (``lead_triage.run_queue``). ``on_estimate`` gets the size of the work before the first call.
     """
     in_scope = sorted({lead.observation_id for lead in leads})
-    if len(in_scope) != len(leads) or not set(admitted) <= set(in_scope):
+    would_admit = would_admit or {}
+    if len(in_scope) != len(leads) or not {*admitted, *would_admit} <= set(in_scope):
         raise FirstCheckAccountingError("the first check needs each in-scope lead once, and admitted leads among them")
+    if not admitted.keys().isdisjoint(would_admit):
+        raise FirstCheckAccountingError("a lead is either admitted without a check or checked, not both")
     vetting = vetting or EVERY_LEVEL
     rates = not vetting.admits(SEVERITY_LEVELS[-1])         # whether a rating can set a lead aside
     profiles = [profile]
@@ -764,8 +774,9 @@ def run_first_check(leads: Sequence[Lead], admitted: Mapping[str, Sequence[str]]
     def below(score: PreVettingScore | None) -> bool:
         return score is not None and score.status == SCORED and not vetting.admits(score.floor, score.ceiling)
 
-    def kept(lead: Lead) -> bool:                           # admitted for something else than its severity
-        return bool(set(admitted.get(lead.observation_id, ())) - SEVERITY_REASONS)
+    def kept(lead: Lead) -> bool:                           # admission takes it for something else than its severity
+        lead_id = lead.observation_id
+        return bool(set(admitted.get(lead_id) or would_admit.get(lead_id, ())) - SEVERITY_REASONS)
 
     library = {lead.observation_id: lead_score(lead, None) for lead in leads
                if rates and lead.family in ADVISORY_FAMILIES and isinstance(lead.advisory, Mapping)}
@@ -774,7 +785,7 @@ def run_first_check(leads: Sequence[Lead], admitted: Mapping[str, Sequence[str]]
         """A library vulnerability has its rating already, so it is asked about only when it could come back."""
         if lead.observation_id in admitted:
             return rates and lead.observation_id not in library
-        return not below(library.get(lead.observation_id))
+        return kept(lead) or not below(library.get(lead.observation_id))
 
     queue: list[Lead] = []
     same: dict[tuple[Any, ...], list[Lead]] = {}            # statement -> its leads; the first one is asked about
@@ -894,12 +905,14 @@ def run_first_check(leads: Sequence[Lead], admitted: Mapping[str, Sequence[str]]
                        opinion=not_real.get(asked_id))
             score = replace(scores[asked_id], issue_id=lead_id)
             score = library.get(lead_id) or (lead_score(lead, score) if rates else score)
+        if lead_id in would_admit:
+            row["would_admit"] = list(would_admit[lead_id])
         harmless = row["state"] == FIRST_CHECK_HARMLESS_SET_ASIDE
         if reasons:
             row["reasons"] = reasons
             row["state"] = (FIRST_CHECK_RATED_BELOW if below(score) and not kept(lead)
                             else FIRST_CHECK_RATED if score.status == SCORED else FIRST_CHECK_UNRATED)
-        elif rates and below(score) and row["state"] != FIRST_CHECK_REJECTED and not harmless:
+        elif rates and below(score) and row["state"] != FIRST_CHECK_REJECTED and not harmless and not kept(lead):
             row["state"] = FIRST_CHECK_RATED_BELOW
         elif rates and harmless and not below(score):       # the rating decides, although no effect was seen
             row["state"] = FIRST_CHECK_HARMLESS
@@ -923,7 +936,8 @@ def run_first_check(leads: Sequence[Lead], admitted: Mapping[str, Sequence[str]]
             critical.setdefault(cwe, Counter())[row["state"]] += 1
     doubts = Counter(row["not_real"]["outcome"] for row in rows if "not_real" in row)
     counts = {"in_scope_leads": len(rows), **{state: states[state] for state in FIRST_CHECK_STATES},
-              "asked": len(first), "same_as_another_lead": sum(1 for row in rows if "same_as" in row),
+              "checked_before_review": len(would_admit), "asked": len(first),
+              "same_as_another_lead": sum(1 for row in rows if "same_as" in row),
               "answered_by_another_model": sum(1 for row in rows if _first_model(row) not in (None, profile.model)),
               "second_looks": len(second), "second_opinions_asked": len(opinions),
               **{f"not_real_{outcome}": doubts[outcome] for outcome in (CONFIRMED, DISPUTED, MISSING)},
@@ -940,6 +954,7 @@ def run_first_check(leads: Sequence[Lead], admitted: Mapping[str, Sequence[str]]
         "settings": {"batch_size": settings.batch_size, "max_function_lines": settings.max_function_lines,
                      "max_excerpt_lines": settings.max_excerpt_lines,
                      "max_context_lines": settings.max_context_lines,
+                     "check_admitted": settings.check_admitted,
                      "admit_undecided": settings.admit_undecided,
                      "admit_true_but_harmless": settings.admit_true_but_harmless,
                      "admit_not_real": settings.admit_not_real,

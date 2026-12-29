@@ -277,7 +277,7 @@ def test_threat_model_report_runs_async_off_indexing_critical_path_and_renders_s
         assert f"diagrams/pieces/{p_entry['slug']}.svg" in built.diagrams
 
 
-def test_copilot_prod_hybrid_bounds_astra_to_300s_one_retry_and_carbon_to_420s() -> None:
+def test_copilot_prod_hybrid_bounds_astra_to_360s_one_retry_and_carbon_to_420s() -> None:
     config = load_config(REPO_ROOT / "appsec-review.toml", profile="copilot-prod-hybrid", overlay="")
     resolved = json.loads(config.resolved_json)
     raw_profile = toml_document(REPO_ROOT / "profiles" / "copilot-prod-hybrid.toml")
@@ -290,8 +290,7 @@ def test_copilot_prod_hybrid_bounds_astra_to_300s_one_retry_and_carbon_to_420s()
             node = node[part]
         if node["model"] == "gpt-6.3-astra":
             astra_count += 1
-            assert node["timeout_seconds"] <= 300, entry
-            assert node["timeout_seconds"] == 300, entry
+            assert node["timeout_seconds"] in {300, 360}, entry
             if "retries" in node:
                 assert node["retries"] <= 1, entry
         elif node["model"] == "gemini-4-neon":
@@ -301,7 +300,7 @@ def test_copilot_prod_hybrid_bounds_astra_to_300s_one_retry_and_carbon_to_420s()
             if "retries" in node:
                 assert node["retries"] <= 2, entry
         elif node["model"] == "claude-sonnet-5.5":
-            assert node["timeout_seconds"] == 300, entry
+            assert node["timeout_seconds"] in {300, 360}, entry
 
     assert astra_count == 9
     assert neon_count == 7

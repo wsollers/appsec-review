@@ -18,6 +18,7 @@ import re
 from typing import Any, Literal, Mapping, Sequence
 
 from appsec_review.jobs.engineering_contracts import DETAILED_FINDING_REPORT_SCHEMA
+from appsec_review.process_launch import PROCESS_LAUNCHES
 from appsec_review.reporting.code_flow import (
     _SourceIndex,
     build_dossier_flow_diagram,
@@ -28,20 +29,6 @@ from appsec_review.reporting.code_flow import (
 )
 from appsec_review.reporting.html import render_html
 from appsec_review.reporting.latex import render_latex
-from appsec_review.reporting.lean_marks import (
-    LABEL,
-    NONE_LEFT,
-    NOTICE,
-    NOTICE_TITLE,
-    SECTION,
-    SEE_PAGE,
-    main_list,
-    mark_cells,
-    mark_fields,
-    mark_heads,
-    notice_lines,
-    set_apart,
-)
 from appsec_review.reporting.model import (
     FLOW_NODE_ROLES,
     Block,
@@ -70,7 +57,12 @@ from appsec_review.reporting.model import (
 from appsec_review.reporting.review_scope import issue_box, issue_markdown
 from appsec_review.reporting.tokens import BoxKind
 from appsec_review.review.models import IntegrityError
-from appsec_review.review.secret_redaction import redact_code_secrets, redact_prose_secrets
+from appsec_review.review.secret_redaction import (
+    redact_code_secrets,
+    redact_keeping_technology_names,
+    redact_path_field,
+    redact_prose_secrets,
+)
 from appsec_review.storage import atomic_bytes
 
 RENDERER_ID = "appsec-review-detailed-finding-report/1"
@@ -120,7 +112,7 @@ _INTER_EDGE_KINDS = frozenset({"CALLS", "REFERENCES", "FN_TO_SINK", "ENTRYPOINT_
 _INTRA_EDGE_KINDS = frozenset({"CFG", "FLOWS_TO", "GUARDS", "DEF_USE", "TAINT_STEP"})
 _SINK_CALLEE_HINTS = frozenset({
     "memcpy", "memmove", "strcpy", "strncpy", "strcat", "sprintf", "vsprintf",
-    "system", "popen", "execve", "execl", "execvp", "fopen", "open", "eval",
+    *(name.lower() for name in PROCESS_LAUNCHES), "fopen", "open", "eval",
     "query", "execute", "raw", "deserialize", "loads", "unmarshal", "free",
 })
 _GUARD_CALLEE_HINTS = frozenset({
@@ -151,9 +143,9 @@ def sanitize_report_text(value: Any, *, code: bool = False, single_line: bool = 
         return f"__OWASP_GAP_TOK_{idx}__"
 
     text = _OWASP_GAP_RE.sub(_stash_gap, text)
-    if code:
-        text = redact_code_secrets(text)
-    text = redact_prose_secrets(text)
+    text = redact_keeping_technology_names(
+        text, lambda plain: redact_prose_secrets(redact_code_secrets(plain) if code else plain)
+    )
     for idx, tok in enumerate(saved_gaps):
         text = text.replace(f"__OWASP_GAP_TOK_{idx}__", tok)
     text = _REDACT_MARKER_RE.sub("[REDACTED]", text)
@@ -166,6 +158,19 @@ def sanitize_report_text(value: Any, *, code: bool = False, single_line: bool = 
             return text[:max_len]
         return text[: max_len - 3].rstrip() + "..."
     return text
+
+
+_PATH_VALUE_RE = re.compile(
+    r"(?=[^:]*(?::[\\/])?[^:]*(?:[\\/]|\.[A-Za-z0-9]+(?::|$)))(?:[A-Za-z]:)?[^\s:=\"'`<>]+(?::\d+){0,2}(?:-\d+)?"
+)
+
+
+def sanitize_report_path(value: Any, *, max_len: int = 512) -> str:
+    """A field that holds a file path with an optional line; anything else in it is treated as report text."""
+    text = "" if value is None else str(value).strip()
+    if len(text) > max_len or _PATH_VALUE_RE.fullmatch(text) is None:
+        return sanitize_report_text(value, code=True, max_len=max_len)
+    return _REDACT_MARKER_RE.sub("[REDACTED]", redact_keeping_technology_names(text, redact_path_field))
 
 
 def assert_no_redaction_markers(text: str, *, artifact_name: str) -> None:
@@ -186,7 +191,7 @@ def sanitize_flow_diagram(diagram: FlowDiagram) -> FlowDiagram:
             node_id=sanitize_report_text(node.node_id, max_len=96) or f"n{idx}",
             label=sanitize_report_text(node.label, code=True, max_len=240) or f"Step {idx + 1}",
             role=node.role,
-            location=sanitize_report_text(node.location, code=True, max_len=240),
+            location=sanitize_report_path(node.location, max_len=240),
             detail=sanitize_report_text(node.detail, code=True, max_len=240),
         )
         for idx, node in enumerate(diagram.nodes[:_MAX_DIAGRAM_NODES])
@@ -921,10 +926,14 @@ def stream_cpg_slice_index(
     return index
 
 def _extract_severity(package: Mapping[str, Any], dossier: Mapping[str, Any]) -> tuple[str, int]:
+    sb = package.get("ship_block") if isinstance(package.get("ship_block"), Mapping) else {}
+    sb_in = sb.get("inputs") if isinstance(sb.get("inputs"), Mapping) else {}
+    sb_ts = sb_in.get("technical_severity") if isinstance(sb_in.get("technical_severity"), Mapping) else {}
     candidates: list[Any] = [
+        sb.get("technical_severity"),
+        sb_ts.get("rating"),
+        package.get("technical_severity"),
         package.get("severity"),
-        (package.get("ship_block") or {}).get("technical_severity")
-        if isinstance(package.get("ship_block"), Mapping) else None,
         (dossier.get("classification_badge") or {}).get("severity")
         if isinstance(dossier.get("classification_badge"), Mapping) else None,
         dossier.get("severity"),
@@ -936,6 +945,7 @@ def _extract_severity(package: Mapping[str, Any], dossier: Mapping[str, Any]) ->
             tech = first.get("technical_severity")
             if isinstance(tech, Mapping):
                 candidates.append(tech.get("rating"))
+    candidates.extend((sb.get("technical_severity_floor"), sb_ts.get("severity_floor")))
     for raw in candidates:
         if isinstance(raw, str) and raw.strip():
             norm = raw.strip().upper()
@@ -1697,7 +1707,7 @@ def build_diagram_3c(
         )
 
     preconds = dossier.get("preconditions")
-    guard_detail = "Missing or insufficient guard before vulnerable operation"
+    guard_detail = "Guard state not shown: no control-flow blocks were available"
     if isinstance(preconds, Sequence) and not isinstance(preconds, (str, bytes)) and preconds:
         guard_detail = sanitize_report_text(preconds[0], code=True, max_len=140) or guard_detail
     reason_note = (
@@ -1714,7 +1724,7 @@ def build_diagram_3c(
             ),
             edges=(
                 FlowEdge("cfg_entry", "cfg_guard", "enters", "solid"),
-                FlowEdge("cfg_guard", "cfg_sink", "unguarded path", "dashed"),
+                FlowEdge("cfg_guard", "cfg_sink", "guard not verified", "dashed"),
             ),
             caption=f"Intra-location control summary fallback from gate-bound dossier ({reason_note})",
             lane_badge="dossier_cfg_fallback",
@@ -2065,7 +2075,7 @@ def build_detailed_finding_report(
             cwe = _extract_cwe(pkg, dossier_doc, title)
             domain = _extract_domain(pkg, dossier_doc)
             p_path, p_start, p_end, sym_hint = prelim_locs[pkg_id]
-            p_path_clean = sanitize_report_text(p_path, code=True, max_len=512) or "unspecified"
+            p_path_clean = sanitize_report_path(p_path, max_len=512) or "unspecified"
             p_display = _format_location_display(p_path_clean, p_start, p_end)
             enclosing_sym = sanitize_report_text(sym_hint or "<file-scope>", code=True, max_len=180) or "<file-scope>"
             violated_invariant = _extract_violated_invariant(dossier_doc)
@@ -2327,28 +2337,19 @@ def render_detailed_markdown(report: Mapping[str, Any]) -> str:
         "",
     ]
 
-    if NOTICE in report:
-        lines.extend([f"**{NOTICE_TITLE}**", "", *(f"- {_md_escape(text)}" for text in (*notice_lines(report), SEE_PAGE)), ""])
-
     all_defects = [*(report.get("defects") or ()), *(report.get("backlog_defects") or ())]
-    indexed = main_list(all_defects)
-    if all_defects and not indexed:
-        lines.extend(["## 1. Certified Defect Index", "", _md_escape(NONE_LEFT), ""])
-    elif all_defects:
-        more = mark_heads(report)
+    if all_defects:
         lines.extend([
             "## 1. Certified Defect Index",
             "",
-            "| # | Section | Severity | Disposition | CWE | Title | Primary Location | Enclosing Symbol |"
-            + (f" {LABEL} |" if more else ""),
-            "| --- | --- | --- | --- | --- | --- | --- | --- |" + (" --- |" if more else ""),
+            "| # | Section | Severity | Disposition | CWE | Title | Primary Location | Enclosing Symbol |",
+            "| --- | --- | --- | --- | --- | --- | --- | --- |",
         ])
-        for idx, defect in enumerate(indexed, start=1):
+        for idx, defect in enumerate(all_defects, start=1):
             lines.append(
                 f"| {idx} | `{defect['section']}` | **{defect['severity']}** | `{defect['disposition']}` | "
                 f"`{_md_escape(defect['cwe'])}` | {_md_escape(defect['title'])} | "
                 f"`{_md_escape(defect['primary_location']['display'])}` | `{_md_escape(defect['enclosing_symbol'])}` |"
-                + "".join(f" {_md_escape(label)} |" for label in mark_cells(defect))
             )
         lines.append("")
     else:
@@ -2394,7 +2395,6 @@ def render_detailed_markdown(report: Mapping[str, Any]) -> str:
                 f"| **Enclosing Symbol** | `{_md_escape(defect['enclosing_symbol'])}` |",
                 f"| **Remediation Validation** | `{_md_escape(defect['remediation_validation_status'])}` |",
                 f"| **PoC Status** | `{_md_escape(defect['poc_status'])}` |",
-                *(f"| **{label}** | {_md_escape(text)} |" for label, text in mark_fields(defect)),
                 f"| **Diagram Provenance (`3a` / `3b` / `3c`)** | `{dprov['3a']}` / `{dprov['3b']}` / `{dprov['3c']}` |",
                 "",
                 f"**Violated Invariant**: {_md_escape(defect['violated_invariant'])}",
@@ -2428,9 +2428,8 @@ def render_detailed_markdown(report: Mapping[str, Any]) -> str:
                     )
                 lines.append("")
 
-    _emit_section("Publishable Confirmed Defects", main_list(report.get("defects") or ()))
-    _emit_section("Verification Backlog Supported Defects", main_list(report.get("backlog_defects") or ()))
-    _emit_section(SECTION, set_apart(all_defects))
+    _emit_section("Publishable Confirmed Defects", report.get("defects") or ())
+    _emit_section("Verification Backlog Supported Defects", report.get("backlog_defects") or ())
 
     markdown = "\n".join(lines).rstrip() + "\n"
     assert_no_redaction_markers(markdown, artifact_name="detailed-finding-report.md")
@@ -2662,7 +2661,7 @@ def _dossier_enrichment_boxes(defect: Mapping[str, Any], dossier: Mapping[str, A
         src_items: list[Item] = []
         for src in valid_sources[:3]:
             loc = src.get("location") if isinstance(src.get("location"), Mapping) else {}
-            s_path = sanitize_report_text(src.get("path") or loc.get("path") or "source", code=True, max_len=240)
+            s_path = sanitize_report_path(src.get("path") or loc.get("path") or "source", max_len=240)
             s_start = src.get("start_line") or src.get("excerpt_start_line") or loc.get("start_line")
             s_end = src.get("end_line") or src.get("excerpt_end_line") or loc.get("end_line")
             line_sfx = (
@@ -2847,15 +2846,8 @@ def build_report_document(
         ),
     ]
 
-    more = mark_heads(report)
-    if NOTICE in report:
-        blocks.append(Box(kind=BoxKind.PROVENANCE, title=NOTICE_TITLE, items=(Bullets(items=(*notice_lines(report), SEE_PAGE)),)))
-
     all_defects = [*(report.get("defects") or ()), *(report.get("backlog_defects") or ())]
-    indexed = main_list(all_defects)
-    if all_defects and not indexed:
-        blocks.append(Box(kind=BoxKind.PROVENANCE, title="Certified Defect Index", items=(Para(NONE_LEFT),)))
-    elif all_defects:
+    if all_defects:
         table_rows = tuple(
             (
                 Cell(
@@ -2867,20 +2859,19 @@ def build_report_document(
                 Cell(str(defect["title"])),
                 Cell(str(defect["primary_location"]["display"]), mono=True),
                 Cell(str(defect["enclosing_symbol"]), mono=True),
-                *(Cell(label) for label in mark_cells(defect)),
             )
-            for defect in indexed
+            for defect in all_defects
         )
         blocks.append(
             Box(
                 kind=BoxKind.EVIDENCE,
                 title="Certified Defect Index",
-                meta=f"{len(indexed)} defect(s)",
+                meta=f"{len(all_defects)} defect(s)",
                 items=(
                     Table(
-                        headers=("Severity", "CWE", "Defect", "Primary Location", "Symbol", *((LABEL,) if more else ())),
+                        headers=("Severity", "CWE", "Defect", "Primary Location", "Symbol"),
                         rows=table_rows,
-                        widths=(0.12, 0.10, 0.27, 0.22, 0.17, 0.12) if more else (0.14, 0.12, 0.30, 0.24, 0.20),
+                        widths=(0.14, 0.12, 0.30, 0.24, 0.20),
                     ),
                 ),
             )
@@ -2962,7 +2953,6 @@ def build_report_document(
                 Field("Enclosing Symbol", str(defect["enclosing_symbol"]), mono=True),
                 Field("Remediation Validation", str(defect["remediation_validation_status"]), mono=True),
                 Field("PoC Status", str(defect["poc_status"]), mono=True),
-                *(Field(label, text) for label, text in mark_fields(defect)),
                 Field("Diagram Provenance", f"3a={dprov['3a']}, 3b={dprov['3b']}, 3c={dprov['3c']}", mono=True),
             ]
             if isinstance(dossier_doc, Mapping):
@@ -3016,7 +3006,7 @@ def build_report_document(
                     (
                         Cell(sanitize_report_text(node.get("label"), max_len=240)),
                         Cell(role_title(str(node.get("role") or "hop")), mono=True),
-                        Cell(sanitize_report_text(node.get("location") or "-", code=True, max_len=240), mono=True),
+                        Cell(sanitize_report_path(node.get("location") or "-", max_len=240), mono=True),
                         Cell(sanitize_report_text(node.get("detail") or "-", max_len=320)),
                     )
                     for node in (bundle.get("nodes") or ())
@@ -3039,9 +3029,8 @@ def build_report_document(
                         )
                     )
 
-    _append_defect_blocks("Publishable Confirmed Defects", "publishable", main_list(report.get("defects") or ()))
-    _append_defect_blocks("Verification Backlog Supported Defects", "backlog", main_list(report.get("backlog_defects") or ()))
-    _append_defect_blocks(SECTION, "lean-refuted", set_apart(all_defects))
+    _append_defect_blocks("Publishable Confirmed Defects", "publishable", report.get("defects") or ())
+    _append_defect_blocks("Verification Backlog Supported Defects", "backlog", report.get("backlog_defects") or ())
 
     return Document(
         title="Detailed Finding Report",
@@ -3115,6 +3104,7 @@ __all__ = [
     "render_mermaid_flowchart",
     "render_svg_flow_diagram",
     "sanitize_flow_diagram",
+    "sanitize_report_path",
     "sanitize_report_text",
     "stream_cpg_slice_index",
     "write_defect_diagram_files",

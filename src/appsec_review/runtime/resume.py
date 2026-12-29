@@ -73,6 +73,10 @@ def job_config_sha256(config: AppConfig, job_id: str) -> str:
     }
     if job.development is not None:
         payload["development"] = job.development.view()
+    if job.risk_exceptions is not None:
+        payload["risk_exceptions"] = job.risk_exceptions.view()
+    if job.declared_entry_points is not None:
+        payload["declared_entry_points"] = job.declared_entry_points.view()
     return hashlib.sha256(canonical_json(payload)).hexdigest()
 
 

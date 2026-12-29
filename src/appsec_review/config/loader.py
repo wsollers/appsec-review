@@ -32,6 +32,10 @@ from .exclusions import (
 )
 from .build_outputs import BUILD_OUTPUT_JOBS, BuildOutputPolicy, parse_build_outputs, reject_misplaced
 from .build_workspaces import BuildWorkspacePolicy, parse_build_workspaces
+from .declared_entry_points import (
+    DECLARED_ENTRY_POINT_GRAPH_JOB, DECLARED_ENTRY_POINT_JOB, DeclaredEntryPoints, parse_declared_entry_points,
+)
+from .risk_exceptions import RiskExceptions, parse_risk_exceptions
 from .assurance import ResourceBudget, ReviewPolicy, parse_review_policy
 from .compiler_target import CompilerTarget, compiler_target as parse_compiler_target
 from .signing import SigningConfig, parse_signing
@@ -701,7 +705,7 @@ class ThreatModelSettings:
     max_data_stores: int = 400
     max_external_entities: int = 400
     max_boundaries: int = 400
-    max_assets: int = 1000
+    max_assets: int = 5000
     max_roles: int = 200
     max_assumptions: int = 600
     max_pieces: int = 64
@@ -794,6 +798,12 @@ class JobConfig:
     build_outputs: BuildOutputPolicy | None = None
     # Development-profile-only input overrides (config/development.py); None in every other profile.
     development: JobDevelopment | None = None
+    # The host's accepted risks (config/risk_exceptions.py); set only on RISK_EXCEPTION_JOBS.
+    risk_exceptions: RiskExceptions | None = None
+    # The host's list of functions that receive outside data (config/declared_entry_points.py); set only
+    # on DECLARED_ENTRY_POINT_JOB and, when it has entries, on DECLARED_ENTRY_POINT_GRAPH_JOB and an enabled
+    # job_library_reachability.
+    declared_entry_points: DeclaredEntryPoints | None = None
     # The run's shared limits, for calls that have no setting of their own (config/timeouts.py).
     timeouts: TimeoutSettings = TimeoutSettings()
     # Which severities are vetted, the same for every stage (config/vetting.py).
@@ -819,12 +829,31 @@ class JobConfig:
 # and are resolved under ``pending_jobs`` instead. Remove a job from here when it is registered.
 PENDING_JOBS: frozenset[str] = frozenset()
 OVERLAY_ENVIRONMENT = "APPSEC_REVIEW_CONFIG_OVERLAY"
+EXCLUSIONS_ENVIRONMENT = "APPSEC_REVIEW_EXCLUSIONS_FILE"
 CBMC_ENVIRONMENT = "APPSEC_REVIEW_CBMC"
-ESBMC_ENVIRONMENT = "APPSEC_REVIEW_ESBMC"
+PRODUCT_ENVIRONMENT = "APPSEC_REVIEW_PRODUCT"
+PRODUCT_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,62}$")
+RESERVED_PRODUCT_SLUGS = frozenset({"metadata", "run-readiness"})
 
 
-def _parse_switch_env(name: str) -> bool | None:
-    raw = os.environ.get(name)
+def resolve_product_slug(raw: str | None) -> str | None:
+    if raw is None:
+        return None
+    if not isinstance(raw, str):
+        raise ValueError("product slug must be a string")
+    stripped = raw.strip()
+    if not stripped:
+        return None
+    if stripped in RESERVED_PRODUCT_SLUGS:
+        raise ValueError(f"reserved product slug: {stripped!r}")
+    if not PRODUCT_SLUG_RE.fullmatch(stripped):
+        raise ValueError(
+            f"invalid product slug {stripped!r}; expected [a-z0-9][a-z0-9._-]{{0,62}}"
+        )
+    return stripped
+
+
+def _parse_cbmc_env(raw: str | None) -> bool | None:
     if raw is None:
         return None
     normalized = raw.strip().lower()
@@ -834,36 +863,9 @@ def _parse_switch_env(name: str) -> bool | None:
         return True
     if normalized in {"false", "0"}:
         return False
-    raise ValueError(f"{name} must be 'true' or 'false': {raw!r}")
-
-
-def _checker_override(key: str, explicit: bool | None, snapshot: Any | None, environment: str | None) -> bool | None:
-    """A bounded checker's launch choice: the argument, else the run's recorded choice, else the environment."""
-    if explicit is not None and type(explicit) is not bool:
-        raise ValueError(f"{key} must be a boolean or None")
-    if explicit is not None:
-        return explicit
-    if snapshot is not None:
-        for recorded, name in ((snapshot.manifest.get("selection", {}).get(key), f"selection.{key}"),
-                               (snapshot.document.get(f"{key}_override"), f"{key}_override")):
-            if recorded is not None:
-                if type(recorded) is not bool:
-                    raise ValueError(f"recorded {name} must be a boolean")
-                return recorded
-        return None
-    return _parse_switch_env(environment) if environment is not None else None
-
-
-def _set_job_enabled(document: Mapping[str, Any], job_id: str, enabled: bool) -> None:
-    """Applies a launch choice to the job, when the configuration has it (older frozen runs may not)."""
-    jobs = document.get("jobs")
-    if isinstance(jobs, dict) and isinstance(jobs.get(job_id), dict):
-        settings = jobs[job_id].setdefault("settings", {})
-        if isinstance(settings, dict):
-            settings["enabled"] = enabled
-
-
+    raise ValueError(f"{CBMC_ENVIRONMENT} must be 'true' or 'false': {raw!r}")
 OVERLAY_LAYER = "capacity_overlay"
+EXCLUSIONS_LAYER = "local_exclusions"
 # Besides the capacity keys, a local overlay may declare component release ids: build images are
 # host-local, so the id that names them is a per-host declaration like the capacity it sits beside.
 OVERLAY_RELEASE_KEY = "review_policy.releases.*"
@@ -891,14 +893,7 @@ PROFILE_SOURCE_ONLY_KEYS: Mapping[str, type] = MappingProxyType({
 PROFILE_MODEL_JOBS: tuple[str, ...] = (
     "job_target_analysis_plan", "job_project_build", "job_post_build_security_assessment",
     "job_dependency_intelligence", "job_owasp_control_assessment")
-PROFILE_NAMED_MODEL_JOBS: tuple[str, ...] = (
-    "job_poc_generation", "job_lean_finding_verification", "job_lean_proposition_freeze",
-    "job_lean_statement_check", "job_lean_determination", "job_lean_fact_proof")
-# Jobs of which a profile may set only `settings.enabled`.
-PROFILE_ENABLED_ONLY_JOBS = frozenset({
-    "job_cbmc_analysis", "job_esbmc_analysis", "job_lean_formalization", "job_lean_history", "job_lean_claim_intake",
-    "job_lean_model_generation", "job_lean_correspondence", "job_lean_round_record",
-    "job_lean_coverage_indexing"})
+PROFILE_NAMED_MODEL_JOBS: tuple[str, ...] = ("job_poc_generation", "job_lean_finding_verification")
 PROFILE_COMPLETION_MODEL_JOBS: Mapping[str, str] = MappingProxyType({
     "job_remediation_planning": "writer",
     "job_remediation_validation": "reviewer",
@@ -946,6 +941,8 @@ class AppConfig:
     pending_jobs: Mapping[str, JobConfig] = MappingProxyType({})
     overlay_path: Path | None = None
     overlay_sha256: str | None = None
+    exclusions_path: Path | None = None
+    exclusions_sha256: str | None = None
     binary_decompilation: BinaryDecompilationSettings = BinaryDecompilationSettings()
     target_acquisition: TargetAcquisitionSettings = TargetAcquisitionSettings()
     banned_functions: BannedFunctions = BannedFunctions()
@@ -961,7 +958,7 @@ class AppConfig:
     compiler_target: CompilerTarget = CompilerTarget.CLANG
     no_build: bool = False
     cbmc_override: bool | None = None
-    esbmc_override: bool | None = None
+    product: str | None = None
     telemetry_report: TelemetryReportSettings = TelemetryReportSettings()
     efficacy_report: EfficacyReportSettings = EfficacyReportSettings()
     signing: SigningConfig = SigningConfig()
@@ -987,6 +984,9 @@ class AppConfig:
             layers.append({"path": str(self.profile_path), "sha256": self.profile_sha256, "layer": PROFILE_LAYER})
         if self.overlay_path is not None and self.overlay_sha256 is not None:
             layers.append({"path": str(self.overlay_path), "sha256": self.overlay_sha256, "layer": OVERLAY_LAYER})
+        if self.exclusions_path is not None and self.exclusions_sha256 is not None:
+            layers.append({"path": str(self.exclusions_path), "sha256": self.exclusions_sha256,
+                           "layer": EXCLUSIONS_LAYER})
         if self.host_pins is not None:
             layers.append({"path": str(self.host_pins.path), "sha256": self.host_pins.sha256,
                            "layer": HOST_PINS_LAYER})
@@ -1070,10 +1070,7 @@ def profile_override_keys(document: object) -> tuple[str, ...]:
         table(root["jobs"], "jobs", {
             "job_source_only_judgment",
             *PROFILE_MODEL_JOBS, *PROFILE_NAMED_MODEL_JOBS, *PROFILE_COMPLETION_MODEL_JOBS,
-            JOB_ID, "job_independent_review_club", "job_cbmc_analysis", "job_esbmc_analysis", "job_lean_formalization",
-            "job_lean_history", "job_lean_claim_intake", "job_lean_model_generation",
-            "job_lean_correspondence", "job_lean_round_record",
-            "job_lean_coverage_indexing"})
+            JOB_ID, "job_independent_review_club", "job_cbmc_analysis", "job_lean_formalization"})
         if "jobs" in root else {}
     )
     for job_id in sorted(jobs):
@@ -1121,12 +1118,6 @@ def profile_override_keys(document: object) -> tuple[str, ...]:
             allowed_named = (
                 {"models", "retry", "enabled", "max_candidates", "max_excerpt_lines", "formulation_workers"}
                 if job_id == "job_lean_finding_verification"
-                else {"enabled", "workers", "total_seconds"}
-                if job_id == "job_lean_fact_proof"
-                else {"models", "retry", "enabled", "workers", "total_seconds"}
-                if job_id == "job_lean_determination"
-                else {"models", "retry", "enabled"}
-                if job_id in {"job_lean_proposition_freeze", "job_lean_statement_check"}
                 else {"models", "retry"}
             )
             settings = table(job["settings"], f"{field}.settings", allowed_named)
@@ -1135,7 +1126,7 @@ def profile_override_keys(document: object) -> tuple[str, ...]:
             if "max_candidates" in settings:
                 keys += typed({"max_candidates": settings["max_candidates"]}, f"{field}.settings", {},
                               counts=("max_candidates",))
-            for int_key in ("max_excerpt_lines", "formulation_workers", "workers", "total_seconds"):
+            for int_key in ("max_excerpt_lines", "formulation_workers"):
                 if int_key in settings:
                     keys += typed({int_key: settings[int_key]}, f"{field}.settings", {int_key: int},
                                   counts=("max_candidates",) if int_key == "max_candidates" else (),
@@ -1167,7 +1158,7 @@ def profile_override_keys(document: object) -> tuple[str, ...]:
             settings = table(job["settings"], f"{field}.settings", {model_field})
             keys += typed(settings[model_field], f"{field}.settings.{model_field}", PROFILE_REVIEW_MODEL_KEYS)
             continue
-        if job_id in PROFILE_ENABLED_ONLY_JOBS:
+        if job_id in {"job_cbmc_analysis", "job_lean_formalization"}:
             settings = table(job["settings"], f"{field}.settings", {"enabled"})
             keys += typed(settings, f"{field}.settings", {"enabled": bool})
             continue
@@ -1375,8 +1366,7 @@ def _apply_profile(document: dict[str, Any], profile: Mapping[str, Any]) -> None
                 base_table(("jobs", job_id, "settings", "models", name)).update(values)
             continue
         if job_id in PROFILE_NAMED_MODEL_JOBS:
-            for scalar_key in ("enabled", "max_candidates", "max_excerpt_lines", "formulation_workers", "workers",
-                               "total_seconds"):
+            for scalar_key in ("enabled", "max_candidates", "max_excerpt_lines", "formulation_workers"):
                 if scalar_key in settings:
                     base_table(("jobs", job_id, "settings"))[scalar_key] = settings[scalar_key]
             if "models" in settings:
@@ -1390,10 +1380,10 @@ def _apply_profile(document: dict[str, Any], profile: Mapping[str, Any]) -> None
             model_field = PROFILE_COMPLETION_MODEL_JOBS[job_id]
             base_table(("jobs", job_id, "settings", model_field)).update(settings[model_field])
             continue
-        if job_id in PROFILE_ENABLED_ONLY_JOBS:
-            job_settings = base_table(("jobs", job_id, "settings"))
+        if job_id == "job_cbmc_analysis":
+            cbmc_root = base_table(("jobs", job_id, "settings"))
             if "enabled" in settings:
-                job_settings["enabled"] = settings["enabled"]
+                cbmc_root["enabled"] = settings["enabled"]
             continue
         if job_id == "job_independent_review_club":
             club_root = base_table(("jobs", job_id, "settings"))
@@ -1677,6 +1667,528 @@ def _path(root: Path, value: object, field: str) -> Path:
     return (root / candidate).resolve() if not candidate.is_absolute() else candidate.resolve()
 
 
+
+
+_DISPOSITION_KEYS = frozenset({"vendored", "sdk", "generated", "test"})
+_HISTORY_FILTER_KEYS = frozenset({"generated", "lockfile", "fixture", "documentation", "vendored", "test"})
+_CODEQL_EXTERNAL_DB_KEYS = frozenset({"id", "language", "path", "root", "source_prefix", "min_compiled_files"})
+from .windows_build_script import WINDOWS_BUILD_SCRIPT_KEYS as _WINDOWS_BUILD_SCRIPT_KEYS
+_CODEQL_TUNING_INT_KEYS = frozenset(
+    {"query_timeout_seconds", "database_timeout_seconds", "threads", "ram_mb", "concurrency"}
+)
+_CODEQL_EXPORT_TUNING_INT_KEYS = frozenset(
+    {"timeout_seconds", "row_limit", "max_bytes", "compile_timeout_seconds", "compile_threads", "compile_ram_mb"}
+)
+_CODE_GRAPH_TUNING_INT_KEYS = frozenset({"max_facts_per_family_per_scope", "max_export_bytes"})
+# Stopgap: fixed limits of later jobs that a very large target reaches, settable for a run that already started.
+_LATE_JOB_LIMIT_KEYS = {
+    "job_threat_model_generation": frozenset({
+        "max_processes", "max_data_stores", "max_external_entities", "max_boundaries", "max_roles", "max_assumptions",
+        "max_threats", "max_threats_per_piece", "max_tm7_threats", "max_declaration_records", "max_core_bundle_kb",
+    }),
+    "job_review_data_indexing": frozenset({"max_facts_per_product", "fts_max_records", "fts_max_input_bytes"}),
+    "job_owasp_control_assessment": frozenset({
+        "max_batches", "max_discovery_bytes", "max_discovery_files", "max_evidence_per_component", "max_tag_records",
+    }),
+    "job_review_package_assembly": frozenset({
+        "max_sinks_per_package", "max_guards_per_package", "max_findings_per_package", "max_dependencies_per_package",
+    }),
+}
+_RESULTS_REPO_PUSH_KEYS = frozenset(
+    {
+        "enabled",
+        "repository",
+        "branch",
+        "destination_prefix",
+        "token_env",
+        "max_files",
+        "max_total_bytes",
+        "max_single_file_bytes",
+        "timeout_seconds",
+    }
+)
+_RESULTS_REPO_ALLOWLIST_RE = re.compile(r"^william-sollers_xbox/[A-Za-z0-9._-]+$")
+# Jobs that apply the host's accepted risks. Each is after job_code_graph_index, so a changed list
+# leaves collection, scanning, indexing and prioritization accepted. The review gets no finding ids, so
+# listing a finding changes only the reports (docs/operations/risk-exceptions.md).
+RISK_EXCEPTION_JOBS = ("job_inference_security_review", "job_final_report_publication",
+                       "job_detailed_finding_report")
+_LOCAL_EXCLUSIONS_SETTINGS_JOBS = frozenset(
+    {
+        "job_inference_security_review",
+        "job_source_history_analysis",
+        "job_codeql_analysis",
+        "job_code_graph_index",
+        "job_project_build",
+        "job_results_repository_push",
+        "job_independent_review_club",
+        *_LATE_JOB_LIMIT_KEYS,
+    }
+)
+
+
+def _control_group_exclusion_keys(value: object) -> set[str]:
+    """A host may sample or leave out the low and medium control groups, never the high one."""
+    prefix = "jobs.job_owasp_control_assessment.settings.control_groups"
+    allowed = {"low_effort", "medium_effort", "sample_share"}
+    if not isinstance(value, Mapping) or not value or set(value) - allowed:
+        raise ValueError(f"local exclusions [{prefix}] may set only " + ", ".join(sorted(allowed)))
+    for name, item in value.items():
+        if name != "sample_share" and item not in ("full", "sample", "off"):
+            raise ValueError(f"{prefix}.{name} must be full, sample or off")
+    return {f"{prefix}.{name}" for name in value}
+
+
+def _validate_codeql_external_databases(value: object) -> None:
+    if not isinstance(value, list) or not value or not all(isinstance(item, Mapping) for item in value):
+        raise ValueError(
+            "local exclusions [jobs.job_codeql_analysis.settings].external_databases must be a non-empty list of tables"
+        )
+    for index, item in enumerate(value):
+        if not item:
+            raise ValueError(
+                f"local exclusions external_databases[{index}] must be a non-empty table"
+            )
+        unknown = set(item) - _CODEQL_EXTERNAL_DB_KEYS
+        if unknown:
+            raise ValueError(
+                f"local exclusions external_databases[{index}] rejected keys: "
+                + ", ".join(sorted(str(k) for k in unknown))
+            )
+        for req in ("language", "path"):
+            val = item.get(req)
+            if not isinstance(val, str) or not val.strip():
+                raise ValueError(
+                    f"local exclusions external_databases[{index}].{req} must be a non-empty string"
+                )
+        for opt in ("id", "root", "source_prefix"):
+            if opt in item:
+                val = item[opt]
+                if not isinstance(val, str) or (opt == "id" and not val.strip()):
+                    raise ValueError(
+                        f"local exclusions external_databases[{index}].{opt} must be a valid string"
+                    )
+        if "min_compiled_files" in item:
+            mc = item["min_compiled_files"]
+            if type(mc) is not int or mc < 0:
+                raise ValueError(
+                    f"local exclusions external_databases[{index}].min_compiled_files must be a non-negative integer"
+                )
+
+
+def _validate_windows_build_script(value: object) -> None:
+    if not isinstance(value, Mapping) or not value:
+        raise ValueError(
+            "local exclusions [jobs.job_project_build.settings.windows_build_script] must be a non-empty table"
+        )
+    unknown = set(value) - _WINDOWS_BUILD_SCRIPT_KEYS
+    if unknown:
+        raise ValueError(
+            "local exclusions [jobs.job_project_build.settings.windows_build_script] rejected keys: "
+            + ", ".join(sorted(str(k) for k in unknown))
+        )
+    from .windows_build_script import parse_windows_build_script
+    candidate = dict(value)
+    candidate.setdefault("enabled", False)
+    parse_windows_build_script(candidate, allow_host_paths=True)
+
+def _validate_results_repository_push_settings(value: object, *, require_non_empty: bool = True) -> None:
+    if not isinstance(value, Mapping) or (require_non_empty and not value):
+        raise ValueError(
+            "local exclusions [jobs.job_results_repository_push.settings] must be a non-empty table"
+        )
+    unknown = set(value) - _RESULTS_REPO_PUSH_KEYS
+    if unknown:
+        raise ValueError(
+            "local exclusions [jobs.job_results_repository_push.settings] rejected keys: "
+            + ", ".join(sorted(str(k) for k in unknown))
+        )
+    if "enabled" in value and type(value["enabled"]) is not bool:
+        raise ValueError("job_results_repository_push.settings.enabled must be a boolean")
+    if "repository" in value:
+        repo = value["repository"]
+        if not isinstance(repo, str):
+            raise ValueError("job_results_repository_push.settings.repository must be a string")
+        if repo != repo.strip() or (repo and not _RESULTS_REPO_ALLOWLIST_RE.fullmatch(repo)):
+            raise ValueError(
+                "job_results_repository_push.settings.repository must match "
+                f"'william-sollers_xbox/<repo>': {repo!r}"
+            )
+    for str_key in ("branch", "destination_prefix", "token_env"):
+        if str_key in value and not isinstance(value[str_key], str):
+            raise ValueError(f"job_results_repository_push.settings.{str_key} must be a string")
+    for int_key in ("max_files", "max_total_bytes", "max_single_file_bytes", "timeout_seconds"):
+        if int_key in value and (type(value[int_key]) is not int or value[int_key] <= 0):
+            raise ValueError(f"job_results_repository_push.settings.{int_key} must be a positive integer")
+
+
+def local_exclusions_keys(document: object) -> tuple[str, ...]:
+    """Validate a local-exclusions layer against its closed allowlist and return the dotted keys it sets."""
+    from .exclusions import JOB_LEVEL_SUPPORT
+
+    if not isinstance(document, Mapping) or not document:
+        raise ValueError("local exclusions document must be a non-empty table")
+    unknown_top = set(document) - {"declared_entry_points", "exclusions", "jobs", "risk_exceptions", "timeouts"}
+    if unknown_top:
+        raise ValueError(
+            "local exclusions may only set [exclusions], [risk_exceptions], [declared_entry_points], [timeouts], "
+            "supported [jobs.<job>.exclusions], "
+            "[jobs.job_inference_security_review.settings.source_dispositions], and "
+            "[jobs.job_source_history_analysis.settings.filters]; rejected: "
+            + ", ".join(sorted(str(k) for k in unknown_top))
+        )
+    keys: set[str] = set()
+    if "risk_exceptions" in document:
+        parse_risk_exceptions(document["risk_exceptions"])
+        keys.add("risk_exceptions")
+    if "declared_entry_points" in document:
+        parse_declared_entry_points(document["declared_entry_points"])
+        keys.add("declared_entry_points")
+    if "exclusions" in document:
+        exc = document["exclusions"]
+        if not isinstance(exc, Mapping) or not exc:
+            raise ValueError("local exclusions [exclusions] must be a non-empty table")
+        unknown_exc = set(exc) - {"patterns", "asset_classes"}
+        if unknown_exc:
+            raise ValueError("local exclusions [exclusions] rejected keys: " + ", ".join(sorted(str(k) for k in unknown_exc)))
+        if "patterns" in exc:
+            pats = exc["patterns"]
+            if not isinstance(pats, list) or not all(isinstance(item, str) and item.strip() for item in pats):
+                raise ValueError("local exclusions [exclusions].patterns must be a list of non-empty strings")
+            keys.add("exclusions.patterns")
+        if "asset_classes" in exc:
+            classes = exc["asset_classes"]
+            if not isinstance(classes, list) or not classes or not all(isinstance(item, Mapping) for item in classes):
+                raise ValueError("local exclusions [[exclusions.asset_classes]] must be a non-empty list of tables")
+            keys.add("exclusions.asset_classes")
+    if "timeouts" in document:
+        table = document["timeouts"]
+        if not isinstance(table, Mapping) or not table:
+            raise ValueError("local exclusions [timeouts] must be a non-empty table")
+        # The values are checked with the other layers' ones, in parse_timeouts.
+        unknown_timeouts = set(table) - set(TimeoutSettings.__dataclass_fields__)
+        if unknown_timeouts:
+            raise ValueError("local exclusions [timeouts] rejected keys: "
+                             + ", ".join(sorted(str(k) for k in unknown_timeouts)))
+        keys.update(f"timeouts.{key}" for key in table)
+    if "jobs" in document:
+        jobs = document["jobs"]
+        if not isinstance(jobs, Mapping) or not jobs:
+            raise ValueError("local exclusions [jobs] must be a non-empty table")
+        for job_id, job_table in sorted(jobs.items()):
+            if not isinstance(job_table, Mapping) or not job_table:
+                raise ValueError(f"local exclusions [jobs.{job_id}] must be a non-empty table")
+            allowed_job_keys = set()
+            if job_id in JOB_LEVEL_SUPPORT:
+                allowed_job_keys.add("exclusions")
+            if job_id in _LOCAL_EXCLUSIONS_SETTINGS_JOBS:
+                allowed_job_keys.add("settings")
+            if not allowed_job_keys or (set(job_table) - allowed_job_keys):
+                bad = sorted(set(job_table) - allowed_job_keys) or [str(job_id)]
+                raise ValueError(f"local exclusions rejected keys under jobs.{job_id}: " + ", ".join(bad))
+            if "exclusions" in job_table:
+                jexc = job_table["exclusions"]
+                if not isinstance(jexc, Mapping) or set(jexc) != {"patterns"}:
+                    raise ValueError(f"local exclusions [jobs.{job_id}.exclusions] must set patterns")
+                jpats = jexc["patterns"]
+                if not isinstance(jpats, list) or not all(isinstance(item, str) and item.strip() for item in jpats):
+                    raise ValueError(f"local exclusions [jobs.{job_id}.exclusions].patterns must be strings")
+                keys.add(f"jobs.{job_id}.exclusions.patterns")
+            if "settings" in job_table:
+                jset = job_table["settings"]
+                if job_id == "job_inference_security_review":
+                    if not isinstance(jset, Mapping) or set(jset) != {"source_dispositions"}:
+                        raise ValueError(
+                            "local exclusions [jobs.job_inference_security_review.settings] may set only source_dispositions"
+                        )
+                    disp = jset["source_dispositions"]
+                    if not isinstance(disp, Mapping) or not disp or (set(disp) - _DISPOSITION_KEYS):
+                        raise ValueError(
+                            "local exclusions source_dispositions may set only vendored, sdk, generated, or test"
+                        )
+                    for cat, globs in sorted(disp.items()):
+                        if not isinstance(globs, list) or not all(isinstance(item, str) and item.strip() for item in globs):
+                            raise ValueError(f"local exclusions source_dispositions.{cat} must be a list of strings")
+                        keys.add(f"jobs.job_inference_security_review.settings.source_dispositions.{cat}")
+                elif job_id == "job_source_history_analysis":
+                    if not isinstance(jset, Mapping) or set(jset) != {"filters"}:
+                        raise ValueError(
+                            "local exclusions [jobs.job_source_history_analysis.settings] may set only filters"
+                        )
+                    flt = jset["filters"]
+                    if not isinstance(flt, Mapping) or not flt or (set(flt) - _HISTORY_FILTER_KEYS):
+                        raise ValueError(
+                            "local exclusions source_history filters may set only generated, lockfile, fixture, documentation, vendored, or test"
+                        )
+                    for cat, globs in sorted(flt.items()):
+                        if not isinstance(globs, list) or not all(isinstance(item, str) and item.strip() for item in globs):
+                            raise ValueError(f"local exclusions filters.{cat} must be a list of strings")
+                        keys.add(f"jobs.job_source_history_analysis.settings.filters.{cat}")
+                elif job_id == "job_codeql_analysis":
+                    allowed_cql = {"external_databases", "export_queries", "windows_analysis",
+                                   "minimum_codeql_query_level", "csharp_source_fallback",
+                                   "csharp_threat_models",
+                                   *_CODEQL_TUNING_INT_KEYS}
+                    if not isinstance(jset, Mapping) or not jset or (set(jset) - allowed_cql):
+                        raise ValueError(
+                            "local exclusions [jobs.job_codeql_analysis.settings] may set only external_databases, "
+                            "export_queries, windows_analysis, minimum_codeql_query_level, "
+                            "csharp_source_fallback, csharp_threat_models, and timeout/thread/RAM bounds"
+                        )
+                    if "external_databases" in jset:
+                        _validate_codeql_external_databases(jset["external_databases"])
+                        keys.add("jobs.job_codeql_analysis.settings.external_databases")
+                    if "windows_analysis" in jset:
+                        from .codeql import parse_windows_analysis
+                        parse_windows_analysis(jset["windows_analysis"])
+                        keys.add("jobs.job_codeql_analysis.settings.windows_analysis")
+                    if "minimum_codeql_query_level" in jset:
+                        from appsec_review.codeql.query_policy import parse_level
+                        parse_level(jset["minimum_codeql_query_level"])
+                        keys.add("jobs.job_codeql_analysis.settings.minimum_codeql_query_level")
+                    if "csharp_source_fallback" in jset:
+                        if type(jset["csharp_source_fallback"]) is not bool:
+                            raise ValueError(
+                                "jobs.job_codeql_analysis.settings.csharp_source_fallback must be a boolean")
+                        keys.add("jobs.job_codeql_analysis.settings.csharp_source_fallback")
+                    if "csharp_threat_models" in jset:
+                        from appsec_review.codeql.query_policy import parse_threat_models
+                        parse_threat_models(jset["csharp_threat_models"])
+                        keys.add("jobs.job_codeql_analysis.settings.csharp_threat_models")
+                    for tk in sorted(set(jset) & _CODEQL_TUNING_INT_KEYS):
+                        tv = jset[tk]
+                        if type(tv) is not int or tv <= 0:
+                            raise ValueError(f"jobs.job_codeql_analysis.settings.{tk} must be a positive integer")
+                        keys.add(f"jobs.job_codeql_analysis.settings.{tk}")
+                    if "export_queries" in jset:
+                        eq = jset["export_queries"]
+                        if not isinstance(eq, Mapping) or not eq or (set(eq) - _CODEQL_EXPORT_TUNING_INT_KEYS):
+                            raise ValueError(
+                                "local exclusions [jobs.job_codeql_analysis.settings.export_queries] rejected keys"
+                            )
+                        for ek, ev in sorted(eq.items()):
+                            if type(ev) is not int or ev <= 0:
+                                raise ValueError(f"export_queries.{ek} must be a positive integer")
+                            keys.add(f"jobs.job_codeql_analysis.settings.export_queries.{ek}")
+                elif job_id == "job_code_graph_index":
+                    graph = jset.get("graph") if isinstance(jset, Mapping) and set(jset) == {"graph"} else None
+                    if not isinstance(graph, Mapping) or not graph or (set(graph) - _CODE_GRAPH_TUNING_INT_KEYS):
+                        raise ValueError(
+                            "local exclusions [jobs.job_code_graph_index.settings.graph] may set only "
+                            + ", ".join(sorted(_CODE_GRAPH_TUNING_INT_KEYS))
+                        )
+                    for gk, gv in sorted(graph.items()):
+                        if type(gv) is not int or gv <= 0:
+                            raise ValueError(f"jobs.job_code_graph_index.settings.graph.{gk} must be a positive integer")
+                        keys.add(f"jobs.job_code_graph_index.settings.graph.{gk}")
+                elif job_id == "job_independent_review_club":
+                    club = jset.get("coordination") if isinstance(jset, Mapping) and set(jset) == {"coordination"} else None
+                    if not isinstance(club, Mapping) or set(club) != {"max_areas_per_run"}:
+                        raise ValueError("local exclusions [jobs.job_independent_review_club.settings.coordination] "
+                                         "may set only max_areas_per_run")
+                    parse_count_limit(club["max_areas_per_run"],
+                                      "jobs.job_independent_review_club.settings.coordination.max_areas_per_run")
+                    keys.add("jobs.job_independent_review_club.settings.coordination.max_areas_per_run")
+                elif job_id in _LATE_JOB_LIMIT_KEYS:
+                    allowed_limits = _LATE_JOB_LIMIT_KEYS[job_id]
+                    if job_id == "job_owasp_control_assessment" and isinstance(jset, Mapping) and "control_groups" in jset:
+                        keys.update(_control_group_exclusion_keys(jset["control_groups"]))
+                        jset = {key: value for key, value in jset.items() if key != "control_groups"}
+                        if not jset:
+                            continue
+                    if not isinstance(jset, Mapping) or not jset or (set(jset) - allowed_limits):
+                        raise ValueError(
+                            f"local exclusions [jobs.{job_id}.settings] may set only " + ", ".join(sorted(allowed_limits))
+                        )
+                    for lk, lv in sorted(jset.items()):
+                        if type(lv) is not int or lv <= 0:
+                            raise ValueError(f"jobs.{job_id}.settings.{lk} must be a positive integer")
+                        keys.add(f"jobs.{job_id}.settings.{lk}")
+                elif job_id == "job_project_build":
+                    if (
+                        not isinstance(jset, Mapping)
+                        or not jset
+                        or (set(jset) - {"windows_build_script", "windows_build_scripts"})
+                    ):
+                        raise ValueError(
+                            "local exclusions [jobs.job_project_build.settings] may set only windows_build_script or windows_build_scripts"
+                        )
+                    if "windows_build_script" in jset:
+                        _validate_windows_build_script(jset["windows_build_script"])
+                        keys.add("jobs.job_project_build.settings.windows_build_script")
+                    if "windows_build_scripts" in jset:
+                        wbs_list = jset["windows_build_scripts"]
+                        if not isinstance(wbs_list, list) or not wbs_list:
+                            raise ValueError("windows_build_scripts must be a non-empty list of tables")
+                        for entry in wbs_list:
+                            _validate_windows_build_script(entry)
+                        keys.add("jobs.job_project_build.settings.windows_build_scripts")
+                elif job_id == "job_results_repository_push":
+                    _validate_results_repository_push_settings(jset, require_non_empty=True)
+                    for k in sorted(jset):
+                        keys.add(f"jobs.job_results_repository_push.settings.{k}")
+    if not keys:
+        raise ValueError("local exclusions document sets no supported exclusion or disposition keys")
+    return tuple(sorted(keys))
+
+
+def _append_unique_strings(existing: list[str], additions: list[str]) -> list[str]:
+    merged = list(existing)
+    seen = set(merged)
+    for item in additions:
+        if item not in seen:
+            seen.add(item)
+            merged.append(item)
+    return merged
+
+
+def _apply_local_exclusions(document: dict[str, Any], exclusions_doc: Mapping[str, Any]) -> None:
+    if "risk_exceptions" in exclusions_doc:
+        document["risk_exceptions"] = copy.deepcopy(dict(exclusions_doc["risk_exceptions"]))
+    if "declared_entry_points" in exclusions_doc:
+        document["declared_entry_points"] = copy.deepcopy(dict(exclusions_doc["declared_entry_points"]))
+    if "exclusions" in exclusions_doc:
+        base_exc = document.setdefault("exclusions", {})
+        if not isinstance(base_exc, dict):
+            raise ValueError("[exclusions] must be a table")
+        exc_in = exclusions_doc["exclusions"]
+        if "patterns" in exc_in:
+            cur_pats = base_exc.get("patterns", [])
+            if not isinstance(cur_pats, list):
+                raise ValueError("exclusions.patterns must be a list")
+            base_exc["patterns"] = _append_unique_strings(list(cur_pats), list(exc_in["patterns"]))
+        if "asset_classes" in exc_in:
+            cur_classes = list(base_exc.get("asset_classes", []))
+            by_name = {c.get("name"): idx for idx, c in enumerate(cur_classes) if isinstance(c, Mapping)}
+            for entry in exc_in["asset_classes"]:
+                cloned = copy.deepcopy(dict(entry))
+                cname = cloned.get("name")
+                if cname in by_name:
+                    cur_classes[by_name[cname]] = cloned
+                else:
+                    by_name[cname] = len(cur_classes)
+                    cur_classes.append(cloned)
+            base_exc["asset_classes"] = cur_classes
+    if "timeouts" in exclusions_doc:
+        base_timeouts = document.setdefault("timeouts", {})
+        if not isinstance(base_timeouts, dict):
+            raise ValueError("[timeouts] must be a table")
+        base_timeouts.update(exclusions_doc["timeouts"])
+    if "jobs" in exclusions_doc:
+        if "jobs" not in document and set(exclusions_doc["jobs"]) <= {"job_results_repository_push"}:
+            document["jobs"] = {}
+        jobs_doc = document.get("jobs")
+        if not isinstance(jobs_doc, dict):
+            raise ValueError("[jobs] must be a table")
+        for job_id, job_in in exclusions_doc["jobs"].items():
+            if job_id == "job_results_repository_push":
+                target_job = jobs_doc.setdefault(
+                    "job_results_repository_push",
+                    {"name": "results_repository_push", "workers": 1},
+                )
+            else:
+                target_job = jobs_doc.get(job_id)
+            if not isinstance(target_job, dict):
+                raise ValueError(f"local exclusions references unconfigured job: {job_id}")
+            if "exclusions" in job_in:
+                jexc = target_job.setdefault("exclusions", {})
+                if not isinstance(jexc, dict):
+                    raise ValueError(f"[jobs.{job_id}.exclusions] must be a table")
+                cur_jpats = jexc.get("patterns", [])
+                if not isinstance(cur_jpats, list):
+                    raise ValueError(f"jobs.{job_id}.exclusions.patterns must be a list")
+                jexc["patterns"] = _append_unique_strings(list(cur_jpats), list(job_in["exclusions"]["patterns"]))
+            if "settings" in job_in:
+                jsettings = target_job.setdefault("settings", {})
+                if not isinstance(jsettings, dict):
+                    raise ValueError(f"[jobs.{job_id}.settings] must be a table")
+                if job_id == "job_inference_security_review":
+                    disp = jsettings.setdefault("source_dispositions", {})
+                    if not isinstance(disp, dict):
+                        raise ValueError("jobs.job_inference_security_review.settings.source_dispositions must be a table")
+                    for cat, globs in job_in["settings"]["source_dispositions"].items():
+                        cur_globs = disp.get(cat, [])
+                        if not isinstance(cur_globs, list):
+                            raise ValueError(f"source_dispositions.{cat} must be a list")
+                        disp[cat] = _append_unique_strings(list(cur_globs), list(globs))
+                elif job_id == "job_source_history_analysis":
+                    flt = jsettings.setdefault("filters", {})
+                    if not isinstance(flt, dict):
+                        raise ValueError("jobs.job_source_history_analysis.settings.filters must be a table")
+                    for cat, globs in job_in["settings"]["filters"].items():
+                        cur_globs = flt.get(cat, [])
+                        if not isinstance(cur_globs, list):
+                            raise ValueError(f"filters.{cat} must be a list")
+                        flt[cat] = _append_unique_strings(list(cur_globs), list(globs))
+                elif job_id == "job_codeql_analysis":
+                    if "external_databases" in job_in["settings"]:
+                        jsettings["external_databases"] = [
+                            copy.deepcopy(dict(item)) for item in job_in["settings"]["external_databases"]
+                        ]
+                    if "windows_analysis" in job_in["settings"]:
+                        jsettings["windows_analysis"] = copy.deepcopy(dict(job_in["settings"]["windows_analysis"]))
+                    if "minimum_codeql_query_level" in job_in["settings"]:
+                        jsettings["minimum_codeql_query_level"] = job_in["settings"]["minimum_codeql_query_level"]
+                    if "csharp_source_fallback" in job_in["settings"]:
+                        jsettings["csharp_source_fallback"] = job_in["settings"]["csharp_source_fallback"]
+                    if "csharp_threat_models" in job_in["settings"]:
+                        jsettings["csharp_threat_models"] = list(job_in["settings"]["csharp_threat_models"])
+                    for tk in set(job_in["settings"]) & _CODEQL_TUNING_INT_KEYS:
+                        jsettings[tk] = job_in["settings"][tk]
+                    if "export_queries" in job_in["settings"]:
+                        cur_eq = jsettings.setdefault("export_queries", {})
+                        if not isinstance(cur_eq, dict):
+                            raise ValueError("jobs.job_codeql_analysis.settings.export_queries must be a table")
+                        for ek, ev in job_in["settings"]["export_queries"].items():
+                            cur_eq[ek] = ev
+                elif job_id == "job_code_graph_index":
+                    cur_graph = jsettings.setdefault("graph", {})
+                    if not isinstance(cur_graph, dict):
+                        raise ValueError("jobs.job_code_graph_index.settings.graph must be a table")
+                    cur_graph.update(job_in["settings"]["graph"])
+                elif job_id == "job_independent_review_club":
+                    cur_coord = jsettings.setdefault("coordination", {})
+                    if not isinstance(cur_coord, dict):
+                        raise ValueError("jobs.job_independent_review_club.settings.coordination must be a table")
+                    cur_coord.update(job_in["settings"]["coordination"])
+                elif job_id in _LATE_JOB_LIMIT_KEYS:
+                    late = dict(job_in["settings"])
+                    if "control_groups" in late:
+                        late["control_groups"] = {**jsettings.get("control_groups", {}), **late["control_groups"]}
+                    jsettings.update(late)
+                elif job_id == "job_project_build":
+                    if "windows_build_script" in job_in["settings"]:
+                        wbs_in = copy.deepcopy(dict(job_in["settings"]["windows_build_script"]))
+                        cur_wbs = jsettings.get("windows_build_script")
+                        if cur_wbs is None:
+                            jsettings["windows_build_script"] = wbs_in
+                        elif isinstance(cur_wbs, dict):
+                            cur_wbs.update(wbs_in)
+                        else:
+                            raise ValueError("jobs.job_project_build.settings.windows_build_script must be a table")
+                    if "windows_build_scripts" in job_in["settings"]:
+                        jsettings["windows_build_scripts"] = [
+                            copy.deepcopy(dict(item)) for item in job_in["settings"]["windows_build_scripts"]
+                        ]
+                elif job_id == "job_results_repository_push":
+                    for k, v in job_in["settings"].items():
+                        jsettings[k] = copy.deepcopy(v)
+
+
+def _exclusions_source(path: str | Path, repository_root: Path) -> Path:
+    raw = str(path)
+    parsed = urlparse(raw)
+    windows_path = bool(re.match(r"^[A-Za-z]:[\\/]", raw))
+    if parsed.scheme:
+        return _config_source(path)
+    candidate = Path(path)
+    if not candidate.is_absolute() and not windows_path:
+        repo_candidate = repository_root / candidate
+        if repo_candidate.exists():
+            return repo_candidate.resolve(strict=True)
+    return candidate.resolve(strict=True)
+
+
 def _config_source(path: str | Path) -> Path:
     raw = str(path)
     parsed = urlparse(raw)
@@ -1694,8 +2206,10 @@ def _config_source(path: str | Path) -> Path:
 
 
 def load_config(path: str | Path = "appsec-review.toml", *, overlay: str | Path | None = None,
+                exclusions: str | Path | None = None,
                 profile: str | None = None, compiler_target: str | None = None, collection_only: bool = False,
-                no_build: bool = False, cbmc: bool | None = None, esbmc: bool | None = None,
+                no_build: bool = False, cbmc: bool | None = None,
+                product: str | None = None,
                 host_pins: str | Path | HostPins | None = None,
                 _snapshot: Any | None = None, _use_cbmc_env: bool = True) -> AppConfig:
     """Load the explicit (or repository default) configuration, a runtime profile and an optional capacity overlay.
@@ -1714,8 +2228,6 @@ def load_config(path: str | Path = "appsec-review.toml", *, overlay: str | Path 
     After the host image bindings, a ``build_toolchain`` release that no layer declared defaults to
     the native build profile's bound image id; ``configuration_release_sources`` in the resolved
     configuration records whether each release id was declared or derived and from what.
-
-    ``_use_cbmc_env=False`` ignores both ``APPSEC_REVIEW_CBMC`` and ``APPSEC_REVIEW_ESBMC``.
     """
     source = (_config_source(path) if _snapshot is None else
               Path(_snapshot.manifest["sources"][0]["path"]))
@@ -1728,8 +2240,22 @@ def load_config(path: str | Path = "appsec-review.toml", *, overlay: str | Path 
         raise ValueError("no_build selection is determined at launch, not by a base configuration setting")
     if "cbmc_override" in document:
         raise ValueError("cbmc_override selection is determined at launch, not by a base configuration setting")
-    if "esbmc_override" in document:
-        raise ValueError("esbmc_override selection is determined at launch, not by a base configuration setting")
+    if "product" in document:
+        raise ValueError("product selection is determined at launch, not by a base configuration setting")
+    if "risk_exceptions" in document:
+        raise ValueError("risk_exceptions belong in the host's local exclusions file, not in the base configuration")
+    if "declared_entry_points" in document:
+        raise ValueError(
+            "declared_entry_points belong in the host's local exclusions file, not in the base configuration")
+    if _snapshot is None:
+        effective_product = resolve_product_slug(
+            product if product is not None else os.environ.get(PRODUCT_ENVIRONMENT)
+        )
+    else:
+        snap_product = _snapshot.manifest.get("selection", {}).get("product")
+        if snap_product is None or snap_product == "":
+            snap_product = _snapshot.document.get("product")
+        effective_product = resolve_product_slug(snap_product)
     profile_name = resolve_profile_name(profile if _snapshot is None else _snapshot.manifest["selection"]["profile"])
     profile_source: Path | None = None
     profile_sha256: str | None = None
@@ -1781,6 +2307,30 @@ def load_config(path: str | Path = "appsec-review.toml", *, overlay: str | Path 
         _apply_overlay(document, overlay_document)
         overlay_record = {"layer": OVERLAY_LAYER, "path": str(overlay_source), "sha256": overlay_sha256,
                           "keys": list(overlay_keys), "document": overlay_document}
+    exclusions_value = ((exclusions or None) if exclusions is not None else
+                        (os.environ.get(EXCLUSIONS_ENVIRONMENT) or None)) if _snapshot is None else (
+                            _snapshot.manifest["selection"].get("exclusions")
+                            or (_snapshot.document.get("configuration_exclusions") or {}).get("path"))
+    exclusions_source: Path | None = None
+    exclusions_sha256: str | None = None
+    exclusions_record: dict[str, Any] | None = None
+    if exclusions_value is not None:
+        if _snapshot is None:
+            exclusions_source = _exclusions_source(exclusions_value, repository_root)
+            exclusions_bytes = exclusions_source.read_bytes()
+            exclusions_document = tomllib.loads(exclusions_bytes.decode("utf-8"))
+            exclusions_sha256 = hashlib.sha256(exclusions_bytes).hexdigest()
+        else:
+            record = _snapshot.document["configuration_exclusions"]
+            exclusions_source = Path(record["path"])
+            exclusions_sha256 = record["sha256"]
+            exclusions_document = copy.deepcopy(record["document"])
+        reject_development(exclusions_document, "the local exclusions layer")
+        exclusions_keys = local_exclusions_keys(exclusions_document)
+        _apply_local_exclusions(document, exclusions_document)
+        exclusions_record = {"layer": EXCLUSIONS_LAYER, "path": str(exclusions_source),
+                             "sha256": exclusions_sha256, "keys": list(exclusions_keys),
+                             "document": exclusions_document}
     timeouts = parse_timeouts(document.get("timeouts"))
     vetting = parse_vetting(document.get("vetting"))
     apply_shared_timeouts(document, timeouts)
@@ -1826,25 +2376,34 @@ def load_config(path: str | Path = "appsec-review.toml", *, overlay: str | Path 
                         str(k): ProcessingMode.DISABLED.value
                         for k in lb_settings["compiler_artifact_collection_overrides"]
                     }
-    effective_cbmc_override = _checker_override(
-        "cbmc", cbmc, _snapshot, CBMC_ENVIRONMENT if _use_cbmc_env else None)
+    if cbmc is not None and type(cbmc) is not bool:
+        raise ValueError("cbmc must be a boolean or None")
+    if cbmc is not None:
+        effective_cbmc_override: bool | None = cbmc
+    elif _snapshot is not None:
+        snap_sel = _snapshot.manifest.get("selection", {})
+        if "cbmc" in snap_sel and snap_sel["cbmc"] is not None:
+            if type(snap_sel["cbmc"]) is not bool:
+                raise ValueError("recorded selection.cbmc must be a boolean")
+            effective_cbmc_override = snap_sel["cbmc"]
+        elif "cbmc_override" in _snapshot.document and _snapshot.document["cbmc_override"] is not None:
+            if type(_snapshot.document["cbmc_override"]) is not bool:
+                raise ValueError("recorded cbmc_override must be a boolean")
+            effective_cbmc_override = _snapshot.document["cbmc_override"]
+        else:
+            effective_cbmc_override = None
+    elif _use_cbmc_env:
+        effective_cbmc_override = _parse_cbmc_env(os.environ.get(CBMC_ENVIRONMENT))
+    else:
+        effective_cbmc_override = None
     if effective_no_build and effective_cbmc_override is True:
         raise ValueError("cannot combine --no-build with --cbmc: CBMC requires captured compile commands")
     if effective_cbmc_override is not None:
-        _set_job_enabled(document, "job_cbmc_analysis", effective_cbmc_override)
-    # Unlike CBMC, ESBMC is on by default, so a run without captured compile commands only records
-    # that it had nothing to check.
-    effective_esbmc_override = _checker_override(
-        "esbmc", esbmc, _snapshot, ESBMC_ENVIRONMENT if _use_cbmc_env else None)
-    collecting = collection_only if _snapshot is None else _snapshot.document.get("collection_only", False)
-    if collecting is True:
-        # Collection gathers evidence; ESBMC's traces are analysis seeded by scanner findings.
-        if esbmc is True:
-            raise ValueError("cannot combine --collection-only with --esbmc: collection leaves ESBMC out")
-        effective_esbmc_override = None
-        _set_job_enabled(document, "job_esbmc_analysis", False)
-    elif effective_esbmc_override is not None:
-        _set_job_enabled(document, "job_esbmc_analysis", effective_esbmc_override)
+        jobs_doc = document.get("jobs")
+        if isinstance(jobs_doc, dict) and isinstance(jobs_doc.get("job_cbmc_analysis"), dict):
+            cbmc_doc_settings = jobs_doc["job_cbmc_analysis"].setdefault("settings", {})
+            if isinstance(cbmc_doc_settings, dict):
+                cbmc_doc_settings["enabled"] = effective_cbmc_override
     apply_host_pins(document, pins)
     release_sources = _resolve_release_defaults(
         document, pins, overlay_record["document"] if overlay_record is not None else None)
@@ -1853,8 +2412,6 @@ def load_config(path: str | Path = "appsec-review.toml", *, overlay: str | Path 
         resolved_document["no_build"] = True
     if effective_cbmc_override is not None:
         resolved_document["cbmc_override"] = effective_cbmc_override
-    if effective_esbmc_override is not None:
-        resolved_document["esbmc_override"] = effective_esbmc_override
     resolved_document[RELEASE_SOURCES_KEY] = release_sources
     selected_compiler = parse_compiler_target(
         ("clang" if compiler_target is None else compiler_target) if _snapshot is None else
@@ -1876,6 +2433,8 @@ def load_config(path: str | Path = "appsec-review.toml", *, overlay: str | Path 
     resolved_document["configuration_profile"] = profile_record
     if overlay_record is not None:
         resolved_document["configuration_overlay"] = overlay_record
+    if exclusions_record is not None:
+        resolved_document["configuration_exclusions"] = exclusions_record
 
     tools_value = document.get("tools", {})
     if not isinstance(tools_value, dict):
@@ -1934,9 +2493,25 @@ def load_config(path: str | Path = "appsec-review.toml", *, overlay: str | Path 
     runtime_value = document.get("runtime")
     if not isinstance(runtime_value, dict):
         raise ValueError("[runtime] is required")
+    raw_runs_dir = runtime_value.get("runs_dir")
+    base_runs_dir = _path(repository_root, raw_runs_dir, "runtime.runs_dir")
+    if effective_product is not None:
+        resolved_document["product"] = effective_product
+        if raw_runs_dir == "runs":
+            effective_runs_dir = (repository_root / "runs" / effective_product).resolve()
+            resolved_document["runtime"]["runs_dir"] = f"runs/{effective_product}"
+        elif base_runs_dir.name == effective_product:
+            effective_runs_dir = base_runs_dir
+        else:
+            effective_runs_dir = (base_runs_dir / effective_product).resolve()
+            resolved_document["runtime"]["runs_dir"] = (
+                f"{str(raw_runs_dir).rstrip('/\\')}/{effective_product}"
+            )
+    else:
+        effective_runs_dir = base_runs_dir
     runtime = RuntimeConfig(
         repository_root=repository_root,
-        runs_dir=_path(repository_root, runtime_value.get("runs_dir"), "runtime.runs_dir"),
+        runs_dir=effective_runs_dir,
         data_dir=_path(repository_root, runtime_value.get("data_dir"), "runtime.data_dir"),
         metadata_dir=_path(
             repository_root,
@@ -1950,7 +2525,12 @@ def load_config(path: str | Path = "appsec-review.toml", *, overlay: str | Path 
             runtime_value.get("operation_sample_interval_seconds"),
             "runtime.operation_sample_interval_seconds", 1.0),
     )
-    if runtime.metadata_dir != runtime.runs_dir / "metadata":
+    allowed_metadata_dirs = (
+        {runtime.runs_dir / "metadata", runtime.runs_dir.parent / "metadata"}
+        if effective_product is not None
+        else {runtime.runs_dir / "metadata"}
+    )
+    if runtime.metadata_dir not in allowed_metadata_dirs:
         raise ValueError("runtime.metadata_dir must be the runs/metadata host metadata area")
 
     jobs_value = document.get("jobs")
@@ -2020,6 +2600,8 @@ def load_config(path: str | Path = "appsec-review.toml", *, overlay: str | Path 
             parse_cmake_recipe_preference(settings.get("cmake_recipe_preference"))
             from appsec_review.jobs.job_project_build.repair import parse_build_repair_bounds
             parse_build_repair_bounds(settings.get("repair_bounds"))
+            if "windows_build_script" in settings:
+                _validate_windows_build_script(settings["windows_build_script"])
         capture_override = settings.get("build_capture")
         if capture_override is not None and job_id not in {"job_project_build", "job_language_build"}:
             raise ValueError(f"jobs.{job_id}.settings.build_capture is not a supported override target")
@@ -2271,49 +2853,29 @@ def load_config(path: str | Path = "appsec-review.toml", *, overlay: str | Path 
             typed_settings = CppSymbolIndexSettings.from_mapping(settings)
         elif job_id == "job_codeql_analysis":
             from .codeql import parse_codeql_settings
-            typed_settings = parse_codeql_settings(settings)
+            if "external_databases" in settings:
+                _validate_codeql_external_databases(settings["external_databases"])
+            try:
+                typed_settings = parse_codeql_settings(settings)
+            except ValueError as exc:
+                if (
+                    "external_databases" in settings
+                    and str(exc) == "jobs.job_codeql_analysis.settings has unknown settings: external_databases"
+                ):
+                    typed_settings = parse_codeql_settings(
+                        {k: v for k, v in settings.items() if k != "external_databases"}
+                    )
+                else:
+                    raise
             settings["execution_mode"] = typed_settings.execution_mode.value
             for language, language_settings in typed_settings.languages.items():
                 settings["languages"][language]["mode"] = language_settings.mode.value
         elif job_id == "job_cbmc_analysis":
             from .cbmc import CbmcSettings
             typed_settings = CbmcSettings.from_mapping(settings)
-        elif job_id == "job_esbmc_analysis":
-            from .esbmc import EsbmcSettings
-            typed_settings = EsbmcSettings.from_mapping(settings)
         elif job_id == "job_lean_formalization":
             from appsec_review.lean.contracts import LeanFormalizationSettings
             typed_settings = LeanFormalizationSettings.from_mapping(settings)
-        elif job_id == "job_lean_history":
-            from appsec_review.lean.history import HistorySettings
-            typed_settings = HistorySettings.from_mapping(settings)
-        elif job_id == "job_lean_claim_intake":
-            from appsec_review.lean.claim_intake_settings import LeanClaimIntakeSettings
-            typed_settings = LeanClaimIntakeSettings.from_mapping(settings)
-        elif job_id == "job_lean_model_generation":
-            from appsec_review.jobs.job_lean_model_generation.settings import ModelGenerationSettings
-            typed_settings = ModelGenerationSettings.from_mapping(settings)
-        elif job_id == "job_lean_statement_check":
-            from appsec_review.jobs.job_lean_statement_check.settings import StatementCheckSettings
-            typed_settings = StatementCheckSettings.from_mapping(settings)
-        elif job_id == "job_lean_correspondence":
-            from appsec_review.jobs.job_lean_correspondence.settings import CorrespondenceSettings
-            typed_settings = CorrespondenceSettings.from_mapping(settings)
-        elif job_id == "job_lean_coverage_indexing":
-            from appsec_review.jobs.job_lean_coverage_indexing.settings import CoverageIndexSettings
-            typed_settings = CoverageIndexSettings.from_mapping(settings)
-        elif job_id == "job_lean_proposition_freeze":
-            from appsec_review.jobs.job_lean_proposition_freeze.settings import PropositionFreezeSettings
-            typed_settings = PropositionFreezeSettings.from_mapping(settings)
-        elif job_id == "job_lean_fact_proof":
-            from appsec_review.jobs.job_lean_fact_proof.settings import FactProofSettings
-            typed_settings = FactProofSettings.from_mapping(settings)
-        elif job_id == "job_lean_determination":
-            from appsec_review.jobs.job_lean_determination.settings import DeterminationSettings
-            typed_settings = DeterminationSettings.from_mapping(settings)
-        elif job_id == "job_lean_round_record":
-            from appsec_review.jobs.job_lean_round_record.settings import RoundRecordSettings
-            typed_settings = RoundRecordSettings.from_mapping(settings)
         elif job_id == "job_lean_finding_verification":
             from appsec_review.lean.contracts import LeanFindingVerificationSettings
             typed_settings = LeanFindingVerificationSettings.from_mapping(settings)
@@ -2337,6 +2899,9 @@ def load_config(path: str | Path = "appsec-review.toml", *, overlay: str | Path 
         elif job_id == "job_dossier_publication":
             from appsec_review.jobs.job_dossier_publication.settings import DossierPublicationSettings
             typed_settings = DossierPublicationSettings.from_mapping(settings)
+        elif job_id == "job_results_repository_push":
+            from appsec_review.jobs.job_results_repository_push.settings import ResultsRepositoryPushSettings
+            typed_settings = ResultsRepositoryPushSettings.from_mapping(settings)
         elif job_id == "job_openvex_export":
             from appsec_review.jobs.job_openvex_export.settings import OpenVexExportSettings
             typed_settings = (OpenVexExportSettings.from_frozen_mapping(settings)
@@ -2385,6 +2950,9 @@ def load_config(path: str | Path = "appsec-review.toml", *, overlay: str | Path 
             settings["compiler_target"] = selected_compiler.value
             settings = parse_debug_symbol_settings(settings)
             typed_settings = MappingProxyType(settings)
+        elif job_id == "job_results_repository_push":
+            if settings:
+                _validate_results_repository_push_settings(settings, require_non_empty=False)
         development = None
         if "development" in value:
             if profile_name not in DEVELOPMENT_PROFILES:
@@ -2439,28 +3007,56 @@ def load_config(path: str | Path = "appsec-review.toml", *, overlay: str | Path 
         scoped_typed = scoped_job.typed_settings
         if scoped_job_id == "job_codeql_analysis":
             from .codeql import parse_codeql_settings as _parse_codeql_scoped
-            scoped_typed = _parse_codeql_scoped(scoped_settings)
+            try:
+                scoped_typed = _parse_codeql_scoped(scoped_settings)
+            except ValueError as exc:
+                if (
+                    "external_databases" in scoped_settings
+                    and str(exc) == "jobs.job_codeql_analysis.settings has unknown settings: external_databases"
+                ):
+                    scoped_typed = _parse_codeql_scoped(
+                        {k: v for k, v in scoped_settings.items() if k != "external_databases"}
+                    )
+                else:
+                    raise
         jobs[scoped_job_id] = _replace_scoped(scoped_job, settings=MappingProxyType(scoped_settings),
                                               typed_settings=scoped_typed)
+    proj_build_job = jobs.get("job_project_build")
+    if proj_build_job is not None:
+        from .windows_build_script import parse_windows_build_script, parse_windows_build_scripts
+        if "windows_build_script" in proj_build_job.settings:
+            parse_windows_build_script(proj_build_job.settings["windows_build_script"], allow_host_paths=True)
+        if "windows_build_scripts" in proj_build_job.settings:
+            parse_windows_build_scripts(proj_build_job.settings["windows_build_scripts"], allow_host_paths=True)
+    results_push_job = jobs.get("job_results_repository_push")
+    if results_push_job is not None and results_push_job.settings.get("enabled", False) is True:
+        for prerequisite in ("job_final_publication_gate", "job_final_report_publication"):
+            if prerequisite not in jobs or jobs[prerequisite].settings.get("enabled", True) is not True:
+                raise ValueError(f"enabled job_results_repository_push requires enabled {prerequisite}")
+    if "risk_exceptions" in document:
+        from dataclasses import replace as _replace_excepted
+        accepted_risks = parse_risk_exceptions(document["risk_exceptions"], product=effective_product)
+        for excepted_job_id in RISK_EXCEPTION_JOBS:
+            if excepted_job_id in jobs:
+                jobs[excepted_job_id] = _replace_excepted(
+                    jobs[excepted_job_id],
+                    risk_exceptions=(accepted_risks.review_part() if excepted_job_id == "job_inference_security_review"
+                                     else accepted_risks))
+    if "declared_entry_points" in document:
+        from dataclasses import replace as _replace_declared
+        declared = parse_declared_entry_points(document["declared_entry_points"])
+        # An empty list changes nothing in the graph, so its job keeps the identity it has without a list.
+        for declared_job_id in (DECLARED_ENTRY_POINT_JOB, *((DECLARED_ENTRY_POINT_GRAPH_JOB,) if declared.entries else ())):
+            if declared_job_id in jobs:
+                jobs[declared_job_id] = _replace_declared(jobs[declared_job_id], declared_entry_points=declared)
+        library_job = jobs.get("job_library_reachability")
+        if declared.entries and library_job is not None and library_job.settings["enabled"]:
+            jobs["job_library_reachability"] = _replace_declared(library_job, declared_entry_points=declared)
     openvex_job = jobs.get("job_openvex_export")
     if openvex_job is not None and openvex_job.settings["enabled"]:
         for prerequisite in ("job_final_publication_gate", "job_inference_security_review"):
             if prerequisite not in jobs or jobs[prerequisite].settings.get("enabled", True) is not True:
                 raise ValueError(f"enabled job_openvex_export requires enabled {prerequisite}")
-    history_job = jobs.get("job_lean_history")
-    baseline = jobs.get("job_lean_formalization")
-    if (history_job is not None and history_job.settings["enabled"]
-            and (baseline is None or not baseline.settings.get("enabled", True))):
-        raise ValueError("job_lean_history requires enabled job_lean_formalization")
-    correspondence, models = jobs.get("job_lean_correspondence"), jobs.get("job_lean_model_generation")
-    if (correspondence is not None and correspondence.settings["enabled"]
-            and (models is None or not models.settings["enabled"])):
-        raise ValueError("job_lean_correspondence requires enabled job_lean_model_generation")
-    round_record = jobs.get("job_lean_round_record")
-    if round_record is not None and round_record.settings["enabled"]:
-        for prerequisite in ("job_lean_claim_intake", "job_lean_model_generation"):
-            if prerequisite not in jobs or not jobs[prerequisite].settings["enabled"]:
-                raise ValueError(f"job_lean_round_record requires enabled {prerequisite}")
     validation = jobs.get("job_remediation_validation")
     planning = jobs.get("job_remediation_planning")
     if (validation is not None and validation.settings["enabled"]
@@ -2533,6 +3129,8 @@ def load_config(path: str | Path = "appsec-review.toml", *, overlay: str | Path 
         pending_jobs=MappingProxyType(pending),
         overlay_path=overlay_source,
         overlay_sha256=overlay_sha256,
+        exclusions_path=exclusions_source,
+        exclusions_sha256=exclusions_sha256,
         profile=profile_name,
         profile_path=profile_source,
         profile_sha256=profile_sha256,
@@ -2545,7 +3143,7 @@ def load_config(path: str | Path = "appsec-review.toml", *, overlay: str | Path 
         compiler_target=selected_compiler,
         no_build=effective_no_build,
         cbmc_override=effective_cbmc_override,
-        esbmc_override=effective_esbmc_override,
+        product=effective_product,
         telemetry_report=telemetry_report,
         efficacy_report=efficacy_report,
         signing=signing,

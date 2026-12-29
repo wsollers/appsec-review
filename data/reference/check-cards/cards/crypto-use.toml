@@ -1,0 +1,168 @@
+schema = "appsec-review/check-card/1"
+id = "crypto-use"
+version = 1
+title = "Use of cryptography"
+intent = "Approved methods are used in the intended way, with unpredictable keys and with every failure noticed."
+cwes = [
+  "CWE-208", "CWE-323", "CWE-326", "CWE-327", "CWE-328", "CWE-329", "CWE-330", "CWE-331", "CWE-338", "CWE-353",
+  "CWE-354", "CWE-1240",
+]
+capecs = ["CAPEC-20", "CAPEC-97", "CAPEC-112", "CAPEC-463", "CAPEC-485"]
+languages = ["any"]
+applies_to = [
+  "recognizer:c_cryptography/1", "tag:func:crypto:symmetric", "tag:func:crypto:asymmetric-sign",
+  "tag:func:crypto:asymmetric-encrypt", "tag:func:crypto:hash", "tag:func:crypto:mac", "tag:func:crypto:rng",
+  "tag:func:crypto:key-mgmt", "tag:func:crypto:primitive", "sink:crypto_misuse", "tag:func:mobile:keystore",
+]
+
+[always_ask]
+area = "cryptography"
+reason = "Few places use cryptography, and one mistake removes the protection of all data behind it."
+
+[[items]]
+id = "known-library"
+owner = "inference"
+question = "Is a well-known library used rather than an own implementation?"
+problem = "A cipher, hash or protocol is written or changed in the code itself."
+ruled_out = "The call goes to a maintained library and its documented interface."
+facts = ["function", "callees"]
+controls = ["V11.2.1"]
+cwes = ["CWE-1240"]
+
+[[items]]
+id = "method"
+owner = "inference"
+question = "Are cipher, mode and padding still approved for this purpose?"
+problem = "A broken or outdated cipher, a mode that shows patterns or an outdated padding is used."
+ruled_out = "A current cipher is used in an authenticated mode or with a separate authentication tag, and RSA encryption uses OAEP padding."
+facts = ["function", "callees", "configuration"]
+controls = ["V11.3.1", "V11.3.2"]
+cwes = ["CWE-327"]
+
+[[items]]
+id = "signature-method"
+owner = "inference"
+question = "Which methods make keys and make or check signatures?"
+problem = "A broken or outdated one does, a key maker is known to give weak keys, or the program seeds it itself."
+ruled_out = "Approved methods of a maintained library are used with keys that it made, or none are made or checked here."
+facts = ["function", "callees", "configuration"]
+controls = ["V11.6.1"]
+cwes = ["CWE-327"]
+
+[[items]]
+id = "key-size"
+owner = "inference"
+question = "Are key and parameters long enough?"
+problem = "They give less than about 128 bits of strength."
+ruled_out = "Length and curve are seen and are enough."
+facts = ["function", "types", "configuration"]
+controls = ["V11.2.3"]
+cwes = ["CWE-326"]
+
+[[items]]
+id = "hash-purpose"
+owner = "inference"
+question = "Does the hash fit its purpose?"
+problem = "A broken hash such as MD5 serves a cryptographic purpose, even with a key, one with known collisions supports a signature or integrity check, or a plain hash stands where a key is needed."
+ruled_out = "A current hash of at least 256 bits is used, keyed or not, or it only finds accidental damage."
+facts = ["function", "callers"]
+controls = ["V11.4.1", "V11.4.3"]
+cwes = ["CWE-328", "CWE-327"]
+
+[[items]]
+id = "fresh-nonce"
+owner = "inference"
+question = "Is a nonce or start value never repeated with the same key, and unpredictable where the mode needs it?"
+problem = "It is constant, starts again after a restart, or is shared by both directions."
+ruled_out = "A counter that is kept, or random bytes of enough length per message, are seen."
+facts = ["function", "callers", "value_source"]
+controls = ["V11.3.4"]
+cwes = ["CWE-323", "CWE-329"]
+
+[[items]]
+id = "change-noticed"
+owner = "inference"
+question = "Is the encrypted data also protected against change, and is the check obeyed before the data is used?"
+problem = "There is no tag, its result is ignored, or data is used before the check has finished."
+ruled_out = "The tag is checked first and a failure ends the processing."
+facts = ["function", "callees"]
+controls = ["V11.3.3"]
+cwes = ["CWE-353", "CWE-354"]
+
+[[items]]
+id = "failure-silent"
+owner = "inference"
+question = "What can a sender learn from the way a failed decryption is answered?"
+problem = "Text, code or time differ between bad padding, a bad tag and bad content."
+ruled_out = "Every failure ends in the same way, and nothing decrypted is used or returned."
+facts = ["function", "callers", "callees"]
+controls = ["V11.2.5"]
+cwes = ["CWE-208", "CWE-209"]
+
+[[items]]
+id = "unpredictable"
+owner = "inference"
+question = "Do keys, ids and codes come from the system's random source for secrets, with its failure noticed?"
+problem = "A general random generator, the time or a fixed start value is used, a failed call is ignored, or fewer than 128 random bits are taken."
+ruled_out = "The system source is used, 128 bits or more are taken and the result is checked."
+attacker = "Guess the start value from the time of the event."
+facts = ["function", "callees", "value_source"]
+controls = ["V11.5.1"]
+cwes = ["CWE-330", "CWE-331", "CWE-338"]
+
+[[items]]
+id = "same-time"
+owner = "inference"
+question = "Is a secret compared in a time that does not depend on its content?"
+problem = "A comparison stops at the first difference."
+ruled_out = "A comparison made for secrets is used."
+facts = ["function", "callees"]
+cwes = ["CWE-208"]
+[items.partial]
+"V11.2.4" = "Whether calculations inside the cryptographic methods take the same time for every value."
+
+[[items]]
+id = "key-origin"
+owner = "inference"
+question = "Is the key derived, separated by purpose and kept apart from the data?"
+problem = "A constant is used as the key directly, or one key serves several purposes."
+ruled_out = "Each purpose has its own key, from a random source or a suitable derivation."
+facts = ["function", "value_source"]
+cwes = ["CWE-326", "CWE-321"]
+
+[[items]]
+id = "key-from-password"
+owner = "inference"
+question = "When a key is made from a password, by which method and with what cost?"
+problem = "The password or one plain hash of it is the key, or the cost is far below current advice."
+ruled_out = "An approved slow derivation with a random salt and a current cost is used, or no key comes from a password."
+facts = ["function", "callees", "configuration"]
+controls = ["V11.4.4"]
+cwes = ["CWE-916"]
+
+[[items]]
+id = "tag-order"
+owner = "inference"
+question = "When encryption and a separate tag are combined, over what is the tag computed?"
+problem = "It covers the plain data, or decryption starts before the tag was checked."
+ruled_out = "It covers the encrypted data and start value and is checked first, or one method does both."
+facts = ["function", "callees"]
+controls = ["V11.3.5"]
+
+[[items]]
+id = "replaceable"
+owner = "inference"
+question = "What must change to replace this method or its key?"
+problem = "The method or key is fixed in many places, or stored data does not tell which one was used."
+ruled_out = "Both are chosen in one place and stored data names its method and key."
+facts = ["function", "callers", "value_source", "configuration"]
+controls = ["V11.2.2"]
+
+[[items]]
+id = "encrypted-again"
+owner = "inference"
+question = "How is stored data moved to a new key or method?"
+problem = "There is no way, so old data stays under the old key."
+ruled_out = "Code reads with the old key and writes with the new one, or nothing encrypted is stored."
+facts = ["callers", "callees"]
+controls = ["V11.2.2"]

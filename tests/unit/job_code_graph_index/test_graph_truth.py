@@ -6,6 +6,7 @@ from collections import Counter
 from dataclasses import asdict, replace
 import hashlib
 import json
+from pathlib import Path
 import sqlite3
 
 import pytest
@@ -13,7 +14,7 @@ import pytest
 from appsec_review.indexing.store import ShardSet
 from appsec_review.jobs.job_code_graph_index import alternate_cpg as alt
 from appsec_review.retrieval import IndexBuilder, IndexIdentity, write_manifest
-from appsec_review.retrieval.core import RetrievalCore
+from appsec_review.retrieval.core import RetrievalCore, RetrievalLimits
 from appsec_review.storage import file_sha256
 from tests.graph.test_normalize import SNAPSHOT, SOURCE_BYTES, TARGET_PATH, _normalize
 
@@ -460,6 +461,136 @@ def test_path_work_is_bounded_even_when_no_sink_is_reached(monkeypatch):
     assert diagnostics["cuts"]["work_limit"] > 0
 
 
+def _many_starts(count, *, language="cpp", sink_every=1, calls=True):
+    """``count`` entry functions, each calling its own helper; every ``sink_every``-th helper calls a sink."""
+    nodes, edges = [], []
+    for index in range(count):
+        ids = [f"{language}:{role}:{index:05d}" for role in ("start", "helper", "sink")]
+        for node_id, kind in zip(ids, ("function", "function", "sink")):
+            nodes.append({"node_id": node_id, "node_kind": kind, "name": node_id, "path": f"{language}/{index:05d}.x",
+                          "start_line": 1, "language": language, "is_entrypoint": kind == "function" and ":start:" in node_id})
+        pairs = [ids[:2], ids[1:]] if index % sink_every == 0 else [ids[:2]]
+        edges += [{"edge_id": f"{source}>{target}", "edge_kind": "CALLS", "source_id": source, "target_id": target,
+                   "resolution_tier": "syntactic_fallback"} for source, target in pairs if calls]
+    return nodes, edges
+
+
+def _wide(nodes, edges, *, wide=True, max_paths=50):
+    diagnostics = {}
+    paths = alt.find_interprocedural_paths({"nodes": nodes, "edges": edges}, entrypoint_only=True, max_paths=max_paths,
+                                           diagnostics=diagnostics, wide=wide)
+    return paths, diagnostics
+
+
+def test_more_starts_than_one_search_may_hold_still_give_paths():
+    graph = _many_starts(alt.MAX_PATH_STATES + 200, sink_every=40)
+    assert _wide(*graph, wide=False)[0] == []
+
+    paths, diagnostics = _wide(*graph)
+
+    assert len(paths) == 31 and all(path["hop_count"] == 2 for path in paths)
+    assert diagnostics["cuts"] == {} and not diagnostics["truncated"] and diagnostics["gaps"] == []
+    assert _wide(*graph) == (paths, diagnostics)
+
+
+def test_a_search_inside_its_budget_is_not_widened():
+    nodes, edges = (python + cpp for python, cpp in zip(_many_starts(60, language="python"), _many_starts(90)))
+    assert _wide(nodes, edges, max_paths=200) == _wide(nodes, edges, wide=False, max_paths=200)
+
+
+def test_limited_paths_are_shared_between_languages_and_folders():
+    graphs = [_many_starts(200, language="cpp"), _many_starts(200, language="java"), _many_starts(5, language="python")]
+    nodes, edges = ([item for graph in graphs for item in graph[part]] for part in (0, 1))
+    for node in nodes[:20 * 3]:
+        node["path"] = node["path"].replace("cpp/", "client/net/")
+
+    paths, diagnostics = _wide(nodes, edges, max_paths=25)
+
+    assert Counter(path["language"] for path in paths) == {"cpp": 10, "java": 10, "python": 5}
+    names = {node["node_id"]: node["path"].partition("/")[0] for node in nodes}
+    assert Counter(names[path["source_id"]] for path in paths if path["language"] == "cpp") == {"cpp": 5, "client": 5}
+    assert len({path["path_id"] for path in paths}) == 25 and diagnostics["truncated"]
+    assert diagnostics["cuts"] == {"start_path_limit": 380}
+    assert diagnostics["gaps"] == ["alternate_cpg_start_path_limit: 380 start function(s) reach a sink but have no "
+                                   "stored path, because at most 25 paths are stored"]
+
+
+def _stars(starts):
+    """Entry functions by name: ``(path, sources, declared record or None, number of sinks)``."""
+    nodes, edges = [], []
+    for name, (path, sources, declared, sinks) in starts.items():
+        nodes.append({"node_id": name, "node_kind": "function", "name": name, "path": path, "start_line": 1,
+                      "language": "cpp", "is_entrypoint": True, "entrypoint_sources": sources,
+                      **({"declared_entry_points": [declared]} if declared else {})})
+        for number in range(sinks):
+            sink = f"{name}>{number:03d}"
+            nodes.append({"node_id": sink, "node_kind": "sink", "name": "copy", "path": path, "start_line": number + 2,
+                          "language": "cpp", "is_entrypoint": False})
+            edges.append({"edge_id": sink, "edge_kind": "FN_TO_SINK", "source_id": name, "target_id": sink,
+                          "resolution_tier": "syntactic_fallback"})
+    return nodes, edges
+
+
+def _listed(sender="logged_in_user", source="declared_entry_point", line=1):
+    return {"position": 0, "path": "x", "line": line, "sender": sender, "certain": source != "declared_possible_entry_point",
+            "source": source}
+
+
+def test_each_start_gets_one_path_before_any_gets_a_second_and_listed_functions_come_first():
+    listed = "declared_entry_point"
+    graph = _stars({
+        "a_name": ("a/main.cpp", ["syntactic_entrypoint"], None, 9),
+        "a_tool": ("tools/a/convert.cpp", ["codeql_entry_point"], None, 40),
+        "b_possible": ("src/save.cpp", ["declared_possible_entry_point"], _listed(source="declared_possible_entry_point"), 9),
+        "c_reader": ("src/net.cpp", ["codeql_entry_point"], None, 9),
+        "d_local": ("src/open.cpp", ["declared_local_entry_point"], _listed("local_user", "declared_local_entry_point"), 9),
+        "y_chatty": ("src/chat.cpp", [listed], _listed(), 200),
+        "z_quiet": ("src/trade.cpp", [listed], _listed(), 1)})
+
+    def stored(limit):
+        return Counter(path["source_id"] for path in _wide(*graph, max_paths=limit)[0])
+
+    assert stored(2) == {"y_chatty": 1, "z_quiet": 1}
+    assert stored(3) == {"y_chatty": 1, "z_quiet": 1, "d_local": 1}
+    assert stored(4) == {"y_chatty": 1, "z_quiet": 1, "d_local": 1, "c_reader": 1}
+    assert set(stored(7)) == {"a_name", "a_tool", "b_possible", "c_reader", "d_local", "y_chatty", "z_quiet"}
+    paths, diagnostics = _wide(*graph, max_paths=100)
+    counts = Counter(path["source_id"] for path in paths)
+    # Everything but the large ones fits. The tool gets at most a quarter of the room.
+    assert counts.pop("a_tool") <= 25 and counts.pop("y_chatty") >= 38
+    assert counts == {"z_quiet": 1, **dict.fromkeys(("a_name", "b_possible", "c_reader", "d_local"), 9)}
+    assert diagnostics["cuts"] == {"path_limit": 2}
+    assert next(path for path in paths if path["source_id"] == "z_quiet")["declared_entry"] == _listed()
+
+
+def test_limited_room_goes_to_each_sender_and_folder():
+    graph = _stars({f"f{number:03d}": (path, ["declared_entry_point"], _listed(sender, line=number), 1) for number, (path, sender) in
+                    enumerate([("src/a/chat.cpp", "logged_in_user")] * 60 + [("src/b/trade.cpp", "logged_in_user")] * 3
+                              + [("src/a/sync.cpp", "server_only")] * 30)})
+    paths, _ = _wide(*graph, max_paths=12)
+    senders = {node["node_id"]: (node["path"], node["declared_entry_points"][0]["sender"])
+               for node in graph[0] if node["node_kind"] == "function"}
+    assert Counter(senders[path["source_id"]] for path in paths) == {
+        ("src/a/chat.cpp", "logged_in_user"): 3, ("src/b/trade.cpp", "logged_in_user"): 3, ("src/a/sync.cpp", "server_only"): 6}
+
+
+def test_a_stopped_search_for_further_sinks_is_reported(monkeypatch):
+    monkeypatch.setattr(alt, "MAX_WIDE_TRAVERSAL_EDGES", 10)
+    paths, diagnostics = _wide(*_stars({"handle": ("src/a.cpp", ["declared_entry_point"], _listed(), 60)}), max_paths=50)
+    assert 1 <= len(paths) <= 50 and diagnostics["truncated"] and diagnostics["cuts"] == {"work_limit": 1}
+
+
+def test_a_language_without_any_followed_call_says_so():
+    nodes, _ = _many_starts(alt.MAX_PATH_STATES + 1, calls=False)
+    paths, diagnostics = _wide(nodes, [])
+    assert paths == [] and diagnostics["truncated"]
+    assert diagnostics["gaps"] == ["alternate_cpg_paths_not_followed: cpp: no call or flow edge leaves any of "
+                                   f"{alt.MAX_PATH_STATES + 1} start functions",
+                                   "alternate_cpg_sink_class_without_path: 1 class(es) of sinks have no stored path, "
+                                   "because no entry point leads to them in this graph. Not assessed: cpp unclassified "
+                                   f"({alt.MAX_PATH_STATES + 1} sinks)"]
+
+
 def test_persisted_slice_depth_and_deadline_are_honored(tmp_path):
     cpg = alt.synthesize_alternate_cpg(symbol_declarations=_functions("a", "b", "c"),
                                      settings=alt.AlternateCpgSettings(max_slice_depth=1))
@@ -501,6 +632,120 @@ def _chain():
                      "target_id": dst["node_id"], "resolution_tier": "syntactic_fallback"}
                     for i, (src, dst) in enumerate(((a, b), (b, c)))]
     return cpg, a
+
+
+def _layered_graph(functions=40, sinks=3):
+    """Two languages, guarded calls, several entry points and sinks."""
+    declarations = [{**item, "language": language, "location": {**item["location"], "path": path}}
+                    for path, language in (("app.py", "python"), ("app.cpp", "cpp"))
+                    for item in _functions(*(f"{language}_{index}" for index in range(functions)))]
+    cpg = alt.synthesize_alternate_cpg(symbol_declarations=[
+        {**item, "identity": f"{item['identity']}-{item['language']}"} for item in declarations])
+    cpg["edges"], cpg["paths"] = [], []
+    for language in ("python", "cpp"):
+        nodes = sorted((node for node in cpg["nodes"] if node["language"] == language),
+                       key=lambda node: node["start_line"])
+        for index, node in enumerate(nodes):
+            node["is_entrypoint"] = index % 7 == 0
+            if index >= functions - sinks:
+                node.update(node_kind="sink", sink_class=f"class_{index % 2}")
+            for step in (1, 3):
+                if index + step < functions and index < functions - sinks:
+                    cpg["edges"].append({
+                        "edge_id": f"{language}-{index}-{step}", "edge_kind": "CALLS", "source_id": node["node_id"],
+                        "target_id": nodes[index + step]["node_id"], "resolution_tier": "syntactic_fallback",
+                        "line": node["start_line"], "path": node["path"],
+                        "guard_dominators": [{"node_id": node["node_id"], "branch": bool(index % 2)}]
+                        if step == 3 else []})
+    return cpg
+
+
+def test_lookups_answer_from_disk_what_the_graph_in_memory_answers(tmp_path):
+    cpg = _layered_graph()
+    core = _query_core(tmp_path, cpg, limits=RetrievalLimits(max_results=100))
+    ids = {node["name"]: node["node_id"] for node in cpg["nodes"]}
+
+    searches = [
+        {}, {"language": "cpp"}, {"entrypoint_only": True}, {"sink_class": "class_1"},
+        {"sink_class": "class_0", "language": "python", "entrypoint_only": True}, {"sink_class": "absent"},
+        {"source": "python_30"}, {"sink": "cpp_39"}, {"source": "cpp_30", "sink": "cpp_38"},
+    ]
+    found = 0
+    for search in searches:
+        arguments = {"source": None, "sink": None, "sink_class": None, "entrypoint_only": False, "language": None,
+                     **search}
+        diagnostics = {}
+        paths = alt.find_interprocedural_paths(cpg, max_hops=8, max_paths=101, diagnostics=diagnostics, **arguments)
+        response = core.query_call_paths(max_hops=8, limit=100, **arguments)
+        answer = [{key: path[key] for key in paths[0]} for path in response["results"]]
+        if len(paths) <= 100 and not set(diagnostics["cuts"]) - {"hop_limit"}:
+            assert answer == paths, search
+        else:
+            # One path to each kind of sink comes first. The other ones keep their order.
+            kinds = len({(path["language"], path["sink_class"]) for path in paths})
+            assert len({(path["language"], path["sink_class"]) for path in answer[:kinds]}) == kinds, search
+            places = [paths.index(path) for path in answer]
+            assert places[kinds:] == sorted(places[kinds:]) and len(set(places)) == min(100, len(paths)), search
+        assert all(any(gap in item for item in response["coverage_gaps"]) for gap in diagnostics["gaps"])
+        found += len(paths)
+    assert found > 20
+
+    for criterion in ({"criterion_node_id": ids["cpp_20"]}, {"path": "app.py"}, {"line": 40},
+                      {"path": "app.cpp", "line": 61}, {"function_name": "python_12"}):
+        for direction in ("forward", "backward"):
+            expected = alt.compute_cpg_slice(cpg, direction=direction, max_depth=3, max_nodes=1024, **criterion)
+            response = core.query_cpg_slice(direction=direction, max_depth=3, limit=100, **criterion)
+            assert expected["nodes"]
+            assert ([(node["node_id"], node["distance"]) for node in response["results"]]
+                    == [(node["node_id"], node["distance"]) for node in expected["nodes"]])
+
+
+def test_lookup_memory_does_not_follow_the_graph(tmp_path, monkeypatch):
+    import tracemalloc
+
+    # Both graphs have more entry points than a search may hold.
+    monkeypatch.setattr(alt, "MAX_PATH_FRONTIER", 14)
+    monkeypatch.setattr(alt, "MAX_PATH_STATES", 14)
+    peaks = []
+    for functions in (100, 1000):
+        root = tmp_path / str(functions)
+        root.mkdir()
+        core = _query_core(root, _layered_graph(functions))
+        calls = (lambda: core.query_call_paths(sink=f"cpp_{functions - 1}", max_hops=3, limit=5),
+                 lambda: core.query_call_paths(entrypoint_only=True, language="cpp", max_hops=1, limit=5),
+                 lambda: core.query_cpg_slice(function_name="cpp_30", max_depth=2, limit=5))
+        for call in calls:
+            call()
+        tracemalloc.start()
+        try:
+            assert calls[0]()["results"] and calls[2]()["results"]
+            calls[1]()
+            peaks.append(tracemalloc.get_traced_memory()[1])
+        finally:
+            tracemalloc.stop()
+    assert peaks[1] < peaks[0] * 1.5
+
+
+def test_lookups_reuse_the_verified_digest_but_notice_a_changed_graph(tmp_path, monkeypatch):
+    from appsec_review.storage import validation
+
+    core = _query_core(tmp_path, _layered_graph())
+    shard, = (path for path in core.run_root.rglob("*.sqlite") if "graph-lookup" not in path.parts)
+    hashed = []
+    original = validation.file_sha256
+    monkeypatch.setattr(validation, "file_sha256", lambda path, *args: hashed.append(Path(path).name)
+                        or original(path, *args))
+    for _ in range(2):
+        assert core.query_cpg_slice(path="app.cpp")["results"]
+        assert core.query_call_paths(sink="cpp_39")["results"]
+    assert shard.name not in hashed
+
+    shard.chmod(0o644)
+    data = bytearray(shard.read_bytes())
+    data[-1] ^= 1
+    shard.write_bytes(data)
+    with pytest.raises(ValueError):
+        core.query_cpg_slice(path="app.cpp")
 
 
 def test_query_adapter_preserves_saved_slice_depth_and_cut_gaps(tmp_path):

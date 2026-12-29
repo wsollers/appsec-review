@@ -3,13 +3,16 @@ from __future__ import annotations
 
 import itertools
 import math
+import os
+import signal
 import threading
 
 import pytest
 
+from appsec_review import stall
 from appsec_review.config.capacity import CapacitySettings
 from appsec_review.config.inference_review import BudgetSettings
-from appsec_review.inference import ModelResult
+from appsec_review.inference import ModelRequest, ModelResult
 from appsec_review.inference.errors import ProviderError
 from appsec_review.inference.execution import Execution
 from appsec_review.jobs.job_independent_review_club.coordination import ClubCoordinationStore
@@ -17,10 +20,14 @@ from appsec_review.review.budget import JobBudget
 from appsec_review.review.models import Lane
 from appsec_review.runtime import capacity
 from appsec_review.stall import StallClock, provider_refusing, work_finished
-from tests.unit.inference.test_fixed_text import _request
 from tests.unit.runtime.test_capacity import Machine
 
 LIMIT = 100
+REQUEST = ModelRequest(
+    schema="appsec-review/example-answer/1", persona="", role="example", guidance="bounded", summary={},
+    allowed_scanners=(), allowed_build_systems=(), allowed_components=(), allowed_paths=(),
+    allowed_build_units=(), provider="copilot-sdk", model="model", reasoning="low",
+    max_input_tokens=200_000, max_output_tokens=2_000)
 
 
 class Now:
@@ -118,6 +125,18 @@ def test_work_of_one_lane_keeps_the_other_lane_alive(tmp_path, now):
     assert hunt.snapshot().exhausted == leads.snapshot().exhausted == "stage_stall_seconds"
 
 
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs os.fork")
+@pytest.mark.filterwarnings("ignore:.*multi-threaded.*fork.*:DeprecationWarning")
+def test_a_forked_child_does_not_wait_for_a_lock_of_the_parent():
+    with stall._CLOCKS_LOCK:
+        child = os.fork()
+        if child == 0:
+            signal.alarm(5)
+            work_finished()
+            os._exit(0)
+    assert os.waitpid(child, 0)[1] == 0
+
+
 def test_work_without_a_budget_of_its_own_counts(tmp_path, now):
     budget = _budget(tmp_path / "budget", now)
     now.seconds += LIMIT - 1
@@ -138,10 +157,10 @@ def test_a_model_answer_is_progress_and_a_failed_call_is_not(now, answers):
 
     engine = Execution(timeout_seconds=1000, max_calls=1)
     if answers:
-        engine.call(infer, _request(fixed=False), timeout_seconds=10)
+        engine.call(infer, REQUEST, timeout_seconds=10)
     else:
         with pytest.raises(Exception):  # noqa: B017 - only the clock matters here
-            engine.call(infer, _request(fixed=False), timeout_seconds=10)
+            engine.call(infer, REQUEST, timeout_seconds=10)
     now.seconds += 1
     assert clock.expired() is not answers
 
@@ -172,7 +191,7 @@ def test_a_provider_that_refuses_for_long_ends_neither_the_call_nor_the_stage(mo
 
     engine = Execution(timeout_seconds=LIMIT, max_calls=1, clock=clock)
     answer = engine.call(lambda request, *, timeout_seconds: dispatcher.send(send, request, timeout_seconds),
-                         _request(fixed=False), timeout_seconds=10)
+                         REQUEST, timeout_seconds=10)
     assert answer.proposal == {"text": "ok"}
     assert seen[-1] - seen[0] > 2 * LIMIT
     assert engine.deadline.remaining() > 0

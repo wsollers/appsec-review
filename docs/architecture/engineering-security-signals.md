@@ -4,7 +4,7 @@ kind: "architecture"
 subsystem: "scanners and evidence collection"
 status: "current"
 jobs: ["job_artifact_indexing", "job_clang_static_analysis", "job_cpp_compiled_analysis", "job_dependency_intelligence", "job_evidence_collection", "job_language_build", "job_profile_data", "job_review_data_indexing", "job_target_catalog", "job_test_coverage"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # Engineering security signals
 
@@ -217,31 +217,28 @@ configured hosts, limited to confidence `0.95`, and remains
 
 After dependency resolution, `repositories.deduplicate` groups dependencies by canonical public
 forge identity. Scorecard retrieval consumes that repository inventory, so dependencies that map
-to the same repository share one cache lookup and at most one bounded HTTP retrieval per
+to the same repository share at most one bounded HTTP retrieval per
 `scorecards.fetch` execution. The
 result is associated back to every referring dependency without collapsing package, version,
 provenance, exposure, SBOM, or advisory identities.
 
-The client first checks the content-addressed cache rooted at the centrally configured
-repository-relative path. A fresh entry must be within `cache_max_age_seconds` and pass pointer,
-path, size, and SHA-256 verification. Fresh hits avoid HTTP; stale and missing entries are refreshed.
-Corrupt entries and failed cache writes become dependency-scoped gaps while a bounded remote
-attempt may still proceed. Cache blobs use exact successful response bytes, atomic pointers, and a
-bounded per-repository writer lock.
+The job does not use a Scorecard cache at present: every attempt fetches each repository again. The
+`cache_root`, `cache_max_age_seconds` and `cache_lock_timeout_seconds` settings are still required
+but have no effect.
 
 Remote retrieval uses only the configured HTTPS API and host allowlist, follows no redirects or
 repository-provided endpoint, and enforces request-count, response-byte, timeout, and retry limits.
-Successful normalized records use `appsec-review/openssf-scorecard-record/1`. Whether cached or
-fetched, exact successful response bytes are copied into the run-owned Scorecard task directory and
+Successful normalized records use `appsec-review/openssf-scorecard-record/1`. Exact successful
+response bytes are stored in the run's `scorecard_responses` output and
 referenced by SHA-256. Bounded HTTP error or malformed response bytes are also retained when
 available.
 
 Every dependency remains in the output even when repository identity or Scorecard context is
 missing. The dependency-scoped gap kinds are `unresolved_repository`, `unsupported_host`,
 `scorecard_not_found`, `scorecard_rate_limit`, `scorecard_request_failure`,
-`scorecard_malformed_response`, `scorecard_cache_invalid`, `scorecard_cache_write_failure`,
+`scorecard_malformed_response`,
 `repository_bound`, `model_unavailable`, `model_failure`, and `bounds`. The accepted handoff also
-records unique-repository, cache-hit, and HTTP-request counts. Scorecard context describes the
+records unique-repository, cache-hit (always 0), and HTTP-request counts. Scorecard context describes the
 resolved source repository's practices; it does not prove that accepted artifact bytes came from
 that repository and is not a vulnerability finding.
 

@@ -56,6 +56,8 @@ from appsec_review.jobs.artifacts import (
     REVIEW_VERIFICATION_COVERAGE,
     SCORES_AND_FINDINGS,
     SOURCE_ONLY_JUDGMENT_SUMMARY,
+    LIBRARY_REACHABILITY_SUMMARY,
+    LIBRARY_VULNERABILITIES,
     VERIFIER_HANDOFFS,
 )
 from appsec_review.jobs.bound_artifacts import artifact_ref, read_bound_json
@@ -63,6 +65,7 @@ from appsec_review.jobs.engineering_contracts import (
     FINAL_PUBLICATION_GATE_HANDOFF_SCHEMA, FINAL_PUBLICATION_GATE_SCHEMA,
 )
 from appsec_review.jobs.job_inference_security_review.schemas import SCHEMA_DIRECTORY, SchemaSet
+from appsec_review.jobs.library_reachability_view import published_refs as published_library_refs
 from appsec_review.jobs.review_scope_view import FILE_NAME as SCOPE_FILE, review_scope
 from appsec_review.jobs.source_only_view import published_summary_ref
 from appsec_review.lean.consumer import load_lean_verification_context
@@ -119,6 +122,8 @@ CONSUMES: tuple[Artifact, ...] = dedup_artifacts(
     LEAN_FINDING_RESULTS,
     LEAN_FINDING_WITNESSES,
     SOURCE_ONLY_JUDGMENT_SUMMARY,
+    LIBRARY_REACHABILITY_SUMMARY,
+    LIBRARY_VULNERABILITIES,
     OWASP_DOCUMENTS,
 )
 
@@ -211,6 +216,7 @@ def build_job(*, repository_root: Path | None = None) -> Job:
         # Also for display only: what was not examined further, and the OWASP control results.
         document["bindings"].append(_artifact(
             unit, SCOPE_FILE, review_scope(unit.job.run_root), artifact=REVIEW_SCOPE))
+        document["bindings"] += published_library_refs(unit.job.run_root)
         poc = document["capabilities"]["poc_generation"]
         if "job_poc_generation" in upstream:
             require(

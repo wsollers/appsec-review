@@ -61,6 +61,7 @@ def context_for(fixture, *, attempt: int = 1, manifest_path=None, retries=0, **o
     settings.update({"enabled": True, **overrides})
     settings["model"]["retries"] = retries
     settings["models"][settings["reviewer_profile"]]["retries"] = retries
+    settings["models"][settings["reviewer_profile"]]["model"] = "claude-sonnet-5-5"  # not the assessor's model
     if settings["mode"] == "qualification":
         settings["model"]["enabled"] = False
         settings["models"][settings["reviewer_profile"]]["enabled"] = False
@@ -124,7 +125,7 @@ class ScriptedAssessment:
         outcome = self.reviewer_outcome if request.role == "independent_reviewer" else self.outcome
         rows = []
         for package in packages:
-            rule = procedure_for(package["control"])
+            rule = procedure_for(package["control"], languages=["python"])
             obligations = []
             for obligation in package["proof_obligations"]:
                 if not obligation.get("supported"):
@@ -162,7 +163,7 @@ class ScriptedAssessment:
         return ModelResult({"schema": TURN_SCHEMA, "action": "final", "results": rows},
                            input_tokens=100 if self.usage else None,
                            output_tokens=50 if self.usage else None,
-                           served_model="scripted-fixture", served_provider="offline-test")
+                           served_model=request.model, served_provider="offline-test")
 
 
 def _publish_accepted_handoff(fixture, context: JobContext, outputs: dict) -> None:
@@ -287,6 +288,19 @@ def test_real_job_calls_worker_and_blinded_reviewer_over_accepted_tagged_evidenc
     assert_adverse_downstream(fixture, row)
 
 
+def test_answers_without_a_verdict_are_published_as_not_reviewed(tmp_path):
+    fixture = accepted_fixture(tmp_path)
+    transport = ScriptedAssessment(outcome="cannot_verify")
+    outputs = execute(fixture, transport, publish_handoff=True)
+    assert {request.role for request in transport.calls} == {"control_assessor"}
+    asked = {item["obligation_id"] for request in transport.calls for package in request.task_input["packages"]
+             for item in package["proof_obligations"] if item.get("supported")}
+    report = json.loads((fixture.run_root / outputs["publication.publish_handoff"]["artifact"]["path"]).read_text())
+    assert report["coverage"]["unreviewed_cannot_verify_obligations"] == len(asked) > 0
+    assert report["coverage"]["independent_review_attempted_rows"] == 0
+    assert sql_row(outputs)["control_status"] == "cannot_verify"
+
+
 def assert_adverse_downstream(fixture, row, *, check_roles: bool = False):
     from appsec_review.retrieval import EntityKind
     from appsec_review.review.evidence import classify
@@ -298,13 +312,18 @@ def assert_adverse_downstream(fixture, row, *, check_roles: bool = False):
     leads = [lead for lead in downstream.collection.leads if lead.family == "owasp_control"]
     assert leads
     for lead in leads:
-        assert lead.path is None and not lead.location_exact
         assessment = lead.control_assessment
+        failure = assessment["failure"]
+        assert (lead.path, lead.start_line) == (failure["path"], failure["start_line"]) and lead.location_exact
         assert assessment["production_eligible"] and assessment["provisional"]
         assert assessment["control_status"] == "not_satisfied"
-        assert assessment["obligations"] == published_row["obligations"]
-        assert assessment["observations"] == published_row["observations"]
-        assert assessment["limitations"] == published_row["limitations"]
+        # The lead tells its own failure; the rest of the control stays on the summary row.
+        failed = [item for item in published_row["obligations"]
+                  if item["obligation"]["obligation_id"] in failure["obligation_ids"]]
+        assert failed and assessment["obligations"] == failed
+        assert assessment["observations"] == [item for item in published_row["observations"]
+                                              if item["obligation_id"] in failure["obligation_ids"]]
+        assert all(set(item["limitations"]) <= set(assessment["limitations"]) for item in failed)
         assert assessment["disagreements"] == published_row["disagreements"]
         assert all(item["resolved"] for item in assessment["evidence"])
         package = next(package for package in downstream.assembly.packages
@@ -781,11 +800,12 @@ def test_verification_reviews_only_batches_with_worker_proposal(tmp_path):
     class MixedWorker(ScriptedAssessment):
         def __init__(self):
             super().__init__(outcome="not_satisfied")
-            self.failed_first_worker = False
+            self.failed_rows = None
 
         def __call__(self, request, *, timeout_seconds):
-            if request.role == "control_assessor" and not self.failed_first_worker:
-                self.failed_first_worker = True
+            rows = [package["row_id"] for package in request.task_input["packages"]]
+            if request.role == "control_assessor" and self.failed_rows in (None, rows):
+                self.failed_rows = rows
                 self.calls.append(request)
                 raise TimeoutError("first batch worker timed out")
             return super().__call__(request, timeout_seconds=timeout_seconds)

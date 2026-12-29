@@ -31,7 +31,7 @@ from appsec_review.graph.correlate import (
     observation_paths,
 )
 from appsec_review.graph.crosscheck import SourceFile
-from appsec_review.graph.normalize import COLUMNS_PATH, CoverageRow
+from appsec_review.graph.normalize import COLUMNS_PATH, SELECTION, CoverageRow
 from appsec_review.indexing.store import ShardSet, accepted_handoff, open_shard, shard_key
 from appsec_review.jobs.artifacts import (
     CODE_GRAPH_CHECKPOINTS,
@@ -41,6 +41,7 @@ from appsec_review.jobs.artifacts import (
     CODEQL_PLAN_AND_SUMMARY,
 )
 from appsec_review.jobs.job_code_graph_index import producers
+from appsec_review.jobs.job_code_graph_index.build_membership import build_memberships
 from appsec_review.jobs.job_codeql_analysis.job import GRAPH_EXPORTS_SCHEMA
 from appsec_review.retrieval import (
     EntityKind, EntityRecord, IndexBuilder, IndexIdentity, LogicalIdentity, RelationKind, RelationRecord,
@@ -63,7 +64,8 @@ SUCCEEDED = "SUCCEEDED"
 from .syntactic_models import SYNTACTIC_MODELS_RULE
 
 RULES = {"normalize": NORMALIZE_RULE, "cross_check": CROSS_CHECK_RULE, "correlation": CORRELATION_RULE,
-         "admissibility": ADMISSIBILITY_RULE, "syntactic_models": SYNTACTIC_MODELS_RULE}
+         "admissibility": ADMISSIBILITY_RULE, "syntactic_models": SYNTACTIC_MODELS_RULE,
+         "path_selection": SELECTION}
 SECONDARY_PRODUCERS = (Producer.CLANGD, Producer.LLVM_IR, Producer.CLANG_AST, Producer.TREE_SITTER, Producer.SVF)
 # Producers read through ``crosscheck.read_secondary``; SVF rows are read by ``svf_crosscheck.read_svf``.
 CALL_EDGE_PRODUCERS = (Producer.CLANGD, Producer.LLVM_IR, Producer.CLANG_AST, Producer.TREE_SITTER)
@@ -76,6 +78,8 @@ CARD_PRODUCER_ORDER = (Producer.CODEQL_EXPORT, Producer.LLVM_IR, Producer.CLANG_
 MAX_PRODUCER_GAPS = 5
 # Bound on the coverage-gap lines naming individual broken SARIF correlations per scope.
 MAX_BROKEN_GAPS = 20
+# Bound on the rules named in the summary of broken SARIF correlations; the rest are counted.
+MAX_BROKEN_RULES = 6
 # The database card (docs/architecture/seeded-codeql-neighborhoods.md section 7).
 DATABASE_CARD_SCHEMA = "appsec-review/codeql-database/1"
 DATABASE_KIND = "codeql_database"
@@ -150,6 +154,8 @@ def bounded_seeded(value: Any) -> dict[str, Any] | None:
     accounting = bounded_seed_accounting(value.get("accounting"))
     if accounting is not None:
         result["accounting"] = accounting
+    if value.get("requested_depth") is not None:
+        result["requested_depth"] = count(value["requested_depth"])
     return result
 
 
@@ -230,6 +236,14 @@ def load_codeql_inputs(run_root: Path, source_fingerprint: str) -> dict[str, Any
                 break
     plan = read_bound(plan_identity, "plan")
     plan_scopes = {str(item["scope_id"]): item for item in plan.get("scopes", ())}
+    plan_scopes.update(_replay_fallback_scopes(index, plan_scopes))
+    exported = {str(item.get("scope_id")) for item in index.get("exports", ())
+                if item.get("export_status") == SUCCEEDED}
+    built = [item for scope_id, item in plan_scopes.items() if scope_id in exported and _native_scope(item)]
+    summary_paths = [path for path in bound if path.endswith(f"/{CODEQL_PLAN_AND_SUMMARY.name}/summary.json")]
+    summary = (read_bound({"path": summary_paths[0], "sha256": bound[summary_paths[0]]}, "summary")
+               if built and len(summary_paths) == 1 else None)
+    memberships = build_memberships(run_root, built, summary) if built else {}
     records: list[dict[str, Any]] = []
     for item in index.get("exports", ()):
         scope_id = str(item.get("scope_id") or "")
@@ -260,6 +274,8 @@ def load_codeql_inputs(run_root: Path, source_fingerprint: str) -> dict[str, Any
                 raise IntegrityError(f"CodeQL export pack identity of {scope_id} is missing")
             record["export_manifest"] = {"path": str(manifest["path"]), "sha256": str(manifest["sha256"])}
             record["export_pack"] = dict(pack)
+            if scope_id in memberships:
+                record["build_membership"] = memberships[scope_id]
         records.append(record)
     if len({item["scope_id"] for item in records}) != len(records):
         raise IntegrityError("accepted CodeQL export index repeats a scope")
@@ -269,6 +285,26 @@ def load_codeql_inputs(run_root: Path, source_fingerprint: str) -> dict[str, Any
     status_sha = file_sha256(status_file) if status_file.is_file() else accepted.sha256
     return {"handoff": {"path": accepted.path, "sha256": status_sha},
             "scopes": sorted(records, key=lambda item: item["scope_id"])}
+
+
+def _replay_fallback_scopes(index: Mapping[str, Any], planned: Mapping[str, Mapping[str, Any]]
+                            ) -> dict[str, Mapping[str, Any]]:
+    """Source-only C# scopes the CodeQL job added for planned build scopes whose replay failed.
+
+    The plan is written before any build is replayed, so it cannot name them. They may hold only files
+    that a planned C# build scope holds, with the same digest.
+    """
+    built = {(str(item["path"]), str(item["sha256"])) for scope in planned.values()
+             if scope.get("language") == "csharp" and scope.get("mode") == "manual" for item in scope.get("files", ())}
+    added: dict[str, Mapping[str, Any]] = {}
+    for scope in index.get("fallback_scopes", ()):
+        files = {(str(item["path"]), str(item["sha256"])) for item in scope.get("files", ())}
+        scope_id = str(scope.get("scope_id") or "")
+        if (not scope_id or scope_id in planned or scope.get("language") != "csharp" or scope.get("mode") != "none"
+                or not files or not files <= built):
+            raise IntegrityError(f"CodeQL fallback scope {scope_id or '<unnamed>'} does not match the accepted plan")
+        added[scope_id] = scope
+    return added
 
 
 def verify_exports(run_root: Path, record: Mapping[str, Any], settings: GraphSettings) -> dict[str, Any]:
@@ -458,12 +494,17 @@ def _shard_build_unit_match(shard: Mapping[str, Any], build_unit_id: str) -> boo
 
 def assign_secondary(run_root: Path, shards: Iterable[Mapping[str, Any]],
                      scopes: Sequence[Mapping[str, Any]]) -> dict[str, dict[str, list[dict[str, Any]]]]:
-    """Give each accepted native secondary shard to at most one compatible C/C++ CodeQL scope.
+    """Give each accepted native secondary shard to the compatible C/C++ CodeQL scopes it can check.
 
-    A shard belongs to the scope whose planned files hold the most of the shard's located paths (ties by
-    scope id), regardless of whether CodeQL export succeeded. When a scope has an empty file inventory or a
-    skipped/empty secondary shard has no located rows, fall back deterministically to explicit scope, build
-    unit, or project-root identity while preserving single-scope ownership.
+    A tree-sitter shard describes source text and depends on no build, so every scope with a planned file
+    among the shard's located paths gets it: two databases of one source tree are both checked against it.
+    The other producers describe one build, so such a shard belongs to one scope only, the one whose planned
+    files hold the most of its located paths (ties by scope id). Whether CodeQL export succeeded does not matter.
+    When no planned file matches and a scope has an empty file inventory, or the shard has no located rows, one
+    owner is chosen deterministically by explicit scope, build unit or project root, for every producer.
+
+    Shards of another language are not assigned: call matching supports C and C++ only
+    (:func:`secondary_absence` names what a scope is missing).
     """
     assigned: dict[str, dict[str, list[dict[str, Any]]]] = {
         str(scope["scope_id"]): {producer.value: [] for producer in SECONDARY_PRODUCERS}
@@ -510,8 +551,10 @@ def assign_secondary(run_root: Path, shards: Iterable[Mapping[str, Any]],
                 for scope_id in scopes_by_file.get(p, ()):
                     overlap_counts[scope_id] += 1
             if overlap_counts:
-                winner = min((-count, scope_id) for scope_id, count in overlap_counts.items())[1]
-                assigned[winner][producer.value].append(dict(shard))
+                owners = (sorted(overlap_counts) if producer is Producer.TREE_SITTER else
+                          [min((-count, scope_id) for scope_id, count in overlap_counts.items())[1]])
+                for owner in owners:
+                    assigned[owner][producer.value].append(dict(shard))
             elif has_empty_file_scopes:
                 fallback: list[tuple[int, int, int, str]] = []
                 n_paths = len(paths)
@@ -555,6 +598,56 @@ def assign_secondary(run_root: Path, shards: Iterable[Mapping[str, Any]],
             if candidates:
                 assigned[min(candidates)[2]][producer.value].append(dict(shard))
     return assigned
+
+
+NO_SECONDARY_INDEX = "no_secondary_index"
+NO_TREE_SITTER_INDEX = "no_tree_sitter_index"
+
+
+def secondary_absence(shards: Iterable[Mapping[str, Any]], scopes: Sequence[Mapping[str, Any]],
+                      assigned: Mapping[str, Mapping[str, Sequence[Any]]]) -> dict[str, dict[str, str]]:
+    """Why a scope got no secondary shard at all, or a C/C++ scope no tree-sitter shard, by gap name."""
+    parsed: Counter[str] = Counter()
+    for shard in shards:
+        if secondary_producer(shard) is Producer.TREE_SITTER:
+            named = str((shard.get("producer") or {}).get("language") or "cpp").strip().lower()
+            parsed[LANGUAGE_ALIASES.get(named, named)] += 1
+    absent: dict[str, dict[str, str]] = {}
+    for scope in scopes:
+        values = assigned.get(str(scope["scope_id"])) or {}
+        language = str(scope.get("language") or "").strip().lower()
+        count = parsed[LANGUAGE_ALIASES.get(language, language)]
+        if _native_scope(scope):
+            if not count:
+                reason = "the run has no accepted C/C++ tree-sitter index"
+            elif not scope.get("files"):
+                reason = f"the scope lists no planned file, so none of the {count} accepted C/C++ tree-sitter indexes applies"
+            else:
+                reason = f"none of the {count} accepted C/C++ tree-sitter indexes locates a planned file of the scope"
+        else:
+            reason = "call matching supports C and C++ only, " + (
+                f"so the {count} accepted {language} tree-sitter indexes are not used" if count else
+                "and the run has no accepted tree-sitter index of this language")
+        names = [NO_SECONDARY_INDEX] if not any(values.values()) else []
+        if _native_scope(scope) and not values.get(Producer.TREE_SITTER.value):
+            names.append(NO_TREE_SITTER_INDEX)
+        if names:
+            absent[str(scope["scope_id"])] = {name: reason for name in names}
+    return absent
+
+
+def absence_gaps(scope: Mapping[str, Any], *, facts: int, calls: int) -> list[str]:
+    """The gaps of a scope whose facts a second producer could have checked but none did."""
+    absent = scope.get("secondary_absent") or {}
+    named = f"{scope['language']} scope {scope['scope_id']}"
+    gaps = []
+    if NO_SECONDARY_INDEX in absent and facts:
+        gaps.append(f"{NO_SECONDARY_INDEX}: none of the {facts} facts ({calls} call sites) of {named} was checked "
+                    f"against a second producer: {absent[NO_SECONDARY_INDEX]}")
+    if NO_TREE_SITTER_INDEX in absent and calls:
+        gaps.append(f"{NO_TREE_SITTER_INDEX}: none of the {calls} call sites of {named} was checked against syntax: "
+                    f"{absent[NO_TREE_SITTER_INDEX]}")
+    return gaps
 
 
 def project_root_key(value: Any) -> str:
@@ -837,6 +930,10 @@ def scope_identity(scope: Mapping[str, Any], *, snapshot: str, catalog_release: 
                       for name, values in sorted((inputs.get("analyzers") or {}).items())},
         "observations": [shard_ref(item) for item in inputs["observations"]],
         "priority": None if inputs["priority"] is None else [shard_ref(item) for item in inputs["priority"]],
+        # Only when a gap may follow from it: every other scope keeps the identity of its earlier checkpoints.
+        **({"secondary_absent": scope["secondary_absent"]} if scope.get("secondary_absent") else {}),
+        # Native scopes only, for the same reason.
+        **({"build_membership": scope["build_membership"]} if scope.get("build_membership") else {}),
     })
 
 
@@ -992,16 +1089,58 @@ def write_stage(run_root: Path, scope_id: str, name: str, document: Mapping[str,
     return artifact(run_root, path)
 
 
+def broken_correlation_gaps(summary: Mapping[str, Any]) -> list[str]:
+    """The totals of the scope's broken SARIF correlations.
+
+    They stand before every other gap of the family, so no bound on the gap text can drop them, and
+    separate rules the graph does not model from flows that should have matched.
+    """
+    broken = summary.get("broken_breakdown") or {}
+    if not broken.get("reasons"):
+        return []
+
+    def named(counts: Mapping[str, int]) -> str:
+        items = list(counts.items())
+        text = ", ".join(f"{name} {count}" for name, count in items[:MAX_BROKEN_RULES])
+        more = items[MAX_BROKEN_RULES:]
+        return text + (f", {len(more)} more with {sum(count for _, count in more)}" if more else "")
+
+    mismatch, other = broken["mismatch"], broken["rule_not_modelled"]
+    parts = []
+    if other["count"]:
+        parts.append(f"{other['count']} from rules the graph does not model")
+    if mismatch["count"]:
+        parts.append(f"{mismatch['count']} mismatches of modelled rules ({named(mismatch['reasons'])})")
+    gaps = [f"sarif_correlation_broken: {sum(broken['reasons'].values())} of {summary['code_flows']} code flows "
+            f"have no graph path, {' and '.join(parts)}"]
+    if mismatch["count"]:
+        gaps.append(f"sarif_correlation_mismatch: flows by rule: {named(mismatch['rules'])}")
+    if other["count"]:
+        gaps.append(f"sarif_rule_not_modelled: flows by rule: {named(other['rules'])}")
+    return gaps
+
+
+def broken_correlation_counts(summary: Mapping[str, Any]) -> dict[str, int]:
+    broken = summary.get("broken_breakdown") or {}
+    if not broken.get("reasons"):
+        return {}
+    return {"sarif_correlation_broken": sum(broken["reasons"].values()),
+            "sarif_correlation_mismatch": broken["mismatch"]["count"],
+            "sarif_rule_not_modelled": broken["rule_not_modelled"]["count"],
+            "sarif_neither_endpoint": broken["neither_endpoint"],
+            **{f"sarif_{reason}": count for reason, count in broken["reasons"].items()}}
+
+
 def with_gaps(row: CoverageRow, gaps: Sequence[str], *, partial: bool = True, facts: int | None = None,
-              counts: Mapping[str, int] | None = None) -> CoverageRow:
+              counts: Mapping[str, int] | None = None, first: Sequence[str] = ()) -> CoverageRow:
     status = row.status
-    if partial and gaps and status is Coverage.COMPLETE:
+    if partial and (gaps or first) and status is Coverage.COMPLETE:
         status = Coverage.PARTIAL
     merged = dict(row.counts)
     for key, value in (counts or {}).items():
         if value:
             merged[key] = value
-    return CoverageRow(row.scope_id, row.family, status, tuple(dict.fromkeys([*row.gaps, *gaps])),
+    return CoverageRow(row.scope_id, row.family, status, tuple(dict.fromkeys([*first, *row.gaps, *gaps])),
                        row.facts if facts is None else facts, merged)
 
 
@@ -1176,10 +1315,11 @@ def _producer(scope: Mapping[str, Any], family: Family | None, catalog_release: 
 def _publish_one(run_root: Path, *, scope: Mapping[str, Any], family: Family | None, snapshot: str, identity: str,
                  entities: Sequence[EntityRecord], relations: Sequence[RelationRecord],
                  area: str, status: str, gaps: Sequence[str], catalog_release: str, unit_id: str,
-                 kind: str = DATABASE_KIND, facts_dir: Path | None = None) -> dict[str, Any]:
-    shard_id = (shard_id_for(scope["scope_id"], family) if family is not None else
-                producers_shard_id(scope["scope_id"]) if kind == PRODUCERS_KIND else
-                database_shard_id(scope["scope_id"]))
+                 kind: str = DATABASE_KIND, facts_dir: Path | None = None,
+                 shard_id: str | None = None) -> dict[str, Any]:
+    shard_id = shard_id or (shard_id_for(scope["scope_id"], family) if family is not None else
+                            producers_shard_id(scope["scope_id"]) if kind == PRODUCERS_KIND else
+                            database_shard_id(scope["scope_id"]))
     fingerprint = digest({"schema": INDEX_SCHEMA, "index": GRAPH_INDEX, "shard_id": shard_id,
                           "scope_identity": identity})
     attempt_id = str(scope.get("attempt_id", "legacy"))

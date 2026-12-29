@@ -30,13 +30,13 @@ from appsec_review.inference.errors import ModelTimeout
 from appsec_review.inference.refusal_fallback import RefusalFallback, refusal_fallback_of, unanswered_refusal
 from appsec_review.inference.response_contract import compile_response_contract
 from appsec_review.interchange import ProducerStatus
+from appsec_review.jobs.accepted_review import open_source_context_core
 from appsec_review.jobs.artifacts import (
     LEAN_BUILD_CACHE,
     LEAN_FORMALIZATION_COVERAGE,
     LEAN_VERIFICATION_CELLS,
     REVIEW_INDEX_MANIFEST,
 )
-from appsec_review.jobs.source_context import open_source_context_core
 from appsec_review.lean import (
     LEAN_OBLIGATION_PROPOSAL_SCHEMA,
     LeanFindingVerificationSettings,
@@ -53,7 +53,7 @@ from appsec_review.runtime import execution_safety as safety
 from appsec_review.runtime.capacity import CapacityExecutor, slots_for
 from appsec_review.runtime.job import JobContext
 from appsec_review.runtime.units import UnitContext
-from appsec_review.storage import atomic_json
+from appsec_review.storage import atomic_json, repository_root_of_run
 from appsec_review.storage.shared import PublicationThreadPoolExecutor
 
 from .candidates import CandidateFinding, run_relative_ref
@@ -471,7 +471,7 @@ def _read_source_lines_by_path(
             for cand_troot in (
                 getattr(job_ctx, "target_root", None),
                 Path(job_ctx.repository_root) / "targets" / tname if getattr(job_ctx, "repository_root", None) else None,
-                Path(job_ctx.run_root).resolve().parents[1] / "targets" / tname,
+                repository_root_of_run(Path(job_ctx.run_root).resolve()) / "targets" / tname,
             ):
                 if isinstance(cand_troot, Path) and cand_troot.is_dir():
                     resolved_ct = cand_troot.resolve()

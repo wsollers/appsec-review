@@ -7,13 +7,16 @@ docs/architecture/code-graph-precomputation.md (D4, sections 7.1 to 7.4) is norm
     every succeeded scope's export directory against the export-manifest identity bound to that
     handoff (a mismatch is an :class:`IntegrityError`), checks the graph catalog against the run-bound
     CodeQL export pin, restores clangd/IR/AST shards the accepted manifest dropped from their producers'
-    verified handoffs, assigns each clangd/IR/AST shard to exactly one CodeQL scope, computes every
-    scope's checkpoint identity and reuses verified checkpoints.
+    verified handoffs, assigns each clangd/IR/AST/SVF shard to one CodeQL scope and each tree-sitter shard
+    to every C/C++ scope that plans one of its files, computes every scope's checkpoint identity and
+    reuses verified checkpoints.
 ``normalize.scopes``
     ``graph.normalize.normalize_scope`` per scope that needs a rebuild.
 ``crosscheck.scopes``
     ``graph.crosscheck.cross_check`` with only that scope's own secondary shards; disagreements and
-    ``secondary_only`` facts make the ``call_site`` coverage row partial. When a ``clang-static`` shard is
+    ``secondary_only`` facts make the ``call_site`` coverage row partial, and so do the named gaps
+    ``no_secondary_index`` and ``no_tree_sitter_index`` of a scope no such shard could check. A tree-sitter
+    shard of several scopes is read once. When a ``clang-static`` shard is
     accepted, ``graph.analyzers.apply_analyzer_sinks`` corroborates CodeQL ``sink_site`` facts with mapped
     Clang-Tidy / Static Analyzer diagnostics and adds inexact, never direct-eligible analyzer-only sinks.
 ``correlate.scopes``
@@ -24,15 +27,15 @@ docs/architecture/code-graph-precomputation.md (D4, sections 7.1 to 7.4) is norm
     the scope checkpoint. A scope without a usable export publishes seven coverage-only shards with
     ``unavailable`` rows and no entities, plus its card.
 ``acceptance.publish_handoff``
-    Composes the graph shards onto the current accepted manifest, replacing only this job's earlier
-    shards.
+    Synthesizes and publishes the alternate graph, writes a ``sink_site`` fact for each of its sinks that has
+    none (``graph_sinks``), and composes the graph shards onto the current accepted manifest, replacing only
+    this job's earlier shards.
 """
 from __future__ import annotations
 
 from functools import partial
 
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from contextlib import closing
 from appsec_review.storage.shared import PublicationThreadPoolExecutor as ThreadPoolExecutor
 from dataclasses import asdict
 import hashlib
@@ -44,30 +47,32 @@ from appsec_review.graph.analyzers import apply_analyzer_sinks
 from appsec_review.graph.catalog import Catalog, load_catalog
 from appsec_review.graph.contract import Coverage, Family, GraphSettings, Producer
 from appsec_review.graph.correlate import correlate
-from appsec_review.graph.crosscheck import CrossCheckInputs, cross_check, read_secondary
+from appsec_review.graph.crosscheck import CrossCheckInputs, SharedSyntaxCalls, cross_check, read_secondary
 from appsec_review.graph.svf_crosscheck import read_svf, svf_cross_check
 from appsec_review.graph.normalize import COLUMNS_PATH, EXPORT_UPSTREAM_INDEX, normalize_scope
 from appsec_review.graph.scorecard import assemble_scorecard, render_scorecard, scope_scorecard
 from appsec_review.graph.settings import RunConfigurationError, run_configuration
 from appsec_review.indexing.store import ShardSet
-from appsec_review.observability.spans import count_work
+from appsec_review.observability.spans import PhaseSequence
 from appsec_review.retrieval import IndexIdentity, write_manifest
-from appsec_review.retrieval._query_work import connect_shard
 from appsec_review.retrieval.core import resolve_context_manifest
 from appsec_review.retrieval.index import (
     IndexSelection,
     _resolve_external_endpoints,
-    _validate_payload_database,
+    _verified_shard_payloads,
     _verify_payload_publication,
     load_verified_manifest,
 )
 from appsec_review.review.models import IntegrityError
 from appsec_review.runtime import Job, Unit, UnitContext, UnitExecutor
-from appsec_review.storage import atomic_json, canonical_json, file_sha256
-from appsec_review.storage.validation import current_validation, validation_scope
+from appsec_review.storage import atomic_json, file_sha256
+from appsec_review.storage.validation import ValidationContext, validation_scope
 from appsec_review.swift_policy import swift_enabled_from_run
 
 from . import scopes as s
+from .build_membership import builds_of_files, uncompiled_files
+from .cpg_spill import SpillArea
+from .graph_sinks import GRAPH_SINK_RULE, derive_sink_facts, publish_sink_facts
 from .syntactic_models import supplement_scope_graph_facts
 from .alternate_cpg import (
     ALTERNATE_CPG_SCHEMA,
@@ -161,32 +166,12 @@ def _verify_shards(
     if not shards:
         return
     swift_enabled = swift_enabled_from_run(run_root)
-    validation = current_validation(run_root)
     admitted_paths: dict[tuple[str, str], Path] = {}
     external_relations: list[tuple[str, tuple[str, ...], str]] = []
-    for raw in shards:
-        identity = IndexIdentity(**{**raw, "gaps": tuple(raw.get("gaps", ()))})
-        candidate = _verify_payload_publication(run_root, identity)
-        summary_shard_key = (identity.relative_path, identity.sha256)
-        summary_key = ("shard", canonical_json({
-            "identity": raw,
-            "target_snapshot": manifest.get("target_snapshot"),
-            "swift_enabled": swift_enabled,
-        }).decode("utf-8"), identity.sha256)
-        if validation is not None and summary_key in validation.records:
-            cached_relations = validation.records[summary_key]
-            admitted_paths[summary_shard_key] = candidate
-            external_relations.extend(cached_relations)
-            continue
-        count_work("shard_validations")
-        uri = f"file:{candidate.as_posix()}?mode=ro&immutable=1"
-        with closing(connect_shard(uri)) as database:
-            shard_relations = _validate_payload_database(
-                run_root, database, identity, manifest, swift_enabled=swift_enabled)
-        admitted_paths[summary_shard_key] = candidate
+    for shard_path_key, candidate, shard_relations in _verified_shard_payloads(
+            run_root, shards, manifest, swift_enabled=swift_enabled):
+        admitted_paths[shard_path_key] = candidate
         external_relations.extend(shard_relations)
-        if validation is not None:
-            validation.records[summary_key] = shard_relations
     if external_relations:
         def _candidate_paths() -> Iterable[Path]:
             yield from admitted_paths.values()
@@ -202,6 +187,28 @@ def _verify_shards(
             for relation_id, missing_endpoints, shard_id in external_relations:
                 if any(endpoint in unresolved for endpoint in missing_endpoints):
                     raise ValueError(f"relation closure mismatch: {shard_id}/{relation_id}")
+
+
+def _verified_files(context: ValidationContext, attempt_id: str,
+                    shards: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
+    """Which accepted index files this step has read in full, for a later step of the same attempt."""
+    files = {}
+    for shard in shards:
+        path, digest = str(shard["relative_path"]), str(shard["sha256"])
+        stamp = context.verified_stamp(context.run_root / path, digest)
+        if stamp is not None:
+            files[path] = [digest, *stamp]
+    return {"attempt_id": attempt_id, "files": files}
+
+
+def _accept_verified_files(context: ValidationContext, attempt_id: str, record: Mapping[str, Any] | None) -> None:
+    """Spare the step a second read of index files that have not changed since ``load`` verified them."""
+    if not record or record["attempt_id"] != attempt_id:
+        return
+    for path, (digest, device, inode, size, mtime, ctime) in record["files"].items():
+        candidate = context.run_root / path
+        if candidate.is_file():
+            context.accept_stamp(candidate, digest, (device, inode, size, mtime, ctime))
 
 
 def graph_settings(unit: UnitContext) -> GraphSettings:
@@ -290,7 +297,7 @@ def build_job(*, catalog_path: Path | None = None) -> Job:
 
     def load(unit: UnitContext) -> Mapping[str, Any]:
         run_root = unit.job.run_root
-        with validation_scope(run_root):
+        with validation_scope(run_root) as validation:
             settings = graph_settings(unit)
             codeql = s.load_codeql_inputs(run_root, unit.job.source_fingerprint)
             manifest_path, manifest_sha = resolve_context_manifest(unit.job)
@@ -307,6 +314,7 @@ def build_job(*, catalog_path: Path | None = None) -> Job:
             implementation = releases.values.get("graph_normalizer", "undeclared")
             restored = s.restored_secondary(run_root, shard_set.shards)
             secondary = s.assign_secondary(run_root, [*shard_set.shards, *restored], codeql["scopes"])
+            absent = s.secondary_absence([*shard_set.shards, *restored], codeql["scopes"], secondary)
             analyzers = s.assign_analyzers([*shard_set.shards, *restored], codeql["scopes"])
             assigned_obs, unclaimed_obs = s.assign_observations(shard_set, codeql["scopes"])
             priority = s.priority_shards(shard_set) or None
@@ -318,6 +326,7 @@ def build_job(*, catalog_path: Path | None = None) -> Job:
                 if scope["export_status"] == s.SUCCEEDED:
                     s.verify_exports(run_root, scope, settings)
                     s.scope_sources(unit.job.target_root, scope["files"])
+                    scope["secondary_absent"] = absent.get(scope["scope_id"], {})
                 scope["inputs"] = {
                     "secondary": secondary.get(scope["scope_id"], {producer.value: [] for producer in s.SECONDARY_PRODUCERS}),
                     "analyzers": analyzers.get(scope["scope_id"], {}),
@@ -355,6 +364,8 @@ def build_job(*, catalog_path: Path | None = None) -> Job:
                                   reused_count=sum(scope["reused"] is not None for scope in values),
                                   restored_secondary_count=len(restored), catalog_release=current.release_id)
             return {**document, "artifact": s.artifact(run_root, summary), "scope_count": len(values),
+                    "verified_files": _verified_files(
+                        validation, unit.job.attempt_id, (*manifest["indexes"], *restored)),
                     "reused_count": sum(scope["reused"] is not None for scope in values), "gaps": [],
                     "terminal_status": "SUCCEEDED" if values else "NOT_APPLICABLE"}
 
@@ -391,15 +402,24 @@ def build_job(*, catalog_path: Path | None = None) -> Job:
         settings = graph_settings(unit)
         dispositions = job_dispositions(unit.job.config.settings)
         stages = {item["scope_id"]: item["stage"] for item in unit.output("normalize.scopes")["scopes"]}
-        shard_set = ShardSet(run_root, [shard for scope in scopes_needing(unit)
-                                        for values in scope["inputs"]["secondary"].values() for shard in values])
+        scopes = [scope for scope in scopes_needing(unit) if scope["scope_id"] in stages]
+        uses: dict[tuple[str, ...], list[tuple[Mapping[str, Any], Mapping[str, Any]]]] = {}
+        for scope in scopes:
+            for values in scope["inputs"]["secondary"].values():
+                for shard in values:
+                    uses.setdefault(tuple(s.shard_ref(shard).values()), []).append((shard, scope))
+        shard_set = ShardSet(run_root, [users[0][0] for users in uses.values()])
+        # Only tree-sitter shards have more than one scope.
+        shared_shards = {key for key, users in uses.items() if len(users) > 1}
+        shared_paths = {str(item["path"]) for key in shared_shards for _, scope in uses[key] for item in scope["files"]}
 
         def one(scope: Mapping[str, Any]) -> dict[str, Any]:
             facts, symbols, relations, coverage = s.decode_stage(s.read_artifact(run_root, stages[scope["scope_id"]]))
             sources = s.scope_sources(unit.job.target_root, scope["files"])
             secondary = {producer: tuple(
                 read_secondary(shard_set, shard, producer,
-                               tool_version=str((shard.get("producer") or {}).get("tool_version") or "unknown"))
+                               tool_version=str((shard.get("producer") or {}).get("tool_version") or "unknown"),
+                               shared=syntax if tuple(s.shard_ref(shard).values()) in shared_shards else None)
                 for shard in scope["inputs"]["secondary"].get(producer.value, ())) for producer in s.CALL_EDGE_PRODUCERS}
             svf = tuple(read_svf(shard_set, shard) for shard in scope["inputs"]["secondary"].get(Producer.SVF.value, ()))
             result = cross_check(facts, CrossCheckInputs(clangd=secondary[Producer.CLANGD],
@@ -408,9 +428,9 @@ def build_job(*, catalog_path: Path | None = None) -> Job:
                                                          tree_sitter=secondary[Producer.TREE_SITTER]),
                                  target_snapshot=unit.job.source_fingerprint, scope=_scope_block(scope),
                                  sources=sources, graph_symbols=symbols)
-            syntax_upstream = [shard.upstream for shard in secondary[Producer.TREE_SITTER]]
-            del facts, secondary
             summary = dict(result.summary)
+            summary["gaps"] = [*summary.get("gaps", ()), *s.absence_gaps(
+                scope, facts=len(facts), calls=sum(fact.family is Family.CALL_SITE for fact in facts))]
             facts_out = result.facts
             analyzer_shards = scope["inputs"]["analyzers"].get(Producer.CLANG_STATIC.value) or []
             sink_gaps: list[str] = []
@@ -418,7 +438,7 @@ def build_job(*, catalog_path: Path | None = None) -> Job:
             if analyzer_shards:
                 analyzer_set = ShardSet(run_root, analyzer_shards)
                 analyzer = apply_analyzer_sinks(
-                    result.facts, list(analyzer_set.entities(analyzer_set.shards, kinds=("tool_observation",))),
+                    result.facts, analyzer_set.entities(analyzer_set.shards, kinds=("tool_observation",)),
                     [{"index": ref["name"], "shard_id": ref["shard_id"], "sha256": ref["sha256"]}
                      for ref in map(s.shard_ref, analyzer_shards)], target_snapshot=unit.job.source_fingerprint,
                     scope=_scope_block(scope))
@@ -471,9 +491,10 @@ def build_job(*, catalog_path: Path | None = None) -> Job:
                         "shard_id": f"{scope['scope_id']}:export-manifest",
                         "sha256": str(scope["export_manifest"]["sha256"]),
                     },
-                    *syntax_upstream,
+                    *(sh.upstream for sh in secondary[Producer.TREE_SITTER]),
                 ],
                 dispositions=dispositions,
+                build_membership=scope.get("build_membership"),
             )
             facts_out = supplement.facts
             symbols_out = supplement.symbols
@@ -481,6 +502,7 @@ def build_job(*, catalog_path: Path | None = None) -> Job:
             coverage = list(supplement.coverage)
             if supplement.summary.get("added"):
                 summary["syntactic_models"] = dict(supplement.summary)
+                gaps.extend(supplement.summary.get("gaps", ()))
             stage = partial(s.write_stage, attempt_id=unit.job.attempt_id, stages_dir=unit.job.output_dir(CODE_GRAPH_STAGES))(run_root, scope["scope_id"], "crosschecked", s.encode_stage(
                 scope["scope_id"], facts_out, symbols_out,
                 stage_relations, coverage,
@@ -490,8 +512,8 @@ def build_job(*, catalog_path: Path | None = None) -> Job:
                     "producers": summary.get("producers", {}),
                     "gaps": [f"{scope['scope_id']}: {gap}" for gap in gaps]}
 
-        with validation_scope(run_root):
-            results = _map(unit, one, [scope for scope in scopes_needing(unit) if scope["scope_id"] in stages])
+        with validation_scope(run_root), SharedSyntaxCalls(unit.unit_root, shared_paths) as syntax:
+            results = _map(unit, one, scopes)
         gaps = [gap for item in results for gap in item["gaps"]]
         return {"scopes": results, "scope_count": len(results), "gaps": gaps,
                 "terminal_status": _status(gaps, empty=not results)}
@@ -545,7 +567,8 @@ def build_job(*, catalog_path: Path | None = None) -> Job:
                 if len(broken) > s.MAX_BROKEN_GAPS:
                     gaps.append(f"sarif_correlation_broken: {len(broken) - s.MAX_BROKEN_GAPS} further broken "
                                 "code flows are not listed")
-                coverage = [s.with_gaps(row, gaps, counts={"sarif_correlation_broken": len(broken)})
+                coverage = [s.with_gaps(row, gaps, counts=s.broken_correlation_counts(summary),
+                                        first=s.broken_correlation_gaps(summary))
                             if row.family is Family.DATAFLOW_PATH else row for row in coverage]
                 coverage = s.apply_seeded_coverage(scope, coverage)
                 card = s.database_card(scope, snapshot=unit.job.source_fingerprint, coverage=coverage)
@@ -559,7 +582,7 @@ def build_job(*, catalog_path: Path | None = None) -> Job:
                                          neighborhood=neighborhood, facts_dir=unit.job.output_dir(CODE_GRAPH_FACTS))
             scorecard = scope_scorecard(scope=scope, facts=facts, symbols=symbols, relations=all_relations,
                                         coverage=coverage, dispositions=dispositions,
-                                        cross_check={"producers": attached})
+                                        cross_check={"producers": attached}, correlation_summary=summary)
             gaps = [f"{row.area}: {row.status.value}" + (f": {row.gap}" if row.gap else "")
                     for row in coverage if row.status is not Coverage.COMPLETE]
             value = {"scope_id": scope["scope_id"], "language": scope["language"],
@@ -569,7 +592,8 @@ def build_job(*, catalog_path: Path | None = None) -> Job:
                                   "coverage": card.payload["coverage"], "gaps": card.payload["gaps"]},
                      "counts": {"facts": sum(row.facts for row in coverage),
                                 "code_flows": int(summary.get("code_flows", 0) or 0),
-                                "correlation_states": dict(summary.get("states", {}))},
+                                "correlation_states": dict(summary.get("states", {})),
+                                "correlation_broken": dict(summary.get("broken_breakdown", {}))},
                      "scorecard": scorecard,
                      "gaps": gaps, "terminal_status": "COMPLETED_WITH_GAPS" if gaps else "SUCCEEDED"}
             checkpoint = s.save_checkpoint(run_root, scope["scope_id"], scope["identity"], value, attempt_id=unit.job.attempt_id, checkpoints_dir=unit.job.output_dir(CODE_GRAPH_CHECKPOINTS))
@@ -588,7 +612,8 @@ def build_job(*, catalog_path: Path | None = None) -> Job:
     def publish(unit: UnitContext) -> Mapping[str, Any]:
         loaded, published = unit.output("load.accepted_inputs"), unit.output("correlate.scopes")
         run_root = unit.job.run_root
-        with validation_scope(run_root):
+        with validation_scope(run_root) as validation:
+            _accept_verified_files(validation, unit.job.attempt_id, loaded.get("verified_files"))
             upstream_path, upstream_sha = resolve_context_manifest(unit.job)
             upstream, _ = load_verified_manifest(
                 run_root, upstream_path, upstream_sha, selection=_ENVELOPE_SELECTION)
@@ -612,6 +637,11 @@ def build_job(*, catalog_path: Path | None = None) -> Job:
                                      + (f"; {len(missing) - 10} additional shards omitted" if len(missing) > 10 else ""))
             loaded_catalog = loaded["catalog"]
             loaded_codeql_handoff = loaded["codeql_handoff"]
+            uncompiled = uncompiled_files(loaded["scopes"])
+            builds = builds_of_files(loaded["scopes"])
+            planned = [{**{key: scope.get(key) for key in (
+                "scope_id", "language", "build_unit_id", "files", "build_membership")},
+                "attempt_id": unit.job.attempt_id} for scope in loaded["scopes"]]
             del loaded, upstream, restored, present, consumed
             base = [IndexIdentity(**{**item, "gaps": tuple(item.get("gaps", ()))})
                     for item in upstream_indexes if (item.get("producer") or {}).get("job") != JOB_ID]
@@ -619,29 +649,59 @@ def build_job(*, catalog_path: Path | None = None) -> Job:
             indexes = [IndexIdentity(**{**shard, "gaps": tuple(shard.get("gaps", ()))})
                        for shard in raw_graph_shards]
             dispositions = job_dispositions(unit.job.config.settings)
-            alt_cpg, alt_file_shas = build_run_alternate_cpg(
-                run_root,
-                run_id=unit.job.run_id,
-                target_snapshot=unit.job.source_fingerprint,
-                upstream_shards=upstream_indexes,
-                graph_shards=raw_graph_shards,
-                settings=alternate_cpg_settings(unit),
-                dispositions=dispositions,
-            )
-            alt_summary, alt_shard = publish_alternate_cpg(
-                run_root,
-                unit.unit_root,
-                alt_cpg,
-                job_id=JOB_ID,
-                unit_id=unit.unit_id,
-                file_shas=alt_file_shas,
-                attempt_id=unit.job.attempt_id,
-                consume_cpg=True,
-                cpg_dir=unit.job.output_dir(ALTERNATE_CPG),
-                shard_dir=unit.job.output_dir(ALTERNATE_CPG_INDEX),
-                summary_path=unit.job.output_file(CODE_GRAPH_SUMMARY, "alternate-cpg-summary.json"),
-            )
-            del alt_cpg, alt_file_shas
+            declared = getattr(unit.job.config, "declared_entry_points", None)
+            with SpillArea(unit.unit_root) as spill:
+                alt_cpg, alt_file_shas = build_run_alternate_cpg(
+                    run_root,
+                    run_id=unit.job.run_id,
+                    target_snapshot=unit.job.source_fingerprint,
+                    upstream_shards=upstream_indexes,
+                    graph_shards=raw_graph_shards,
+                    settings=alternate_cpg_settings(unit),
+                    dispositions=dispositions,
+                    spill=spill,
+                    uncompiled_files=uncompiled,
+                    declared_entries=declared.entries if declared is not None else (),
+                    target_root=unit.job.target_root,
+                    builds_of_file=builds,
+                )
+                named_sinks = alt_cpg.pop("sinks_without_fact", [])
+                fact_sink_spans = alt_cpg.pop("fact_sink_spans", {})
+                # Publishing empties the graph and its file hashes.
+                sink_shas = {sink.path: alt_file_shas[sink.path] for sink in named_sinks if sink.path in alt_file_shas}
+                alt_summary, alt_shard = publish_alternate_cpg(
+                    run_root,
+                    unit.unit_root,
+                    alt_cpg,
+                    job_id=JOB_ID,
+                    unit_id=unit.unit_id,
+                    file_shas=alt_file_shas,
+                    attempt_id=unit.job.attempt_id,
+                    consume_cpg=True,
+                    cpg_dir=unit.job.output_dir(ALTERNATE_CPG),
+                    shard_dir=unit.job.output_dir(ALTERNATE_CPG_INDEX),
+                    summary_path=unit.job.output_file(CODE_GRAPH_SUMMARY, "alternate-cpg-summary.json"),
+                )
+                del alt_cpg, alt_file_shas
+            phases = PhaseSequence()
+            phases.start("graph.sink_facts")
+            sink_facts, sink_gaps = derive_sink_facts(
+                named_sinks, fact_spans=fact_sink_spans, scopes=planned, file_shas=sink_shas,
+                target_root=unit.job.target_root, snapshot=unit.job.source_fingerprint,
+                catalog_version=str(loaded_catalog["release_id"]), attempt_id=unit.job.attempt_id,
+                limit=graph_settings(unit).max_facts_per_family_per_scope, dispositions=dispositions,
+                enable_swift=swift_enabled_from_run(run_root))
+            sink_shards = publish_sink_facts(
+                sink_facts, partial(s._publish_one, run_root), snapshot=unit.job.source_fingerprint,
+                identity=s.digest({"rule": GRAPH_SINK_RULE, "graph": alt_shard.sha256}),
+                catalog_release=str(loaded_catalog["release_id"]), unit_id=unit.unit_id,
+                facts_dir=unit.job.output_dir(CODE_GRAPH_FACTS))
+            sink_fact_count = sum(len(item.facts) for item in sink_facts)
+            sink_gaps = [*sink_gaps, *(f"{item.scope['scope_id']}: {gap}" for item in sink_facts for gap in item.gaps)]
+            raw_graph_shards.extend(sink_shards)
+            indexes.extend(IndexIdentity(**{**shard, "gaps": tuple(shard.get("gaps", ()))}) for shard in sink_shards)
+            del planned, named_sinks, fact_sink_spans, sink_shas, sink_facts
+            phases.start("graph.manifest")
             manifest_path = unit.job.output_file(CODE_GRAPH_SUMMARY, f"code-graph-{unit.job.attempt_id}.json")
             write_manifest(manifest_path, run_id=unit.job.run_id, target_snapshot=unit.job.source_fingerprint,
                            target_root=unit.job.target_root or Path(), indexes=[*base, *indexes, alt_shard],
@@ -649,6 +709,7 @@ def build_job(*, catalog_path: Path | None = None) -> Job:
                                                 "sha256": upstream_sha},))
             manifest_doc, _ = load_verified_manifest(
                 run_root, manifest_path, file_sha256(manifest_path), selection=_ENVELOPE_SELECTION)
+            phases.start("graph.verify_shards")
             _verify_shards(
                 run_root,
                 manifest_doc,
@@ -662,6 +723,7 @@ def build_job(*, catalog_path: Path | None = None) -> Job:
                     ),
                 ],
             )
+            phases.start("graph.scorecard")
             del upstream_indexes, consumed_shards, base, raw_graph_shards
             families: dict[str, dict[str, int]] = {family.value: {state.value: 0 for state in Coverage} for family in Family}
             for scope in published["scopes"]:
@@ -675,11 +737,13 @@ def build_job(*, catalog_path: Path | None = None) -> Job:
             atomic_json(scorecard_path, scorecard)
             rendering_path = unit.job.output_file(CODE_GRAPH_SCORECARD, "graph-quality-scorecard.txt")
             rendering_path.write_text(render_scorecard(scorecard), encoding="utf-8", newline="\n")
+            phases.stop()
             alt_counts = alt_summary["counts"]
-            gaps = [*published["gaps"], *alt_shard.gaps]
+            gaps = [*published["gaps"], *alt_shard.gaps, *sink_gaps]
             counts = {"scopes": len(published["scopes"]), "databases": len(published["scopes"]), "shards": len(indexes),
                       "reused_scopes": published["reused_count"],
-                      "facts": sum(int(scope["counts"]["facts"]) for scope in published["scopes"]),
+                      "facts": sum(int(scope["counts"]["facts"]) for scope in published["scopes"]) + sink_fact_count,
+                      "sink_facts_from_graph": sink_fact_count,
                       "first_party_functions": int(scorecard["totals"]["first_party_functions"]),
                       "call_sites_agreed": int(scorecard["totals"]["call_sites_agreed"]),
                       "paths_eligible": int(scorecard["totals"]["paths_eligible"]),
@@ -688,7 +752,9 @@ def build_job(*, catalog_path: Path | None = None) -> Job:
                       "semantic_edges_count": int(alt_counts["semantic_edges_count"]),
                       "syntactic_fallback_edges_count": int(alt_counts["syntactic_fallback_edges_count"]),
                       "entrypoints_linked": int(alt_counts["entrypoints_linked"]),
-                      "reachable_sink_paths_precomputed": int(alt_counts["reachable_sink_paths_precomputed"])}
+                      "reachable_sink_paths_precomputed": int(alt_counts["reachable_sink_paths_precomputed"]),
+                      **{name: int(alt_counts[name]) for name in (
+                          "declared_entry_functions", "declared_entry_functions_with_path") if name in alt_counts}}
             summary_path = unit.job.output_file(CODE_GRAPH_SUMMARY, "code-graph-summary.json")
             atomic_json(summary_path, {"schema": SCHEMA, "codeql_handoff": loaded_codeql_handoff,
                                        "catalog": loaded_catalog, "counts": counts, "families": families,

@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from appsec_review.indexing.derive import Derived, fact
+from appsec_review.indexing.derive import Derived, bounded_gaps, fact
 from appsec_review.indexing.store import ShardSet
 from appsec_review.retrieval.model import SourceLocation
 from appsec_review.retrieval.precomputed import QUERY_SETS
@@ -136,7 +136,7 @@ def merge_product(derived: Derived, product: Product, snapshot: str, *, area: st
         derived.gap(gap if area is None else f"{area}: {gap}")
     for name, value in product.counts.items():
         derived.count(name if area is None else f"{area}:{name}", int(value))
-    derived.coverage.append((area or product.query_set, product.status, "; ".join(product.gaps[:20])[:1000] or None))
+    derived.coverage.append((area or product.query_set, product.status, "; ".join(bounded_gaps(product.gaps))[:1000] or None))
     return derived
 
 

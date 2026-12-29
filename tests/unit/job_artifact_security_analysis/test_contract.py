@@ -327,4 +327,7 @@ def test_validate_config_accepts_shipped_settings_and_rejects_drift() -> None:
     bad_memory = replace(job_config, settings={**job_config.settings, "osv_memory": "not-bytes"})
     with pytest.raises(ValueError, match="osv_memory"):
         _validate_config(SimpleNamespace(config=bad_memory), None)
+    bad_blint = replace(job_config, settings={**job_config.settings, "blint_memory": "4gb"})
+    with pytest.raises(ValueError, match="blint_memory"):
+        _validate_config(SimpleNamespace(config=bad_blint), None)
     assert tuple(TOPOLOGY) == ("load", "analyze", "index", "acceptance")

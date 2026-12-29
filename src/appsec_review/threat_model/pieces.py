@@ -11,12 +11,13 @@ from dataclasses import replace
 import re
 from typing import Any, Iterable, Mapping, Sequence
 
+from appsec_review.interchange import GapCode, producer_gap
 from appsec_review.threat_model.assemble import (
-    BOUNDARY_BOUND, RESOLVE_INTERACTIONS, Assembly, bounded_evidence,
+    BOUNDARY_BOUND, RESOLVE_INTERACTIONS, Assembly, auth_proofs, bounded_evidence,
 )
 from appsec_review.threat_model.contract import (
-    BASIS_PRECEDENCE, EVIDENCE_SCHEMA, RESULT_SCHEMA, AssetKind, AssetSensitivity, Basis, Boundary, BoundaryKind,
-    Element, ElementKind, Flow, Limits, NameBasis, PieceKind, SystemPiece, Threat, ThreatPriority, UnknownKind,
+    BASIS_PRECEDENCE, EVIDENCE_SCHEMA, RESULT_SCHEMA, AssetKind, AssetSensitivity, AuthProof, Basis, Boundary,
+    BoundaryKind, Element, ElementKind, Flow, Limits, NameBasis, PieceKind, SystemPiece, Threat, ThreatPriority, UnknownKind,
     canonical, element_id, strongest, unknown,
 )
 from appsec_review.threat_model.documents import RESOLVE_ASSET, plain
@@ -25,6 +26,15 @@ from appsec_review.threat_model.view import truncated_gap
 
 PIECE_BOUND = "assembly.max_pieces"
 PIECE_THREAT_BOUND = "assembly.max_threats_per_piece"
+AUTHENTICATION_PIECE = "assembly.authentication_piece"
+NO_AUTHENTICATION_SITE = ("No sign-in check was recognised; this lists only calls the catalog knows, "
+                          "so it does not mean there is none.")
+NO_IDENTITY_SITE = {
+    AuthProof.SHARED_KEY: "The sign-in checks recognised show that the client holds a shared key, not who the user is; "
+                          "where a connection is tied to a user account is an open question.",
+    AuthProof.PEER_CERTIFICATE: "The sign-in checks recognised concern the other side's certificate, not who the user "
+                                "is; where a connection is tied to a user account is an open question.",
+}
 
 _PRIORITY_ORDER = tuple(ThreatPriority)
 _CAMEL_SPLIT = re.compile(r"([a-z0-9])([A-Z])")
@@ -250,6 +260,19 @@ def assign_pieces(
             gaps.append(truncated_gap(PIECE_BOUND, limits.max_pieces, unit_id=unit_id))
         candidate_specs = candidate_specs[:limits.max_pieces]
 
+    proofs = auth_proofs(assembly.flows)
+    if AuthProof.IDENTITY in proofs:
+        unlocated = None
+    elif proofs:
+        unlocated = " ".join(NO_IDENTITY_SITE[proof] for proof in sorted(proofs))
+    else:
+        unlocated = NO_AUTHENTICATION_SITE
+    if unlocated and any(spec[0].kind is PieceKind.AUTHENTICATION for spec in candidate_specs):
+        gaps.append(producer_gap(
+            GapCode.LOCATION_UNRESOLVED,
+            f"{unlocated} The authentication part lists only things related to it.",
+            unit_id=unit_id, scope_id=AUTHENTICATION_PIECE))
+
     new_boundaries = list(assembly.boundaries)
     sub_boundary_for_slug: dict[str, Boundary] = {}
     sub_crossings_by_flow: dict[str, list[str]] = {}
@@ -366,8 +389,11 @@ def assign_pieces(
             (ev for eid in sorted_eids for ev in elements_by_id[eid].evidence),
             limit,
         )
+        summary = rule.summary
+        if rule.kind is PieceKind.AUTHENTICATION and unlocated:
+            summary = f"{unlocated} {summary}"
         piece = SystemPiece(
-            pid, rule.slug, rule.kind, rule.name, rule.summary,
+            pid, rule.slug, rule.kind, rule.name, summary,
             sorted_eids, sorted_fids, sorted_bids, sorted_ep_ids,
             sorted_asset_ids, sorted_role_ids, sorted_assump_ids, (),
             pbasis, pev,

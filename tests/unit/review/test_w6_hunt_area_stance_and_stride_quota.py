@@ -425,12 +425,17 @@ def test_m2_10_and_m2_12_stride_and_pure_style_lints_do_not_consume_lane_a_sast_
         _mk_lead("style-sh", "source_sast", "tool-shellcheck", "2148"),
         _mk_lead("style-cql", "codeql", "codeql", "cpp/cert/provide-a-valid-ordering-predicate"),
         _mk_lead("style-tidy", "source_sast", "tool-clang-static-analysis", "readability-identifier-naming"),
+        _mk_lead("parse-failure", "source_sast", "tool-cppcheck:2.14", "unknownMacro"),
+        _mk_lead("compliance", "codeql", "codeql", "cpp/cert/one-definition-rule-not-obeyed"),
+        _mk_lead("real-cert", "codeql", "codeql", "cpp/cert/do-not-read-uninitialized-memory"),
+        _mk_lead("real-uninit", "source_sast", "tool-cppcheck:2.14", "uninitvar"),
         _mk_lead("real-uaf", "source_sast", "infer", "USE_AFTER_FREE"),
         _mk_lead("real-oob", "codeql", "codeql", "cpp/unbounded-write", "critical"),
     )
     kept, excluded = scope_leads(fake_scope, raw_leads, LeadFilters())
-    assert [item.rule_id for item in kept] == ["USE_AFTER_FREE", "cpp/unbounded-write"]
-    assert len(excluded) == 5
+    assert [item.rule_id for item in kept] == ["cpp/cert/do-not-read-uninitialized-memory", "uninitvar",
+                                               "USE_AFTER_FREE", "cpp/unbounded-write"]
+    assert len(excluded) == 7
     assert all(item.reason == STYLISTIC for item in excluded)
 
 

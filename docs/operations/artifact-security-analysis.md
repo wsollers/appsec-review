@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "scanners and evidence collection"
 status: "current"
 jobs: ["job_artifact_indexing", "job_artifact_security_analysis", "job_language_build"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # Produced-artifact security analysis
 
@@ -46,6 +46,11 @@ CURL,EPSS,GAD,OSV,PURL2CPE,REDHAT,RSD --disable-version-check --disable-validati
 `tests/unit/job_artifact_security_analysis/test_scanners.py`); NVD is not disabled because the
 snapshot's rows all carry that source and the offline flags already prevent any fetch. Exit 1 means
 a CVE matched and is accepted.
+
+The image has no `strings` command, and cve-bin-tool's built-in replacement slows down with the
+square of the file size: a 187 MB DLL ran past the 600-second limit. The runner mounts
+`_binary_strings.py` read-only as `/opt/tool/bin/strings`, which cve-bin-tool then uses; the same
+DLL finishes in about 65 seconds.
 
 The native JSON array is retained byte-for-byte; findings select `/0`, `/1`, and so on in that
 array. The in-memory `records` wrapper is not a native document and never appears in those selectors.
@@ -136,23 +141,20 @@ distinct repeated findings, rather than null source locations. It carries the or
 evidence references and retains unknown severity. Artifact paths do not become invented source
 spans; conflicting duplicate identities are rejected instead of selecting the last row.
 
-## Immutable scan reuse
+## Immutable scan results
 
 Each execution has separate protected stream storage, including repeated invocations within one
 attempt. The executor's own `containers/<input-token>/<invocation-id>/` directory is unique too:
 native reports and `execution.json` are not overwritten by a rerun or a fresh runner object.
 Separating retained diagnostic copies alone would not preserve those native execution references.
-Result JSON is published without replacement at
-`data/artifact-security/shards/<capability>/<result-sha256>/result.json`. A complete declared release
-identity permits an immutable input-fingerprint checkpoint to reference those exact result bytes.
-Checkpoint metadata under `data/artifact-security/checkpoints/` belongs to protected
-`artifact_scanner_io`; it is not finding evidence. Without complete releases a fresh scan is
-required, never an overwrite of an earlier result.
+Streams, native reports and receipts are below the attempt's
+`out/artifact_scanner_io/<artifact>/<capability>/<execution-id>/`. Result JSON is published at
+`out/artifact_security_results/<capability>/<result-sha256>/result.json`. The job keeps no scan
+checkpoint: a new attempt runs every scan again and never overwrites an earlier result.
 
-Index reuse binds the verified result identities, normalized record contents and coverage gaps,
-not only input fingerprints or finding counts. Changed same-count findings and changed upstream
-coverage materialize different indexes/manifests; unchanged released inputs retain exact result
-and index reuse. Bound result/native/diagnostic bytes are verified before reuse.
+The index fingerprint binds the verified result identities, normalized record contents and coverage
+gaps, not only input fingerprints or finding counts. Changed same-count findings and changed upstream
+coverage therefore produce different indexes and manifests.
 
 Pinned scanners run only on the inputs `appsec_review.tool_inputs` declares for them: BLint on
 ELF, PE/.NET, COFF, Mach-O, and Android packages; cve-bin-tool on ELF (executables, shared and
@@ -182,9 +184,15 @@ BLint 3.4.0 has no JSON stdout: with `--reports /scratch` it writes `findings.js
 are findings), `reviews.json`, and one `<name>-metadata.json` per binary it analyzed.
 `appsec_review.blint_report` assembles those into `blint-report.json`; a supported binary with no
 metadata report is a gap ("blint produced no per-binary analysis report"), never a clean result.
-Before assembly, this job bounds the combined bytes of the native JSON reports and validates their
-containers and record identifiers. Error-shaped reports and malformed records cannot disappear
-into an apparently empty assembled report.
+Before assembly, this job bounds the combined bytes of `findings.json` and `reviews.json` by
+`parser_input_limit_bytes` and validates their containers and record identifiers. Error-shaped
+reports and malformed records cannot disappear into an apparently empty assembled report.
+
+The metadata report grows with the binary: a 212 MB DLL produced a 461 MB report and needed about
+2.4 GB of memory. BLint therefore runs under `jobs.job_artifact_security_analysis.settings.blint_memory`
+(default `4g`) and may write files up to 1 GiB. A metadata report over 128 MiB is not read: its
+findings are kept and the artifact gets the gap "blint hardening properties were not read for
+<name>", instead of a failure that stops the review.
 
 osv-scanner 1.9.2 is invoked as `scan --experimental-offline --lockfile /target/<name>`: it selects
 an extractor by file name and has no extractor for jars, wheels, Go/Rust binaries, objects, or
@@ -358,8 +366,8 @@ Without the record the same tree costs 978 Syft and 978 Grype launches.
 
 ### Installer-record tests
 
-The unit tests are in `tests/test_artifact_security_analysis.py`,
-`tests/test_node_dependency_output_filtering.py` (the launch-count regression) and
+The unit tests are in `tests/unit/job_artifact_security_analysis/`,
+`tests/unit/job_language_build/test_node_dependency_output_filtering.py` (the launch-count regression) and
 `tests/test_tool_input_support.py`. The integration and acceptance tests are manual and run only at
 the user's request:
 
@@ -386,7 +394,7 @@ the user's request:
 
 Dagster exposes independent inventory, native, JVM, package, WebAssembly, SpotBugs, BLint, Syft,
 Grype, OSV and cve-bin-tool capability units. Below that graph, each artifact/capability pair has an
-input-cache fingerprint covering:
+input fingerprint covering:
 
 - accepted artifact hash and detected format;
 - producer/build identity and accepted language-build handoff;
@@ -402,9 +410,9 @@ resolve an image, database, or runner and publishes `NOT_APPLICABLE` with a
 `CONFIGURED_DISABLED` coverage gap. Set the typed Boolean to `false` to restore the ordinary
 hash-verified scanner contract; this does not affect successful sibling evidence.
 
-An interrupted attempt can reuse only shards whose fingerprints and raw artifact hashes still
-match. Changing one artifact or scanner identity invalidates its dependent shards without forcing
-unrelated siblings to rerun. Scanner failure is isolated to that artifact/capability pair; successful
+Scan results are not carried between attempts: a new attempt runs every selected artifact/capability
+pair again. Within one execution an in-memory memo only avoids classifying, built-in reading or
+parsing identical bytes twice; each scanner still runs for each selected artifact. Scanner failure is isolated to that artifact/capability pair; successful
 siblings can remain publishable with the failure represented as a gap, unless the active
 execution-safety policy stops execution before that fallback publishes. Upstream identity changes are not
 recoverable scanner failures and stop the job.
@@ -431,10 +439,9 @@ and native-result references to this scanner lane. The implementation keeps
 with additive common/provenance metadata. Finding normalization is
 `appsec-review/artifact-security-findings/6` (native selectors, unrated builtin candidates and
 preserved reported severity);
-a finding-normalizer-only change rebuilds the observations shard but keeps scan checkpoints reusable.
+no scan checkpoint is kept, so a normalizer change needs a new attempt that scans again.
 The native-report contracts, bounded readers, resource/format corrections and builtin risk producer
-use parser identity `appsec-review/artifact-security-parsers/6+<policy-identity>`, invalidating older
-scan checkpoints. Normalization uses `appsec-review/artifact-security-normalizer/3` for
+use parser identity `appsec-review/artifact-security-parsers/7+<policy-identity>`. Normalization uses `appsec-review/artifact-security-normalizer/3` for
 content-bound immutable execution results.
 Keep original scanner result identity, parser, retained byte count/hash, selector, and completeness
 alongside domain-specific artifact/package fields. A synthesized BLint report or partitioned result
@@ -478,11 +485,12 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 
 | Exact path relative to this job (unless global) | Base default | Category | Bounds |
 | --- | --- | --- | --- |
+| `settings.blint_memory` | `"4g"` | execution | 512m..64g; positive integer m/g |
 | `settings.diagnostic_tail_bytes` | `32768` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.osv_memory` | `"3g"` | execution | 512m..64g; positive integer m/g |
 | `settings.parser_input_limit_bytes` | `67108864` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.stream_limit_bytes` | `8388608` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.timeout_seconds` | `1800` | execution | positive integer; exact parser/cross-field bounds† |
+| `settings.timeout_seconds` | `600` | execution | positive integer; exact parser/cross-field bounds† |
 
 † The [executing job/parser](../../src/appsec_review/jobs/job_artifact_security_analysis/job.py) remains the bounds authority, including hard maxima, numeric types and cross-field checks; compatibility never widens it. A type-only range in this table is not permission to bypass stricter parser limits.
 

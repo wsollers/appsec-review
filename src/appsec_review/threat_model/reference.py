@@ -18,11 +18,12 @@ from types import MappingProxyType
 from typing import Any, Mapping
 
 from appsec_review.graph.contract import SinkClass, SourceClass
+from appsec_review.indexing.matrix import canonical_language
 from appsec_review.observability.findings.contracts import AttackerPosition
 from appsec_review.owasp_workbench import crosswalk as asvs
 from appsec_review.threat_model.contract import (
     CROSSWALK_SCHEMA, FUNCTIONAL_PIECES_SCHEMA, INTERACTION_CATALOG_SCHEMA, THREAT_TEMPLATES_SCHEMA,
-    BoundaryKind, ElementKind, ExpectedControl, Interaction, PieceKind, Stride, _SLUG,
+    AuthProof, BoundaryKind, ElementKind, ExpectedControl, Interaction, PieceKind, Stride, _SLUG,
 )
 
 REFERENCE_DIRECTORY = Path("data/reference/threat-model")
@@ -59,6 +60,15 @@ _TEMPLATE_ID = re.compile(r"[a-z][a-z0-9]*(-[a-z0-9]+)*")
 _KEY = re.compile(r"[a-z][a-z0-9_]*")
 _CALLEE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _DEPENDENCY_MATCH = re.compile(r"[a-z0-9][a-z0-9+._-]*\*?")
+
+
+def language_matches(language: str, allowed: tuple[str, ...]) -> bool:
+    """Whether an index language is one of the catalog's, on the canonical form of both.
+
+    The catalog says ``cpp`` where the index stores ``C++`` or ``C/C++``. The canonical form keeps
+    one name per language family, so a name listed for ``c`` also matches a C++ call.
+    """
+    return canonical_language(language) in {canonical_language(item) for item in allowed}
 
 
 @dataclass(frozen=True, slots=True)
@@ -140,6 +150,7 @@ class Reference:
     signals: Mapping[tuple[str, str | None], Interaction]
     callees: Mapping[str, Interaction]
     callee_languages: Mapping[str, tuple[str, ...]]
+    callee_proofs: Mapping[str, AuthProof]
     dependency_names: Mapping[str, str]
     dependency_prefixes: tuple[tuple[str, str], ...]
     boundaries: Mapping[Interaction, BoundaryRule | None]
@@ -170,6 +181,10 @@ class Reference:
 
     def languages_for_callee(self, name: str) -> tuple[str, ...]:
         return self.callee_languages.get(name, ())
+
+    def proof_for_callee(self, name: str) -> AuthProof:
+        """What an ``auth_verify`` call shows about the other side."""
+        return self.callee_proofs.get(name, AuthProof.IDENTITY)
 
     def dependency_category(self, name: str) -> str | None:
         """Exact lowercase name first, then the longest prefix rule; also tried on the last name segment."""
@@ -325,15 +340,20 @@ def _interaction_catalog(file: str, document: dict) -> dict[str, Any]:
         signals[key] = _member(file, f"{field}.interaction", row["interaction"], Interaction)
     callees: dict[str, Interaction] = {}
     languages: dict[str, tuple[str, ...]] = {}
+    proofs: dict[str, AuthProof] = {}
     for index, row in enumerate(_array(file, "callees", document["callees"])):
         field = f"callees[{index}]"
-        _object(file, field, row, {"name", "interaction", "languages"})
+        _object(file, field, row, {"name", "interaction", "languages"}, frozenset({"proves"}))
         name = _text(file, f"{field}.name", row["name"], _CALLEE)
         if name in callees:
             _fail(file, f"{field}.name", f"repeats the callee {name!r}")
         callees[name] = _member(file, f"{field}.interaction", row["interaction"], Interaction)
         languages[name] = tuple(sorted(_texts(file, f"{field}.languages", row["languages"], allowed=CALLEE_LANGUAGES,
                                               nonempty=True)))
+        if "proves" in row:
+            proofs[name] = _member(file, f"{field}.proves", row["proves"], AuthProof)
+            if callees[name] is not Interaction.AUTH_VERIFY:
+                _fail(file, f"{field}.proves", f"only an auth_verify callee proves something, not {name!r}")
     names: dict[str, str] = {}
     prefixes: dict[str, str] = {}
     for index, row in enumerate(_array(file, "dependency_categories", document["dependency_categories"])):
@@ -367,6 +387,7 @@ def _interaction_catalog(file: str, document: dict) -> dict[str, Any]:
         "signals": MappingProxyType(dict(sorted(signals.items(), key=lambda item: (item[0][0], item[0][1] or "")))),
         "callees": MappingProxyType(dict(sorted(callees.items()))),
         "callee_languages": MappingProxyType(dict(sorted(languages.items()))),
+        "callee_proofs": MappingProxyType(dict(sorted(proofs.items()))),
         "dependency_names": MappingProxyType(dict(sorted(names.items()))),
         "dependency_prefixes": tuple(sorted(prefixes.items(), key=lambda item: (-len(item[0]), item[0]))),
         "boundaries": MappingProxyType(boundaries),

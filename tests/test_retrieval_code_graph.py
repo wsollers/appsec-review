@@ -6,8 +6,10 @@ The fixture builds accepted ``graph`` shards with the real ``IndexBuilder`` from
 """
 from __future__ import annotations
 
+from contextlib import closing
 import json
 from pathlib import Path
+import sqlite3
 from typing import Any, Iterable, Mapping
 
 import pytest
@@ -405,6 +407,7 @@ def _symbol(native: Mapping[str, Any], name: str, line: int = 1, path: str = "sr
     (_symbol({"dwarf": 1}, "net::handle"), {"method": "definition-line", "exact": True}),
     (_symbol({"dwarf": 2}, "handle(int)", line=4), {"method": "name-and-file", "exact": False}),
     (_symbol({"dwarf": 3}, "handle", path="src/net.h"), {"method": "name-only", "exact": False}),
+    (_symbol({"pdb": 1}, "handle", path="SRC/Net.c"), {"method": "definition-line", "exact": True}),
 ])
 def test_another_producers_symbol_gets_the_callers_of_the_same_function(tmp_path: Path, foreign, match) -> None:
     runs, ids = build_graph_run(tmp_path, extra_shards=[("analysis", "dwarf", [foreign], [])])
@@ -532,6 +535,57 @@ def test_the_club_still_says_that_indirect_calls_may_reach_a_function(tmp_path: 
     answer = RetrievalCore(runs, RUN_ID).query_code_graph(mode="callers", subject=ids[subject], depth=1, limit=6)
     assert any("closure_role" not in row for row in answer["results"]) is called
     assert _caller_answer_reasons(answer, "f")[0] == "indirect calls the code graph could not resolve may also reach f"
+
+
+def test_callers_are_read_through_the_indexes_of_the_shard(tmp_path: Path, monkeypatch) -> None:
+    foreign = [_symbol({"dwarf": 1}, "net::parse"), _symbol({"dwarf": 2}, "parse", path="src/net.h")]
+    runs, _ = build_graph_run(tmp_path, extra_shards=[("analysis", "dwarf", foreign, [])])
+    core, scans = RetrievalCore(runs, RUN_ID), []
+    connect = core._verified_database
+    tables = {"entities", "e", "locations", "l", "relations", "r"}
+
+    def explained(identity, deadline):
+        database = connect(identity, deadline)
+
+        def explain(sql: str) -> None:
+            if " WHERE " not in sql:  # the shard profile, read once
+                return
+            with closing(sqlite3.connect(core.run_root / identity["relative_path"])) as other:
+                scans.extend((row[3], sql) for row in other.execute(f"EXPLAIN QUERY PLAN {sql}")
+                             if row[3].split()[0] == "SCAN" and row[3].split()[1] in tables)
+
+        if identity["name"] == c.GRAPH_INDEX:
+            database.set_trace_callback(explain)
+        return database
+
+    monkeypatch.setattr(core, "_verified_database", explained)
+    for subject in foreign:
+        assert core.query_code_graph(mode="callers", subject=subject.identity.value, depth=3)["results"]
+    assert scans == []
+
+
+def test_the_search_for_unresolved_calls_leaves_time_and_goes_on_later(tmp_path: Path, monkeypatch) -> None:
+    runs, ids, _, _, indirect = _run_with_clangd_partner(tmp_path)
+    core = RetrievalCore(runs, RUN_ID)
+    monkeypatch.setattr(graph, "_CALL_SITES_PER_READ", 3)
+    clock = {"now": 0.0}
+    core.clock = lambda: clock["now"]
+    read = graph.read_packed
+
+    def slow(database, columns, source, values=()):
+        if "unresolved" in columns:
+            clock["now"] += core.limits.timeout_ms / 1000 / 3
+        return read(database, columns, source, values)
+
+    monkeypatch.setattr(graph, "read_packed", slow)
+    first = core.query_code_graph(mode="callers", subject=ids["sym_parse"], depth=1, limit=50)
+    assert first["status"] == "ok" and first["truncated"]
+    assert ids["call_handle_parse"] in _identities(first)
+    assert any("no time to look at every call site" in gap for gap in first["coverage_gaps"])
+    for limit in range(40, 50):
+        last = core.query_code_graph(mode="callers", subject=ids["sym_parse"], depth=1, limit=limit)
+    assert indirect <= set(_identities(last))
+    assert not any("no time to look" in gap for gap in last["coverage_gaps"])
 
 
 def test_the_club_does_not_take_an_unresolved_indirect_call_for_a_caller(graph_run) -> None:

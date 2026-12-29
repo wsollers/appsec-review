@@ -1,6 +1,7 @@
 """The graph quality scorecard (T-5016): closed schema, first-party functions once, producers and paths."""
 from __future__ import annotations
 
+from dataclasses import replace
 import json
 from pathlib import Path
 
@@ -90,6 +91,59 @@ def test_totals_do_not_depend_on_display_samples(tmp_path, monkeypatch):
     truncated = assemble_scorecard(run_id="r", target_snapshot=SNAPSHOT, scopes=[sample], catalog=CATALOG)
     assert truncated["totals"] == complete["totals"]
     assert sample["functions_omitted"] == 2 and sample["paths_omitted"] == 1
+
+
+def test_functions_without_a_location_are_counted_apart_and_never_listed(tmp_path) -> None:
+    fixture, facts, _, _ = _graph(tmp_path)
+    process, helper = fixture.symbol("process"), fixture.symbol("helper")
+    unlocated = replace(process, location=None)
+    call = fixture.call("helper", "process", "helper(n)", caller_symbol=process.identity.value)
+    section = scope_scorecard(scope={**SCOPE, "export_status": "SUCCEEDED"}, facts=[call],
+                              symbols=[unlocated, helper], relations=(), coverage=())
+    assert [entry["name"] for entry in section["functions"]] == ["helper"]
+    assert section["functions_without_location"] == 1 and section["functions_omitted"] == 0
+    assert sum(section["call_sites"]["unattributed"].values()) == 1
+    document = assemble_scorecard(run_id="r", target_snapshot=SNAPSHOT, scopes=[section], catalog=CATALOG)
+    assert document["totals"]["first_party_functions"] == 1 and document["totals"]["functions_without_location"] == 1
+    assert "first-party functions 1 (+1 without a location)" in render_scorecard(document)
+
+
+@pytest.mark.parametrize("evidence", ["path", "source", "sink"])
+def test_a_function_with_a_source_sink_or_path_is_kept_before_one_with_more_calls(tmp_path, monkeypatch, evidence) -> None:
+    from appsec_review.graph import scorecard
+    monkeypatch.setattr(scorecard, "MAX_FUNCTIONS", 1)
+    fixture, facts, _, _ = _graph(tmp_path)
+    other, process = fixture.symbol("other"), fixture.symbol("process")
+    entry, sink = fixture.entry("read(0, buf, sizeof buf)"), fixture.sink("memcpy(out, buf, k)")
+    inside = {"enclosing_function": {"symbol": other.identity.value, "display": "other"}}
+
+    def within(fact, extra):
+        return replace(fact, payload={**fact.payload, "result": {**fact.payload["result"], **extra}})
+
+    path = fixture.path(entry, sink, [("read(0, buf, sizeof buf)", 0), ("memcpy(out, buf, k)", 0)])
+    steps = [{**step, "symbol": other.identity.value} for step in path.payload["result"]["steps"]]
+    fact = {"path": within(path, {"steps": steps}), "source": within(entry, inside), "sink": within(sink, inside)}[evidence]
+    calls = [facts["agree"], facts["external"]]
+    kept = {}
+    for name, items in (("calls_only", calls), ("evidence", [*calls, fact])):
+        section = scope_scorecard(scope={**SCOPE, "export_status": "SUCCEEDED"}, facts=items,
+                                  symbols=[process, other], relations=(), coverage=())
+        kept[name] = [entry["name"] for entry in section["functions"]]
+        assert section["functions_omitted"] == 1
+    assert kept == {"calls_only": ["process"], "evidence": ["other"]}
+
+
+def test_broken_code_flows_are_counted_although_they_have_no_path(tmp_path) -> None:
+    fixture, facts, _, _ = _graph(tmp_path)
+    summary = {"states": {"bridged": 0, "partial": 0, "broken": 5},
+               "broken_breakdown": {"rule_not_modelled": {"count": 3}, "mismatch": {"count": 2}}}
+    section = scope_scorecard(scope={**SCOPE, "export_status": "SUCCEEDED"}, facts=[facts["agree"]],
+                              symbols=[fixture.symbol("process")], relations=(), coverage=(),
+                              correlation_summary=summary)
+    assert section["correlation"] == {"bridged": 0, "partial": 0, "broken": 5, "uncorrelated": 0}
+    assert section["broken_code_flows"] == {"total": 5, "rule_not_modelled": 3, "mismatch": 2}
+    document = assemble_scorecard(run_id="r", target_snapshot=SNAPSHOT, scopes=[section], catalog=CATALOG)
+    assert "code flows without a path 5 (3 of rules the graph does not model)" in render_scorecard(document)
 
 
 def test_dispositions_decide_which_functions_are_first_party(tmp_path) -> None:

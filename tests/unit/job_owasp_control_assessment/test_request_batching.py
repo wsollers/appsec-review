@@ -9,7 +9,9 @@ import pytest
 from appsec_review.config.owasp import AssessmentMode, OwaspSettings, ReviewFlow, parse_settings
 from appsec_review.inference import ModelResult
 from appsec_review.owasp_workbench import assessment
-from appsec_review.owasp_workbench.batching import REQUEST_RULE, assemble, estimate_tokens, plan_parts
+from appsec_review.owasp_workbench.batching import (
+    REQUEST_RULE, assemble, count_supported_obligations, estimate_tokens, plan_parts)
+from appsec_review.owasp_workbench.engine import admit_batches
 from appsec_review.owasp_workbench.evidence import component_evidence
 from appsec_review.storage import canonical_json
 
@@ -140,12 +142,91 @@ def test_single_oversize_row_is_trimmed_with_a_named_gap():
 def test_single_row_beyond_every_trim_tier_is_not_dispatched_and_names_both_numbers():
     packages = [package(0, context_records=2)]
     part, = plan_parts(packages, estimate=estimate_tokens, budget=1)
-    assert not part.dispatch
+    assert not part.dispatch and count_supported_obligations(part.packages) == 3
     gap, = part.gaps["row-00"]
     assert gap.startswith(f"input_budget: request estimate {part.estimate} tokens exceeds max_input_tokens 1 after trimming ")
-    assert "row not dispatched" in gap and part.view["trimmed"]["tiers"] == [
-        "graph_context", "routing_context", "limitations", "excerpts"]
-    assert "excerpt" not in part.view["evidence"]["ev-shared"] and part.view["evidence"]["ev-shared"]["excerpt_omitted"]
+    assert "3 question(s) not dispatched because the cited source does not fit" in gap
+    assert "nothing is concluded about: handle_0, handle_1, handle_2" in gap
+    # The cited source is never the thing that is trimmed: without it the question has no answer.
+    assert part.view["trimmed"]["tiers"] == ["graph_context", "routing_context", "limitations"]
+    assert part.view["evidence"]["ev-shared"]["excerpt"] == EXCERPT
+
+
+def _one_record_per_question(row, excerpts):
+    record, question = row["evidence_references"][0], row["proof_obligations"][0]
+    row["evidence_references"] = [
+        {**record, "evidence_id": f"ev-{index}", "excerpt": excerpt,
+         "reference": {**record["reference"], "source_identity": f"asr:source_file:ev-{index}"}}
+        for index, excerpt in enumerate(excerpts)]
+    row["proof_obligations"] = [
+        {**question, "obligation_id": f"{row['row_id']}:subject-{index}", "subject_id": f"subject-{index}",
+         "evidence_ids": [f"ev-{index}"], "subject": {"name": f"handle_{index}"}}
+        for index in range(len(excerpts))]
+    return row
+
+
+def test_every_dispatched_question_travels_with_its_own_source_and_only_that():
+    row = _one_record_per_question(package(0, context_records=0), [EXCERPT * 4] * 9)
+    one = estimate_tokens(assemble([_one_record_per_question(package(0, context_records=0), [EXCERPT * 4])]))
+    parts = plan_parts([row], estimate=estimate_tokens, budget=one * 2)
+    assert len(parts) > 2 and all(part.dispatch for part in parts)
+    asked = []
+    for part in parts:
+        view, = part.view["packages"]
+        cited = {identity for item in view["proof_obligations"] for identity in item["evidence_ids"]}
+        assert set(part.view["evidence"]) == cited
+        assert all(record["excerpt"] == EXCERPT * 4 for record in part.view["evidence"].values())
+        asked += [item["obligation_id"] for item in view["proof_obligations"]]
+    assert asked == [item["obligation_id"] for item in row["proof_obligations"]]
+
+
+def test_one_question_whose_source_cannot_fit_does_not_take_its_siblings_with_it():
+    row = _one_record_per_question(package(0, context_records=0), [EXCERPT, EXCERPT * 200, EXCERPT, EXCERPT])
+    budget = estimate_tokens(assemble([_one_record_per_question(package(0, context_records=0), [EXCERPT] * 4)])) * 2
+    parts = plan_parts([row], estimate=estimate_tokens, budget=budget)
+    refused, = (part for part in parts if not part.dispatch)
+    gap, = refused.gaps["row-00"]
+    assert "1 question(s) not dispatched" in gap and gap.endswith("nothing is concluded about: handle_1")
+    sent = [item for part in parts if part.dispatch for item in part.view["packages"][0]["proof_obligations"]]
+    assert {item["subject_id"] for item in sent} == {"subject-0", "subject-2", "subject-3"}
+    assert all(part.view["evidence"][identity]["excerpt"] == EXCERPT for part in parts if part.dispatch
+               for item in part.view["packages"][0]["proof_obligations"] for identity in item["evidence_ids"])
+
+
+def test_a_question_that_was_not_sent_reaches_the_row_as_a_counted_gap(tmp_path, monkeypatch):
+    monkeypatch.setattr(assessment, "_guidance", lambda *args: ({"bundle_sha256": "a" * 64}, "guidance"))
+    row = _one_record_per_question(package(0, context_records=0), [EXCERPT, EXCERPT * 2000])
+    settings = OwaspSettings(True, AssessmentMode.ASSESSMENT, "reviewer", 2, 20, 2, 2, 2, 1,
+                             review_flow=ReviewFlow.DIRECT)
+
+    def no_source(identity):
+        raise ValueError("no accepted source behind these records")
+    resolver = SimpleNamespace(scope=SimpleNamespace(run_id="run"), source_text=no_source,
+                               metrics={"attempts": 0, "denials": 0, "truncations": 0, "missing": 0})
+    profile = {"provider": "p", "model": "m", "reasoning": "high", "retries": 0, "timeout_seconds": 10,
+               "max_input_tokens": 20_000, "max_output_tokens": 1000}
+    asked = []
+
+    def infer(request, *, timeout_seconds):
+        view, = request.task_input["packages"]
+        asked.extend(item["subject_id"] for item in view["proof_obligations"])
+        return ModelResult({"schema": assessment.TURN_SCHEMA, "action": "final", "results": [
+            {"row_id": view["row_id"], "obligations": [
+                {"obligation_id": item["obligation_id"], "subject_id": item["subject_id"],
+                 "outcome": "cannot_verify", "rationale": "Needs the caller.", "supporting": [],
+                 "contradictory": [], "assumptions": [], "evidence_requests": ["caller"], "hypotheses": [],
+                 "limitations": []} for item in view["proof_obligations"]]}]})
+    result = assessment.run_batch(
+        repository_root=tmp_path, run_root=tmp_path,
+        batch={"batch_id": "batch", "fingerprint": "f", "assignment": {"persona": None}},
+        packages=[row], settings=settings, worker_profile=profile, reviewer_profile={**profile, "model": "r"},
+        resolver=resolver, infer=infer, independent=False)
+    assert asked == ["subject-0"]
+    assessed, = result["results"]
+    assert assessed["status"] == "cannot_verify"
+    assert any("1 question(s) not dispatched" in gap and "handle_1" in gap for gap in assessed["gaps"])
+    assert any("1 of 2 supported obligation(s) have no answer: row-00:subject-1" in gap
+               for gap in assessed["gaps"])
 
 
 def test_plan_rejects_an_untyped_budget():
@@ -223,7 +304,7 @@ def test_investigate_names_estimate_and_limit_when_a_row_cannot_fit(tmp_path, mo
     for row_id in ("row-00", "row-01"):
         gap, = result["row_gaps"][row_id]
         assert gap.startswith("input_budget: request estimate ") and "exceeds max_input_tokens 1 after trimming" in gap
-        assert "row not dispatched" in gap
+        assert "3 question(s) not dispatched" in gap
     assert all(not part["dispatch"] for part in result["parts"])
 
 
@@ -588,3 +669,24 @@ def test_plan_parts_caps_supported_obligations_per_part_across_multi_and_single_
     ]
     assert single_counts == [8, 8]
     assert [list(part.row_ids) for part in single_parts] == [["r-wide"], ["r-wide"]]
+
+
+@pytest.mark.parametrize(("limit", "expected"), [
+    (1, "c"),       # The most controls, when nothing has been asked yet.
+    (2, "ce"),      # Then the chapter that has none, and of its two batches the one of a new component.
+    (3, "cef"),     # Every chapter has one: the component that has none goes first.
+    (4, "cefd"),    # The chapter with the fewest comes before anything else.
+    (5, "cefda"),   # `a` and `b` are equal: the given order decides.
+    (9, "abcdef"),  # No cap in effect.
+])
+def test_a_cap_spreads_the_batches_over_chapters_components_and_controls(limit, expected):
+    contents = {"a": ("V1.2.1", "one"), "b": ("V1.2.2", "one"), "c": ("V1.2.4 V1.2.5", "one"),
+                "d": ("V5.2.1", "one"), "e": ("V5.2.1", "two"), "f": ("V1.2.4", "three")}
+    packages = {name: [{"standard": "ASVS", "control": {"id": control}, "component": {"component_id": component},
+                        "proof_obligations": [{"supported": True}]} for control in controls.split()]
+                for name, (controls, component) in contents.items()}
+    # A control without a question does not count as asked.
+    packages["a"].append({"standard": "ASVS", "control": {"id": "V9.1.1"}, "component": {"component_id": "four"},
+                          "proof_obligations": [{"supported": False}]})
+    batches = [{"batch_id": name} for name in contents]
+    assert admit_batches(batches, packages, limit) == set(expected)

@@ -181,7 +181,7 @@ def test_production_rounds_use_actual_models_and_confirmed_local_variant_seeds(p
     assembly = assemble_packages(scope, PackageSettings.from_review_settings(settings))
     package = next(item for item in assembly.packages
                    if item.kind == "hunt" and prepared.fixture.ids["ci_high"] in item.lead_ids)
-    doc = package.document()
+    doc = package.resolved()  # as the job reads it: with the entities of the shared unit context
     work = PackageWork(package.package_id, Lane.HUNT, package.sha256, doc, (0, package.package_id),
                        doc["input_fingerprint"], tuple(doc["retrieval"]["entity_ids"]), package.unit_key)
     result = run_team(ctx, work, launch=True)

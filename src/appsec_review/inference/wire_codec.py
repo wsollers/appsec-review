@@ -9,9 +9,10 @@ from __future__ import annotations
 
 from dataclasses import replace as _dc_replace
 import difflib
+from itertools import zip_longest
 import json
 import re
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 
 from .request import ModelRequest, ReviewModelRequest
 
@@ -361,6 +362,52 @@ def _owasp_evidence_status(record: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+_BUILD_MEMBERSHIP_NOTE = (
+    "build_membership=not_compiled: no recorded build of this run compiled the file. Weigh it below compiled code, "
+    "but it can be built elsewhere: the label alone never shows that code is safe or a control does not apply.")
+
+
+_OFF_LINE_MARK = "// [not in the reviewed builds]"
+_OFF_LINES_NOTE = (
+    f"Source lines ending in {_OFF_LINE_MARK} were switched off by the preprocessor in every build of this run. The "
+    "mark is not part of the source. Report no weakness that exists only on such lines, and never use them to show "
+    "that code is safe: another build may contain them.")
+
+_MAX_CODE_FACTS = 24
+_CODE_FACTS_NOTE = (
+    "code_facts list what the code graph found in a component, as kind | place | description. They show where to look "
+    "and are not evidence: never cite them, and a missing fact shows nothing.")
+
+
+def _compact_code_facts(records: Any) -> list[str]:
+    """A few one-line graph facts, one of each kind in turn, in the order the records came in."""
+    by_kind: dict[str, list[str]] = {}
+    for record in records if isinstance(records, (list, tuple)) else ():
+        if not isinstance(record, Mapping) or not record.get("kind") or not record.get("label"):
+            continue
+        location = record.get("location")
+        place = "-"
+        if isinstance(location, Mapping) and location.get("path"):
+            line = (location.get("lines") or [None])[0]
+            place = f"{location['path']}:{line}" if line else str(location["path"])
+        fact = f"{record['kind']} | {place} | {record['label']}"
+        facts = by_kind.setdefault(str(record["kind"]), [])
+        if fact not in facts:
+            facts.append(fact)
+    rounds = zip_longest(*by_kind.values())
+    return [fact for facts in rounds for fact in facts if fact is not None][:_MAX_CODE_FACTS]
+
+
+def _with_off_lines_marked(excerpt: str, first_line: int, ranges: Sequence[Sequence[int]]) -> str:
+    lines = excerpt.split("\n")
+    for first, last in ranges:
+        for index in range(max(first - first_line, 0), min(last - first_line + 1, len(lines))):
+            text = lines[index].rstrip()
+            if text:
+                lines[index] = f"{text} {_OFF_LINE_MARK}"
+    return "\n".join(lines)
+
+
 def _compact_owasp_evidence_entry(record: Mapping[str, Any]) -> dict[str, Any]:
     ref = record.get("reference") if isinstance(record.get("reference"), Mapping) else record
     loc = ref.get("locator") if isinstance(ref.get("locator"), Mapping) else {}
@@ -376,6 +423,8 @@ def _compact_owasp_evidence_entry(record: Mapping[str, Any]) -> dict[str, Any]:
         entry["subject"] = status["subject_name"]
     if status["subject_kind"]:
         entry["subject_kind"] = status["subject_kind"]
+    if record.get("build_membership"):
+        entry["build_membership"] = record["build_membership"]
     entry["complete"] = status["complete"]
     if not status["complete"] or "completeness" in record:
         entry["completeness"] = status["completeness"]
@@ -388,6 +437,9 @@ def _compact_owasp_evidence_entry(record: Mapping[str, Any]) -> dict[str, Any]:
     entry["decisive_allowed"] = status["decisive_allowed"]
     if "excerpt" in record and record["excerpt"]:
         entry["excerpt"] = record["excerpt"]
+        if record.get("switched_off_lines") and loc.get("lines"):
+            entry["excerpt"] = _with_off_lines_marked(record["excerpt"], loc["lines"][0],
+                                                      record["switched_off_lines"])
     elif record.get("excerpt_omitted"):
         entry["excerpt_omitted"] = True
     return entry
@@ -536,6 +588,8 @@ def _classify_owasp_obligation_evidence(
     ev_status_by_id: Mapping[str, Mapping[str, Any]],
     ev_to_alias: Mapping[str, str],
     admitted_source_identities: set[str],
+    linked: Mapping[str, str],
+    looked_up: Sequence[str] = (),
 ) -> tuple[list[str], list[str], list[str], bool]:
     from appsec_review.owasp_workbench.evidence import prerequisite_binding
     from appsec_review.owasp_workbench.obligations import subjects
@@ -615,8 +669,8 @@ def _classify_owasp_obligation_evidence(
             src_id = status["source_identity"]
             if admitted_source_identities and (not src_id or src_id not in admitted_source_identities):
                 continue
-            bound = False
-            for prim_id in primary_ev_ids:
+            bound = linked.get(ev_id) == "exact"
+            for prim_id in () if bound else primary_ev_ids:
                 try:
                     prerequisite_binding(raw_ev_by_id[prim_id], rec)
                     bound = True
@@ -628,12 +682,20 @@ def _classify_owasp_obligation_evidence(
         if prereq_ev_ids:
             prereq_set = set(prereq_ev_ids)
             context_ev_ids = [eid for eid in context_ev_ids if eid not in prereq_set]
+    placed = {*primary_ev_ids, *prereq_ev_ids, *context_ev_ids}
+    context_ev_ids.extend(eid for eid in dict.fromkeys((*linked, *looked_up))
+                          if eid in raw_ev_by_id and eid not in placed)
 
     decisive_aliases = [ev_to_alias.get(eid, eid) for eid in [*primary_ev_ids, *prereq_ev_ids]]
     primary_aliases = [ev_to_alias.get(eid, eid) for eid in primary_ev_ids]
     context_aliases = [ev_to_alias.get(eid, eid) for eid in context_ev_ids]
     must_be_cannot_verify = len(primary_aliases) == 0
     return decisive_aliases, context_aliases, primary_aliases, must_be_cannot_verify
+
+
+def _call_links(row: Any) -> list[Mapping[str, Any]]:
+    context = row.get("call_context") if isinstance(row, Mapping) else None
+    return list(context["links"]) if isinstance(context, Mapping) else []
 
 
 def _encode_owasp_packages(
@@ -646,6 +708,15 @@ def _encode_owasp_packages(
 ) -> list[dict[str, Any]]:
     exp_counter = 0
     compact_rows: list[dict[str, Any]] = []
+    # A record sent only as the caller of one row's function is not evidence for the other rows.
+    links_by_row = [_call_links(row) for row in packages]
+    linked_only = {link["evidence_id"] for links in links_by_row for link in links}
+    for row, links in zip(packages, links_by_row):
+        if linked_only and isinstance(row, Mapping):
+            linked_only -= ({str(x) for x in (row.get("evidence_ids") or ())}
+                            - {link["evidence_id"] for link in links})
+            linked_only -= {str(x) for ob in (row.get("proof_obligations") or ()) if isinstance(ob, Mapping)
+                            for x in (ob.get("evidence_ids") or ())}
     for r_idx, row in enumerate(packages, start=1):
         if not isinstance(row, Mapping) or "row_id" not in row:
             continue
@@ -661,6 +732,7 @@ def _encode_owasp_packages(
             else str(row.get("component") or "")
         ) or None
         row_ev_ids = [str(x) for x in (row.get("evidence_ids") or ()) if x is not None]
+        row_links = links_by_row[r_idx - 1]
         admitted_src_ids: set[str] = {str(x) for x in (row.get("expansion_identities") or ()) if x}
         for reid in row_ev_ids:
             st = ev_status_by_id.get(reid)
@@ -710,7 +782,7 @@ def _encode_owasp_packages(
                 sites_map = ob_subj_map["sites"]
                 ob_entry["sites"] = {
                     sk: sites_map[sk]
-                    for sk in ("recognised_lines", "entry_lines")
+                    for sk in ("recognised_lines", "entry_lines", "query_lines")
                     if sk in sites_map
                 }
 
@@ -727,6 +799,11 @@ def _encode_owasp_packages(
                     ob_entry["procedure"] = proc_sub
             elif recognizer:
                 ob_entry["procedure"] = recognizer
+
+            # The row's procedure carries these unless its obligations have procedures of several languages.
+            for pk in ("caller_dependence", "prerequisites", "criteria"):
+                if pk in ob:
+                    ob_entry[pk] = ob[pk]
 
             for qk in ("question", "requirement", "description"):
                 if isinstance(ob.get(qk), str) and ob[qk].strip():
@@ -749,7 +826,8 @@ def _encode_owasp_packages(
                     *(
                         eid
                         for eid, st in ev_status_by_id.items()
-                        if row_comp_id is None or st["component_id"] is None or st["component_id"] == row_comp_id
+                        if (row_comp_id is None or st["component_id"] is None or st["component_id"] == row_comp_id)
+                        and eid not in linked_only
                     ),
                 ):
                     if cid_src not in seen_cand and cid_src in raw_ev_by_id:
@@ -768,6 +846,9 @@ def _encode_owasp_packages(
                     ev_status_by_id=ev_status_by_id,
                     ev_to_alias=codec.ev_to_alias,
                     admitted_source_identities=admitted_src_ids,
+                    linked={link["evidence_id"]: link["match"] for link in row_links
+                            if link["primary_evidence_id"] in (ob.get("evidence_ids") or ())},
+                    looked_up=[eid for eid in row_ev_ids if raw_ev_by_id.get(eid, {}).get("looked_up")],
                 )
                 ob_entry["decisive_evidence_ids"] = decisive_ids
                 ob_entry["context_only_evidence_ids"] = context_ids
@@ -805,6 +886,7 @@ def _encode_owasp_packages(
                 pk: proc[pk]
                 for pk in (
                     "invariant",
+                    "caller_dependence",
                     "prerequisites",
                     "criteria",
                     "required_categories",
@@ -820,6 +902,15 @@ def _encode_owasp_packages(
             crow["procedure"] = cproc
         if exp_aliases:
             crow["expansion_identities"] = exp_aliases[:24]
+        if row.get("call_context"):
+            crow["call_context"] = {**row["call_context"], "links": [
+                {**link, **{key: codec.ev_to_alias.get(link[key], link[key])
+                            for key in ("evidence_id", "primary_evidence_id")}} for link in row_links]}
+            if unknown := row["call_context"].get("unknown"):
+                crow["call_context"]["unknown"] = [
+                    {**item, "primary_evidence_ids": [codec.ev_to_alias.get(identity, identity)
+                                                      for identity in item["primary_evidence_ids"]]}
+                    for item in unknown]
         compact_rows.append(crow)
     return compact_rows
 
@@ -850,6 +941,10 @@ def _encode_owasp_prompt(prompt: dict[str, Any], codec: WireCodec) -> dict[str, 
             ev_status_by_id[ev_id_s] = _owasp_evidence_status(rec)
             compact_ev[alias] = _compact_owasp_evidence_entry(rec)
         ti["evidence"] = compact_ev
+        if any(entry.get("build_membership") == "not_compiled" for entry in compact_ev.values()):
+            ti["build_membership_note"] = _BUILD_MEMBERSHIP_NOTE
+        if any(_OFF_LINE_MARK in str(entry.get("excerpt")) for entry in compact_ev.values()):
+            ti["switched_off_note"] = _OFF_LINES_NOTE
 
     next_ev_idx = len(codec.ev_to_alias)
     for t_idx, turn_item in enumerate(prompt.get("transcript") or ()):
@@ -876,7 +971,8 @@ def _encode_owasp_prompt(prompt: dict[str, Any], codec: WireCodec) -> dict[str, 
                         raw_ev_by_id[ev_id_s] = resp
                         ev_status_by_id[ev_id_s] = _owasp_evidence_status(resp)
 
-    # 2. Strip 211KB routing_context / graph_context / limitations / retrieval_manifest bloat!
+    # 2. Strip 211KB routing_context / graph_context / limitations / retrieval_manifest bloat; only the
+    # classifying tags and a few one-line graph facts of each component stay.
     ti.pop("retrieval_manifest", None)
     if isinstance(ti.get("components"), Mapping):
         comp_out: dict[str, Any] = {}
@@ -893,6 +989,10 @@ def _encode_owasp_prompt(prompt: dict[str, Any], codec: WireCodec) -> dict[str, 
                 "roles": cval.get("roles", []),
                 "classifying_tags": tags[:24],
             }
+            facts = _compact_code_facts(cval.get("graph_context"))
+            if facts:
+                comp_out[str(cid)]["code_facts"] = facts
+                ti["code_facts_note"] = _CODE_FACTS_NOTE
         ti["components"] = comp_out
 
     # 3. Compact packages / rows -> R1..Rn, obligations -> O1..Om, expansion_identities -> X1..Xp
@@ -904,6 +1004,10 @@ def _encode_owasp_prompt(prompt: dict[str, Any], codec: WireCodec) -> dict[str, 
             raw_ev_by_id=raw_ev_by_id,
             ev_status_by_id=ev_status_by_id,
         )
+
+        if paths := {codec.exp_to_alias[identity]: path for identity, path in (ti.get("expansion_paths") or {}).items()
+                     if identity in codec.exp_to_alias}:
+            ti["expansion_paths"] = paths
 
     # 4. Compact transcript (gathered evidence & staged products) using registered E-aliases!
     new_transcript: list[Any] = []
@@ -977,7 +1081,7 @@ def _encode_owasp_prompt(prompt: dict[str, Any], codec: WireCodec) -> dict[str, 
         if "citation" in contract:
             contract["citation"] = (
                 "Cite short evidence labels ONLY from each obligation's decisive_evidence_ids "
-                '(for example ["E1"]) in supporting (for "satisfied") or contradictory (for "not_satisfied"); '
+                '(for example ["E1"]) in supporting (for "satisfied" or "not_applicable") or contradictory (for "not_satisfied"); '
                 'for "cannot_verify", keep supporting=[] and contradictory=[]. '
                 "Do NOT copy excerpt text or hashes ? Python reconstitutes full typed references automatically."
             )
@@ -989,7 +1093,7 @@ def _encode_owasp_prompt(prompt: dict[str, Any], codec: WireCodec) -> dict[str, 
                     "row_id": "R1",
                     "obligations": [{
                         "obligation_id": "O1",
-                        "outcome": "satisfied|not_satisfied|cannot_verify",
+                        "outcome": "satisfied|not_satisfied|not_applicable|cannot_verify",
                         "rationale": "concise 1-2 sentence finding (<=300 chars) grounded in decisive_evidence_ids",
                         "supporting": ["E1"],
                         "contradictory": [],
@@ -1013,9 +1117,9 @@ def _encode_owasp_prompt(prompt: dict[str, Any], codec: WireCodec) -> dict[str, 
         "required_obligation_ids (O1..Om) exactly once. "
         '2) If an obligation lists allowed_outcomes=["cannot_verify"] or has empty decisive_evidence_ids, '
         'its outcome MUST be "cannot_verify" with supporting=[] and contradictory=[] '
-        '(do NOT claim "satisfied" or "not_satisfied" on incomplete, clipped, redacted, ambiguous, '
+        '(do NOT claim "satisfied", "not_satisfied" or "not_applicable" on incomplete, clipped, redacted, ambiguous, '
         "or unresolved-external-policy evidence). "
-        '3) For "satisfied" or "not_satisfied", cite ONLY IDs from that obligation\'s decisive_evidence_ids '
+        '3) For "satisfied", "not_satisfied" or "not_applicable", cite ONLY IDs from that obligation\'s decisive_evidence_ids '
         "(and include at least one ID from primary_evidence_ids when listed), keeping assumptions=[] and "
         "evidence_requests=[]. "
         "4) Keep each rationale concise (1-2 sentences, <= 300 chars) so multi-obligation rows finish "

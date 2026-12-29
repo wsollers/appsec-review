@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "review inference and guidance"
 status: "current"
 jobs: ["job_owasp_control_assessment"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 
 # job_owasp_control_assessment — Visual Architecture & Dataflow Dossier
@@ -279,9 +279,42 @@ flowchart LR
    (`max_discovery_files = 100000`, `max_tag_records = 500000`, `max_components = 10000`,
    `max_batches = 10000`). Record discovery, ownership, language, byte, subject and excerpt
    omissions without converting missing evidence into N/A.
-3. In `characterization.classify_components`, derive roles from accepted metadata and eligible
+3. Bind each source file to components (`jobs/project_sources.py`, `EvidenceResolver.path_owners`):
+   - The accepted `.vcxproj`, `.vcproj`, `.csproj`, `.vbproj` and `.fsproj` manifests are read once and checked
+     against their accepted hash; a changed manifest fails the job. Their source lists, including wildcards and
+     imported `.vcxitems`, match accepted paths exactly, or without case when only one file fits.
+   - A listed file belongs to every project that lists it. The closest folder's component also keeps it unless
+     that component's own project states all its sources (CMake, SDK-style and package manifests do not).
+   - An unlisted file belongs to every component with the closest root.
+   - A file with neither is unassessed and counted in one limitation. Unreadable manifests and entries that use
+     build macros, exclusions or unavailable shared items are counted too.
+   - A tag or index record marked `shared`, `ambiguous` or `unowned` takes the owners of its first-party source.
+     It stays rejected when the source was excluded by disposition or is not in the accepted inventory.
+4. Read each component's sources in this order: supported language, indexed subject, accepted review-priority
+   rank, path. Files left unread at `max_discovery_bytes` (per component) are counted in one limitation. An index
+   location that ends after its hash-verified source is omitted and counted; one that names other source bytes
+   fails the job, because it means mixed or altered publications.
+   - `max_evidence_per_component` is shared between the files that were read: one subject per file in that
+     order, then a second per file, until the cap is used. Omitted subjects are counted exactly.
+   - `instantiate` keeps at most `max_subjects_per_control` of the subjects its recognizer finds for a control,
+     also one per file first, in the same file order.
+   - A host with very large components can raise `max_discovery_bytes`, `max_discovery_files`,
+     `max_evidence_per_component` and `max_tag_records` in its untracked `APPSEC_REVIEW_EXCLUSIONS_FILE`, also
+     for a run that already started. Raise the first and third together: more bytes alone mostly add omissions.
+     The same file can lower `max_batches` for a small trial, which is then spread over the control chapters and
+     the components, and set `control_groups.low_effort`, `.medium_effort`
+     (`full`, `sample` or `off`) and `.sample_share`. It cannot reduce the high group. What is not asked stays recorded
+     as not assessed.
+5. In `characterization.classify_components`, derive roles from accepted metadata and eligible
    routing tags. Retain ambiguity when unresolved. The handler does not pass the helper's optional
    inference callback; component classification is deterministic here.
+   - A first-party library with no target class, or only `target:library`, takes the classes of the programs that
+     contain it (`owasp_workbench/linked_classes.py`). Containment is read from the accepted CMake, Make, Automake
+     and Visual Studio build files and from recorded build links, through libraries that link libraries. Each
+     inherited class cites the program and the build facts (basis `inherited`).
+   - A test or tool program hands down only its own class. A library that no build fact puts into a program with a
+     class stays `cannot_determine`, and the reason says so. Third-party components take no class this way.
+     The tags of collation are not changed, so jobs that read those directly do not see an inherited class.
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
@@ -307,6 +340,8 @@ flowchart LR
 2. In assessment mode require a reviewed versioned proof procedure and usable source subjects.
    Missing procedures and unavailable environment-bound runtime/manual adapters become
    `unsupported_missing_evidence`; source-supported routing uncertainty can remain conditional.
+   A row whose control has no subject in the component says "not assessed: no function to assess" and is not sent
+   to a model. It never means that no issue was found.
 3. Retain the applicability fingerprint and outcome partition.
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
@@ -319,6 +354,7 @@ flowchart LR
    and deterministic role/persona assignment under batch/component bounds.
 2. In `batching.build_packages`, assemble subject-bound obligations, original evidence and
    prohibited conclusions. Retain subject/evidence omissions and pin the selected guidance bundle.
+   Batches of components with an inherited class come after all others, so those keep their place and cell.
    Subjects come only from first-party sources (the T-165 `source_dispositions` table the loader
    copies into this job's settings, `config/first_party.py`); excluded vendored, SDK, generated and
    test files are a counted gap on the component.
@@ -326,8 +362,8 @@ flowchart LR
    carries each evidence record, component context block and proof procedure once per batch, and rows
    reference them by `evidence_ids` and `procedure`. A request whose estimate exceeds the profile's
    `max_input_tokens` is split in halves down to one row; a lone row that still does not fit is trimmed
-   tier by tier (`graph_context`, non-classifying `routing_context`, component limitations, uncited
-   evidence, excerpts) with a row gap that names the estimate and the limit. Trimmed material stays
+   tier by tier (`graph_context`, non-classifying `routing_context`, component limitations, source the
+   assessor looked up, uncited evidence with linked callers and called checks last, excerpts) with a row gap that names the estimate and the limit. Trimmed material stays
    reachable only through the existing bounded expansion by identity; a row that cannot fit after every
    tier is not dispatched and says so (`input_budget`, estimate, limit).
 
@@ -354,9 +390,16 @@ flowchart LR
 The [assessment flow](../../operations/owasp-control-assessment.md#assessment-flow) is `staged` by default:
 consider, elaborate, gather evidence, assess, conclude. Set `review_flow = "direct"` for
 the previous retrieve/final protocol. The verifier uses the same configured flow from scratch.
+In the direct flow the assessor gets `max_assessor_rounds` rounds per part (2 by default) and the reviewer
+`max_turns`. The last round is announced and accepts only verdicts. An answer that still asks for source gets one
+more turn that asks for the verdicts; if that fails too, the part ends as `round_limit`, its rows stay
+`cannot_verify` with a named gap and the batch ends as `incomplete`. The staged flow says the same in its assess and
+conclude stages, and treats a request for source in the conclusion the same way. An answer that calls source missing which the
+request may read is held back once: the source is read (retrieval records carry `reason: named_as_missing`) and the
+verdicts are asked for again, also after the last round. In the staged flow this happens between assess and conclude.
 Both staged roles use `settings.max_text_chars` for questions, criteria and assessment bases.
-Conclusions must cite assessed references in `supporting` for `satisfied` and
-`contradictory` for `not_satisfied`, or narrow to `cannot_verify`. A malformed turn
+Conclusions must cite assessed references in `supporting` for `satisfied` and `not_applicable` (the question does
+not fit the code it names) and `contradictory` for `not_satisfied`, or narrow to `cannot_verify`. A malformed turn
 retries the same stage; the published workbench's `telemetry[].attempts` counts individual
 attempts, whereas producer gaps are not a one-to-one record of failed turns.
 
@@ -369,9 +412,13 @@ attempts, whereas producer gaps are not a one-to-one record of failed turns.
 
 ### Step 6: `verification` (5 tasks)
 
-1. In `verification.independent_review`, start a fresh reviewer context with original evidence
-   and obligations, not the worker's answer or transcript.
-2. Resolve and validate both sets of proof obligations. A satisfied proposal requires agreeing
+1. In `verification.cell_01` to `verification.cell_04`, and then in `verification.independent_review`,
+   start a fresh reviewer context with original evidence and obligations and the source the worker looked up
+   (at most a quarter of the reviewer's input limit), not the worker's answer or transcript. Each verification cell takes the batches of the validation cell with the same number,
+   and only those that need an independent review. Every `satisfied` or `not_satisfied` answer is reviewed;
+   of the obligations without a verdict, only the share `cannot_verify_review_share` (0 by default) is. The
+   others stay `cannot_verify`, and `coverage.unreviewed_cannot_verify_obligations` counts them.
+2. Resolve and validate both sets of proof obligations. A `satisfied` or `not_applicable` proposal requires agreeing
    independent assessment; otherwise downgrade it to `cannot_verify`.
 3. Preserve disagreements and adverse hypotheses separately. Observation state is provisional/
    awaiting verification, not an inference-review confirmed finding. Retain worker/reviewer
@@ -438,7 +485,7 @@ attempts, whereas producer gaps are not a one-to-one record of failed turns.
 | `job_clang_static_analysis` | `clang_static_scope_coverage` | `appsec-review/cpp-index-coverage/1` | `optional` | `gap` |
 | `job_code_graph_index` | `code_graph_facts` | `appsec-review/graph-fact/1` | `required` | `reject` |
 | `job_code_graph_index` | `alternate_cpg_index` | `appsec-review/alternate-cpg/1` | `optional` | `gap` |
-| `job_codeql_analysis` | `codeql_observations` | `appsec-review/codeql-sarif-normalizer/3` | `required` | `reject` |
+| `job_codeql_analysis` | `codeql_observations` | `appsec-review/codeql-sarif-normalizer/4` | `required` | `reject` |
 | `job_cpg_analysis` | `cpg_graph_coverage` | `appsec-review/retrieval-index/2` | `required` | `reject` |
 | `job_cpg_analysis` | `cpg_scope_coverage` | `appsec-review/cpp-index-coverage/1` | `optional` | `gap` |
 | `job_cpp_compiled_analysis` | `cpp_build_graph` | `appsec-review/retrieval-index/2` | `required` | `reject` |
@@ -544,10 +591,16 @@ and the bound workbench result in `out/owasp_documents/` and `out/owasp_control_
 | Pinned abridged fixture; synthetic qualification input | Standards/input mode cannot establish customer target safety. Assessment rejects fixtures. |
 | Unresolved component purpose/trust role or applicability | Component/control routing remains uncertain. |
 | No reviewed versioned proof procedure; dynamic/runtime/manual evidence not authorized or no accepted environment-bound adapter | Control dimension unsupported, not satisfied or N/A by absence. |
-| Discovery scan/file/byte caps; ambiguous/conflicting/unresolved ownership or location; unsupported language; Python parse failure; subject/evidence bounds | Named component/file/subject population omitted, with known or explicitly unknown counts. |
+| Discovery scan/file/byte caps; ambiguous/conflicting/unresolved ownership or location (a source belongs to every accepted Visual Studio project that lists it, otherwise to every component with the closest root, and is assessed under each); unsupported language; Python parse failure; subject/evidence bounds | Named component/file/subject population omitted, with known or explicitly unknown counts. |
 | Source lines outside the subject, excerpt/character caps, structured metadata and routing-only evidence notices | The evidence establishes only its stated scope; tags/priority/graph context are not control proof. |
 | Worker failed; `batch not launched: max_batches cap; row remains accounted and unresolved` | Failed/capped batch still needs terminal rows. |
 | `worker: <status>`, `reviewer: <status>` | Missing evidence, transport, timeout, invalid answer or bounded protocol failure; inspect the retained model receipt. |
+| `worker: round_limit, it still asked for source after N round(s) and gave no verdict` | The assessor asked for source in its last round and again when asked for the verdicts; the affected obligations stay `cannot_verify`. |
+| `reviewer: N obligation(s) that the assessor could not verify were not selected for independent review` | `cannot_verify_review_share` left them out; they stay `cannot_verify`. |
+| `not assessed: the first pass found nothing here that the control applies to` | `first_pass_profile` names a cheaper model and it set the question aside; the obligation's `not_asked` has its reason. Nothing was assessed; this is not a clean result. |
+| `not assessed: the settings do not ask controls of the ? group`, `not assessed: outside the ? share that is asked of the ? group` | `control_groups` leaves the question out; the obligation's `not_asked` names the group. Nothing was assessed; this is not a clean result. |
+| `not assessed: no function to assess` | The component has no function this control's procedure can judge. Nothing was assessed; this is not a clean result. |
+| `component target class is unresolved: collation assigned no target tag, and ...` | No program with a class is known to contain the component; the text names the programs that contain it without having a class. |
 | `model did not return this obligation` or the unsupported obligation's own reason | Exact obligation remains unassessed. |
 | Authentic evidence does not concern the named subject; incomplete/redacted/ambiguous evidence; complete function does not resolve external authorization policy/middleware/identity/guard prerequisites | Citation-check reasons are retained with their exception type. A genuine location does not establish a different subject or a missing control prerequisite. |
 | Material prerequisites assumed/requested; satisfied proposal has unresolved proof requirements; adverse proposal lacks subject-bound contradiction evidence | Proposition is downgraded to `cannot_verify`. |
@@ -583,9 +636,12 @@ does not close it.
 Each execution runs as an atomic whole-job attempt inside a fresh
 `jobs/job_owasp_control_assessment/default/attempt_<NNNN>/` directory without salvaging partial
 batches or unit checkpoints from prior attempts. Within-attempt receipts bind mode, per-component
-semantic packages, guidance hash, model policy, result-rule/parser versions (`"2"`/`"5"`) and typed
+semantic packages, guidance hash, model policy, result-rule and parser versions and typed
 limits, revalidating every cited reference before sealing `attempt_<NNNN>` read-only (`chmod a-w`)
-and atomically flipping `current -> attempt_<NNNN>`.
+and atomically flipping `current -> attempt_<NNNN>`. The six values in the `parser_versions` table
+must equal the versions the code has, or the job stops. Model answers recorded earlier can be used
+again when that is switched on; see
+[reusing paid answers](../../operations/recovery-repair.md#reusing-paid-answers-after-a-restart).
 
 Running `--restart-from-job` on `job_owasp_control_assessment` or any upstream producer invokes
 `prepare_topological_restart`, unlinking `current` on `job_owasp_control_assessment` and its

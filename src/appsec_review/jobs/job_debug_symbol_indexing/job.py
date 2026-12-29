@@ -25,7 +25,7 @@ from appsec_review.application_paths import application_root
 from appsec_review.config.compiler_target import CompilerTarget
 from appsec_review.config.debug_symbols import parse_debug_symbol_settings
 from appsec_review.debug_symbols.contract import (
-    DECISION_SCHEMA, INDEX_NAME, JOB_ID, RECORD_SCHEMA, Extraction, RecordKind,
+    DECISION_SCHEMA, INDEX_NAME, JOB_ID, RECORD_SCHEMA, BatchedExtraction, Extraction, RecordKind,
     SymbolIntegrityError, record_fingerprint, selected_path,
 )
 from appsec_review.debug_symbols.filtering import (
@@ -69,7 +69,7 @@ from appsec_review.retrieval.index import load_verified_manifest
 from appsec_review.retrieval.model import canonical_json, normalize_relative_path
 from appsec_review.retrieval.debug_symbol_index import LookupLimitError, check_lookup_rows, lookup_cost
 from appsec_review.retrieval.source_resolution import generated_path
-from appsec_review.runtime import Job, TargetAccess, Unit, UnitContext, UnitExecutor
+from appsec_review.runtime import Job, TargetAccess, Unit, UnitContext, UnitExecutor, host_sizing
 from appsec_review.runtime.artifacts import Artifact, resolve_artifact_inputs
 from appsec_review.storage import file_sha256
 from appsec_review.storage.shared import safe_path
@@ -104,7 +104,7 @@ CONSUMES = (
 
 
 SCHEMA = "appsec-review/debug-symbol-indexing/1"
-READER_IDENTITY = "appsec-review/offline-debug-symbol-readers/5"
+READER_IDENTITY = "appsec-review/offline-debug-symbol-readers/7"
 _TOPOLOGY = {"decide": ("target",), "extract": ("clang_dwarf", "msvc_pdb"),
              "acceptance": ("publish_handoff",)}
 _ARTIFACT_KINDS = {EntityKind.EXECUTABLE, EntityKind.OBJECT_FILE, EntityKind.LIBRARY,
@@ -148,7 +148,8 @@ _READ_AHEAD_ARTIFACTS = _PARALLEL_CONTAINER_WORKERS
 def _effective_extraction_workers(task_count: int) -> int:
     if os.environ.get("APPSEC_REVIEW_REDUCED_CONCURRENCY") == "1":
         return 1
-    return max(1, min(_PARALLEL_CONTAINER_WORKERS, max(1, task_count)))
+    return host_sizing.workers("debug-symbol-readers", host_sizing.TOOL_CONTAINERS, max(1, task_count),
+                               fixed=_PARALLEL_CONTAINER_WORKERS, ceiling=_PARALLEL_CONTAINER_WORKERS)
 
 
 def _configured_vendored_globs(run_root: Path) -> tuple[str, ...]:
@@ -171,9 +172,10 @@ def _configured_vendored_globs(run_root: Path) -> tuple[str, ...]:
     return ()
 _LIMIT_GAPS = {
     "max_input_bytes", "max_records", "max_records_total", "max_output_bytes",
-    "input_limit", "output_limit", "record_limit", "depth_limit",
+    "input_limit", "output_limit", "record_limit", "time_limit", "depth_limit",
     "address_range_limit", "address_lookup_prefix_limit", "address_lookup_row_limit",
 }
+_STRIPPED_PDB_GAP = "pdb_private_symbols_stripped"
 _RECORD_KINDS = {
     RecordKind.SYMBOL: EntityKind.SYMBOL,
     RecordKind.SOURCE_RANGE: EntityKind.IR_ENTITY,
@@ -593,6 +595,9 @@ def _accepted_inputs(unit: UnitContext, settings: Mapping[str, Any]) -> dict[str
 
 def _producer_image(receipt):
     from appsec_review.jobs.job_language_build import windows
+    from appsec_review.jobs.windows_script_receipts import is_windows_script_receipt
+    if is_windows_script_receipt(receipt):
+        return {key: receipt["image"][key] for key in ("image_id", "executor_kind")}
     if windows.is_windows(receipt):
         windows.validate_image(receipt)
         return {key: receipt["image"][key] for key in ("image_id", "user", "executor_kind")}
@@ -1637,6 +1642,43 @@ def _links_into_deliverables(
     return linked
 
 
+def _pdb_record_budgets(
+    probes: list[dict[str, Any]], candidates: list[dict[str, Any]], settings: Mapping[str, Any],
+    total: int,
+) -> dict[tuple[str, str], int]:
+    """Share the total record limit between the image and PDB pairs whose identities match.
+
+    A quarter is split evenly and the rest by PDB size, so one large PDB cannot leave the pairs
+    after it without any record. A share may exceed ``max_records``: such a PDB is indexed in
+    batches.
+    """
+    from appsec_review.debug_symbols.readers import pairing_identity
+
+    def identities(items, debug: bool) -> dict[str, tuple[tuple[bytes, int], int]]:
+        found = {}
+        for item in items:
+            if item.get("gap") or item["reference"]["sha256"] in found:
+                continue
+            # An unreadable file has no pair here; its own read reports the gap.
+            identity = pairing_identity(item["path"], settings, debug=debug)
+            if identity is not None:
+                found[item["reference"]["sha256"]] = (identity, item["reference"]["size_bytes"])
+        return found
+
+    images = identities((item for item in probes
+                         if not item.get("is_debug") and not item.get("is_not_applicable")), False)
+    by_identity: dict[tuple[bytes, int], list[tuple[str, int]]] = {}
+    for sha, (identity, size) in identities(candidates, True).items():
+        by_identity.setdefault(identity, []).append((sha, size))
+    pairs = {(image, sha): size for image, (identity, _) in images.items()
+             for sha, size in by_identity.get(identity, ())}
+    if not pairs:
+        return {}
+    floor = total // (4 * len(pairs))
+    rest, bytes_total = total - floor * len(pairs), sum(pairs.values()) or 1
+    return {pair: max(1, floor + rest * size // bytes_total) for pair, size in pairs.items()}
+
+
 def _extract(unit: UnitContext, lane: str, reader_identity: str, extractor,
              executor_factory=None) -> Mapping[str, Any]:
     with _run_validation_scope(unit.job.run_root):
@@ -1688,6 +1730,9 @@ def _extract_scoped(unit: UnitContext, lane: str, reader_identity: str, extracto
         final_path = _job_open_sqlite(unit.job, NORMALIZED_SYMBOLS, f"{shard_fp}.sqlite")
         builder.path, builder.fingerprint = final_path, shard_fp
         digest = builder.build()
+        # The artifact being indexed still refers to this builder; its records are on disk now.
+        builder.entities.clear()
+        builder.relations.clear()
         sealed_shards.append((current_shard_id, shard_fp, final_path, digest))
         shard_idx += 1
         current_shard_id, builder = _new_builder(shard_idx)
@@ -1752,13 +1797,23 @@ def _extract_scoped(unit: UnitContext, lane: str, reader_identity: str, extracto
     def _can_share_extraction(result: Any, executions: list[Any], invoke_exc: Exception | None) -> bool:
         return (
             invoke_exc is None
-            and isinstance(result, Extraction)
+            and isinstance(result, (Extraction, BatchedExtraction))
             and bool(executions)
             and any(att.get("outcome") == "succeeded" for att in executions if isinstance(att, Mapping))
         )
 
+    record_budgets = (
+        _pdb_record_budgets(probes, debug_candidates, settings["reader"], max_records_total)
+        if target is CompilerTarget.MSVC and extractor is None and settings["enabled"]
+        and reader is not None else {}
+    )
+
     def _invoke_reader(artifact: Mapping[str, Any], candidate: Mapping[str, Any] | None):
         exporter = None
+        reader_settings = settings["reader"]
+        budget = record_budgets.get(_content_key(artifact, candidate))
+        if budget is not None:
+            reader_settings = {**reader_settings, "record_budget": budget}
         try:
             binary_path = _verify(unit.job.run_root, artifact["reference"],
                                   "binary artifact", settings["reader"]["max_input_bytes"])
@@ -1769,7 +1824,7 @@ def _extract_scoped(unit: UnitContext, lane: str, reader_identity: str, extracto
                 _digest([artifact["artifact_identity"],
                          candidate["artifact_identity"] if candidate else None]),
                 executor_factory=executor_factory) if extractor is None else None)
-            result = reader(binary_path, debug_path, target=target, settings=settings["reader"],
+            result = reader(binary_path, debug_path, target=target, settings=reader_settings,
                             **({"exporter": exporter} if exporter is not None else {}))
             executions = list(exporter.attempts) if exporter is not None else []
             _verify(unit.job.run_root, artifact["reference"], "binary artifact",
@@ -1782,7 +1837,8 @@ def _extract_scoped(unit: UnitContext, lane: str, reader_identity: str, extracto
             return None, list(exporter.attempts) if exporter is not None else [], exc
 
     prefetched: dict[tuple[str, str | None], tuple[Any, list[Any], Exception | None]] = {}
-    shared_extractions: dict[tuple[str, str | None], tuple[Extraction, list[dict[str, Any]]]] = {}
+    shared_extractions: dict[
+        tuple[str, str | None], tuple[Extraction | BatchedExtraction, list[dict[str, Any]]]] = {}
     partition_cache: dict[int, tuple[Extraction, list[tuple[Extraction, int]]]] = {}
 
     def _is_indexed_object(artifact: Mapping[str, Any]) -> bool:
@@ -1850,15 +1906,16 @@ def _extract_scoped(unit: UnitContext, lane: str, reader_identity: str, extracto
             return
         workers = _effective_extraction_workers(len(tasks))
         if workers <= 1:
-            for art, cand in tasks:
-                key = (art["artifact_identity"], cand["artifact_identity"] if cand else None)
-                outcome = _invoke_reader(art, cand)
-                prefetched[key] = outcome
-                ckey = _content_key(art, cand)
-                if ckey is not None and _can_share_extraction(*outcome):
-                    shared_extractions[ckey] = (outcome[0], [dict(att) for att in outcome[1]])
+            with host_sizing.held(workers):
+                for art, cand in tasks:
+                    key = (art["artifact_identity"], cand["artifact_identity"] if cand else None)
+                    outcome = _invoke_reader(art, cand)
+                    prefetched[key] = outcome
+                    ckey = _content_key(art, cand)
+                    if ckey is not None and _can_share_extraction(*outcome):
+                        shared_extractions[ckey] = (outcome[0], [dict(att) for att in outcome[1]])
             return
-        with ThreadPoolExecutor(max_workers=workers) as pool:
+        with host_sizing.held(workers), ThreadPoolExecutor(max_workers=workers) as pool:
             futures = [
                 (
                     art,
@@ -1875,6 +1932,38 @@ def _extract_scoped(unit: UnitContext, lane: str, reader_identity: str, extracto
                 if ckey is not None and _can_share_extraction(*outcome):
                     shared_extractions[ckey] = (outcome[0], [dict(att) for att in outcome[1]])
 
+    def _filter_records(result: Extraction, artifact: Mapping[str, Any],
+                        candidate: Mapping[str, Any] | None):
+        allow_ws = _allows_linux_workspace_mapping(artifact) and (
+            candidate is None or _allows_linux_workspace_mapping(candidate)
+        )
+        return filter_extraction_records(
+            result,
+            source_resolver=lambda rec, rmap: sources.resolve(
+                rec.source, allow_workspace_path=allow_ws, comp_dir=_effective_comp_dir(rec, rmap)),
+            extra_vendored_globs=vendored_globs,
+        )
+
+    def _write_chunks(artifact, debug, chunks, bindings, source_gaps, selected_executions,
+                      reader_executions, touched: list[IndexBuilder]) -> list[str]:
+        nonlocal current_shard_lookup
+        found: list[str] = []
+        for number, (chunk, chunk_lookup) in enumerate(chunks):
+            if builder.entities and (
+                len(builder.entities) + len(chunk.records) > _SHARD_MAX_ENTITIES
+                or _exceeds_lookup_rows(current_shard_lookup + chunk_lookup)
+            ):
+                _flush_shard()
+            found.extend(_normalize(
+                builder, artifact, debug, chunk, unit, target.value, sources, selected_executions,
+                prebound_sources=bindings, precomputed_source_gaps=() if number else source_gaps,
+            ))
+            current_shard_lookup += chunk_lookup
+            current_shard_executions.append(reader_executions)
+            if builder not in touched:
+                touched.append(builder)
+        return found
+
     read_ahead_until = 0
     for idx, artifact in enumerate(probes):
         if artifact.get("is_debug") or artifact.get("is_not_applicable"):
@@ -1889,6 +1978,7 @@ def _extract_scoped(unit: UnitContext, lane: str, reader_identity: str, extracto
         artifact_count += 1
         gaps = []
         extracted = None
+        extracted_count = 0
         debug = None
         reader_executions = []
         touched_builders: list[IndexBuilder] = []
@@ -1907,7 +1997,7 @@ def _extract_scoped(unit: UnitContext, lane: str, reader_identity: str, extracto
                 gaps.append("missing_debug_artifact")
             indexable_matches = []
             verified_matches = {}
-            matched_gaps = []
+            gaps_by_match: dict[str, list[str]] = {}
             for candidate in companions:
                 if candidate is not None and candidate.get("gap"):
                     gaps.append(candidate["gap"])
@@ -1935,36 +2025,33 @@ def _extract_scoped(unit: UnitContext, lane: str, reader_identity: str, extracto
                 try:
                     if invoke_exc is not None:
                         raise invoke_exc
-                    if not isinstance(result, Extraction):
+                    if not isinstance(result, (Extraction, BatchedExtraction)):
                         raise FrameworkIntegrityError("invalid extraction contract")
-                    if result.records:
+                    batched = isinstance(result, BatchedExtraction)
+                    if batched or result.records:
                         # Pairing evidence survives a later refusal to index these records.
                         match_sha = (candidate["reference"]["sha256"] if candidate
                                      else artifact["reference"]["sha256"])
                         verified_matches[match_sha] = candidate
-                        matched_gaps.extend(_private_text(gap) for gap in result.gaps)
+                        gaps_by_match.setdefault(match_sha, []).extend(
+                            _private_text(gap) for gap in result.gaps)
+                    if batched:
+                        if (ckey not in indexed_content_keys
+                                and total_records + result.record_count > max_records_total):
+                            gaps.append("max_records_total")
+                            continue
+                        indexable_matches.append((result, candidate, executions, {}, {}, [], 0, 0, ckey))
+                        continue
                     if len(result.records) > settings["reader"]["max_records"]:
                         gaps.append("max_records")
                         continue
-                    allow_ws = _allows_linux_workspace_mapping(artifact) and (
-                        candidate is None or _allows_linux_workspace_mapping(candidate)
-                    )
                     filtered_res, filtered_bindings, filtered_src_gaps, f_sys, f_tp = (
-                        filter_extraction_records(
-                            result,
-                            source_resolver=(
-                                lambda rec, rmap: sources.resolve(
-                                    rec.source,
-                                    allow_workspace_path=allow_ws,
-                                    comp_dir=_effective_comp_dir(rec, rmap),
-                                )
-                            ),
-                            extra_vendored_globs=vendored_globs,
-                        )
-                        if result.records
+                        _filter_records(result, artifact, candidate) if result.records
                         else (result, {}, [], 0, 0)
                     )
-                    if total_records + len(filtered_res.records) > max_records_total:
+                    # Content that is already indexed adds no records.
+                    if (ckey not in indexed_content_keys
+                            and total_records + len(filtered_res.records) > max_records_total):
                         gaps.append("max_records_total")
                         continue
                     if _extraction_exceeds_output_bytes(filtered_res, settings["reader"]["max_output_bytes"]):
@@ -1994,6 +2081,15 @@ def _extract_scoped(unit: UnitContext, lane: str, reader_identity: str, extracto
                     gaps.append(exc.gap)
                 except Exception as exc:
                     gaps.append(f"reader_failed: {type(exc).__name__}")
+            # A linker can write a stripped copy that keeps the full PDB's GUID and age. The one full
+            # PDB is then the companion; two full ones stay ambiguous.
+            full_matches = [sha for sha, found in gaps_by_match.items() if _STRIPPED_PDB_GAP not in found]
+            if len(verified_matches) > 1 and len(full_matches) == 1:
+                verified_matches = {full_matches[0]: verified_matches[full_matches[0]]}
+                gaps_by_match = {full_matches[0]: gaps_by_match[full_matches[0]]}
+                indexable_matches = [match for match in indexable_matches if match[1] is not None
+                                     and match[1]["reference"]["sha256"] == full_matches[0]]
+            matched_gaps = [gap for found in gaps_by_match.values() for gap in found]
             gaps.extend(matched_gaps)
             if len(verified_matches) > 1:
                 gaps.append("ambiguous_debug_artifact")
@@ -2017,7 +2113,9 @@ def _extract_scoped(unit: UnitContext, lane: str, reader_identity: str, extracto
                         else str(artifact.get("kind") or "other")
                     )
                     bname = artifact_basename(artifact)
-                    sym_fp = extraction_symbol_fingerprint(
+                    batched = isinstance(candidate_result, BatchedExtraction)
+                    # A batched extraction is only recognised again by its bytes.
+                    sym_fp = None if batched else extraction_symbol_fingerprint(
                         candidate_result,
                         artifact_class=art_class,
                         basename=bname,
@@ -2043,6 +2141,53 @@ def _extract_scoped(unit: UnitContext, lane: str, reader_identity: str, extracto
                         extracted = Extraction((), candidate_result.gaps, candidate_result.producer)
                         deduplicated_artifact_count += 1
                         gaps = sorted(set(matched_gaps + retained_gaps))
+                    elif batched:
+                        first_records: list[Any] = []
+                        found_gaps: list[str] = []
+                        try:
+                            for batch_result in candidate_result.batches():
+                                kept, bindings, src_gaps, f_sys, f_tp = _filter_records(
+                                    batch_result, artifact, debug)
+                                art_filtered_system += f_sys
+                                art_filtered_third_party += f_tp
+                                total_filtered_system += f_sys
+                                total_filtered_third_party += f_tp
+                                fitting, costs = [], {}
+                                for record in kept.records:
+                                    try:
+                                        costs[record.key] = lookup_cost(
+                                            [{"start": value.start, "end": value.end}
+                                             for value in record.ranges]) if record.ranges else 0
+                                        check_lookup_rows(costs[record.key])
+                                        fitting.append(record)
+                                    except LookupLimitError as exc:
+                                        found_gaps.append(exc.gap)
+                                kept = replace(kept, records=tuple(fitting))
+                                if not kept.records:
+                                    found_gaps.extend(src_gaps)
+                                    continue
+                                found_gaps.extend(_write_chunks(
+                                    artifact, debug,
+                                    _partition_extraction(kept, _SHARD_MAX_ENTITIES, precomputed_costs=costs),
+                                    bindings, src_gaps, selected_executions, reader_executions,
+                                    touched_builders))
+                                found_gaps = sorted(set(found_gaps))
+                                extracted_count += len(kept.records)
+                                first_records.extend(
+                                    kept.records[:_MAX_RAW_REF_RECORDS - len(first_records)])
+                                cand_src_ids.update(
+                                    value["identity"] for value in bindings.values()
+                                    if isinstance(value, Mapping) and isinstance(value.get("identity"), str))
+                        except (ValueError, KeyError, TypeError):
+                            raise ValueError("invalid normalized debug-symbol records") from None
+                        extracted = Extraction(tuple(first_records), candidate_result.gaps,
+                                               candidate_result.producer)
+                        total_records += extracted_count
+                        gaps = sorted(set(found_gaps + matched_gaps + retained_gaps))
+                        if cand_ckey is not None:
+                            indexed_content_keys.setdefault(cand_ckey, artifact["artifact_identity"])
+                        if art_class == "deliverable" and not (set(gaps) & _LIMIT_GAPS):
+                            indexed_deliverable_sources.update(cand_src_ids)
                     else:
                         try:
                             pcached = partition_cache.get(id(candidate_result))
@@ -2060,27 +2205,12 @@ def _extract_scoped(unit: UnitContext, lane: str, reader_identity: str, extracto
                             raise ValueError("invalid normalized debug-symbol records") from None
                         else:
                             extracted = candidate_result
-                            norm_gaps: list[str] = []
+                            extracted_count = len(extracted.records)
                             try:
-                                first_chunk = True
-                                for chunk_ext, chunk_lookup in chunks:
-                                    if builder.entities and (
-                                        len(builder.entities) + len(chunk_ext.records) > _SHARD_MAX_ENTITIES
-                                        or _exceeds_lookup_rows(current_shard_lookup + chunk_lookup)
-                                    ):
-                                        _flush_shard()
-                                    norm_gaps.extend(_normalize(
-                                        builder, artifact, debug, chunk_ext, unit, target.value, sources,
-                                        selected_executions,
-                                        prebound_sources=cand_bindings,
-                                        precomputed_source_gaps=cand_src_gaps if first_chunk else (),
-                                    ))
-                                    first_chunk = False
-                                    current_shard_lookup += chunk_lookup
-                                    current_shard_executions.append(reader_executions)
-                                    if builder not in touched_builders:
-                                        touched_builders.append(builder)
-                                total_records += len(extracted.records)
+                                norm_gaps = _write_chunks(
+                                    artifact, debug, chunks, cand_bindings, cand_src_gaps,
+                                    selected_executions, reader_executions, touched_builders)
+                                total_records += extracted_count
                                 gaps = sorted(set(norm_gaps + matched_gaps + retained_gaps))
                                 if cand_ckey is not None:
                                     indexed_content_keys.setdefault(cand_ckey, artifact["artifact_identity"])
@@ -2120,14 +2250,14 @@ def _extract_scoped(unit: UnitContext, lane: str, reader_identity: str, extracto
             **({"deduplicated_of": deduplicated_of} if deduplicated_of is not None else {}),
             "status": coverage,
         }
-        if extracted and len(extracted.records) > _MAX_RAW_REF_RECORDS:
-            raw_entry["reader_record_count"] = len(extracted.records)
+        if extracted_count > _MAX_RAW_REF_RECORDS:
+            raw_entry["reader_record_count"] = extracted_count
             raw_entry["reader_records_truncated"] = True
         raw_refs.append(raw_entry)
         _release_extractions(artifact)
         _emit(unit, "DEBUG_SYMBOL_ARTIFACT_COMPLETED" if extracted is not None else "DEBUG_SYMBOL_ARTIFACT_FAILED",
               target=target.value, lane=lane, started=artifact_started, artifact_count=1,
-              record_count=len(extracted.records) if extracted is not None else 0, gap_count=len(set(gaps)))
+              record_count=extracted_count, gap_count=len(set(gaps)))
     if not artifact_count:
         all_gaps.append("native_binary_unavailable")
         authoritative_coverage.append(("native-artifacts", "unavailable", "native_binary_unavailable"))

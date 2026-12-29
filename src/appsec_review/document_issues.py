@@ -19,6 +19,7 @@ from appsec_review.indexing.products_base import AcceptedShards
 from appsec_review.retrieval import RetrievalCore
 from appsec_review.retrieval.model import canonical_json
 from appsec_review.retrieval.source_resolution import read_source_bytes
+from appsec_review.retrieval.source_text import SourceEncodingError, decode_source_text
 from appsec_review.review_packages import verify_review_packages
 from appsec_review.storage import file_sha256
 from appsec_review.storage.validation import observed_digest
@@ -207,10 +208,11 @@ def _source_lines(core: RetrievalCore, max_files: int, max_file_bytes: int) -> t
             gaps.append(f"source mapping skipped oversized file: {location['path']}")
             continue
         try:
-            text = path.read_text(encoding="utf-8-sig")
-        except UnicodeError:
+            text = decode_source_text(path.read_bytes()).text.removeprefix("\ufeff")
+        except SourceEncodingError:
             gaps.append(f"source mapping skipped undecodable file: {location['path']}")
             continue
+        text = text.replace("\r\n", "\n").replace("\r", "\n")
         for handler in extract_multilang_route_handlers(location["path"], text, source_id=row.identity):
             result.append({
                 "entity_id": row.identity,
@@ -269,7 +271,7 @@ def adjudicate(candidate: Mapping[str, Any], *, core: RetrievalCore | None = Non
                 if (core.target_root not in path.parents or path.is_symlink() or
                         file_sha256(path) != item["file_sha256"]):
                     raise ValueError("candidate source evidence bytes changed")
-            lines = path.read_text(encoding="utf-8").splitlines()
+            lines = decode_source_text(path.read_bytes()).text.splitlines()
             if not 1 <= item["line"] <= len(lines):
                 raise ValueError("candidate source line is outside accepted bytes")
             if not lines[item["line"] - 1].strip():
@@ -1179,8 +1181,8 @@ def analyze_api_spec_drift(
             gaps.append(f"drift input unavailable: {path}: {type(exc).__name__}")
             continue
         try:
-            texts[path] = raw.decode("utf-8-sig")
-        except UnicodeError:
+            texts[path] = decode_source_text(raw).text.removeprefix("\ufeff")
+        except SourceEncodingError:
             gaps.append(f"drift input undecodable: {path}")
 
     all_handlers: list[dict[str, Any]] = []

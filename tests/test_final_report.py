@@ -52,9 +52,6 @@ NAMES = ("common", "final-publication-gate", "final-report", "final-report-v3", 
 GATE_DOC = ("acceptance.publish_handoff", "final-publication-gate.json")
 REPORT_DOC = ("report.assemble", "final-report.json")
 REPORT_MD = ("report.render", "final-report.md")
-# The gate decides what the report publishes. The others only add files and marks about Lean.
-REPORT_READS = {GATE, "job_lean_round_record", "job_lean_claim_intake", "job_dependency_intelligence",
-                "job_lean_coverage_indexing"}
 
 
 # ---------------------------------------------------------------------------------------------- fixtures
@@ -1418,7 +1415,7 @@ def test_registry_topology_and_terminal_job() -> None:
     jobs = {item["job_id"]: item for item in describe_wave1(config, registry)["jobs"]}
     assert set(jobs[GATE]["schedule_after"]) == {JOB} | optional and jobs[REPORT]["dependencies"] == [GATE]
     assert JOB in {c["job"] for c in jobs[GATE]["consumes"]}
-    assert {c["job"] for c in jobs[REPORT]["consumes"]} == REPORT_READS
+    assert {c["job"] for c in jobs[REPORT]["consumes"]} == {GATE}
     depended = {dependency for item in jobs.values() for dependency in item["dependencies"]}
     assert {REPORT, "job_openvex_export"} <= (set(jobs) - depended)
     assert config.job(GATE).name == "final_publication_gate" and config.job(REPORT).name == "final_report_publication"
@@ -1427,7 +1424,7 @@ def test_registry_topology_and_terminal_job() -> None:
 def test_disabled_completion_jobs_make_the_review_terminal() -> None:
     registered = set(builtin_registry().job_ids()) - {
         "job_third_party_data_sync", "job_build_iteration", GATE, REPORT,
-        "job_detailed_finding_report", "job_openvex_export", "job_lean_coverage_indexing",
+        "job_detailed_finding_report", "job_openvex_export",
         "job_poc_generation", "job_remediation_planning",
         "job_remediation_validation", "job_dossier_publication"}
     dependencies = wave1_dependencies(registered)
@@ -1484,7 +1481,7 @@ def test_datasets_and_handoff_contracts_are_declared() -> None:
     registry = builtin_registry()
     assert {JOB, "job_poc_generation", "job_remediation_planning",
             "job_remediation_validation", "job_dossier_publication"} <= set(registry.build(GATE).upstream_jobs)
-    assert set(registry.build(REPORT).upstream_jobs) == REPORT_READS
+    assert registry.build(REPORT).upstream_jobs == (GATE,)
     assert registry.build(GATE).schema_identity == contracts.FINAL_PUBLICATION_GATE_HANDOFF_SCHEMA
     assert registry.build(REPORT).schema_identity == contracts.FINAL_REPORT_HANDOFF_SCHEMA
     from appsec_review.runtime.release import identities_from_release

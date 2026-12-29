@@ -4,7 +4,7 @@ kind: "architecture"
 subsystem: "scanners and evidence collection"
 status: "historical"
 jobs: ["job_artifact_indexing", "job_dependency_intelligence", "job_evidence_collection", "job_language_build", "job_target_catalog"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # Native vendored dependency discovery and SPDX enrichment
 
@@ -549,7 +549,9 @@ Scope of the first baseline is the existing accepted **source-directory Syft** i
 Existing artifact Syft/Grype scans are unchanged. Accepted artifact filename/loader evidence is
 used by native discovery, but separately produced artifact Syft inventories are not silently
 claimed merged. Record `artifact_inventory_not_merged` when such inventory coverage is relevant;
-adding it later requires an explicit accepted upstream dependency, not scraping run paths.
+adding it later requires an explicit accepted upstream dependency, not scraping run paths. Libraries that
+prebuilt Java archives name themselves are dependency components with their own evidence, outside this document;
+see [archive components](../operations/dependency-intelligence.md#libraries-in-prebuilt-java-archives).
 
 ### Downstream retrieval
 

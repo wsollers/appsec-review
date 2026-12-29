@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "review inference and guidance"
 status: "current"
 jobs: ["job_remediation_planning"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 
 # job_remediation_planning — Visual Architecture & Dataflow Dossier
@@ -177,7 +177,7 @@ flowchart LR
 ### Step 1: `load` (1 task)
 
 1. In `load.verify_inputs`, resolve declared `Job.consumes` `Artifact`s (`SCORES_AND_FINDINGS`,
-   `ATTACK_CHAINS`, `REVIEW_PACKAGES`, and optional `BUILD_WORKSPACES` `kind="dir"` clumps from
+   `ATTACK_CHAINS`, `INFERENCE_REVIEW_PACKAGES`, and optional `BUILD_WORKSPACES` `kind="dir"` clumps from
    `job_language_build`) via `ctx.inputs(...)`, `ctx.read_json_inputs(...)`,
    `ctx.sqlite_inputs(...)`, and `ctx.dir_inputs(...)` under `jobs/<upstream>/*/current/out/<artifact>/`.
 2. Reject any disagreement between the finding states and the review's confirmed and supported partitions.
@@ -206,12 +206,15 @@ of `0.0` for accepted projections, **not** a measured zero-risk score. Unknown s
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W0 | `load.verify_inputs` | **LLM** | `1` / `application` | _none (entry)_ | In-process / undeclared (`T-147`) · [`job.py#L113`](../../../src/appsec_review/jobs/job_remediation_planning/job.py#L113) |
+| W0 | `load.verify_inputs` | **LLM** | `1` / `application` | _none (entry)_ | In-process / undeclared (`T-147`) · [`job.py#L115`](../../../src/appsec_review/jobs/job_remediation_planning/job.py#L115) |
 
 ### Step 2: `assess` (1 task)
 
-1. In `assess.propose`, account for every selected finding, including rows beyond the candidate
-   bound as `capped`. Resolve its direct evidence relations from the accepted projection.
+1. In `assess.propose`, account for every confirmed candidate. With the shipped
+   `max_candidates = "all"` every one is worked on; a numeric bound records the rows beyond it as
+   `capped`. The shared dispatcher decides
+   [how many run at once](../../operations/job-tuning.md#how-many-calls-and-workers-run-at-once). Resolve each
+   candidate's direct evidence relations from the accepted projection.
 2. For usable evidence, map accepted locations to sealed `BUILD_WORKSPACES` (`kind="dir"`) source
    files. Require index and build hashes to agree, enforce relation/file/byte bounds and retain
    source omissions.
@@ -226,7 +229,7 @@ of `0.0` for accepted projections, **not** a measured zero-risk score. Unknown s
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W1 | `assess.propose` | **LLM** | `1` / `inference_teams` | `load.verify_inputs` | In-process / undeclared (`T-147`) · [`job.py#L337`](../../../src/appsec_review/jobs/job_remediation_planning/job.py#L337) |
+| W1 | `assess.propose` | **LLM** | `1` / `inference_teams` | `load.verify_inputs` | In-process / undeclared (`T-147`) · [`job.py#L339`](../../../src/appsec_review/jobs/job_remediation_planning/job.py#L339) |
 
 ### Step 3: `acceptance` (1 task)
 
@@ -243,7 +246,7 @@ of `0.0` for accepted projections, **not** a measured zero-risk score. Unknown s
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W2 | `acceptance.publish_handoff` | **SEAL** | `1` / `lifecycle` | `load.verify_inputs`, `assess.propose` | In-process / undeclared (`T-147`) · [`job.py#L341`](../../../src/appsec_review/jobs/job_remediation_planning/job.py#L341) |
+| W2 | `acceptance.publish_handoff` | **SEAL** | `1` / `lifecycle` | `load.verify_inputs`, `assess.propose` | In-process / undeclared (`T-147`) · [`job.py#L343`](../../../src/appsec_review/jobs/job_remediation_planning/job.py#L343) |
 
 ---
 
@@ -278,7 +281,7 @@ of `0.0` for accepted projections, **not** a measured zero-risk score. Unknown s
 | `job_code_graph_index` | `alternate_cpg_index` | `appsec-review/alternate-cpg/1` | `optional` | `gap` |
 | `job_codeql_analysis` | `codeql_predecessor_import` | `appsec-review/codeql-predecessor-import/1` | `optional` | `gap` |
 | `job_codeql_analysis` | `codeql_graph_export` | `appsec-review/codeql-graph-export/1` | `optional` | `gap` |
-| `job_codeql_analysis` | `codeql_observations` | `appsec-review/codeql-sarif-normalizer/3` | `required` | `reject` |
+| `job_codeql_analysis` | `codeql_observations` | `appsec-review/codeql-sarif-normalizer/4` | `required` | `reject` |
 | `job_codeql_analysis` | `codeql_plan_and_summary` | `appsec-review/codeql-analysis-handoff/1` | `required` | `reject` |
 | `job_cpg_analysis` | `cpg_graph_coverage` | `appsec-review/retrieval-index/2` | `required` | `reject` |
 | `job_cpg_analysis` | `cpg_scope_coverage` | `appsec-review/cpp-index-coverage/1` | `optional` | `gap` |
@@ -309,7 +312,7 @@ of `0.0` for accepted projections, **not** a measured zero-risk score. Unknown s
 | `job_review_data_indexing` | `cross_domain_links` | `appsec-review/retrieval-index/2` | `required` | `reject` |
 | `job_review_data_indexing` | `precomputed_products` | `appsec-review/retrieval-index/2` | `required` | `reject` |
 | `job_review_data_indexing` | `index_manifest` | `appsec-review/retrieval-manifest/2` | `required` | `reject` |
-| `job_review_data_indexing` | `validation_snapshot` | `appsec-review/validation-snapshot/1` | `optional` | `gap` |
+| `job_review_data_indexing` | `validation_snapshot` | `appsec-review/validation-snapshot/2` | `optional` | `gap` |
 | `job_review_prioritization` | `priority_items` | `appsec-review/retrieval-index/2` | `required` | `reject` |
 | `job_review_prioritization` | `prioritization_documents` | `appsec-review/review-prioritization/1` | `required` | `reject` |
 | `job_security_tagging` | `tag_assignments` | `appsec-review/tag-assignment/1` | `required` | `reject` |
@@ -420,6 +423,9 @@ No separate proposal semantic cache or sub-job unit salvage is implemented. Each
 selected findings inside a fresh `jobs/job_remediation_planning/default/attempt_<NNNN>/`
 directory, binding settings, source context, guidance and writer receipt hashes before sealing
 `attempt_<NNNN>` read-only (`chmod a-w`) and atomically flipping `current -> attempt_<NNNN>`.
+When the operator switches it on, a restarted attempt can take a
+[recorded model answer](../../operations/recovery-repair.md#reusing-paid-answers-after-a-restart) for an identical
+writer request; validation and publication still run in full.
 
 Running `--restart-from-job` on `job_remediation_planning` or an upstream producer invokes
 `prepare_topological_restart`, unlinking `current` on `job_remediation_planning` and transitive

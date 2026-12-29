@@ -4,7 +4,7 @@ kind: "architecture"
 subsystem: "code intelligence"
 status: "current"
 jobs: ["job_inference_security_review"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # Dataflow-bounded package slices
 
@@ -33,11 +33,43 @@ already in the accepted `graph` index as the path. It adds no new producer and c
 | Lead | Bound | What the package carries |
 |---|---|---|
 | has at least one correlated `dataflow_path` (`DERIVED_FROM` state `bridged` or `partial`) | `dataflow_path` | the path's flows, entries, sinks, guards and ranges; only the `call_site` facts between functions on the path; a source slice |
-| has no correlated path | `call_depth` | today's call-depth neighborhood, unchanged, plus a `dataflow_slice` gap `dataflow_path_unavailable` |
+| has no correlated path, but its own observation carries steps (`flows`) | `call_depth` | the call-depth neighborhood, plus the tool's own steps in `neighborhood.tool_path` and a `dataflow_slice` gap `tool_path_unmatched` (see [below](#the-tools-own-path)) |
+| has neither | `call_depth` | the call-depth neighborhood, unchanged, plus a `dataflow_slice` gap `dataflow_path_unavailable` |
 
 The bound is recorded in the stored neighborhood (`bound.kind`, `bound.paths`, `bound.call_depth`),
 so each package states why its context has the extent it has. The fallback is never silent: a lead
 without a path is a named gap, not a lead with an empty slice.
+
+## The tool's own path
+
+A path-reporting tool can prove a path that the exported code graph does not contain, because the export
+covers a limited set of functions. `review/tool_paths.py` then reads the steps from the lead's own
+`tool_observation` (`flows`, any producer with that shape) and stores them as
+`neighborhood.tool_path` (`package-tool-path/1`):
+
+- `basis: reported_by_tool` and `graph_verified: false`. It is never a `dataflow_path`: `bound.kind` stays
+  `call_depth`, and the steps add no entry point, sink or guard fact, so the "reachability is unknown" gap stays.
+- One path per `(code_flow, thread_flow)`, steps in `ordinal` order, at most 2 paths per lead, 4 per package and
+  12 steps per path. The first (`source`) and last (`sink`) step are always kept. Each step keeps its number in the
+  full path. A lead's own paths survive when leads of one defect site share a package.
+- A step whose file the tool did not map to accepted source stays, without a location. A name the tool offered is
+  shown as `unconfirmed_file`.
+- The gap counts what was left out (`tool_path_bounded`) and the unmapped steps shown (`tool_path_unmapped`).
+  `tool_path_omitted` means that the package was already full; `tool_path_unavailable` means that the steps could not
+  be read.
+- When the package is over `max_package_bytes`, the path shrinks before any other row is trimmed, down to one path
+  with its source and sink. That small core goes only before the anchor rows would.
+
+The view shows each step as `step`, `role`, `at` (file and line) and `message`, with the source lines around it when
+the file is still the version the tool reported. A step has no label: `cite_as` names the lead label, which
+resolves to the observation that reported the path. The view budget removes step code first, then middle steps, before
+any other row, and counts both in `omitted`. A scanner-blind view shows no tool path and no trace of one.
+
+The same `flows` make the lead a `path` result for the tool-rule predicates (`lead_menu[].reported_flow`), even when
+no `flow_ids` identity was derived for it.
+
+`resolve_evidence` returns the full observation. When that one row is larger than the cell's result limit, its
+`flows` are bounded in the same way with a `tool_path_bounded` gap, instead of the row being withheld.
 
 ## The slice (`package-slice/2`)
 
@@ -46,6 +78,7 @@ Code: `src/appsec_review/review/slicing/`.
 - `contract.py` defines the record, the strategy protocol and the gap names.
 - `anchors.py` turns path facts into anchors and function spans.
 - `spans.py` resolves the named function or method that encloses a line, in every catalog language.
+- `macro_functions.py` finds C and C++ functions whose header is a macro call.
 - `compose.py` runs the strategies and applies the budget.
 - `registry.py` maps configured names to strategy classes.
 - `sources.py` is the facade over accepted data that the strategies read.
@@ -64,20 +97,38 @@ first. The first layer that answers wins and becomes the span's `span_basis`:
 1. **`tree_sitter`:** the accepted tree-sitter `ast_node` rows of the file, at the anchor's file hash.
    The innermost row of a callable node type that contains the anchor gives the extent. If the parse
    is clean and its rows cover the line but no callable contains it, the anchor is outside every
-   function, and that answer is final. If the parse has errors near the anchor, or its rows stop
-   before the line (the parser's node bound), resolution moves to the next layer and records a
-   `slice_function_fallback` gap. A row that cannot be read affects only the lines it covers.
+   function, and that answer is final, except for the macro-style definitions described below. If the
+   parse has errors near the anchor, or its rows stop before the line (the parser's node bound),
+   resolution moves to the next layer and records a `slice_function_fallback` gap. A row that cannot be read affects only the lines it covers.
 2. **`graph_symbol`:** the function-name lines of accepted graph symbols at the same file hash
    (`GraphContext.function_headers`). The anchor's step symbol is tried first, then the nearest
    preceding header. The extent comes from the language's text rule.
-3. **`text`:** the language's header patterns (`spans.LANGUAGES`, keyed by file suffix), searched
-   upward from the anchor. The innermost header whose extent contains the anchor wins.
+3. **`text`:** for C and C++ the macro-style definitions described below, then the language's header
+   patterns (`spans.LANGUAGES`, keyed by file suffix), searched upward from the anchor. A C
+   preprocessor line is never a header. The innermost header whose extent contains the anchor wins.
 
    If neither of the last two layers finds a header within the window size (160 lines), both look
    further up for the function that still encloses the line. The window is then cut around the anchor
    and marked `truncated`; a function that never closes gives no window.
 4. **Otherwise:** a `slice_function_unresolved` gap that names the language and the layers tried. No
    window is invented.
+
+**Macro-style definitions (C and C++).** Tree-sitter does not expand macros, so
+`COMMAND( Name, "description", 0 ) { ... }` or `TEST_F(Suite, Case) { ... }` is outside every function
+it knows. When it reports no function, one strict text rule is tried before the anchor stays
+unresolved. It accepts a body only if all of these hold:
+
+- The body opens at file, namespace, `extern "C"` or class scope.
+- Its header is only an identifier that is not a keyword, and a balanced argument list.
+- It closes, holds a statement, and defines no function of its own. If `;` follows the body, it must
+  also hold a control statement, because otherwise it could be a type or a table.
+
+Preprocessor lines are not code, and of an `#if` only one branch counts for the braces. The span is
+named `MACRO(Name)` after the first argument that is an identifier, its `span_basis` is `text`, and a
+`slice_function_fallback` gap says that it is less certain. The package view uses the same rule when no
+graph function holds the lead's line, instead of a window of a few lines, and says so in a gap.
+Packages are assembled during the review, so a run with older accepted source and tree-sitter
+rows gets these spans without rerunning a producer.
 
 Only named functions and methods are spans. Lambdas, closures and blocks belong to the named
 function around them. Function-valued bindings (`const f = () => {...}` in JavaScript and TypeScript,
@@ -193,6 +244,8 @@ The stored neighborhood (`package-neighborhood/3`) gains two fields:
 - `bound: {kind, paths, call_depth}`;
 - `slice`: a `package-slice/2` record, or `null` under `call_depth`.
 
+It also carries `tool_path` when a lead without a correlated path has steps of its own; the field is absent otherwise.
+
 Slice gaps become package gaps with producer `dataflow_slice`. Their state is:
 
 | Gap | State |
@@ -285,6 +338,7 @@ shards, covering shard selection, filtering, caps, caching and every unavailable
 All slice gaps use the producer `dataflow_slice`:
 
 - `dataflow_path_unavailable`
+- `tool_path_unmatched`, `tool_path_bounded`, `tool_path_unmapped`, `tool_path_omitted`, `tool_path_unavailable`
 - `slice_strategy_not_applicable`
 - `slice_strategy_partial`
 - `slice_strategy_failed`

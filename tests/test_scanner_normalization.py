@@ -187,7 +187,7 @@ def test_finding_messages_and_counts_are_bounded() -> None:
 
 def test_the_lead_rule_versions_record_the_change() -> None:
     assert FAMILY_RULES["artifact_scanner"] == "appsec-review/lead-family/artifact_scanner/3"
-    assert FAMILY_RULES["source_sast"] == "appsec-review/lead-family/source_sast/3"
+    assert FAMILY_RULES["source_sast"] == "appsec-review/lead-family/source_sast/4"
 
 
 # ------------------------------------------------------------------------------------------ true categories

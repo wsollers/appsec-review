@@ -3,8 +3,8 @@
 
 This module uses only the Python standard library so it can both be imported
 directly by ``appsec_review.jobs.job_codeql_analysis`` (and offline unit tests)
-and be executed standalone inside the read-only CodeQL runtime container at
-``/scratch/export/_batch_export_runner.py``.
+and be executed standalone inside the CodeQL runtime container at
+``/scratch/export/_batch_export_runner.py`` (``C:\\scratch\\export`` in the Windows container).
 """
 
 from __future__ import annotations
@@ -27,12 +27,18 @@ import time
 from typing import Any
 
 
-CODEQL = "/opt/codeql/codeql"
+WINDOWS = os.name == "nt"
+CODEQL = r"C:\codeql\codeql.exe" if WINDOWS else "/opt/codeql/codeql"
+SCRATCH_ROOT = Path(r"C:\scratch" if WINDOWS else "/scratch")
+COMPILE_CACHE = Path(r"C:\codeql-cache" if WINDOWS else "/codeql-cache")
 EXPORT_SCHEMA = "appsec-review/codeql-graph-export/1"
 EXPORT_MANIFEST_SCHEMA = "appsec-review/codeql-graph-export-manifest/1"
 EXPORT_COLUMNS_SCHEMA = "appsec-review/codeql-graph-export-columns/1"
 EXPORT_SCOPE_MODES = ("whole_program", "seeded")
-DEFAULT_BATCH_TIMEOUT_FRACTION = 0.65
+DEFAULT_BATCH_TIMEOUT_FRACTION = 0.9
+MEASURE_TIMEOUT_FRACTION = 0.5
+MINIMUM_REDUCED_DEPTH = 1
+BROAD_SEED_FUNCTIONS = 100
 SEEDED_REQUIRED_REPORTS = frozenset({"seed_functions", "neighborhood"})
 _COLUMN_TYPES: dict[str, type] = {"string": str, "int": int}
 
@@ -86,17 +92,24 @@ def _duration_ms(token: str) -> int | None:
 
 def _environment(scratch_root: Path | None = None) -> dict[str, str]:
     value = dict(os.environ)
-    home = (scratch_root / ".codeql-home") if scratch_root is not None else Path("/scratch/.codeql-home")
+    home = (scratch_root or SCRATCH_ROOT) / ".codeql-home"
     value.update(
         {"HOME": str(home), "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8", "TZ": "UTC"}
     )
+    if WINDOWS:
+        value["USERPROFILE"] = str(home)
     home.mkdir(parents=True, exist_ok=True)
-    cache = Path("/codeql-cache")
+    cache = COMPILE_CACHE
     if cache.is_dir():
         link = home / ".codeql" / "compile-cache"
         link.parent.mkdir(parents=True, exist_ok=True)
-        if not link.exists() and not link.is_symlink():
-            link.symlink_to(cache)
+        if not os.path.lexists(link):
+            if WINDOWS:
+                import _winapi
+
+                _winapi.CreateJunction(str(cache), str(link))
+            else:
+                link.symlink_to(cache)
     return value
 
 
@@ -151,7 +164,11 @@ def _terminate_process_group(
 ) -> None:
     """Terminate and reap the CodeQL CLI and child JVM process group (SIGTERM -> SIGKILL)."""
     pgid: int | None = None
-    if os.name != "nt" and hasattr(os, "killpg"):
+    if WINDOWS:
+        # terminate() ends only the launcher and would leave its JVM holding the database.
+        subprocess.run(["taskkill", "/T", "/F", "/PID", str(process.pid)], check=False,
+                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    elif hasattr(os, "killpg"):
         try:
             pgid = os.getpgid(process.pid)
             os.killpg(pgid, signal.SIGTERM)
@@ -213,7 +230,7 @@ def _run_process(
             text = line.strip()
             evaluated = _EVALUATED.match(text)
             if evaluated is not None:
-                raw_target = evaluated.group(4).rstrip(".")
+                raw_target = evaluated.group(4).rstrip(".").replace("\\", "/")
                 dur = _duration_ms(evaluated.group(3))
                 if dur is not None:
                     stem = PurePosixPath(raw_target).stem
@@ -222,7 +239,7 @@ def _run_process(
                 continue
             cached = _CACHED.match(text)
             if cached is not None:
-                raw_target = cached.group(3).rstrip(".")
+                raw_target = cached.group(3).rstrip(".").replace("\\", "/")
                 if raw_target.endswith(".bqrs"):
                     stem = PurePosixPath(raw_target).stem
                     timings_by_name[f"{stem}.ql"] = 0
@@ -487,6 +504,104 @@ def _bqrs_valid_for_queries(
     return info
 
 
+def _run_queries_argv(
+    codeql_bin: str,
+    args: argparse.Namespace,
+    external: Sequence[str],
+    database: Path,
+    pack: Path,
+    files: Sequence[str],
+) -> list[str]:
+    return [
+        codeql_bin,
+        "database",
+        "run-queries",
+        "--threads",
+        str(args.threads),
+        "--ram",
+        str(args.ram),
+        *external,
+        "--",
+        str(database),
+        *(str(pack / _safe_relative(file)) for file in files),
+    ]
+
+
+def functions_by_depth(query: dict[str, Any], tuples: Sequence[Any]) -> dict[int, int]:
+    """Count the distinct functions of a decoded ``neighborhood`` result at their smallest depth."""
+    names = [column["name"] for column in query["columns"]]
+    depth_index = names.index("depth")
+    nearest: dict[tuple[Any, ...], int] = {}
+    for row in tuples:
+        if not isinstance(row, list) or len(row) != len(names):
+            raise ValueError("CodeQL neighborhood row does not match its columns")
+        depth = row[depth_index]
+        if isinstance(depth, bool) or not isinstance(depth, int) or depth < 0:
+            raise ValueError("CodeQL neighborhood depth is invalid")
+        key = tuple(value for index, value in enumerate(row) if index != depth_index)
+        nearest[key] = min(depth, nearest.get(key, depth))
+    counts: dict[int, int] = {}
+    for depth in nearest.values():
+        counts[depth] = counts.get(depth, 0) + 1
+    return dict(sorted(counts.items()))
+
+
+def depth_within_limit(counts: dict[int, int], *, requested: int, max_functions: int) -> int:
+    """Largest depth whose neighborhood holds at most ``max_functions``, never below one call step."""
+    for depth in range(requested, MINIMUM_REDUCED_DEPTH, -1):
+        if sum(count for level, count in counts.items() if level <= depth) <= max_functions:
+            return depth
+    return min(requested, MINIMUM_REDUCED_DEPTH)
+
+
+def _reduced_depth(
+    counts: dict[int, int] | None, *, requested: int, used: int, max_functions: int, detail: str = ""
+) -> dict[str, Any]:
+    """Manifest record of a neighborhood exported at a smaller depth than configured."""
+    value: dict[str, Any] = {
+        "requested": requested,
+        "used": used,
+        "function_limit": max_functions,
+    }
+    if counts is None:
+        reason = f"the neighborhood could not be measured ({detail})"
+    else:
+        total = sum(counts.values())
+        left_out = sum(count for level, count in counts.items() if level > used)
+        value["functions_by_depth"] = {str(level): count for level, count in counts.items()}
+        value["functions_left_out"] = left_out
+        reason = (
+            f"{total} functions lie within {requested} call steps of the seeds, over the limit of "
+            f"{max_functions}; {left_out} functions left out"
+        )
+    value["gap"] = (
+        f"seed_depth_reduced: CodeQL graph export used depth {used} instead of {requested}: {reason}"
+    )
+    return value
+
+
+def broad_seeds(query: dict[str, Any], tuples: Sequence[Any]) -> dict[tuple[str, int, int], int]:
+    """Seed lines that match more than ``BROAD_SEED_FUNCTIONS`` functions, with their counts."""
+    names = [column["name"] for column in query["columns"]]
+    key_columns = [names.index(name) for name in ("seed_path", "seed_start_line", "seed_end_line")]
+    counts: dict[tuple[str, int, int], int] = {}
+    for row in tuples:
+        if not isinstance(row, list) or len(row) != len(names):
+            raise ValueError("CodeQL seed function row does not match its columns")
+        path, start, end = (row[index] for index in key_columns)
+        counts[(path, start, end)] = counts.get((path, start, end), 0) + 1
+    return {seed: count for seed, count in sorted(counts.items()) if count > BROAD_SEED_FUNCTIONS}
+
+
+def _without_seeds(seeds_path: Path, dropped: Sequence[tuple[str, int, int]]) -> list[list[str]]:
+    with seeds_path.open(newline="", encoding="utf-8") as stream:
+        return [
+            row
+            for row in csv.reader(stream)
+            if row and (row[0], int(row[1]), int(row[2])) not in dropped
+        ]
+
+
 def export(
     args: argparse.Namespace,
     scratch: Path | None = None,
@@ -499,16 +614,24 @@ def export(
 ) -> dict[str, Any]:
     """Run all graph-export queries in a single batched ``database run-queries`` pass per DB.
 
-    If the batched invocation fails or leaves any ``.bqrs`` missing when multiple query files
-    are present, falls back cleanly to per-query ``database run-queries`` so transient multi-query
-    incompatibilities recover seamlessly and a single broken query is isolated as a named gap
+    With ``--max-functions``, a seeded export first runs only its two report queries. When the
+    configured depth reaches more functions than that, every query runs at the largest depth that
+    fits and the reduction is a named gap; otherwise the two results are kept. When even one call
+    step reaches too many, seed lines that match over ``BROAD_SEED_FUNCTIONS`` functions are left
+    out too. Such a line sits in a template with thousands of instances; the instances that other
+    seeds use stay within one call step of those seeds.
+
+    A batch that times out keeps every finished ``.bqrs``, then gives all unfinished queries the
+    whole remaining time in one second pass, because separate processes would each recompute the
+    program-wide stages the queries share. A batch that fails for another reason falls back to
+    per-query ``database run-queries``, so a single broken query is isolated as a named gap
     without blinding the remaining graph-export families.
     """
     resolved_codeql = codeql_bin or CODEQL
     effective_compile = compile_fn or _run_compile
     effective_capture = capture_fn or _capture
     effective_decode_run = run_fn or _run
-    scratch_root = (scratch or Path("/scratch")).resolve(strict=True)
+    scratch_root = (scratch or SCRATCH_ROOT).resolve(strict=True)
     effective_env = env_fn or (lambda: _environment(scratch_root))
     database_path = _scratch_path(scratch_root, args.database, strict=True)
     pack = _scratch_path(scratch_root, args.pack, strict=True)
@@ -529,6 +652,11 @@ def export(
             or float(raw_t) <= 0
         ):
             raise ValueError("CodeQL export timeout bounds must be positive numbers")
+    max_functions = getattr(args, "max_functions", None)
+    if max_functions is not None and (
+        isinstance(max_functions, bool) or not isinstance(max_functions, int) or max_functions < 1
+    ):
+        raise ValueError("CodeQL export function limit must be a positive integer")
     export_started = time.monotonic()
     outer_timeout: float | None = (
         float(raw_export_timeout)
@@ -601,21 +729,124 @@ def export(
     salvaged_files: list[str] = []
     fallback_gaps: list[str] = []
     batch_fallback = False
+    reduced_depth: dict[str, Any] | None = None
+    reduced_scope_path = output / ".scope.csv"
+    reduced_seeds_path = output / ".seeds.csv"
+    pending_files = list(query_files)
+
+    if max_functions is not None and scope["mode"] == "seeded" and scope["depth"] > MINIMUM_REDUCED_DEPTH:
+        report_files = [
+            file
+            for file in query_files
+            if any(query["query_id"] in SEEDED_REQUIRED_REPORTS for query in queries_by_file[file])
+        ]
+        measure_started = time.monotonic()
+        _, measure_timings, measure_error, measure_timed_out = _invoke_run_queries(
+            _run_queries_argv(resolved_codeql, args, external, database_path, pack, report_files),
+            cwd=scratch_root,
+            environment=environment,
+            run_fn=run_fn,
+            timeout_seconds=None if batch_timeout is None else batch_timeout * MEASURE_TIMEOUT_FRACTION,
+        )
+        measure_elapsed = max(0, int((time.monotonic() - measure_started) * 1000))
+        measured: dict[str, dict[str, Any]] = {}
+        for file in report_files:
+            valid_info = _bqrs_valid_for_queries(
+                results / _safe_relative(file).with_suffix(".bqrs"),
+                queries_by_file[file],
+                codeql_bin=resolved_codeql,
+                scratch=scratch_root,
+                environment=environment,
+                capture_fn=effective_capture,
+            )
+            if valid_info is not None:
+                measured[file] = valid_info
+
+        def measured_rows(query_id: str) -> tuple[dict[str, Any], list[Any]] | None:
+            query = next((item for item in queries if item["query_id"] == query_id), None)
+            if query is None or query["query_file"] not in measured:
+                return None
+            total = next(
+                item["rows"]
+                for item in measured[query["query_file"]]["result-sets"]
+                if item.get("name") == query["result_set"]
+            )
+            if not total:
+                return query, []
+            measured_path = output / f".{query_id}.measured.json"
+            effective_decode_run(
+                [
+                    resolved_codeql,
+                    "bqrs",
+                    "decode",
+                    "--format=json",
+                    "--result-set",
+                    query["result_set"],
+                    "--rows",
+                    str(total),
+                    "--output",
+                    str(measured_path),
+                    "--",
+                    str(results / _safe_relative(query["query_file"]).with_suffix(".bqrs")),
+                ],
+                cwd=scratch_root,
+                environment=environment,
+            )
+            rows = decoded_tuples(
+                json.loads(measured_path.read_text(encoding="utf-8")), query["result_set"]
+            )
+            measured_path.unlink()
+            return query, rows
+
+        neighborhood = measured_rows("neighborhood")
+        counts = None if neighborhood is None else functions_by_depth(*neighborhood)
+        used_depth = scope["depth"]
+        if counts is not None:
+            used_depth = depth_within_limit(
+                counts, requested=scope["depth"], max_functions=max_functions
+            )
+        elif measure_timed_out:
+            used_depth = MINIMUM_REDUCED_DEPTH
+        if used_depth < scope["depth"]:
+            reduced_depth = _reduced_depth(
+                counts,
+                requested=scope["depth"],
+                used=used_depth,
+                max_functions=max_functions,
+                detail=measure_error or "timed out",
+            )
+            fallback_gaps.append(reduced_depth["gap"])
+            reduced_scope_path.write_bytes(f"{scope['mode']},{used_depth}\n".encode("ascii"))
+            external[0] = f"--external=exportScope={reduced_scope_path}"
+        if counts is not None and sum(
+            count for level, count in counts.items() if level <= used_depth
+        ) > max_functions:
+            seed_functions = measured_rows("seed_functions")
+            broad = {} if seed_functions is None else broad_seeds(*seed_functions)
+            kept_seeds = _without_seeds(seeds_path, tuple(broad))
+            if broad and kept_seeds:
+                fallback_gaps.append(
+                    f"broad_seeds_left_out: {len(broad)} seed lines each match more than "
+                    f"{BROAD_SEED_FUNCTIONS} functions ({sum(broad.values())} in total); only the "
+                    "functions within the export depth of another seed are exported"
+                )
+                with reduced_seeds_path.open("w", newline="", encoding="utf-8") as stream:
+                    csv.writer(stream, lineterminator="\n").writerows(kept_seeds)
+                external[1] = f"--external=exportSeed={reduced_seeds_path}"
+        keep = measured if used_depth == scope["depth"] else {}
+        for file in report_files:
+            bqrs = results / _safe_relative(file).with_suffix(".bqrs")
+            if file in keep:
+                info_cache[bqrs] = keep[file]
+                evaluate_ms[file] = measure_timings.get(Path(file).name, measure_elapsed)
+            elif not bqrs.is_symlink() and bqrs.is_file():
+                bqrs.unlink()
+        pending_files = [file for file in query_files if file not in keep]
+        if batch_timeout is not None:
+            batch_timeout = max(0.05, batch_timeout - (time.monotonic() - measure_started))
 
     batch_started = time.monotonic()
-    batch_argv = [
-        resolved_codeql,
-        "database",
-        "run-queries",
-        "--threads",
-        str(args.threads),
-        "--ram",
-        str(args.ram),
-        *external,
-        "--",
-        str(database_path),
-        *(str(pack / _safe_relative(file)) for file in query_files),
-    ]
+    batch_argv = _run_queries_argv(resolved_codeql, args, external, database_path, pack, pending_files)
     batch_code, batch_timings, batch_error, batch_timed_out = _invoke_run_queries(
         batch_argv,
         cwd=scratch_root,
@@ -628,16 +859,16 @@ def export(
     if batch_code == 0 and not batch_timed_out:
         missing_after_batch = [
             file
-            for file in query_files
+            for file in pending_files
             if not (results / _safe_relative(file).with_suffix(".bqrs")).is_file()
             or (results / _safe_relative(file).with_suffix(".bqrs")).is_symlink()
             or (results / _safe_relative(file).with_suffix(".bqrs")).stat().st_size <= 0
         ]
     else:
-        missing_after_batch = list(query_files)
+        missing_after_batch = list(pending_files)
 
     if batch_code == 0 and not batch_timed_out and not missing_after_batch:
-        for file in query_files:
+        for file in pending_files:
             fname = Path(file).name
             evaluate_ms[file] = batch_timings.get(
                 fname, batch_timings.get(file, batch_elapsed)
@@ -645,7 +876,7 @@ def export(
     else:
         # Pass 1: inspect results directory first to validate & salvage every non-empty completed .bqrs file.
         remaining_files: list[str] = []
-        for file in query_files:
+        for file in pending_files:
             bqrs = results / _safe_relative(file).with_suffix(".bqrs")
             if batch_code == 0 and not batch_timed_out and file not in missing_after_batch:
                 fname = Path(file).name
@@ -679,7 +910,56 @@ def export(
 
         if remaining_files and len(query_files) > 1:
             batch_fallback = True
-            # Pass 2: bounded per-query fallback ONLY for the remaining incomplete queries.
+            second_timeout = (
+                outer_deadline - decode_reserve - time.monotonic() if outer_deadline is not None else None
+            )
+            if batch_timed_out and len(remaining_files) > 1 and (second_timeout is None or second_timeout > 0):
+                # Pass 2 after a timeout: one shared process for everything still unfinished.
+                second_started = time.monotonic()
+                second_code, second_timings, second_err, second_timed_out = _invoke_run_queries(
+                    _run_queries_argv(resolved_codeql, args, external, database_path, pack, remaining_files),
+                    cwd=scratch_root,
+                    environment=environment,
+                    run_fn=run_fn,
+                    timeout_seconds=second_timeout,
+                )
+                second_elapsed = max(0, int((time.monotonic() - second_started) * 1000))
+                unfinished: list[str] = []
+                for file in remaining_files:
+                    bqrs = results / _safe_relative(file).with_suffix(".bqrs")
+                    valid_info = _bqrs_valid_for_queries(
+                        bqrs,
+                        queries_by_file[file],
+                        codeql_bin=resolved_codeql,
+                        scratch=scratch_root,
+                        environment=environment,
+                        capture_fn=effective_capture,
+                    )
+                    if valid_info is not None:
+                        info_cache[bqrs] = valid_info
+                        evaluate_ms[file] = second_timings.get(Path(file).name, second_elapsed)
+                        continue
+                    if not bqrs.is_symlink() and bqrs.is_file():
+                        bqrs.unlink()
+                    unfinished.append(file)
+                remaining_files = unfinished
+                if second_timed_out:
+                    for file in unfinished:
+                        q_ids = [q["query_id"] for q in queries_by_file[file]]
+                        detail = second_err or "timed out"
+                        failed_files[file] = {
+                            "query_file": file,
+                            "query_ids": q_ids,
+                            "exit_code": 124,
+                            "timed_out": True,
+                            "reason": detail,
+                        }
+                        fallback_gaps.append(
+                            f"CodeQL graph export query {file} ({', '.join(q_ids)}) timed out during the "
+                            f"second pass ({detail})"
+                        )
+                    remaining_files = []
+            # Bounded per-query fallback ONLY for the remaining incomplete queries.
             for idx, file in enumerate(remaining_files):
                 bqrs = results / _safe_relative(file).with_suffix(".bqrs")
                 per_query_timeout: float | None = None
@@ -701,19 +981,9 @@ def export(
                         continue
                     per_query_timeout = avail / max(1, len(remaining_files) - idx)
                 single_started = time.monotonic()
-                single_argv = [
-                    resolved_codeql,
-                    "database",
-                    "run-queries",
-                    "--threads",
-                    str(args.threads),
-                    "--ram",
-                    str(args.ram),
-                    *external,
-                    "--",
-                    str(database_path),
-                    str(pack / _safe_relative(file)),
-                ]
+                single_argv = _run_queries_argv(
+                    resolved_codeql, args, external, database_path, pack, [file]
+                )
                 single_code, single_timings, single_err, single_timed_out = _invoke_run_queries(
                     single_argv,
                     cwd=scratch_root,
@@ -868,6 +1138,8 @@ def export(
             }
         )
 
+    reduced_scope_path.unlink(missing_ok=True)
+    reduced_seeds_path.unlink(missing_ok=True)
     published_ids = {item["query_id"] for item in rows_manifest}
     if not rows_manifest:
         raise RuntimeError("CodeQL graph export produced no valid query outputs")
@@ -900,6 +1172,8 @@ def export(
         "scope": scope,
         "exports": sorted(rows_manifest, key=lambda item: item["query_id"]),
     }
+    if reduced_depth is not None:
+        manifest_doc["reduced_depth"] = reduced_depth
     if batch_fallback or batch_timed_out or salvaged_files:
         manifest_doc["batch_fallback"] = True
     if batch_timed_out:
@@ -960,6 +1234,7 @@ def parser() -> argparse.ArgumentParser:
     export_parser.add_argument("--ram", type=int, required=True)
     export_parser.add_argument("--batch-timeout-seconds", type=_positive_seconds, default=None)
     export_parser.add_argument("--export-timeout-seconds", type=_positive_seconds, default=None)
+    export_parser.add_argument("--max-functions", type=int, default=None)
     return value
 
 
@@ -980,6 +1255,9 @@ def _positive_seconds(raw: str) -> int | float:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    if WINDOWS:
+        for stream in (sys.stdout, sys.stderr):
+            stream.reconfigure(encoding="utf-8", errors="replace", newline="\n")
     parsed = parser().parse_args(argv)
     if parsed.action == "export":
         export(parsed)

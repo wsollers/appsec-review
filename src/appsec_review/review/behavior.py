@@ -108,7 +108,7 @@ def graph_operations(scope: AcceptedScope, *,
         source, component, build = scope.source_for(path), scope.component_for(path), scope.build_unit_for(path)
         declared = payload.get("scope") or {}
         if (source is None or component is None
-                or declared.get("component_id") not in (None, component.component_id)
+                or not (declared.get("component_id") is None or scope.owns(declared["component_id"], path))
                 or (declared.get("build_unit_id") is not None
                     and declared["build_unit_id"] not in scope.build_unit_ids_for(path))):
             gaps.append(ScopeGap("behavior", identity, "ambiguous", "operation source/component/build ownership unresolved"))

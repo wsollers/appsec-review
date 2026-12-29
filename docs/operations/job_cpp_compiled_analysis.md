@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "code intelligence"
 status: "current"
 jobs: ["job_cpp_compiled_analysis"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 
 # cpp_compiled_analysis
@@ -31,15 +31,15 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `acceptance` | `acceptance.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_cpp_compiled_analysis/job.py#L4410) |
-| `ast` | `ast.projects` | 1 | `cpp_analysis` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_cpp_compiled_analysis/job.py#L4335) |
-| `binary` | `binary.projects` | 1 | `cpp_analysis` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_cpp_compiled_analysis/job.py#L4335) |
-| `catalog` | `catalog.projects` | 1 | `cpp_build` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_cpp_compiled_analysis/job.py#L4195) |
-| `compiled` | `compiled.projects` | 1 | `cpp_analysis` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_cpp_compiled_analysis/job.py#L4335) |
-| `infer` | `infer.projects` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_cpp_compiled_analysis/job.py#L4335) |
-| `ir` | `ir.projects` | 1 | `cpp_analysis` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_cpp_compiled_analysis/job.py#L4335) |
-| `plan` | `plan.accepted_cpp_plan` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_cpp_compiled_analysis/job.py#L3904) |
-| `prepare` | `prepare.projects` | 1 | `cpp_build` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_cpp_compiled_analysis/job.py#L4082) |
+| `acceptance` | `acceptance.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_cpp_compiled_analysis/job.py#L4428) |
+| `ast` | `ast.projects` | 1 | `cpp_analysis` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_cpp_compiled_analysis/job.py#L4353) |
+| `binary` | `binary.projects` | 1 | `cpp_analysis` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_cpp_compiled_analysis/job.py#L4353) |
+| `catalog` | `catalog.projects` | 1 | `cpp_build` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_cpp_compiled_analysis/job.py#L4213) |
+| `compiled` | `compiled.projects` | 1 | `cpp_analysis` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_cpp_compiled_analysis/job.py#L4353) |
+| `infer` | `infer.projects` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_cpp_compiled_analysis/job.py#L4353) |
+| `ir` | `ir.projects` | 1 | `cpp_analysis` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_cpp_compiled_analysis/job.py#L4353) |
+| `plan` | `plan.accepted_cpp_plan` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_cpp_compiled_analysis/job.py#L3922) |
+| `prepare` | `prepare.projects` | 1 | `cpp_build` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_cpp_compiled_analysis/job.py#L4100) |
 
 ### Accepted input declarations
 
@@ -267,6 +267,10 @@ Source: [handler and branch normalizers](../../src/appsec_review/jobs/job_cpp_co
    normalized database. Relative paths resolve from the accepted command directory; the recipe's
    exact source/build roots map to distinct scratch roots, including nonstandard build layouts.
    A filename suffix is never source admission. Directory plus arguments define command identity.
+   Compiler options the replay tools do not know are dropped and precompiled-header wrappers are
+   replaced; see [compiler options](cpp-compiled-analysis.md). The catalog records
+   `dropped_compiler_options`, `left_out_compiler_options` and `build_compilers`, and a dropped option
+   that can set macros or include paths is a named gap.
    The mutable replay database is reconstructed from verified immutable commands on catalog reuse
    and before AST/IR branch reuse or execution; altered staging never becomes new authority.
    Changed immutable bytes or conflicting embedded command context reject before replay.
@@ -282,7 +286,9 @@ Source: [handler and branch normalizers](../../src/appsec_review/jobs/job_cpp_co
 
 ### `compiled`
 
-1. For a blocked project publish unavailable branch coverage without tool execution.
+1. For a blocked project publish unavailable branch coverage without tool execution. A Windows build
+   is always blocked here: `Windows build products are available, but Linux compiled analysis cannot
+   replay a Windows build`.
 2. Otherwise build project, build-action, source, compile-unit and output entities. Use explicit
    compile-output and captured link relationships for `COMPILES_TO` and `LINKS_INTO`.
 3. If no exact compile/link relationship resolves, mark shard coverage partial and propagate the
@@ -298,6 +304,8 @@ Source: [handler and branch normalizers](../../src/appsec_review/jobs/job_cpp_co
 3. Parse bounded LLVM IR and publish function/call/control-flow and def-use context with source
    mappings in both modes, using the same debug-aware parser and source CFG replay. Retain
    TU/linkage identities, accepted source hashes and real debug positions, never exact TU line 1.
+   Each IR or source-CFG file is read in its own process, limited to 120 seconds of processor time
+   and 1,200 seconds of wall time. A file that reaches a limit is a gap; the others are still read.
    Instruction-detail bounds retain structural successors, dominance and bounded direct calls;
    omitted detail is named. Name missing/malformed/oversized output and ambiguous cross-unit
    callees; do not invent edges. Seeded mode retains its bounded neighborhood/ledger and
@@ -309,8 +317,7 @@ Source: [handler and branch normalizers](../../src/appsec_review/jobs/job_cpp_co
    identity. Full mode clears stale seeded replay state.
 2. Invoke bounded Clang AST replay for selected or full compile units; preserve per-unit failures
    rather than erasing successful siblings. Full mode uses no guessed source-name/namespace filter.
-   The replay gets 20 seconds per file it runs, at least 1800 and at most 7200 seconds; each file has
-   its own limit of 180 seconds.
+   The replay container gets 20 seconds per translation unit, at least 1,800 and at most 7,200.
 3. Normalize bounded AST declarations/calls. Full-mode source admission uses accepted paths before
    applying the node-detail limit; both source exclusions and detail truncation are named gaps.
    Missing/malformed output is a failed unit, not an empty valid translation unit. Finalize seeded
@@ -357,26 +364,22 @@ or skip filename-state advancement: accepted descendants can still use the detai
 
 ### `infer`
 
-1. For a usable project, run `tool-infer` twice on the accepted normalized compile database, each
-   time with `memory="4g"`, `OCAMLRUNPARAM="o=40"` and
-   `--compaction-if-heap-greater-equal-to-GB 1`:
-   - `infer capture --jobs 4` translates the source files.
-   - `infer analyze --jobs 1` analyzes them with per-procedure bounds (`--pulse-max-heap 201326592`,
-     `--timeout 60`). The heap bound applies to each process, so only one analysis process fits in
-     the container.
-
-   Both calls share one time limit: 20 seconds per source file, at least 3600 and at most 7200
-   seconds. Capture may use half of it. If capture is cut off, the files it captured are still
-   analyzed. If analysis ends before writing `report.json` while `.infer_runstate.json` and
-   `results.db` exist, run fallback `infer report --quiet` to salvage completed procedure
-   observations while preserving the primary failure receipt. Retain both execution receipts, the
-   compile database, report, bounded logs and `stats.jsonl`.
+1. For a usable project, run `tool-infer` twice on the accepted normalized compile database, each time
+   with `memory="4g"`, `OCAMLRUNPARAM="o=40"` and `--compaction-if-heap-greater-equal-to-GB 1`:
+   `infer capture --keep-going --jobs 4`, then `infer analyze --jobs 1` with the per-procedure bounds
+   `--pulse-max-heap 201326592` and `--timeout 60`. Both share one time limit of 20 seconds per
+   distinct source file, at least 3,600 and at most 7,200 seconds. Capture may use half of it.
+   When capture is cut off or fails after writing `capture.db`, the captured files are still analyzed.
+   If analysis exits before writing `report.json` while `.infer_runstate.json` and `results.db`
+   exist, run fallback `infer report --quiet` to salvage completed procedure observations while
+   preserving the primary failure receipt. Retain both execution receipts, compile database, report,
+   bounded logs and `stats.jsonl`.
 2. Parse bounded report JSON; preserve timeout/OOM/exit/malformed-report reasons, incomplete
-   per-file progress, and per-procedure `--pulse-max-heap` / `--timeout` / `--pulse-max-cfg-size`
-   bounds as explicit gaps. A timeout, OOM or exit gap says how many of the expected source files
-   were captured and how many were analyzed. The captured count comes from Infer's log or, if the
-   log has no total, from its capture database. Compare it with unique accepted compile sources;
-   missing or unequal counts prevent complete coverage.
+   per-file progress, and procedures stopped by `--pulse-max-heap` or `--timeout` or skipped for the
+   size of their control-flow graph as explicit gaps. A run that stopped early names how many source
+   files were captured and analyzed. Compare the captured-source count, from the log or else from
+   `capture.db`, with unique accepted compile sources; missing or unequal counts prevent complete
+   coverage.
 3. Retain only diagnostics mapping to accepted source hashes, with bounded traces and scanner
    severity/category. Unresolved diagnostic paths are gaps; changed mapped source bytes raises.
 
@@ -478,8 +481,7 @@ does not approve analysis loss.
 `job_config_sha256` (up to compatible `[operational.*]` tuning), `input_identity`, and upstream
 `current` attempt bindings match. Topological `--restart-from-job` unlinks `current` on
 `job_cpp_compiled_analysis` and all transitive descendants (`job_cpp_symbol_index`,
-`job_clang_static_analysis`, `job_cpg_analysis`, `job_cbmc_analysis`,
-`job_esbmc_analysis`, `job_code_graph_index`, and
+`job_clang_static_analysis`, `job_cpg_analysis`, `job_cbmc_analysis`, `job_code_graph_index`, and
 downstream consumers) while keeping valid upstream `*/current` symlinks and historical
 `attempt_<NNNN>` directories intact; any rerun executes `prepare.projects` and all enabled
 compiler/analyzer branches in a fresh `attempt_<NNNN>/` directory without salvaging branch or unit
@@ -493,13 +495,12 @@ published build receipts. See [jobs and runtime](../architecture/jobs-and-runtim
 ## Deployment boundary
 
 The Python job and scope normalizers are source-mounted; application-code deployment follows the
-existing signed-source reload procedure. However, the native tool Dockerfile **copies**
-`native.py` to `/opt/appsec/native.py`: unfiltered full AST replay, command-directory replay and
-binary subcommand receipts require an operator rebuild of `tool-native-cpp` and the normal
-verified image-pin/release rollout. A source reload alone cannot update that driver. These repairs
-do not change catalog versions, recipe tags, asset hashes, host pins or signing enforcement, and
-do not establish that any deployed image contains the repaired driver. No rebuild or live tool
-validation is implied by unit fixtures.
+existing signed-source reload procedure. The native driver follows it too: the job copies
+`containers/tools/native-cpp/native.py` from the mounted checkout into the container's scratch folder
+as `_native_driver.py` and runs that copy, and the driver's SHA-256 is part of the job's input
+identity. A driver change therefore needs a source reload, not an image rebuild. The copy baked into
+the image at `/opt/appsec/native.py` runs only when the checkout has no such file. A change to the
+image's compilers or packages still needs a rebuild and the normal verified image-pin rollout.
 
 The source's hard-coded compiler/tool labels and generated missing task bindings are not proof of
 the executed tool version. Verify execution receipts and [image pins](image-pin-verification.md);

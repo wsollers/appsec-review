@@ -8,13 +8,14 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 import errno
 import json
+import multiprocessing
 import os
 from pathlib import Path
 import threading
 
 import pytest
 
-from appsec_review.inference import ModelResult, ReviewModelRequest, recording
+from appsec_review.inference import ModelResult, ReviewModelRequest, cyber_filter, recording
 from appsec_review.inference.execution import Execution
 from appsec_review.inference.errors import (
     ExecutionContractError, ModelCancelled, ModelOutputError, ModelTimeout, ProviderError,
@@ -24,7 +25,8 @@ from appsec_review.inference.recording import (
     unit_scope,
 )
 from appsec_review.inference.usage import Usage
-from appsec_review.observability.events import EventLog
+from appsec_review.observability.events import EventLog, PipelineLog
+from appsec_review.observability.model_calls import call_model
 from appsec_review.storage.shared import PublicationThreadPoolExecutor
 
 JOB = "job_inference_security_review"
@@ -131,6 +133,49 @@ def test_an_identical_request_of_a_later_attempt_costs_nothing(tmp_path):
     assert "request" not in stored and stored["attempt_id"] == "attempt_0001"
 
 
+def _part(provider, number: int, note: str) -> ModelResult:
+    """Asks as a job does whose `cell_id` also numbers the requests of a batch."""
+    return recorded(provider, cell="batch", conversation=f"batch:{number}")(
+        _request(note, cell_id=f"batch:{number}"), timeout_seconds=5)
+
+
+def test_the_place_of_a_question_in_its_batch_does_not_change_it(tmp_path):
+    first, later = Provider(), Provider()
+    with _attempt(tmp_path, 1):
+        for number, note in enumerate(("dropped", "kept", "kept")):
+            _part(first, number, note)
+    with _attempt(tmp_path, 2):
+        answers = [_part(later, number, "kept") for number in range(3)]
+    # Two equal questions have an answer each; a third one is new.
+    assert [answer.usage_source for answer in answers] == ["replay", "replay", "provider"]
+    assert answers[0].proposal != answers[1].proposal
+
+
+def test_an_answer_that_needed_a_retry_and_a_repair_is_reused_with_its_repair(tmp_path):
+    def ask(provider):
+        infer, sources, repair = recorded(provider, cell="batch", conversation="batch:1"), [], {}
+        conversation_started()
+        for retry in range(3):
+            try:
+                answer = infer(_request(cell_id=f"batch:1:retry{retry}", **repair), timeout_seconds=5)
+            except ProviderError:
+                continue
+            sources.append(answer.usage_source)
+            if answer.proposal["valid"]:
+                break
+            answer_rejected()
+            repair = {"repair_errors": ("field missing",), "remediation_attempt": 1}
+        conversation_ended(True)
+        return sources
+
+    with _attempt(tmp_path, 1):
+        ask(Provider(ProviderError("busy"), False, True))
+    later = Provider()
+    with _attempt(tmp_path, 2):
+        assert ask(later) == ["replay", "replay"]
+    assert not later.paid
+
+
 @pytest.mark.parametrize("changes", [
     {"task_input": {"note": "changed"}}, {"model": "model-b"}, {"guidance_text": "changed"},
     {"guidance_bundle_sha256": "5" * 64}, {"reasoning": "low"}, {"persona": "changed"}, {"cell_id": "cell-2"},
@@ -149,7 +194,7 @@ def test_changed_rendering_code_is_a_miss(tmp_path, monkeypatch):
     provider = Provider()
     with _attempt(tmp_path, 1):
         _ask(provider, _request())
-    monkeypatch.setattr(recording, "review_user_text", lambda request: "rendered another way")
+    monkeypatch.setattr(cyber_filter, "review_user_text", lambda request: "rendered another way")
     with _attempt(tmp_path, 2):
         _ask(provider, _request())
     assert len(provider.paid) == 2
@@ -352,6 +397,18 @@ def test_another_unit_does_not_get_the_answer(tmp_path):
     assert len(provider.paid) == 2
 
 
+def test_units_that_share_a_queue_get_each_others_answers(tmp_path):
+    provider, mine, other = Provider(), "validation.cell_01", "validation.cell_02"
+    with _attempt(tmp_path, 1, unit=other):
+        _ask(provider, _request())
+    with _attempt(tmp_path, 1, unit=UNIT):
+        _ask(provider, _request("of a unit outside the queue"))
+    with _attempt(tmp_path, 2, unit=mine):
+        recording.share_answers_with((mine, other))
+        shared, outside = _ask(provider, _request(), _request("of a unit outside the queue"))
+    assert (shared.usage_source, outside.usage_source) == ("replay", "provider")
+
+
 def test_recordings_of_another_run_are_refused_once_and_visibly(tmp_path):
     provider, events = Provider(), []
     with _attempt(tmp_path, 1, run_id="2026-12-14-0009"):
@@ -362,6 +419,88 @@ def test_recordings_of_another_run_are_refused_once_and_visibly(tmp_path):
     refused, = [fields for name, fields in events if name == "MODEL_RECORDING_REUSE_REFUSED"]
     assert refused["recorded_run_id"] == "2026-12-14-0009"
     assert events[-1][1]["live"] == 2 and events[-1][1]["reused"] == 0
+
+
+@pytest.mark.parametrize("folder", ["", "product-a"])
+def test_a_new_run_never_sees_the_answers_of_the_run_before(tmp_path, folder):
+    provider, runs = Provider(), tmp_path / "runs" / folder
+    for run, attempt in ((RUN, 1), ("2026-12-15-0002", 1), (RUN, 2)):
+        with unit_scope(run_root=runs / run, job_id=JOB, repository_root=None, target_root=None, run_id=run,
+                        attempt_id=f"attempt_{attempt:04d}", unit_id=UNIT):
+            answer, = _ask(provider, _request())
+        assert answer.usage_source == ("replay" if attempt == 2 else "provider")
+    assert len(provider.paid) == 2
+
+
+def test_only_the_owner_can_read_an_answer_and_it_holds_no_prompt(tmp_path):
+    before = os.umask(0)
+    try:
+        with _attempt(tmp_path):
+            _ask(Provider(), _request("source of the target"))
+    finally:
+        os.umask(before)
+    store = tmp_path / RUN / recording.RECORDINGS
+    entries = [store, *store.rglob("*")]
+    assert {(entry.is_dir(), entry.stat().st_mode & 0o777) for entry in entries} == {(True, 0o700), (False, 0o600)}
+    assert not any(b"source of the target" in entry.read_bytes() for entry in entries if entry.is_file())
+    # The report readers list only the job folder itself, where `record` puts files with requests.
+    assert _files(tmp_path) and not list((store / JOB).glob("*.json"))
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores folder permissions")
+def test_an_unwritable_run_folder_never_fails_the_call(tmp_path):
+    provider, events = Provider(), []
+    data = tmp_path / RUN / "data"
+    data.mkdir(parents=True)
+    data.chmod(0o500)
+    try:
+        with _attempt(tmp_path, events=lambda name, **fields: events.append((name, fields))):
+            answers = _ask(provider, _request("a"), _request("b"))
+    finally:
+        data.chmod(0o700)
+    assert [answer.usage_source for answer in answers] == ["provider"] * 2 and len(provider.paid) == 2
+    assert "Permission denied" in events[0][1]["reason"] and events[-1][1]["not_recorded"] == 2
+
+
+def _write_answers(root: Path, unit: str, barrier) -> None:
+    barrier.wait(timeout=20)
+    with _attempt(root, unit=unit), PublicationThreadPoolExecutor(max_workers=4) as pool:
+        infer = recorded(Provider())
+        requests = [_request(str(number), cell_id=f"cell-{number}") for number in range(20)]
+        for answer in [pool.submit(infer, request, timeout_seconds=5) for request in requests]:
+            answer.result()
+
+
+def test_processes_and_threads_that_write_at_once_lose_nothing(tmp_path):
+    units = (UNIT, "hunt_review.teams", "triage.lead_severity", "decision_audit.teams")
+    context = multiprocessing.get_context("fork")
+    barrier = context.Barrier(len(units))
+    writers = [context.Process(target=_write_answers, args=(tmp_path, unit, barrier)) for unit in units]
+    for writer in writers:
+        writer.start()
+    for writer in writers:
+        writer.join(timeout=30)
+    assert [writer.exitcode for writer in writers] == [0] * len(units)
+    assert len(_files(tmp_path)) == 20 * len(units) and not list(tmp_path.rglob("*.pending"))
+    provider = Provider()
+    for unit in units:
+        with _attempt(tmp_path, 2, unit=unit):
+            for number in range(20):
+                conversation_started()
+                assert _ask(provider, _request(str(number), cell_id=f"cell-{number}"))
+    assert not provider.paid
+
+
+def test_telemetry_marks_a_reused_answer_and_counts_no_tokens(tmp_path):
+    for attempt in (1, 2):
+        with _attempt(tmp_path, attempt):
+            call_model(recorded(Provider()), _request(), timeout_seconds=5, run_root=tmp_path / RUN, run_id=RUN,
+                       job_id=JOB, attempt_id=f"attempt_{attempt:04d}", step_id="lead_review", task_id="teams")
+    rows, _ = PipelineLog(tmp_path / RUN).read()
+    paid, reused = (row["details"] for row in rows if row["event_type"] == "MODEL_CALL_COMPLETED")
+    assert (paid["execution_mode"], paid["input_tokens"]) == ("inference", 100)
+    assert (reused["execution_mode"], reused["input_tokens"], reused["output_tokens"]) == ("replay", None, None)
+    assert reused["usage_unavailable_reason"] == "recorded_replay"
 
 
 def test_renewed_answers_are_not_used_by_that_attempt_or_a_later_one(tmp_path, monkeypatch):

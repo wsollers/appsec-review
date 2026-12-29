@@ -24,7 +24,7 @@ SHA256 = re.compile(r"^[0-9a-f]{64}$")
 # normalizer stores ``component_roles: []`` and the pinned records cannot gain roles without a
 # re-acquisition. Roles are routing, not proof, so ``control_records`` derives them per ASVS chapter
 # from the ``engine.COMPONENT_ROLES`` vocabulary and records the basis. ``network`` is on every chapter
-# a non-HTTP listener is admitted to (V1, V2, V5, V7, V16) and on the transport chapters.
+# a non-HTTP listener is admitted to (V1, V2, V5 to V8, V11, V12, V16) and on the transport chapters.
 ROLE_MAP_RULE = "asvs-chapter-roles/1"
 ASVS_CHAPTER_ROLES: Mapping[str, tuple[str, ...]] = {
     "V1": ("application_api_server", "web_frontend", "network"),
@@ -32,12 +32,12 @@ ASVS_CHAPTER_ROLES: Mapping[str, tuple[str, ...]] = {
     "V3": ("web_frontend", "application_api_server"),
     "V4": ("application_api_server",),
     "V5": ("application_api_server", "storage", "network"),
-    "V6": ("authentication_identity", "application_api_server"),
+    "V6": ("authentication_identity", "application_api_server", "network"),
     "V7": ("authentication_identity", "application_api_server", "network"),
-    "V8": ("authentication_identity", "application_api_server"),
+    "V8": ("authentication_identity", "application_api_server", "network"),
     "V9": ("authentication_identity", "cryptography_data_protection"),
     "V10": ("authentication_identity",),
-    "V11": ("cryptography_data_protection",),
+    "V11": ("cryptography_data_protection", "network"),
     "V12": ("network", "application_api_server"),
     "V13": ("deployment_operations", "application_api_server"),
     "V14": ("cryptography_data_protection", "storage", "application_api_server"),

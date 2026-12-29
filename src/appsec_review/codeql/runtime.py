@@ -16,6 +16,8 @@ from typing import Any, Protocol
 from uuid import uuid4
 
 from appsec_review.application_paths import application_asset
+from appsec_review.codeql import query_runner, source_only_runner
+from appsec_review.codeql.sarif_bounds import SarifBoundsError, SarifFormatError
 from appsec_review.container_runtime.build_executor import Runner, _run, resolve_host_bind_path
 from appsec_review.container_runtime.identity import application_runtime_user
 from appsec_review.container_runtime.output_files import output_sha256, write_output, write_output_json
@@ -68,11 +70,11 @@ def action_timeout(settings: RuntimeSettings, action: str) -> int:
             "query": settings.query_timeout_seconds}[action]
 
 
-EXPORT_BATCH_TIMEOUT_FRACTION = 0.65
+EXPORT_BATCH_TIMEOUT_FRACTION = 0.9
 
 
 def batch_export_timeout_seconds(export_timeout_seconds: int) -> int:
-    """Inner batch deadline (~65% of outer export timeout) reserving headroom for BQRS salvage and fallback."""
+    """Inner batch deadline (90% of outer export timeout) reserving headroom for BQRS salvage and decoding."""
     if (
         isinstance(export_timeout_seconds, bool)
         or not isinstance(export_timeout_seconds, int)
@@ -166,6 +168,7 @@ class CodeQLImage:
     preinstalled: bool = False
     image_build_performed: bool | None = None
     runner_source: str = "image"
+    platform: str = "linux"
 
 
 @dataclass(frozen=True, slots=True)
@@ -529,19 +532,32 @@ class CodeQLExecutor:
         return volume
 
     def execute(self, action: str, argv: Sequence[str], *, scratch_root: Path,
-                database_source: Path | None = None) -> CodeQLExecution:
+                database_source: Path | None = None, failure_is_gap: bool = False) -> CodeQLExecution:
+        """Run one action in its container.
+
+        ``failure_is_gap`` says the caller reports a timeout or a failing exit code as a named gap, so
+        neither stops the review. Container, volume and identity faults stop it either way.
+        """
         if action not in ACTIONS or any(
                 not isinstance(value, str) or "\0" in value for value in argv):
             raise ValueError("CodeQL execution request is invalid")
         scratch = scratch_root.resolve()
         if scratch != self.run_root and self.run_root not in scratch.parents:
             raise ValueError("CodeQL scratch must be run-owned")
+        if self.image.platform == "windows":
+            from .windows_runtime import execute_windows
+            try:
+                return execute_windows(self, action, argv, scratch=scratch, database_source=database_source,
+                                       failure_is_gap=failure_is_gap)
+            finally:
+                _close_write_window(scratch)
         from appsec_review.runtime.resources import reserve_execution
         threads, ram_mb = action_resources(self.settings, action)
         with reserve_execution(cpu=str(threads), memory=f"{ram_mb + 1024}m",
                                action=f"codeql.{action}", timeout_seconds=action_timeout(self.settings, action)):
             try:
-                return self._execute(action, argv, scratch=scratch, database_source=database_source)
+                return self._execute(action, argv, scratch=scratch, database_source=database_source,
+                                     failure_is_gap=failure_is_gap)
             finally:
                 _close_write_window(scratch)
 
@@ -687,7 +703,7 @@ class CodeQLExecutor:
         return extra_mounts
 
     def _execute(self, action: str, argv: Sequence[str], *, scratch: Path,
-                 database_source: Path | None = None) -> CodeQLExecution:
+                 database_source: Path | None = None, failure_is_gap: bool = False) -> CodeQLExecution:
         scratch.mkdir(parents=True, exist_ok=True)
         native = native_execution_requested()
         runtime_user = application_runtime_user(self.image.runtime_user)
@@ -747,8 +763,10 @@ class CodeQLExecutor:
                              f"is unavailable: {reason}")
         effective = resolve_host_bind_path(scratch, self.runner)
         timeout = action_timeout(self.settings, action)
-        # Export reads a staged database and pack without network access.
-        network = "none" if action in {"export", "compile"} else "bridge"
+        source_only = action == "database" and source_only_runner.is_staged(scratch)
+        # Export reads a staged database and pack without network access. Source-only extraction would
+        # otherwise contact the package feeds named in the target's own configuration.
+        network = "none" if action in {"export", "compile"} or source_only else "bridge"
         executable_tmp = action == "database" and replay_needs_executable_tmp(scratch, argv)
         threads, ram_mb = action_resources(self.settings, action)
         database_name = None
@@ -790,6 +808,7 @@ class CodeQLExecutor:
             mounts.extend(("--mount", f"{database_mount},dst=/scratch/{database_name}"))
             if action == "query":
                 mounts.extend(("--mount", f"type=bind,src={effective},dst=/source,readonly"))
+        staged_query = action == "query" and query_runner.is_staged(scratch)
         cache_volume = None
         if action in {"query", "export", "compile"}:
             cache_volume = self._compile_cache(runtime_user)
@@ -806,7 +825,10 @@ class CodeQLExecutor:
             *mounts, "--workdir", "/scratch",
             "--env", "HOME=/tmp/codeql-home", "--env", "LANG=C.UTF-8", "--env", "LC_ALL=C.UTF-8",
             "--env", "TZ=UTC", "--entrypoint", "python3", self.image.image_id,
-            RUNNER_CONTAINER_PATH, action,
+            *((f"/scratch/{query_runner.STAGED_DIRECTORY}/{query_runner.STAGED_NAME}",
+               *query_runner.limit_arguments(timeout)) if staged_query else
+              (f"/scratch/{source_only_runner.STAGED_DIRECTORY}/{source_only_runner.STAGED_NAME}",)
+              if source_only else (RUNNER_CONTAINER_PATH,)), action,
             *(("--staged-database",) if staged_database else ()), *argv,
         ]
         started, monotonic = _stamp(), time.monotonic()
@@ -833,7 +855,8 @@ class CodeQLExecutor:
                         "duration_ms": max(0, int((time.monotonic() - monotonic) * 1000)),
                         "exit_code": code, "timed_out": timed_out, "cleanup": "PENDING",
                         "container": container_name, "volume": volume_name})
-                    if timed_out or code != 0:
+                    # 125 is Docker's own failure to start the container as asked, so it is never a gap.
+                    if (timed_out or code != 0) and (not failure_is_gap or code == 125):
                         safety.latch(f"CodeQL {action} failed; evidence: {scratch / logs}", action=f"codeql.{action}")
             container_removed = True
         finally:
@@ -876,6 +899,7 @@ class CodeQLExecutor:
              "cap_drop": ["ALL"], "no_new_privileges": True, "threads": threads,
              "ram_mb": ram_mb, "timeout_seconds": timeout,
              **({"batch_timeout_seconds": batch_export_timeout_seconds(timeout)} if action == "export" else {}),
+             **(query_runner.limit_record(timeout) if staged_query else {}),
              "runner_source": self.image.runner_source, "runner_release_id": self.image.runner_release_id,
              "output_bytes": self.settings.output_bytes, "capture_mode": "head-tail",
              "database_storage": ("readonly-clump-bind" if database_source is not None else
@@ -909,31 +933,46 @@ def _close_write_window(root: Path) -> None:
 
 
 def load_sarif(path: Path, *, bytes_limit: int, result_limit: int) -> Mapping[str, Any]:
-    if not path.is_file() or path.is_symlink() or path.stat().st_size > bytes_limit:
-        raise ValueError("CodeQL SARIF is missing, linked, or exceeds its configured bound")
-    document = json.loads(path.read_text(encoding="utf-8"))
-    if document.get("version") != "2.1.0" or not isinstance(document.get("runs"), list):
-        raise ValueError("CodeQL SARIF contract is unsupported")
+    if not path.is_file() or path.is_symlink():
+        raise ValueError("CodeQL SARIF is missing or linked")
+    size = path.stat().st_size
+    if size > bytes_limit:
+        raise SarifBoundsError(f"CodeQL SARIF has {size} bytes, over the limit of {bytes_limit}")
+    try:
+        document = json.loads(path.read_text(encoding="utf-8"))
+    except RecursionError as exc:
+        raise SarifFormatError("CodeQL SARIF is nested too deeply") from exc
+    if (not isinstance(document, Mapping) or document.get("version") != "2.1.0"
+            or not isinstance(document.get("runs"), list)):
+        raise SarifFormatError("CodeQL SARIF contract is unsupported")
     count = 0
     for run in document["runs"]:
         if not isinstance(run, Mapping) or not isinstance(run.get("results", []), list):
-            raise ValueError("CodeQL SARIF run is invalid")
+            raise SarifFormatError("CodeQL SARIF run is invalid")
         count += len(run.get("results", []))
     if count > result_limit:
-        raise ValueError("CodeQL SARIF result count exceeds its configured bound")
+        raise SarifBoundsError(f"CodeQL SARIF has {count} results, over the limit of {result_limit}")
     return document
 
 
 class GraphExportIntegrityError(ValueError):
-    """A raw graph export directory differs from its manifest or the export contract."""
+    """A raw graph export directory differs from its manifest."""
+
+
+class GraphExportFormatError(ValueError):
+    """A graph export has the bytes its manifest lists, but they break the export contract."""
 
 
 def graph_export_arguments(*, database: str, pack: str, columns: str, asset_lock: str, language: str,
                            output_dir: str, scope_file: str, seeds_file: str, row_limit: int,
                            max_bytes: int, threads: int, ram_mb: int,
                            batch_timeout_seconds: int | None = None,
-                           export_timeout_seconds: int | None = None) -> tuple[str, ...]:
+                           export_timeout_seconds: int | None = None,
+                           max_functions: int | None = None) -> tuple[str, ...]:
     """Runner argv for the ``export`` action; every path is relative to the execution scratch.
+
+    ``max_functions`` lets the staged batch runner lower a seeded export's depth when the
+    configured one reaches more functions than that.
 
     ``scope_file`` (``<mode>,<depth>``) and ``seeds_file`` (``<path>,<start_line>,<end_line>`` rows)
     are staged CSV files the runner binds to the pack's external predicates
@@ -947,6 +986,10 @@ def graph_export_arguments(*, database: str, pack: str, columns: str, asset_lock
         if isinstance(value, bool) or not isinstance(value, int) or value < 1:
             raise ValueError("CodeQL export bounds must be positive integers")
     extra: list[str] = []
+    if max_functions is not None:
+        if isinstance(max_functions, bool) or not isinstance(max_functions, int) or max_functions < 1:
+            raise ValueError("CodeQL export function limit must be a positive integer")
+        extra.extend(("--max-functions", str(max_functions)))
     for flag, optional_val in (
         ("--batch-timeout-seconds", batch_timeout_seconds),
         ("--export-timeout-seconds", export_timeout_seconds),
@@ -1024,7 +1067,7 @@ def load_graph_exports(root: Path, *, bytes_limit: int) -> dict[str, Mapping[str
         try:
             validate_export(document)
         except GraphContractError as error:
-            raise GraphExportIntegrityError(f"graph export {item['query_id']}: {error}") from error
+            raise GraphExportFormatError(f"graph export {item['query_id']}: {error}") from error
         if (document["query_id"] != item["query_id"] or document["row_count"] != item.get("row_count") or
                 document["truncated"] != item.get("truncated") or
                 len(document["rows"]) != item.get("exported_rows") or

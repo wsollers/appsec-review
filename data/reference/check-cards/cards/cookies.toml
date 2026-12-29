@@ -1,0 +1,59 @@
+schema = "appsec-review/check-card/1"
+id = "cookies"
+version = 1
+title = "Cookies"
+intent = "A cookie goes only to the host, the pages and the scripts that need it."
+cwes = ["CWE-614", "CWE-668", "CWE-1004", "CWE-1275"]
+capecs = ["CAPEC-31", "CAPEC-62"]
+languages = ["any"]
+applies_to = ["tag:func:session:cookie"]
+
+[[items]]
+id = "encrypted-only"
+owner = "inference"
+question = "Is the cookie limited to encrypted connections, by its mark and by a name that starts with __Host- or __Secure-?"
+problem = "The mark or the prefix is missing, also when only a setting adds it."
+ruled_out = "Both are seen where the cookie is made or in the shipped setting."
+facts = ["function", "configuration"]
+controls = ["V3.3.1"]
+cwes = ["CWE-614"]
+
+[[items]]
+id = "foreign-use"
+owner = "inference"
+question = "Which SameSite value does the cookie have, and does its use need that value?"
+problem = "None is set, or it is sent with requests from foreign pages without need."
+ruled_out = "It is Strict or Lax, or None for a cookie whose use on foreign pages is intended."
+facts = ["function", "configuration"]
+controls = ["V3.3.2"]
+cwes = ["CWE-1275"]
+
+[[items]]
+id = "one-host"
+owner = "inference"
+question = "Which hosts receive the cookie?"
+problem = "Other hosts of the domain receive or can replace it though nothing shows that this is meant."
+ruled_out = "Its name starts with __Host-, or it is made to be shared."
+facts = ["function", "configuration"]
+controls = ["V3.3.3"]
+[items.partial_cwes]
+"CWE-668" = "Resources other than cookies that reach a place where they do not belong."
+
+[[items]]
+id = "hidden-from-scripts"
+owner = "inference"
+question = "Can a script in the page read the value of a cookie that only the server needs?"
+problem = "HttpOnly is missing, or the same value is also sent in a body or an address."
+ruled_out = "HttpOnly is set and the value reaches the browser only through Set-Cookie."
+facts = ["function", "callers", "configuration"]
+controls = ["V3.3.4"]
+cwes = ["CWE-1004"]
+
+[[items]]
+id = "cookie-size"
+owner = "inference"
+question = "How large can the name and value of a cookie become together?"
+problem = "Data of variable length goes in and more than 4096 bytes are possible."
+ruled_out = "The content has a fixed or limited length below that."
+facts = ["function", "value_source", "sizes"]
+controls = ["V3.3.5"]

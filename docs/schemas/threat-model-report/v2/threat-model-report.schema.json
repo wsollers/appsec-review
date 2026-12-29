@@ -88,6 +88,7 @@
         "upstream_gaps": { "type": "integer", "minimum": 0 }
       }
     },
+    "coverage": { "$ref": "#/$defs/coverage" },
     "stride_counts": {
       "type": "object",
       "additionalProperties": false,
@@ -140,6 +141,60 @@
     }
   },
   "$defs": {
+    "coverage": {
+      "description": "What the model does not cover, most important topic first. Optional: reports published before this section existed do not have it. An empty topics array means that nothing was reported, not that the model is complete.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["reported_gaps", "open_questions", "full_list", "topics"],
+      "properties": {
+        "reported_gaps": { "type": "integer", "minimum": 0 },
+        "open_questions": { "type": "integer", "minimum": 0 },
+        "full_list": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["gaps", "model"],
+          "properties": {
+            "gaps": { "type": "string", "minLength": 1 },
+            "model": { "type": "string", "minLength": 1 }
+          }
+        },
+        "topics": {
+          "type": "array",
+          "maxItems": 6,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["key", "title", "explanation", "count", "reasons", "more_reasons", "more_reasons_count"],
+            "properties": {
+              "key": {
+                "enum": ["limits_reached", "evidence_unavailable", "no_known_owner", "nothing_located", "evidence_partial", "open_questions"]
+              },
+              "title": { "type": "string", "minLength": 1 },
+              "explanation": { "type": "string", "minLength": 1 },
+              "count": { "type": "integer", "minimum": 1 },
+              "more_reasons": { "type": "integer", "minimum": 0 },
+              "more_reasons_count": { "type": "integer", "minimum": 0 },
+              "reasons": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 5,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["text", "count", "examples", "more_examples"],
+                  "properties": {
+                    "text": { "type": "string", "minLength": 1 },
+                    "count": { "type": "integer", "minimum": 1 },
+                    "examples": { "type": "array", "maxItems": 3, "items": { "type": "string", "minLength": 1 } },
+                    "more_examples": { "type": "integer", "minimum": 0 }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "model_schema": {
       "enum": ["appsec-review/generated-threat-model/1", "appsec-review/generated-threat-model/2"]
     },

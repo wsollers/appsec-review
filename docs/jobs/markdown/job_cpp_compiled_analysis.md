@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "code intelligence"
 status: "current"
 jobs: ["job_cpp_compiled_analysis"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 
 # job_cpp_compiled_analysis — Visual Architecture & Dataflow Dossier
@@ -21,7 +21,7 @@ last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 | **Steps / Tasks** | 9 steps / 9 tasks (max workers: `8`) |
 | **Accepted Inputs** | 18 artifacts (14 required, 4 optional) from 4 upstream producer(s) |
 | **Published Datasets** | 8 datasets (6 indexed, 2 artifact-only) |
-| **Downstream Consumers** | 23 job(s) consume sealed `current/out/` artifacts |
+| **Downstream Consumers** | 24 job(s) consume sealed `current/out/` artifacts |
 | **Retrieval Indexes / MCP** | `analysis`, `build`, `compiled`, `observations` / `coverage`, `find`, `query_dataset_inventory`, `query_precomputed`, `search`, `trace` |
 | **Bound Tools** | Container: None · Internal: None |
 | **Model / Guidance** | None (deterministic / non-LLM) |
@@ -76,7 +76,7 @@ flowchart LR
     DN9["job_final_publication_gate<br/>1 artifact(s)"]:::down
     DN10["job_independent_review_club<br/>7 artifact(s)"]:::down
     DN11["job_inference_security_review<br/>6 artifact(s)"]:::down
-    DN_MORE["+11 more downstream jobs"]:::down
+    DN_MORE["+12 more downstream jobs"]:::down
   end
   UP0 --> ENGINE
   UP1 --> ENGINE
@@ -228,7 +228,7 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W0 | `plan.accepted_cpp_plan` | **DET** | `1` / `application` | _none (entry)_ | In-process / undeclared (`T-147`) · [`job.py#L3749`](../../../src/appsec_review/jobs/job_cpp_compiled_analysis/job.py#L3749) |
+| W0 | `plan.accepted_cpp_plan` | **DET** | `1` / `application` | _none (entry)_ | In-process / undeclared (`T-147`) · [`job.py#L3922`](../../../src/appsec_review/jobs/job_cpp_compiled_analysis/job.py#L3922) |
 
 ### Step 2: `prepare` (1 task)
 
@@ -245,7 +245,7 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W1 | `prepare.projects` | **DET** | `1` / `cpp_build` | `plan.accepted_cpp_plan` | In-process / undeclared (`T-147`) · [`job.py#L3926`](../../../src/appsec_review/jobs/job_cpp_compiled_analysis/job.py#L3926) |
+| W1 | `prepare.projects` | **DET** | `1` / `cpp_build` | `plan.accepted_cpp_plan` | In-process / undeclared (`T-147`) · [`job.py#L4100`](../../../src/appsec_review/jobs/job_cpp_compiled_analysis/job.py#L4100) |
 
 ### Step 3: `catalog` (1 task)
 
@@ -255,6 +255,10 @@ flowchart LR
    normalized database. Relative paths resolve from the accepted command directory; the recipe's
    exact source/build roots map to distinct scratch roots, including nonstandard build layouts.
    A filename suffix is never source admission. Directory plus arguments define command identity.
+   Compiler options the replay tools do not know are dropped and precompiled-header wrappers are
+   replaced; see [compiler options](../../operations/cpp-compiled-analysis.md). The catalog records
+   `dropped_compiler_options`, `left_out_compiler_options` and `build_compilers`, and a dropped option
+   that can set macros or include paths is a named gap.
    The mutable replay database is reconstructed from verified immutable commands on catalog reuse
    and before AST/IR branch reuse or execution; altered staging never becomes new authority.
    Changed immutable bytes or conflicting embedded command context reject before replay.
@@ -270,7 +274,7 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W2 | `catalog.projects` | **DET** | `1` / `cpp_build` | `prepare.projects` | In-process / undeclared (`T-147`) · [`job.py#L4027`](../../../src/appsec_review/jobs/job_cpp_compiled_analysis/job.py#L4027) |
+| W2 | `catalog.projects` | **DET** | `1` / `cpp_build` | `prepare.projects` | In-process / undeclared (`T-147`) · [`job.py#L4213`](../../../src/appsec_review/jobs/job_cpp_compiled_analysis/job.py#L4213) |
 
 ### Step 4: `binary` (1 task)
 
@@ -287,11 +291,13 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W3 | `binary.projects` | **DET** | `1` / `cpp_analysis` | `catalog.projects` | In-process / undeclared (`T-147`) · [`job.py#L4167`](../../../src/appsec_review/jobs/job_cpp_compiled_analysis/job.py#L4167) |
+| W3 | `binary.projects` | **DET** | `1` / `cpp_analysis` | `catalog.projects` | In-process / undeclared (`T-147`) · [`job.py#L4353`](../../../src/appsec_review/jobs/job_cpp_compiled_analysis/job.py#L4353) |
 
 ### Step 5: `compiled` (1 task)
 
-1. For a blocked project publish unavailable branch coverage without tool execution.
+1. For a blocked project publish unavailable branch coverage without tool execution. A Windows build
+   is always blocked here: `Windows build products are available, but Linux compiled analysis cannot
+   replay a Windows build`.
 2. Otherwise build project, build-action, source, compile-unit and output entities. Use explicit
    compile-output and captured link relationships for `COMPILES_TO` and `LINKS_INTO`.
 3. If no exact compile/link relationship resolves, mark shard coverage partial and propagate the
@@ -299,27 +305,32 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W3 | `compiled.projects` | **CONTAINER** | `1` / `cpp_analysis` | `catalog.projects` | In-process / undeclared (`T-147`) · [`job.py#L4167`](../../../src/appsec_review/jobs/job_cpp_compiled_analysis/job.py#L4167) |
+| W3 | `compiled.projects` | **CONTAINER** | `1` / `cpp_analysis` | `catalog.projects` | In-process / undeclared (`T-147`) · [`job.py#L4353`](../../../src/appsec_review/jobs/job_cpp_compiled_analysis/job.py#L4353) |
 
 ### Step 6: `infer` (1 task)
 
-1. For a usable project, invoke single-worker `tool-infer` (`--jobs 1`, `memory="4g"`,
-   `OCAMLRUNPARAM="o=40"`) using the accepted normalized compile database with per-procedure bounds
-   (`--pulse-max-heap 201326592`, `--timeout 60`, `--compaction-if-heap-greater-equal-to-GB 1`). If
-   `infer run` exits before writing `report.json` while `.infer_runstate.json` and `results.db`
+1. For a usable project, run `tool-infer` twice on the accepted normalized compile database, each time
+   with `memory="4g"`, `OCAMLRUNPARAM="o=40"` and `--compaction-if-heap-greater-equal-to-GB 1`:
+   `infer capture --keep-going --jobs 4`, then `infer analyze --jobs 1` with the per-procedure bounds
+   `--pulse-max-heap 201326592` and `--timeout 60`. Both share one time limit of 20 seconds per
+   distinct source file, at least 3,600 and at most 7,200 seconds. Capture may use half of it.
+   When capture is cut off or fails after writing `capture.db`, the captured files are still analyzed.
+   If analysis exits before writing `report.json` while `.infer_runstate.json` and `results.db`
    exist, run fallback `infer report --quiet` to salvage completed procedure observations while
-   preserving the primary failure receipt. Retain execution, compile database, report, bounded logs
-   and `stats.jsonl`.
+   preserving the primary failure receipt. Retain both execution receipts, compile database, report,
+   bounded logs and `stats.jsonl`.
 2. Parse bounded report JSON; preserve timeout/OOM/exit/malformed-report reasons, incomplete
-   per-file progress, and per-procedure `--pulse-max-heap` / `--timeout` / `--pulse-max-cfg-size`
-   bounds as explicit gaps. Compare Infer's logged captured-source count with unique accepted
-   compile sources; missing or unequal counts prevent complete coverage.
+   per-file progress, and procedures stopped by `--pulse-max-heap` or `--timeout` or skipped for the
+   size of their control-flow graph as explicit gaps. A run that stopped early names how many source
+   files were captured and analyzed. Compare the captured-source count, from the log or else from
+   `capture.db`, with unique accepted compile sources; missing or unequal counts prevent complete
+   coverage.
 3. Retain only diagnostics mapping to accepted source hashes, with bounded traces and scanner
    severity/category. Unresolved diagnostic paths are gaps; changed mapped source bytes raises.
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W3 | `infer.projects` | **DET** | `1` / `application` | `catalog.projects` | In-process / undeclared (`T-147`) · [`job.py#L4167`](../../../src/appsec_review/jobs/job_cpp_compiled_analysis/job.py#L4167) |
+| W3 | `infer.projects` | **DET** | `1` / `application` | `catalog.projects` | In-process / undeclared (`T-147`) · [`job.py#L4353`](../../../src/appsec_review/jobs/job_cpp_compiled_analysis/job.py#L4353) |
 
 ### Step 7: `ir` (1 task)
 
@@ -331,6 +342,8 @@ flowchart LR
 3. Parse bounded LLVM IR and publish function/call/control-flow and def-use context with source
    mappings in both modes, using the same debug-aware parser and source CFG replay. Retain
    TU/linkage identities, accepted source hashes and real debug positions, never exact TU line 1.
+   Each IR or source-CFG file is read in its own process, limited to 120 seconds of processor time
+   and 1,200 seconds of wall time. A file that reaches a limit is a gap; the others are still read.
    Instruction-detail bounds retain structural successors, dominance and bounded direct calls;
    omitted detail is named. Name missing/malformed/oversized output and ambiguous cross-unit
    callees; do not invent edges. Seeded mode retains its bounded neighborhood/ledger and
@@ -338,7 +351,7 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W3 | `ir.projects` | **DET** | `1` / `cpp_analysis` | `catalog.projects` | In-process / undeclared (`T-147`) · [`job.py#L4167`](../../../src/appsec_review/jobs/job_cpp_compiled_analysis/job.py#L4167) |
+| W3 | `ir.projects` | **DET** | `1` / `cpp_analysis` | `catalog.projects` | In-process / undeclared (`T-147`) · [`job.py#L4353`](../../../src/appsec_review/jobs/job_cpp_compiled_analysis/job.py#L4353) |
 
 ### Step 8: `ast` (1 task)
 
@@ -346,12 +359,16 @@ flowchart LR
    identity. Full mode clears stale seeded replay state.
 2. Invoke bounded Clang AST replay for selected or full compile units; preserve per-unit failures
    rather than erasing successful siblings. Full mode uses no guessed source-name/namespace filter.
+   The replay container gets 20 seconds per translation unit, at least 1,800 and at most 7,200.
 3. Normalize bounded AST declarations/calls. Full-mode source admission uses accepted paths before
    applying the node-detail limit; both source exclusions and detail truncation are named gaps.
    Missing/malformed output is a failed unit, not an empty valid translation unit. Finalize seeded
    resolution only after parsing and observing the requested linkage. Callable declarations include
-   functions, methods, conversions, constructors and destructors; ABI variants are not rewritten or
-   joined by display name. A failed parse or genuinely absent requested function cannot create a
+   functions, methods, conversions, constructors and destructors, each recorded under the name Clang
+   gives it. Clang's AST names only the complete-object variant of a constructor or destructor
+   (`C1`/`D1`), while the IR often defines only the base or deleting one (`C2`, `D0`/`D2`), so the
+   replay requests, and a seed is resolved by, either spelling of the same mangled signature.
+   Overloads and other classes are never joined by display name. A failed parse or genuinely absent requested function cannot create a
    reusable resolved-seed result. An unobserved function in a unit stopped at the node-detail limit
    instead keeps an `ast_detail_limit` reason and a named gap, without scanning beyond the cutoff.
    That valid bounded partial result is reusable at the same limit; changing the limit invalidates it.
@@ -389,7 +406,7 @@ or skip filename-state advancement: accepted descendants can still use the detai
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W4 | `ast.projects` | **DET** | `1` / `cpp_analysis` | `catalog.projects`, `ir.projects` | In-process / undeclared (`T-147`) · [`job.py#L4167`](../../../src/appsec_review/jobs/job_cpp_compiled_analysis/job.py#L4167) |
+| W4 | `ast.projects` | **DET** | `1` / `cpp_analysis` | `catalog.projects`, `ir.projects` | In-process / undeclared (`T-147`) · [`job.py#L4353`](../../../src/appsec_review/jobs/job_cpp_compiled_analysis/job.py#L4353) |
 
 ### Step 9: `acceptance` (1 task)
 
@@ -407,7 +424,7 @@ or skip filename-state advancement: accepted descendants can still use the detai
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W5 | `acceptance.publish_handoff` | **SEAL** | `1` / `application` | `compiled.projects`, `ast.projects`, `ir.projects`, `infer.projects`, `binary.projects` | In-process / undeclared (`T-147`) · [`job.py#L4237`](../../../src/appsec_review/jobs/job_cpp_compiled_analysis/job.py#L4237) |
+| W5 | `acceptance.publish_handoff` | **SEAL** | `1` / `application` | `compiled.projects`, `ast.projects`, `ir.projects`, `infer.projects`, `binary.projects` | In-process / undeclared (`T-147`) · [`job.py#L4428`](../../../src/appsec_review/jobs/job_cpp_compiled_analysis/job.py#L4428) |
 
 ---
 

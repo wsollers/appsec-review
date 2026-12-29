@@ -252,7 +252,7 @@ def _prepare_fixture(
     boundary = _make_boundary(monkeypatch, run_root, functions_per_component=functions_per_component)
     monkeypatch.setattr("appsec_review.storage.atomic.os.fsync", lambda _fd: None)
     monkeypatch.setattr("appsec_review.observability.events.os.fsync", lambda _fd: None)
-    monkeypatch.setattr(owasp_job, "timed_fsync", lambda _fd: None)
+    monkeypatch.setattr("appsec_review.jobs.job_owasp_control_assessment.sharing.timed_fsync", lambda _fd: None)
 
     app_cfg = _cached_app_cfg()
     base_job_cfg = app_cfg.job("job_owasp_control_assessment")
@@ -576,8 +576,8 @@ def test_w6_dynamic_10_worker_pool_single_leader_and_deterministic_ordering(
     assert len(inv_30["parts"]) == 10
     assert [ob["obligation_id"] for ob in inv_30["proposal"]["results"][0]["obligations"]] == expected_ob_ids
 
-    # 2. Concurrent 4-cell Dagster execution elects 1 validation leader + 1 verification leader
-    # (only 1 resolver open per phase, not 4x) and produces byte-identical artifacts to max_workers=1.
+    # 2. Concurrent 4-cell Dagster execution shares the batches between the cells and elects 1 verification leader
+    # (one resolver per working cell, not per batch) and produces byte-identical artifacts to max_workers=1.
     skewed_counts = (6, 1, 5, 1, 7, 2)
 
     def _run_dagster_cells(sub_name: str, *, workers: int | None, concurrent_cells: bool) -> dict[str, Any]:
@@ -651,7 +651,7 @@ def test_w6_dynamic_10_worker_pool_single_leader_and_deterministic_ordering(
         meta_root = ctx.attempt_root / "metadata"
         assert not list(meta_root.rglob("*.claim"))
         assert not list(meta_root.rglob("*.tmp-*.json"))
-        assert not list(meta_root.rglob("leader.lock"))
+        assert not list(meta_root.rglob("leader*.lock"))
         with sqlite3.connect(ctx.output_file(OWASP_WORKBENCH, "owasp_workbench.sqlite")) as conn:
             sqlite_rows = conn.execute(
                 "SELECT family, shard_id, fingerprint, sha256, record_count FROM owasp_shards ORDER BY family, shard_id"
@@ -667,7 +667,8 @@ def test_w6_dynamic_10_worker_pool_single_leader_and_deterministic_ordering(
     dynamic_par = _run_dagster_cells("dagster_par_10", workers=None, concurrent_cells=True)
     serial_ref = _run_dagster_cells("dagster_ser_1", workers=1, concurrent_cells=False)
 
-    assert dynamic_par["resolver_opens"] <= 3
+    # Each validation cell opens one, the verification leader another, publication the last.
+    assert dynamic_par["resolver_opens"] <= len(owasp_job.CELLS) + 2
     assert dynamic_par["verified_bytes"] == serial_ref["verified_bytes"]
     assert dynamic_par["control_bytes"] == serial_ref["control_bytes"]
     assert dynamic_par["manifest_bytes"] == serial_ref["manifest_bytes"]

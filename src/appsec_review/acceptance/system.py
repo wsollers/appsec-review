@@ -88,15 +88,14 @@ def final_artifact_problems(run_root: Path, schema_root: Path) -> list[Differenc
     result = _json(attempt / "result.json") if attempt else None
     publication = ((result or {}).get("outputs") or {}).get("publication.publish_packages")
     if not isinstance(publication, dict) and attempt is not None:
-        out_pkg_dir = attempt / "out" / "assembled_review_packages"
-        if (out_pkg_dir / "manifest.json").is_file():
-            manifest_doc = _json(out_pkg_dir / "manifest.json")
-            if isinstance(manifest_doc, dict):
-                publication = {
-                    "package_directory": out_pkg_dir.relative_to(run_root).as_posix(),
-                    "content_sha256": manifest_doc.get("content_sha256"),
-                    "artifacts": [],
-                }
+        from appsec_review.review_packages import published_package_directories
+
+        for directory in published_package_directories(attempt):
+            publication = {
+                "package_directory": directory.relative_to(run_root).as_posix(),
+                "content_sha256": directory.name,
+                "artifacts": [],
+            }
     if not isinstance(publication, dict):
         problems.append(_problem(PACKAGE_JOB, "publication", "a published package set", "<absent>"))
     else:
@@ -229,6 +228,14 @@ def _accepted_final_report(run_root: Path, schema_root: Path | None) -> tuple[di
             or any(provenance[key] != gate["review"][key] for key in (
                 "accepted_manifest_sha256", "configuration_sha256", "ledger_head_sha256", "ship_block_policy_sha256"))):
         raise IntegrityError("report provenance is not the currently accepted review and gate")
+    if report_output.get("risk_exceptions"):
+        # The report leaves out what the operator's list accepted: judge it by the same view of the gate.
+        from appsec_review.review.risk_exceptions import ExceptionPolicy, gate_view
+        record = read_bound_json(run_root, report_output["risk_exceptions"]["artifact"])
+        view = gate_view(run_root, gate, ExceptionPolicy.from_view(record["policy"]))
+        if view.record != record:
+            raise IntegrityError("report risk exceptions record differs from its accepted gate")
+        gate = view.gate
     for name, bucket in (("findings", "publishable"), ("verification_backlog", "verification_backlog"),
                          ("withheld", "withheld")):
         expected = [item for item in gate["packages"] if item["bucket"] == bucket]

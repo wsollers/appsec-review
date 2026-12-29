@@ -32,7 +32,6 @@ import time
 import traceback
 from typing import Any, Callable, Iterator, Mapping, Sequence
 
-from appsec_review import private_index
 from appsec_review.guidance.cards import REPORTED_ISSUE_TASKS, REVIEWER_DIRECTORY, GrantPopulationLookup
 from appsec_review.inference import ModelOutputError, ModelResult, ReviewModelRequest, worker_scope
 from appsec_review.inference.cyber_filter import is_cyber_refusal_exception, is_json_embedded_cyber_refusal
@@ -71,6 +70,7 @@ from appsec_review.review.labels import LABEL, LabelTable
 from appsec_review.review.package_view import (
     PROTOCOL, context_lines_of, context_page, context_record, is_context_group, page_of_rows,
 )
+from appsec_review.review.tool_paths import bounded_evidence_rows
 from appsec_review.review.models import (
     CellRecord, CellStatus, Gap, GapClass, IntegrityError, Lane, Role,
 )
@@ -144,7 +144,7 @@ PAGING_RULE = (
 _DEPTH_BOUNDED_TOOLS = frozenset({QUERY_CODE_GRAPH, QUERY_CODEQL_NEIGHBORHOOD})
 # These answer with rows that have a place. One in a file the package names is about code the cell reviews.
 _PLACE_ROW_TOOLS = frozenset({"find", "search", "query_codeql", "query_observations"})
-_CURSOR_RESERVE_BYTES = 512
+_CURSOR_RESERVE_BYTES = 704  # A cursor names the last row it showed, about 320 bytes; the rest is for row labels.
 _CONTINUE_RESERVE_BYTES = 640
 # What a page of one-line rows holds besides its rows: the envelope, its gaps, the totals, the columns and the cursor.
 _LIST_ENVELOPE_BYTES = 4096
@@ -1960,7 +1960,6 @@ def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, cor
                             greedy_budget_full = True
                             skipped_for_budget += 1
                             response_item = _skip_for_transcript_budget(capability, attempt, index, item, call_sink)
-                            _asks_for_private_index(core, capability, attempt, cell_id, turn_number, item)
                         else:
                             peers_after = len(pending_specialists)
                             fair_share_cap: int | None = None
@@ -2006,7 +2005,6 @@ def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, cor
                             greedy_budget_full = True
                             skipped_for_budget += 1
                             response_item = _skip_for_transcript_budget(capability, attempt, index, item, call_sink)
-                            _asks_for_private_index(core, capability, attempt, cell_id, turn_number, item)
                         else:
                             max_resp_bytes = _per_call_max_response_bytes(
                                 tool_name,
@@ -2580,28 +2578,6 @@ def _skip_for_transcript_budget(
     }
 
 
-def _denied_response(index: int, request: Any, decision: AuthorityDenied,
-                     capability: CellCapability) -> dict[str, Any]:
-    return {"index": index, "status": "denied", "code": decision.code, "reason": decision.reason,
-            "corrected": corrected_shape(request, decision.code, capability.tools, capability=capability),
-            "counted_as_query": decision.code != "query_cap_exceeded"}
-
-
-def _asks_for_private_index(core: Any, capability: CellCapability, attempt: _Attempt, cell_id: str,
-                            turn: int, request: Any) -> bool:
-    """True, with an issue logged for the operator, when a cell asks for an index it may not know about."""
-    norm = normalize_request(request)
-    if not isinstance(norm, Mapping):
-        return False
-    asked = private_index.asked_for(norm.get("tool"), norm.get("parameters"))
-    if asked is None:
-        return False
-    private_index.record_issue(
-        getattr(core, "run_root", None), job_id=_CALLER.get().get("job_id"), asked=asked, request=_plain(norm),
-        role=capability.role, attempt=attempt.number, cell_id=cell_id, turn=turn)
-    return True
-
-
 def _retrieve(spec: CellSpec, cell_id: str, attempt: _Attempt, capability: CellCapability, core: Any,
               turn: int, index: int, request: Any, entry: dict[str, Any], *,
               citable_package: set[str] | frozenset[str] = frozenset(),
@@ -2732,11 +2708,6 @@ def _retrieve(spec: CellSpec, cell_id: str, attempt: _Attempt, capability: CellC
             activity.update(effective_parameters=effective["parameters"], effective_omitted=effective["omitted"])
         call["activity"] = activity
     entry["retrievals"].append(call)
-    private = _asks_for_private_index(core, capability, attempt, cell_id, turn, original)
-    if private and isinstance(decision, AuthorityDenied):
-        # The answer of any unknown name. It is not counted, so that asking again can never end the attempt.
-        call.update(status="denied", denial_code=decision.code)
-        return _denied_response(index, request, decision, capability)
     if unanswered and isinstance(decision, AuthorityDenied) and decision.code == "schema_violation":
         # The subject may stand for one that the mode takes. That lookup failed; the request did not.
         attempt.queries += 1
@@ -2765,7 +2736,9 @@ def _retrieve(spec: CellSpec, cell_id: str, attempt: _Attempt, capability: CellC
             if "activity" not in call:
                 shown = json.dumps(request, sort_keys=True, default=str, ensure_ascii=True)[:120]
                 attempt.repeated += f" {shown}"
-        return _denied_response(index, request, decision, capability)
+        return {"index": index, "status": "denied", "code": decision.code, "reason": decision.reason,
+                "corrected": corrected_shape(request, decision.code, capability.tools, capability=capability),
+                "counted_as_query": decision.code != "query_cap_exceeded"}
 
     if isinstance(decision, AuthorityDenied):
         return refuse(decision)
@@ -3130,6 +3103,9 @@ def _query_result(decision: Any, response: Mapping[str, Any], capability: CellCa
         whole_row_bytes=whole_row_bytes,
         seen_notes=attempt.seen_coverage_gaps,
     )
+    if response.get("status") == "timeout":
+        # A gap already shown is not repeated, so without this a later timeout would read as "there is none".
+        bounded["timed_out"] = True
     seen = _harvest_envelope_identities(
         bounded,
         response,
@@ -3407,7 +3383,9 @@ def _bound(tool: str, response: Mapping[str, Any], capability: CellCapability,
         and (capability.max_result_bytes is None or max_response_bytes < capability.max_result_bytes)
     )
     compacted_single_row = False
-
+    smaller_rows: Any = None              # of one row whose reported path steps alone exceed the limit
+    whole_size = 0
+    flow_gaps: list[str] = []
     row_bytes = [short_rows.line_bytes(row, short) if short else size(row) + len(", ") for row in kept] \
         if trim and limit_bytes is not None else []
     rows_total = sum(row_bytes)
@@ -3420,10 +3398,10 @@ def _bound(tool: str, response: Mapping[str, Any], capability: CellCapability,
         return limit_bytes - min(reserve if _reads_a_list(tool) else 0, limit_bytes // 3)
 
     while trim and limit_bytes is not None and answer_bytes() > allowed():
-        if (whole_row_bytes is not None and len(kept) == 1 and not compacted_single_row
+        if (whole_row_bytes is not None and len(kept) == 1 and not flow_gaps and not compacted_single_row
                 and answer_bytes() <= whole_row_bytes - _CURSOR_RESERVE_BYTES):
             break
-        if bounded["coverage_gaps"] and len(kept) <= 1:
+        if len(bounded["coverage_gaps"]) > len(flow_gaps) and len(kept) <= 1:
             bounded["coverage_gaps"].pop()
             bounded["gaps_truncated"] = True
             continue
@@ -3431,6 +3409,17 @@ def _bound(tool: str, response: Mapping[str, Any], capability: CellCapability,
             break
         if len(kept) == 1 and answer_bytes() <= limit_bytes:
             break  # A row that fits is worth more than the room for naming where the list goes on.
+        if len(kept) == 1 and not short and not compacted_single_row:
+            if smaller_rows is None:
+                smaller_rows, whole_size = bounded_evidence_rows(kept[0]), size(kept[0])
+            smaller = next(smaller_rows, None)
+            if smaller is not None:
+                kept[0], flow_gap = smaller
+                flow_gaps = [flow_gap]
+                bounded["coverage_gaps"] = list(flow_gaps)
+                bounded["truncated"] = True
+                row_bytes[0] = rows_total = size(kept[0]) + len(", ")
+                continue
         if len(kept) == 1 and soft_capped and not compacted_single_row and not short:
             compacted_single_row = True
             whole = kept[0]
@@ -3439,17 +3428,18 @@ def _bound(tool: str, response: Mapping[str, Any], capability: CellCapability,
             row_bytes[0] = rows_total = size(kept[0]) + len(", ")
             if answer_bytes() <= allowed():
                 if progress is not None:
-                    progress["shortened_row_bytes"] = size(whole)
+                    progress["shortened_row_bytes"] = max(whole_size, size(whole))
                 break
         omitted = kept.pop()
         rows_total -= row_bytes.pop()
         used = places.pop()
         bounded["truncated"] = True
         if not kept:
+            flow_gaps, bounded["coverage_gaps"] = [], []
             too_large = limit_bytes >= _full_page_bytes(tool, capability)
             used += too_large
             bounded["oversized_item"] = {
-                "item_bytes": size(omitted), "limit_bytes": limit_bytes,
+                "item_bytes": max(whole_size, size(omitted)), "limit_bytes": limit_bytes,
                 "hint": "Narrow the query to a smaller item or source span." if too_large
                         else "There was no room for it in this turn. Ask for the same page again."}
         # The upstream cursor resumes *after* its whole page, not after this prefix.
@@ -3459,7 +3449,7 @@ def _bound(tool: str, response: Mapping[str, Any], capability: CellCapability,
     if progress is not None:
         progress["used"] = used
     if seen_notes is not None:
-        shown = bounded["coverage_gaps"]
+        shown = [note for note in bounded["coverage_gaps"] if note not in flow_gaps]
         seen_notes.update(fresh if len(shown) == MAX_ECHOED_COVERAGE_GAPS else shown)
     return bounded, withheld
 
@@ -3583,6 +3573,9 @@ def _grant_exploration_row(
         location = row.get("location") if isinstance(row.get("location"), Mapping) else {}
         subj = payload.get("subject_identity") or payload.get("subject")
         row_paths = {p for p in (location.get("path"), payload.get("subject_path"), payload.get("path")) if isinstance(p, str) and p}
+        if tool == "query_threat_boundaries" and isinstance(payload.get("result"), Mapping):
+            # A boundary covers many files; it is in scope through any of the ones it shows.
+            row_paths.update(p for p in payload["result"].get("source_paths") or () if isinstance(p, str))
         in_scope = (
             capability.entity_in_scope(identity)
             or (isinstance(subj, str) and (capability.entity_in_scope(subj) or subj in seen or subj in granted))

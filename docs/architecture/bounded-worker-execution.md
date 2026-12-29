@@ -4,7 +4,7 @@ kind: "architecture"
 subsystem: "review inference and guidance"
 status: "current"
 jobs: ["job_inference_security_review"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # Shared bounded model execution
 
@@ -35,6 +35,14 @@ result = execution.call(infer, request, timeout_seconds=profile.timeout_seconds)
 
 The optional context defaults to the current immutable job publication scope. Explicit contexts
 also support bounded `package_id`, `lane`, `batch_id`, `build_unit_id` and `case_id` correlations.
+Before each request the engine applies the shared refusal rule: a request that a Copilot model
+refuses goes unchanged to the next model of `[inference].refusal_fallback_models`, and the receipt
+records which model answered ([rules](../operations/model-profiles.md#when-a-copilot-model-refuses)).
+A finished call also counts as progress for the stall clock of its stage
+([`stall.py`](../../src/appsec_review/stall.py)). That clock ends a stage only when nothing in it
+has finished for the configured time ([shared time limits](../operations/job-tuning.md#shared-timeouts));
+it stands still while the provider itself refuses calls.
+
 A legacy `ModelRequest` adapter can pass its exact bundle pin as `guidance_sha256`; otherwise the
 summary's valid `guidance_bundle_sha256`, or a digest of the exact guidance content, identifies
 the guidance. No free-form correlation dictionary reaches general telemetry.
@@ -56,42 +64,6 @@ Cancellation is cooperative. A synchronous arbitrary Python callback cannot safe
 by abandoning a thread. The `Infer` contract requires a transport to honor the supplied timeout,
 finish or positively diagnose cleanup, and never return a success while cleanup is unconfirmed.
 Provider implementations, rather than an extra runtime supervisor, own process/SDK cancellation.
-
-## Fixed text in the system part of a request
-
-Copilot caches the system text across sessions, but never the start of a message. A worker that sends the
-same long text with every question should therefore use `FixedTextRequest` (`inference/request.py`) in place
-of `ModelRequest`. It takes one more value, the name of a listed text:
-
-```python
-FixedTextRequest(role="lean_proof_writer", fixed_text_name="lean-proof-writer", ...)
-```
-
-The list is `pipeline/guidance/fixed-texts.json`: for each name, the only role that may use it and its files
-in order. `guidance/fixed_text.py` reads them whole when the request is built. A request can't supply text
-of its own, so target code, claims and model answers have no way in. Only files under
-`pipeline/prompt-fragments`, `pipeline/skills` and `src/appsec_review` are accepted, without links or `..`, and
-a runtime skill only if it is registered for the job of that role's worker.
-
-| Provider | Where the text goes |
-|---|---|
-| `copilot-sdk` | `system_message` in `append` mode |
-| `anthropic-api` | start of `system`, before persona and role (the adapter sets no cache markers) |
-| `claude-cli` | start of the message, because the CLI gets only a message |
-
-The text and the path and SHA-256 of every file are part of the request. Its digest, recording, replay and
-byte limit include them, saved wire prompts contain the text, and a copy made with `replace()`, such as a
-request to a fallback model, loads the same text again. Requests of the other two classes don't change.
-
-Measured with `claude-opus-5.6` and the 140,913 characters of `lean-proof-writer`, in two separate processes
-one after the other: the first call wrote 68,011 of its 69,371 input tokens to the cache, the second read
-68,416 and wrote 951. Calls that start at the same time weren't measured. Each may write the text itself, so
-let one call finish before starting several in parallel.
-
-A `ModelAgent` (`lean/asking.py`) with a `fixed_text_name` sends such requests. It leaves out of the message each
-section of its guidance bundle that the fixed text has word for word, but never the task. The bundle in the run still
-pins all of them. Leaving out other parts of the question that the fixed text has, and asking the first one alone, is
-up to the job. The [proof writer](../operations/job_lean_determination.md#model-usage) does both.
 
 ## Failure and usage contracts
 
@@ -127,9 +99,10 @@ erase the overrun, increase a budget or turn every failed execution into a usabl
 
 ## Run budget admission and settlement
 
-The inference-review job opens `JobBudget.for_run(run_root, limits)`, not a fresh counter file
-per runtime attempt. Its canonical ledger is
-`data/jobs/job_inference_security_review/budget/budget.json`.
+The inference-review job opens a `JobBudget` in its own attempt directory (`budget/budget.json`), so a
+new attempt of the job starts with a new ledger. `JobBudget.for_run`, which keeps one ledger for the
+whole run and imports those of earlier attempts, exists but no job calls it now. As shipped the
+job has no total time limit (`timeout_seconds = 0`), only the stall limit `stage_stall_seconds`.
 
 ```python
 reservation = budget.reserve_call(
@@ -156,8 +129,7 @@ named budget gaps rather than looking clean.
 
 An exhausted budget does not forbid revalidating an existing immutable receipt. Already-selected
 team work can reconstruct prior claims in a no-new-calls context; it cannot use that path to
-bypass fresh team or call admission. This preserves completed findings across an interrupted
-attempt without resetting the cumulative budget.
+bypass fresh team or call admission.
 
 `reconcile_owner(owner_id, cessation_evidence=..., dispatched=True)` handles positively stopped
 abandoned ownership. Age alone never reclaims it. The evidence string must identify immutable
@@ -167,8 +139,7 @@ remaining reservation for that owner was never dispatched.
 
 ## Active timing and compatibility
 
-New review-job budgets select `new_timing_mode="active_v2"`. Other callers of `for_run` retain
-the explicit default `wall_clock_v1`. Existing or imported wall-clock budgets never silently
+New review-job budgets select `active_v2`; the default for other callers is `wall_clock_v1`. Existing or imported wall-clock budgets never silently
 switch semantics.
 
 `resume_execution(owner_id)` opens an active owner; `pause_execution(owner_id,
@@ -181,22 +152,22 @@ retrieval and backoff. Normal completion/reuse closes that interval against the 
 cell receipt. Time between such intervals, including a repair pause, is excluded. An interrupted
 or integrity-failed invocation remains conservatively open until its lifecycle owner establishes
 cessation and reconciles it. This is budget accounting, not a replacement runtime state machine.
-Spend and all earlier receipts remain cumulative through pause/resume.
+Spend and all earlier receipts of one ledger remain cumulative through pause/resume.
 
-Budget v1 imports retain their original counters and wall-clock origin. Previous attempt-local
+Budget v1 imports (through `for_run`) retain their original counters and wall-clock origin. Previous attempt-local
 ledgers are imported once with pinned identities; ambiguous or changed historical inputs fail
 explicitly. Historical usage quality is `legacy_unverified`, since old zero-filled counters
 cannot prove complete billed usage. The snapshot exposes selected elapsed time, cumulative
 active time, active owners, live reservations and reserved amounts separately.
 
-Review-cell executor `/3` fingerprints the changed mechanics, so older semantic behavior is not
+Review-cell executor `/4` fingerprints the changed mechanics, so older semantic behavior is not
 silently reused. Old cell receipt bytes are never rewritten. The blue-only memo remains a
 revalidated pointer to immutable same-run results; verifiers and judges do not share that memo.
 Garnet outages remain optional-cache misses with visible diagnostics.
 
 ## Recording, replay and telemetry
 
-Recording v2 stores closed, bounded error envelopes instead of recreating arbitrary exception
+Recording v3 stores closed, bounded error envelopes instead of recreating arbitrary exception
 classes. It preserves timeout/cancellation/provider/schema/contract semantics and safe bounded
 diagnostics. No replay path imports an exception class named by a recording or executes a
 recorded command. Legacy v1 successful responses remain readable; legacy v1 errors are explicitly
@@ -235,11 +206,23 @@ A value the provider doesn't report is `null`, never an estimate: `reasoning_tok
 as soon as one reply lacks it, and `parts` is `null` if the call failed before its last reply. The direct
 Anthropic and Claude CLI adapters don't fill `model_answer`.
 
-Recordings use `<job>/<request-key>.<sequence>.json`; repeated identical calls reserve their
-ordinal at admission, not completion. On an in-place repair re-run in `record` mode, an existing
-same-run recording with a `result` is replayed instead of calling the live provider again, while an
-existing `error` envelope is skipped so the repaired attempt retries live and appends at the next
-sequence slot. Request canonicalization accepts integer values in `-(2**63) <= n < 2**64` so
+`APPSEC_REVIEW_MODEL_RECORDING` selects the mode. Without a value nothing is recorded or reused.
+
+| Mode | What it does |
+| --- | --- |
+| `reuse` | Records each answer with the hash of its request. A restarted attempt of the same run, job and unit gets a recorded answer when the request is exactly the same, without a provider call. |
+| `renew` | Records too, but uses no answer of an earlier attempt, now or later. |
+| `record` | Like `reuse`, and also keeps the full request for a replay elsewhere. |
+| `replay` | Never calls a provider; reads `APPSEC_REVIEW_MODEL_REPLAY_DIR` and fails on a mismatch. |
+
+Refusals, timeouts, provider failures, answers over a limit and answers changed by secret redaction are
+never reused. An invalid answer is reused only as a step of its conversation: the job validates and
+rejects it again. A recording fault never fails a model call. See
+[reusing paid answers](../operations/recovery-repair.md#reusing-paid-answers-after-a-restart).
+
+Under `data/inference-recordings/`, `record` files are `<job>/<request-key>.<sequence>.json`; `reuse` and
+`renew` files are one folder deeper, under the first two hex digits of the key. Repeated identical calls
+reserve their ordinal at admission, not completion. Request canonicalization accepts integer values in `-(2**63) <= n < 2**64` so
 unsigned 64-bit debug-symbol addresses serialize cleanly. Copy `recording-root.json` **with** the
 job directories when replaying elsewhere. Malformed envelopes, mismatched roots/requests and replay
 misses are explicit integrity failures, never an invitation to call a live provider.

@@ -38,7 +38,7 @@ def accepted(monkeypatch, tmp_path):
             files.append(SourceFile(path, identity, (languages or {}).get(path, "Python")))
         for number, (path, first, last) in enumerate(hints):
             original = next(row for row in rows if row["location"]["path"] == path)
-            rows.append({**deepcopy(original), "identity": f"hint-{number}", "kind": "symbol",
+            rows.append({**deepcopy(original), "identity": f"hint-{number}", "kind": "sink_site",
                          "index": "analysis", "location": {
                              **original["location"], "start_line": first, "end_line": last}})
         entities["component"] = {"identity": "component", "kind": "component",
@@ -52,12 +52,13 @@ def accepted(monkeypatch, tmp_path):
                         "producer": {"job": "job_target_catalog"}}
                        for name in ("source", "analysis", "components")) + tuple(extra_shards)
 
-        def indexed(shards, *, kinds=(), limit):
+        def indexed(shards, *, kinds=(), limit=None, paths=None):
             # The real store yields shards in (name, shard_id) order, rows by identity (indexing/store.py).
             allowed = {(item["name"], str(item.get("shard_id", "default"))) for item in shards}
             selected = [row for row in rows
                         if (row["index"], str(row.get("shard_id", "default"))) in allowed
-                        and (not kinds or row["kind"] in kinds)]
+                        and (not kinds or row["kind"] in kinds)
+                        and (paths is None or (row["location"] or {}).get("path") in paths)]
             selected.sort(key=lambda row: (row["index"], str(row.get("shard_id", "default")), row["identity"]))
             return iter(selected[:limit])
 

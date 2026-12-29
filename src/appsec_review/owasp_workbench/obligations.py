@@ -18,16 +18,37 @@ from __future__ import annotations
 
 import ast
 from dataclasses import asdict, dataclass
+from functools import lru_cache
+import json
 from pathlib import PurePosixPath
 import textwrap
 from typing import Any, Mapping, Sequence
 
-from . import c_subjects
+from . import c_subjects, session_code
 from .c_procedures import C_PROCEDURE_FIELDS
+from .preprocessor import compiled_definitions, without_lines
 from .standards import digest
 
 
-VERSION = "owasp-proof-obligations/3"
+VERSION = "owasp-proof-obligations/4"
+LOCAL, CALLERS = "local", "callers"
+# Controls whose question the named code can settle alone. Every other control needs what runs around that code.
+_LOCAL_CONTROLS = frozenset({
+    "V1.2.4", "V1.2.5", "V1.3.10", "V1.4.1", "V1.4.2", "V1.4.3", "V16.2.1", "V16.2.5", "V16.3.4", "V16.4.1",
+})
+CALLER_RULES = {
+    LOCAL: "The named code decides the question if the answer is the same whatever its callers pass or hold. "
+           "Example: the length of a copy is the size of its own destination array. The prerequisites and criteria "
+           "about callers are then met, and a missing caller is no reason for cannot_verify. Callers are needed only "
+           "if the answer depends on a value, size, object lifetime, lock or check that they supply. Name it, and "
+           "ask for the caller's source while reads remain.",
+    CALLERS: "The answer depends on who reaches the named code and which checks run before it, so resolve its "
+             "callers. Without them, satisfied is possible only if the named code itself makes the deciding check, "
+             "before the effect and on facts that the other party cannot choose. not_satisfied is possible only if "
+             "the evidence shows that no earlier check exists.",
+}
+# A server has a handler for each operation it offers, and each one needs its own access check.
+_REQUEST_SUBJECT_FACTOR = 4
 _ASVS_COMMIT = "5cf9b032440be53ce345ab3c130fda46ba1ce7a2"
 _MASVS_COMMIT = "8e133d09f4140518ed04cc254b18be9ff4990ffc"
 _STATIC_LIMITS = (
@@ -36,7 +57,7 @@ _STATIC_LIMITS = (
     "unseen alternate paths, component-wide safety or certification.",
     "Only the named site and its resolved context are in scope; unknown coverage is not clean.",
     "A complete source subject is not complete prerequisite evidence: external policy, guards, "
-    "callers and alternate paths must still be resolved.",
+    "callers and alternate paths must still be resolved where the answer depends on them.",
 )
 
 
@@ -68,8 +89,8 @@ class Procedure:
 _UNKNOWN = (
     "Missing, truncated, redacted, ambiguous, declaration-only or non-resolving evidence cannot "
     "establish a decisive outcome.",
-    "Unresolved prerequisites, effective controls or materially relevant alternate paths require "
-    "cannot_verify, not an assumption of compliance or a failure inferred from absence.",
+    "An unresolved prerequisite, effective control or alternate path requires cannot_verify only if it could "
+    "change the answer: name it and what depends on it. Never assume compliance or infer a failure from absence.",
 )
 _AUTH_PREREQUISITES = (
     "Resolve the named route, its implemented operation and the consumers allowed to invoke it.",
@@ -257,11 +278,11 @@ if len({(rule.family, rule.version, rule.control, rule.language) for rule in PRO
     raise AssertionError("one reviewed procedure per control and language")
 
 
-def procedure_for(control: Mapping[str, Any], *, languages: Sequence[str] | None = None) -> Procedure | None:
-    """The reviewed procedure for a control; ``languages`` restricts static procedures to those recognisers.
+def procedures_for(control: Mapping[str, Any], *, languages: Sequence[str] | None = None) -> tuple[Procedure, ...]:
+    """The reviewed procedures for a control; ``languages`` restricts static procedures to those recognisers.
 
     A control has at most one static procedure per language. With ``languages`` None every language is
-    admitted and the match must still be unique. Runtime procedures are never filtered by language.
+    admitted. Runtime procedures are never filtered by language.
     """
     family = control.get("family", control.get("standard"))
     native = control.get("id", control.get("control_id"))
@@ -269,8 +290,15 @@ def procedure_for(control: Mapping[str, Any], *, languages: Sequence[str] | None
                == (family, control.get("version"), native)
                and ("text" not in control or control["text"] == rule.control_text)
                and (languages is None or rule.evidence_mode != "static_source" or rule.language in languages)]
+    return tuple(matches)
+
+
+def procedure_for(control: Mapping[str, Any], *, languages: Sequence[str] | None = None) -> Procedure | None:
+    """The one reviewed procedure for a control. With ``languages`` None the match must still be unique."""
+    matches = procedures_for(control, languages=languages)
     if len(matches) > 1:
-        raise ValueError(f"control {native} has procedures for several languages; name the component languages")
+        raise ValueError(f"control {matches[0].control} has procedures for several languages; "
+                         "name the component languages")
     return matches[0] if matches else None
 
 
@@ -370,8 +398,7 @@ def _sites(rule: Procedure, evidence: Mapping[str, Any]) -> tuple[list[dict[str,
             or not 1 <= span[0] <= span[1]
             or any(not ref.get(key) for key in ("run_id", "target_snapshot", "component_id", "source_identity"))):
         return [], ["source evidence has incomplete immutable file/span/scope identity"]
-    suffix = PurePosixPath(path.replace("\\", "/")).suffix.lower()
-    language = "python" if suffix == ".py" else c_subjects.LANGUAGE if suffix in c_subjects.SUFFIXES else None
+    language = source_language(path)
     if language is None:
         return [], [f"{path}: reviewed site recognition supports only Python and C/C++ source"]
     if rule.language != language:
@@ -462,6 +489,11 @@ def _sites(rule: Procedure, evidence: Mapping[str, Any]) -> tuple[list[dict[str,
     return result, limitations
 
 
+def source_language(path: str) -> str | None:
+    suffix = PurePosixPath(path.replace("\\", "/")).suffix.lower()
+    return "python" if suffix == ".py" else c_subjects.LANGUAGE if suffix in c_subjects.SUFFIXES else None
+
+
 def _c_sites(rule: Procedure, evidence: Mapping[str, Any], ref: Mapping[str, Any], locator: Mapping[str, Any],
              path: str, span: list[int], sha: str, excerpt: str, limitations: list[str]
              ) -> tuple[list[dict[str, Any]], list[str]]:
@@ -471,12 +503,26 @@ def _c_sites(rule: Procedure, evidence: Mapping[str, Any], ref: Mapping[str, Any
     lines inside it, in absolute file coordinates. Identity binds the procedure, the run/component scope,
     the definition's span and the exact bytes of the definition.
     """
-    scan = c_subjects.scan(excerpt)
+    scan = c_subjects.scan_excerpt(excerpt)
     original_lines = excerpt.splitlines()
+    functions = list(scan.functions)
+    if off := evidence.get("switched_off_lines"):
+        # What is recognised only on lines no reviewed build compiled is no question.
+        compiled = c_subjects.scan_excerpt(without_lines(excerpt, off, span[0])).functions
+        functions = compiled_definitions(functions, compiled, off, span[0])
     result = []
-    for item in scan.functions:
+    for item in functions:
         marked = item.families.get(rule.recognizer)
         if not marked:
+            continue
+        if (rule.recognizer == c_subjects.SESSION_STATE
+                and session_code.CONTROL_PHASE[rule.control] not in item.session_phases):
+            continue
+        if (rule.recognizer == c_subjects.SIGN_IN
+                and not session_code.SIGN_IN_PHASES[rule.control] & item.sign_in_phases):
+            continue
+        apart = c_subjects.APART.get(rule.recognizer)
+        if apart and apart.CONTROL_PHASE[rule.control] not in item.apart_phases[rule.recognizer]:
             continue
         pieces = original_lines[item.first - 1:item.last]
         site_locator = {"kind": "source", "path": path, "file_sha256": sha,
@@ -496,6 +542,8 @@ def _c_sites(rule: Procedure, evidence: Mapping[str, Any], ref: Mapping[str, Any
                        "language": c_subjects.LANGUAGE,
                        "sites": {"recognised_lines": [span[0] + line - 1 for line in marked],
                                  "entry_lines": [span[0] + line - 1 for line in item.entries],
+                                 **({"query_lines": [span[0] + line - 1 for line in item.query_lines]}
+                                    if rule.recognizer == c_subjects.SQL_SINK else {}),
                                  "recogniser": rule.recognizer},
                        **({"source_subject": evidence["source_subject"]}
                           if evidence.get("source_subject") else {})})
@@ -504,15 +552,51 @@ def _c_sites(rule: Procedure, evidence: Mapping[str, Any], ref: Mapping[str, Any
 
 def subjects(rule: Procedure, evidence: Mapping[str, Any]) -> list[str]:
     """Return site-bound IDs only; recognition is not an evidence-acceptance decision."""
+    if rule.evidence_mode != "static_source" or evidence.get("category") != "source":
+        return []
+    excerpt = evidence.get("excerpt")
+    try:
+        stated = json.dumps({key: evidence[key] for key in _SITE_FIELDS if key in evidence})
+        if isinstance(excerpt, str) and isinstance(evidence["reference"]["locator"]["lines"], list):
+            return list(_subject_ids(rule, stated, excerpt))
+    except (KeyError, TypeError, ValueError):
+        pass  # Not plain accepted evidence: ``_sites`` says what is wrong with it.
     return [site["subject_id"] for site in _sites(rule, evidence)[0]]
 
 
+_SITE_FIELDS = ("category", "reference", "limitations", "truncated", "redaction", "switched_off_lines")
+
+
+@lru_cache(maxsize=8192)
+def _subject_ids(rule: Procedure, stated: str, excerpt: str) -> tuple[str, ...]:
+    """The subjects of one record, which every request of its rows asks for again."""
+    return tuple(site["subject_id"] for site in _sites(rule, {**json.loads(stated), "excerpt": excerpt})[0])
+
+
 def instantiate(control: Mapping[str, Any], row: Mapping[str, Any],
-                evidence: Sequence[Mapping[str, Any]], *, max_subjects: int) -> list[dict[str, Any]]:
+                evidence: Sequence[Mapping[str, Any]], *, max_subjects: int,
+                languages: Sequence[str] | None = None,
+                omitted_by_kind: Mapping[str, int] | None = None) -> list[dict[str, Any]]:
+    """One question per recognised subject, plus one gap for what the evidence leaves open.
+
+    Each source is read by the procedure of its own language. ``languages`` are those of the component: the gap
+    names each of them that has a procedure but no subject. ``omitted_by_kind`` says, for each recogniser, how many
+    matching functions the evidence selection found and left out; they count as omitted subjects of this row.
+    """
     if type(max_subjects) is not int or max_subjects < 1:
         raise ValueError("max_subjects must be a positive integer")
-    rule = procedure_for(control)
-    common = {
+    rules = procedures_for(control)
+    by_language = {item.language: item for item in rules}
+
+    def rule_of(item: Mapping[str, Any]) -> Procedure | None:
+        ref = item.get("reference")
+        locator = ref.get("locator") if isinstance(ref, Mapping) else None
+        path = locator.get("path") if isinstance(locator, Mapping) else None
+        return by_language.get(source_language(path)) if isinstance(path, str) else None
+
+    read = {found.language for item in evidence if (found := rule_of(item))} or set(languages or ())
+    rule = next((item for item in rules if item.language in read), rules[0] if rules else None)
+    base = {
         "rule_version": VERSION, "control_identity": row["control_identity"],
         "component_id": row["component_id"], "scope": {
             "run_id": row.get("run_id"), "target_snapshot": row.get("target_id"),
@@ -520,16 +604,19 @@ def instantiate(control: Mapping[str, Any], row: Mapping[str, Any],
         },
         "static_limits": list(_STATIC_LIMITS),
     }
-    if rule is not None:
-        common.update({"procedure": asdict(rule), "invariant": rule.invariant,
-                       "prerequisites": list(rule.prerequisites), "subject_scope": rule.subject_scope,
-                       "criteria": {key: list(getattr(rule, key)) for key in (
-                           "satisfied", "not_satisfied", "cannot_verify")},
-                       "evidence_mode": rule.evidence_mode,
-                       "required_categories": list(rule.required_categories),
-                       "static_limits": [*_STATIC_LIMITS, *rule.static_limits]})
-    else:
-        common.update({"evidence_mode": row["evidence_mode"], "required_categories": []})
+
+    def described(rule: Procedure) -> dict[str, Any]:
+        return {**base, "procedure": asdict(rule), "invariant": rule.invariant,
+                "caller_dependence": LOCAL if rule.control in _LOCAL_CONTROLS else CALLERS,
+                "prerequisites": list(rule.prerequisites), "subject_scope": rule.subject_scope,
+                "criteria": {key: list(getattr(rule, key)) for key in (
+                    "satisfied", "not_satisfied", "cannot_verify")},
+                "evidence_mode": rule.evidence_mode,
+                "required_categories": list(rule.required_categories),
+                "static_limits": [*_STATIC_LIMITS, *rule.static_limits]}
+
+    common = (described(rule) if rule is not None
+              else {**base, "evidence_mode": row["evidence_mode"], "required_categories": []})
 
     def unresolved(suffix: str, reason: str, **extra: Any) -> dict[str, Any]:
         return {**common, "obligation_id": f"{row['row_id']}:{suffix}", "subject_id": None,
@@ -543,6 +630,7 @@ def instantiate(control: Mapping[str, Any], row: Mapping[str, Any],
     if rule.evidence_mode != "static_source":
         return [unresolved("unsupported", "no accepted environment-bound runtime evidence adapter is available")]
     candidates: dict[str, tuple[dict[str, Any], list[str]]] = {}
+    site_rules: dict[str, Procedure] = {}
     gaps = []
     for item in evidence:
         ref = item.get("reference", {})
@@ -555,9 +643,11 @@ def instantiate(control: Mapping[str, Any], row: Mapping[str, Any],
                                          ("component_id", "component_id"))):
             gaps.append("source evidence is outside the row's run/target/component scope")
             continue
-        sites, limitations = _sites(rule, item)
+        item_rule = rule_of(item) or rule
+        sites, limitations = _sites(item_rule, item)
         gaps.extend(limitations)
         for site in sites:
+            site_rules[site["subject_id"]] = item_rule
             if not isinstance(item.get("evidence_id"), str) or not item["evidence_id"]:
                 gaps.append("source site lacks an accepted evidence identity")
                 continue
@@ -570,25 +660,55 @@ def instantiate(control: Mapping[str, Any], row: Mapping[str, Any],
     ordered = sorted(candidates.values(), key=lambda value: (
         value[0]["locator"]["path"], *value[0]["locator"]["lines"],
         *value[0]["locator"]["columns"], value[0]["subject_id"]))
+    # Past the bound, take one site per file in evidence order (review priority) before a file's second.
+    ranked, turns = [], {}
+    for identity, (site, _) in candidates.items():
+        file, taken = turns.get(site["locator"]["path"], (len(turns), 0))
+        turns[site["locator"]["path"]] = (file, taken + 1)
+        ranked.append((taken, file, identity))
+    if any(item.recognizer == c_subjects.REMOTE_REQUEST for item in rules):
+        max_subjects *= _REQUEST_SUBJECT_FACTOR
+    kept = {identity for _, _, identity in sorted(ranked)[:max_subjects]}
     obligations = []
-    for site, evidence_ids in ordered[:max_subjects]:
+    for site, evidence_ids in (value for value in ordered if value[0]["subject_id"] in kept):
         obligations.append({
-            **common, "obligation_id": f"{row['row_id']}:{site['subject_id']}",
+            **described(site_rules[site["subject_id"]]), "obligation_id": f"{row['row_id']}:{site['subject_id']}",
             "subject_id": site["subject_id"], "subject": site, "supported": True, "material": True,
             "scope": {**common["scope"], **site["scope"], "source": site["locator"]},
             "evidence_ids": sorted(evidence_ids),
             "insufficient": "Recognition does not decide the outcome. Apply all versioned criteria "
                             "and resolve effective controls and material alternate paths.",
         })
-    omitted = ordered[max_subjects:]
+    omitted = [value for value in ordered if value[0]["subject_id"] not in kept]
     if omitted:
         gaps.append(f"{len(omitted)} subjects omitted by max_subjects_per_control")
+    left_out = sum(int((omitted_by_kind or {}).get(kind, 0)) for kind in {item.recognizer for item in rules})
+    if left_out:
+        noun = "function was" if left_out == 1 else "functions were"
+        gaps.append(f"{left_out} matching {noun} found in the component but omitted by the evidence cap or "
+                    "source limits")
     if not ordered:
-        gaps.append("no resolving subject/evidence for this bounded procedure")
+        gaps.append("not assessed: no function to assess; no resolving subject/evidence for this bounded procedure")
+        if rule.recognizer == c_subjects.SESSION_STATE:
+            action = session_code.PHASE_LABELS[session_code.CONTROL_PHASE[rule.control]]
+            gaps.append(f"no accepted source function or type was recognised as {action} an authenticated session; "
+                        "the control is not assessed and nothing is concluded about it")
+        elif rule.recognizer == c_subjects.SIGN_IN:
+            gaps.append("no accepted source function was recognised as "
+                        f"{session_code.SIGN_IN_LABELS[rule.control]}; the control is not assessed and nothing is "
+                        "concluded about it")
+        elif apart := c_subjects.APART.get(rule.recognizer):
+            action = apart.PHASE_LABELS[apart.CONTROL_PHASE[rule.control]]
+            gaps.append(f"no accepted source function was recognised as {action}; the control is not assessed and "
+                        "nothing is concluded about it")
+    elif len(rules) > 1:
+        found = {item.language for item in site_rules.values()}
+        gaps.extend(f"no resolving {language} subject/evidence for this bounded procedure"
+                    for language in sorted((read | set(languages or ())) & set(by_language) - found))
     if gaps:
         obligations.append(unresolved("coverage", "; ".join(sorted(set(gaps))),
-                                      omitted_subject_count=len(omitted),
+                                      omitted_subject_count=len(omitted) + left_out,
                                       omitted_subject_ids=[site["subject_id"]
                                                            for site, _ in omitted[:max_subjects]],
-                                      omitted_ids_truncated=len(omitted) > max_subjects))
+                                      omitted_ids_truncated=len(omitted) > max_subjects or bool(left_out)))
     return obligations

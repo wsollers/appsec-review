@@ -8,6 +8,8 @@ This module builds what the worker reads from a batch's finding packages: every 
 component context block and proof procedure appears once per request and rows reference them by
 identity. When the request still exceeds the budget it splits the batch down to one row, and a single
 row that does not fit is trimmed tier by tier with a named gap that states the estimate and the limit.
+Source cited by a supported question is never trimmed: a question whose own source does not fit is not
+sent, and its gap says so, while the other questions of the row still go out.
 Nothing here widens the worker's evidence or tools: trimmed material stays reachable only through the
 same bounded expansion by identity the worker already had.
 """
@@ -21,19 +23,29 @@ from typing import Any, Callable, Mapping, Sequence
 from appsec_review.inference.request import ReviewModelRequest, review_prompt
 from appsec_review.storage import canonical_json
 
+from .call_context import keep_links
+from .gap_counts import asked_places, condensed, condensed_reason, with_condensed_gaps
+from .request_code import called_function
+
 REQUEST_RULE = "appsec-review/owasp-request-assembly/2"
 # Package fields that hold batch-shared material and leave the row view.
-_HOISTED = frozenset({"routing_context", "graph_context", "limitations", "retrieval_manifest", "guidance",
-                      "evidence_references", "proof_obligations", "component"})
+MAX_NAMED_FILES = 24  # of a row's expansion identities, the most useful first
+_HOISTED = frozenset({"expansion_identities", "expansion_paths", "near_files", "routing_context", "graph_context", "limitations", "retrieval_manifest", "guidance",
+                      "evidence_references", "proof_obligations", "component", "looked_up"})
+# Per looked-up record the questions it is for, so that a split keeps the record with them.
+SLICED_WITH = "looked_up"
 _ROW_COMPONENT_KEYS = ("target_id", "project_id", "component_id")
 _SHARED_COMPONENT_KEYS = ("roles", "evidence")
 # Obligation fields that repeat the control's proof procedure verbatim on every obligation of a row.
-_PROCEDURE_KEYS = ("rule_version", "control_identity", "component_id", "procedure", "invariant", "prerequisites",
+_PROCEDURE_KEYS = ("rule_version", "control_identity", "component_id", "procedure", "invariant",
+                   "caller_dependence", "prerequisites",
                    "subject_scope", "criteria", "evidence_mode", "required_categories", "static_limits",
                    "insufficient")
-TRIM_TIERS = ("graph_context", "routing_context", "limitations", "uncited_evidence", "excerpts")
+TRIM_TIERS = ("graph_context", "routing_context", "limitations", "looked_up_source", "distant_evidence",
+              "uncited_evidence")
 READING_RULE = ("Each row cites its evidence by evidence_ids into `evidence`; its component context is under "
                 "`components`; the fields of a row's `procedure` apply to every one of its proof_obligations. "
+                "`expansion_paths` names the files of a row's expansion_identities, nearest to its questions first. "
                 "`trimmed` names material omitted for the input budget; it stays reachable only through the "
                 "retrieve action by identity.")
 
@@ -51,6 +63,14 @@ def estimate_tokens(value: Any) -> int:
     return 256 + (size * 115 + 279) // 280
 
 
+def without_location(manifest: Any) -> Any:
+    """A manifest reference by content alone: its path names the attempt that holds the copy, so it
+    would make the same question a new one in every attempt."""
+    if isinstance(manifest, Mapping) and manifest.get("sha256"):
+        return {name: value for name, value in manifest.items() if name != "path"}
+    return manifest
+
+
 def _common(values: Sequence[Sequence[str]]) -> list[str]:
     if not values:
         return []
@@ -58,6 +78,20 @@ def _common(values: Sequence[Sequence[str]]) -> list[str]:
     for item in values[1:]:
         shared &= set(item)
     return sorted(shared)
+
+
+def reading_order(package: Mapping[str, Any]) -> list[str]:
+    """The files a package may read: those of its questions, those around them, those of its context, the rest."""
+    listed = package.get("expansion_identities", ())
+    cited = {identity for item in package.get("proof_obligations", ()) for identity in item.get("evidence_ids", ())}
+    first, last = [], []
+    for record in package.get("evidence_references", ()):
+        identity = (record.get("reference") or {}).get("source_identity")
+        (first if record.get("evidence_id") in cited else last).append(identity)
+    near = [identity for primary, files in package.get("near_files", {}).items() if primary in cited
+            for identity in files]
+    known = set(listed)
+    return list(dict.fromkeys([*(item for item in (*first, *near, *last) if item in known), *listed]))
 
 
 def assemble(packages: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
@@ -73,6 +107,8 @@ def assemble(packages: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
         cid: _common([tuple(str(item) for item in pkg.get("limitations", ())) for pkg in group])
         for cid, group in packages_by_cid.items()
     }
+    asked = asked_places(packages)
+    paths: dict[str, str] = {}
 
     def _merge_component_records(group: Sequence[Mapping[str, Any]], field_name: str) -> list[Any]:
         seen: set[bytes] = set()
@@ -94,9 +130,9 @@ def assemble(packages: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
                 **{key: component[key] for key in _SHARED_COMPONENT_KEYS if key in component},
                 "routing_context": _merge_component_records(group, "routing_context"),
                 "graph_context": _merge_component_records(group, "graph_context"),
-                "limitations": limitations_by_cid[cid],
+                "limitations": condensed(limitations_by_cid[cid], asked, prefix=f"{cid}: "),
             }
-        manifest = package.get("retrieval_manifest")
+        manifest = without_location(package.get("retrieval_manifest"))
         if manifest is not None and manifest not in manifests:
             manifests.append(manifest)
         evidence_ids: list[str] = []
@@ -105,7 +141,8 @@ def assemble(packages: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
             if not isinstance(identity, str) or not identity:
                 # Accepted records carry evidence_id; a record without one is keyed by its own content.
                 identity = "content:" + hashlib.sha256(canonical_json(record)).hexdigest()
-            evidence.setdefault(identity, record)
+            if identity not in evidence:
+                evidence[identity] = with_condensed_gaps(record, asked)
             if identity not in evidence_ids:
                 evidence_ids.append(identity)
         obligations = list(package.get("proof_obligations", ()))
@@ -114,20 +151,30 @@ def assemble(packages: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
             encoded = {canonical_json(item[key]) for item in obligations if key in item}
             if obligations and len(encoded) == 1 and all(key in item for item in obligations):
                 procedure[key] = obligations[0][key]
+        files = reading_order(package)
+        named = {**{record["reference"]["source_identity"]: record["reference"]["locator"]["path"]
+                    for record in package.get("evidence_references", ())
+                    if ((record.get("reference") or {}).get("locator") or {}).get("path")
+                    and record["reference"].get("source_identity")}, **package.get("expansion_paths", {})}
+        paths.update({item: named[item] for item in files[:MAX_NAMED_FILES] if item in named})
         rows.append({
             **{key: value for key, value in package.items() if key not in _HOISTED},
+            **({"expansion_identities": files} if "expansion_identities" in package else {}),
             "component": {key: component[key] for key in _ROW_COMPONENT_KEYS if key in component},
             "evidence_ids": evidence_ids,
             "procedure": procedure,
-            "proof_obligations": [{key: value for key, value in item.items() if key not in procedure}
-                                  for item in obligations],
-            "limitations": [item for item in package.get("limitations", ())
-                            if str(item) not in limitations_by_cid[cid]],
+            "proof_obligations": [
+                {key: condensed_reason(value, asked) if key == "reason" and isinstance(value, str) else value
+                 for key, value in item.items() if key not in procedure} for item in obligations],
+            "limitations": condensed([item for item in package.get("limitations", ())
+                                      if str(item) not in limitations_by_cid[cid]], asked, prefix=f"{cid}: "),
         })
     view: dict[str, Any] = {
         "rule": REQUEST_RULE, "reading_rule": READING_RULE,
         "evidence": evidence, "components": components, "packages": rows,
     }
+    if paths:
+        view["expansion_paths"] = paths
     if manifests:
         view["retrieval_manifest"] = manifests[0] if len(manifests) == 1 else manifests
     return view
@@ -164,31 +211,31 @@ def _apply(view: dict[str, Any], tier: str) -> dict[str, Any] | None:
         for item in view["components"].values():
             item["limitations"] = []
         return {"component_limitations_omitted": count}
-    if tier == "uncited_evidence":
+    if tier in {"looked_up_source", "distant_evidence", "uncited_evidence"}:
         cited = _cited(view)
-        omitted = sorted(identity for identity in view["evidence"] if identity not in cited)
+        kept = {link["evidence_id"] for row in view["packages"] for link in row.get("call_context", {}).get("links", ())
+                if link["relation"] == "caller" or called_function(str((view["evidence"].get(link["evidence_id"], {}).get(
+                    "source_subject") or {}).get("name", ""))) == 0}
+        chosen = {"looked_up_source": lambda identity, record: record.get("looked_up"),
+                  # The callers and the called checks that the code graph linked are the last context to go.
+                  "distant_evidence": lambda identity, record: identity not in kept,
+                  "uncited_evidence": lambda identity, record: True}[tier]
+        omitted = sorted(identity for identity, record in view["evidence"].items()
+                         if identity not in cited and chosen(identity, record))
         if not omitted:
             return None
+        cited = set(view["evidence"]) - set(omitted)
         for identity in omitted:
             del view["evidence"][identity]
         for row in view["packages"]:
             row["evidence_ids"] = [identity for identity in row["evidence_ids"] if identity in cited]
-        return {"uncited_evidence_records_omitted": len(omitted)}
-    if tier == "excerpts":
-        count = 0
-        for identity, record in list(view["evidence"].items()):
-            if "excerpt" in record:
-                view["evidence"][identity] = {**{key: value for key, value in record.items() if key != "excerpt"},
-                                              "excerpt_omitted": True}
-                count += 1
-        if not count:
-            return None
-        return {"evidence_excerpts_omitted": count, "kept": "typed references and source subjects"}
+        view["packages"] = [keep_links(row, primaries=cited, records=cited) for row in view["packages"]]
+        return {f"{tier}_records_omitted": len(omitted)}
     raise ValueError(f"unknown trim tier: {tier}")
 
 
 def trim(view: Mapping[str, Any], *, estimate: Callable[[Mapping[str, Any]], int], budget: int,
-         before: int) -> tuple[dict[str, Any], list[str], int]:
+         before: int, tiers: Sequence[str] = TRIM_TIERS) -> tuple[dict[str, Any], list[str], int]:
     """Trim a one-row view tier by tier until the request fits; the view, the tiers applied, the estimate."""
     trimmed = {**view, "evidence": dict(view["evidence"]),
                "components": {key: dict(value) for key, value in view["components"].items()},
@@ -196,7 +243,7 @@ def trim(view: Mapping[str, Any], *, estimate: Callable[[Mapping[str, Any]], int
     applied: list[str] = []
     notes: dict[str, Any] = {}
     size = before
-    for tier in TRIM_TIERS:
+    for tier in tiers:
         note = _apply(trimmed, tier)
         if note is None:
             continue
@@ -243,16 +290,40 @@ def _slice_package_obligations(package: Mapping[str, Any],
                     break
                 except (ValueError, KeyError, TypeError):
                     continue
-    refs = [*primary_refs, *prereq_refs]
+    sliced = keep_links(package, primaries=cited, records={record.get("evidence_id") for record in all_refs})
+    chosen = {record.get("evidence_id") for record in (*primary_refs, *prereq_refs)}
+    linked = {link["evidence_id"] for link in sliced.get("call_context", {}).get("links", ())} - chosen
+    questions = {item.get("obligation_id") for item in obligations}
+    looked_up = [item for item in package.get(SLICED_WITH, ()) if questions & set(item["obligation_ids"])]
+    linked |= {item["evidence_id"] for item in looked_up} - chosen
+    refs = [*primary_refs, *prereq_refs, *(record for record in all_refs if record.get("evidence_id") in linked)]
     expansion = sorted(
         set(package.get("expansion_identities", ()))
         | {record["reference"]["source_identity"] for record in all_refs
            if isinstance(record.get("reference"), Mapping) and record["reference"].get("source_identity")}
     )
-    sliced = {**package, "proof_obligations": list(obligations), "evidence_references": refs}
+    sliced.update(proof_obligations=list(obligations), evidence_references=refs)
+    if looked_up:
+        sliced[SLICED_WITH] = looked_up
+    else:
+        sliced.pop(SLICED_WITH, None)
     if expansion:
         sliced["expansion_identities"] = expansion
     return sliced
+
+
+def _not_dispatched(packages: Sequence[Mapping[str, Any]], view: Mapping[str, Any], tiers: Sequence[str], *,
+                    row_id: str, size: int, after: int, budget: int) -> Part:
+    """A part that is accounted for but never sent: its questions cannot travel with their own source."""
+    questions = [str((item.get("subject") or {}).get("name") or item.get("obligation_id"))
+                 for package in packages for item in package.get("proof_obligations", ()) if item.get("supported")]
+    names = ", ".join(tiers) if tiers else "nothing trimmable"
+    gap = (f"input_budget: request estimate {after} tokens exceeds max_input_tokens {budget} after trimming "
+           f"{names} (untrimmed estimate {size}); row not dispatched")
+    if questions:
+        gap = (f"{gap.removesuffix('row not dispatched')}{len(questions)} question(s) not dispatched because the "
+               f"cited source does not fit, so nothing is concluded about: {', '.join(questions)}")
+    return Part(tuple(packages), view, after, False, {row_id: (gap,)})
 
 
 def _split_obligations(package: Mapping[str, Any], *, estimate: Callable[[Mapping[str, Any]], int],
@@ -265,15 +336,11 @@ def _split_obligations(package: Mapping[str, Any], *, estimate: Callable[[Mappin
     row_id = str(package.get("row_id", "row-0"))
     headroom_budget = max(1, budget * 4 // 5)
 
-    def _fit_slice(items: Sequence[Mapping[str, Any]], *, include_unsupported: bool) -> list[Part] | None:
+    def _fit_slice(items: Sequence[Mapping[str, Any]], *, include_unsupported: bool) -> list[Part]:
         if max_supported_obligations is not None and len(items) > max_supported_obligations and len(items) > 1:
             middle = len(items) // 2
             left = _fit_slice(items[:middle], include_unsupported=include_unsupported)
-            if left is None:
-                return None
             right = _fit_slice(items[middle:], include_unsupported=False)
-            if right is None:
-                return None
             return [*left, *right]
         slice_obligations = [*items, *(unsupported if include_unsupported else ())]
         sub_pkg = _slice_package_obligations(package, slice_obligations)
@@ -285,7 +352,7 @@ def _split_obligations(package: Mapping[str, Any], *, estimate: Callable[[Mappin
         sub_trimmed, sub_tiers, sub_after = trim(sub_view, estimate=estimate, budget=target, before=sub_size)
         if "trimmed" in sub_trimmed:
             sub_trimmed["trimmed"]["max_input_tokens"] = budget
-        if sub_after <= target and "excerpts" not in sub_tiers:
+        if sub_after <= target:
             names = ", ".join(sub_tiers) if sub_tiers else "nothing trimmable"
             gap = (f"input_budget: request estimate {sub_size} tokens exceeded max_input_tokens {budget}; trimmed "
                    f"{names} to {sub_after} tokens; omitted material stays reachable only through bounded "
@@ -294,30 +361,25 @@ def _split_obligations(package: Mapping[str, Any], *, estimate: Callable[[Mappin
         if len(items) > 1:
             middle = len(items) // 2
             left = _fit_slice(items[:middle], include_unsupported=include_unsupported)
-            if left is None:
-                return None
             right = _fit_slice(items[middle:], include_unsupported=False)
-            if right is None:
-                return None
             return [*left, *right]
-        if target < budget:
-            sub_trimmed, sub_tiers, sub_after = trim(sub_view, estimate=estimate, budget=budget, before=sub_size)
-        if sub_after <= budget:
-            names = ", ".join(sub_tiers) if sub_tiers else "nothing trimmable"
-            gap = (f"input_budget: request estimate {sub_size} tokens exceeded max_input_tokens {budget}; trimmed "
-                   f"{names} to {sub_after} tokens; omitted material stays reachable only through bounded "
-                   "expansion by identity")
-            return [Part((sub_pkg,), sub_trimmed, sub_after, True, {row_id: (gap,)})]
-        return None
+        return [_not_dispatched((sub_pkg,), sub_trimmed, sub_tiers, row_id=row_id, size=sub_size,
+                                after=sub_after, budget=budget)]
 
     middle = len(supported) // 2
-    left = _fit_slice(supported[:middle], include_unsupported=True)
-    if left is None:
-        return None
-    right = _fit_slice(supported[middle:], include_unsupported=False)
-    if right is None:
-        return None
-    return [*left, *right]
+    parts = [*_fit_slice(supported[:middle], include_unsupported=True),
+             *_fit_slice(supported[middle:], include_unsupported=False)]
+    refused = [part for part in parts if not part.dispatch]
+    if len(refused) < 2:
+        return parts
+    # One counted gap for all of them, with the estimate of the one that came closest to fitting.
+    closest = min(refused, key=lambda part: part.estimate)
+    together = _slice_package_obligations(
+        package, [item for part in refused for item in part.packages[0]["proof_obligations"]])
+    return [*(part for part in parts if part.dispatch),
+            _not_dispatched((together,), closest.view, (closest.view.get("trimmed") or {}).get("tiers", ()),
+                            row_id=row_id, size=estimate(assemble(closest.packages)), after=closest.estimate,
+                            budget=budget)]
 
 
 def plan_parts(packages: Sequence[Mapping[str, Any]], *, estimate: Callable[[Mapping[str, Any]], int],
@@ -365,7 +427,7 @@ def plan_parts(packages: Sequence[Mapping[str, Any]], *, estimate: Callable[[Map
     row_id = str(packages[0].get("row_id", "row-0"))
     trimmed, tiers, after = trim(view, estimate=estimate, budget=budget, before=size)
     headroom_budget = max(1, budget * 4 // 5)
-    if after > headroom_budget or "excerpts" in tiers:
+    if after > headroom_budget:
         split = _split_obligations(packages[0], estimate=estimate, budget=budget,
                                    max_supported_obligations=max_supported_obligations)
         if split is not None:
@@ -376,9 +438,7 @@ def plan_parts(packages: Sequence[Mapping[str, Any]], *, estimate: Callable[[Map
                f"{names} to {after} tokens; omitted material stays reachable only through bounded "
                "expansion by identity")
         return [Part((packages[0],), trimmed, after, True, {row_id: (gap,)})]
-    gap = (f"input_budget: request estimate {after} tokens exceeds max_input_tokens {budget} after trimming "
-           f"{names} (untrimmed estimate {size}); row not dispatched")
-    return [Part((packages[0],), trimmed, after, False, {row_id: (gap,)})]
+    return [_not_dispatched((packages[0],), trimmed, tiers, row_id=row_id, size=size, after=after, budget=budget)]
 
 
 def count_supported_obligations(packages: Sequence[Mapping[str, Any]]) -> int:

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+import os
 import threading
 import time
 from weakref import WeakSet
@@ -11,6 +12,16 @@ from weakref import WeakSet
 _CLOCKS: WeakSet[StallClock] = WeakSet()
 _CLOCKS_LOCK = threading.Lock()
 _refusals = 0
+
+
+def _after_fork() -> None:
+    """A forked child has none of the parent's threads: no stage of its own yet, and nobody to free a lock."""
+    global _CLOCKS, _CLOCKS_LOCK, _refusals
+    _CLOCKS, _CLOCKS_LOCK, _refusals = WeakSet(), threading.Lock(), 0
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_after_fork)
 
 
 class StallClock:

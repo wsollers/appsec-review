@@ -378,9 +378,15 @@ def test_a_run_frozen_without_the_first_check_continues_with_it_and_can_switch_i
     assert any("first_check" in item["path"] and "enabled" in item["path"] for item in changes)
 
     # A run frozen before these existed behaves like their first defaults; only another value is a change.
+    first_check = after["jobs"]["job_inference_security_review"]["settings"]["first_check"]
+    assert first_check["check_admitted"] == "assessed"      # not what a run without it did, so it's a coverage change
+    without = deepcopy(after)
+    del without["jobs"]["job_inference_security_review"]["settings"]["first_check"]["check_admitted"]
+    assert [(item["path"][-1], item["category"]) for item in operational_changes(without, after)] == [
+        ("check_admitted", "coverage")]
     for name, first, value in (("admit_true_but_harmless", True, False), ("admit_not_real", False, True),
-                               ("outage_fallback_model", "", "claude-haiku-5.5")):
-        after["jobs"]["job_inference_security_review"]["settings"]["first_check"][name] = first
+                               ("outage_fallback_model", "", "claude-haiku-5.5"), ("check_admitted", "none", "all")):
+        first_check[name] = first
         earlier, changed = deepcopy(after), deepcopy(after)
         del earlier["jobs"]["job_inference_security_review"]["settings"]["first_check"][name]
         assert operational_changes(earlier, after) == []
@@ -389,6 +395,11 @@ def test_a_run_frozen_without_the_first_check_continues_with_it_and_can_switch_i
             assert ("coverage", name) in {
                 (item["category"], item["path"][-1]) for item in operational_changes(frozen, changed)}
         assert [item["path"][-1] for item in operational_changes(changed, after)] == [name]       # and back
+
+    unknown = deepcopy(after)
+    unknown["jobs"]["job_inference_security_review"]["settings"]["first_check"]["check_admitted"] = "most"
+    with pytest.raises(ValueError):
+        operational_changes(after, unknown)
 
     switched = deepcopy(after)
     model = switched["jobs"]["job_inference_security_review"]["settings"]["models"]["first_check"]
@@ -507,7 +518,7 @@ def test_all_other_new_job_tunables_load_and_validate_ranges():
     assert loaded.job("job_target_analysis_plan").settings["proposal_bounds"]["max_proposals"] == 4096
     assert loaded.job("job_review_package_assembly").settings["max_scopes"] == 5000
     assert loaded.job("job_review_package_assembly").settings["max_entry_points_per_package"] == 200
-    assert loaded.job("job_review_package_assembly").settings["max_findings_per_package"] == 500
+    assert loaded.job("job_review_package_assembly").settings["max_findings_per_package"] == 200
     assert loaded.job("job_review_package_assembly").settings["max_guards_per_package"] == 500
     assert loaded.job("job_document_issue_analysis").settings["max_issue_records"] == 200000
     assert loaded.job("job_artifact_indexing").settings["max_artifacts"] == 100000

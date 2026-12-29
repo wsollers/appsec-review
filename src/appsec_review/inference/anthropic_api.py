@@ -12,9 +12,9 @@ from urllib.parse import quote
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
-from .claude_cli import ModelOutputError, _usage, parse_model_payload
+from .claude_cli import ModelOutputError, parse_model_payload
 from .cyber_filter import build_policy_detail, is_cyber_policy_rejection
-from .request import ModelRequest, ModelResult, ReviewModelRequest, plan_wire, review_user_text
+from .request import ModelRequest, ModelResult, ReviewModelRequest, review_user_text
 from .untrusted_boundary import sanitize_transport_request
 from .errors import ExecutionContractError, ModelTimeout, ProviderError
 from .usage import Usage, reported_cache_write
@@ -38,7 +38,8 @@ def send(request: ModelRequest | ReviewModelRequest, *, timeout_seconds: int,
         # application-mediated transcript are the untrusted user message.
         prompt, system = review_user_text(sanitized), request.guidance_text
     else:
-        system, prompt = plan_wire(sanitized)
+        prompt, system = json.dumps(_plan_prompt(sanitized), sort_keys=True), "\n\n".join(
+            part for part in (request.persona, request.role) if part)
     budget = min(_THINKING_BUDGETS.get(request.reasoning, 2048),
                  max(1024, request.max_output_tokens - 1024))
     body: dict[str, Any] = {
@@ -49,6 +50,11 @@ def send(request: ModelRequest | ReviewModelRequest, *, timeout_seconds: int,
     if system:
         body["system"] = system
     return _post(body, request.schema, key=key, endpoint=endpoint, timeout_seconds=timeout_seconds)
+
+
+def _plan_prompt(request: ModelRequest) -> dict[str, Any]:
+    from .request import plan_prompt
+    return plan_prompt(request, include_persona=False)
 
 
 def _post(body: Mapping[str, Any], schema: str, *, key: str, endpoint: str,
@@ -80,9 +86,6 @@ def _post(body: Mapping[str, Any], schema: str, *, key: str, endpoint: str,
     stop_reason_str = stop_reason[:256] if isinstance(stop_reason, str) and stop_reason else None
     try:
         proposal = parse_model_payload(text, schema)
-        if stop_reason_str == "max_tokens":
-            # The object that parsed may be one the model was still going to correct or replace.
-            raise ModelOutputError("the answer was cut off at the output limit")
     except ModelOutputError as exc:
         failure_class = ("truncated_output" if stop_reason_str == "max_tokens"
                          else "refusal" if stop_reason_str == "refusal"
@@ -93,7 +96,6 @@ def _post(body: Mapping[str, Any], schema: str, *, key: str, endpoint: str,
             rejected_output=text.encode("utf-8")[:131072].decode("utf-8", "ignore"),
             failure_class=failure_class,
             stop_reason=stop_reason_str,
-            usage=_usage(envelope),
         )
         for note in getattr(exc, "__notes__", ()) or ():
             if isinstance(note, str):

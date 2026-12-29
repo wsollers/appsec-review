@@ -1,0 +1,129 @@
+schema = "appsec-review/check-card-release/1"
+release_id = "check-cards-r1"
+cards = [
+  {id = "received-sizes", sha256 = "fc12fb57a60bf5b303c2c27d07769ebec2c4b97589b46ae491b3a7e84015102c"},
+  {id = "integer-arithmetic", sha256 = "f2465d8144a3356a68d2b702cb334fcaeeff83290d0b925b5672c3f0e3a5ab20"},
+  {id = "object-lifetime", sha256 = "9352064c364398326bffb25b54e4b17856d2874532ee6c9740373c36f57528b7"},
+  {id = "memory-protections", sha256 = "3e6fd60146d56ca9ca97283f9e853467f7a2d957bcddca5219b2e849331e516b"},
+  {id = "type-conversion", sha256 = "488cd0b175f73041b0f2984cf23aece519b5012eca2ae4d14ce8c7e8c84bdb6a"},
+  {id = "uninitialised-data", sha256 = "31c3947d34698f924d7dbd295b00133a7025257f5eb6961b93f568a046fe2509"},
+  {id = "shared-state", sha256 = "d27eef6015526ce7acda7001cc47368b6cd078db050c481d0d27e5bf450395a5"},
+  {id = "peer-identity", sha256 = "e6c62e09dcb4846be602ee6177873ffc99ff20337c18b0bcff7063f5738972fc"},
+  {id = "object-access", sha256 = "927eddbd2a47bb45c44138309c6fada06f1ade1b888da0c3202951f610f698c7"},
+  {id = "client-state", sha256 = "094445aa45b80fdbb904a9ed4c19e35714f3eb89bc672c508409395715bdcdf6"},
+  {id = "order-and-replay", sha256 = "d43c105d8dc9635e540e08e6fb9388cc12c3f85f03ddbda79260cbf14f43e9f4"},
+  {id = "command-execution", sha256 = "8c56422c78de00936b2090b9edcc0a83d6e0b82599cd9b362945da939661f72d"},
+  {id = "query-injection", sha256 = "4b99859ffc3105abfd905df8541c637464c50b3c77c166bd1aec2d04fef66e77"},
+  {id = "code-and-templates", sha256 = "77adad2ebb01fa6481fdc8888034da0daf716473df867c0ebc2f2dc0aa702eab"},
+  {id = "format-strings", sha256 = "3e8ba368795eafbec37833d500e6d7064d2f1c9cb7e7f604aa15d9ff5550e90d"},
+  {id = "secrets", sha256 = "98b79d20d9039a2bf0a3518b2d2e182439b0460b7d64fb87b931146c7d87f971"},
+  {id = "log-content", sha256 = "3f670ddb271bbfb9b47e573d97e2f51be16d7c9b0ac246a0ab16aa0b056b02ff"},
+  {id = "failure-handling", sha256 = "d351d59376d54ba0cd8bb30a70a48b405e416dcf769d5678556128fa0e3aec95"},
+  {id = "file-paths", sha256 = "deb078d6e772e35fe0d3de2f0f36d7eb96d9bf02aba8a541cc90036c095ba39d"},
+  {id = "code-loading", sha256 = "c49387d2d89c424ee199170fd2df3cf971d997e5194662ef3c373dc4c804a298"},
+  {id = "received-files", sha256 = "f5c9e14836e6ec6cd1a1de7af78cda69dc323dd099eb2aa19f8a63f5bb437cdd"},
+  {id = "message-parsing", sha256 = "76028b3079e36faaec5304ede9986df99298070306c5ed2cc5d45bbb7f0e4306"},
+  {id = "deserialisation", sha256 = "dc233138b7c3401ac3d0bb741438da17adf86464e6925ee53e1205b52a908880"},
+  {id = "resource-limits", sha256 = "455575f453b9a7c8160deb924af335958846db99c93f395fc8b43932c1064c1b"},
+  {id = "crypto-use", sha256 = "5697c6018f506f382abccfffd6653e7bb681891ec85b6ab77d504eae81399065"},
+  {id = "password-storage", sha256 = "5250e5147f0ac081f8ee9a65971126887a9e04a1576b364a300ddcedfed1a746"},
+  {id = "encrypted-channel", sha256 = "544a49a1e68520c6893b4eabfecef38d0f3793170c4a433de3ac2b936acf500c"},
+  {id = "tokens", sha256 = "d3d0557f14c95921747a967334000dc03ac4e503ea5444788c7579abc75117cd"},
+  {id = "login-service", sha256 = "1fb3b38b43cbd1dbf88b11692c91ca56eed59672ef86b51c50cb2bcb93de80ad"},
+  {id = "login", sha256 = "b75bf3e7bd9bd1e4f29dd837e95f38a82ac77e291ff57ebf473fe1f345ca6c13"},
+  {id = "account-passwords", sha256 = "c9e503521c47fc263c2519d89fcf8262f90eff7bd6cfa752197b8e76f4d3d61b"},
+  {id = "sessions", sha256 = "2fd399475754fe334dc4d50b2386f1c53a73ce442f5602866cb4735969524e71"},
+  {id = "cookies", sha256 = "6417b70c52646f8fd3d9626e00f468cce5fca92e9f80302df66c2aded079b419"},
+  {id = "outbound-requests", sha256 = "705d9139ef57dc4dfc77322acbc10d8732037e66ccd51f0025e3981eff71c9aa"},
+  {id = "output-context", sha256 = "e68fc7e6cf64bad48827e90874bc321f8a54e988ca8f224a165a488dcf1075da"},
+  {id = "browser-rules", sha256 = "57925a0ef983f9191f28e1eb4be70f88e71bcc595e192b085674db31fa4525e7"},
+  {id = "page-rules", sha256 = "690e591b81b237f402020d279ac125294512dc726a8f0da792e406f6051c745a"},
+  {id = "graph-queries", sha256 = "91639213cac6ea502ffae05fb463441f6bc3a523324fe1ce18d9416cae2c003d"},
+  {id = "data-exposure", sha256 = "0e88496c45a79cfca97ed2b7ac451cb87e0068fbb6915c65053c23df51aa3fb7"},
+  {id = "privileges", sha256 = "dda06e7c457e1cfd1303375eba093833b41bacf70eb6e4c2940b349527581e1c"},
+  {id = "exposed-internals", sha256 = "2f605451c5a37a0153b7881fba6c3f691ba34c7fc5c95db5b8cad93537ddce13"},
+  {id = "local-input", sha256 = "5cafdb1f66f8e77c274b145489a0bb8220c593cbea8829161049bcc4b5efc66b"},
+]
+
+[extra_cwes]
+CWE-119 = "Improper Restriction of Operations within the Bounds of a Memory Buffer"
+CWE-120 = "Buffer Copy without Checking Size of Input"
+CWE-121 = "Stack-based Buffer Overflow"
+CWE-122 = "Heap-based Buffer Overflow"
+CWE-125 = "Out-of-bounds Read"
+CWE-131 = "Incorrect Calculation of Buffer Size"
+CWE-191 = "Integer Underflow"
+CWE-321 = "Use of Hard-coded Cryptographic Key"
+CWE-369 = "Divide By Zero"
+CWE-377 = "Insecure Temporary File"
+CWE-400 = "Uncontrolled Resource Consumption"
+CWE-401 = "Missing Release of Memory after Effective Lifetime"
+CWE-404 = "Improper Resource Shutdown or Release"
+CWE-415 = "Double Free"
+CWE-427 = "Uncontrolled Search Path Element"
+CWE-457 = "Use of Uninitialized Variable"
+CWE-476 = "NULL Pointer Dereference"
+CWE-479 = "Signal Handler Use of a Non-reentrant Function"
+CWE-562 = "Return of Stack Variable Address"
+CWE-665 = "Improper Initialization"
+CWE-667 = "Improper Locking"
+CWE-674 = "Uncontrolled Recursion"
+CWE-681 = "Incorrect Conversion between Numeric Types"
+CWE-704 = "Incorrect Type Conversion or Cast"
+CWE-762 = "Mismatched Memory Management Routines"
+CWE-763 = "Release of Invalid Pointer or Reference"
+CWE-789 = "Memory Allocation with Excessive Size Value"
+CWE-824 = "Access of Uninitialized Pointer"
+CWE-825 = "Expired Pointer Dereference"
+CWE-828 = "Signal Handler with Functionality that is not Asynchronous-Safe"
+CWE-835 = "Loop with Unreachable Exit Condition"
+CWE-843 = "Access of Resource Using Incompatible Type"
+CWE-908 = "Use of Uninitialized Resource"
+
+# A control named by an item counts only where one of these facts holds. "lang:" is the language of the place.
+[control_facts]
+"V1.2.4" = [
+  "recognizer:c_sql_execution/1", "recognizer:python_sql_call/1", "interaction:datastore_query", "tag:func:data:sql-query",
+  "tag:func:data:orm", "tag:func:data:nosql-query", "sink:sql_query", "cwe:CWE-89", "cwe:CWE-564", "cwe:CWE-943",
+]
+"V1.2.6" = ["tag:func:data:ldap-query", "sink:ldap_query", "cwe:CWE-90"]
+"V1.2.7" = ["sink:xpath_query", "cwe:CWE-643"]
+"V1.3.8" = ["tag:func:data:ldap-query", "sink:ldap_query"]
+"V1.3.12" = ["tag:func:data:regex"]
+"V1.5.1" = ["tag:func:data:parse-xml", "sink:xml_external_entity"]
+"V3.4.2" = ["tag:func:net:cors", "interaction:http_request_handle"]
+"V4.1.4" = ["tag:func:net:http-route", "tag:surface:entry:http-public", "tag:surface:entry:http-internal"]
+"V4.4.1" = ["tag:func:net:websocket"]
+"V4.4.2" = ["tag:func:net:websocket"]
+"V6.8.1" = ["tag:func:authn:jwt", "tag:func:authn:oauth2-client", "tag:func:authn:oidc", "tag:func:authn:saml", "recognizer:c_login_check/1"]
+"V6.8.2" = ["tag:func:authn:jwt", "tag:func:authn:oidc", "tag:func:authn:saml", "recognizer:c_login_check/1"]
+"V6.8.4" = ["tag:func:authn:jwt", "tag:func:authn:oauth2-client", "tag:func:authn:oidc", "tag:func:authn:saml"]
+"V8.4.1" = ["tag:func:authz:tenant-scope", "tag:surface:boundary:tenant"]
+"V9.1.1" = ["tag:func:authn:jwt", "tag:func:authn:oidc", "tag:func:authn:saml"]
+"V9.1.2" = ["tag:func:authn:jwt", "tag:func:authn:oidc", "tag:func:authn:saml"]
+"V9.1.3" = ["tag:func:authn:jwt", "tag:func:authn:oidc", "tag:func:authn:saml"]
+"V9.2.1" = ["tag:func:authn:jwt", "tag:func:authn:oidc", "tag:func:authn:saml"]
+"V9.2.2" = ["tag:func:authn:jwt", "tag:func:authn:oidc", "tag:func:authn:saml"]
+"V9.2.3" = ["tag:func:authn:jwt", "tag:func:authn:oidc", "tag:func:authn:saml"]
+"V10.1.1" = ["tag:func:authn:oauth2-client", "tag:func:authn:oidc"]
+"V10.1.2" = ["tag:func:authn:oauth2-client", "tag:func:authn:oidc"]
+"V10.2.1" = ["tag:func:authn:oauth2-client", "tag:func:authn:oidc"]
+"V10.3.1" = ["tag:func:authn:jwt", "tag:func:authn:oauth2-client", "tag:func:authn:oidc"]
+"V10.3.3" = ["tag:func:authn:jwt", "tag:func:authn:oauth2-client", "tag:func:authn:oidc"]
+"V10.3.4" = ["tag:func:authn:jwt", "tag:func:authn:oauth2-client", "tag:func:authn:oidc"]
+"V10.5.2" = ["tag:func:authn:oidc"]
+"V10.5.3" = ["tag:func:authn:oidc"]
+"V10.5.4" = ["tag:func:authn:oidc"]
+"V12.1.3" = ["tag:func:authn:mtls-client", "tag:func:net:tls-server"]
+"V12.2.1" = ["tag:func:net:http-client", "tag:func:net:tls-client", "tag:func:net:tls-server"]
+"V13.4.1" = ["tag:func:net:http-route", "tag:surface:entry:http-public", "tag:surface:entry:http-internal"]
+"V13.4.3" = ["tag:func:net:http-route", "tag:surface:entry:http-public", "tag:surface:entry:http-internal"]
+"V13.4.4" = ["tag:func:net:http-route", "tag:surface:entry:http-public", "tag:surface:entry:http-internal"]
+"V13.4.7" = ["tag:func:net:http-route", "tag:surface:entry:http-public", "tag:surface:entry:http-internal"]
+"V15.3.6" = ["lang:javascript", "lang:typescript"]
+"V15.3.7" = ["interaction:http_request_handle"]
+
+[left_out]
+CWE-1059 = "Missing documentation is not a question about a code location."
+CWE-1104 = "Unmaintained components are answered by the dependency jobs, not by reading a code location."
+CWE-1395 = "Vulnerable components are answered by the dependency jobs, not by reading a code location."

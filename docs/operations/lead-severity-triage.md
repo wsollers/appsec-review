@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "review inference and guidance"
 status: "current"
 jobs: ["job_inference_security_review"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # Lead severity triage
 
@@ -46,6 +46,11 @@ Most C++ CERT pages list no CWE. The map names those rules in `unmapped`, their 
 `counts.cert_rules_without_cwe` in the package manifest counts them per rule. The file is pinned by its SHA-256 in
 [`review/cert_weaknesses.py`](../../src/appsec_review/review/cert_weaknesses.py), not in the configuration, so a new
 version of it does not change a frozen run's configuration. Update both together.
+
+The lead also keeps the rule author's own rating of a CERT rule (`external/cert/severity/high`, `medium` or `low`) as
+`rule_author_severity_tag`. It rates the rule, not the finding: the reported and assessed severity, admission and
+ranking don't read it, and the package doesn't show it. Only the first check reads it, as a reason to ask for a
+second opinion before a low rating sets the lead aside.
 
 ### Leads without a triage row
 
@@ -90,7 +95,7 @@ this check.
 The assessed value controls lead ordering and admission only. It does not feed scoring, claim state,
 or ship-block policy. Lane A admission (`lanes.lead_admission`) weighs the two severities under
 `lanes.lead_admission_basis` through
-[`review.packages.severity_admission`](../../src/appsec_review/review/packages.py#L469):
+[`review.packages.severity_admission`](../../src/appsec_review/review/packages.py#L569):
 
 - `either` (default): the lead is admitted when its reported **or** its assessed severity is in the
   policy; the `admission_reasons` name the severity that admitted (`reported_severity`,
@@ -125,7 +130,29 @@ counted and priced under the role `lead_triager`, like the severity turns. It an
 in-scope lead: does the report hold, and how bad is it if it does? Leads excluded from the review scope (tests,
 style rules, vendored code) are never sent. No count limits the queue; it is worked through in batches, KEV-listed
 leads first, then by severity. When [`[vetting] severities`](job-tuning.md#which-issues-are-vetted) holds all five
-levels, no rating can set a lead aside, and only the leads that admission would leave out are asked about.
+levels, no rating can set a lead aside, and only the leads that admission would leave out and those that
+`check_admitted` names are asked about.
+
+The rating can set aside any lead. The answer whether the report holds decides about the leads that admission leaves
+out, and about those of the admitted ones that `check_admitted` names:
+
+| `check_admitted` | Admitted leads whose answer decides, too |
+| --- | --- |
+| `none` | none |
+| `assessed` (shipped) | those with the single reason `assessed_severity` whose scanner reported a known severity outside `lead_admission`. The assessed severity comes from a rule table or a CWE; nobody has looked at the place |
+| `all` | every lead that admission takes |
+
+A KEV-listed lead is never one of them. The answer decides about these leads as about the others, so one of them
+stays out only after a model answered; without a usable answer it goes to the full review. Its row keeps in
+`would_admit` the reasons for which admission would have taken it. A lead that passes has both reasons on record, for
+example `assessed_severity` and `first_check_looks_real`; one that doesn't has none, and the answer as
+`residual_coverage`. `excluded-leads.json` shows the state, the model's reason and `would_admit` beside each lead that
+the check set aside. Such a lead was checked and not taken further; that is neither a full review nor proof that the
+place is safe, and it stays on the hunt menus.
+
+The other sites of a repeated pattern are not asked about. When the check sets all representatives of a group aside,
+the sites share their `residual_coverage`, name a representative in `canonical_lead_id`, and the package manifest
+records a gap with their number.
 
 The model sees the scanner's rule, message, CWE reference and position, and the enclosing function or a window around
 the line. It does not see any severity that a tool reported or that the triage assessed, nor a CVSS score. A lead without source text, and every dependency advisory, comes with its
@@ -150,7 +177,7 @@ leaves it open, a range:
 | `unchecked` | no usable answer, no second answer where "does not look real" needs one, or the source could not be read | admitted with the reason `first_check_unchecked`, and a gap that names the cause |
 | `admitted_rated` | admission takes the lead, and the rating reaches the setting or the lead has another reason than its severity | stays admitted |
 | `admitted_unrated` | admission takes the lead, and there is no usable rating | stays admitted |
-| `admitted_without_check` | admission takes the lead, and all levels are vetted | not sent |
+| `admitted_without_check` | admission takes the lead, all levels are vetted, and `check_admitted` does not name it | not sent |
 
 **The rating decides about packages, not about truth.** A lead set aside keeps its row with score, location, reason
 and cited lines. It is not called false, and the hunt still covers its code. These rules hold for a rating that would
@@ -171,10 +198,10 @@ set a lead aside (`review/issue_scores.py`, shared with the
 - A lead that is admitted because it is KEV-listed (`kev_listed`) or through the exploration reserve
   (`exploration_reserve`) is rated for the record and keeps its admission.
 
-An admitted lead never loses its package because the model doubts the report; only the rating and the reachability step
-can do that.
+An admitted lead that `check_admitted` doesn't name never loses its package because the model doubts the report; only the
+rating and the reachability step can do that.
 
-A lead that admission leaves out and that doesn't look real stays out whatever its rating is. When a tool, the CWE or
+A lead that admission leaves out, or that `check_admitted` names, and that doesn't look real stays out whatever its rating is. When a tool, the CWE or
 the CERT tag says critical or high (for a library vulnerability its CVSS score), that takes the same answer from a
 second conversation, asked like the one about a low rating. The row's `not_real` holds the outcome and the other answer:
 
@@ -245,7 +272,12 @@ Changing any semantic setting invalidates the affected triage fingerprints. Set 
 to restore unassessed `unknown` ordering while retaining an explicit disabled artifact.
 
 The `settings.first_check` table holds the first check's switch, batch size, line bounds, model profile
-(`settings.models.first_check`), the model for an outage and three switches for what the check admits:
+(`settings.models.first_check`), the model for an outage, one switch for the leads that are checked although admission takes them, and three for what
+the check admits:
+
+- `check_admitted` (`assessed` in `appsec-review.toml`): `none`, `assessed` or `all`, as described
+  [above](#first-check-of-every-lead). A configuration without it, as a run frozen before it existed has,
+  means `none`.
 
 - `admit_true_but_harmless` (default `false`): what happens to a lead whose report holds without a visible effect
   when all five levels are vetted. `true` admits it; `false` records it as `true_but_harmless_not_admitted` with the
@@ -260,7 +292,8 @@ The `settings.first_check` table holds the first check's switch, batch size, lin
 
 A profile can override each of them, for example with
 `[jobs.job_inference_security_review.settings.first_check]` and `admit_not_real = true`. The answers don't
-depend on the switches, so changing one asks no model again. A changed vetting setting reuses the answers too; it asks
+depend on the switches, so changing one asks no model again about a lead it already answered; a wider
+`check_admitted` asks only about the added leads. A changed vetting setting reuses the answers too; it asks
 only about the leads that now need a second answer or a cited line. Without the table the check is off, as in runs frozen
 before it existed; a table without a switch means its default. All its settings and the profile's provider, model and
 reasoning are operational: a continued run can switch the check on, change its model or change what it admits.

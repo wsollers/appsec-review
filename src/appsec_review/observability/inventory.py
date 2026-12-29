@@ -246,6 +246,10 @@ def phase(name: str):
     return call.during(name) if call.phase != name else _NO_PHASE
 
 
+def inventory_active() -> bool:
+    return _CURRENT.get() is not None
+
+
 def shard_done() -> None:
     call = _CURRENT.get()
     if call is not None:

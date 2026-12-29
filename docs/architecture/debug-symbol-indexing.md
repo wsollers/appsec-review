@@ -4,7 +4,7 @@ kind: "architecture"
 subsystem: "code intelligence"
 status: "current"
 jobs: ["job_debug_symbol_indexing"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # Build-bound debug-symbol indexing
 
@@ -120,9 +120,9 @@ The recipe catalog supplies approval and runtime policy, not host-observed
 image IDs. Run-aware identity probing uses the same execution plan as decision
 and export validation, including for a job not yet attempted during repair.
 Neither current host pins nor Docker tag resolution can replace frozen inputs.
-The reader identity contract is `appsec-review/offline-debug-symbol-readers/5`, including bounded
-interval lookup, repaired native record associations, streamed DWARF dumps and source paths
-resolved through the accepted compile database's prefix maps. Supplied reader sources, launcher and manifest are
+The reader identity contract is `appsec-review/offline-debug-symbol-readers/7`, including bounded
+interval lookup, repaired native record associations, direct PDB reading without LLVM, streamed DWARF
+dumps and source paths resolved through the accepted compile database's prefix maps. Supplied reader sources, launcher and manifest are
 not hashed as customer evidence. Operators bump `job_debug_symbol_indexing`
 (or its `platform` fallback) when changing those supplied components; an
 undeclared release explicitly disables reuse. Private launcher staging checks
@@ -131,10 +131,11 @@ without publishing platform payloads as evidence or content objects. Artifact
 decisions bind build-image provenance through the accepted language-build handoff.
 Exports use file-backed streams with a kernel file-size bound, a subprocess
 deadline and container resource limits; host stdout capture never buffers the
-LLVM metadata stream. The DWARF reader parses the retained dump one compile unit
+exported metadata stream. The DWARF reader parses the retained dump one compile unit
 at a time and checks its hash while it reads, so `reader.max_dump_bytes` can be far
 larger than `reader.max_output_bytes`, which bounds the parsed records. The PDB
-reader still holds its whole dump, so `reader.max_output_bytes` bounds both there.
+export is bounded the same way: one that holds more than 100,000 records is checked as a whole
+on disk and then indexed in batches of whole modules, so no part of the job holds a whole program.
 The job reads a few artifacts ahead, largest programs first, and frees each one's
 parsed records once no later copy of the same bytes can reuse them. Each normalized fact retains its execution-receipt
 references, and accepted loading revalidates the protected export/receipt hashes.
@@ -259,13 +260,13 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 
 | Exact path relative to this job (unless global) | Base default | Category | Bounds |
 | --- | --- | --- | --- |
-| `settings.max_artifacts` | `128` | coverage | 1..4096 |
+| `settings.max_artifacts` | `50000` | coverage | 1..1000000 |
 | `settings.reader.max_depth` | `128` | coverage | 1..256; cross-field checks apply |
-| `settings.reader.max_input_bytes` | `536870912` | coverage | 1..4294967296; cross-field checks apply |
+| `settings.reader.max_input_bytes` | `4294967296` | coverage | 1..4294967296; cross-field checks apply |
 | `settings.reader.max_dump_bytes` | `2147483648` | coverage | 1..4294967296; cross-field checks apply |
 | `settings.reader.max_output_bytes` | `268435456` | coverage | 1..268435456; cross-field checks apply |
-| `settings.reader.max_records` | `750000` | coverage | 1..1000000; cross-field checks apply |
-| `settings.reader.max_records_total` | `1500000` | coverage | 1..10000000; cross-field checks apply |
+| `settings.reader.max_records` | `1000000` | coverage | 1..1000000; cross-field checks apply |
+| `settings.reader.max_records_total` | `4000000` | coverage | 1..10000000; cross-field checks apply |
 | `settings.reader.timeout_seconds` | `900` | execution | >0..1800 seconds (fractional permitted) |
 
 † The [executing job/parser](../../src/appsec_review/config/debug_symbols.py) remains the bounds authority, including hard maxima, numeric types and cross-field checks; compatibility never widens it. A type-only range in this table is not permission to bypass stricter parser limits.

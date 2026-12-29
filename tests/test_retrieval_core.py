@@ -1644,3 +1644,46 @@ def test_warm_shard_digests_prevents_concurrent_inventory_rehashing_and_detects_
         from appsec_review.retrieval.core import RetrievalIntegrityError
         with pytest.raises(RetrievalIntegrityError, match="integrity mismatch"):
             core.dataset_inventory(names)
+
+
+@pytest.mark.parametrize("query", [
+    {"path": "src/auth.c"}, {"path": "src/auth.c", "kind": "ast_node"}, {"kind": "ast_node"},
+    {"kind": "symbol", "indexes": ["analysis"]},
+], ids=["path", "path-kind", "kind", "kind-index"])
+def test_find_pages_continue_after_the_last_row(tmp_path, monkeypatch, query):
+    runs, _ = _fixture(tmp_path, duplicate_symbol=True)
+    with RetrievalCore(runs, RUN_ID) as core:
+        def keys(response):
+            assert response["status"] == "ok"
+            return [(row["identity"], row["index"], row["shard_id"]) for row in response["results"]]
+
+        whole = keys(core.find(**query, limit=100))
+        assert len(whole) >= 2 and whole == sorted(whole)
+        shards = sum(len(core.indexes[name]) for name in query.get("indexes", core.indexes))
+        read = []
+        entity = core._entity
+        monkeypatch.setattr(core, "_entity", lambda *args, **kwargs: read.append(1) or entity(*args, **kwargs))
+        paged, cursor = [], None
+        for _ in whole:
+            read.clear()
+            page = core.find(**query, limit=1, cursor=cursor)
+            paged += keys(page)
+            assert len(read) <= 3 * shards
+            cursor = page["pagination"]["next_cursor"]
+        assert (paged, cursor) == (whole, None)
+
+
+@pytest.mark.parametrize("text", [
+    "-----BEGIN RSA PRIVATE KEY-----", "aUTHORIZATION : Negotiate abc", "X-Api-Key: abcdefgh",
+    "BEARER abcdefghijklmnop", "ftp://user:pass@host", "sk_" + "live_abcdefghijkl", "sk-" + "a" * 20,
+    "gho_" + "a" * 20, "github_pat_" + "a" * 20, "glpat-" + "a" * 16, "AKIA" + "A" * 16, "ASIA" + "1" * 16,
+    "xoxb-" + "1" * 16, "AIza" + "a" * 35, "npm_" + "a" * 30, "pypi-" + "a" * 32,
+    "eyJ" + "a" * 10 + ".eyJ" + "b" * 10 + "." + "c" * 10,
+    *(f"my_{word}=abcdef" for word in (
+        "password", "PASSWD", "pwd", "api_key", "apikey", "client-secret", "refresh_token",
+        "Private-Key", "secretkey", "access_key", "AccessKey", "connection-string", "ConnectionString")),
+    "acce\u017f\u017fkey=abcdef",  # A long s matches "s" when case is ignored.
+])
+def test_the_quick_look_for_secrets_never_hides_a_match(text: str) -> None:
+    assert sanitize_producer_data(f"x {text} y") == "<redacted>"
+    assert sanitize_producer_data("std::map<int, Item> items; // no value here") != "<redacted>"

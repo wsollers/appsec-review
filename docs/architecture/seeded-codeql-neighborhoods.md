@@ -4,7 +4,7 @@ kind: "architecture"
 subsystem: "code intelligence"
 status: "current"
 jobs: ["job_code_graph_index", "job_codeql_analysis", "job_evidence_collection"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # Seeded CodeQL neighborhoods
 
@@ -55,12 +55,25 @@ small projects.
 | key | default | meaning |
 | --- | --- | --- |
 | `mode` | `"seeded"` | `"seeded"` or `"whole_program"` |
-| `seed_depth` | `3` | n: call-graph steps from each seed function (`0` = the seed functions only) |
+| `seed_depth` | `3` | n: call-graph steps from each seed function (`0` = the seed functions only); the largest depth used, see below |
 | `max_seed_depth` | `8` | hard cap; `seed_depth` above it fails validation |
-| `seed_limit` | `200` | maximum distinct seeds per scope; the overflow is a named gap |
+| `seed_limit` | `400` | maximum distinct seeds per scope; the overflow is a named gap |
 
 `seed_depth`, `seed_limit` and `mode` are part of the export identity, so changing any of them
 re-runs the export. The seed set (sorted `path,start_line,end_line`) is part of it too.
+
+On a large program a few call steps reach most of the code: on one C++ game, 385 seed functions
+had about 8,900 functions within one step and about 390,000 within three. The export therefore
+runs the two report queries first and counts the functions at each step. When `seed_depth` reaches
+more than `EXPORT_MAX_FUNCTIONS` (25,000, in `job.py`), every query runs at the largest depth that
+fits, never below one step, and the export records the gap `seed_depth_reduced` with the number of
+functions left out. If the neighborhood cannot be measured in time, one step is used. Smaller
+programs keep the configured depth and the two measured results.
+
+A seed line inside a C++ template matches every instance of that template, sometimes thousands. If
+one call step is still over the limit, seed lines that match more than `BROAD_SEED_FUNCTIONS` (100,
+in `batch_export.py`) functions are left out and the export records the gap `broad_seeds_left_out`.
+Instances used near another seed stay in the export, because they lie within one call step of it.
 
 ## 4. Seed extraction (`job_codeql_analysis`, before the export action)
 
@@ -75,6 +88,30 @@ re-runs the export. The seed set (sorted `path,start_line,end_line`) is part of 
   Each source also records `origin` (`upstream_observation`, `current_observation` or `structural`),
   `tier` and `entity_kind`. The legacy `observation_id` field holds that entity's resolving identity;
   structural sources are not tool observations merely because that field keeps its old name.
+* Reported flows: a path finding's own location is where the data ends up, so seeding only that
+  location can leave the functions where outside data enters beyond the exported depth, and the
+  export then lists no sources and no paths. For critical and high path findings in this scope's own
+  CodeQL shards, the steps of the first reported flow that lie in the scope are therefore seed
+  candidates too, with tier `flow_step`, in at most half of `seed_limit` (the flow places). All other
+  findings share the remaining places. Only the CodeQL export does this; other seeded producers are
+  unchanged.
+  * Places of one flow: its source, its sink, and each step between that is in another file than, or
+    more than 20 lines from, the places already taken, at most 8 in all and evenly spread when there
+    are more. SARIF does not name the function of a step, so distance stands in for a change of
+    function. A flow gets all its places or none; a location chosen for another flow costs nothing.
+    Seeding the two ends alone is not enough: the paths query stops at every function outside the
+    neighborhood, so at depth 1 two seeds connect only when at most two functions lie between them.
+  * Outside input first: half of the flow places are reserved for flows that start outside the program
+    (network, files, other processes, environment, registry, command line). First-party flows come
+    first, then one flow of every distinct source location before a second flow of any. Without this,
+    severe flows that start inside the program can use every place and leave the export no paths.
+  * The rest by severity: all flows not yet chosen then compete for every flow place still free,
+    first-party first, then by severity, then taking turns between rules. Places the reserved share
+    did not use are therefore not lost. Places left after that go to the other steps of chosen flows.
+  * A flow starts outside when the result message names user or untrusted input or what it was "read
+    by", when the linked source text names an outside channel or a modeled `external` source, when
+    the source step is a known input call or `argv`, or when the rule's CWE tags describe injection
+    and similar input-trust weaknesses. The same test applies to Windows and Linux targets.
 * Structural fallback: CodeQL explicitly enables the shared extractor's structural candidates.
   After observation seeds, remaining slots up to the configured `seed_limit` are filled from
   admitted priority hotspots, Tree-sitter CFG functions and catalog symbols, in that order.
@@ -85,6 +122,8 @@ re-runs the export. The seed set (sorted `path,start_line,end_line`) is part of 
   is `null`, not an invented low/info vulnerability severity. Observation severity ranks and
   structural score/complexity ordering still select the same spans. Every tier selects query
   scope, never confirmed findings or new evidence authority.
+  Structural shards are read only for scopes with fewer observation seeds than `seed_limit`, and only
+  for those scopes' files; a scope that already fills the limit can never use a fallback.
 * Shared preparation: the first export prepares one immutable candidate snapshot inside the
   execution attempt. It performs the admitted observation and structural passes once, retaining
   their actual read receipts; later scope exports combine it with only their own normalized shards.
@@ -101,10 +140,13 @@ re-runs the export. The seed set (sorted `path,start_line,end_line`) is part of 
   project-source graph facts; the same path rule governs seed resolution.
 * Normalization: a seed is the pair of lines `[start_line, end_line]` of the location (a point has
   `start_line == end_line`). Duplicates collapse. Order is deterministic (path, start, end). When
-  more than `seed_limit` distinct seeds exist the highest severity wins; seeds of equal severity are
-  taken one per file in turn, files in path order and lines in ascending order, so the limit trims
-  the busiest files rather than every file late in the alphabet. The dropped count is the gap
-  `seed_limit_exceeded: N of M seeds dropped`.
+  more than `seed_limit` distinct seeds exist, first-party code precedes tests and vendored code,
+  then the highest severity wins. Seeds of equal severity take turns between folders, then files,
+  then lines, so folders that sort first cannot use up the limit. The dropped count is the gap
+  `seed_limit_exceeded: N of M seeds dropped`, and `selection_by_folder` in the ledger lists each
+  folder's candidates and selected seeds. Cppcheck parse failures (such as `unknownMacro`) and
+  `missingReturn` keep their recorded severity but rank after every other finding: they mostly show
+  macros and non-returning calls that Cppcheck could not see.
 * Per-seed ledger status: `resolved` (a function definition contains the lines), `unresolved`
   (the lines lie in no function body: file scope, macro, generated), `file_not_in_database`
   (no scope contains the path), `over_limit`. Only `resolved` seeds seed the neighborhood.
@@ -143,7 +185,9 @@ database card.
 ## 6. Export record and manifest additions
 
 The export manifest (`appsec-review/codeql-graph-export-manifest/1`, extra keys tolerated) gains
-`"scope": {"mode", "depth", "seed_count"}`. The per-scope export record consumed by
+`"scope": {"mode", "depth", "seed_count"}`, where `depth` is the configured one, and, only when the
+export used a smaller depth, `"reduced_depth": {"requested", "used", "function_limit",
+"functions_by_depth", "functions_left_out", "gap"}`. The per-scope export record consumed by
 `job_code_graph_index` gains
 
 ```json
@@ -157,6 +201,9 @@ The export manifest (`appsec-review/codeql-graph-export-manifest/1`, extra keys 
   "gaps": ["..."]
 }
 ```
+
+`depth` in this record is the depth really used, so consumers never look for functions beyond it.
+`requested_depth` is added only when the depth was reduced.
 
 `status_counts` retains its existing keys, but **is not a set of additive finding counts**.
 `resolved`, `unresolved` and `over_limit` describe the selected scope; `file_not_in_database`

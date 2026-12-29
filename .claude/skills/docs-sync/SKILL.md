@@ -62,7 +62,7 @@ fails because `main` has moved on. Noticing staleness is this procedure's job, n
    do not assume either way.
 5. **Check stated counts and lists** against the code and configuration, not against other docs:
    registered jobs (`runtime/registry.py`, `[jobs.*]` tables), the direct and Dagster job topology
-   and run order (`cli.py`, the Dagster adapter), enabled catalog images by kind (tool, base,
+   and run order (`orchestration/topology.py`), enabled catalog images by kind (tool, base,
    buildenv), build profiles, schema identifiers, and any enumerations the docs repeat.
 6. **Correct only what is wrong or missing.** Fix false statements, add behavior the docs omit
    where a reader would otherwise be misled, and remove claims about code that no longer exists.
@@ -72,7 +72,8 @@ fails because `main` has moved on. Noticing staleness is this procedure's job, n
    of the range, not your branch head) and `synced_at` to today's date. If `main` moved while you
    worked, either extend the pass to the new commit or leave `synced_commit` at the one you
    actually checked; never claim a commit you did not read.
-8. **Verify.** Run `tests/test_documentation.py`, `tests/test_skill_separation.py` and
+8. **Verify.** Reread the changed text. Only when the user has asked for tests, run
+   `tests/test_documentation.py`, `tests/test_skill_separation.py` and
    `tests/test_docs_sync.py`, plus the suites for any area whose files you touched, with a unique
    `--basetemp=test/tmp/<session>`.
 9. **Land it as a pull request.** Merge `origin/main` before pushing; never force-push. The

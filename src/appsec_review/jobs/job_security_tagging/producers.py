@@ -7,20 +7,23 @@ text is data: it is matched against pinned rules and never interpreted as an ins
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, replace
+from collections.abc import Iterable, Iterator, Mapping
+from dataclasses import dataclass, field, replace
 import hashlib
-import hmac
+from itertools import islice
 import json
 from pathlib import Path, PurePosixPath
 import re
 import sqlite3
 from typing import Any
 
-from appsec_review.jobs.cataloging import (
-    MANIFEST_ECOSYSTEMS, MANIFEST_SUFFIX_ECOSYSTEMS, SOURCE_ECOSYSTEMS, manifest_ecosystem,
+from appsec_review.jobs.cataloging import manifest_ecosystem
+from appsec_review.jobs.component_ownership import Ownership
+from appsec_review.jobs.file_owners import decide_ownership, ownership_rules
+from appsec_review.graph.analyzers import NO_ARGUMENT
+from appsec_review.jobs.project_sources import (
+    LISTED_BASIS, PROJECT_SUFFIXES, SOLUTION_ONLY_BASIS, ProjectListing, ProjectUnreadable, project_listing,
 )
-from appsec_review.jobs.component_ownership import Ownership, resolve_ownership
 from appsec_review.graph.catalog import LANGUAGE_ALIASES
 from appsec_review.graph.contract import fact_identity, validate_payload
 from appsec_review.graph.crosscheck import SourceFile
@@ -30,8 +33,10 @@ from appsec_review.retrieval.index import load_verified_manifest
 from appsec_review.retrieval.model import LOCATION_SCHEMA, normalize_relative_path
 from appsec_review.retrieval.rule_tags import cert_rules, cwe_candidates, property_cwes
 from appsec_review.retrieval.source_resolution import read_source_bytes, source_native
+from appsec_review.retrieval.source_text import WINDOWS_1252, decode_source_text
 from appsec_review.review.dispositions import FIRST_PARTY, SourceDispositions
-from appsec_review.storage import canonical_json, file_sha256
+from appsec_review.storage import canonical_json
+from appsec_review.storage.validation import verified_digest
 from appsec_review.swift_policy import SWIFT_KNOWN_GAP, is_swift_language, is_swift_path
 
 from .behavior import SelectionCards
@@ -42,7 +47,9 @@ from .taxonomy import (
 
 
 TAG_INDEX = "tags"
+_NO_PROJECT = "unowned: no project lists the file and only solution files share its folder"
 REQUIRED_INDEXES = ("source", "observations", "components")
+_MAPPED_SHARD_BYTES = 0x7FFF0000  # The most SQLite maps of one file.
 _SEVERITIES = {"critical", "high", "medium", "low"}
 _NON_FINDING_CATEGORIES = {"software_inventory", "tool_diagnostic"}
 _REVIEW_SIGNAL_MARKER = "appsec-review.review-signal."
@@ -57,6 +64,23 @@ class Row:
     name: str
     payload: Mapping[str, Any]
     location: Mapping[str, Any] | None
+
+
+_SOURCE = "json_extract({}.payload_json, '$.syntax.source_identity')"
+# ``syntax_lookup`` starts with the source file, so the calls are looked up file by file. The list of files comes from
+# the index as well: each step jumps to the next one, and the last row is NULL, for nodes that name no file.
+_INDEXED_WRITTEN_CALLS = f"""e.identity IN (
+    WITH RECURSIVE sources(source) AS (
+        SELECT (SELECT {_SOURCE.format("n")} FROM entities n INDEXED BY syntax_lookup WHERE n.kind = 'ast_node'
+                AND {_SOURCE.format("n")} IS NOT NULL ORDER BY 1 LIMIT 1)
+        UNION ALL
+        SELECT (SELECT {_SOURCE.format("n")} FROM entities n INDEXED BY syntax_lookup WHERE n.kind = 'ast_node'
+                AND {_SOURCE.format("n")} > sources.source ORDER BY 1 LIMIT 1)
+        FROM sources WHERE sources.source IS NOT NULL)
+    SELECT c.identity FROM sources CROSS JOIN entities c INDEXED BY syntax_lookup WHERE c.kind = 'ast_node'
+    AND {_SOURCE.format("c")} IS sources.source
+    AND json_extract(c.payload_json, '$.syntax.category') = 'call_expression'
+    AND json_extract(c.payload_json, '$.syntax.written_name') IN ({{}}))"""
 
 
 class AcceptedIndexes:
@@ -74,6 +98,12 @@ class AcceptedIndexes:
         self.target_snapshot = str(self.manifest["target_snapshot"])
         self.identities = [dict(item) for item in self.manifest["indexes"] if item["name"] != TAG_INDEX]
 
+    def for_reader(self) -> AcceptedIndexes:
+        """A copy without the manifest, small enough for another process: it only opens the shards it is given."""
+        reader = object.__new__(AcceptedIndexes)
+        reader.run_root = self.run_root
+        return reader
+
     def shards(self, name: str) -> list[Mapping[str, Any]]:
         return sorted((item for item in self.identities if item["name"] == name),
                       key=lambda item: str(item.get("shard_id", "default")))
@@ -82,11 +112,14 @@ class AcceptedIndexes:
         path = (self.run_root / str(identity["relative_path"])).resolve()
         if self.run_root.resolve() not in path.parents or not path.is_file():
             raise ValueError(f"index is unavailable: {identity['name']}/{identity.get('shard_id')}")
-        if not hmac.compare_digest(file_sha256(path), str(identity["sha256"])):
-            raise ValueError(f"index integrity mismatch: {identity['name']}/{identity.get('shard_id')}")
+        try:
+            verified_digest(self.run_root, path, str(identity["sha256"]))
+        except ValueError as exc:
+            raise ValueError(f"index integrity mismatch: {identity['name']}/{identity.get('shard_id')}") from exc
         database = sqlite3.connect(f"file:{path.as_posix()}?mode=ro&immutable=1", uri=True)
         database.row_factory = sqlite3.Row
         database.execute("PRAGMA query_only=ON")
+        database.execute(f"PRAGMA mmap_size={_MAPPED_SHARD_BYTES}")
         return database
 
     def rows(self, identity: Mapping[str, Any], kinds: tuple[str, ...], limit: int) -> tuple[list[Row], bool]:
@@ -94,15 +127,39 @@ class AcceptedIndexes:
         placeholders = ",".join("?" for _ in kinds)
         return self._rows(identity, f"e.kind IN ({placeholders})", kinds, limit)
 
-    def written_calls(self, identity: Mapping[str, Any], names: tuple[str, ...], limit: int) -> tuple[list[Row], bool]:
-        """Bound the matching syntax calls, not every identifier or every node in the syntax tree."""
+    def each_row(self, identity: Mapping[str, Any], kinds: tuple[str, ...], limit: int) -> Iterator[Row | None]:
+        """What ``rows`` returns, one entity at a time; a last ``None`` says that the bound was hit."""
+        placeholders = ",".join("?" for _ in kinds)
+        return self._each(identity, f"e.kind IN ({placeholders})", kinds, limit)
+
+    def each_written_call(self, identity: Mapping[str, Any], names: tuple[str, ...],
+                          limit: int) -> Iterator[Row | None]:
+        """Bound the matching syntax calls, not every identifier or every node in the syntax tree.
+
+        They come as from ``each_row``.
+        """
         placeholders = ",".join("?" for _ in names)
-        return self._rows(identity, "e.kind = 'ast_node' AND "
+        with self._open(identity) as database:
+            indexed = database.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'syntax_lookup'").fetchone() is not None
+        # ``+`` keeps SQLite from walking every node in identity order to look for these few.
+        return self._each(identity, _INDEXED_WRITTEN_CALLS.format(placeholders) if indexed else
+                          "e.kind = 'ast_node' AND "
                           "json_extract(e.payload_json, '$.syntax.category') = 'call_expression' AND "
-                          f"json_extract(e.payload_json, '$.syntax.written_name') IN ({placeholders})", names, limit)
+                          f"json_extract(e.payload_json, '$.syntax.written_name') IN ({placeholders})", names, limit,
+                          order="+e.identity" if indexed else "e.identity")
 
     def _rows(self, identity: Mapping[str, Any], predicate: str, values: tuple[str, ...],
               limit: int) -> tuple[list[Row], bool]:
+        rows = []
+        for row in self._each(identity, predicate, values, limit):
+            if row is None:
+                return rows, True
+            rows.append(row)
+        return rows, False
+
+    def _each(self, identity: Mapping[str, Any], predicate: str, values: tuple[str, ...],
+              limit: int, *, order: str = "e.identity") -> Iterator[Row | None]:
         with self._open(identity) as database:
             hits = database.execute(
                 "SELECT e.identity, e.kind, e.native_id, e.name, e.payload_json, l.path, l.file_sha256, "
@@ -110,20 +167,20 @@ class AcceptedIndexes:
                 "l.target_snapshot, l.mapping_method, l.confidence "
                 ", l.ambiguous, l.producer_location_json "
                 f"FROM entities e LEFT JOIN locations l ON l.entity_id = e.identity "
-                f"WHERE {predicate} ORDER BY e.identity LIMIT ?", (*values, limit + 1)).fetchall()
-        rows = []
-        for value in hits[:limit]:
-            location = None
-            if value["path"] is not None:
-                location = {key: value[key] for key in (
-                    "path", "file_sha256", "start_byte", "end_byte", "start_line", "end_line",
-                    "start_column", "end_column", "target_snapshot", "mapping_method", "confidence")}
-                if identity["name"] in {"graph", "analysis"}:
-                    location["ambiguous"] = bool(value["ambiguous"])
-                    location["producer_location"] = json.loads(value["producer_location_json"])
-            rows.append(Row(value["identity"], value["kind"], value["native_id"], value["name"],
-                            json.loads(value["payload_json"]), location))
-        return rows, len(hits) > limit
+                f"WHERE {predicate} ORDER BY {order} LIMIT ?", (*values, limit + 1))
+            for value in islice(hits, limit):
+                location = None
+                if value["path"] is not None:
+                    location = {key: value[key] for key in (
+                        "path", "file_sha256", "start_byte", "end_byte", "start_line", "end_line",
+                        "start_column", "end_column", "target_snapshot", "mapping_method", "confidence")}
+                    if identity["name"] in {"graph", "analysis"}:
+                        location["ambiguous"] = bool(value["ambiguous"])
+                        location["producer_location"] = json.loads(value["producer_location_json"])
+                yield Row(value["identity"], value["kind"], value["native_id"], value["name"],
+                          json.loads(value["payload_json"]), location)
+            if next(hits, None) is not None:
+                yield None
 
     def source_bytes(self, location: Mapping[str, Any]) -> bytes:
         """Resolve only this accepted location, through the existing bounded custody verifier."""
@@ -138,21 +195,14 @@ class AcceptedIndexes:
                     for row in database.execute("SELECT area, status, gap FROM coverage ORDER BY area, status")]
 
 
-OWNERSHIP_RULES_VERSION = "appsec-review/component-ownership/1"
 OWNERSHIP_STATUSES = ("owned", "shared", "ambiguous", "unowned", "not_applicable")
 
 
-def ownership_rules() -> dict[str, Any]:
-    """Versioned identity of the component-ownership rules, including the central ecosystem tables."""
-    tables = {"manifest_names": MANIFEST_ECOSYSTEMS, "manifest_suffixes": MANIFEST_SUFFIX_ECOSYSTEMS,
-              "source_suffixes": SOURCE_ECOSYSTEMS}
-    return {"version": OWNERSHIP_RULES_VERSION,
-            "tables_sha256": hashlib.sha256(canonical_json(tables)).hexdigest()}
-
-
-def component_topology_sha256(components: Iterable[Mapping[str, Any]], rules: Mapping[str, Any]) -> str:
-    """Hash the component roots, manifests, and ecosystems together with the ownership rules."""
+def component_topology_sha256(components: Iterable[Mapping[str, Any]], rules: Mapping[str, Any],
+                              project_sources: Mapping[str, Any] | None = None) -> str:
+    """Hash the component roots, manifests, ecosystems and project source lists with the ownership rules."""
     return hashlib.sha256(canonical_json({"components": [dict(item) for item in components],
+                                          "project_sources": dict(project_sources or {}),
                                           "ownership_rules": dict(rules)})).hexdigest()
 
 
@@ -164,12 +214,34 @@ class Scope:
     project: Mapping[str, Any]
     components: tuple[Mapping[str, Any], ...]
     dispositions: SourceDispositions = SourceDispositions()
+    listing: ProjectListing = ProjectListing()
+    # path -> (folder decision, decision with the project source lists)
+    _decisions: dict[str | None, tuple[Ownership, Ownership]] = field(
+        init=False, repr=False, compare=False, default_factory=dict)
+
+    def _decide(self, path: str | None) -> tuple[Ownership, Ownership]:
+        found = self._decisions.get(path)
+        if found is None:
+            found = self._decisions[path] = decide_ownership(path, self.components, self.listing)
+        return found
 
     def ownership(self, path: str | None) -> Ownership:
-        return resolve_ownership(path, self.components)
+        """Every component that owns ``path``: its folder's component and the projects that list it."""
+        return self._decide(path)[1]
+
+    def disagrees(self, path: str | None, component_id: str | None) -> bool:
+        """Whether a producer's component contradicts both the folder and the project source lists."""
+        folder, decision = self._decide(path)
+        return bool(component_id and folder.component_ids and component_id not in folder.component_ids
+                    and component_id not in decision.component_ids)
 
     def subjects(self, kind: str, logical_id: str, path: str | None = None, **extra: Any) -> list[dict[str, Any]]:
-        """Return one subject per component the path resolves to, or one unassigned subject."""
+        """Return one subject per component the path resolves to, or one unassigned subject.
+
+        A file that project lists give to several components gets one ``shared`` subject that names them
+        all: shared code of a large product has tens of owners, and one record per owner would multiply
+        every assignment.
+        """
         disposition = self.dispositions.classify(path)
         if path is not None and disposition != FIRST_PARTY:
             base: dict[str, Any] = {
@@ -193,7 +265,7 @@ class Scope:
         if path:
             base["path"] = path
         base.update({key: item for key, item in extra.items() if item is not None})
-        if not decision.component_ids:
+        if not decision.component_ids or (decision.basis == LISTED_BASIS and len(decision.component_ids) > 1):
             return [base]
         return [{**base, "component_id": component_id} for component_id in decision.component_ids]
 
@@ -228,6 +300,44 @@ def resolve_scope(indexes: AcceptedIndexes, limit: int) -> tuple[Scope, list[str
                                    "ecosystem": manifest_ecosystem(manifest)})
     components.sort(key=lambda item: (item["component_id"], item["logical_id"]))
     return Scope(indexes.target_snapshot, project, tuple(components)), gaps
+
+
+def read_project_sources(indexes: AcceptedIndexes, scope: Scope, limit: int) -> tuple[ProjectListing, list[str]]:
+    """Read each cataloged project file once, hash-checked, and return who lists which accepted file."""
+    known = {str(item["component_id"]) for item in scope.components}
+    gaps: list[str] = []
+    manifests: list[tuple[str, str, str]] = []
+    for identity in indexes.shards("components"):
+        for row in indexes.rows(identity, (EntityKind.COMPONENT.value,), limit)[0]:
+            component_id, manifest, digest = (row.payload.get(key) for key in (
+                "component_id", "manifest", "manifest_sha256"))
+            if (component_id not in known or not isinstance(manifest, str)
+                    or not manifest.lower().endswith(PROJECT_SUFFIXES)):
+                continue
+            if not isinstance(digest, str):
+                gaps.append(f"project-sources:{manifest}: the catalog records no digest for the project file; "
+                            "its source list is unknown")
+                continue
+            manifests.append((str(component_id), normalize_relative_path(manifest), digest))
+    if not manifests:
+        return ProjectListing(), gaps
+    digests: dict[str, str] = {}
+    for identity in indexes.shards("source"):
+        rows, truncated = indexes.rows(identity, (EntityKind.SOURCE_FILE.value,), limit)
+        if truncated:
+            gaps.append(f"project-sources:source_bound: source/{identity.get('shard_id')}: {limit}")
+        for row in rows:
+            if row.location is not None and row.location.get("target_snapshot") == scope.target_snapshot:
+                digests[str(row.location["path"])] = str(row.location["file_sha256"])
+
+    def read(path: str, digest: str | None) -> bytes:
+        try:
+            return indexes.source_bytes({"path": path, "file_sha256": digest or digests[path]})
+        except (OSError, ValueError) as exc:
+            raise ProjectUnreadable(str(exc)) from exc
+
+    listing = project_listing(sorted(set(manifests)), digests, read)
+    return listing, sorted({*gaps, *listing.gaps()})
 
 
 def _evidence(row: Row, identity: Mapping[str, Any]) -> dict[str, Any]:
@@ -394,9 +504,15 @@ def _materialize_line_bytes(row: Row, snapshot: str, source: SourceFile) -> Row:
         if eb > sb and source.data[eb - 1 : eb] == b"\r":
             eb -= 1
         end_line_start = source.line_starts[end_line - 1]
-        end_line_text = source.data[end_line_start:eb].decode("utf-8")
+        end_line_bytes = source.data[end_line_start:eb]
+        try:
+            end_line_text = end_line_bytes.decode("utf-8")
+        except UnicodeDecodeError:
+            if decode_source_text(source.data).encoding != WINDOWS_1252:
+                raise
+            end_line_text = end_line_bytes.decode("utf-8", errors="surrogateescape")  # as SourceFile.offset counts
         resolved_start_col = 1
-        resolved_end_col = 1 + len(end_line_text.encode("utf-16-le")) // 2
+        resolved_end_col = 1 + len(end_line_text.encode("utf-16-le", errors="surrogatepass")) // 2
     if eb <= sb:
         raise InexactLocation(method)
     resolved_loc = {
@@ -461,10 +577,11 @@ def _graph_location(row: Row, snapshot: str, *, allow_line_native_identity: bool
             raise ValueError("operation class is missing")
         base_fields[field] = result[field]
     if row.kind == "sink_site":
-        argument = result.get("argument_index")
-        if type(argument) is not int or argument < -1:
+        argument = result["argument_index"]
+        if argument is not None and (type(argument) is not int or argument < NO_ARGUMENT):
             raise ValueError("sink argument index is invalid")
-        base_fields["argument_index"] = argument
+        # A call without a dangerous argument publishes null, but its identity is built with NO_ARGUMENT.
+        base_fields["argument_index"] = NO_ARGUMENT if argument is None else argument
     native = {"scope_id": row.payload["scope"]["scope_id"], "path": location.path,
               "start_byte": location.start_byte, "end_byte": location.end_byte, **base_fields}
     valid_identities = {fact_identity(row.kind, snapshot, native).value}
@@ -607,8 +724,8 @@ def collect_graph_facts(indexes: AcceptedIndexes, scope: Scope, vocabulary: Voca
                 } else "inexact mapping"
                 inexact[(str(identity.get("shard_id", "default")), row.kind, method)] += 1
                 continue
-            except UnicodeDecodeError:
-                gap("source_unresolved", "source bytes are not valid UTF-8")
+            except UnicodeError:
+                gap("source_unresolved", "source bytes are not decodable text")
                 continue
             except (ValueError, TypeError, KeyError, AttributeError) as exc:
                 if "accepted lines" in str(exc):
@@ -673,11 +790,11 @@ def collect_graph_facts(indexes: AcceptedIndexes, scope: Scope, vocabulary: Voca
             continue
         ownership = scope.ownership(location.path)
         component = row.payload["scope"]["component_id"]
-        if component and ownership.component_ids and component not in ownership.component_ids:
+        if scope.disagrees(location.path, component):
             gap("component_scope_disagreement", "graph scope and source ownership disagree")
             continue
         if ownership.status in {"ambiguous", "unowned"}:
-            gap("component_ownership", ownership.status)
+            gap("component_ownership", _NO_PROJECT if ownership.basis == SOLUTION_ONLY_BASIS else ownership.status)
         subjects = _site_subjects(scope, location)
         producer = identity.get("producer", {})
         src_location = {**row.location, "producer_location": native}
@@ -721,6 +838,9 @@ def collect_graph_facts(indexes: AcceptedIndexes, scope: Scope, vocabulary: Voca
                     producer={"name": row.payload["producer"]["name"], "rule_id": rule["id"],
                               "version": rules.sha256, "graph_producer": dict(row.payload["producer"])},
                     evidence=[evidence],
+                    # Only the written name of the call says what it does.
+                    confidence=("medium" if row.payload["result"].get("resolution_tier") == "syntactic_fallback"
+                                else "high"),
                     flow_role="sink" if row.kind == "sink_site" and vocabulary.namespace(tag).flow_role else None)
                     for subject in subjects)
     for (shard_id, family, method), count in sorted(inexact.items()):

@@ -13,6 +13,7 @@ from typing import Any
 from appsec_review.review.budget_archive import settled_calls
 from appsec_review.review.claims import normalize_claim, normalize_cwe
 from appsec_review.review.models import Lane
+from appsec_review.review.risk_exceptions import keep_rows
 
 from ._critical_sast_tracker import (
     FALLBACK_RULE_CWES,
@@ -59,6 +60,7 @@ from ._verifier_leads_tracker import (
     fallback_evidence_label,
     resolve_club_entities,
 )
+from .sources import ledger_lines
 
 HUNT_BLIND_TRACKER_SCHEMA = "appsec-review/hunt-and-blind-vulns-tracker/1"
 
@@ -668,7 +670,7 @@ def _collect_lane_llm_calls(
         ledger_p = tdir / "ledger.jsonl"
         if ledger_p.is_file():
             try:
-                for line in ledger_p.read_text(encoding="utf-8").splitlines():
+                for line in ledger_lines(ledger_p):
                     if not line.strip():
                         continue
                     ev = json.loads(line)
@@ -1016,7 +1018,7 @@ def _collect_isr_blind_hunt(
     if hunt_ledger_path.is_file():
         _rec_digest(hunt_ledger_path)
         try:
-            for line in hunt_ledger_path.read_text(encoding="utf-8").splitlines():
+            for line in ledger_lines(hunt_ledger_path):
                 if not line.strip():
                     continue
                 ev = json.loads(line)
@@ -1743,6 +1745,7 @@ def build_hunt_blind_tracker(
         include_inflight=include_inflight,
         source_digests=source_digests,
     )
+    isr_rows = keep_rows(downstream.risk_exceptions, isr_rows, "topic")
 
     has_club = isinstance(verifier_doc, Mapping) and isinstance(verifier_doc.get("leads"), list)
     if not has_club and not isr_stats["available"]:

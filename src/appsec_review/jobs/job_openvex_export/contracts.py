@@ -764,7 +764,7 @@ def output_reference(output_prefix: str, filename: str, payload: bytes) -> Sized
 
 # Exact resources consumed by the offline validator, including transitive accepted-gate definitions.
 SCHEMA_SHA256: Mapping[str, str] = MappingProxyType({
-    "openvex-dependencies.schema.json": "d91daa2be595fd3d1aa640ccfb7b733b0e7a113cfd0e615019d532ca8b9028a2",
+    "openvex-dependencies.schema.json": "90f5164b873e08a1fd909138cbb8bbad77683fc72943221349e68adb78ad7a40",
     "common.schema.json": "060ac005dd0c3355a501bed53d83e30343c90e06b914a56a4d83c2d4fcae0f57",
     "manifest.schema.json": "d3dee03c80e79a632d57095e6e7550abcf884d54217b27dd3af1de872f73f1f9",
     "result.schema.json": "b5321b7f4e736e55149ca3fce67b073c460e1f3473fc9b45eb40c0db0ace018a",

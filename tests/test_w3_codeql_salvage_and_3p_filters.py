@@ -42,16 +42,16 @@ ROOT = Path(__file__).resolve().parents[1]
 def test_codeql_export_runtime_ram_threads_and_slice_clamping() -> None:
     assert codeql_job.EXPORT_MAX_RAM_MB == 6144
     assert codeql_job.EXPORT_MAX_THREADS == 6
-    assert EXPORT_BATCH_TIMEOUT_FRACTION == pytest.approx(0.65)
-    assert batch_export_timeout_seconds(1800) == 1170
+    assert EXPORT_BATCH_TIMEOUT_FRACTION == pytest.approx(0.9)
+    assert batch_export_timeout_seconds(1800) == 1620
 
     base_settings = load_config(ROOT / "appsec-review.toml").job("job_codeql_analysis").typed_settings
     default_budget = ResourceBudget(cpu=8, memory_mb=10240, io_slots=1, staging_memory_mb=512)
     export_rt = codeql_job._export_execution_settings(base_settings, budget=default_budget)
     assert export_rt.threads == 6
-    assert export_rt.ram_mb == 6144
+    assert export_rt.ram_mb == base_settings.ram_mb == 8192
     assert export_rt.compile_threads == 6
-    assert export_rt.compile_ram_mb == 6144
+    assert export_rt.compile_ram_mb == 8192
 
     # Clamp safely when container/slice ResourceBudget is smaller than 6144 MB + overhead
     constrained_budget = ResourceBudget(cpu=4, memory_mb=4096, io_slots=1, staging_memory_mb=512)
@@ -113,7 +113,7 @@ def test_codeql_export_runtime_ram_threads_and_slice_clamping() -> None:
     assert "/scratch/export/_batch_export_runner.py" in rewritten
     assert "--precompiled" in rewritten
     b_idx = rewritten.index("--batch-timeout-seconds")
-    assert rewritten[b_idx + 1] == "1170"
+    assert rewritten[b_idx + 1] == "1620"
     e_idx = rewritten.index("--export-timeout-seconds")
     assert rewritten[e_idx + 1] == "1800"
 

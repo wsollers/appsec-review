@@ -362,6 +362,7 @@ class ScoringSettings:
     # Exceptions to cwe-impact-derivation/1 (decision 11); every other CWE's impact class is derived
     # from the run's pinned MITRE CWE catalog.
     cwe_impact_overrides: Mapping[str, ImpactOverride]
+    assume_real: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -538,7 +539,7 @@ class InferenceSecurityReviewSettings:
     verification: VerificationSettings = VerificationSettings()
     # Lead severity triage (``settings.triage``, review/lead_triage.py); semantic. Absent means off.
     triage: TriageSettings = TriageSettings()
-    # First check of the leads in scope (``settings.first_check``, review/lead_first_check.py);
+    # First check of leads before the full review (``settings.first_check``, review/lead_first_check.py);
     # semantic. Absent means off.
     first_check: FirstCheckSettings = FirstCheckSettings()
     # Quick rating of the candidate issues before they are vetted (``settings.pre_vetting``, review/pre_vetting.py).
@@ -659,10 +660,14 @@ def semantic_settings_view(settings: InferenceSecurityReviewSettings) -> dict[st
         document["packages"].pop("max_leads_per_package", None)
     if settings.packages.max_operations_per_hunt_package == 10:
         document["packages"].pop("max_operations_per_hunt_package", None)
+    if not settings.scoring.assume_real:
+        document["scoring"].pop("assume_real", None)
     if "first_check" in document:
         for name in ("admit_not_real", "outage_fallback_model"):
             if not getattr(settings.first_check, name):
                 del document["first_check"][name]
+        if settings.first_check.check_admitted == "none":
+            del document["first_check"]["check_admitted"]
     judge = settings.roles.get(Role.ADJUDICATION_JUDGE)
     if isinstance(judge, JudgeSettings) and not judge.r3_tiebreak_enabled:
         document["roles"][Role.ADJUDICATION_JUDGE.value].pop("r3_tiebreak_enabled", None)
@@ -738,7 +743,7 @@ def _scoring(value: object) -> ScoringSettings:
         raise ValueError(f"{field}.cwe_impact_classes was replaced by {field}.cwe_impact_overrides: impact classes "
                          "are derived from the pinned MITRE CWE catalog and the table lists only exceptions")
     table = _table(value, field, {"enabled_providers", "priority_policy", "override_policy", "providers"},
-                   {"cwe_impact_overrides"})
+                   {"cwe_impact_overrides", "assume_real"})
     enabled = _choices(table["enabled_providers"], f"{field}.enabled_providers", SCORING_PROVIDERS)
     providers_value = table["providers"]
     if not isinstance(providers_value, Mapping):
@@ -777,6 +782,7 @@ def _scoring(value: object) -> ScoringSettings:
         providers=MappingProxyType(providers),
         cwe_impact_overrides=_impact_overrides(table.get("cwe_impact_overrides", {}),
                                                f"{field}.cwe_impact_overrides"),
+        assume_real=_bool(table.get("assume_real", False), f"{field}.assume_real"),
     )
 
 
@@ -1065,6 +1071,10 @@ def parse_inference_review_settings(value: Mapping[str, Any]) -> InferenceSecuri
         raise ValueError(f"{_PREFIX}.models must be a table with a default profile")
     models = {_str(name, f"{_PREFIX}.models profile name", _PROFILE): _model_profile(name, profile)
               for name, profile in sorted(models_value.items())}
+    slow = [name for name, profile in models.items() if profile.timeout_seconds >= budgets.stage_stall_seconds]
+    if budgets.stage_stall_seconds and slow:
+        raise ValueError(f"{_PREFIX}.models: timeout_seconds must be shorter than budgets.stage_stall_seconds: "
+                         + ", ".join(slow))
 
     roles_value = settings["roles"]
     if not isinstance(roles_value, Mapping):

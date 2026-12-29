@@ -980,3 +980,107 @@ def test_synthesize_promoted_club_finding_determinism_and_guardrails(tmp_path: P
             granted_entities=("asr:tool_observation:" + "8" * 64,),
             schemas=schemas,
         )
+
+
+
+def test_promoted_club_findings_produce_score_packages_and_export_cleanly_to_sarif_and_archive(tmp_path: Path) -> None:
+    from dataclasses import replace
+    import importlib.util
+    from appsec_review.jobs.accepted_review import merge_promoted_club_into_verified_review
+    from appsec_review.reporting.detailed_finding_report import _extract_severity
+    from appsec_review.reporting.sarif_export import export_sarif_bundle
+    from appsec_review.review.identity import make_id
+    from appsec_review.review.models import Admissibility, EvidenceRelation, RelationKind
+
+    run_root = tmp_path / "2026-12-24-0001"
+    out_dir = run_root / "jobs" / "job_inference_security_review" / "default" / "attempt_0001" / "out" / "independent_club_verification"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    schemas = SchemaSet(REPO_ROOT / SCHEMA_DIRECTORY)
+
+    prop_uaf, ents_uaf = _make_proposition("uaf-crit")
+    prop_uaf = replace(prop_uaf, cwe_id="CWE-416", security_predicate=SecurityPredicate.USE_AFTER_FREE)
+    claim_uaf = Claim(
+        claim_id=prop_uaf.claim_id,
+        lane=Lane.HUNT,
+        package_id=f"independent_club:{prop_uaf.proposition_id}",
+        affected_entities=prop_uaf.affected_entities,
+        weakness_cwe="CWE-416",
+        security_predicate=SecurityPredicate.USE_AFTER_FREE,
+        preconditions=(),
+        statement=prop_uaf.neutral_predicate,
+    )
+    cell_id = "cell-" + "2" * 64
+    rel_uaf = EvidenceRelation(
+        relation_id=make_id("evidence_relation", 1, {"claim": claim_uaf.claim_id, "ent": ents_uaf["sink"]}),
+        claim_id=claim_uaf.claim_id,
+        predicate=Predicate.AFFECTED_CONSTRUCT,
+        kind=RelationKind.SUPPORTS,
+        entity_id=ents_uaf["sink"],
+        entity_kind="sink_site",
+        admissibility=Admissibility.DIRECT,
+        shard_id="graph-default",
+        content_sha256="4" * 64,
+        locator="src/engine/client/client.cpp:2404-2408",
+        complete=True,
+        producing_cell_id=cell_id,
+        retrieval_receipt_sha256="5" * 64,
+    )
+    syn = synthesize_promoted_club_finding(
+        run_root=run_root,
+        out_dir=out_dir,
+        run_id=run_root.name,
+        manifest_sha256="6" * 64,
+        ledger_head_sha256="7" * 64,
+        proposition=prop_uaf,
+        claim=claim_uaf,
+        adjudication_id="adjudication-" + "3" * 64,
+        state=ClaimState.CONFIRMED,
+        deciding_row="confirmed_independent",
+        counted_relation_ids=(rel_uaf.relation_id,),
+        relations=(rel_uaf,),
+        verifier_cell_id=cell_id,
+        verifier_independent=True,
+        verifier_model_distinct=True,
+        schemas=schemas,
+    )
+    assert syn is not None
+    assert len(syn.score_refs) == 1
+    assert len(syn.finding_package_doc["scores"]) == 1
+    assert syn.finding_package_doc["ship_block"]["inputs"]["technical_severity"]["rating"] == "critical"
+    assert syn.finding_package_doc["ship_block"]["status"] == "ship_blocking"
+    assert "unscored_independent_club_finding" not in syn.finding_package_doc["ship_block"]["inputs"]["technical_severity"]["missing_factors"]
+    assert syn.finding_projection["ship_block"]["technical_severity"] == "critical"
+    assert len(syn.finding_projection["scores"]) == 1
+
+    # Detailed finding report extracts CRITICAL directly from raw or projected package
+    assert _extract_severity(syn.finding_package_doc, {})[0] == "CRITICAL"
+    assert _extract_severity(syn.finding_projection, {})[0] == "CRITICAL"
+
+    # SARIF export keeps the finding with zero sarif_record_omitted gaps
+    sarif_bundle = export_sarif_bundle(
+        [{
+            "finding_package_id": syn.finding_package_id,
+            "claim_id": syn.claim_id,
+            "title": syn.finding_package_doc["title"],
+            "severity": syn.finding_projection["ship_block"]["technical_severity"],
+            "cwe": "CWE-416",
+            "security_predicate": "use_after_free",
+            "path": "src/engine/client/client.cpp",
+            "start_line": 2404,
+            "end_line": 2408,
+        }],
+        run_id=run_root.name,
+    )
+    assert sarif_bundle.gaps == ()
+
+    # Archive script reads ship_block.inputs.technical_severity.rating instead of marking unrated
+    spec = importlib.util.spec_from_file_location("arc_mod", REPO_ROOT / "scripts" / "archive-run-comparison.py")
+    assert spec is not None and spec.loader is not None
+    arc_mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(arc_mod)
+    isr_cur = run_root / "jobs" / "job_inference_security_review" / "default" / "current"
+    isr_cur.parent.mkdir(parents=True, exist_ok=True)
+    if not isr_cur.exists():
+        isr_cur.symlink_to("attempt_0001")
+    rows, by_state = arc_mod._collect_findings_rows(run_root)
+    assert len(rows) == 1 and rows[0]["severity"] == "critical" and by_state["confirmed"] == 1

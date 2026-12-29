@@ -596,3 +596,43 @@ def test_owasp_wirecodec_transcript_retrieval_promotes_decisive_evidence_and_pre
         ]}],
     })
     assert restored["results"][0]["obligations"][0]["supporting"] == [ref_omitted]
+
+
+def test_wire_keeps_query_lines_and_the_criteria_of_each_language(monkeypatch, tmp_path) -> None:
+    sources = {
+        "find.py": "def find(cursor, q):\n    return cursor.execute('SELECT id FROM items WHERE tag = ' + q)\n",
+        "items.cpp": (
+            "int rename_item(Link *link, const std::string &name) {\n"
+            "  std::string query = \"UPDATE items SET name = '\" + name + \"'\";\n"
+            "  return link->executeUpdate(query);\n"
+            "}\n"
+        ),
+    }
+    settings = OwaspSettings(True, AssessmentMode.ASSESSMENT, "reviewer", 60, 120, 8, 10, 8, 8, review_flow=ReviewFlow.DIRECT)
+    boundary = _make_boundary(monkeypatch, tmp_path, sources, languages={"items.cpp": "C++"})
+    evidence, _ = wb_evidence.component_evidence(boundary.resolver, "api", boundary.files, settings)
+    rules = {rule.language: rule for rule in PROCEDURES if rule.control == "V1.2.4"}
+    rule = rules["c-cpp"]
+    control = {"family": rule.family, "version": rule.version, "id": rule.control, "text": rule.control_text}
+    row = {"row_id": "f" * 64, "control_identity": f"{rule.family}:{rule.version}:{rule.control}",
+           "component_id": "api", "run_id": boundary.scope.run_id, "target_id": boundary.scope.target_snapshot,
+           "evidence_mode": "static_source"}
+
+    def wire(records, languages):
+        package = {"row_id": row["row_id"], "package_id": "pkg-sql", "control": control,
+                   "component": {"component_id": "api", "roles": ["service"]},
+                   "proof_obligations": instantiate(control, row, records, max_subjects=8, languages=languages),
+                   "evidence_references": records, "expansion_identities": []}
+        return encode_request_for_wire(_build_review_request([package]))[0].task_input
+
+    mixed = wire(evidence, ["c-cpp", "python"])
+    by_path = {item["path"]: item for item in mixed["packages"][0]["proof_obligations"]}
+    assert by_path["items.cpp"]["sites"] == {"recognised_lines": [3], "entry_lines": [], "query_lines": [2]}
+    assert any("query = " in str(item) for item in mixed["evidence"].values())
+    for path, language in (("find.py", "python"), ("items.cpp", "c-cpp")):
+        assert by_path[path]["criteria"]["satisfied"] == list(rules[language].satisfied)
+        assert by_path[path]["decisive_evidence_ids"] and "allowed_outcomes" not in by_path[path]
+
+    cpp = wire([item for item in evidence if item["reference"]["locator"]["path"] == "items.cpp"], ["c-cpp"])
+    [single] = cpp["packages"][0]["proof_obligations"]
+    assert "criteria" not in single and cpp["packages"][0]["procedure"]["criteria"]["satisfied"] == list(rule.satisfied)

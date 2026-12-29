@@ -42,7 +42,7 @@ def test_completed_run_retains_complete_late_subjects_and_scoped_unknowns():
         assert not any("shard resolution failed" in gap for gap in page["coverage_gaps"])
         for wrapped in page["results"]:
             package = wrapped["record"]
-            rule = procedure_for(package["control"])
+            rule = procedure_for(package["control"], languages=package["component"].get("source_support", {}).get("languages"))
             if rule is None or rule.evidence_mode != "static_source":
                 continue
             component = package["component"]["component_id"]

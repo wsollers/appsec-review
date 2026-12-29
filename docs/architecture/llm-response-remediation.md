@@ -4,7 +4,7 @@ kind: "architecture"
 subsystem: "review inference and guidance"
 status: "current"
 jobs: ["job_dependency_intelligence", "job_dossier_publication", "job_independent_review_club", "job_inference_security_review", "job_lean_finding_verification", "job_owasp_control_assessment", "job_poc_generation", "job_post_build_security_assessment", "job_project_build", "job_remediation_planning", "job_remediation_validation", "job_security_tagging", "job_source_only_judgment", "job_target_analysis_plan"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # LLM response contracts, input verification, and 3-attempt remediation
 
@@ -137,19 +137,16 @@ redacted, bounded events to `runs/<run-id>/data/logs/pipeline.jsonl`:
 
 ## 3. Global call-site and boundary coverage matrix
 
-All **17 model-calling jobs** (out of 65 registered jobs; `job_model_connectivity` performs
-catalog/availability checks without structured task generation, and the remaining 47 jobs are
+All **13 model-calling jobs** (out of 56 registered jobs; `job_model_connectivity` performs
+catalog/availability checks without structured task generation, and the remaining 42 jobs are
 deterministic) plus schema-validated publication boundaries are wired to the shared contract,
 input verifier, and 3-attempt remediation engine:
 
 | Job / Subsystem | Module(s) | Response Schema(s) | Up-Front Contract & Enum Meanings | 3-Attempt Remediation Scope |
 | --- | --- | --- | --- | --- |
-| `job_target_analysis_plan` | `jobs/job_target_analysis_plan/job.py`, `planning.py` | `target-analysis-proposal/2` (`need_evidence` & `propose`), `build-recipe/1` | Yes (`plan_prompt`) | JSON parse, `need_evidence` inventory scope/hash, proposal & recipe validation |
+| `job_target_analysis_plan` | `jobs/job_target_analysis_plan/job.py`, `planning.py` | `target-analysis-proposal/3` (`need_evidence` & `propose`), `build-recipe/1` | Yes (`plan_prompt`) | JSON parse, `need_evidence` inventory scope/hash, proposal & recipe validation |
 | `job_project_build` | `jobs/job_project_build/job.py` (`_infer_repair`) | `build-image-repair/3` | Yes (`plan_prompt`) | JSON parse, `outcome` enum, allowed `repair_options` & bounds |
 | `job_lean_finding_verification` | `jobs/job_lean_finding_verification/obligations.py` | `lean-obligation-proposal/1` | Yes (`plan_prompt`) | JSON parse, `disposition`/`obligation_kind` enums, Lean module/tactic invariants |
-| `job_lean_proposition_freeze` | `jobs/job_lean_proposition_freeze/author.py` through `lean/asking.py` (`ModelAgent`) | `lean-statement-choice/1` | Yes (`compile_response_contract`) | JSON parse, answer form and statement choice, at most `retry.max_attempts` calls without a usable answer for each claim |
-| `job_lean_statement_check` | `jobs/job_lean_statement_check/asking.py`, `failure_classes.py` | `statement-check-answer/1`, `failure-classes-answer/1` | Yes (`compile_response_contract`) | JSON parse, answer form and enums, at most `retry.max_attempts` calls for each question |
-| `job_lean_fact_proof` & `job_lean_determination` | `jobs/job_lean_determination/proving.py` through `lean/asking.py` (`ModelAgent`) | `lean-proof-answer/2` | Yes (`compile_response_contract`) | JSON parse and answer form, at most `retry.max_attempts` calls for each step; a proof that Lean rejects is a new question, not a remediation |
 | `job_post_build_security_assessment` | `jobs/job_post_build_security_assessment/job.py`, `assessment.py` | `build-security-inference-proposal/1` | Yes (`plan_prompt` + `WireCodec`) | JSON parse, closed keys, `check_id` & `evidence_ids` / scope resolution |
 | `job_dependency_intelligence` | `inference.py`, `native_inference_runtime.py`, `curation.py`, `investigation.py` | `native-dependency-resolution-proposal/1`, `native-component-curation/1`, `native-metadata-plan/1`, `native-metadata-proposal/1` | Yes (`plan_prompt`) | JSON parse, host/evidence allowlists, curation partition/sort rules, metadata line-span quote citations |
 | `job_security_tagging` | `jobs/job_security_tagging/model_pass.py` | `unit-purpose-proposal/1` | Yes (`plan_prompt` with taxonomy terms) | JSON parse, closed keys, controlled `role`/`asset` vocabulary, `(path, line)` / `assignment_id` citations |

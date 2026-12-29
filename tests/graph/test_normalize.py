@@ -202,6 +202,75 @@ def test_a_line_only_step_makes_the_path_inexact_and_ineligible() -> None:
     assert result.coverage_for("dataflow_path").status is c.Coverage.PARTIAL
 
 
+def _relink(exports: dict[str, dict[str, Any]], links: list[tuple]) -> None:
+    """Replace the edges of the getenv flow. Node 0 is its source and node 1 its sink operand; the rest are lines.
+
+    A link is ``(start, end)`` or ``(start, end, edge kind)``.
+    """
+    rows = _rows(exports["path_edges"])
+    flow = [row for row in rows if (row["source_start_line"], row["source_start_column"]) == (55, 16)]
+    froms = {tuple(row[f"from_{name}"] for name in SPAN) for row in flow}
+    tos = {tuple(row[f"to_{name}"] for name in SPAN) for row in flow}
+    [first], [last] = froms - tos, tos - froms
+
+    def span(node: int) -> tuple:
+        return first if node == 0 else last if node == 1 else (first[0], node, 1, node, 2)
+
+    template = flow[0]
+    _set_rows(exports["path_edges"], [row for row in rows if row not in flow] + [
+        {**template, **dict(zip((f"from_{name}" for name in SPAN), span(start))),
+         **dict(zip((f"to_{name}" for name in SPAN), span(end))),
+         "edge_kind": kind[0] if kind else "local"} for start, end, *kind in links])
+
+
+def _environment_hops(result) -> list[int]:
+    return sorted(fact.payload["result"]["hop_count"] for fact in _family(result, "dataflow_path")
+                  if fact.payload["result"]["source"]["source_class"] == "environment")
+
+
+SPAN = ("path", "start_line", "start_column", "end_line", "end_column")
+
+
+def test_a_sink_with_an_edge_to_its_own_location_still_ends_the_path() -> None:
+    exports = _exports()
+    _relink(exports, [(0, 10), (10, 10), (10, 1), (1, 1)])
+    assert _environment_hops(_normalize(exports)) == [2]
+
+
+def test_a_densely_looping_flow_ends_and_keeps_its_shortest_paths(monkeypatch) -> None:
+    monkeypatch.setattr("appsec_review.graph.normalize.MAX_PATH_SEARCH_STATES_PER_FLOW", 2000)
+    loop = range(10, 40)
+    exports = _exports()
+    _relink(exports, [(0, 10), *((a, b) for a in loop for b in loop if a != b), (39, 1)])
+    result = _normalize(exports)
+    assert _environment_hops(result)[:2] == [3, 4]
+    assert any(gap.startswith("path_enumeration_bound: ") and "partial paths" in gap
+               for gap in result.coverage_for("dataflow_path").gaps)
+
+
+def test_a_flow_with_no_way_out_of_its_loops_is_a_named_gap() -> None:
+    exports = _exports()
+    loop = range(10, 40)
+    _relink(exports, [(0, 10), *((a, b) for a in loop for b in loop if a != b), (39, 0)])
+    result = _normalize(exports)
+    assert _environment_hops(result) == []
+    assert any(gap.startswith("flow_without_end: ") for gap in result.coverage_for("dataflow_path").gaps)
+
+
+def test_a_looping_sink_ends_at_its_operand() -> None:
+    exports = _exports()
+    _relink(exports, [(0, 10), (10, 1), (1, 11), (11, 10)])
+    flow = next(row for row in _rows(exports["path_edges"]) if row["source_start_column"] == 16)
+    sink = {name: flow[name] for name in (*(f"sink_{part}" for part in SPAN), "argument_index")}
+    ranges = _rows(exports["ranges"])
+    operand = {f"operand_{name}": next(row for row in _rows(exports["path_edges"])
+                                       if row["from_start_line"] == 10 and row["to_start_line"] != 10)[f"to_{name}"]
+               for name in SPAN}
+    kept = [row for row in ranges if any(row[name] != value for name, value in sink.items())]
+    _set_rows(exports["ranges"], [*kept, {**ranges[0], **sink, **operand}])
+    assert _environment_hops(_normalize(exports)) == [2]
+
+
 def test_macro_condition_maps_to_the_expansion_site_and_is_not_exact(synthetic) -> None:
     macro = [fact for fact in _family(synthetic, "guard_fact")
              if fact.payload["result"]["condition"] and fact.payload["result"]["condition"]["in_macro"]]
@@ -341,6 +410,29 @@ def test_max_paths_per_sink_keeps_the_shortest_and_records_omitted_paths() -> No
     assert any(gap.startswith(f"omitted_paths: sink {sink.identity.value}: 1 ") for gap in row.gaps)
 
 
+@pytest.mark.parametrize(("bound", "hops", "counts"), [
+    (1, [2], {"omitted_paths": 11, "omitted_routes": 2, "omitted_sources": 1}),
+    (2, [2, 5], {"omitted_paths": 10, "omitted_routes": 1, "omitted_sources": 0}),
+    (3, [2, 3, 5], {"omitted_paths": 9, "omitted_routes": 0, "omitted_sources": 0}),
+    (4, [2, 2, 3, 5], {"omitted_paths": 8, "omitted_routes": 0, "omitted_sources": 0}),
+])
+def test_near_copies_of_a_route_do_not_take_the_place_of_other_sources_and_routes(bound, hops, counts) -> None:
+    """Ten 2-hop variants of one getenv route compete with a 3-hop route through a call and the 5-hop argv flow."""
+    exports = _exports()
+    _relink(exports, [link for line in range(10, 20) for link in ((0, line), (line, 1))]
+            + [(0, 20), (20, 21, "call"), (21, 1)])
+    settings = c.GraphSettings(max_paths_per_sink=bound)
+    result = _normalize(exports, settings=settings)
+    paths = sorted(_facts_of_sink(result, "dataflow_path", (45, 3)), key=lambda fact: fact.payload["result"]["rank"])
+    assert [fact.payload["result"]["hop_count"] for fact in paths] == hops
+    row = result.coverage_for("dataflow_path")
+    assert {name: row.counts.get(name, 0) for name in counts} == counts
+    assert all(any(gap.startswith(f"omitted_paths: {counts['omitted_paths']} ") for gap in fact.payload["gaps"])
+               for fact in paths)
+    random.Random(7).shuffle(exports["path_edges"]["rows"])
+    assert _normalize(exports, settings=settings).to_json() == result.to_json()
+
+
 def test_paths_carry_ordered_resolvable_steps_guards_and_their_source(synthetic) -> None:
     [path] = [fact for fact in _family(synthetic, "dataflow_path")
               if fact.payload["result"]["source"]["source_class"] == "environment"]
@@ -351,7 +443,7 @@ def test_paths_carry_ordered_resolvable_steps_guards_and_their_source(synthetic)
     assert [step["location"]["path"] for step in result["steps"]] == [TARGET_PATH] * 5
     assert result["steps"][-1]["symbol"] == _symbol(synthetic, "copy_unchecked")
     assert result["steps"][0]["symbol"] == _symbol(synthetic, "main")
-    assert result["call_depth"] == 1 and result["truncated_steps"] is False and result["selection"] == "shortest-k"
+    assert result["call_depth"] == 1 and result["truncated_steps"] is False and result["selection"] == "distinct-routes-shortest-k"
     guards = {fact.identity.value for fact in _family(synthetic, "guard_fact")
               if fact.payload["result"]["sink"]["sink_site"] == result["sink"]["sink_site"]}
     assert set(result["guards"]) == guards and len(guards) == 2
@@ -380,9 +472,63 @@ def test_max_neighbors_per_function_truncates_deterministically_by_identity() ->
     for result in (_normalize(settings=settings), _normalize(exports, settings=settings)):
         kept = [fact for fact in _family(result, "call_site") if fact.payload["result"]["caller"]["symbol"] == main]
         assert sorted(fact.identity.value for fact in kept) == in_main[:3]
-        assert all(fact.payload["coverage_status"] == "partial" and any(
-            gap.startswith("truncated_neighbors") for gap in fact.payload["gaps"]) for fact in kept)
-        assert result.coverage_for("call_site").counts["truncated_neighbors"] == 5
+        assert not any(gap.startswith("truncated_neighbors") for fact in kept for gap in fact.payload["gaps"])
+        coverage = result.coverage_for("call_site")
+        assert coverage.counts["truncated_neighbors"] == 5
+        [gap] = [gap for gap in coverage.gaps if gap.startswith("truncated_neighbors")]
+        assert gap == (f"truncated_neighbors: function {main}: 5 call sites beyond max_neighbors_per_function=3; "
+                       "5 calls are left out entirely")
+
+
+def test_only_a_call_that_lost_a_target_becomes_incomplete_over_the_neighbour_limit() -> None:
+    exports = _exports()
+    columns = exports["call_sites"]["columns"]
+    main = [row for row in exports["call_sites"]["rows"] if row[columns.index("caller_name")] == "main"]
+    main[0][columns.index("dispatch")] = "virtual_resolved"
+    for number in range(4):
+        target = list(main[0])
+        target[columns.index("callee_name")] = f"Derived{number}::run"
+        exports["call_sites"]["rows"].append(target)
+    symbol = _symbol(_normalize(), "main")
+
+    def calls(limit: int) -> dict:
+        result = _normalize(exports, settings=c.GraphSettings(max_neighbors_per_function=limit))
+        return {fact.identity: fact for fact in _family(result, "call_site")
+                if fact.payload["result"]["caller"]["symbol"] == symbol}
+
+    unlimited, limited = calls(1000), calls(len(main) + 1)
+    widened = [fact for fact in limited.values()
+               if fact.payload["result"]["callee"]["dispatch"] == "virtual_resolved"]
+    whole = [fact for fact in limited.values() if fact not in widened]
+    assert len(widened) == 2 and len(whole) == len(main) - 1
+    for fact in whole:
+        assert fact == unlimited[fact.identity]
+    assert any(fact.payload["admissibility"]["direct_eligible"] for fact in whole)
+    for fact in widened:
+        assert not fact.payload["admissibility"]["direct_eligible"]
+        assert fact.payload["coverage_status"] == "partial"
+        assert any(gap.startswith("truncated_neighbors: 3 further possible targets of this call")
+                   for gap in fact.payload["gaps"])
+
+
+def test_further_targets_of_one_call_never_push_out_another_call() -> None:
+    exports = _exports()
+    columns = exports["call_sites"]["columns"]
+    main = [row for row in exports["call_sites"]["rows"] if row[columns.index("caller_name")] == "main"]
+    widened = list(main[0])
+    widened[columns.index("dispatch")] = "virtual_resolved"
+    for number in range(40):
+        target = list(widened)
+        target[columns.index("callee_name")] = f"Derived{number}::run"
+        exports["call_sites"]["rows"].append(target)
+    symbol = _symbol(_normalize(), "main")
+    calls = {_at(fact) for fact in _family(_normalize(), "call_site")
+             if fact.payload["result"]["caller"]["symbol"] == symbol}
+    result = _normalize(exports, settings=c.GraphSettings(max_neighbors_per_function=len(calls) + 1))
+    kept = [fact for fact in _family(result, "call_site") if fact.payload["result"]["caller"]["symbol"] == symbol]
+    assert len(kept) == len(calls) + 1 and {_at(fact) for fact in kept} == calls
+    [gap] = [gap for gap in result.coverage_for("call_site").gaps if gap.startswith("truncated_neighbors")]
+    assert gap.endswith("; 0 calls are left out entirely")
 
 
 def test_guards_publish_one_none_fact_per_unguarded_sink_with_the_contract_identity(synthetic) -> None:
@@ -508,6 +654,45 @@ def test_max_guards_per_sink_bounds_by_state_then_identity() -> None:
     assert result.coverage_for("guard_fact").status is c.Coverage.PARTIAL
 
 
+def _facts_of_sink(result, family: str, at: tuple[int, int]) -> list[c.GraphFact]:
+    [sink] = [fact for fact in _family(result, "sink_site") if _at(fact) == at]
+    return [fact for fact in _family(result, family)
+            if fact.payload["result"]["sink"]["sink_site"] == sink.identity.value]
+
+
+@pytest.mark.parametrize("excluded", [True, False], ids=["non-first-party-file", "unmapped-condition"])
+def test_a_sinks_remaining_guards_say_that_a_dominating_guard_was_left_out(synthetic, excluded: bool) -> None:
+    from appsec_review.review.dispositions import SourceDispositions
+    exports = _exports()
+    rows = _rows(exports["guards"])
+    [moved] = [row for row in rows if row["sink_start_line"] == 34 and row["guard_state"] == "dominating"]
+    moved["condition_path"] = "vendor/check.cpp"
+    _set_rows(exports["guards"], rows)
+    exports["guards"]["rows"].sort()
+    sources = SOURCES | ({"src/vendor/check.cpp": SOURCE} if excluded else {})
+    result = normalize_scope(exports, scope=SCOPE, target_snapshot=SNAPSHOT, sources=sources, catalog=CATALOG,
+                             settings=c.GraphSettings(), tool_version="2.27.0", export_pack_sha256="e" * 64,
+                             dispositions=SourceDispositions(vendored=("**/vendor/**",)))
+    [kept] = _facts_of_sink(result, "guard_fact", (34, 5))
+    [before] = [fact for fact in _facts_of_sink(synthetic, "guard_fact", (34, 5)) if fact.identity == kept.identity]
+    assert [gap for gap in kept.payload["gaps"] if gap not in before.payload["gaps"]] == [
+        "guards_left_out: 1 guards of this sink were not published"]
+    assert kept.payload["admissibility"] == before.payload["admissibility"]
+    assert not [fact for at in ((37, 5), (43, 5)) for fact in _facts_of_sink(result, "guard_fact", at)
+                if any("left_out" in gap for gap in fact.payload["gaps"])]
+
+
+def test_a_family_cap_is_named_first_so_a_shortened_gap_list_keeps_it() -> None:
+    exports = _exports()
+    rows = _rows(exports["guards"])
+    rows[0]["sink_start_line"] = 1
+    _set_rows(exports["guards"], rows)
+    exports["guards"]["rows"].sort()
+    row = _normalize(exports, settings=c.GraphSettings(max_facts_per_family_per_scope=2)).coverage_for("guard_fact")
+    assert row.gaps[0].startswith("max_facts_per_family_per_scope:") and len(row.gaps) > 1
+    assert row.status is c.Coverage.PARTIAL
+
+
 def test_range_facts_publish_unknown_bounds_and_sign_changing_conversions(synthetic) -> None:
     ranges = {_at(fact): fact for fact in _family(synthetic, "range_fact")}
     unknown = ranges[(45, 20)].payload["result"]
@@ -606,6 +791,18 @@ def test_catalog_loads_validates_and_rejects_contract_drift() -> None:
     ({"api": "write", "declared_in": "unistd.h", "argument_index": 1, "model": "RemoteFlowSinkFunction"},
      ("network_output", 1)),
     ({"api": "fwrite", "declared_in": "stdio.h", "argument_index": 0, "model": "api"}, ("file_write", 1)),
+    ({"api": "memcpy", "declared_in": "vcruntime_string.h", "argument_index": 2, "model": "api"}, ("memory_write", 1)),
+    ({"api": "memmove", "declared_in": "vcruntime_string.h", "argument_index": 2, "model": "api"}, ("memory_write", 1)),
+    ({"api": "memset", "declared_in": "vcruntime_string.h", "argument_index": 2, "model": "api"}, ("memory_write", 1)),
+    ({"api": "write", "declared_in": "corecrt_io.h", "argument_index": 1, "model": "api"}, ("file_write", 1)),
+    ({"api": "send", "declared_in": "WinSock2.h", "argument_index": 1, "model": "api"}, ("network_output", 1)),
+    ({"api": "memcpy", "declared_in": "corecrt_memory.h", "argument_index": 2, "model": "api"}, ("memory_write", 1)),
+    ({"api": "sendto", "declared_in": "winsock.h", "argument_index": 1, "model": "api"}, ("network_output", 1)),
+    ({"api": "execv", "declared_in": "process.h", "argument_index": 0, "model": "api"}, ("command_execution", 1)),
+    ({"api": "open", "declared_in": "corecrt_io.h", "argument_index": 0, "model": "api"}, ("path_access", 1)),
+    ({"api": "unlink", "declared_in": "corecrt_io.h", "argument_index": 0, "model": "api"}, ("path_access", 1)),
+    ({"api": "memcpy", "declared_in": "my_vcruntime_string.h", "argument_index": 2, "model": "api"},
+     ("unclassified", 4)),
     ({"api": "sendfile", "declared_in": "sendfile.h", "argument_index": 2, "model": "RemoteFlowSinkFunction"},
      ("unclassified", 4)),
 ])
@@ -614,9 +811,26 @@ def test_sink_classification_tiers(row, expected) -> None:
     assert (result.klass, result.tier) == expected
 
 
+def test_only_cpp_header_names_ignore_case() -> None:
+    java = CATALOG.language("java")
+    match = next(rule["match"] for rule in java.sinks
+                 if any(name != name.lower() for name in rule["match"].get("declared_in", ())))
+    name = next(name for name in match["declared_in"] if name != name.lower())
+    row = {"api": match["api"], "argument_index": match["argument_index"], "model": "api"}
+    assert java.classify_sink({**row, "declared_in": name}).classified
+    assert not java.classify_sink({**row, "declared_in": name.lower()}).classified
+
+
 @pytest.mark.parametrize(("row", "expected"), [
     ({"api": "getenv", "declared_in": "stdlib.h", "index": -1, "model": "LocalFlowSource",
       "source_type": "an environment variable"}, ("environment", "cpp.source.api.getenv")),
+    ({"api": "recv", "declared_in": "WinSock2.h", "index": 1, "model": "api", "source_type": ""},
+     ("remote", "cpp.source.api.recv")),
+    ({"api": "recvfrom", "declared_in": "winsock.h", "index": 1, "model": "api", "source_type": ""},
+     ("remote", "cpp.source.api.recvfrom")),
+    ({"api": "read", "declared_in": "corecrt_io.h", "index": 1, "model": "api", "source_type": ""},
+     ("file", "cpp.source.api.read")),
+    ({"api": "recv", "declared_in": "other.h", "index": 1, "model": "api", "source_type": ""}, ("unclassified", None)),
     ({"api": "", "declared_in": "", "index": 1, "model": "LocalFlowSource", "source_type": "a command-line argument"},
      ("argv", "cpp.source.model.argv")),
     ({"api": "", "declared_in": "", "index": 0, "model": "LocalFlowSource", "source_type": "something else"},

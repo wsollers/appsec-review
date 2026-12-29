@@ -58,11 +58,109 @@
         "type": "string"
       }
     },
+    "more_component_ids": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "array",
+        "minItems": 1,
+        "maxItems": 500,
+        "items": {
+          "type": "string"
+        }
+      },
+      "description": "Further pages of component_ids, which holds the first 500. Index rows only; a query response lists a few and gives the number left out."
+    },
+    "component_ids_omitted": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Added by a query response that lists only some components."
+    },
+    "component_state": {
+      "enum": ["none", "one", "several"],
+      "description": "How many components the boundary has. Several is a recorded ambiguity, never resolved by choice."
+    },
+    "component_links": {
+      "type": "array",
+      "maxItems": 16,
+      "description": "Why each component is listed: declared components first, then by number of owned member files.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["component_id", "basis", "files", "shared_files"],
+        "properties": {
+          "component_id": { "type": "string", "minLength": 1 },
+          "basis": {
+            "enum": ["declared", "member_files"],
+            "description": "declared: the threat model names it. member_files: only the component graph's file ownership does."
+          },
+          "files": { "type": "integer", "minimum": 0, "description": "Member files the component owns." },
+          "shared_files": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Those of its files that another component owns too."
+          }
+        }
+      }
+    },
+    "component_links_omitted": {
+      "type": "integer",
+      "minimum": 0
+    },
     "source_paths": {
       "type": "array",
       "items": {
         "type": "string"
-      }
+      },
+      "description": "Every file of the boundary in the index; a query response lists some of them."
+    },
+    "more_source_paths": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "array",
+        "minItems": 1,
+        "maxItems": 500,
+        "items": {
+          "type": "string"
+        }
+      },
+      "description": "Further pages of source_paths, which holds the first 500. Index rows only; a query response lists a few and gives the number left out."
+    },
+    "source_path_count": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Number of files of the boundary before any limit."
+    },
+    "source_paths_omitted": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Added by a query response that lists only some files."
+    },
+    "evidence_paths": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "The source_paths named by evidence about the boundary itself, not only by an element inside it."
+    },
+    "more_evidence_paths": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "array",
+        "minItems": 1,
+        "maxItems": 500,
+        "items": {
+          "type": "string"
+        }
+      },
+      "description": "Further pages of evidence_paths, which holds the first 500. Index rows only; a query response lists a few and gives the number left out."
+    },
+    "evidence_paths_omitted": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Added by a query response that lists only some evidence files."
     },
     "entry_points": {
       "type": "array",

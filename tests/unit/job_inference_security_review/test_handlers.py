@@ -15,6 +15,7 @@ from types import MappingProxyType, SimpleNamespace
 import pytest
 
 from appsec_review.config import load_config
+from appsec_review.jobs.project_sources import ProjectListing
 from appsec_review.jobs.job_inference_security_review import audit as job_audit
 from appsec_review.jobs.job_inference_security_review.audit import AuditInputs
 from appsec_review.inference import ModelResult
@@ -35,6 +36,7 @@ from appsec_review.review.models import (
 )
 from appsec_review.review.reach_judgment_sources import AcceptedFunctionSources
 from appsec_review.review.ship_block import SEVERITY_PROVIDER
+from appsec_review.runtime.artifacts import INSTANCE_STATUS_SCHEMA
 from appsec_review.runtime.job import JobContext
 from appsec_review.runtime.units import UnitContext
 from appsec_review.storage import atomic_json, bounded_file_lock, file_sha256
@@ -356,6 +358,39 @@ def test_scope_and_package_units_execute_directly_and_reject_manifest_drift(_ind
     }
     with pytest.raises(IntegrityError, match="accepted manifest changed during the review attempt"):
         _run_unit(job, job_ctx, "scope.assemble_scope", drifted)
+
+
+def test_review_scope_takes_file_owners_from_the_tagging_documents(_index_template, tmp_path) -> None:
+    from appsec_review.jobs.job_inference_security_review.job import _scope
+    from appsec_review.jobs.job_security_tagging.producers import ownership_rules
+
+    config_path, run_root = _clone_workspace(_index_template.base, _index_template.run_id, tmp_path)
+    job_ctx = _make_job_ctx(run_root, config_path, _index_template.run_id, build_job(repository_root=ROOT))
+    unit = UnitContext(job=job_ctx, unit_id="scope.accept_manifest", step_id="scope", task_id="accept_manifest",
+                       unit_root=job_ctx.attempt_root, outputs={})
+    before = _scope(unit)
+    path = "native/src/parse.c"
+    assert before.component_for(path).component_id == "component:0002"
+
+    # The fixture's own "default" attempt holds only the tag index that the accepted manifest pins.
+    attempt = run_root / "jobs" / "job_security_tagging" / "documents" / "attempt_0001"
+    documents = attempt / "out" / "tagging_documents"
+    documents.mkdir(parents=True)
+    (documents / "scope.json").write_text(json.dumps({
+        "schema": "appsec-review/tag-scope/3", "target_snapshot": before.target_snapshot,
+        "project": {"logical_id": "p"},
+        "components": [{"component_id": item.component_id, "logical_id": item.identity, "root": item.root,
+                        "manifest": None, "ecosystem": None} for item in before.components],
+        "ownership_rules": ownership_rules(),
+        "project_sources": ProjectListing({path: ("component:0001",)}, frozenset({"component:0001"})).record(),
+    }), encoding="utf-8")
+    (documents / "collation.json").write_text(json.dumps({"components": [
+        {"component_id": "component:0001", "target_classes": ["target:network-service"]}]}), encoding="utf-8")
+    atomic_json(attempt / "status.json", {"schema": INSTANCE_STATUS_SCHEMA, "terminal_status": "SUCCEEDED"})
+    (attempt.parent / "current").symlink_to(attempt.name)
+    after = _scope(unit)
+    assert [item.component_id for item in after.components_for(path)] == ["component:0001", "component:0002"]
+    assert after.component_for("native/src/io.c") == before.component_for("native/src/io.c")
 
 
 @pytest.mark.usefixtures("lookups_in_process")
@@ -794,6 +829,43 @@ def test_an_attempt_without_gate_records_composes_no_chain(_index_template, tmp_
     with pytest.raises(IntegrityError, match="no records"):
         _composed(_index_template, tmp_path, monkeypatch, {"writes": _CONFIRMED_IN_P, "called": _Found("codeql_high")},
                   gate_ran=False)
+
+
+def test_an_admitted_lead_is_checked_first_and_stays_out_only_after_a_no(_index_template, tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr("appsec_review.jobs.job_inference_security_review.job.open_worker_core", open_retrieval_core)
+    config_path, run_root = _clone_workspace(_index_template.base, _index_template.run_id, tmp_path)
+    ids = _index_template.ids
+    settings = _fast_settings(load_config(config_path).job(JOB_ID).typed_settings)
+    settings = replace(settings, lanes=replace(settings.lanes, lead_admission=("critical", "high")),
+                       first_check=FirstCheckSettings(True, 4, model_profile="triage", check_admitted="all"))
+    other_roles = _fast_infer(ScriptedInfer({"ids": ids}))
+
+    def infer(request, *, timeout_seconds):
+        if request.role != FIRST_CHECKER:
+            return other_roles(request, timeout_seconds=timeout_seconds)
+        return ModelResult({"schema": FIRST_CHECK_RESULT, "items": [
+            {"lead_id": finding["lead_id"], "evidence": ["O1"], "reason": "Judged from the observation.",
+             "answer": "does_not_look_real" if finding["lead_id"] == ids["sast_high"] else "looks_real",
+             "severity": "high", "ceiling": None, "lines": []}
+            for finding in request.task_input["findings"]]})
+
+    job = build_job(infer=infer, repository_root=ROOT)
+    job_ctx = _make_job_ctx(run_root, config_path, _index_template.run_id, job, typed_settings=settings)
+    outputs: dict[str, dict] = {}
+    for uid in EARLY_UNITS[:5]:
+        outputs[uid] = _run_unit(job, job_ctx, uid, outputs)
+
+    packages = outputs["packages.assemble_lead_packages"]
+    admission = {entry["lead_id"]: entry for entry in _read(job_ctx.run_root, packages["artifact"])["admission"]}
+    assert (admission[ids["codeql_high"]]["status"], admission[ids["codeql_high"]]["reasons"]) == (
+        "admitted", ["reported_severity", "first_check_looks_real"])
+    refused = admission[ids["sast_high"]]
+    assert (refused["status"], refused["reasons"], refused["residual_coverage"]) == (
+        "not_admitted", [], "first_check_does_not_look_real")
+    excluded = _read(job_ctx.run_root, packages["excluded_leads"])
+    assert excluded["policy"]["first_check"] == {"enabled": True, "check_admitted": "all"}
+    assert [row["first_check"]["would_admit"] for row in excluded["leads"] if row["lead_id"] == ids["sast_high"]] == [
+        ["reported_severity"]]
 
 
 def test_late_synthesis_and_publication_units_execute_directly(_early_units_template, tmp_path, monkeypatch) -> None:

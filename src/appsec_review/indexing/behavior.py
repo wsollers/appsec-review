@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 from appsec_review.indexing.derive import Derived, fact
 from appsec_review.indexing.store import ShardSet
 from appsec_review.identifiable_data import FLOW_PREFIXES, SCHEMA as PRIVACY_SCHEMA, category_state
+from appsec_review.tag_subjects import subject_components
 from appsec_review.retrieval.model import EntityRecord, LogicalIdentity, RelationKind, SourceLocation
 from appsec_review.retrieval.source_resolution import source_native
 
@@ -19,7 +20,7 @@ if TYPE_CHECKING:
     from appsec_review.indexing.products import ProductContext
 
 
-PROJECTION_RULE = "behavior-membership/2"
+PROJECTION_RULE = "behavior-membership/4"
 _ORIGINS = {"scanner_derived", "scanner_independent", "unknown"}
 _QUERY_SET = "threat_boundaries"
 
@@ -126,21 +127,26 @@ def project_behaviors(context: ProductContext, derived: Derived, selected: Seque
     catalog_pins = ShardSet.identities(s for s in selected if s["name"] == "source"
                                       and s.get("producer", {}).get("job") == "job_target_catalog")
     members = defaultdict(list)
+    listed = defaultdict(list)  # the long file lists: a module fact is made only for a file with a behavior
+    waiting = []
     processes = (p for p in dfd.get("elements") or () if isinstance(p, Mapping) and
                  p.get("kind") == "process" and isinstance(p.get("id"), str))
     for process in sorted(processes, key=lambda p: p["id"]):
         pid = process["id"]
         label = process.get("name") or pid
         attrs = process["attributes"] if isinstance(process.get("attributes"), Mapping) else {}
-        declared = attrs.get("source_modules")
-        modules = sorted({p for p in declared if isinstance(p, str) and p}
-                         if isinstance(declared, (list, tuple)) else ())
+        modules, files = (sorted({p for p in declared if isinstance(p, str) and p}
+                                 if isinstance(declared := attrs.get(name), (list, tuple)) else ())
+                          for name in ("source_modules", "source_files"))
         node = emit("modeled_subsystem", {"process": pid}, name=pid, text=f"subsystem {pid} {label}",
                     basis="process in accepted DFD; not an observation of behavior", upstream=model_pin,
                     result={"process_id": pid, "process_name": label, "model_basis": process.get("basis"),
-                            "subsystem_role": attrs.get("subsystem_role"), "declared_module_count": len(modules)})
+                            "subsystem_role": attrs.get("subsystem_role"), "declared_module_count": len({*modules, *files})})
         if not node:
             continue
+        for path in files:
+            if path not in modules:
+                listed[path].append((pid, node.identity.value))
         for path in modules:
             member = emit("modeled_module", {"process": pid, "module": path}, name=f"module {path}",
                           text=f"modeled module {path} {pid}", subject=node.identity.value,
@@ -204,8 +210,8 @@ def project_behaviors(context: ProductContext, derived: Derived, selected: Seque
                 term.functions.add(function_id)
             if path_id:
                 term.paths.add(path_id)
-            if isinstance(component_id, str) and component_id not in {"", "<redacted>", "<truncated>"}:
-                term.components.add(component_id)
+            term.components.update(item for item in subject_components(subject)
+                                   if item not in {"", "<redacted>", "<truncated>"})
             term.origins[origins["evidence_origin"], origins["selection_origin"]].add(site_key)
             source_id = source_files.get((site.path, site.file_sha256))
             state = category_state(tag, record["basis"])
@@ -277,7 +283,9 @@ def project_behaviors(context: ProductContext, derived: Derived, selected: Seque
                 if rollup:
                     derived.relate(RelationKind.DERIVED_FROM, rollup.identity.value, direct,
                                    exact=True, confidence=1.0, method="modeled-module-behavior-rollup")
-            if members and site.path not in members:
+            if site.path in listed:
+                waiting.append((tag_pin, tag, assignment, direct, site.path, observation))
+            elif site.path not in members and derived.counts.get("modeled_subsystem"):
                 derived.count("unmapped_behavior_observations")
             # A file, enclosing function, or supporting PII classification is not a DFD flow use.
             if state and not flow_label:
@@ -304,6 +312,29 @@ def project_behaviors(context: ProductContext, derived: Derived, selected: Seque
                              "flow_target": flow.get("target"), "matching_citation_role": role,
                              "flow_evidence_ref": ev["ref"], "flow_evidence_entity": ev["entity_id"],
                              "flow_evidence_publication": ev["publication"], "model_basis": flow.get("basis")})
+    # Last, so that a file in many processes never takes the place of an observation.
+    modules_of: dict[tuple[str, str], str | None] = {}
+    for tag_pin, tag, assignment, direct, path, observation in waiting:
+        holders = listed[path]
+        shared = {"shared_with_processes": [pid for pid, _ in holders]} if len(holders) > 1 else {}
+        for pid, node in holders:
+            if (pid, path) not in modules_of:
+                member = emit("modeled_module", {"process": pid, "module": path}, name=f"module {path}",
+                              text=f"modeled module {path} {pid}", subject=node, path=path, upstream=model_pin,
+                              basis="explicit DFD process.attributes.source_files membership; no behavior asserted",
+                              result={"process_id": pid, "subsystem_identity": node, **shared})
+                modules_of[pid, path] = member.identity.value if member else None
+            if (module := modules_of[pid, path]) is None:
+                continue
+            rollup = emit("inherited_behavior", {"module": module, "assignment": assignment},
+                          name=f"inherited {tag}", text=f"inherited {pid} {tag} {path}", subject=node, path=path,
+                          upstream=[tag_pin, *model_pin],
+                          basis="inherited from a member module; not direct evidence about the subsystem",
+                          result={**observation, "process_id": pid, "module_identity": module,
+                                  "observation_identity": direct, **shared})
+            if rollup:
+                derived.relate(RelationKind.DERIVED_FROM, rollup.identity.value, direct,
+                               exact=True, confidence=1.0, method="modeled-module-behavior-rollup")
     for tag, summary in summary_rows.items():
         if summary:
             summary.payload["result"].update(terms[tag].summary())
@@ -316,5 +347,8 @@ def project_behaviors(context: ProductContext, derived: Derived, selected: Seque
     ):
         if count := derived.counts.get(counter):
             derived.gap(f"{reason}: {count}")
+    observed = derived.counts.get("behavior_observation", 0)
+    if observed and derived.counts.get("unmapped_behavior_observations") == observed:
+        derived.gap(f"nothing mapped: 0 of {observed} behavior observations are in a file that a process lists")
     if derived.counts.get("modeled_subsystem") and not tag_shards:
         derived.gap("behavior assignments unavailable: no admitted security tagging shard")

@@ -14,22 +14,25 @@ from contextlib import closing
 from dataclasses import dataclass
 import hashlib
 import json
+from json.decoder import WHITESPACE
 import mmap
 import os
 from pathlib import Path, PurePosixPath
 import re
 import sqlite3
 import stat
+import time
 import threading
 from typing import TYPE_CHECKING, Any
 
-from .atomic import atomic_chunks, canonical_json, file_sha256, timed_fsync
-from .stored_json import CanonicalReader, StoredJson
+from .atomic import atomic_bytes, canonical_json, file_sha256, timed_fsync
 
 if TYPE_CHECKING:
     from appsec_review.indexing.store import AcceptedHandoff
 
-SNAPSHOT_SCHEMA = "appsec-review/validation-snapshot/1"
+SNAPSHOT_SCHEMA = "appsec-review/validation-snapshot/2"
+# Version 1 also held the whole body of every handoff. It is still read, without the bodies.
+_READABLE_SCHEMAS = frozenset({"appsec-review/validation-snapshot/1", SNAPSHOT_SCHEMA})
 POST_GATHER_JOBS = frozenset({
     "job_review_package_assembly",
     "job_document_issue_analysis",
@@ -37,12 +40,6 @@ POST_GATHER_JOBS = frozenset({
     "job_inference_security_review",
     "job_source_only_judgment",
     "job_lean_finding_verification",
-    "job_lean_claim_intake",
-    "job_lean_proposition_freeze",
-    "job_lean_statement_check",
-    "job_lean_fact_proof",
-    "job_lean_determination",
-    "job_lean_round_record",
     "job_poc_generation",
     "job_remediation_planning",
     "job_remediation_validation",
@@ -51,6 +48,7 @@ POST_GATHER_JOBS = frozenset({
     "job_final_report_publication",
     "job_detailed_finding_report",
     "job_openvex_export",
+    "job_results_repository_push",
 })
 _PRE_DOC_NAV_JOBS = frozenset({
     "job_review_package_assembly",
@@ -128,15 +126,14 @@ def _normalize_rel_posix(raw: str) -> str | None:
     return normalized if normalized == raw else None
 
 
-def _canonical_document(document: bytes | StoredJson) -> bytes:
-    return document.read() if isinstance(document, StoredJson) else document.removesuffix(b"\n")
+_REHASHED_STAMPS: dict[tuple[str, str], tuple[int, ...]] = {}
+# File times move in coarse ticks: a change in the tick of the last one leaves the stamp the same. A
+# stamp counts only when the file was last touched this long before it was read.
+_SETTLED_NS = 2_000_000_000
 
 
-def _canonical_with(fields: Mapping[str, Any], name: str, document: bytes | StoredJson) -> Iterator[bytes]:
-    """The canonical form of ``fields`` and the document ``name``, which is copied as it is."""
-    yield canonical_json({key: value for key, value in fields.items() if key < name})[:-2] + f',"{name}":'.encode()
-    yield _canonical_document(document)
-    yield b"," + canonical_json({key: value for key, value in fields.items() if key > name})[1:-1]
+def _full_stamp(st: os.stat_result) -> tuple[int, ...]:
+    return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_mode)
 
 
 @dataclass(frozen=True, slots=True)
@@ -182,9 +179,6 @@ class FileValidationRecord:
             "ino": self.ino,
             "mode": self.mode,
         }
-
-    def canonical(self) -> Iterator[bytes]:
-        yield canonical_json(self.to_dict())[:-1]
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> "FileValidationRecord":
@@ -245,9 +239,6 @@ class PrevalidatedShardRecord:
             "swift_clean": self.swift_clean,
         }
 
-    def canonical(self) -> Iterator[bytes]:
-        yield canonical_json(self.to_dict())[:-1]
-
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> "PrevalidatedShardRecord":
         return cls(
@@ -288,29 +279,31 @@ class PrevalidatedManifestRecord:
     run_id: str
     target_snapshot: str
     target_root: str
-    document_json: bytes | StoredJson
+    document_json: bytes
     upstream_manifests: tuple[tuple[str, str], ...]
     shard_refs: tuple[tuple[str, str], ...]
     relation_closure_verified: bool
 
     def document_copy(self) -> dict[str, Any]:
-        return json.loads(_canonical_document(self.document_json))
+        return json.loads(self.document_json.decode("utf-8"))
 
-    def canonical(self) -> Iterator[bytes]:
-        return _canonical_with({
+    def to_dict(self) -> dict[str, Any]:
+        return {
             "relative_path": self.relative_path,
             "sha256": self.sha256,
             "content_sha256": self.content_sha256,
             "run_id": self.run_id,
             "target_snapshot": self.target_snapshot,
             "target_root": self.target_root,
+            "document": json.loads(self.document_json.decode("utf-8")),
             "upstream_manifests": [[p, s] for p, s in self.upstream_manifests],
             "shard_refs": [[p, s] for p, s in self.shard_refs],
             "relation_closure_verified": self.relation_closure_verified,
-        }, "document", self.document_json)
+        }
 
     @classmethod
-    def from_dict(cls, data: Mapping[str, Any], document: StoredJson) -> "PrevalidatedManifestRecord":
+    def from_dict(cls, data: Mapping[str, Any]) -> "PrevalidatedManifestRecord":
+        doc_bytes = canonical_json(data["document"])
         return cls(
             relative_path=str(data["relative_path"]),
             sha256=str(data["sha256"]),
@@ -318,7 +311,7 @@ class PrevalidatedManifestRecord:
             run_id=str(data["run_id"]),
             target_snapshot=str(data["target_snapshot"]),
             target_root=str(data["target_root"]),
-            document_json=document,
+            document_json=doc_bytes,
             upstream_manifests=tuple(
                 (str(p), str(s)) for p, s in data.get("upstream_manifests", ())
             ),
@@ -329,34 +322,29 @@ class PrevalidatedManifestRecord:
 
 @dataclass(frozen=True, slots=True)
 class PrevalidatedHandoffRecord:
-    """Immutable pre-verified job handoff envelope captured at the gather point."""
+    """Identity of one job handoff at the gather point; its body is built from ``bound_files`` on demand."""
 
     job_id: str
     sha256: str
     path: str
-    handoff_json: bytes | StoredJson
     instance_attempts: tuple[tuple[str, str], ...]
     bound_files: tuple[tuple[str, str], ...]
 
-    def handoff_copy(self) -> dict[str, Any]:
-        return json.loads(_canonical_document(self.handoff_json))
-
-    def canonical(self) -> Iterator[bytes]:
-        return _canonical_with({
+    def to_dict(self) -> dict[str, Any]:
+        return {
             "job_id": self.job_id,
             "sha256": self.sha256,
             "path": self.path,
             "instance_attempts": [[i, a] for i, a in self.instance_attempts],
             "bound_files": [[p, s] for p, s in self.bound_files],
-        }, "handoff", self.handoff_json)
+        }
 
     @classmethod
-    def from_dict(cls, data: Mapping[str, Any], handoff: StoredJson) -> "PrevalidatedHandoffRecord":
+    def from_dict(cls, data: Mapping[str, Any]) -> "PrevalidatedHandoffRecord":
         return cls(
             job_id=str(data["job_id"]),
             sha256=str(data["sha256"]),
             path=str(data["path"]),
-            handoff_json=handoff,
             instance_attempts=tuple(
                 (str(i), str(a)) for i, a in data.get("instance_attempts", ())
             ),
@@ -575,9 +563,14 @@ class ValidationSnapshot:
             return returned_path, rec
 
         # Stamp differed (e.g. cross-mount st_dev difference or post-gather tampering):
-        # verify exact size and full SHA-256 fail-closed.
+        # verify exact size and full SHA-256 fail-closed. One full read is enough while this process
+        # keeps seeing the same new stamp; a shard can be tens of GB and is verified on many lookups.
+        proof = (str(concrete), rec.sha256)
+        if _REHASHED_STAMPS.get(proof) == _full_stamp(st):
+            return returned_path, rec
         if st.st_size != rec.size_bytes:
             raise ValueError(f"accepted file size changed: {rec.path}")
+        settled = time.time_ns() - max(st.st_mtime_ns, st.st_ctime_ns) > _SETTLED_NS
         digest = hashlib.sha256()
         read_size = 0
         with concrete.open("rb") as stream:
@@ -586,6 +579,8 @@ class ValidationSnapshot:
                 read_size += len(chunk)
         if read_size != rec.size_bytes or digest.hexdigest() != rec.sha256:
             raise ValueError(f"accepted file digest changed: {rec.path}")
+        if settled and _full_stamp(concrete.lstat()) == _full_stamp(st):
+            _REHASHED_STAMPS[proof] = _full_stamp(st)
         return returned_path, rec
 
     def verify_run_file(
@@ -676,8 +671,8 @@ class ValidationSnapshot:
                 self.verify_run_file(cfg_rel)
         return pre.document_copy(), target_sha
 
-    def verify_handoff(self, job_id: str) -> "AcceptedHandoff | None":
-        from appsec_review.indexing.store import AcceptedHandoff
+    def verify_handoff_sha256(self, job_id: str) -> str | None:
+        """The digest of the handoff of ``job_id``, after checking the files it was made from."""
         from appsec_review.runtime.artifacts import completed_instances
 
         pre = self.handoffs.get(job_id)
@@ -691,16 +686,22 @@ class ValidationSnapshot:
             verified = self.verify_run_file(bpath, expected_sha256=bsha)
             if verified is None:
                 return None
-        return AcceptedHandoff(
-            job_id=pre.job_id,
-            handoff=pre.handoff_copy(),
-            sha256=pre.sha256,
-            path=pre.path,
-        )
+        return pre.sha256
 
-    def canonical(self) -> Iterator[bytes]:
-        """The snapshot's file, piece by piece."""
-        members: dict[str, Any] = {
+    def verify_handoff(self, job_id: str) -> "AcceptedHandoff | None":
+        """Build the handoff of ``job_id`` again from its checked files; it must be the recorded one."""
+        from appsec_review.indexing.store import _synthetic_handoff_from_instances
+
+        expected = self.verify_handoff_sha256(job_id)
+        if expected is None:
+            return None
+        handoff = _synthetic_handoff_from_instances(self.run_root, job_id)
+        if handoff is None or handoff.sha256 != expected:
+            raise ValueError(f"accepted handoff digest changed: {job_id}")
+        return handoff
+
+    def _header(self) -> dict[str, Any]:
+        return {
             "schema": SNAPSHOT_SCHEMA,
             "run_id": self.run_id,
             "target_root": str(self.target_root) if self.target_root is not None else None,
@@ -708,61 +709,55 @@ class ValidationSnapshot:
             "resolved_config_sha256": self.resolved_config_sha256,
             "swift_enabled": self.swift_enabled,
             "gather_job_id": self.gather_job_id,
-            "files": self.files,
-            "target_files": self.target_files,
-            "shards": self.shards,
-            "manifests": self.manifests,
-            "handoffs": self.handoffs,
         }
-        before = "{"
-        for name in sorted(members):
-            yield f'{before}"{name}":'.encode()
-            before = ","
-            value = members[name]
-            if not isinstance(value, dict):
-                yield canonical_json(value)[:-1]
+
+    def _sections(self) -> dict[str, Mapping[Any, Any]]:
+        return {name: getattr(self, name) for name in _RECORD_TYPES}
+
+    def to_document(self) -> dict[str, Any]:
+        return self._header() | {
+            name: [records[key].to_dict() for key in sorted(records)]
+            for name, records in self._sections().items()
+        }
+
+    def canonical_bytes(self) -> bytearray:
+        """``canonical_json(self.to_document())``, encoded record by record to keep memory low."""
+        header, sections = self._header(), self._sections()
+        payload = bytearray(b"{")
+        for position, name in enumerate(sorted((*header, *sections))):
+            payload += b"," if position else b""
+            payload += json.dumps(name).encode() + b":"
+            if name in header:
+                payload += canonical_json(header[name])[:-1]
                 continue
-            separator = b"["
-            for key in sorted(value):
-                yield separator
-                yield from value[key].canonical()
-                separator = b","
-            yield b"]" if value else b"[]"
-        yield b"}\n"
+            payload += b"["
+            for index, key in enumerate(sorted(sections[name])):
+                payload += b"," if index else b""
+                payload += canonical_json(sections[name][key].to_dict())[:-1]
+            payload += b"]"
+        payload += b"}\n"
+        return payload
 
     @classmethod
-    def read(cls, run_root: Path, reader: CanonicalReader, *, snapshot_sha256: str) -> "ValidationSnapshot":
-        """The snapshot in a file. What the jobs and manifests say stays in it until someone asks for it."""
-        resolved_run_root = Path(run_root).resolve()
-        reader.skip(b'{"files":[')
-        files = {rec.path: rec for rec in map(
-            FileValidationRecord.from_dict, reader.records("ctime_ns", b'],"gather_job_id":'))}
-        gather_job_id = json.loads(reader.upto(b',"handoffs":['))
-        handoffs = {}
-        for item, stored in reader.documents("handoff", "instance_attempts"):
-            hrec = PrevalidatedHandoffRecord.from_dict(item, stored)
-            handoffs[hrec.job_id] = hrec
-        reader.skip(b'],"manifests":[')
-        manifests = {}
-        for item, stored in reader.documents("document", "relation_closure_verified"):
-            mrec = PrevalidatedManifestRecord.from_dict(item, stored)
-            manifests[(mrec.relative_path, mrec.sha256)] = mrec
-        reader.skip(b"],")
-        document = json.loads(b"{" + reader.rest())
-        if document.get("schema") != SNAPSHOT_SCHEMA:
+    def from_document(
+        cls,
+        run_root: Path,
+        document: Mapping[str, Any],
+        *,
+        snapshot_sha256: str,
+    ) -> "ValidationSnapshot":
+        if not isinstance(document, Mapping) or document.get("schema") not in _READABLE_SCHEMAS:
             raise ValueError("invalid validation snapshot schema")
+        resolved_run_root = Path(run_root).resolve()
         if document.get("run_id") != resolved_run_root.name:
             raise ValueError("validation snapshot run isolation mismatch")
         raw_target = document.get("target_root")
         target_root = Path(str(raw_target)).resolve() if isinstance(raw_target, str) and raw_target else None
-        target_files = {}
-        for item in document.get("target_files", ()):
-            rec = FileValidationRecord.from_dict(item)
-            target_files[rec.path] = rec
-        shards = {}
-        for item in document.get("shards", ()):
-            srec = PrevalidatedShardRecord.from_dict(item)
-            shards[(srec.relative_path, srec.sha256)] = srec
+        records = {
+            name: [item if isinstance(item, record_type) else record_type.from_dict(item)
+                   for item in document.get(name, ())]
+            for name, record_type in _RECORD_TYPES.items()
+        }
         return cls(
             run_id=str(document["run_id"]),
             run_root=resolved_run_root,
@@ -770,14 +765,121 @@ class ValidationSnapshot:
             target_snapshot=str(document.get("target_snapshot") or "none"),
             resolved_config_sha256=str(document.get("resolved_config_sha256") or ""),
             swift_enabled=bool(document.get("swift_enabled", False)),
-            gather_job_id=str(gather_job_id or ""),
+            gather_job_id=str(document.get("gather_job_id") or ""),
             snapshot_sha256=snapshot_sha256,
-            files=files,
-            target_files=target_files,
-            shards=shards,
-            manifests=manifests,
-            handoffs=handoffs,
+            files={rec.path: rec for rec in records["files"]},
+            target_files={rec.path: rec for rec in records["target_files"]},
+            shards={(rec.relative_path, rec.sha256): rec for rec in records["shards"]},
+            manifests={(rec.relative_path, rec.sha256): rec for rec in records["manifests"]},
+            handoffs={rec.job_id: rec for rec in records["handoffs"]},
         )
+
+
+_RECORD_TYPES: dict[str, Any] = {
+    "files": FileValidationRecord,
+    "target_files": FileValidationRecord,
+    "shards": PrevalidatedShardRecord,
+    "manifests": PrevalidatedManifestRecord,
+    "handoffs": PrevalidatedHandoffRecord,
+}
+_JSON_STRING = rb'"(?:[^"\\]|\\.)*"'
+_V1_HANDOFF_END = re.compile(
+    rb',"instance_attempts":\[(?:\[' + _JSON_STRING + rb"," + _JSON_STRING + rb'\],?)*\],"job_id":'
+    + _JSON_STRING + rb',"path":' + _JSON_STRING + rb',"sha256":"([0-9a-f]{64})"\}'
+)
+
+
+def _without_handoff_bodies(raw: mmap.mmap) -> list[tuple[int, int]]:
+    """The parts of a snapshot file to read: all of it but the handoff bodies a version 1 file holds.
+
+    The file is canonical JSON, so a quote inside a string is escaped and a key can be found by its bytes.
+    A body ends where the rest of its record follows and the bytes before have the recorded digest. What
+    does not look like that stays in, and the parser drops it.
+    """
+    parts: list[tuple[int, int]] = []
+    kept_from = 0
+    start = raw.find(b'"handoffs":[')
+    record = start + len(b'"handoffs":[')
+    while start >= 0 and raw[record:record + 16] == b'{"bound_files":[':
+        key = raw.find(b',"handoff":{', record)
+        if key < 0 or raw.find(b',"instance_attempts":[', record, key) >= 0:
+            break
+        body = hashed = key + len(b',"handoff":')
+        digest = hashlib.sha256()
+        end = raw.find(b',"instance_attempts":[', body)
+        while end >= 0:
+            for offset in range(hashed, end, 1024 * 1024):
+                digest.update(raw[offset:min(offset + 1024 * 1024, end)])
+            hashed = end
+            tail = _V1_HANDOFF_END.match(raw, end)
+            if tail is not None and digest.hexdigest().encode() == tail[1]:
+                break
+            end = raw.find(b',"instance_attempts":[', end + 1)
+        if end < 0:
+            break
+        parts.append((kept_from, key))
+        kept_from = end
+        record = tail.end() + 1
+    parts.append((kept_from, len(raw)))
+    return parts
+
+
+def _parse_snapshot(text: str) -> dict[str, Any]:
+    """Parse a snapshot and turn each record into its frozen form at once, not after the whole document."""
+    decode = json.JSONDecoder().raw_decode
+    position = 0
+
+    def take(*tokens: str) -> str:
+        nonlocal position
+        position = WHITESPACE.match(text, position).end()
+        token = text[position:position + 1]
+        if token not in tokens or not token:
+            raise ValueError("invalid validation snapshot document")
+        position += 1
+        return token
+
+    def value() -> Any:
+        nonlocal position
+        found, position = decode(text, WHITESPACE.match(text, position).end())
+        return found
+
+    def is_next(token: str) -> bool:
+        return text.startswith(token, WHITESPACE.match(text, position).end())
+
+    document: dict[str, Any] = {}
+    take("{")
+    while True:
+        name = value()
+        take(":")
+        record_type = _RECORD_TYPES.get(name)
+        if record_type is None:
+            document[name] = value()
+        else:
+            take("[")
+            records = document[name] = []
+            while not is_next("]"):
+                records.append(record_type.from_dict(value()))
+                if not is_next("]"):
+                    take(",")
+            take("]")
+        if take(",", "}") == "}":
+            break
+    if WHITESPACE.match(text, position).end() != len(text):
+        raise ValueError("invalid validation snapshot document")
+    return document
+
+
+def _verified_run_file_sha256(run_root: Path, path: Path) -> str:
+    """The digest of a run file, read again only when neither this process nor a receipt vouches for it."""
+    from .shard_receipts import DIGEST, DIGEST_VALIDATOR, ShardCheck, checked_once
+    from .validation import current_validation
+
+    context = current_validation(run_root)
+    if context is not None:
+        return context._observe_resolved(path)
+    return checked_once(
+        ShardCheck(run_root, path, DIGEST, DIGEST_VALIDATOR, None), lambda: file_sha256(path),
+        describe=lambda digest: (digest, None), restore=lambda digest, _result: digest)
 
 
 def _record_run_file(
@@ -802,7 +904,8 @@ def _record_run_file(
     if existing is not None and existing.matches_stat(st):
         sha = existing.sha256
     else:
-        sha = known_sha256 if (known_sha256 and _HASH_RE.fullmatch(known_sha256)) else file_sha256(concrete_file)
+        sha = known_sha256 if (known_sha256 and _HASH_RE.fullmatch(known_sha256)) else (
+            _verified_run_file_sha256(run_root, concrete_file))
     rec = FileValidationRecord(
         path=norm_resolved,
         domain="run",
@@ -861,8 +964,8 @@ def _extract_shard_record(
     swift_enabled: bool,
 ) -> tuple[PrevalidatedShardRecord, str | None]:
     from appsec_review.retrieval._query_work import connect_shard
-    from appsec_review.retrieval.core import _projection_counts
-    from appsec_review.retrieval.index import _selected_custody_rows
+    from appsec_review.retrieval.custody_rows import selected_custody_rows
+    from appsec_review.retrieval.shard_counts import count_rows
 
     rel_path = str(shard["relative_path"])
     sha256 = str(shard["sha256"])
@@ -885,18 +988,12 @@ def _extract_shard_record(
                 "SELECT area, status, gap FROM coverage ORDER BY area, status, gap"
             )
         )
-        kind_counts = tuple(
-            (str(k), int(n))
-            for k, n in database.execute(
-                "SELECT kind, count(*) FROM entities GROUP BY kind ORDER BY kind"
-            )
-        )
-        proj_counts = _projection_counts(database, shard)
+        kind_counts, proj_counts = count_rows(database, shard)
         entity_count = sum(n for _, n in kind_counts)
         relation_count = int(database.execute("SELECT count(*) FROM relations").fetchone()[0])
         declared_entities = sum(json.loads(meta_dict.get("entity_kind_counts", "{}")).values())
         declared_relations = sum(json.loads(meta_dict.get("relation_kind_counts", "{}")).values())
-        custody_rows = tuple(dict.fromkeys(_selected_custody_rows(database)))
+        custody_rows = tuple(dict.fromkeys(selected_custody_rows(database)))
 
     rec = PrevalidatedShardRecord(
         relative_path=concrete_rel,
@@ -919,6 +1016,83 @@ def _extract_shard_record(
     return rec, alias_rel
 
 
+def _manifest_upstreams(run_root: Path, document: Mapping[str, Any]) -> Iterator[tuple[str, str, Path]]:
+    for up in document.get("upstream_manifests", ()):
+        if not isinstance(up, Mapping):
+            continue
+        up_rel, up_sha = str(up.get("path") or ""), str(up.get("sha256") or "")
+        if up_rel and _HASH_RE.fullmatch(up_sha):
+            up_path = (run_root / up_rel).resolve()
+            if up_path.is_file():
+                yield up_rel, up_sha, up_path
+
+
+def _manifest_shards(
+    run_root: Path, document: Mapping[str, Any]
+) -> Iterator[tuple[Mapping[str, Any], str, str, Path]]:
+    for raw_shard in document.get("indexes", ()):
+        if not isinstance(raw_shard, Mapping):
+            continue
+        s_rel, s_sha = str(raw_shard.get("relative_path") or ""), str(raw_shard.get("sha256") or "")
+        if s_rel and _HASH_RE.fullmatch(s_sha):
+            s_path = (run_root / s_rel).resolve()
+            if s_path.is_file():
+                yield raw_shard, s_rel, s_sha, s_path
+
+
+def _extract_shard_records(
+    run_root: Path,
+    manifest_path: Path,
+    manifest_sha256: str,
+    shards: Mapping[tuple[str, str], PrevalidatedShardRecord],
+    *,
+    swift_enabled: bool,
+) -> dict[tuple[str, str], tuple[PrevalidatedShardRecord, str | None]]:
+    """Read every shard of the manifest closure that ``shards`` lacks, several at once.
+
+    Shards are visited in the order of ``_collect_manifest_records``: the first manifest that names a shard
+    gives its record the name, id and fingerprint.
+    """
+    from appsec_review.observability.inventory import inventory_active
+    from appsec_review.retrieval._query_work import query_active
+    from appsec_review.runtime import host_sizing
+    from appsec_review.runtime.capacity import CapacityExecutor
+
+    wanted: dict[tuple[str, str], tuple[Mapping[str, Any], int]] = {}
+    seen: set[tuple[Path, str]] = set()
+
+    def visit(path: Path, sha256: str) -> None:
+        if (path, sha256) in seen:
+            return
+        seen.add((path, sha256))
+        document = json.loads(path.read_text(encoding="utf-8"))
+        for _up_rel, up_sha, up_path in _manifest_upstreams(run_root, document):
+            visit(up_path, up_sha)
+        for raw_shard, _s_rel, s_sha, s_path in _manifest_shards(run_root, document):
+            key = (s_path.relative_to(run_root).as_posix(), s_sha)
+            if key not in shards and key not in wanted:
+                wanted[key] = (raw_shard, s_path.stat().st_size)
+
+    visit(manifest_path.resolve(), manifest_sha256)
+
+    def extract(raw_shard: Mapping[str, Any]) -> tuple[PrevalidatedShardRecord, str | None]:
+        return _extract_shard_record(run_root, raw_shard, swift_enabled=swift_enabled)
+
+    # The per-query recorders belong to the calling thread.
+    if len(wanted) < 2 or inventory_active() or query_active():
+        return {key: extract(raw_shard) for key, (raw_shard, _size) in wanted.items()}
+    size = host_sizing.slots("snapshot-shards", host_sizing.SQLITE_THREADS, fixed=4)
+    with CapacityExecutor(size, thread_name_prefix="snapshot-shards") as pool:
+        # The largest first, so that none of them is left to run alone at the end.
+        futures = {key: pool.submit(extract, wanted[key][0])
+                   for key in sorted(wanted, key=lambda key: (-wanted[key][1], key))}
+        try:
+            return {key: futures[key].result() for key in wanted}
+        finally:
+            for future in futures.values():
+                future.cancel()
+
+
 def _collect_manifest_records(
     run_root: Path,
     manifest_path: Path,
@@ -930,9 +1104,13 @@ def _collect_manifest_records(
     swift_enabled: bool,
     current_alias_for_manifest: str | None = None,
     seen: set[tuple[str, str]] | None = None,
+    extracted: Mapping[tuple[str, str], tuple[PrevalidatedShardRecord, str | None]] | None = None,
 ) -> None:
     if seen is None:
         seen = set()
+    if extracted is None:
+        extracted = _extract_shard_records(
+            run_root, manifest_path, manifest_sha256, shards, swift_enabled=swift_enabled)
     resolved = manifest_path.resolve()
     concrete_rel = resolved.relative_to(run_root).as_posix()
     if (concrete_rel, manifest_sha256) in seen:
@@ -951,16 +1129,7 @@ def _collect_manifest_records(
     upstream_pairs: list[tuple[str, str]] = []
     all_shard_refs: list[tuple[str, str]] = []
 
-    for up in doc.get("upstream_manifests", ()):
-        if not isinstance(up, Mapping):
-            continue
-        up_rel = str(up.get("path") or "")
-        up_sha = str(up.get("sha256") or "")
-        if not up_rel or not _HASH_RE.fullmatch(up_sha):
-            continue
-        up_path = (run_root / up_rel).resolve()
-        if not up_path.is_file():
-            continue
+    for up_rel, up_sha, up_path in _manifest_upstreams(run_root, doc):
         up_alias = up_rel if "/current/" in up_rel else _attempt_to_current_alias(up_rel)
         _collect_manifest_records(
             run_root,
@@ -972,6 +1141,7 @@ def _collect_manifest_records(
             swift_enabled=swift_enabled,
             current_alias_for_manifest=up_alias,
             seen=seen,
+            extracted=extracted,
         )
         upstream_pairs.append((up_rel, up_sha))
         up_concrete_rel = up_path.relative_to(run_root).as_posix()
@@ -979,16 +1149,7 @@ def _collect_manifest_records(
         if up_mrec is not None:
             all_shard_refs.extend(up_mrec.shard_refs)
 
-    for raw_shard in doc.get("indexes", ()):
-        if not isinstance(raw_shard, Mapping):
-            continue
-        s_rel = str(raw_shard.get("relative_path") or "")
-        s_sha = str(raw_shard.get("sha256") or "")
-        if not s_rel or not _HASH_RE.fullmatch(s_sha):
-            continue
-        s_path = (run_root / s_rel).resolve()
-        if not s_path.is_file():
-            continue
+    for _raw_shard, s_rel, s_sha, s_path in _manifest_shards(run_root, doc):
         s_concrete = s_path.relative_to(run_root).as_posix()
         s_alias = s_rel if "/current/" in s_rel else _attempt_to_current_alias(s_concrete)
         _record_run_file(
@@ -1000,9 +1161,7 @@ def _collect_manifest_records(
         )
         all_shard_refs.append((s_rel, s_sha))
         if (s_concrete, s_sha) not in shards:
-            srec, shard_alias = _extract_shard_record(
-                run_root, raw_shard, swift_enabled=swift_enabled
-            )
+            srec, shard_alias = extracted[(s_concrete, s_sha)]
             shards[(srec.relative_path, s_sha)] = srec
             for alt in {s_rel, shard_alias}:
                 if alt and alt != srec.relative_path:
@@ -1073,6 +1232,7 @@ def _index_completed_job_instances(
     from appsec_review.indexing.store import _synthetic_handoff_from_instances
     from appsec_review.jobs.artifacts import ARTIFACTS_BY_JOB
     from appsec_review.runtime.artifacts import completed_instances
+    from appsec_review.runtime.unit_results import unit_result_of, unit_result_path
 
     instances = completed_instances(run_root, job_id)
     if not instances:
@@ -1112,11 +1272,17 @@ def _index_completed_job_instances(
 
     synthetic = _synthetic_handoff_from_instances(run_root, job_id)
     if synthetic is not None:
+        # The handoff was built only after each of these files matched the digest in its reference.
+        for output in synthetic.handoff["outputs"].values():
+            if (reference := unit_result_of(output)) is not None:
+                rec = _record_run_file(run_root, files, unit_result_path(run_root, reference),
+                                       known_sha256=str(reference["sha256"]))
+                if rec is not None:
+                    bound_files.append((rec.path, rec.sha256))
         handoffs[job_id] = PrevalidatedHandoffRecord(
             job_id=job_id,
             sha256=synthetic.sha256,
             path=synthetic.path,
-            handoff_json=canonical_json(synthetic.handoff),
             instance_attempts=tuple(instance_pairs),
             bound_files=tuple(dict.fromkeys(bound_files)),
         )
@@ -1266,7 +1432,12 @@ def _index_target_source_files(
 
     items = sorted(source_entries.items())
     if len(items) >= 64:
-        with ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 4), thread_name_prefix="val-snap") as pool:
+        from appsec_review.runtime import host_sizing
+
+        workers = host_sizing.workers("source-hashing", host_sizing.HASH_THREADS, len(items),
+                                      fixed=min(8, os.cpu_count() or 4))
+        with (host_sizing.held(workers),
+              ThreadPoolExecutor(max_workers=workers, thread_name_prefix="val-snap") as pool):
             results = list(pool.map(_probe_one, items))
     else:
         results = [_probe_one(item) for item in items]
@@ -1277,17 +1448,18 @@ def _index_target_source_files(
 
 
 def _write_sealed_snapshot(destination: Path, snapshot: ValidationSnapshot) -> tuple[ValidationSnapshot, Path, str]:
-    digest = hashlib.sha256()
-
-    def hashed() -> Iterator[bytes]:
-        for piece in snapshot.canonical():
-            digest.update(piece)
-            yield piece
-
-    atomic_chunks(destination, hashed())
-    _seal_regular_file(destination)
-    sha = digest.hexdigest()
-    return load_validation_snapshot_copy(snapshot.run_root, destination, expected_sha256=sha), destination, sha
+    payload = snapshot.canonical_bytes()
+    sha = hashlib.sha256(payload).hexdigest()
+    atomic_bytes(destination, payload)
+    del payload
+    st = _seal_regular_file(destination)
+    finalized = snapshot.copy()
+    finalized.snapshot_sha256 = sha
+    with _PROTOTYPE_LOCK:
+        if len(_PROTOTYPES) >= _MAX_PROTOTYPES:
+            _PROTOTYPES.pop(next(iter(_PROTOTYPES)))
+        _PROTOTYPES[(os.path.realpath(destination), sha, _stat_tuple(st))] = finalized
+    return finalized.copy(), destination, sha
 
 
 def build_validation_snapshot(
@@ -1492,22 +1664,31 @@ def load_validation_snapshot_copy(
         if cached is not None:
             return cached.copy()
 
+    if not st.st_size:
+        raise ValueError("validation snapshot is empty")
+    digest = hashlib.sha256()
     with concrete.open("rb") as stream:
-        actual_sha = hashlib.file_digest(stream, "sha256").hexdigest()
+        opened = _full_stamp(os.fstat(stream.fileno()))
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+        actual_sha = digest.hexdigest()
         if expected_sha256 is not None and actual_sha != expected_sha256:
             raise ValueError("validation snapshot digest mismatch")
-
-        with _PROTOTYPE_LOCK:
-            cached = _PROTOTYPES.get((real_path, actual_sha, stamp))
-            if cached is not None:
-                return cached.copy()
-
-        with mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as data:
-            prototype = ValidationSnapshot.read(
-                resolved_run_root, CanonicalReader(real_path, data), snapshot_sha256=actual_sha
-            )
-        if _stat_tuple(os.fstat(stream.fileno())) != stamp:
+        with mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as raw:
+            content = b"".join(raw[start:end] for start, end in _without_handoff_bodies(raw))
+        if _full_stamp(os.fstat(stream.fileno())) != opened:
             raise ValueError("validation snapshot changed while it was read")
+
+    with _PROTOTYPE_LOCK:
+        cached = _PROTOTYPES.get((real_path, actual_sha, stamp))
+        if cached is not None:
+            return cached.copy()
+
+    text = content.decode("utf-8")
+    del content
+    prototype = ValidationSnapshot.from_document(
+        resolved_run_root, _parse_snapshot(text), snapshot_sha256=actual_sha
+    )
     with _PROTOTYPE_LOCK:
         if len(_PROTOTYPES) >= _MAX_PROTOTYPES:
             _PROTOTYPES.pop(next(iter(_PROTOTYPES)))

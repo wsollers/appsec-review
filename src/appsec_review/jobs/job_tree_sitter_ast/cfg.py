@@ -214,6 +214,10 @@ def cfg_limits_context(
         _ACTIVE_CFG_LIMITS.reset(token)
 
 
+def active_cfg_limits() -> tuple[int | None, int | None, int | None]:
+    return _ACTIVE_CFG_LIMITS.get()
+
+
 def cfg_builder_identity() -> dict[str, str | int]:
     ctx_fns, ctx_blocks, ctx_edges = _ACTIVE_CFG_LIMITS.get()
     identity: dict[str, str | int] = {

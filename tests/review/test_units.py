@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 import hashlib
 from pathlib import Path
 import random
@@ -7,8 +8,9 @@ import random
 import pytest
 
 from appsec_review.review.lead_families import collect_leads
-from appsec_review.review.packages import PackageSettings, assemble_packages
+from appsec_review.review.packages import PackageSettings, assemble_packages, rank_hunt_candidates
 from appsec_review.review.ranking import RankWeights
+from appsec_review.review.repeated_patterns import RepeatedPattern
 from appsec_review.review.scope import accept_manifest
 from appsec_review.review.units import (
     CUTOFF_REASON, EPSS_POINTS, KEV_POINTS, RANK_RULE, build_units, rank_units, select_hunts,
@@ -70,6 +72,33 @@ def test_rank_is_deterministic_and_records_its_basis(scope) -> None:
     # (CVE-2026-0001) with EPSS percentile 0.97.
     assert (native["advisory_kev"].value, native["advisory_epss"].value) == (0, 0)
     assert svc["advisory_kev"].value == KEV_POINTS and svc["advisory_epss"].value == round(0.97 * EPSS_POINTS)
+
+
+def test_members_of_a_repeated_pattern_add_nothing_to_the_hunt_rank(scope) -> None:
+    collection = collect_leads(scope)
+    native = next(unit for unit in build_units(scope, collection, unit_max_files=200) if unit.key == NATIVE)
+    high = [lead.observation_id for lead in native.leads
+            if lead.duplicate_of is None and lead.effective_severity in {"critical", "high"}]
+    assert len(high) == 3
+    pattern = RepeatedPattern(
+        group_id="repeated-pattern-test", scanner="codeql", rule_id="rule", reported_severity="high", message="m",
+        shape="s", representatives=(high[0],), members=tuple(high[1:]), origins=(), unrepresented_origins=())
+    grouped = replace(collection, repeated_patterns=(pattern,))
+    unit = next(unit for unit in build_units(scope, grouped, unit_max_files=200) if unit.key == NATIVE)
+    assert _signals(unit)["lead_hints"].value == 250     # the representative alone
+    assert unit.leads == native.leads                    # the members stay available to the hunt menu
+
+    ranked = rank_hunt_candidates(scope, PackageSettings(), grouped).ranked
+    assert _signals(next(item.unit for item in ranked if item.unit.key == NATIVE))["lead_hints"].value == 250
+
+
+def test_repeated_members_do_not_break_rank_ties(scope) -> None:
+    base = next(unit for unit in build_units(scope, collect_leads(scope), unit_max_files=200) if unit.key == NATIVE)
+    many = replace(base, key="unit:z", paths=("z.c",))
+    one = replace(base, key="unit:a", paths=("a.c",), leads=base.leads[:1])
+    repeated = {lead.observation_id for lead in base.leads[1:]}
+    assert [item.unit.key for item in rank_units([many, one])] == ["unit:z", "unit:a"]
+    assert [item.unit.key for item in rank_units([many, one], repeated=repeated)] == ["unit:a", "unit:z"]
 
 
 def test_missing_signal_producers_are_unknown_not_zero(tmp_path: Path) -> None:

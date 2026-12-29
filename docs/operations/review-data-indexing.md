@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "runtime interchange"
 status: "current"
 jobs: ["job_build_iteration", "job_code_graph_index", "job_codeql_analysis", "job_inference_security_review", "job_review_data_indexing", "job_review_package_assembly", "job_security_tagging", "job_target_catalog"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # Operating review-data indexing
 
@@ -51,6 +51,13 @@ All bounds are in `[jobs.job_review_data_indexing.settings]` in `appsec-review.t
 
 ### Coverage and bounded projections
 
+`load.accepted_inputs` also saves an outline of every accepted result it read (the handoff without
+its unit results, with its digest) in the attempt's `metadata/handoff-outlines.json`.
+`audit.inventory` and `matrix.coverage` read the outlines instead of parsing every result again.
+The result file is still hashed before its outline is used, and a changed file means a full read.
+Without the outlines, for example after a restart from an older checkpoint, both steps read the
+full results. What they publish is the same either way.
+
 The CodeQL language and build-unit lanes reduce the accepted **scope coverage rows**, not shard
 presence or observation counts. All-unavailable scopes stay unavailable; mixed, missing or
 incomplete coverage stays partial, with scoped reasons. An empty observation shard with complete
@@ -74,6 +81,18 @@ and query profile. Missing or changed payloads and conflicting bindings fail clo
 fallback to inline control fields, private task files or a floating pointer. Scope IDs, storage
 basenames and languages are never guessed to be build-unit IDs; source-only scopes remain
 language coverage without inventing a build unit.
+
+A scope that read a database captured during a build has no build-unit ID. It is joined to the build
+whose accepted receipt recorded the same database ID and path, and only when exactly one build did.
+A build unit without CodeQL of its own, while CodeQL ran for its language without naming a unit, is
+`partial` with that reason and the `unlinked_shards`, not `unavailable`.
+
+The compiled lane of a build unit reduces the coverage of each branch (`compiled`, `ast`, `ir`,
+`infer`, `binary`), not the number of files. A branch that was blocked, for example because the build
+cannot be replayed on this host, is `unavailable` with its reason. A branch whose producer recorded a
+complete run with no entities is `complete`, and the basis says that it found nothing. `count` is the
+number of entities. The language-level compiled and symbol lanes are `unavailable` when every recorded
+row is, and otherwise stay `partial`.
 
 `max_links_per_rule` limits emitted relationships across all candidates, including ambiguous
 fan-out. An advisory match reserves its `AFFECTED_BY` edge and both provenance edges together;
@@ -122,6 +141,10 @@ workbench authority; index summaries carry hash-pinned authority links instead o
 copies. Later lead/hunt assembly expands and verifies that authority with operation-local reuse,
 not a persistent verification bypass. Duplicate-row ambiguity still fails expansion.
 
+The projection adds a missing `reviewer_only` observation from the saved obligations: the assessor answered
+`cannot_verify` and the independent reviewer failed the obligation with cited evidence. The row keeps its
+status. An observation that the OWASP job already recorded is not added again.
+
 The dataset inventory selects the same admitted OWASP handoff manifest, never the floating
 `data/indexes/owasp/accepted.json` pointer. It verifies the run and target snapshot, exact
 handoff membership and hashes of every specialized shard, schema/family/shard/fingerprint
@@ -139,12 +162,11 @@ See [OWASP operations](owasp-control-assessment.md) for mode, receipts and denom
 
 ## Publication audit
 
-The following deep-audit description applies to `strict` customer-evidence assurance. Explicit
-`first_party_managed` runs instead authenticate producer admission records and account for
-accepted publications without enumerating scratch or revalidating admitted shard rows. Reports
-identify the audit scope and the omitted scratch assurance. Supplied platform payloads are excluded
-in both modes. See [performance and assurance](performance-assurance.md) for custody, release IDs,
-package validation and rollback.
+The audit covers the declared artifact directories of completed job instances, in `strict` and in
+`first_party_managed` runs alike. It does not enumerate scratch, unpromoted attempts or undeclared
+files; the report says so with `run_tree.audit_scope = "immutable_artifact_directories"` and
+`run_tree.scratch_audited = false`. See [performance and assurance](performance-assurance.md) for
+custody, release IDs, package validation and rollback.
 
 Each registered job declares its typed Python `Artifact` contracts on `Job.produces` and
 `Job.consumes` in [`src/appsec_review/jobs/artifacts.py`](../../src/appsec_review/jobs/artifacts.py)
@@ -160,44 +182,42 @@ file, unit, or artifact-count truncation caps, while
 indexed SQLite outputs such as `SANITIZER_BUILD_INDEX` (`sanitizer_build_index`,
 `appsec-review/retrieval-index/2`) and the consolidated `INDEX_MANIFEST` (`index_manifest`,
 `appsec-review/retrieval-manifest/2`) are summarized directly from `current/out/`.
-The audit enumerates the 65-job registry and the run-owned resolved configuration, inspects
-completed `jobs/<job_id>/<instance>/current/` instances and any retained run-owned `data/` paths
-(bounded by `max_run_files`), verifies declared artifacts, and summarizes every accepted shard
-(row counts are recomputed, not trusted). It emits one row per `Artifact` dataset
+The audit enumerates the registered jobs and the run-owned resolved configuration, inspects
+completed `jobs/<job_id>/<instance>/current/` instances, verifies declared artifacts, and summarizes
+every accepted shard (row counts are recomputed, not trusted). The setting `max_run_files` limits
+nothing today, because no code reads it. The audit emits one row per `Artifact` dataset
 (`appsec-review/dataset-inventory/1`) with its disposition (`indexed`, `artifact_only`,
 `protected`, `unavailable`), query route, exception reason, producer attempt, shard or artifact
 references and coverage state (`appsec-review/dataset-audit/1`).
 
-File ownership and publication requirements have separate scopes. File ownership covers every
-registered job present in the run-bound configuration, including downstream and disabled jobs.
 Only enabled upstream producers in the indexing stage participate in required-output checks,
-completed-instance reconciliation and coverage rows. Topological `--restart-from-job` recovery
+completed-instance reconciliation, file ownership and coverage rows. Topological
+`--restart-from-job` recovery
 unlinks downstream `current` symlinks while preserving historical `attempt_<NNNN>` directories on
-disk for forensics without accepting unpromoted attempts as current evidence. Unknown jobs and
-files outside a declared `Artifact` pattern still fail the audit.
+disk for forensics without accepting unpromoted attempts as current evidence. A shard whose producer
+is not a registered, configured job fails the audit. A file outside every declared `Artifact`
+directory is not seen by it.
 
 `job_build_iteration` is an internal child transaction, not an unconditional graph producer.
 Its `Artifact` contract owns the bounded controller/lease records, workspace custody records, and
-immutable iteration/workspace outputs. Strict inventory accounts for actual internal attempts
-(including failed attempts) without requiring an internal completion when no iteration ran.
+immutable iteration/workspace outputs. The inventory doesn't require an internal completion when no
+iteration ran.
 The completed `job_language_build` instance (`BUILD_WORKSPACES`, `LANGUAGE_BUILD_RECEIPTS`,
-`BUILD_ACTIONS`) remains the review input. Managed inventory accounts only for artifacts in
-authenticated accepted publications, including any referenced internal records; it does not claim
-to inspect unreferenced internal attempts or scratch.
+`BUILD_ACTIONS`) remains the review input. The inventory does not claim to inspect internal attempts
+or scratch.
 Internal and maintenance eligibility is projected from `Job.contract.dispatch`, not an
 indexing-specific exception or inference from `always_execute`/`propagate_handoff`. Readiness gates
 can share those flags and remain graph producers. Feed snapshots are external accepted inputs;
 maintenance does not need to publish a completed instance in every review run.
 
 The producer-consumer matrix distinguishes `available`, `supplied` and observed `read`
-identities across all 65 registered jobs, including CBMC and ESBMC, disabled graph jobs, maintenance and
+identities across all registered jobs, including CBMC, disabled graph jobs, maintenance and
 internal transactions; `cited` remains unknown because framework reads do not attest model
 reasoning. Only eligible producers enter the publication-stage audit.
 See [job input contracts](../architecture/job-input-contracts.md) for missing/partial policies.
 
-The report's `file_ownership` groups files by job, step, output kind and producing attempt.
-Each group records the count, bytes, deterministic path/size listing hash, bounded example paths,
-and originating Dagster run ID when present. Ownership is accounting metadata, never proof of
+The report's `file_ownership` has one group per emitted artifact of a job. Each group records the
+file count, the bytes and up to five example paths. Ownership is accounting metadata, never proof of
 successful coverage, and aggregate artifact rows do not attribute historical unpromoted
 `attempt_<NNNN>` directories to `current`.
 
@@ -299,22 +319,19 @@ The inventory also records this job's own reports and shard. Its own shard row n
 `inventory/dataset-inventory` identity; the shard's SHA-256 resolves through the verified accepted
 manifest because a shard cannot contain its own content hash.
 
-Violation codes: `undeclared_job`, `unknown_step`, `undeclared_shard`, `ambiguous_shard_claim`,
-`shard_without_registered_producer`, `shard_counts_disagree`, `dangling_artifact`,
-`artifact_hash_mismatch`, `unaccounted_handoff_artifact`, `unaccounted_file`,
-`run_tree_truncated`, `run_tree_unreadable`, `snapshot_mismatch`, `missing_required_output`,
-`shard_conflict`, `indexed_without_route`, `exception_without_reason`,
-`registry_configuration_mismatch`, `duplicate_dataset_id`, `invalid_attempt_claim`.
-Warnings (`unreferenced_index_files`, `upstream_not_run`, `attempt_provenance_unavailable`) do not block
-acceptance. A restored shard is recorded as a repair.
+Violation codes: `undeclared_job`, `registry_configuration_mismatch`,
+`shard_without_registered_producer`, `shard_counts_disagree`, `shard_conflict`,
+`missing_required_output`, `invalid_owasp_publication` and `duplicate_dataset_id`.
+The warning `upstream_not_run` does not block
+acceptance. A restored shard is recorded as a repair (`restored_dropped_shard`).
 
 When the audit fails, read
 `jobs/job_review_data_indexing/default/<attempt_id>/out/dataset_audit_report/` (or `current/out/dataset_audit_report/` when promoted),
 fix the `Job.produces` `Artifact` declaration in `src/appsec_review/jobs/artifacts.py` or the
 producer, and restart from the affected job (`--restart-from-job <job_id>`). Do not widen a
 declaration to silence an unknown output.
-`run_tree.unaccounted_count` is the total; the violation list contains at most 50 sampled
-unaccounted paths. Preserve failed attempts and accepted pointers rather than deleting files to
+`run_tree.unaccounted_count` is always 0, because the audit does not look for undeclared files.
+Preserve failed attempts and accepted pointers rather than deleting files to
 make the audit pass. Before deploying an accounting change, reproduce the failure and replay the
 audit read-only over retained inputs; a successful offline replay does not launch or accept a run.
 
@@ -333,7 +350,9 @@ their coverage rows. A family is `complete` only when every coverage row is comp
 `complete` only when all seven families are. With no accepted `graph` shard (including while
 `job_code_graph_index` is not registered or did not run) the lane is `unavailable` and its basis
 says so; that is a coverage gap, never evidence that the code is clean. A language without a
-CodeQL graph export pack (every language but C/C++ today) has `graph` shards whose rows are all
+CodeQL graph export pack (Swift, PHP and Actions today; eight languages have one, see
+[code-graph precomputation](../architecture/code-graph-precomputation.md#8-language-rollout-scope-fallbacks))
+has `graph` shards whose rows are all
 `unavailable`, so its lane is `unavailable` with the basis "every fact family unavailable".
 `cpg_graph` stays `unavailable`: Joern is deprecated and disabled by default, and a retained Joern
 CPG is not graph coverage.
@@ -425,6 +444,16 @@ legacy fixture/offline shards; it cannot assign attempt provenance. All producti
 call sites supply the shared-artifact context. This compatibility path also uses immutable
 no-replace publication and never removes a conflicting shard.
 
+The symbol and history link rules share one pass over the Tree-sitter shards. The rule that runs
+first also collects what the other needs. The pass reads up to
+four shards at once by default, sized to the host, and merges them in shard order so the result
+doesn't depend on timing. When one rule's shard is reused, the other rule reads the shards itself.
+
+A degraded threat model enters the `threat_boundaries` identity together with its gap texts. The
+`history_context` product names the reason when a source has no history
+(`history_unavailable:<reason>`), and `history_scope_unmatched` when the source has history but none
+for that path.
+
 ## Telemetry
 
 Each step unit runs in a `unit.execute` operation span. Every shard built through
@@ -446,13 +475,13 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 | Exact path relative to this job (unless global) | Base default | Category | Bounds |
 | --- | --- | --- | --- |
 | `settings.fts_max_input_bytes` | `16777216` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.fts_max_records` | `100000` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.fts_max_records` | `250000` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.fts_max_text_bytes` | `131072` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.max_build_exec_events` | `20000` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.max_commands_per_action` | `64` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.max_facts_per_product` | `200000` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.max_links_per_rule` | `200000` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.max_run_files` | `500000` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_facts_per_product` | `500000` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_links_per_rule` | `500000` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_run_files` | `1000000` (no code reads it) | coverage | positive integer; exact parser/cross-field bounds† |
 
 † The [executing job/parser](../../src/appsec_review/jobs/job_review_data_indexing/job.py) remains the bounds authority, including hard maxima, numeric types and cross-field checks; compatibility never widens it. A type-only range in this table is not permission to bypass stricter parser limits.
 

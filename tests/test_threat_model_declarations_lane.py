@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from appsec_review.threat_model.contract import (
     AssetKind,
     AssetSensitivity,
@@ -24,6 +26,8 @@ from appsec_review.threat_model.contract import (
 )
 from appsec_review.threat_model.lanes import extract_declarations
 from appsec_review.threat_model.reference import load_reference
+from appsec_review.threat_model.view import BuildPresence
+from tests.test_generic_key_hits import observed
 from tests.test_threat_model_index_view import CATALOG, Run, admitted, entity
 from tests.threat_model_support import FakeEvidenceView, record, span
 from appsec_review.retrieval import EntityKind
@@ -102,7 +106,10 @@ def test_dependencies_and_native_spdx_emit_datastores_external_entities_boundari
             {
                 "spdxVersion": "SPDX-2.3",
                 "packages": [
-                    {"SPDXID": "SPDXRef-stripe", "name": "stripe", "component_id": "comp-billing"},
+                    {"SPDXID": "SPDXRef-stripe", "name": "stripe", "component_id": "comp-billing",
+                     "externalRefs": [{"referenceType": "purl", "referenceLocator": "pkg:pypi/stripe@5.0"}],
+                     "sourceInfo": "acquired package info from installed python package manifest file: "
+                                   "/billing/requirements.txt, /jobs/requirements.txt"},
                     {"SPDXID": "SPDXRef-kafka", "name": "confluent-kafka", "component_id": "comp-events"},
                 ],
             },
@@ -118,6 +125,10 @@ def test_dependencies_and_native_spdx_emit_datastores_external_entities_boundari
     assert stores["confluent-kafka"].attributes["store_type"] == "queue"
 
     externals = {f.attributes["name"]: f for f in res.facts if f.kind is FactKind.EXTERNAL_ENTITY}
+    (stripe,) = [item.attributes for name, item in externals.items() if "stripe" in name]
+    assert (stripe["ecosystems"], stripe["manifests"]) == (
+        ("pypi",), ("billing/requirements.txt", "jobs/requirements.txt"))
+    assert externals["auth0-python"].attributes["ecosystems"] == ()
     assert externals["auth0-python"].attributes["entity_type"] == "idp"
     assert externals["stripe"].attributes["entity_type"] == "third_party_api"
     # SPDX citations must be run_artifact citations carrying the package SPDXID locator
@@ -277,6 +288,55 @@ def test_symbols_tags_ci_and_static_observations_emit_grounded_hints() -> None:
     assert Stride.TAMPERING.value in mit_by_rule["semgrep.raw-sql"].attributes["stride_hints"]
 
 
+def _key_hit(name: str, path: str, *, rule: str = "generic-api-key") -> EvidenceRecord:
+    return record("job_evidence_collection", "static_tool_observations", "tool_observation", name,
+                  {"tool_id": "tool-gitleaks", "native_rule_id": rule, "category": "secret_detection"},
+                  at=span(path, 4))
+
+
+def _secret_paths(result) -> set[str]:
+    return {fact.attributes["path"] for fact in result.facts if fact.kind is FactKind.ASSET_HINT}
+
+
+def test_a_generic_key_hit_on_an_ordinary_code_name_is_no_secret_material_but_stays_a_finding() -> None:
+    def native(match: str) -> dict:
+        return {"RuleID": "generic-api-key", "Match": match}
+
+    view = FakeEvidenceView().add(
+        _key_hit("obs:name", "src/input.cpp"), _key_hit("obs:quoted", "src/settings.cpp"),
+        _key_hit("obs:config", "conf/app.ini"), _key_hit("obs:unread", "src/other.cpp"),
+        _key_hit("obs:other-rule", "src/keys.cpp", rule="private-key"))
+    view.set_native_results("obs:name", native("keyForward = REDACTED;"))
+    view.set_native_results("obs:quoted", native('clientSecret, "REDACTED"'))
+    view.set_native_results("obs:config", native("api_key = REDACTED"))
+    view.set_native_results("obs:other-rule", native("keyForward = REDACTED;"))
+
+    result = extract_declarations(view, REF, Limits())
+
+    assert _secret_paths(result) == {"src/settings.cpp", "conf/app.ini", "src/other.cpp", "src/keys.cpp"}
+    findings = [fact for fact in result.facts if fact.kind is FactKind.MITIGATION_HINT]
+    assert "src/input.cpp" in {fact.attributes["path"] for fact in findings}
+    assert {fact.attributes["stride_hints"] for fact in findings} == {
+        (Stride.INFORMATION_DISCLOSURE.value, Stride.SPOOFING.value)}
+    gaps = {gap["scope_id"]: gap["reason"] for gap in result.gaps}
+    assert gaps["declarations.generic_key.ordinary_code"].startswith("1 of 4 generic-api-key hits are not counted")
+    assert gaps["declarations.generic_key.unchecked"].startswith("1 generic-api-key hits in program source")
+
+
+def test_the_index_view_reads_the_scanner_result_behind_a_key_hit(tmp_path) -> None:
+    run = Run(tmp_path)
+    payload = observed(run.root, "keyForward = REDACTED;")
+    shard = run.shard("job_evidence_collection", "observations", "gitleaks", [
+        entity(EntityKind.TOOL_OBSERVATION, "hit", payload, name="generic-api-key", line=4, path="src/input.cpp")])
+    run.accept("job_evidence_collection", [shard])
+    run.accept_catalog()
+
+    result = extract_declarations(run.view(), REF, Limits())
+
+    assert _secret_paths(result) == set()
+    assert "declarations.generic_key.ordinary_code" in {gap["scope_id"] for gap in result.gaps}
+
+
 def test_owasp_workbench_and_control_gaps_emit_pass_partial_fail_mitigations_and_assumptions() -> None:
     view = FakeEvidenceView().add_owasp(
         "component-classification",
@@ -377,9 +437,12 @@ def test_partial_upstream_and_bounds_emit_structured_producer_gaps() -> None:
 
     codes_and_scopes = {(g["code"], g["scope_id"]) for g in res.gaps}
     assert ("producer_reported_gap", "job_evidence_collection/static_tool_observations") in codes_and_scopes
-    assert ("truncated", "declarations.static_tool_observations.observation") in codes_and_scopes
-    assert ("truncated", "declarations.owasp.control-result") in codes_and_scopes
-    assert ("truncated", "declarations.max_declaration_records") in codes_and_scopes
+    # The two read settings are batch sizes: only the bound on published facts cuts, and it counts.
+    assert {scope for code, scope in codes_and_scopes if code == "truncated"} == {"declarations.max_declaration_records"}
+    assert any("were left out" in g["reason"] for g in res.gaps if g["code"] == "truncated")
+    read = {(row.producer, row.output_kind): row.records_read for row in res.ledger}
+    assert read[("job_evidence_collection", "static_tool_observations")] == 4
+    assert read[("job_owasp_control_assessment", "owasp_workbench")] == 3
 
 
 def test_extract_declarations_end_to_end_over_real_index_evidence_view_resolves_all_citations(tmp_path: Path) -> None:
@@ -420,3 +483,101 @@ def test_extract_declarations_end_to_end_over_real_index_evidence_view_resolves_
         res = extract_declarations(view, REF, Limits())
         assert res.facts
         assert all(view.resolves(ev) for fact in res.facts for ev in fact.evidence)
+
+
+def _claims(*results: dict) -> dict:
+    view = FakeEvidenceView().add_owasp("component-classification", _owasp_record(
+        "component-classification", "cls", {"component_id": "comp-a", "classifications": ["session"]}))
+    view.add_owasp("control-result", *(
+        _owasp_record("control-result", f"cr-{number}", {"control_id": f"V{number}", "row_id": f"row-{number}", "component_id": "comp-a", **row})
+        for number, row in enumerate(results)))
+    (fact,) = [item for item in extract_declarations(view, REF, Limits(max_owasp_records=1)).facts
+               if item.kind is FactKind.ASSUMPTION_HINT and item.native_identity[0] == "owasp_component_assumption"]
+    return dict(fact.attributes)
+
+
+def test_a_component_nobody_assessed_is_not_said_to_satisfy_its_controls() -> None:
+    unassessed = {"assessment_mode": "not_assessed", "control_status": "not_assessed"}
+    for rows in ((), (unassessed, unassessed)):
+        claim = _claims(*rows)
+        assert claim["declared_state"] == "unverified"
+        assert "was not assessed" in claim["statement"] and f"({len(rows)} control results" in claim["statement"]
+
+
+def test_a_component_satisfies_its_controls_only_when_every_result_says_so() -> None:
+    satisfied = {"assessment_mode": "independent", "control_status": "satisfied"}
+    ruled_out = {"assessment_mode": "independent", "control_status": "not_assessed", "applicability": "not_applicable"}
+    claim = _claims(satisfied, ruled_out)
+    assert claim["declared_state"] == "verified" and "satisfies applicable controls" in claim["statement"]
+    mixed = _claims(satisfied, {"assessment_mode": "independent", "control_status": "not_assessed"})
+    assert mixed["declared_state"] == "unverified"
+    assert "1 of 2 control results" in mixed["statement"] and "is not shown to satisfy" in mixed["statement"]
+    unfit = _claims(satisfied, {"assessment_mode": "independent", "control_status": "not_applicable"})
+    assert unfit["declared_state"] == "unverified" and "1 not_applicable" in unfit["statement"]
+
+
+def test_symbols_beyond_one_batch_give_the_facts_of_a_single_read() -> None:
+    view = FakeEvidenceView().add(*(
+        record("job_target_catalog", "declaration_symbols", "symbol", f"ent:{number:03d}",
+               {"qualified_name": f"net.mod{number % 3}.login_{number}", "symbol_kind": "function"},
+               name=f"login_{number}", at=span(f"net/mod{number % 3}.py", number + 1)) for number in range(40)))
+    once = extract_declarations(view, REF, Limits(max_evidence_refs_per_element=4))
+    batched = extract_declarations(view, REF, Limits(max_evidence_refs_per_element=4, max_query_rows=3))
+    assert once.facts and batched.facts == once.facts
+    assert not [gap for gap in batched.gaps if gap["code"] == "truncated"]
+    assert {row.records_read for row in batched.ledger if row.output_kind == "declaration_symbols"} == {40}
+
+
+def test_an_asset_carries_what_the_builds_recorded_about_the_places_it_cites() -> None:
+    view = FakeEvidenceView().add(*(
+        record("job_target_catalog", "declaration_symbols", "symbol", f"sym:{line}", {"symbol": "UserPiiRepository"},
+               at=span("shared/login.cpp", line)) for line in (3, 9)))
+    presence = BuildPresence(contained=("scope-s",), excluded=("scope-c",))
+    for line in (3, 9):
+        view.add_build_presence(("shared/login.cpp", line, line), presence)
+
+    facts = extract_declarations(view, REF, Limits()).facts
+    (asset,) = [fact for fact in facts if fact.kind is FactKind.ASSET_HINT]
+    assert len(asset.evidence) == 2
+    assert [dict(item) for item in asset.attributes["build_presence"]] == [
+        {"path": "shared/login.cpp", "contained": ("scope-s",), "excluded": ("scope-c",), "unknown": {}, "proven": ()}]
+
+
+@pytest.mark.parametrize("batch", (1, 100))
+def test_an_asset_keeps_the_files_and_build_records_of_places_it_has_no_room_to_cite(batch: int) -> None:
+    paths = [f"shared/part{number}.cpp" for number in range(5)]
+    view = FakeEvidenceView().add(*(
+        record("job_target_catalog", "declaration_symbols", "symbol", f"sym:{path}",
+               {"symbol": "UserPiiRepository", "component_id": "component:shared"}, at=span(path, 7)) for path in paths))
+    for path in paths:
+        view.add_build_presence((path, 7, 7), BuildPresence(contained=("scope-s",)))
+
+    facts = extract_declarations(view, REF, Limits(max_evidence_refs_per_element=2, max_query_rows=batch)).facts
+    (asset,) = [fact for fact in facts if fact.kind is FactKind.ASSET_HINT]
+    cited = {str(ref.locator).split(":")[0] for ref in asset.evidence}
+    assert len(cited) == 2 and asset.attributes["uncited_paths"] == tuple(sorted(set(paths) - cited))
+    assert [item["path"] for item in asset.attributes["build_presence"]] == paths
+
+
+def test_an_available_input_without_records_is_a_named_gap() -> None:
+    view = FakeEvidenceView().set_status("job_security_tagging", "tag_assignments", InputState.READ)
+    result = extract_declarations(view, REF, Limits())
+    assert [gap["code"] for gap in result.gaps if gap["scope_id"] == "job_security_tagging/tag_assignments"] == [
+        "empty_result"]
+
+
+def test_tag_hints_belong_to_the_components_their_subject_names() -> None:
+    def tag(entity_id: str, path: str, **subject) -> EvidenceRecord:
+        return record("job_security_tagging", "tag_assignments", "tag_assignment", entity_id, {
+            "tag": "surface:authn:session", "subject": {"kind": "code_location", "path": path, **subject},
+        }, at=span(path, 4))
+
+    view = FakeEvidenceView().add(
+        tag("t-owned", "src/one.cpp", component_id="component:0001"),
+        tag("t-shared", "src/both.cpp", component_id=None, component_ownership="shared",
+            component_candidates=["component:0002", "component:0003"]),
+        tag("t-unowned", "src/none.cpp", component_id=None, component_candidates=["component:0004"]))
+    roles = [fact for fact in extract_declarations(view, REF, Limits()).facts if fact.kind is FactKind.ROLE_HINT]
+    assert {(fact.attributes["component_id"], fact.attributes["path"]) for fact in roles} == {
+        ("component:0001", "src/one.cpp"), ("component:0002", "src/both.cpp"), ("component:0003", "src/both.cpp"),
+        (None, "src/none.cpp")}

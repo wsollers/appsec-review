@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "review inference and guidance"
 status: "current"
 jobs: ["job_code_graph_index", "job_final_publication_gate", "job_final_report_publication", "job_inference_security_review", "job_model_connectivity", "job_remediation_planning", "job_remediation_validation"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # Inference security review operations
 
@@ -94,7 +94,8 @@ the same rows; a challenger cannot cite or drop them. Such a chain reaches `qual
 with the three unresolved dimensions as named limitations once its independent refuter succeeds.
 Without any continuity source (no producer and derivation disabled or no accepted native build),
 the composer cell is not launched and the manifest names the gap. Admitted pairs are ordered
-seed hints first, then by the risk of their two findings.
+seed hints first, then by the risk of their two findings. With derived continuity alone a pair must also share a
+native executable. No admitted pair means no composer cell.
 Red/hunter seeds are optional priority hints, not a prerequisite for composition. With at least
 two supported/confirmed components, positive configured chain capacity and an available continuity
 source, the composer can propose from admitted pairs even when no seed was supplied. Seed prose
@@ -170,9 +171,9 @@ accepted handoff, the specific reference or shard, and (for evidence use) its ci
 ## Model selection and upgrade
 
 The checked-in models are the `dev` profile. Real reviews select a production profile with larger
-limits; `prod` binds the verifier to `strong`, but a distinct profile name does not guarantee a
-distinct provider/model identity. The checked-in `prod` default and strong profiles both name
-`claude-fable-5-2`; `copilot-carbon-prod` likewise uses Gemini 4 Carbon for both.
+limits. `prod` binds the verifier to its own `verifier` profile (`claude-opus-5-5`), while its default
+and strong profiles both name `claude-fable-5-2`. A distinct profile name does not guarantee a
+distinct provider/model identity: `copilot-carbon-prod` uses Gemini 4 Carbon for every review role.
 `copilot-prod` uses distinct Sonnet and Opus identities for those roles, but inherits a Claude CLI
 hunt planner; the Copilot account/catalog probe does not prove that inherited provider is ready. See
 [`model-profiles.md`](model-profiles.md) (`APPSEC_REVIEW_PROFILE=prod`, or `--profile prod` on the scripts).
@@ -262,7 +263,8 @@ share one model, every otherwise ship-blocking finding is published as
 `ship_blocking_pending_distinct_verification`, the handoff's `verification` record carries a
 `warning`, and the job writes an `INFERENCE_REVIEW_VERIFIER_NOT_DISTINCT` event. Profiles can also
 set `rounds.selective_followup_enabled = true` (1-hop cross-file Round-2 fulfillment on packages
-with open obligations), `rounds.max_reanalysis_bounces` (`2` in `copilot-prod-neon` / `copilot-prod-hybrid`, streaming
+with open obligations), `rounds.max_reanalysis_bounces` (`2` in `copilot-prod-neon`, `copilot-prod-neon-no-build`
+and `copilot-prod-hybrid`, `1` in `copilot-prod-neon-hydrogen` and `copilot-prod-opus-5.6`, streaming
 candidate claims via `CooperatingStagePipeline` and lock-free `AtomicMaildirSpool` handoffs with
 cross-lane team slot reclamation and pre-fanout claim deduplication while
 `club_verification.verify_propositions` overlaps `lead_review.teams` + `hunt_review.teams`), and
@@ -274,7 +276,10 @@ and structural YAML/HCL/Dockerfile/JSON manifest excerpts, then gives every lead
 packages (`max_leads_per_package = 16`) and Hunt packages (`max_operations_per_hunt_package = 10`
 across unclamped multi-wave `hunt_plan` areas, `gpt-6.3-astra` `planner` in `copilot-prod-hybrid`)
 evaluated under `obligation-rules/2` (`access_control`, `concurrency`, `resource_consumption`,
-`disclosure`) and `cells.py` cumulative `transcript_byte_ceiling`.
+`disclosure`). When one scanner rule reports the same code pattern at 25 or more places, only 3 to 10
+representatives become lead packages; `excluded-leads.json` lists every other site with its representative, and the
+report counts them as not individually reviewed
+([repeated patterns](../architecture/inference-security-review.md)).
 To verify on a second model, add a profile and point the verifier role at it:
 
 ```toml
@@ -296,8 +301,8 @@ require_distinct_from_roles = ["hypothesis_hunter", "red_team_analyst", "blue_te
 
 The red roles (`hypothesis_hunter`, `red_team_analyst`) keep using `default` unless they have their
 own entries. The verifier's model must pass `job_model_connectivity` like any other.
-Changing the verifier's profile changes the verifier cells' fingerprints, so those cells run fresh;
-red and blue cells are reused. Setting `require_distinct_model_for_ship_blocking = false` publishes
+Changing the verifier's profile changes the verifier cells' fingerprints. The job runs again as a
+whole, so red and blue cells run again too. Setting `require_distinct_model_for_ship_blocking = false` publishes
 same-model findings as `ship_blocking` and removes the warning. Do that only on purpose: it gives
 up the decision 2 safeguard.
 
@@ -612,13 +617,11 @@ the native severities and/or rule-id globs of its style, readability, performanc
 a first-party observation matching a class is recorded as `not_admitted` with reason `stylistic`. The
 shipped default names cppcheck `style`, `performance`, `portability` and `information` (the
 `unusedStructMember`, `variableScope`, `constVariablePointer`, `constParameterPointer` and
-`unreadVariable` family), cppcheck's own parse failures (`unknownMacro`, `internalAstError`), Infer's
-unnecessary-copy checks and six CodeQL CERT C++ rules (`one-definition-rule-not-obeyed`,
-`guarantee-exception-safety`, `explicit-abrupt-termination-cert`,
-`predicate-function-objects-should-not-be-mutable`, `do-not-define-ac-style-variadic-function` and
-`do-not-use-rand-for-generating-pseudorandom-numbers`). The CERT pack reports those rules at level `error`,
-which is a compliance level: it carries no security severity, but reads as `high`. The other CERT rules
-stay leads. The observation stays in the observations index and in scanner coverage. The
+`unreadVariable` family). A few classes are built in (`BUILTIN_STYLISTIC_CLASSES`) and need no setting:
+cppcheck's own parse failures (`unknownMacro`, `internalAstError`, `syntaxError`), Infer's unnecessary-copy
+checks, and CodeQL CERT C++ rules whose level `error` is a compliance level, such as
+`one-definition-rule-not-obeyed`. CodeQL rules named in the [rule triage](codeql-rule-triage.md) are not run,
+so they need no filter here. The observation stays in the observations index and in scanner coverage. The
 `appsec-review.review-signal.sink.*` Semgrep rules are sink nominations, kept as `info` hunt hints and
 not stylistic; Semgrep rule metadata is not indexed, so a Semgrep class names rule ids.
 
@@ -641,9 +644,16 @@ the disposition or `stylistic`; `counts.dispositions.files` counts accepted sour
 and `counts.dispositions.leads` counts leads kept (`first_party`) and excluded per reason;
 `source_dispositions` records the globs. The accepted-scope evidence map carries the same file counts.
 
+One exclusion needs no setting: a `generic-api-key` hit whose retained scanner result shows a name without
+quotes in program source (`keyForward = K_ARROW_UP`) is no secret and gets `exclusion: ordinary_code` with
+the reason in `exclusion_detail`; it is counted in `counts.dispositions.leads` only when there is one.
+Quoted values, also as a macro or function argument or in a self-test, values in configuration files and
+hits whose scanner result cannot be read stay secret leads.
+
 ## Opt-in medium/low exploration
 
-Production profiles (`prod` and `copilot-prod`) enable bounded medium/low exploration:
+Every shipped production profile, `copilot-dev` and its variants enable bounded medium/low
+exploration:
 
 ```toml
 [jobs.job_inference_security_review.settings.lanes]
@@ -651,7 +661,7 @@ exploration_enabled = true
 exploration_reserve = 20
 ```
 
-Development exploration (`dev` and `copilot-dev`) remains unchanged: `exploration_enabled = false`,
+`dev` and the two fast-triage profiles leave it off: `exploration_enabled = false`,
 `exploration_reserve = 1`. Selecting production is still explicit; the default profile is `dev`.
 This supersedes the earlier decision to leave production exploration disabled.
 
@@ -695,15 +705,16 @@ The following assignments apply to the initial and subsequent rounds, including 
 | Lead lenses `lead_red_stack`, `lead_red_preconditions`, `lead_red_failure_modes` / `red_team_analyst` | `default`, high | Lead-routed persona and accepted package stack | `generative-investigation` |
 | Hunt `variant`, `sink_up`, `entry_down`, `persona_sweep` / `hypothesis_hunter` | `default`, high | Ranked hunt-panel persona and accepted package stack | `generative-investigation` |
 | Hunt `control_gap` / `hypothesis_hunter` | `default`, high | Ranked hunt-panel persona and accepted package stack | `generative-investigation`, `effective-control-verification` |
-| `blue_control`, `blue_reachability` / `blue_team_refuter` | `default`, high | Proposing claim's persona and package stack | `effective-control-verification` |
-| `blind_verifier` / `independent_verifier` | `verifier` (development), `strong` (all production profiles), high | Proposing claim's persona and package stack | `predicate-verification` |
+| `blue_control`, `blue_reachability` / `blue_team_refuter` | `default`, high (`blue` in `prod` and in the fast-triage, hybrid, neon and Opus 5.6 profiles) | Proposing claim's persona and package stack | `effective-control-verification` |
+| `blind_verifier` / `independent_verifier` | The profile named by `roles.independent_verifier.model_profile`: `verifier` in development and `prod`, `strong` in `copilot-prod` and `copilot-carbon-prod`; high | Proposing claim's persona and package stack | `predicate-verification` |
 | `adjudicate_claim` / `adjudication_judge` | `default` (development), `strong` (all production profiles), high | `generalist` and package stack, with blinded A/B sides | `conflict-resolution` |
 | Upstream `triage.lead_severity` / `lead_triager` | `triage`, medium (high for Carbon) | Lean governing-rule/role/task bundle; no routed persona or stack | None |
 | Upstream `triage.lead_severity` / `lead_triager`, first check | `first_check`, medium; a cheap model in every profile: Haiku, in `copilot-dev` `gemini-4-hydrogen` with Haiku as its outage model | Lean governing-rule/role/task bundle; no routed persona or stack | None |
 | [Score before vetting](../architecture/inference-security-review.md#score-before-vetting) / `lead_triager` | the profile named by `pre_vetting.model_profile`, by default `first_check` | Lean governing-rule/role/task bundle; no routed persona or stack | None |
 
 For dev, `default` and `triage` use `claude-haiku-5-5`, while `verifier` uses `claude-sonnet-5-5`.
-For `prod`, `default`, `triage` and `strong` all use `claude-fable-5-2` through `claude-cli`.
+For `prod`, `default`, `triage` and `strong` all use `claude-fable-5-2` through `claude-cli`;
+`blue` uses `claude-sonnet-5-5` and `verifier` uses `claude-opus-5-5`.
 For `copilot-prod`, the provider is `copilot-sdk`: `default` and `triage` use
 `claude-sonnet-5.5`, and `strong` uses `claude-opus-5.5`; its inherited hunt planner still uses
 Claude CLI/Sonnet. Carbon explicitly selects `copilot-sdk` / `gemini-4-carbon` at high reasoning
@@ -776,20 +787,22 @@ bound can still reduce achieved throughput. Multiple simultaneous runs have sepa
 semaphores and therefore add to host/provider demand. More teams can consume the unchanged
 usage budget sooner; in-flight calls are still charged if they finish after a ceiling is reached.
 
-Production `default`/`strong` retain 200,000 input tokens, 64,000 output tokens, 60 retrieval queries and 16 turns per
-cell, with 1,800/2,400-second deadlines. `triage` remains tool-free: 64,000 input, 16,000 output, one turn and 600
-seconds in `prod`/`copilot-prod`; Carbon triage has a 32,000-output cap and high reasoning. The shared review totals
-(model turns, tokens, retrieval queries) are `"all"` in the base recipe and `copilot-dev`: they follow the queued
-work. The other profiles set explicit ceilings, listed below; work a ceiling leaves out is recorded as waiting and the
-job completes with gaps. No profile except the two fast-triage profiles limits the total time; the stage ends when
-nothing has finished for `stage_stall_seconds`. Follow-ups consume the same totals, not a fresh budget each round.
+In `prod`, `default` and `strong` have 200,000 input tokens, 64,000 output tokens, 60 retrieval queries and 16 turns
+per cell. `triage` is tool-free: 64,000 input, 16,000 output and one turn. `copilot-prod`, `copilot-carbon-prod`, the
+Astra and Opus 5.5 production profiles and the Copilot development profiles set 800,000 input and 256,000 output tokens
+for these model profiles. One review call may take `detailed_model` (1,800 s), one triage or first-check call
+`quick_model` (900 s), unless a profile sets its own deadline. The shared review totals (model turns, tokens, retrieval
+queries) are `"all"` in the base recipe and `copilot-dev`: they follow the queued work. The other profiles set explicit
+ceilings, listed below; work a ceiling leaves out is recorded as waiting and the job completes with gaps. No profile
+except the two fast-triage profiles limits the total time; the stage ends when nothing has finished for
+`stage_stall_seconds`. Follow-ups consume the same totals, not a fresh budget each round.
 
 ### Resolved coverage limits and cutoffs
 
-| Setting | dev | copilot-dev / copilot-dev-astra-6.2 / copilot-dev-gemini / copilot-dev-opus-5.5 | prod / copilot-prod / copilot-carbon-prod |
+| Setting | dev | `prod` | Copilot production profiles, `copilot-dev` and its variants |
 | --- | --- | --- | --- |
-| Concurrent teams per run | 3 | 3 | 7 |
-| Medium/low exploration | Off (reserve 1 inactive) | Off (reserve 1 inactive) | On, reserve 20, alternating medium/low |
+| Concurrent teams per run | 3 | 7 (`"auto"` in `copilot-dev`) | 7 |
+| Medium/low exploration | Off (reserve 1 inactive) | On, reserve 20, alternating medium/low | On, reserve 20, alternating medium/low |
 | Claims a lane holds open at a time | 10,000 | 1,000 | 1,000 |
 | Team-package budget | 200 | `"all"` | `"all"` |
 | Rounds / stable rounds required | 1 / 1 | 1 / 1 | 1 / 1 |
@@ -799,8 +812,11 @@ nothing has finished for `stage_stall_seconds`. Follow-ups consume the same tota
 | Input / output tokens | `"all"` / `"all"` | `"all"` in `copilot-dev`; 10,000,000,000 / 1,000,000,000 in the others | 600,000,000 / 60,000,000 in `prod`; 10,000,000,000 / 1,000,000,000 in the others |
 | Limit on the total time | none | none | none |
 
-The Copilot development budget increase changes only aggregate AI ceilings, not per-call limits,
-role assignments, host resources or verification policy. The reusable Astra/Gemini/Opus 5.5 profiles bind
+`budgets.timeout_seconds = 0` means no total time limit. A stage still ends when nothing in it has
+finished for `budgets.stage_stall_seconds` (`stage_stall`, 7,200 s). The two fast-triage profiles
+are smaller: 4 teams, 200 claims, 40 team packages, 1,500 turns and a total of 2,700 seconds.
+
+The reusable Astra/Gemini/Opus 5.5 profiles bind
 all model slots uniformly at high reasoning; same-model ship-blocking candidates remain pending
 distinct verification. See [model comparisons](model-profiles.md#reusable-copilot-development-comparisons).
 
@@ -872,6 +888,23 @@ findings rate: that hides the missing evidence instead of supplying it. If a fac
 obtainable for your targets, set its table so every value gives the same points. It then adds no
 width to the interval, which is a deliberate, reviewable statement that the factor does not
 discriminate.
+
+#### Rating a finding as if it is real
+
+The checked-in configuration sets `scoring.assume_real = true`. The code default is `false`. With
+`true`, the severity answers "how bad is this if the claim holds", and whether the claim holds stays
+in the claim state:
+
+- The `verification` factor counts as `confirmed`, also for a `supported` claim.
+- A missing `attacker_control` counts as `direct_unclassified`. Every other missing exploitability
+  factor counts as the lowest value of its scale.
+- A claim whose CWE has no impact class gets one from the older CWE table, then from the claim's
+  security predicate, then `medium`.
+
+The rating is therefore a single band and the "Different bands" row above does not apply. The score
+package still lists the missing factors, and it records an `assume_real` assumption for a claim that
+is not confirmed or whose exploitability stays open. Severity stays `unrated` only when
+`impact_class` is missing after these steps. Set `assume_real = false` to get the interval rule.
 
 **Providers that are enabled but not implemented.** `cvss_v4`, `cvss_v31_compat` and
 `ssvc_decision` can be listed in `scoring.enabled_providers`, but this build has no
@@ -955,7 +988,9 @@ Common_Consequences, maps every technical impact to a class, and takes the highe
 | Varies by Context, Other, anything else | no contribution |
 
 A CWE with no mapped impact, no consequences or no catalog entry, and no override, leaves
-`impact_class` missing and technical severity `null`. It is never rated low.
+`impact_class` missing and technical severity `null`. It is never rated low. With
+`scoring.assume_real = true` a replacement class is used first; see
+[below](#rating-a-finding-as-if-it-is-real).
 
 Overrides list exceptions only. Each entry needs a class and a reason:
 
@@ -1032,7 +1067,7 @@ which reassembles hunt packages. `review-unit-rank/5` weighs high leads and brea
 unit's own weight; `/4` replaced raw tag counting: language, gap,
 reported and derived tags do not add operation points; multiple labels/producers at one physical
 site count once. Missing or partial evidence remains unknown rather than proving absence.
-Fresh packages use `assemble-review-packages/16` and the model-facing `package-view/6`.
+Fresh packages use `assemble-review-packages/17` and the model-facing `package-view/7`.
 Preceding publications remain readable without being reused as the new semantic output.
 Generated-map bytes remain bound through final certification. Role counts, verifier independence,
 judge policy and execution authority are unchanged; see the
@@ -1139,7 +1174,7 @@ and R6 are unchanged, confirmation still needs the blind verifier, and the judge
 ```toml
 [jobs.job_inference_security_review.settings.roles.adjudication_judge]
 enabled = true                      # false removes the judge cells and the verdicts
-when = "all"                        # "all": every claim red affirmed; "disagreement": only where blue differs
+when = "all"                        # "all": every claim red affirmed; "disagreement": only where blue differs; "conflict": see below
 judges_per_claim = 1                # 1..5; each judge sees the sides in its own deterministic order
 workers = 4
 model_profile = "default"           # a different profile gives a different judge model
@@ -1151,7 +1186,9 @@ max_cited_row_chars = 400
 
 - **Cost.** `when = "all"` adds one judge cell (up to `max_turns` turns) per admitted claim that red affirmed, per
   `judges_per_claim`. `when = "disagreement"` runs a judge only where a blue cell contradicts, qualifies, leaves a
-  predicate unresolved or gave no answer, or the two blue cells disagree. Intentionally unselected
+  predicate unresolved or gave no answer, or the two blue cells disagree. `when = "conflict"` is narrower: a
+  judge runs only where a blue cell contradicts or qualifies, or two blue cells give different resolved
+  answers. An unresolved or missing blue answer alone does not call one. Intentionally unselected
   judges permit `not_convened` PoC candidates when all other gates pass; failed or incomplete
   selected judging does not.
 - **Model.** `judge_model_distinct` records whether the judge's model profile differs from the roles in
@@ -1159,8 +1196,8 @@ max_cited_row_chars = 400
   (`independence.judge_model_distinct`) and the handoff accounting (`accounting.judge_verdicts`), and is never required.
   The dev judge uses `default`, while its verifier uses `verifier`; production role overrides
   select `strong`. See the model identity qualifications above.
-- **What changes.** Adding or changing this block changes the configuration hash and the judge cells' fingerprints
-  only; red, blue and verifier cells are reused.
+- **What changes.** Adding or changing this block changes the configuration hash and the judge cells' fingerprints.
+  The job runs again as a whole.
 - **Where it shows.** The ledger has one `judge_verdict` event per judge cell; a finding package carries
   `judge_verdict` (`disagrees_with_state` is set when the judge sided against a `confirmed` or `supported` finding);
   the gate and the report show it read-only; the handoff's `accounting.judge_verdicts` counts verdicts by outcome. A
@@ -1262,7 +1299,9 @@ snapshot, not the review handoff independently. See [remediation](remediation.md
 - Integrity failures block publication and leave the accepted pointer unchanged. These include a
   tampered manifest or shard, a broken ledger chain, a non-deterministic merge, or the application
   granting a forbidden capability.
-- Re-executing a lane unit reuses every succeeded cell whose fingerprint still matches.
+- Within one attempt a succeeded cell whose fingerprint still matches is reused. A new attempt runs
+  every cell again. With answer reuse switched on it can take the recorded answer of its own run for
+  an identical request ([recovery runbook](recovery-repair.md)).
 - Within a run, a later round's blue cell for the same claim and round-free request reuses the earlier blue
   result through the [blue result memo](#blue-result-memo). An unavailable memo store only costs model calls; it is
   never a gap or a failure.

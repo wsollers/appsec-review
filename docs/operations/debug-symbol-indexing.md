@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "code intelligence"
 status: "current"
 jobs: ["job_debug_symbol_indexing"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # Debug-symbol indexing
 
@@ -44,6 +44,10 @@ It does not resolve a mutable compiler tag, reuse the dirty build container,
 rerun build scripts, or execute the target. Missing or invalid image provenance
 in an accepted build receipt is an integrity failure.
 
+Up to four reader containers run at once, fewer when the host is short of memory. The largest linked
+programs are read first. At most four artifacts are read ahead of the one being indexed, because the
+parsed symbols of one program can take several hundred megabytes.
+
 The shared native compiler image provisions the exact pinned `llvm-18` package,
 including `/usr/bin/llvm-dwarfdump-18` and `/usr/bin/llvm-pdbutil-18`, and checks
 both versions at image-build time. Consumer compiler images inherit those tools.
@@ -71,18 +75,59 @@ failures, timeouts, output bounds and image-identity mismatches do not trigger
 another-reader retries. Missing fallback infrastructure remains an explicit
 failure, never a successful empty index.
 
-Both lanes use LLVM's offline readers; native PDB parsing needs neither DIA nor
-a Windows reader host. The runtime never discovers host tools on PATH, downloads
+The DWARF lane uses LLVM's offline reader. The PDB lane is read directly by the
+package-owned export driver, inside the same container and with the Python standard
+library only; it needs neither LLVM, DIA nor a Windows reader host, and reads the
+same way whether the PDB came from a Windows or a Linux build host. The runtime never discovers host tools on PATH, downloads
 readers, follows source-server instructions, or fetches symbols. The former
 `reader.tools` host-path settings are rejected rather than silently ignored.
 Tool identity binds the immutable image, declared `job_debug_symbol_indexing`
 release (or `platform` release), typed execution policy and accepted output
 receipts. Supplied launcher, reader source and tool-manifest payloads remain
-excluded from customer-evidence hashing. The format contract uses LLVM 18.1.3.
+excluded from customer-evidence hashing. The DWARF format contract uses LLVM 18.1.3.
 Fixtures include both Clang/LLD-produced and genuine MSVC 19.51-produced PDBs.
-LLVM 18.1.3 has a known `pdb2yaml --all` crash on retained MSVC `S_REGREL32`
-records; these artifacts report tool-failure coverage, not empty successful
-symbol sets. See the fixture provenance for the precise tested scope.
+
+### Reading a PDB
+
+The driver opens the PDB's MSF 7.00 container (superblock, stream directory, and
+the information, type, ID, debug-information, symbol-record, module and `/names`
+streams) with seeks. It holds at most one module stream plus bounded tables in
+memory, never the whole file, and writes one compact JSON line for each fact:
+functions, types, public symbols, inline frames, source files and line rows, then
+a closing line with counts. The host parser refuses an export without that line or
+with another GUID/age. Register-relative variable records (`S_REGREL32`), which
+unoptimized code is full of, are stepped over like other variable records;
+variable locations are not indexed (`variable_locations_not_indexed`).
+
+- **Stripped PDB.** A PDB written by the linker's stripped option holds only public
+  symbols. Those are indexed, with `pdb_private_symbols_stripped` and the
+  `*_unavailable` reasons for the missing families. When a full PDB and a
+  stripped copy have the same GUID and age, the full one is the companion; two
+  full ones remain `ambiguous_debug_artifact`.
+- **Partial read.** When the record, output or time limit is reached, the complete
+  records remain and the artifact reports `record_limit`, `output_limit` or
+  `time_limit` with `pdb_records_partial: ...`, which gives the number of indexed
+  and available records of each family. The driver counts first, then spends the
+  budget in this order: modules, first-party functions, library functions, the
+  first source line of each first-party function, the remaining first-party
+  lines, types, inline frames and public symbols, then the library details.
+  C/C++ runtime and system library modules are recognised by module and source
+  path. A step that does not fit is shared between its modules, so a large module
+  cannot use up what a later one needs. Compiler-generated line markers are not
+  counted as available records.
+- **Large PDB.** `settings.reader.max_records_total` (4,000,000 by default) is shared
+  between the matching pairs: a quarter evenly and the rest by PDB size. A share may
+  exceed `max_records` and `max_output_bytes`: the export, bounded by `max_dump_bytes`,
+  is checked as a whole on disk, then read and indexed in batches of whole modules, so
+  memory does not grow with the program. The index takes about 6 KB per record; allow
+  some 25 GB of run storage when the whole default total is used.
+- **Damaged PDB.** A damaged container is `malformed_input`, and another PDB format is
+  `unsupported_pdb_format`. A damaged module, type stream or table inside a sound
+  container is skipped with its own reason (for example `pdb_module_malformed`)
+  and the rest is indexed.
+- **Reader failure.** When a reader container fails, a second gap repeats the reason
+  followed by the first lines of the tool's error output, at most five lines
+  and 300 characters, without control characters and with paths replaced by `<path>`.
 
 ## Inputs and bounds
 
@@ -93,14 +138,22 @@ Basenames are not pairing evidence. Missing or ambiguous companions are gaps.
 Mach-O/dSYM, portable .NET PDB, split/supplementary DWARF and unsupported debug
 records are not silently reinterpreted as supported native evidence.
 
-Default limits are 128 catalog candidates **including debug companions**, 512 MiB per input file, 16 MiB per
-export/normalized output, 100,000 records, nesting depth 128 and 120 seconds per
-reader. These live under the job's central `settings` / `settings.reader`;
-invalid types and unknown settings are rejected. Raw inputs, source names and
+The base recipe allows 50,000 catalog candidates **including debug companions**, 4 GiB per input file,
+256 MiB per export/normalized output, 1,000,000 records per artifact, nesting depth 128 and 900 seconds
+per reader. `reader.max_records_total` (4,000,000) and `reader.max_dump_bytes` (2 GiB) keep their code
+defaults. These live under the job's central `settings` / `settings.reader`;
+invalid types and unknown settings are rejected. `settings.reader.memory` (default `4g`) is the
+container memory for one reader; up to four can run at once. The reader's launcher stops it three seconds
+before the container deadline, so a slow file is a `tool_timeout` gap, not a stopped review. Raw inputs, source names and
 reader records remain protected run-owned evidence. Public index rows retain
 verified artifact identities and approved normalized facts.
 
-Address indexing also caps each record at 500 ranges and 4,096 dyadic lookup
+An accepted build may have rewritten its source paths with `-ffile-prefix-map` or `-fdebug-prefix-map`.
+The job reads those rewrites from the accepted native compile database and undoes them, so a rewritten
+path still finds its accepted source file. More than 64 different rewrites, or a compile database over
+the input limit, is a `source_path_maps_unavailable` gap.
+
+Address indexing also caps each record at 4,096 ranges and 4,096 dyadic lookup
 prefixes, and the shard at 2,000,000 lookup rows (bounding both prefix and interval
 tables). The producer checks these before normalization: an over-limit artifact
 gets a named unavailable-coverage reason; other admissible artifacts remain

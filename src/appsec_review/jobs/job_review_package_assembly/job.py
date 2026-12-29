@@ -2,19 +2,21 @@
 
 from __future__ import annotations
 
+from collections import Counter
 import functools
 import json
 from pathlib import Path
 import tomllib
 from typing import Any, Mapping
 
+from appsec_review.config.timeouts import retrieval_limits
 from appsec_review.interchange import GapCode, producer_gap
 from appsec_review.indexing.store import accepted_handoff
 from appsec_review.jobs.accepted_review import SOURCE_CONTEXT_ARTIFACTS
 from appsec_review.jobs.artifacts import ACCEPTED_INPUT_SUMMARY, ASSEMBLED_REVIEW_PACKAGES
 from appsec_review.retrieval.core import RetrievalCore, resolve_context_manifest
 from appsec_review.retrieval.model import canonical_json
-from appsec_review.review.dispositions import FIRST_PARTY, SourceDispositions
+from appsec_review.review.dispositions import FIRST_PARTY, IN_SCOPE_DISPOSITIONS, SourceDispositions
 import appsec_review.review_packages as _review_packages
 from appsec_review.review_packages import (
     ASSEMBLY_RULE,
@@ -219,7 +221,7 @@ def _filter_non_first_party_package_gaps(
             continue
 
         lead_disps = [_lead_disposition(lead, dispositions) for lead in leads]
-        if all(disp == FIRST_PARTY for disp in lead_disps):
+        if all(disp in IN_SCOPE_DISPOSITIONS for disp in lead_disps):
             new_packages.append(pkg)
             continue
 
@@ -228,13 +230,13 @@ def _filter_non_first_party_package_gaps(
             new_packages.append(pkg)
             continue
 
-        if all(disp != FIRST_PARTY for disp in lead_disps):
+        if all(disp not in IN_SCOPE_DISPOSITIONS for disp in lead_disps):
             new_gaps: list[dict[str, str]] = []
         else:
             non_fp_obs = {
                 str(lead["observation_id"])
                 for lead, disp in zip(leads, lead_disps)
-                if disp != FIRST_PARTY and isinstance(lead.get("observation_id"), str)
+                if disp not in IN_SCOPE_DISPOSITIONS and isinstance(lead.get("observation_id"), str)
             }
             new_gaps = _filter_mixed_package_gaps(
                 list(old_gaps),
@@ -290,7 +292,9 @@ def publish_review_packages_with_manifest(
     bounds: ReviewPackageBounds | None = None,
     output_dir: Path | None = None,
     source_dispositions: SourceDispositions | Mapping[str, Any] | None = None,
+    gap_packages: Counter[str] | None = None,
 ) -> tuple[Path, dict[str, Any]]:
+    """Publish the packages; ``gap_packages`` receives, by gap ID, how many packages carry each gap."""
     resolved_bounds = bounds if bounds is not None else ReviewPackageBounds()
     resolved_dispositions = (
         source_dispositions
@@ -311,6 +315,8 @@ def publish_review_packages_with_manifest(
         raw_manifest,
         resolved_dispositions,
     )
+    if gap_packages is not None:
+        gap_packages.update(gap["gap_id"] for item in packages for gap in item["coverage_gaps"])
     base_dir = (
         safe_path(core.run_root, Path(output_dir).relative_to(core.run_root).as_posix())
         if output_dir is not None
@@ -387,7 +393,8 @@ def _core(unit: UnitContext) -> tuple[RetrievalCore, Path, str]:
     if validation is not None and key in validation.records:
         return validation.records[key], manifest_path, manifest_sha
     core = RetrievalCore(unit.job.run_root.parent, unit.job.run_id,
-                         manifest_sha256=manifest_sha, manifest_path=manifest_path)
+                         manifest_sha256=manifest_sha, manifest_path=manifest_path,
+                         limits=retrieval_limits(unit.job))
     if validation is not None:
         validation.records[key] = core
     return core, manifest_path, manifest_sha
@@ -442,12 +449,14 @@ def build_job() -> Job:
                 job_ctx=unit.job,
             )
             out_dir = unit.job.output_dir(ASSEMBLED_REVIEW_PACKAGES)
+            gap_packages: Counter[str] = Counter()
             directory, manifest = publish_review_packages_with_manifest(
                 core,
                 max_page_size=unit.job.config.settings["max_page_size"],
                 bounds=bounds,
                 output_dir=out_dir,
                 source_dispositions=dispositions,
+                gap_packages=gap_packages,
             )
         finally:
             core.close()
@@ -476,7 +485,9 @@ def build_job() -> Job:
                 # manifest gap id stays readable in the reason so the two accounts line up.
                 "gaps": [producer_gap(GapCode.PRODUCER_REPORTED_GAP,
                                       f"{item['producer']}: {item['scope']} ({item['state']}): {item['reason']} "
-                                      f"[{item['gap_id']}]",
+                                      + (f"({gap_packages[item['gap_id']]} packages) "
+                                         if gap_packages[item["gap_id"]] > 1 else "")
+                                      + f"[{item['gap_id']}]",
                                       unit_id=unit.unit_id, scope_id=str(item["scope"]))
                          for item in gaps],
                 "terminal_status": "COMPLETED_WITH_GAPS" if gaps else "SUCCEEDED"}

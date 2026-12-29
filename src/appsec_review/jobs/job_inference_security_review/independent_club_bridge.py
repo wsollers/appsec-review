@@ -12,7 +12,7 @@ Embedded Blue) is evaluated in a fresh blinded ``independent_verifier`` session 
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import Future
 import contextlib
 from dataclasses import asdict, dataclass, field, replace
@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING, Any
 from appsec_review.config.inference_review import InferenceSecurityReviewSettings
 from appsec_review.config.limits import AUTO
 from appsec_review.config.timeouts import retrieval_limits
+from appsec_review.graph.bounds import compiled_function_has_no_guard
 from appsec_review.guidance.compose import compose_bundle, load_registry, pin_bundle, render_prompt
 from appsec_review.inference import ModelResult, ReviewModelRequest
 from appsec_review.inference.execution import CallContext
@@ -53,9 +54,19 @@ from appsec_review.jobs.job_independent_review_club.manager import (
     ranges_holding,
     relabel_for_model,
 )
+from appsec_review.jobs.job_inference_security_review.guard_file_facts import (
+    EnclosingFunction,
+    GraphFile,
+    file_fact,
+    file_reads,
+    pos_int,
+    read_file_pages,
+    row_line_span,
+    spans_overlap,
+)
 from appsec_review.jobs.job_security_tagging.crosswalk import load_crosswalk
 from appsec_review.jobs.job_security_tagging.taxonomy import load_vocabulary
-from appsec_review.retrieval.core import RetrievalCore, retrieval_caller
+from appsec_review.retrieval.core import RetrievalCore, RetrievalLimits, retrieval_caller
 from appsec_review.retrieval.index import IndexSelection
 from appsec_review.review.adjudication import DecidingRow, adjudicate
 from appsec_review.review.capability import (
@@ -67,10 +78,15 @@ from appsec_review.review.capability import (
     CellCapability,
     tool_has_granted_index,
 )
-from appsec_review.review.cell_retrieval import bind_cell_core, filter_retrieval_rows
+from appsec_review.review.cell_retrieval import bind_cell_core
 from appsec_review.review.cells import CellOutcome, CellSpec, cell_fingerprint, run_cell
 from appsec_review.review.compact import expand_verifier
-from appsec_review.review.evidence import resolve_relation, resolve_warranted_relation
+from appsec_review.review.evidence import (
+    read_all_pages,
+    resolve_relation,
+    resolve_warranted_relation,
+    sinks_shown_unguarded,
+)
 from appsec_review.review.identity import make_id, sha256_hex
 from appsec_review.review.independence import (
     ActorRecord,
@@ -127,7 +143,7 @@ from appsec_review.review.streaming_pipeline import (
     ReanalysisTicket,
     evaluate_reanalysis_eligibility,
 )
-from appsec_review.jobs.accepted_review import accepted_handoff_binding, project_finding, read_job_outputs
+from appsec_review.jobs.accepted_review import accepted_handoff_binding, project_finding, project_score, read_job_outputs
 from appsec_review.jobs.artifacts import EMBEDDED_BLUE_CHALLENGES, INDEPENDENT_CLUB_VERIFICATION
 from appsec_review.review.claims import normalize_cwe
 from appsec_review.review.scoring.application_matrix import LEGACY_CWE_IMPACT_CLASSES
@@ -137,16 +153,18 @@ from appsec_review.jobs.job_independent_review_club.job import open_club_worker_
 from appsec_review.review.budget import JobBudget
 from appsec_review.review.issue_gate import IssueGate
 from appsec_review.review.pre_vetting import IssueLocation
+from appsec_review.review.risk_exceptions import job_policy, keep_propositions, review_tracker_exceptions
 from appsec_review.review.scope import AcceptedScope
 from appsec_review.review.warrants import PredicateWarrant, WarrantScope, warrant_from_json, warrant_json
 from appsec_review.runtime.artifacts import resolve_artifact_inputs
 from appsec_review.runtime.capacity import model_slots
 from appsec_review.runtime.units import UnitContext
-from appsec_review.storage import atomic_json, canonical_json, file_sha256
+from appsec_review.storage import atomic_bytes, atomic_json, canonical_json, file_sha256
 from appsec_review.storage.shared import (
     current as current_shared_owner,
     publish_named,
 )
+from appsec_review.storage.validation import validation_scope
 
 from appsec_review.graph.contract import MAX_TOOL_DEPTH
 
@@ -202,10 +220,6 @@ _ZERO_GUARD_CONSTRUCT_KINDS: frozenset[str] = frozenset({
 _LOCATOR_SPAN_RE = re.compile(r"^(?P<path>[^:]+):(?P<start>\d+)(?:-(?P<end>\d+))?$")
 
 
-def _pos_int(val: Any) -> int | None:
-    return val if isinstance(val, int) and not isinstance(val, bool) and val >= 1 else None
-
-
 def _parse_locator_span(locator: str | None) -> tuple[str | None, int | None, int | None]:
     head = str(locator or "").split("#", 1)[0].strip()
     if not head or head.startswith("binary:") or "://" in head:
@@ -224,167 +238,23 @@ def _parse_locator_span(locator: str | None) -> tuple[str | None, int | None, in
     return norm_path, start, max(start, end)
 
 
-def _row_line_span(row: Mapping[str, Any]) -> tuple[int | None, int | None]:
-    loc = row.get("location")
-    if not isinstance(loc, Mapping):
-        return None, None
-    s = _pos_int(loc.get("start_line") if loc.get("start_line") is not None else loc.get("line"))
-    e = _pos_int(loc.get("end_line"))
-    return (None, None) if s is None else (s, max(s, e if e is not None else s))
+# What the CFG lookups say when a file or line simply has no modelled function or guard. Every other gap means that
+# a guard may exist that the lookup could not show.
+_EMPTY_CFG_ANSWER_PREFIXES = (
+    "no accepted job_tree_sitter_ast analysis shards available",
+    "no matching intra-procedural CFG function in accepted analysis shards",
+    "no matching CFG guard-dominated block found",
+    "CFG coverage is page-local; ",
+)
 
 
-def _spans_overlap(a_start: int | None, a_end: int | None, b_start: int | None, b_end: int | None) -> bool:
-    if a_start is None or b_start is None:
-        return False
-    ae = max(a_start, a_end if a_end is not None else a_start)
-    be = max(b_start, b_end if b_end is not None else b_start)
-    return a_start <= be and b_start <= ae
-
-
-def _record_function_links(
-    row: Mapping[str, Any],
-    symbols_out: set[str],
-    names_out: set[str],
-    sinks_out: set[str],
-) -> None:
-    eid = str(row.get("identity") or "")
-    kind = str(row.get("kind") or "")
-    if kind == "symbol" and LOGICAL_ID_RE.fullmatch(eid):
-        symbols_out.add(eid)
-        rname = str(row.get("name") or "").strip()
-        if rname:
-            names_out.add(rname)
-    elif kind == "sink_site" and LOGICAL_ID_RE.fullmatch(eid):
-        sinks_out.add(eid)
-    payload = row.get("payload")
-    if not isinstance(payload, Mapping):
-        return
-    qname = payload.get("qualified_name")
-    if isinstance(qname, str) and qname.strip():
-        names_out.add(qname.strip())
-    res = payload.get("result")
-    if not isinstance(res, Mapping):
-        return
-    fn_direct = res.get("function")
-    if isinstance(fn_direct, str) and fn_direct.strip():
-        names_out.add(fn_direct.strip())
-    enc = res.get("enclosing_function")
-    if isinstance(enc, Mapping):
-        enc_sym = enc.get("symbol")
-        if isinstance(enc_sym, str) and LOGICAL_ID_RE.fullmatch(enc_sym):
-            symbols_out.add(enc_sym)
-        enc_disp = enc.get("display")
-        if isinstance(enc_disp, str) and enc_disp.strip():
-            names_out.add(enc_disp.strip())
-    sink_block = res.get("sink")
-    if isinstance(sink_block, Mapping):
-        sink_id = sink_block.get("sink_site")
-        if isinstance(sink_id, str) and LOGICAL_ID_RE.fullmatch(sink_id):
-            sinks_out.add(sink_id)
-
-
-def _fact_in_enclosing_function(
-    row: Mapping[str, Any],
-    fn_start: int | None,
-    fn_end: int | None,
-    enclosing_symbols: set[str],
-    enclosing_fn_names: set[str],
-    enclosing_sinks: set[str],
-) -> bool:
-    r_start, r_end = _row_line_span(row)
-    if fn_start is None or _spans_overlap(fn_start, fn_end, r_start, r_end):
-        return True
-    payload = row.get("payload")
-    res = payload.get("result") if isinstance(payload, Mapping) else None
-    if not isinstance(res, Mapping):
-        return False
-    sink_block = res.get("sink")
-    if isinstance(sink_block, Mapping) and sink_block.get("sink_site") in enclosing_sinks:
-        return True
-    fn_direct = res.get("function")
-    if isinstance(fn_direct, str) and fn_direct.strip() in enclosing_fn_names:
-        return True
-    enc = res.get("enclosing_function")
-    if isinstance(enc, Mapping):
-        if isinstance(enc.get("symbol"), str) and enc["symbol"] in enclosing_symbols:
-            return True
-        if isinstance(enc.get("display"), str) and enc["display"].strip() in enclosing_fn_names:
-            return True
-    cond = res.get("condition")
-    if isinstance(cond, Mapping) and isinstance(cond.get("location"), Mapping):
-        c_loc = cond["location"]
-        c_start = _pos_int(c_loc.get("start_line") if c_loc.get("start_line") is not None else c_loc.get("line"))
-        c_end = _pos_int(c_loc.get("end_line"))
-        if _spans_overlap(fn_start, fn_end, c_start, c_end):
-            return True
-    return False
-
-
-def _is_active_guard_fact(row: Mapping[str, Any]) -> bool:
-    payload = row.get("payload")
-    res = payload.get("result") if isinstance(payload, Mapping) else None
-    if isinstance(res, Mapping) and res.get("guard_state") == "none" and res.get("condition") in (None, ""):
-        return False
-    return True
-
-
-def _is_active_range_fact(row: Mapping[str, Any]) -> bool:
-    payload = row.get("payload")
-    res = payload.get("result") if isinstance(payload, Mapping) else None
-    if not isinstance(res, Mapping):
-        return True
-    if res.get("applicability") == "not_applicable":
-        return False
-    interval = res.get("interval")
-    if (
-        isinstance(interval, Mapping)
-        and interval.get("lower") == "unknown"
-        and interval.get("upper") == "unknown"
-        and not res.get("conversions")
-        and not res.get("sign_change")
-    ):
-        return False
-    return True
-
-
-def _zero_guard_answer(lookup: Callable[..., Any], **arguments: Any) -> Mapping[str, Any] | None:
-    """A lookup's answer, or None when it failed, timed out, had no index or was cut without a next page.
-
-    None says nothing about what the target holds, so it must never be read as "no guard".
-    """
-    try:
-        with retrieval_caller(job_id="job_inference_security_review", caller_kind="club_verifier_zero_guard", if_unset=True):
-            answer = lookup(**arguments)
-    except Exception:
-        return None
-    if not isinstance(answer, Mapping) or answer.get("status", "ok") != "ok":
-        return None
-    if answer.get("truncated") and not (answer.get("pagination") or {}).get("next_cursor"):
-        return None
-    return answer
-
-
-def _zero_guard_rows(blind: Any, tool: str, **arguments: Any) -> list[Mapping[str, Any]] | None:
-    """The scanner-blind rows of every page of a lookup, or None when one page has no answer.
-
-    Pages come from the wrapped core, because the wrapper drops the cursor of a page it removes a row from.
-    """
-    rows: list[Mapping[str, Any]] = []
-    cursors: set[str] = set()
-    page: dict[str, Any] = {}
-    while True:
-        answer = _zero_guard_answer(getattr(blind._core, tool), **arguments, **page)
-        if answer is None:
-            return None
-        rows.extend(filter_retrieval_rows(
-            answer.get("results") or (), tool=tool, capability=blind._capability, scanner_blind=True))
-        cursor = (answer.get("pagination") or {}).get("next_cursor")
-        if not cursor:
-            return rows
-        if cursor in cursors:
-            return None
-        cursors.add(cursor)
-        page = {"cursor": cursor}
+def _cfg_function_outline(record: Mapping[str, Any]) -> dict[str, Any]:
+    """What the zero-guard check needs from a function's CFG, without its blocks and edges."""
+    return {
+        **{key: record.get(key) for key in ("function_id", "function_name", "qualified_name", "start_line", "end_line")},
+        "guarded": int(record.get("guard_count") or 0) > 0 or any(
+            node.get("guard_dominators") or node.get("guard_expression") for node in record.get("nodes") or ()),
+    }
 
 
 def _tool_confirms_zero_bounds_guard(
@@ -392,22 +262,60 @@ def _tool_confirms_zero_bounds_guard(
     rel: EvidenceRelation,
     claim: Claim,
 ) -> bool:
-    """Return True iff deterministic SAST-blind tool artifacts cover the enclosing function and record zero guards."""
+    """Return True iff deterministic SAST-blind tool artifacts cover the enclosing function and record zero guards.
+
+    Graph facts confirm only when the claim's sinks are shown unguarded by their own facts
+    (:func:`~appsec_review.review.evidence.sinks_shown_unguarded`). The other tools cannot tell which sink a guard
+    belongs to, so any guard or range fact in the function stops them from confirming.
+
+    A lookup that failed, timed out, was cut short or reports a coverage gap is not an empty answer: nothing that
+    depends on it can confirm.
+    """
     if blind_raw_core is None or not rel.complete or rel.entity_id.startswith(TOOL_OBSERVATION_PREFIX):
         return False
+    run_root = getattr(blind_raw_core, "run_root", None)
+    # One validation scope for all lookups: each shard is verified once, not again for every page.
+    with (validation_scope(run_root) if run_root else contextlib.nullcontext(),
+          retrieval_caller(job_id="job_inference_security_review", caller_kind="club_verifier_zero_guard", if_unset=True)):
+        return _zero_guard_shown(blind_raw_core, rel, claim)
 
+
+def _zero_guard_shown(blind_raw_core: Any, rel: EvidenceRelation, claim: Claim) -> bool:
     blind = bind_cell_core(blind_raw_core, scanner_blind=True)
     raw_max = getattr(getattr(blind_raw_core, "limits", None), "max_results", 64)
-    q_limit = max(1, raw_max) if isinstance(raw_max, int) and not isinstance(raw_max, bool) else 64
+    q_limit = max(1, min(64, int(raw_max))) if isinstance(raw_max, int) and not isinstance(raw_max, bool) else 64
+    page_limit = min(100, raw_max) if q_limit == 64 and isinstance(raw_max, int) else q_limit
 
     path, start_line, end_line = _parse_locator_span(rel.locator)
-    cited_row: Mapping[str, Any] | None = None
-    found = _zero_guard_answer(blind.find, identity=rel.entity_id, limit=1)
-    rows = (found or {}).get("results") or ()
-    if found is None or (found.get("truncated") and not rows):
-        return False
-    if rows and isinstance(rows[0], Mapping):
-        cited_row = rows[0]
+
+    def read_all(query: Callable[..., Mapping[str, Any]], **parameters: Any) -> list[Mapping[str, Any]] | None:
+        try:
+            return read_all_pages(query, **parameters)
+        except Exception:
+            return None
+
+    def read_pages(query: Callable[..., Mapping[str, Any]], **parameters: Any) -> Iterator[list[Mapping[str, Any]]]:
+        return read_file_pages(query, limit=page_limit, **parameters)
+
+    def read_cfg(query: Callable[..., Mapping[str, Any]], shape: Callable[[Mapping[str, Any]], Any],
+                 **parameters: Any) -> tuple[list[Any] | None, bool]:
+        """All rows as ``shape`` keeps them (a CFG page is large), and whether the replies named a coverage gap."""
+        gaps: list[str] = []
+
+        def shaped(**kwargs: Any) -> Mapping[str, Any]:
+            reply = query(**kwargs)
+            gaps.extend(str(gap) for gap in reply.get("coverage_gaps") or ())
+            if reply.get("gaps_truncated"):
+                gaps.append("further coverage gaps were left out")
+            return {**reply, "results": [shape(row) for row in reply.get("results") or ()]}
+
+        rows = read_all(shaped, limit=q_limit, **parameters)
+        return rows, any(not gap.startswith(_EMPTY_CFG_ANSWER_PREFIXES) for gap in gaps)
+
+    cited = read_all(blind.find, identity=rel.entity_id, limit=1)
+    cited_row: Mapping[str, Any] | None = cited[0] if cited else None
+    # Whether everything the function-wide checks depend on was read.
+    evidence_complete = cited_row is not None
 
     cited_payload = (
         cited_row.get("payload")
@@ -416,11 +324,9 @@ def _tool_confirms_zero_bounds_guard(
     )
     binary_zero_guards = False
     if rel.entity_kind == "binary_function":
-        dom_guards = cited_payload.get("dominating_guards")
-        if isinstance(dom_guards, Sequence) and not isinstance(dom_guards, (str, bytes, bytearray)):
-            if len(dom_guards) > 0:
-                return False
-            binary_zero_guards = True
+        if cited_payload.get("dominating_guards"):
+            return False
+        binary_zero_guards = compiled_function_has_no_guard(cited_payload)
 
     if cited_row is not None:
         c_loc = cited_row.get("location")
@@ -430,14 +336,14 @@ def _tool_confirms_zero_bounds_guard(
                 norm_c_path = _normalize_rel_path(raw_c_path)
                 if norm_c_path is not None and path is None:
                     path = norm_c_path
-                r_start, r_end = _row_line_span(cited_row)
+                r_start, r_end = row_line_span(cited_row)
                 if start_line is None and r_start is not None:
                     start_line, end_line = r_start, r_end
         if path is None and isinstance(cited_payload.get("source_file"), str):
             sf = _normalize_rel_path(cited_payload.get("source_file"))
             if sf is not None:
                 path = sf
-                sl = _pos_int(cited_payload.get("source_line"))
+                sl = pos_int(cited_payload.get("source_line"))
                 if start_line is None and sl is not None:
                     start_line = end_line = sl
 
@@ -446,24 +352,22 @@ def _tool_confirms_zero_bounds_guard(
     if _is_excluded_target_path(path):
         return False
 
-    fn_start = start_line
-    fn_end = max(start_line, end_line if end_line is not None else start_line) if start_line is not None else None
-    enclosing_symbols: set[str] = set()
-    enclosing_fn_names: set[str] = set()
-    enclosing_sinks: set[str] = set()
-
+    function = EnclosingFunction(
+        start_line, max(start_line, end_line if end_line is not None else start_line) if start_line is not None else None)
     if rel.entity_kind == "symbol":
-        enclosing_symbols.add(rel.entity_id)
+        function.symbols.add(rel.entity_id)
     elif rel.entity_kind == "sink_site":
-        enclosing_sinks.add(rel.entity_id)
+        function.sinks.add(rel.entity_id)
     if cited_row is not None:
-        _record_function_links(cited_row, enclosing_symbols, enclosing_fn_names, enclosing_sinks)
+        function.add_links(file_fact(cited_row))
     for aff_eid in claim.affected_entities:
         if isinstance(aff_eid, str) and not aff_eid.startswith(TOOL_OBSERVATION_PREFIX):
             if aff_eid.startswith("asr:symbol:"):
-                enclosing_symbols.add(aff_eid)
+                function.symbols.add(aff_eid)
             elif aff_eid.startswith("asr:sink_site:"):
-                enclosing_sinks.add(aff_eid)
+                function.sinks.add(aff_eid)
+    named_sinks = set(function.sinks)
+    reads = file_reads(blind_raw_core)
 
     blind_indexes = getattr(blind, "indexes", None)
     has_analysis_idx = not isinstance(blind_indexes, Mapping) or "analysis" in blind_indexes
@@ -471,23 +375,23 @@ def _tool_confirms_zero_bounds_guard(
 
     has_cfg_coverage = False
     if has_analysis_idx:
-        # Whole CFGs are large: short pages keep each lookup well inside its time limit.
-        cfg_rows = _zero_guard_rows(blind, "query_cfg_function", path=path, limit=min(20, q_limit))
-        if cfg_rows is None:
-            return False
+        cfg_rows = reads.get("cfg", path, lambda: [
+            _cfg_function_outline(row) for page in read_pages(blind.query_cfg_function, path=path) for row in page])
+        evidence_complete = evidence_complete and cfg_rows is not None
+
         matched_cfgs: list[tuple[int, int, Mapping[str, Any]]] = []
-        for cfg_rec in cfg_rows:
-            c_start = _pos_int(cfg_rec.get("start_line"))
-            c_end = _pos_int(cfg_rec.get("end_line"))
+        for cfg_rec in cfg_rows or ():
+            c_start = pos_int(cfg_rec.get("start_line"))
+            c_end = pos_int(cfg_rec.get("end_line"))
             if c_start is None:
                 continue
             c_end_val = max(c_start, c_end if c_end is not None else c_start)
             fn_name = str(cfg_rec.get("function_name") or "").strip()
             q_name = str(cfg_rec.get("qualified_name") or "").strip()
             if (
-                (start_line is not None and _spans_overlap(start_line, end_line, c_start, c_end_val))
-                or (fn_name and fn_name in enclosing_fn_names)
-                or (q_name and q_name in enclosing_fn_names)
+                (start_line is not None and spans_overlap(start_line, end_line, c_start, c_end_val))
+                or (fn_name and fn_name in function.names)
+                or (q_name and q_name in function.names)
             ):
                 matched_cfgs.append((c_end_val - c_start, c_start, cfg_rec))
 
@@ -495,109 +399,68 @@ def _tool_confirms_zero_bounds_guard(
             has_cfg_coverage = True
             matched_cfgs.sort(key=lambda item: (item[0], item[1]))
             best_cfg = matched_cfgs[0][2]
-            b_start = _pos_int(best_cfg.get("start_line"))
-            b_end = _pos_int(best_cfg.get("end_line"))
+            b_start = pos_int(best_cfg.get("start_line"))
+            b_end = pos_int(best_cfg.get("end_line"))
             if b_start is not None:
                 b_end_val = max(b_start, b_end if b_end is not None else b_start)
-                fn_start = b_start if fn_start is None else min(fn_start, b_start)
-                fn_end = b_end_val if fn_end is None else max(fn_end, b_end_val)
+                function.widen(b_start, b_end_val)
             for _, _, cfg_rec in matched_cfgs:
                 for key in ("function_name", "qualified_name"):
                     val = cfg_rec.get(key)
                     if isinstance(val, str) and val.strip():
-                        enclosing_fn_names.add(val.strip())
-                if int(cfg_rec.get("guard_count") or 0) > 0:
+                        function.names.add(val.strip())
+                if cfg_rec["guarded"]:
                     return False
-                for node in cfg_rec.get("nodes") or ():
-                    if isinstance(node, Mapping) and (node.get("guard_dominators") or node.get("guard_expression")):
-                        return False
+                if evidence_complete:
+                    # The file-wide reply mixes in the gaps of every other function, so ask about this one alone.
+                    own, has_gap = read_cfg(
+                        blind.query_cfg_function, _cfg_function_outline, path=path, subject=cfg_rec["function_id"])
+                    evidence_complete = bool(own) and not has_gap
 
         if start_line is not None:
-            dominator_rows = _zero_guard_rows(
-                blind, "query_guard_dominators", path=path, line=start_line, limit=min(20, q_limit))
-            if dominator_rows is None or dominator_rows:
+            dominators, has_gap = read_cfg(blind.query_guard_dominators, dict, path=path, line=start_line)
+            if dominators:
                 return False
+            evidence_complete = evidence_complete and dominators is not None and not has_gap
 
-    has_graph_coverage = False
     if has_graph_idx:
-        in_graph: dict[str, Any] = {"path": path, "indexes": ("graph",), "limit": q_limit}
-        guard_rows = _zero_guard_rows(blind, "find", kind="guard_fact", **in_graph)
-        if guard_rows is None:
+        graph_file = reads.get("graph", path, lambda: GraphFile(
+            read_pages(blind.find, path=path, indexes=("graph",))))
+        judged: list[Mapping[str, Any]] = []
+        for sink_id in sorted(named_sinks):
+            found = read_all(blind.find, identity=sink_id, indexes=("graph",), limit=q_limit)
+            if found is None:
+                judged = []
+                break
+            judged += [row for row in found if row.get("kind") == "sink_site"
+                       and str((row.get("location") or {}).get("path") or "") == path]
+
+        if graph_file is not None:
+            for sid, s_min, s_max, s_name in graph_file.symbols:
+                if (
+                    sid in function.symbols
+                    or (s_name and s_name in function.names)
+                    or spans_overlap(function.start, function.end, s_min, s_max)
+                ):
+                    function.symbols.add(sid)
+                    if s_name:
+                        function.names.add(s_name)
+                    function.widen(s_min, s_max)
+            for fact in graph_file.function_rows:
+                if function.contains(fact):
+                    function.add_links(fact)
+                    function.widen(fact.start, fact.end)
+            # Without the cited row and every graph row, the function's set of sinks is not known.
+            if not judged and cited_row is not None:
+                judged = [sink for fact, sink in graph_file.sinks if function.contains(fact)]
+
+        with contextlib.suppress(Exception):
+            if sinks_shown_unguarded(blind, judged):
+                return True
+        if graph_file is None or any(function.contains(fact) for fact in graph_file.active_facts):
             return False
-        range_rows = _zero_guard_rows(blind, "find", kind="range_fact", **in_graph)
-        if range_rows is None:
-            return False
 
-        def in_function(fact: Any) -> bool:
-            return isinstance(fact, Mapping) and _fact_in_enclosing_function(
-                fact, fn_start, fn_end, enclosing_symbols, enclosing_fn_names, enclosing_sinks)
-
-        def guarded() -> bool:
-            return (any(in_function(fact) and _is_active_guard_fact(fact) for fact in guard_rows)
-                    or any(in_function(fact) and _is_active_range_fact(fact) for fact in range_rows))
-
-        # The file's other rows only widen a known function, so a guard found here saves reading them.
-        if fn_start is not None and guarded():
-            return False
-        graph_rows = _zero_guard_rows(blind, "find", **in_graph)
-        if graph_rows is None:
-            return False
-
-        sym_spans: dict[str, tuple[int, int, str]] = {}
-        for grow in graph_rows:
-            if str(grow.get("kind") or "") != "symbol":
-                continue
-            sid = str(grow.get("identity") or "")
-            gs, ge = _row_line_span(grow)
-            if LOGICAL_ID_RE.fullmatch(sid) and gs is not None and ge is not None:
-                sym_spans[sid] = (gs, ge, str(grow.get("name") or "").strip())
-
-        for grow in graph_rows:
-            if not isinstance(grow, Mapping):
-                continue
-            gs, ge = _row_line_span(grow)
-            if gs is None or ge is None:
-                continue
-            g_syms: set[str] = set()
-            g_names: set[str] = set()
-            _record_function_links(grow, g_syms, g_names, set())
-            for sid in list(sym_spans):
-                s_min, s_max, s_name = sym_spans[sid]
-                if sid in g_syms or (s_name and s_name in g_names):
-                    sym_spans[sid] = (min(s_min, gs), max(s_max, ge), s_name)
-
-        for sid, (s_min, s_max, s_name) in sym_spans.items():
-            if (
-                sid in enclosing_symbols
-                or (s_name and s_name in enclosing_fn_names)
-                or _spans_overlap(fn_start, fn_end, s_min, s_max)
-            ):
-                enclosing_symbols.add(sid)
-                if s_name:
-                    enclosing_fn_names.add(s_name)
-                fn_start = s_min if fn_start is None else min(fn_start, s_min)
-                fn_end = s_max if fn_end is None else max(fn_end, s_max)
-
-        coverage_kinds = {"symbol", "sink_site", "call_site", "entry_point", "dataflow_path"}
-        if cited_row is not None and cited_row.get("index") == "graph" and str(cited_row.get("kind") or "") in coverage_kinds:
-            has_graph_coverage = True
-
-        for grow in graph_rows:
-            if not isinstance(grow, Mapping) or str(grow.get("kind") or "") not in coverage_kinds:
-                continue
-            if _fact_in_enclosing_function(grow, fn_start, fn_end, enclosing_symbols, enclosing_fn_names, enclosing_sinks):
-                has_graph_coverage = True
-                _record_function_links(grow, enclosing_symbols, enclosing_fn_names, enclosing_sinks)
-                gs, ge = _row_line_span(grow)
-                if gs is not None and ge is not None:
-                    fn_start = gs if fn_start is None else min(fn_start, gs)
-                    fn_end = ge if fn_end is None else max(fn_end, ge)
-
-        if guarded():
-            return False
-        has_graph_coverage = has_graph_coverage or any(map(in_function, guard_rows))
-
-    return bool(binary_zero_guards or has_cfg_coverage or has_graph_coverage)
+    return evidence_complete and (binary_zero_guards or has_cfg_coverage)
 
 
 _API_ROUTE_TOKEN_RE = re.compile(
@@ -762,7 +625,7 @@ def lookup_sast_blind_dfd_peer_entities(
                     source_id_by_path.setdefault(peer_p, eid)
                 elif kind in kind_rank and eid not in seen_construct_ids:
                     seen_construct_ids.add(eid)
-                    r_start, _ = _row_line_span(row)
+                    r_start, _ = row_line_span(row)
                     direct_constructs.append((peer_p, kind, r_start or 0, eid))
 
     if not peer_paths:
@@ -818,7 +681,7 @@ def lookup_sast_blind_dfd_peer_entities(
                     seen_construct_ids.add(cid)
                     hay = f"{c_row.get('name') or ''} {json.dumps(c_row.get('payload') or {}, sort_keys=True)}".lower()
                     kw_priority = 0 if (route_keywords and any(kw in hay for kw in route_keywords)) else 1
-                    c_start, _ = _row_line_span(c_row)
+                    c_start, _ = row_line_span(c_row)
                     scored_constructs.append((kw_priority, kind_rank[ckind], c_start or 0, cid))
 
     scored_constructs.sort()
@@ -1034,6 +897,7 @@ class SynthesizedPromotedClubFinding:
     poc_candidate: PocCandidate
     confirmed_relations: list[dict[str, Any]]
     relations_ref: dict[str, str] | None
+    score_refs: tuple[dict[str, str], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -1043,6 +907,8 @@ class PromotedClubFindings:
     package_records: dict[str, dict[str, Any]] = field(default_factory=dict)
     relations_by_claim: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
     manifest_ref: dict[str, str] | None = None
+    score_refs: tuple[dict[str, str], ...] = ()
+    score_records: dict[str, dict[str, str]] = field(default_factory=dict)
 
 
 def _read_declared_club_json(
@@ -1350,6 +1216,11 @@ def synthesize_promoted_club_finding(
     ship_block_settings: ShipBlockSettings = ShipBlockSettings(),
     require_distinct_model: bool = True,
     proposition_severity: str | None = None,
+    policy_sha256: str | None = None,
+    scoring_settings: Any | None = None,
+    cwe_catalog: Any | None = None,
+    evidence: Any | None = None,
+    warrants: Sequence[PredicateWarrant] | None = None,
 ) -> SynthesizedPromotedClubFinding | None:
     """Synthesize hash-bound downstream review-package, finding-package/2, PocCandidate, and relations."""
     from appsec_review.jobs.job_poc_generation.candidates import (
@@ -1609,19 +1480,206 @@ def synthesize_promoted_club_finding(
         if state_val == ClaimState.CONFIRMED.value or verifier_independent
         else None
     )
-    club_severity = _derive_club_finding_severity(
-        proposition,
-        explicit_severity=proposition_severity,
+    del proposition_severity
+    from appsec_review.jobs.job_inference_security_review import stages as isr_stages
+    from appsec_review.review.references import load_cwe_reference
+    from appsec_review.review.scoring import (
+        UNAVAILABLE_CATALOG,
+        ImpactCatalog,
+        ImpactOverride,
+        ScoreRequest,
+        consumed_factors,
+        default_registry,
+        registry_from_settings,
     )
-    sb_inputs = ShipBlockInputs(
+    from appsec_review.review.scoring.factors import (
+        ImpactClassExtractor,
+        MissingFactor,
+        factor_input,
+        predicate_fallback_cwe,
+    )
+
+    active_catalog = cwe_catalog
+    if active_catalog is None:
+        try:
+            active_catalog = ImpactCatalog.from_reference(load_cwe_reference(resolved_run))
+        except Exception:  # noqa: BLE001
+            active_catalog = UNAVAILABLE_CATALOG
+
+    base_overrides: dict[str, Any] = (
+        dict(scoring_settings.cwe_impact_overrides)
+        if scoring_settings is not None and hasattr(scoring_settings, "cwe_impact_overrides")
+        else {cwe_k: ImpactOverride(imp_v, "default club CWE impact override")
+              for cwe_k, imp_v in _CLUB_CWE_IMPACT_OVERRIDES.items()}
+    )
+    assume_real_mode = (
+        bool(getattr(scoring_settings, "assume_real", True))
+        if scoring_settings is not None
+        else True
+    )
+    probe_impact = ImpactClassExtractor(base_overrides, active_catalog)
+    effective_overrides = dict(base_overrides)
+    pred_str = proposition.security_predicate.value
+    norm_claim_cwe = normalize_cwe(claim.weakness_cwe) if claim.weakness_cwe else (
+        normalize_cwe(proposition.cwe_id) if proposition.cwe_id else None
+    )
+    fb_imp = predicate_fallback_impact(pred_str)
+    if norm_claim_cwe is None:
+        effective_cwe = predicate_fallback_cwe(pred_str) or ("CWE-693" if assume_real_mode else None)
+        fb_band = fb_imp[0] if fb_imp is not None else ("medium" if assume_real_mode else None)
+        if (
+            effective_cwe is not None
+            and fb_band is not None
+            and effective_cwe not in effective_overrides
+            and isinstance(probe_impact.extract_cwe(effective_cwe), MissingFactor)
+        ):
+            effective_overrides[effective_cwe] = ImpactOverride(
+                fb_band,
+                f"derived from security_predicate {pred_str} when weakness_cwe is absent",
+            )
+    else:
+        effective_cwe = norm_claim_cwe
+        if (
+            effective_cwe not in effective_overrides
+            and isinstance(probe_impact.extract_cwe(effective_cwe), MissingFactor)
+        ):
+            legacy_band = LEGACY_CWE_IMPACT_CLASSES.get(effective_cwe) if assume_real_mode else None
+            if legacy_band is not None:
+                effective_overrides[effective_cwe] = ImpactOverride(
+                    legacy_band,
+                    f"derived from canonical CWE impact table for {effective_cwe}",
+                )
+            elif fb_imp is not None and (active_catalog.status != "unavailable" or assume_real_mode):
+                effective_overrides[effective_cwe] = ImpactOverride(
+                    fb_imp[0],
+                    f"derived from security_predicate {pred_str} when {effective_cwe} has no mapped catalog consequence",
+                )
+            elif assume_real_mode:
+                effective_overrides[effective_cwe] = ImpactOverride(
+                    "medium",
+                    f"derived baseline medium impact when {effective_cwe} ({pred_str}) has no mapped catalog consequence",
+                )
+
+    if scoring_settings is not None and hasattr(scoring_settings, "enabled_providers"):
+        eff_scoring = (
+            replace(scoring_settings, cwe_impact_overrides=effective_overrides, assume_real=assume_real_mode)
+            if hasattr(scoring_settings, "__dataclass_fields__")
+            else scoring_settings
+        )
+        score_registry = registry_from_settings(eff_scoring, active_catalog)
+    else:
+        score_registry = default_registry(
+            effective_overrides,
+            catalog=active_catalog,
+            assume_real=assume_real_mode,
+        )
+
+    valid_support_ids = {r.relation_id for r in relations if r.kind is RelationKind.SUPPORTS}
+    if predicates:
+        score_predicates = [
+            {
+                **dict(p),
+                "supporting": [
+                    str(rid)
+                    for rid in (p.get("supporting") or ())
+                    if str(rid) in valid_support_ids
+                ],
+            }
+            for p in predicates
+        ]
+    else:
+        score_predicates = [
+            {
+                "predicate": pred_k.value,
+                "required": True,
+                "outcome": "satisfied",
+                "supporting": [
+                    r.relation_id
+                    for r in counted_relations
+                    if r.predicate is pred_k and r.relation_id in valid_support_ids
+                ],
+            }
+            for pred_k in dict.fromkeys(r.predicate for r in counted_relations)
+        ]
+
+    supporting_rel_ids = sorted({
+        rid
+        for item in score_predicates
+        for rid in item.get("supporting", ())
+    })
+    warrants_for_score: list[PredicateWarrant] | None = None
+    if warrants is not None:
+        warrant_by_rel = {w.relation_id: w for w in warrants if w.claim_id == claim.claim_id}
+        if all(rid in warrant_by_rel for rid in supporting_rel_ids):
+            warrants_for_score = list(warrant_by_rel.values())
+
+    scope_threats_by_path, source_paths_by_id = isr_stages._load_scope_threat_and_source_maps(evidence)
+    threat_extractor = isr_stages._StageThreatExtractor({}, scope_threats_by_path)
+    factor_registry = isr_stages._stage_factor_registry(effective_overrides, active_catalog, threat_extractor)
+    f_data = factor_input(
+        claim_id=claim.claim_id,
+        adjudication_id=adjudication_id,
         claim_state=ClaimState(state_val),
-        technical_severity=None,
-        severity_score_id=None,
-        lead_families=(),
+        weakness_cwe=effective_cwe,
+        affected_entities=claim.affected_entities,
+        predicates=score_predicates,
+        relations=relations,
+        source=evidence,
         kev_listed=None,
-        verifier_model_distinct=bool(verifier_model_distinct),
-        severity_missing_factors=("unscored_independent_club_finding",),
-        severity_floor=club_severity,
+        warrants=warrants_for_score,
+        security_predicate=pred_str,
+    )
+    f_data = isr_stages._enrich_factor_input_tags(f_data, claim, {}, evidence, source_paths_by_id)
+
+    eff_policy_sha = policy_sha256 or sha256_hex({"adjudication_policy": "r5", "cohort": COHORT_ID})
+    claim_score_entries: list[dict[str, Any]] = []
+    projected_scores: list[dict[str, Any]] = []
+    score_refs_list: list[dict[str, str]] = []
+
+    for provider_id in score_registry.ids():
+        provider_obj = score_registry.get(provider_id)
+        wanted_factors = consumed_factors(provider_obj)
+        s_req = ScoreRequest(
+            claim_id=claim.claim_id,
+            adjudication_id=adjudication_id,
+            claim_state=ClaimState(state_val),
+            weakness_cwe=effective_cwe,
+            evidence_relation_ids=tuple(supporting_rel_ids),
+            environment_sha256=None,
+            policy_sha256=eff_policy_sha,
+            scorer_actor_id=isr_stages.scorer_actor(provider_obj.implementation_version),
+            factors=factor_registry.extract(f_data, wanted_factors) if wanted_factors else None,
+        )
+        s_outcome = score_registry.score(provider_id, s_req)
+        if isinstance(s_outcome, Gap):
+            continue
+        score_pkg_doc = isr_stages.score_package_json(s_outcome)
+        if schemas is not None:
+            schemas.validate("score-package", score_pkg_doc)
+        score_path = promoted_dir / "scores" / f"{score_pkg_doc['score_id']}.json"
+        atomic_bytes(score_path, canonical_json(score_pkg_doc))
+        s_ref = _bound_sidecar_ref(resolved_run, score_path)
+        score_refs_list.append(s_ref)
+        projected_scores.append(project_score(s_ref, score_pkg_doc))
+        sev_dim = score_pkg_doc["technical_severity"]
+        claim_score_entries.append({
+            "score_id": score_pkg_doc["score_id"],
+            "claim_id": claim.claim_id,
+            "sha256": s_ref["sha256"],
+            "file": score_path.name,
+            "provider": s_outcome.implementation_version,
+            "band": score_pkg_doc["native"].get("rating"),
+            "missing_factors": score_pkg_doc["missing_factors"],
+            "technical_severity": sev_dim["rating"] if sev_dim else None,
+            "severity_assessment": score_pkg_doc["severity_assessment"],
+        })
+
+    sb_inputs, sb_displayed = isr_stages._ship_block_inputs(
+        ClaimState(state_val),
+        claim_score_entries,
+        {},
+        (),
+        bool(verifier_model_distinct),
     )
     sb_decision = ship_block.decide(
         sb_inputs,
@@ -1632,7 +1690,7 @@ def synthesize_promoted_club_finding(
         sb_inputs,
         adjudication_id=adjudication_id,
         verification_review_id=verification_review_id,
-        displayed_context={"reference_cvss": [], "non_deciding_scores": []},
+        displayed_context=sb_displayed,
     )
     valid_gap_ids = sorted({
         str(g)
@@ -1644,6 +1702,7 @@ def synthesize_promoted_club_finding(
         fallback=proposition.security_predicate.value,
         limit=200,
     )
+    dedup_score_ids = sorted({entry["score_id"] for entry in claim_score_entries if entry.get("score_id")})[:16]
 
     finding_body: dict[str, Any] = {
         "schema": FINDING_PACKAGE_SCHEMA,
@@ -1657,7 +1716,7 @@ def synthesize_promoted_club_finding(
         "analyst_assessed_evidence": analyst_assessed,
         "missing_predicates": missing_predicates,
         "verification_review_id": verification_review_id,
-        "scores": [],
+        "scores": dedup_score_ids,
         "poc": None,
         "attack_chains": [],
         "remediation_inputs": {"safe_regression_artifact": None},
@@ -1693,8 +1752,11 @@ def synthesize_promoted_club_finding(
     atomic_json(finding_path, finding_package_doc)
     finding_ref = _bound_sidecar_ref(resolved_run, finding_path)
 
+    ordered_proj_scores = sorted(projected_scores, key=lambda s: str(s["score_id"]))
+    scored_rating = sb_inputs.technical_severity
+    scored_floor = sb_inputs.severity_floor or scored_rating
     finding_projection: dict[str, Any] = {
-        **project_finding(finding_ref, finding_package_doc, ()),
+        **project_finding(finding_ref, finding_package_doc, ordered_proj_scores),
         "schema": FINDING_PACKAGE_SCHEMA,
         "package_id": package_id,
         "cohort": COHORT_ID,
@@ -1706,9 +1768,15 @@ def synthesize_promoted_club_finding(
         "verifier_independent": bool(verifier_independent),
         "origin_lanes": [Lane.HUNT.value],
         "proposal_packages": [package_id],
-        "severity": club_severity,
-        "technical_severity": club_severity,
-        "severity_floor": club_severity,
+        **(
+            {
+                "severity": scored_rating,
+                "technical_severity": scored_rating,
+                "severity_floor": scored_floor,
+            }
+            if scored_rating is not None
+            else ({"severity_floor": scored_floor} if scored_floor is not None else {})
+        ),
     }
 
     def _clean_locator(raw_loc: Any) -> str:
@@ -1877,6 +1945,7 @@ def synthesize_promoted_club_finding(
         poc_candidate=poc_candidate,
         confirmed_relations=confirmed_relations,
         relations_ref=relations_ref,
+        score_refs=tuple(sorted(score_refs_list, key=lambda r: r["path"])),
     )
 
 
@@ -2008,6 +2077,8 @@ def load_promoted_club_findings(run_root: Path) -> PromotedClubFindings:
     findings: dict[str, dict[str, Any]] = {}
     package_records: dict[str, dict[str, Any]] = {}
     relations_by_claim: dict[str, list[dict[str, Any]]] = {}
+    all_score_refs: list[dict[str, str]] = []
+    score_records: dict[str, dict[str, str]] = {}
 
     for item in raw_items:
         if not isinstance(item, Mapping):
@@ -2051,14 +2122,41 @@ def load_promoted_club_findings(run_root: Path) -> PromotedClubFindings:
         ):
             raise IntegrityError(f"promoted club finding_package artifact disagrees with {f_id}")
 
-        projected_f = project_finding(f_ref, f_doc, ())
+        item_proj_scores: list[dict[str, Any]] = []
+        raw_score_refs = item.get("score_packages")
+        if isinstance(raw_score_refs, list):
+            for raw_s_ref in raw_score_refs:
+                if not isinstance(raw_s_ref, Mapping) or not ({"path", "sha256"} <= set(raw_s_ref)):
+                    raise IntegrityError(f"promoted club score reference for {f_id} is malformed")
+                s_ref = {"path": str(raw_s_ref["path"]), "sha256": str(raw_s_ref["sha256"])}
+                s_doc = read_bound_json(resolved_root, s_ref)
+                if not isinstance(s_doc, Mapping) or s_doc.get("claim_id") != claim_id:
+                    raise IntegrityError(f"promoted club score artifact disagrees with {claim_id}")
+                sid = str(s_doc.get("score_id") or "")
+                if not sid:
+                    raise IntegrityError(f"promoted club score artifact lacks score_id for {claim_id}")
+                score_records[sid] = s_ref
+                all_score_refs.append(s_ref)
+                item_proj_scores.append(project_score(s_ref, s_doc))
+        elif f_doc.get("scores"):
+            for sid in f_doc["scores"]:
+                cand_s_path = (resolved_root / raw_f_ref["path"]).resolve().parent.parent / "scores" / f"{sid}.json"
+                if cand_s_path.is_file():
+                    s_ref = artifact_ref(resolved_root, cand_s_path)
+                    s_doc = read_bound_json(resolved_root, s_ref)
+                    score_records[str(sid)] = s_ref
+                    all_score_refs.append(s_ref)
+                    item_proj_scores.append(project_score(s_ref, s_doc))
+        item_proj_scores.sort(key=lambda s: str(s["score_id"]))
+
+        projected_f = project_finding(f_ref, f_doc, item_proj_scores)
         sb_proj = projected_f.get("ship_block") if isinstance(projected_f.get("ship_block"), Mapping) else {}
         loaded_sev = (
-            _clean_club_severity(item.get("technical_severity"))
+            _clean_club_severity(sb_proj.get("technical_severity"))
+            or _clean_club_severity(item.get("technical_severity"))
             or _clean_club_severity(item.get("severity"))
-            or _clean_club_severity(item.get("severity_floor"))
-            or _clean_club_severity(sb_proj.get("technical_severity"))
             or _clean_club_severity(sb_proj.get("technical_severity_floor"))
+            or _clean_club_severity(item.get("severity_floor"))
             or _derive_club_cwe_predicate_severity(item.get("weakness_cwe"), item.get("security_predicate"))
         )
         findings[f_id] = {
@@ -2143,12 +2241,18 @@ def load_promoted_club_findings(run_root: Path) -> PromotedClubFindings:
         if cand.package_id not in package_records:
             raise IntegrityError(f"promoted club poc_candidate {cand.claim_id} references unknown package {cand.package_id}")
 
+    dedup_s_refs = tuple(
+        {"path": p_s, "sha256": sha_s}
+        for p_s, sha_s in sorted({(r["path"], r["sha256"]) for r in all_score_refs})
+    )
     return PromotedClubFindings(
         poc_candidates=poc_candidates,
         findings=findings,
         package_records=package_records,
         relations_by_claim=relations_by_claim,
         manifest_ref=manifest_ref,
+        score_refs=dedup_s_refs,
+        score_records=score_records,
     )
 
 
@@ -2458,6 +2562,7 @@ def preverify_independent_club_propositions(
             if isinstance(raw_views, list) and idx < len(raw_views) and dict(raw_views[idx]) != v_view:
                 raise IntegrityError("club verifier_views entry disagrees with canonical proposition.verifier_view()")
             propositions.append(prop)
+        propositions, accepted_risks = keep_propositions(propositions, area_by_id, job_policy(unit))
 
         vetted = list(enumerate(propositions))
         set_aside: list[dict[str, Any]] = []
@@ -3816,6 +3921,7 @@ def preverify_independent_club_propositions(
         "items": [_work_to_preverified_item(run_root, work) for work in verified_work],
         "set_aside": set_aside,
         "gaps": preverify_gaps,
+        **({"accepted_risk_propositions": accepted_risks} if accepted_risks else {}),
     }
     preverified_path = out_dir / "preverified-propositions.json"
     atomic_json(preverified_path, preverified_doc)
@@ -3825,6 +3931,7 @@ def preverify_independent_club_propositions(
         run_root,
         repository_root=repository_root,
         stage_hint="isr.club_verification",
+        risk_exceptions=review_tracker_exceptions(unit),
     )
     return {
         "enabled": True,
@@ -3939,6 +4046,35 @@ def finalize_independent_club_verification(
     bridge_gaps = [str(g) for g in preverified_doc.get("gaps", ())]
     ordered_items = sorted(preverified_doc.get("items", ()), key=lambda item: int(item["idx"]))
 
+    from appsec_review.review.references import load_cwe_reference
+    from appsec_review.review.scoring import UNAVAILABLE_CATALOG, ImpactCatalog
+    from appsec_review.review.scoring.evidence_source import AcceptedEvidenceSource
+
+    try:
+        club_cwe_catalog = ImpactCatalog.from_reference(load_cwe_reference(run_root))
+    except Exception:  # noqa: BLE001
+        club_cwe_catalog = UNAVAILABLE_CATALOG
+
+    club_score_core: RetrievalCore | None = None
+    club_evidence_source: AcceptedEvidenceSource | None = None
+    scope_manifest_path = getattr(scope, "manifest_path", None)
+    scope_run_id = getattr(scope, "run_id", None)
+    if (
+        ordered_items
+        and isinstance(scope_manifest_path, Path)
+        and scope_manifest_path.is_file()
+        and isinstance(scope_run_id, str)
+    ):
+        with contextlib.suppress(Exception):
+            club_score_core = RetrievalCore(
+                run_root.parent,
+                scope_run_id,
+                manifest_sha256=scope.manifest_sha256,
+                manifest_path=scope_manifest_path,
+                limits=RetrievalLimits(timeout_ms=10_000),
+            )
+            club_evidence_source = AcceptedEvidenceSource(club_score_core, scope)
+
     seen_club_claim_ids: set[str] = set()
     promoted_claim_ids: set[str] = set()
     proposition_records: list[dict[str, Any]] = []
@@ -3948,190 +4084,201 @@ def finalize_independent_club_verification(
     independent_count = 0
     disputed_verified_count = 0
 
-    for raw_item in ordered_items:
-        prop = _parse_proposition(raw_item["proposition"])
-        claim = claim_from_json(raw_item["claim"])
-        area_paths = tuple(str(p) for p in raw_item.get("area_paths", ()))
-        caller_ids = tuple(str(c) for c in raw_item.get("caller_ids", ()))
-        granted_entities = tuple(str(e) for e in raw_item.get("granted_entities", ()))
-        v_meta = {str(k): dict(v) for k, v in dict(raw_item.get("entity_meta") or {}).items()}
-        relations = [relation_from_json(r) for r in raw_item.get("relations", ())]
-        rel_gaps = [gap_from_json(g) for g in raw_item.get("rel_gaps", ())]
-        outcome_gaps = [gap_from_json(g) for g in raw_item.get("outcome_gaps", ())]
-        ind_gaps = [gap_from_json(g) for g in raw_item.get("ind_gaps", ())]
-        claim_warrants = {
-            str(k): warrant_from_json(v)
-            for k, v in dict(raw_item.get("claim_warrants") or {}).items()
-        }
-        verifier_worker_gap = (
-            None
-            if raw_item.get("verifier_worker_gap") is None
-            else gap_from_json(raw_item["verifier_worker_gap"])
-        )
-        request_check_ref = (
-            None
-            if raw_item.get("request_check_ref") is None
-            else {str(k): str(v) for k, v in dict(raw_item["request_check_ref"]).items()}
-        )
-        receipt_ref = (
-            None
-            if raw_item.get("verifier_receipt_ref") is None
-            else {str(k): str(v) for k, v in dict(raw_item["verifier_receipt_ref"]).items()}
-        )
-        independent = bool(raw_item["verifier_independent"])
-        cid = str(raw_item["verifier_cell_id"])
-        verifier_status = str(raw_item["verifier_status"])
-        v_model_distinct = bool(raw_item["v_model_distinct"])
-        v_provider_distinct = bool(raw_item["v_provider_distinct"])
-        bounces_executed = int(raw_item.get("bounces_executed", 0))
+    try:
+      for raw_item in ordered_items:
+          prop = _parse_proposition(raw_item["proposition"])
+          claim = claim_from_json(raw_item["claim"])
+          area_paths = tuple(str(p) for p in raw_item.get("area_paths", ()))
+          caller_ids = tuple(str(c) for c in raw_item.get("caller_ids", ()))
+          granted_entities = tuple(str(e) for e in raw_item.get("granted_entities", ()))
+          v_meta = {str(k): dict(v) for k, v in dict(raw_item.get("entity_meta") or {}).items()}
+          relations = [relation_from_json(r) for r in raw_item.get("relations", ())]
+          rel_gaps = [gap_from_json(g) for g in raw_item.get("rel_gaps", ())]
+          outcome_gaps = [gap_from_json(g) for g in raw_item.get("outcome_gaps", ())]
+          ind_gaps = [gap_from_json(g) for g in raw_item.get("ind_gaps", ())]
+          claim_warrants = {
+              str(k): warrant_from_json(v)
+              for k, v in dict(raw_item.get("claim_warrants") or {}).items()
+          }
+          verifier_worker_gap = (
+              None
+              if raw_item.get("verifier_worker_gap") is None
+              else gap_from_json(raw_item["verifier_worker_gap"])
+          )
+          request_check_ref = (
+              None
+              if raw_item.get("request_check_ref") is None
+              else {str(k): str(v) for k, v in dict(raw_item["request_check_ref"]).items()}
+          )
+          receipt_ref = (
+              None
+              if raw_item.get("verifier_receipt_ref") is None
+              else {str(k): str(v) for k, v in dict(raw_item["verifier_receipt_ref"]).items()}
+          )
+          independent = bool(raw_item["verifier_independent"])
+          cid = str(raw_item["verifier_cell_id"])
+          verifier_status = str(raw_item["verifier_status"])
+          v_model_distinct = bool(raw_item["v_model_distinct"])
+          v_provider_distinct = bool(raw_item["v_provider_distinct"])
+          bounces_executed = int(raw_item.get("bounces_executed", 0))
 
-        if prop.disputed_by_embedded_blue:
-            disputed_verified_count += 1
-        if independent:
-            independent_count += 1
+          if prop.disputed_by_embedded_blue:
+              disputed_verified_count += 1
+          if independent:
+              independent_count += 1
 
-        scope_entities = set(granted_entities) | all_board_entities
-        adj = adjudicate(
-            claim,
-            relations,
-            verifier_independent=independent,
-            scope_entities=scope_entities,
-            existing_claim_ids=seen_club_claim_ids,
-            verifier_gap=verifier_worker_gap,
-            round=bounces_executed,
-            warrants=list(claim_warrants.values()) if warrants_enabled else None,
-            warrant_policy_enabled=warrants_enabled,
-        )
-        seen_club_claim_ids.add(claim.claim_id)
-        state_counts[adj.state.value] += 1
+          scope_entities = set(granted_entities) | all_board_entities
+          adj = adjudicate(
+              claim,
+              relations,
+              verifier_independent=independent,
+              scope_entities=scope_entities,
+              existing_claim_ids=seen_club_claim_ids,
+              verifier_gap=verifier_worker_gap,
+              round=bounces_executed,
+              warrants=list(claim_warrants.values()) if warrants_enabled else None,
+              warrant_policy_enabled=warrants_enabled,
+          )
+          seen_club_claim_ids.add(claim.claim_id)
+          state_counts[adj.state.value] += 1
 
-        existing_view = projection.claims.get(claim.claim_id)
-        overlapping_lanes = (
-            sorted({lane.value for lane in (existing_view.origin_lanes or (existing_view.claim.lane,))})
-            if existing_view is not None
-            else []
-        )
+          existing_view = projection.claims.get(claim.claim_id)
+          overlapping_lanes = (
+              sorted({lane.value for lane in (existing_view.origin_lanes or (existing_view.claim.lane,))})
+              if existing_view is not None
+              else []
+          )
 
-        prop_gaps = [gap_json(g) for g in (*outcome_gaps, *rel_gaps, *ind_gaps, *adj.gaps)]
-        predicates_json = [
-            {
-                "predicate": ps.predicate.value,
-                "required": ps.required,
-                "outcome": ps.outcome.value,
-                "supporting": list(ps.supporting),
-                "contradicting": list(ps.contradicting),
-            }
-            for ps in adj.predicates
-        ]
+          prop_gaps = [gap_json(g) for g in (*outcome_gaps, *rel_gaps, *ind_gaps, *adj.gaps)]
+          predicates_json = [
+              {
+                  "predicate": ps.predicate.value,
+                  "required": ps.required,
+                  "outcome": ps.outcome.value,
+                  "supporting": list(ps.supporting),
+                  "contradicting": list(ps.contradicting),
+              }
+              for ps in adj.predicates
+          ]
 
-        synthesized: SynthesizedPromotedClubFinding | None = None
-        if (
-            adj.state in {ClaimState.CONFIRMED, ClaimState.SUPPORTED}
-            and not overlapping_lanes
-            and claim.claim_id not in promoted_claim_ids
-        ):
-            synthesized = synthesize_promoted_club_finding(
-                run_root=run_root,
-                out_dir=out_dir,
-                run_id=unit.job.run_id,
-                manifest_sha256=scope.manifest_sha256,
-                ledger_head_sha256=projection.head,
-                proposition=prop,
-                claim=claim,
-                adjudication_id=adj.adjudication_id,
-                state=adj.state,
-                deciding_row=adj.deciding_row.value,
-                counted_relation_ids=adj.counted_relation_ids,
-                relations=relations,
-                predicates=predicates_json,
-                verifier_cell_id=cid,
-                verifier_independent=independent,
-                provider_distinct=v_provider_distinct,
-                verifier_model_distinct=v_model_distinct,
-                gap_ids=adj.gap_ids,
-                granted_entities=granted_entities,
-                locator_paths=area_paths,
-                admitted_indexes=admitted_indexes,
-                caller_ids=caller_ids,
-                entity_meta=v_meta,
-                core=None,
-                schemas=schemas,
-                ship_block_settings=settings.ship_block,
-                require_distinct_model=bool(settings.verification.require_distinct_model_for_ship_blocking),
-            )
-            if synthesized is not None:
-                promoted_claim_ids.add(claim.claim_id)
-                promoted_items.append({
-                    "proposition_id": synthesized.proposition_id,
-                    "claim_id": synthesized.claim_id,
-                    "package_id": synthesized.package_id,
-                    "finding_package_id": synthesized.finding_package_id,
-                    "cohort": COHORT_ID,
-                    "state": synthesized.state,
-                    "deciding_row": adj.deciding_row.value,
-                    "weakness_cwe": prop.cwe_id,
-                    "security_predicate": prop.security_predicate.value,
-                    "statement": prop.neutral_predicate,
-                    "severity": synthesized.finding_projection.get("severity"),
-                    "technical_severity": synthesized.finding_projection.get("technical_severity"),
-                    "severity_floor": synthesized.finding_projection.get("severity_floor"),
-                    "affected_entities": list(prop.affected_entities),
-                    "verifier_independent": independent,
-                    "package": synthesized.package_ref,
-                    "finding_package": synthesized.finding_ref,
-                    "relations": synthesized.relations_ref,
-                })
-                promoted_poc_entries.append(synthesized.poc_candidate_entry)
+          synthesized: SynthesizedPromotedClubFinding | None = None
+          if (
+              adj.state in {ClaimState.CONFIRMED, ClaimState.SUPPORTED}
+              and not overlapping_lanes
+              and claim.claim_id not in promoted_claim_ids
+          ):
+              with retrieval_caller(job_id="job_inference_security_review", caller_kind="club_claim_scoring", if_unset=True):
+                  synthesized = synthesize_promoted_club_finding(
+                      run_root=run_root,
+                      out_dir=out_dir,
+                      run_id=unit.job.run_id,
+                      manifest_sha256=scope.manifest_sha256,
+                      ledger_head_sha256=projection.head,
+                      proposition=prop,
+                      claim=claim,
+                      adjudication_id=adj.adjudication_id,
+                      state=adj.state,
+                      deciding_row=adj.deciding_row.value,
+                      counted_relation_ids=adj.counted_relation_ids,
+                      relations=relations,
+                      predicates=predicates_json,
+                      verifier_cell_id=cid,
+                      verifier_independent=independent,
+                      provider_distinct=v_provider_distinct,
+                      verifier_model_distinct=v_model_distinct,
+                      gap_ids=adj.gap_ids,
+                      granted_entities=granted_entities,
+                      locator_paths=area_paths,
+                      admitted_indexes=admitted_indexes,
+                      caller_ids=caller_ids,
+                      entity_meta=v_meta,
+                      core=None,
+                      schemas=schemas,
+                      ship_block_settings=settings.ship_block,
+                      require_distinct_model=bool(settings.verification.require_distinct_model_for_ship_blocking),
+                      policy_sha256=adj.policy_sha256,
+                      scoring_settings=getattr(settings, "scoring", None),
+                      cwe_catalog=club_cwe_catalog,
+                      evidence=club_evidence_source,
+                      warrants=list(claim_warrants.values()) if warrants_enabled else None,
+                  )
+              if synthesized is not None:
+                  promoted_claim_ids.add(claim.claim_id)
+                  promoted_items.append({
+                      "proposition_id": synthesized.proposition_id,
+                      "claim_id": synthesized.claim_id,
+                      "package_id": synthesized.package_id,
+                      "finding_package_id": synthesized.finding_package_id,
+                      "cohort": COHORT_ID,
+                      "state": synthesized.state,
+                      "deciding_row": adj.deciding_row.value,
+                      "weakness_cwe": prop.cwe_id,
+                      "security_predicate": prop.security_predicate.value,
+                      "statement": prop.neutral_predicate,
+                      "severity": synthesized.finding_projection.get("severity"),
+                      "technical_severity": synthesized.finding_projection.get("technical_severity"),
+                      "severity_floor": synthesized.finding_projection.get("severity_floor"),
+                      "affected_entities": list(prop.affected_entities),
+                      "verifier_independent": independent,
+                      "package": synthesized.package_ref,
+                      "finding_package": synthesized.finding_ref,
+                      "relations": synthesized.relations_ref,
+                      "score_packages": list(synthesized.score_refs),
+                  })
+                  promoted_poc_entries.append(synthesized.poc_candidate_entry)
 
-        proposition_records.append({
-            "proposition_id": prop.proposition_id,
-            "claim_id": claim.claim_id,
-            "cohort": COHORT_ID,
-            "area_id": prop.area_id,
-            "component_id": prop.component_id,
-            "security_predicate": prop.security_predicate.value,
-            "cwe_id": prop.cwe_id,
-            "required_predicates": [p.value for p in prop.required_predicates],
-            "affected_entities": list(prop.affected_entities),
-            "disputed_by_embedded_blue": prop.disputed_by_embedded_blue,
-            "blue_disposition": None if prop.blue_disposition is None else prop.blue_disposition.value,
-            "embedded_blue_challenges": list(blue_challenges_by_prop.get(prop.proposition_id, ())),
-            "verifier_cell_id": cid,
-            "verifier_status": verifier_status,
-            "verifier_receipt": receipt_ref,
-            "verifier_request_check": request_check_ref,
-            "verifier_independent": independent,
-            "provider_distinct": v_provider_distinct,
-            "verifier_model_distinct": v_model_distinct,
-            "adjudication_id": adj.adjudication_id,
-            "state": adj.state.value,
-            "deciding_row": adj.deciding_row.value,
-            "policy_sha256": adj.policy_sha256,
-            "counted_relation_ids": list(adj.counted_relation_ids),
-            "resolved_relations": [
-                {
-                    "relation_id": r.relation_id,
-                    "claim_id": r.claim_id,
-                    "predicate": r.predicate.value,
-                    "kind": r.kind.value,
-                    "entity_id": r.entity_id,
-                    "entity_kind": r.entity_kind,
-                    "shard_id": r.shard_id,
-                    "content_sha256": r.content_sha256,
-                    "admissibility": r.admissibility.value,
-                    "complete": r.complete,
-                    "locator": r.locator,
-                }
-                for r in relations
-            ],
-            "predicates": predicates_json,
-            "already_in_claim_ledger": existing_view is not None,
-            "overlapping_lanes": overlapping_lanes,
-            "promoted_finding_package_id": None if synthesized is None else synthesized.finding_package_id,
-            "promoted_package_id": None if synthesized is None else synthesized.package_id,
-            "gap_ids": list(adj.gap_ids),
-            "gaps": prop_gaps,
-        })
+          proposition_records.append({
+              "proposition_id": prop.proposition_id,
+              "claim_id": claim.claim_id,
+              "cohort": COHORT_ID,
+              "area_id": prop.area_id,
+              "component_id": prop.component_id,
+              "security_predicate": prop.security_predicate.value,
+              "cwe_id": prop.cwe_id,
+              "required_predicates": [p.value for p in prop.required_predicates],
+              "affected_entities": list(prop.affected_entities),
+              "disputed_by_embedded_blue": prop.disputed_by_embedded_blue,
+              "blue_disposition": None if prop.blue_disposition is None else prop.blue_disposition.value,
+              "embedded_blue_challenges": list(blue_challenges_by_prop.get(prop.proposition_id, ())),
+              "verifier_cell_id": cid,
+              "verifier_status": verifier_status,
+              "verifier_receipt": receipt_ref,
+              "verifier_request_check": request_check_ref,
+              "verifier_independent": independent,
+              "provider_distinct": v_provider_distinct,
+              "verifier_model_distinct": v_model_distinct,
+              "adjudication_id": adj.adjudication_id,
+              "state": adj.state.value,
+              "deciding_row": adj.deciding_row.value,
+              "policy_sha256": adj.policy_sha256,
+              "counted_relation_ids": list(adj.counted_relation_ids),
+              "resolved_relations": [
+                  {
+                      "relation_id": r.relation_id,
+                      "claim_id": r.claim_id,
+                      "predicate": r.predicate.value,
+                      "kind": r.kind.value,
+                      "entity_id": r.entity_id,
+                      "entity_kind": r.entity_kind,
+                      "shard_id": r.shard_id,
+                      "content_sha256": r.content_sha256,
+                      "admissibility": r.admissibility.value,
+                      "complete": r.complete,
+                      "locator": r.locator,
+                  }
+                  for r in relations
+              ],
+              "predicates": predicates_json,
+              "already_in_claim_ledger": existing_view is not None,
+              "overlapping_lanes": overlapping_lanes,
+              "promoted_finding_package_id": None if synthesized is None else synthesized.finding_package_id,
+              "promoted_package_id": None if synthesized is None else synthesized.package_id,
+              "gap_ids": list(adj.gap_ids),
+              "gaps": prop_gaps,
+          })
+    finally:
+        if club_score_core is not None:
+            club_score_core.close()
 
     claims_by_state = {st.value: int(state_counts.get(st.value, 0)) for st in ClaimState}
     not_vetted_rows = [dict(row) for row in preverified_doc.get("set_aside", ())]

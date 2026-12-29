@@ -5,16 +5,23 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from concurrent.futures import FIRST_EXCEPTION, ThreadPoolExecutor, wait
 from contextvars import copy_context
 import hashlib
-import os
 from pathlib import PurePosixPath
 import re
 import threading
 from typing import Any
 
+from appsec_review.runtime.oom_guard import is_memory_retry, is_reduced_concurrency_enabled
+from appsec_review.start_refusal import SteadyThreadPoolExecutor
 from appsec_review.storage import canonical_json
 from appsec_review.storage.shared import PublicationThreadPoolExecutor
 
+from .batching import without_location
+from .build_files import NOT_COMPILED
+from .call_context import CallContext
+from .c_subjects import CRYPTOGRAPHY, INPUT_ENTRY, LOGIN_CHECK, REMOTE_REQUEST, of_family, only_apart
 from .guidance import assign, load_registry
+from .logged_secrets import logs_secret
+from .request_code import called_function
 from .standards import StandardCatalog, control_records, digest
 
 
@@ -31,9 +38,18 @@ APPLICABILITY_OUTCOMES = {
     "applicable", "not_applicable", "conditional", "cannot_determine",
     "unsupported_missing_evidence",
 }
-RESULT_STATUSES = {"satisfied", "not_satisfied", "cannot_verify", "not_assessed"}
+RESULT_STATUSES = {"satisfied", "not_satisfied", "not_applicable", "cannot_verify", "not_assessed"}
 def _hash(value: Any) -> str:
     return hashlib.sha256(canonical_json(value)).hexdigest()
+
+
+def package_identity(package: Mapping[str, Any]) -> str:
+    """The id of a package's content, which is the same whichever attempt built it."""
+    content = {key: value for key, value in package.items()
+               if key not in {"package_id", "guidance", "guidance_by_role"}}
+    if "retrieval_manifest" in content:
+        content["retrieval_manifest"] = without_location(content["retrieval_manifest"])
+    return f"package-{_hash(content)[:24]}"
 
 
 def _citation_valid(citation: Mapping[str, Any]) -> bool:
@@ -55,10 +71,20 @@ FAMILY_TARGET_CLASSES = {"ASVS": "target:web-api", "MASVS": "target:mobile"}
 # transport-agnostic ASVS 5.0 chapters, named by chapter id in the ingested catalog: V1 Encoding and
 # Sanitization (its V1.4 holds the memory-safety controls ASVS 4.0 kept at V5.4), V2 Validation and
 # Business Logic, V5 File Handling, V7 Session Management and V16 Security Logging and Error Handling.
-# Every other chapter is web-only for that class and stays not_applicable with the class cited.
+# The chapters in ``APART_CHAPTERS`` apply as well: V6 Authentication, V8 Authorization, V11 Cryptography and
+# V12 Secure Communication (its question is about certificate checks). Each is admitted with a chapter set of
+# its own, so that the rows and batches of the other chapters, and with them the answers already paid for, stay
+# as they are. Its C/C++ functions come from one recogniser family with places of its own in the evidence.
+# The ``WEB_ONLY_CHAPTERS`` are about browsers, web services, OAuth and WebRTC and stay not_applicable with the
+# class cited. Every other chapter applies to a network service but has no reviewed question for one: it is
+# unresolved, never not_applicable.
 FAMILY_PARTIAL_TARGET_CLASSES: Mapping[str, Mapping[str, frozenset[str]]] = {
     "ASVS": {"target:network-service": frozenset({"V1", "V2", "V5", "V7", "V16"})},
 }
+APART_CHAPTERS: Mapping[str, str] = {"V6": LOGIN_CHECK, "V8": REMOTE_REQUEST, "V11": CRYPTOGRAPHY,
+                                    "V12": CRYPTOGRAPHY}
+WEB_ONLY_CHAPTERS = frozenset({"V3", "V4", "V10", "V17"})
+_NETWORK_FACETS = frozenset({"mechanism:http", "mechanism:networked-listener", "mechanism:rpc"})
 UNRESOLVED_OUTCOMES = frozenset({"cannot_determine", "unsupported_missing_evidence"})
 
 
@@ -77,7 +103,8 @@ def class_admission(family: str, control_id: str, classes: set[str]
     """``(admitted, basis_class, admitted_chapters)`` of one control for a component's target classes.
 
     The full class admits every chapter (``admitted_chapters`` is None); a partial class admits only
-    its chapters; no class admits nothing. A family with no gate is admitted with no basis.
+    its chapters, those of ``APART_CHAPTERS`` each with a chapter set of its own; no class admits nothing.
+    A family with no gate is admitted with no basis.
     """
     required = FAMILY_TARGET_CLASSES.get(family)
     if required is None:
@@ -86,8 +113,34 @@ def class_admission(family: str, control_id: str, classes: set[str]
         return True, required, None
     for partial, chapters in sorted(FAMILY_PARTIAL_TARGET_CLASSES.get(family, {}).items()):
         if partial in classes:
+            if family == "ASVS" and chapter_of(control_id) in APART_CHAPTERS:
+                return True, partial, frozenset({chapter_of(control_id)})
             return chapter_of(control_id) in chapters, partial, chapters
     return False, None, None
+
+
+def _partial_chapters(family: str, basis: str) -> list[str]:
+    chapters = FAMILY_PARTIAL_TARGET_CLASSES[family][basis] | (APART_CHAPTERS.keys() if family == "ASVS" else set())
+    return sorted(chapters, key=_chapter_order)
+
+
+def _receives_requests(tags: Iterable[str], graph_context: Iterable[Mapping[str, Any]]) -> bool:
+    """Whether accepted facts show that a component gets data from another machine.
+
+    That is a tag for a listener, an HTTP or a remote-procedure mechanism, which declared entry points carry as
+    well, or a remote entry point in the code graph that a recorded build does not leave out.
+    """
+    if _NETWORK_FACETS.intersection(tags):
+        return True
+    for record in graph_context:
+        if not isinstance(record, Mapping) or record.get("kind") != "entry_point":
+            continue
+        context = record.get("context")
+        result = context.get("result") if isinstance(context, Mapping) else None
+        if (isinstance(result, Mapping) and result.get("source_class") == "remote"
+                and result.get("build_membership") != NOT_COMPILED):
+            return True
+    return False
 
 
 def _unsupported_source(component: Mapping[str, Any]) -> bool:
@@ -125,6 +178,14 @@ FACET_COMPONENT_ROLES: Mapping[str, tuple[str, ...]] = {
     "role:test": ("test_development_only",), "target:test-only": ("test_development_only",),
 }
 _TAG = re.compile(r"^[a-z][a-z0-9-]*(?::[a-z0-9][a-z0-9.-]*){1,3}$")
+_NO_CLASS = "collation assigned no target class to this component; applicability cannot be determined"
+_CLASS_NOT_READ = "target class not read: routing cap omitted tag records; applicability cannot be determined"
+_NO_CLASS_NETWORK = ("collation assigned no target class to this component, but accepted facts show that it receives "
+                     "data over a network; only the controls of a network service are asked, the rest cannot be "
+                     "determined")
+_CLASS_GAPS = (_NO_CLASS, _CLASS_NOT_READ)
+_MAX_NAMED_COMPONENTS = 40
+INHERITED_BASIS = "inherited"
 _ROUTING_BASES = frozenset({"declared", "invoked", "derived", "reported"})
 _FACET_NAMESPACES = frozenset({"role", "exposure", "trust", "mechanism", "asset", "state"})
 
@@ -155,6 +216,8 @@ def classify_components(
     No target tree is read and nothing is inferred: ``target:*`` and facet assignments of the tags
     index (``routing_context``) are the only source, each cited by identity and assignment id. A
     component without a target class is ``low`` confidence and records the gap; it never guesses.
+    ``inherited_target_classes`` (:mod:`.linked_classes`) are the classes of the programs that contain a
+    library; each is cited with its program and the build facts, and adds no role.
     """
     if not 1 <= len(components) <= max_components:
         raise ValueError("component characterization input exceeds its configured bound")
@@ -197,7 +260,14 @@ def classify_components(
                 tag_citations.append({"tag": tag, "basis": basis, "identity": record.get("identity"),
                                       "assignment_id": resolved_aid,
                                       "usage": "routing_only"})
-        target_classes = sorted(tag for tag in tags if tag.startswith("target:"))
+        inherited = [item for item in raw.get("inherited_target_classes", ()) if item["tag"] not in tags]
+        for item in inherited:
+            tag_citations.append({
+                "tag": item["tag"], "basis": INHERITED_BASIS, "identity": None,
+                "assignment_id": f"contained in program {item['program']} ({', '.join(item['program_components'])})",
+                "usage": "routing_only", **{key: item[key] for key in (
+                    "program", "program_components", "program_count", "program_class_basis", "facts")}})
+        target_classes = sorted({tag for tag in tags if tag.startswith("target:")} | {item["tag"] for item in inherited})
         facets = sorted(tag for tag in tags if tag.split(":", 1)[0] in _FACET_NAMESPACES)
         roles: set[str] = set()
         reasons: list[str] = []
@@ -213,10 +283,9 @@ def classify_components(
         # D9: a class the routing cap kept from being read is an unread class, not an unassigned one.
         unread = bool(raw.get("tag_records_omitted")) or raw.get("tag_scan_complete") is False
         gaps = list(raw.get("gaps", ()))
+        network = not target_classes and _receives_requests(tags, raw.get("graph_context", ()))
         if not target_classes:
-            gaps.append("target class not read: routing cap omitted tag records; applicability cannot be determined"
-                        if unread else
-                        "collation assigned no target class to this component; applicability cannot be determined")
+            gaps.append(_NO_CLASS_NETWORK if network else _CLASS_NOT_READ if unread else _NO_CLASS)
         result = {
             "schema": CLASSIFICATION_SCHEMA,
             "target_id": str(raw.get("target_id", "target")),
@@ -234,6 +303,8 @@ def classify_components(
             "graph_context": list(raw.get("graph_context", ())),
             "source_support": dict(raw["source_support"]) if isinstance(raw.get("source_support"), Mapping) else None,
             "target_class_unread": bool(unread and not target_classes),
+            **({"network_evidence": True} if network else {}),
+            **({"target_class_links": dict(raw["target_class_links"])} if raw.get("target_class_links") else {}),
             "evidence_fingerprint": raw.get("evidence_fingerprint"),
             "limitations": list(raw.get("limitations", ())),
             "ambiguity": list(gaps),
@@ -251,6 +322,43 @@ def classify_components(
             result["classification_fingerprint"] = _hash(result)
         results.append(result)
     return tuple(sorted(results, key=lambda item: (item["project_id"], item["component_id"])))
+
+
+def classification_gaps(classifications: Sequence[Mapping[str, Any]]) -> list[str]:
+    """The gaps of all components, each stated once.
+
+    A missing target class is worded the same for every component, so it becomes one line that names the
+    components, with the number of supported source files that were therefore not assessed.
+    """
+    result = {gap for item in classifications for gap in item.get("gaps", ()) if gap not in _CLASS_GAPS}
+    for text in _CLASS_GAPS:
+        found = sorted(((int((item.get("source_support") or {}).get("supported_files") or 0),
+                         str(item["component_id"])) for item in classifications if text in item.get("gaps", ())),
+                       key=lambda pair: (-pair[0], pair[1]))
+        if found:
+            named = ", ".join(f"{component} ({count})" for count, component in found[:_MAX_NAMED_COMPONENTS])
+            more = len(found) - _MAX_NAMED_COMPONENTS
+            result.add(f"{text}; {len(found)} of {len(classifications)} components are not assessed for this reason, "
+                       f"with {sum(count for count, _ in found)} supported source files (files per component): {named}"
+                       + (f"; {more} more" if more > 0 else ""))
+    return sorted(result)
+
+
+def _inherits(citations: Iterable[Mapping[str, Any]]) -> bool:
+    return any(item.get("basis") == INHERITED_BASIS for item in citations)
+
+
+def _link_reason(component: Mapping[str, Any]) -> str:
+    """Why no program's class reached an unclassified library, or nothing when that was not looked at."""
+    links = component.get("target_class_links")
+    if not links:
+        return ""
+    count = links["programs_without_class_count"]
+    if not count:
+        return ", and no accepted build fact puts it into a program that has one"
+    more = count - len(links["programs_without_class"])
+    return (", and these programs that contain it have none either: " + ", ".join(links["programs_without_class"])
+            + (f" and {more} more" if more else ""))
 
 
 def target_class_ledger(classifications: Sequence[Mapping[str, Any]], rows: Sequence[Mapping[str, Any]]
@@ -278,11 +386,13 @@ def target_class_ledger(classifications: Sequence[Mapping[str, Any]], rows: Sequ
                 "component_id": cid, "family": family, "required_class": required, "target_classes": classes,
                 "verdict": verdict,
                 "basis_class": required if required in classes else basis,
-                "admitted_chapters": sorted(partial[basis], key=_chapter_order) if basis else None,
+                "admitted_chapters": _partial_chapters(family, basis) if basis else None,
                 "reason": ("target class not read: routing cap omitted tag records" if component.get("target_class_unread")
-                           else "collation assigned no target class") if not classes else
+                           else "collation assigned no target class" + _link_reason(component)) if not classes else
                           f"class {required if required in classes else basis or ', '.join(classes)} decides {family}; "
-                          "the class assignment is cited, not inferred",
+                          + ("the class is inherited from the programs that contain this library, with the build facts "
+                             "cited" if _inherits(component.get("tag_citations", ())) else
+                             "the class assignment is cited, not inferred"),
                 "outcomes": dict(sorted(outcomes.items())), "selected_controls": len(family_rows),
                 "citations": [item for item in component.get("tag_citations", ()) if item["tag"].startswith("target:")],
             })
@@ -296,7 +406,7 @@ def select_profiles(catalogs: Mapping[str, StandardCatalog], *, asvs_level: int 
     # D4: every selected family records why it is selected, so the selection record is auditable.
     gate = ("applicability is decided per component by the target-class gate: target:web-api admits every "
             "ASVS chapter, target:network-service the transport-agnostic chapters "
-            + ", ".join(sorted(FAMILY_PARTIAL_TARGET_CLASSES["ASVS"]["target:network-service"], key=_chapter_order))
+            + ", ".join(_partial_chapters("ASVS", "target:network-service"))
             + "; target:mobile admits MASVS")
     reasons = {
         "ASVS": [f"selected by configuration policy asvs_level={asvs_level}: {counts.get('ASVS', 0)} controls at this level",
@@ -352,29 +462,40 @@ def build_applicability(catalogs: Mapping[str, StandardCatalog],
             class_citations = [item for item in component.get("tag_citations", ())
                                if str(item.get("tag", "")).startswith("target:")]
             admitted, basis_class, admitted_chapters = class_admission(family, str(control["id"]), classes)
+            if component.get("network_evidence") and family == "ASVS":
+                # No class, but it receives data over a network: ask what a network service is asked.
+                admitted, _, admitted_chapters = class_admission(family, str(control["id"]), {"target:network-service"})
             if admitted_chapters is not None:
                 # A network service is admitted by its class; its `network` role is inside the boundary.
                 family_match = bool(roles.intersection(allowed | {"network"}))
             basis = ", ".join(str(item.get("assignment_id") or item.get("identity")) for item in class_citations)
             gated = True
-            if not classes:
+            if not classes and not admitted:
                 outcome = "cannot_determine"
                 # D9: an unread class (routing cap) is named as such, never as an unassigned one.
                 reason = ("component target class not read: routing cap omitted tag records"
                           if component.get("target_class_unread") else
-                          "component target class is unresolved: collation assigned no target tag")
-                gaps = ["target class unresolved; no control of this component is dispatched"]
+                          "component target class is unresolved: collation assigned no target tag"
+                          + _link_reason(component))
+                gaps = ["target class unresolved; no control of this component is dispatched"
+                        if not component.get("network_evidence") else
+                        "target class unresolved; only the controls of a network service are asked"]
             elif not admitted and admitted_chapters is None:
                 outcome = "not_applicable"
                 reason = (f"component target class {', '.join(sorted(classes))} excludes {family}: "
                           f"{required_class} is required; basis {basis}")
                 gaps = []
-            elif not admitted:
+            elif not admitted and chapter_of(str(control["id"])) in WEB_ONLY_CHAPTERS:
                 outcome = "not_applicable"
                 reason = (f"component target class {basis_class} admits {family} only for the transport-agnostic "
-                          f"chapters {', '.join(sorted(admitted_chapters, key=_chapter_order))}; "
+                          f"chapters {', '.join(_partial_chapters(family, str(basis_class)))}; "
                           f"{chapter_of(str(control['id']))} is web-only; basis {basis}")
                 gaps = []
+            elif not admitted:
+                outcome = "unsupported_missing_evidence"
+                reason = (f"{chapter_of(str(control['id']))} can apply to a component of class {basis_class}, but no "
+                          "reviewed question covers it for a program that is not a web service")
+                gaps = [reason]
             elif _unsupported_source(component):
                 # D2: the class admits the control, but no recogniser reads this component's sources.
                 outcome = "unsupported_missing_evidence"
@@ -417,9 +538,9 @@ def build_applicability(catalogs: Mapping[str, StandardCatalog],
                 reason = "component roles and selected control routing rules intersect"
                 gaps = []
             if assessment_mode == "assessment" and not gated:
-                from .obligations import procedure_for
+                from .obligations import procedures_for
                 languages = _procedure_languages(component)
-                rule = procedure_for(control, languages=languages)
+                rule = next(iter(procedures_for(control, languages=languages)), None)
                 # Routing uncertainty is not positive N/A evidence. A concrete accepted source
                 # subject can still be assessed conditionally without inventing a component role.
                 if outcome == "not_applicable" and not family_match and family == "MASVS" and roles & APPLICATION_ROLES:
@@ -488,12 +609,16 @@ def partition_work(rows: Sequence[Mapping[str, Any]], repository_root, *, max_ba
     registry = load_registry(repository_root)
     dispatchable = [row for row in rows if row["outcome"] in {"applicable", "conditional"}]
     nondispatch = [row for row in rows if row["outcome"] not in {"applicable", "conditional"}]
+    # Batches of libraries that inherited their class come last, so the others keep their place and cell.
+    late = {row["component_id"] for row in dispatchable if _inherits(row.get("target_class_citations", ()))}
     grouped: dict[tuple[Any, ...], list[Mapping[str, Any]]] = defaultdict(list)
     for row in dispatchable:
         assignment = assign(registry, role="control_assessor", domain=str(row["domain"]))
         key = (row["project_id"], row["component_id"], row["standard"], row["version"], row["profile"],
                row["domain"], row["evidence_mode"], tuple(sorted(row["required_tools"])),
-               assignment["role"], assignment["persona"])
+               assignment["role"], assignment["persona"],
+               # Chapters with evidence of their own share no source with the others, and would only move them.
+               tuple(sorted(row.get("admitted_chapters") or ())))
         grouped[key].append(row)
     batches = []
     for key in sorted(grouped, key=lambda value: tuple(str(item) for item in value)):
@@ -522,7 +647,7 @@ def partition_work(rows: Sequence[Mapping[str, Any]], repository_root, *, max_ba
         raise ValueError("batch partitioning failed exactly-once dispatch accounting")
     return {
         "schema": WORK_SCHEMA,
-        "batches": sorted(batches, key=lambda item: item["batch_id"]),
+        "batches": sorted(batches, key=lambda item: (not late.isdisjoint(item["component_ids"]), item["batch_id"])),
         "non_dispatch_dispositions": [
             {"row_id": row["row_id"], "outcome": row["outcome"], "reason": row["reason"]}
             for row in sorted(nondispatch, key=lambda item: item["row_id"])
@@ -532,6 +657,98 @@ def partition_work(rows: Sequence[Mapping[str, Any]], repository_root, *, max_ba
     }
 
 
+_ACCESS_CONTROL, _LOGGING, _INPUT_HANDLING = "V8", "V16", frozenset({"V1", "V2", "V5"})
+_LOGGING_RANK = 4
+
+
+def _takes_input(subject: Mapping[str, Any]) -> bool:
+    """Whether a function reads outside input itself, or handles a request that another machine sent."""
+    return bool(subject.get("entries")) or not {INPUT_ENTRY, REMOTE_REQUEST}.isdisjoint(subject.get("recognisers") or ())
+
+
+def question_ranks(package: Mapping[str, Any]) -> list[int]:
+    """How early each question of this package is worth its money, 0 first.
+
+    0 is access control where requests arrive. 1 is the question about secrets in logs for a function that passes
+    one to a logging call, wherever it runs. 2 is input handling where requests arrive, 3 is every other question,
+    then logging and error handling: 4 where requests arrive and 5 elsewhere.
+    """
+    control = str(package["control"]["id"])
+    chapter = chapter_of(control)
+    records = {record["evidence_id"]: record for record in package.get("evidence_references") or ()}
+    tags = {parsed[0] for parsed in map(_routing_tag, package.get("routing_context") or ()) if parsed}
+    receives = _receives_requests(tags, package.get("graph_context") or ())
+    ranks = []
+    for item in package["proof_obligations"]:
+        if not item.get("supported"):
+            continue
+        reached = receives or _takes_input((item.get("subject") or {}).get("source_subject") or {})
+        ranks.append(1 if logs_secret(control, item, records)
+                     else (_LOGGING_RANK if reached else _LOGGING_RANK + 1) if chapter == _LOGGING
+                     else 0 if chapter == _ACCESS_CONTROL and reached
+                     else 2 if chapter in _INPUT_HANDLING and reached else 3)
+    return ranks
+
+
+def admit_batches(batches: Sequence[Mapping[str, Any]], packages_by_batch: Mapping[str, Sequence[Mapping[str, Any]]],
+                  limit: int) -> set[str]:
+    """The ids of at most ``limit`` batches: the most valuable questions first, then spread over the catalogue.
+
+    Next comes the batch with the best question (``question_ranks``), one that is not mostly about logging
+    before one that is. Among equals it is the batch of the least-sampled chapter, then of the least-sampled
+    component, then the one with the most controls not asked about yet, then the first in the given order.
+    Only the choice changes: what a batch holds, and so what its requests say, does not depend on this order.
+    """
+    if limit >= len(batches):
+        return {batch["batch_id"] for batch in batches}
+    waiting = []
+    for batch in batches:
+        packages = packages_by_batch[batch["batch_id"]]
+        asked = [package for package in packages if any(
+            item.get("supported") for item in package["proof_obligations"])] or packages
+        controls = {(package["standard"], str(package["control"]["id"])) for package in asked}
+        ranks = [rank for package in asked for rank in question_ranks(package)]
+        value = (min(ranks, default=_LOGGING_RANK + 1), sum(rank >= _LOGGING_RANK for rank in ranks) * 2 > len(ranks))
+        waiting.append((batch["batch_id"], {(standard, re.sub(r"-\d+$", "", chapter_of(control)))
+                                            for standard, control in controls},
+                        {package["component"]["component_id"] for package in asked}, controls, value))
+    chapters: Counter[tuple[str, str]] = Counter()
+    components: Counter[str] = Counter()
+    seen: set[tuple[str, str]] = set()
+    admitted: set[str] = set()
+    while len(admitted) < limit:
+        position = min(range(len(waiting)), key=lambda index: (
+            waiting[index][4], min(chapters[item] for item in waiting[index][1]),
+            min(components[item] for item in waiting[index][2]),
+            -len(waiting[index][3] - seen), index))
+        batch_id, of_chapters, of_components, controls, _ = waiting.pop(position)
+        chapters.update(of_chapters)
+        components.update(of_components)
+        seen |= controls
+        admitted.add(batch_id)
+    return admitted
+
+
+def _may_call(first: Mapping[str, Any], second: Mapping[str, Any]) -> bool:
+    """Whether either record names the other's function; ``prerequisite_binding`` can only accept such a pair."""
+    names = [(record.get("source_subject") or {}).get("name") for record in (first, second)]
+    texts = [record.get("excerpt") for record in (first, second)]
+    return any(isinstance(name, str) and isinstance(text, str) and name in text
+               for name, text in zip(names, reversed(texts)))
+
+
+def _importance(binding: Mapping[str, Any], record: Mapping[str, Any]) -> int:
+    """Which optional context goes first: called checks, callers, called functions that change something, the rest."""
+    if binding["kind"] == "caller":
+        return 1
+    return {0: 0, 1: 2}.get(called_function(record["source_subject"]["name"]), 3)
+
+
+def _paths(references: Iterable[Mapping[str, Any]]) -> dict[str, str]:
+    return {item["source_identity"]: item["locator"]["path"] for item in references
+            if (item.get("locator") or {}).get("path")}
+
+
 def build_finding_packages(batch: Mapping[str, Any], rows: Sequence[Mapping[str, Any]],
                            controls: Sequence[Mapping[str, Any]],
                            classifications: Sequence[Mapping[str, Any]],
@@ -539,7 +756,8 @@ def build_finding_packages(batch: Mapping[str, Any], rows: Sequence[Mapping[str,
                            retrieval_manifest: Mapping[str, Any],
                            assessment_mode: str = "qualification",
                            max_subjects: int = 8, max_evidence: int = 200,
-                           max_evidence_bytes: int | None = None) -> tuple[dict[str, Any], ...]:
+                           max_evidence_bytes: int | None = None,
+                           call_context: CallContext | None = None) -> tuple[dict[str, Any], ...]:
     if max_evidence_bytes is not None and (type(max_evidence_bytes) is not int or max_evidence_bytes < 1):
         raise ValueError("package evidence byte budget must be a positive integer")
     evidence_cap = 200 if max_evidence_bytes is None else 1000
@@ -548,16 +766,25 @@ def build_finding_packages(batch: Mapping[str, Any], rows: Sequence[Mapping[str,
     row_by_id = {row["row_id"]: row for row in rows}
     control_by_id = {control["control_identity"]: control for control in controls}
     component_by_id = {item["component_id"]: item for item in classifications}
+    by_component: dict[str, list[Mapping[str, Any]]] = {
+        row_by_id[row_id]["component_id"]: [] for row_id in batch["row_ids"]}
+    for item in evidence:
+        if item.get("component_id") in by_component:
+            by_component[item["component_id"]].append(item)
     packages = []
     for row_id in batch["row_ids"]:
         row = row_by_id[row_id]
         control = control_by_id[row["control_identity"]]
         component = component_by_id[row["component_id"]]
-        observations = [dict(item) for item in evidence
-                        if item.get("component_id") == row["component_id"] and
-                        item.get("control_id") in {None, row["control_id"]}]
+        observations = [dict(item) for item in by_component[row["component_id"]]
+                        if item.get("control_id") in {None, row["control_id"]}]
+        apart = [item for item in observations if only_apart(item)]
+        if apart:
+            observations = [item for item in observations if not only_apart(item)]
+            family = APART_CHAPTERS.get(chapter_of(row["control_id"]))
+            apart = [item for item in (of_family(item, family) for item in apart) if item] if family else []
         omitted = max(0, len(observations) - max_evidence)
-        observations = observations[:max_evidence]
+        observations = [*observations[:max_evidence], *apart]
         package = {
             "schema": "appsec-review/finding-package/1",
             "row_id": row_id, "batch_id": batch["batch_id"],
@@ -584,11 +811,14 @@ def build_finding_packages(batch: Mapping[str, Any], rows: Sequence[Mapping[str,
         if assessment_mode == "assessment":
             from .evidence import prerequisite_binding
             from .obligations import instantiate
-            package["proof_obligations"] = instantiate(control, row, observations, max_subjects=max_subjects)
+            package["proof_obligations"] = instantiate(control, row, observations, max_subjects=max_subjects,
+                                                       languages=_procedure_languages(component),
+                                                       omitted_by_kind=(component.get("source_support") or {}).get(
+                                                           "omitted_subjects"))
             cited = {identity for item in package["proof_obligations"] for identity in item["evidence_ids"]}
             primary_records = sorted((record for record in observations if record.get("evidence_id") in cited),
                                      key=lambda record: str(record["evidence_id"]))
-            prereq_records: list[dict[str, Any]] = []
+            prereqs: list[tuple[int, dict[str, Any]]] = []
             if any(
                 item.get("supported") and (item.get("subject") or {}).get("language") == "c-cpp"
                 for item in package["proof_obligations"]
@@ -597,13 +827,17 @@ def build_finding_packages(batch: Mapping[str, Any], rows: Sequence[Mapping[str,
                     (record for record in observations if record.get("evidence_id") not in cited),
                     key=lambda record: str(record.get("evidence_id", "")),
                 ):
+                    ranks = []
                     for primary in primary_records:
+                        if not _may_call(primary, candidate):
+                            continue
                         try:
-                            prerequisite_binding(primary, candidate)
-                            prereq_records.append(candidate)
-                            break
+                            ranks.append(_importance(prerequisite_binding(primary, candidate), candidate))
                         except (ValueError, KeyError, TypeError):
                             continue
+                    if ranks:
+                        prereqs.append((min(ranks), candidate))
+            prereq_records = [record for _, record in sorted(prereqs, key=lambda item: item[0])]
             observations = [*primary_records, *prereq_records]
             package["evidence_references"] = observations
             package["limitations"] = [
@@ -614,24 +848,29 @@ def build_finding_packages(batch: Mapping[str, Any], rows: Sequence[Mapping[str,
             package.setdefault("limitations", []).append(
                 f"package evidence bound omitted {omitted} accepted records; no obligations use omitted evidence")
         if assessment_mode == "assessment" and max_evidence_bytes is not None:
-            kept: list[dict[str, Any]] = []
-            used = 0
-            for item in observations:
+            # A question always keeps its own cited source; the byte bound only limits optional context.
+            # Requests are split later, per question, to fit the model's input (batching.plan_parts).
+            kept = list(primary_records)
+            used = sum(len(canonical_json(item)) for item in kept)
+            for item in prereq_records:
                 size = len(canonical_json(item))
-                if kept and used + size > max_evidence_bytes:
-                    break
+                if used + size > max_evidence_bytes:
+                    continue
                 kept.append(item)
                 used += size
-            package["expansion_identities"] = sorted({
-                item["reference"]["source_identity"] for item in observations
-                if isinstance(item.get("reference"), Mapping) and item["reference"].get("source_identity")})
+            references = [item["reference"] for item in observations
+                          if isinstance(item.get("reference"), Mapping) and item["reference"].get("source_identity")]
+            package["expansion_identities"] = sorted({item["source_identity"] for item in references})
+            package["expansion_paths"] = _paths(references)
             dropped = len(observations) - len(kept)
             package["evidence_references"] = kept
             if dropped:
                 package.setdefault("limitations", []).append(
                     f"package evidence bounded to {max_evidence_bytes} bytes per request; {dropped} accepted "
                     "records are reachable only through expansion by identity")
-        package["package_id"] = f"package-{_hash(package)[:24]}"
+        if call_context is not None:
+            call_context.attach(package)
+        package["package_id"] = package_identity(package)
         packages.append(package)
     return tuple(packages)
 
@@ -715,10 +954,15 @@ def assess_batch(batch: Mapping[str, Any], packages: Sequence[Mapping[str, Any]]
 
 
 DEFAULT_MAX_WORKERS = 6
+# Batches open at one time. Their threads only plan parts and wait for them: the model calls are
+# limited by the part pool and the shared model-call capacity, not by this number.
+MAX_OPEN_BATCHES = 24
 
 
-def _reduced_concurrency() -> bool:
-    return os.environ.get("APPSEC_REVIEW_REDUCED_CONCURRENCY") == "1"
+def _reviews_at_once(usual: int, after_memory_fault: int) -> int:
+    if is_memory_retry():
+        return after_memory_fault
+    return usual // 2 if is_reduced_concurrency_enabled() else usual
 
 
 def _submit_without_worker_scope(
@@ -783,9 +1027,9 @@ def review_batches(
     if isinstance(max_workers, bool) or not isinstance(max_workers, int) or max_workers < 1:
         raise ValueError("max_workers must be a positive integer")
     if use_worker_scope:
-        effective_workers = min(max_workers, 2 if _reduced_concurrency() else 6)
+        effective_workers = min(max_workers, _reviews_at_once(6, 2))
     else:
-        effective_workers = min(max_workers, 4 if _reduced_concurrency() else 10)
+        effective_workers = min(max_workers, _reviews_at_once(MAX_OPEN_BATCHES, 4))
     items = list(batch_results)
     if not items:
         return []
@@ -818,7 +1062,7 @@ def review_batches(
                 idx = queue.popleft()
             local[idx] = dict(reviewer(items[idx]))
 
-    pool_cls = PublicationThreadPoolExecutor if use_worker_scope else ThreadPoolExecutor
+    pool_cls = PublicationThreadPoolExecutor if use_worker_scope else SteadyThreadPoolExecutor
     with pool_cls(
         max_workers=worker_count,
         thread_name_prefix="owasp-independent-review",
@@ -925,6 +1169,9 @@ def deterministic_join(rows: Sequence[Mapping[str, Any]], verified_results: Sequ
             "execution_completion": result.get("execution_completion", "completed") if result else "not_dispatched",
             "worker_attempt_count": result.get("worker_attempt_count", 0) if result else 0,
             "reviewer_attempt_count": result.get("reviewer_attempt_count", 0) if result else 0,
+            **({"shared_answer_count": result["shared_answer_count"]}
+               if result and result.get("shared_answer_count") else {}),
+            **({"shared_answers": result["shared_answers"]} if result and result.get("shared_answers") else {}),
             "coverage_completeness": result.get("coverage_completeness", "unresolved") if result else
                                      "not_applicable" if row["outcome"] == "not_applicable" else "unresolved",
             "control_status": result["status"] if result else "not_assessed",
@@ -977,6 +1224,14 @@ def fingerprint_inputs(*, standards: Mapping[str, Any], selection: Mapping[str, 
 
 
 OWASP_GAP_SCHEMA = "appsec-review/owasp-control-gap/1"
+MAX_MECHANISM_CHARS = 1024
+# Only controls that stand for one weakness; no other control is given a CWE.
+CONTROL_CWE_IDS = {"V1.2.4": ("CWE-89",), "V6.2.1": ("CWE-521",), "V8.2.1": ("CWE-862",), "V8.3.1": ("CWE-862",)}
+# The controls whose failure only matters when outside input reaches the code: input handling, memory safety and
+# access to an object that the caller chooses. A fixed key, a check that is turned off, weak cryptography or a
+# secret in a log is a failure wherever it runs. A control that is not listed never waits for that proof.
+NEEDS_OUTSIDE_INPUT = frozenset({
+    "V1.2.4", "V1.2.5", "V1.3.3", "V1.3.10", "V1.4.1", "V1.4.2", "V1.4.3", "V2.2.1", "V5.3.2", "V8.2.2"})
 
 
 def verified_control_gap_candidate(record: Mapping[str, Any]) -> bool:
@@ -1004,8 +1259,50 @@ def control_evidence_references(record: Mapping[str, Any]) -> list[Any]:
     return list({_hash(citation): citation for citation in citations}.values())
 
 
+def failing_obligations(record: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    """The obligations that make a row fail: the confirmed ones, or all failed ones if none is confirmed."""
+    failed = [item for item in record.get("obligations") or ()
+              if isinstance(item, Mapping) and item.get("final_outcome") == "not_satisfied"]
+    return [item for item in failed if item.get("disposition") == "independently_assessed"] or failed
+
+
+REACH_SHOWN, REACH_NOT_SHOWN = "shown", "not_shown"
+AGREED_ONLY = ("not confirmed: two models agree on this failure, but no accepted fact shows that outside input reaches "
+               "the failing code")
+
+
+def untrusted_input_reach(record: Mapping[str, Any]) -> str | None:
+    """Whether accepted facts show outside input in a function that makes this row fail.
+
+    Two models that agree have read the same excerpt, so their agreement does not show this. ``None`` means
+    that the control does not need it (``NEEDS_OUTSIDE_INPUT``), or that it cannot be settled here: only C and C++
+    functions carry the facts.
+    """
+    if str(record.get("control_identity") or "").rpartition(":")[2] not in NEEDS_OUTSIDE_INPUT:
+        return None
+    subjects = [((item.get("obligation") or {}).get("subject") or {}).get("source_subject") or {}
+                for item in failing_obligations(record)]
+    if any(_takes_input(subject) for subject in subjects):
+        return REACH_SHOWN
+    return REACH_NOT_SHOWN if subjects and all(subject.get("language") == "c-cpp" for subject in subjects) else None
+
+
+def _failing_references(record: Mapping[str, Any]) -> list[Any]:
+    """Citations of the failing code first, then what else was cited for the same obligations.
+
+    Code cited only for a satisfied obligation is left out: it was judged safe.
+    """
+    failing = failing_obligations(record)
+    if not failing:
+        return control_evidence_references(record)
+    reviews = [item.get("independent_assessment") or {} for item in failing]
+    citations = [citation for relation in ("contradictory", "supporting") for group in (failing, reviews)
+                 for item in group for citation in item.get(relation) or ()]
+    return list({_hash(citation): citation for citation in citations}.values())
+
+
 def _extract_subject_spans(record: Mapping[str, Any], resolver: Any) -> list[dict[str, Any]]:
-    spans: list[dict[str, Any]] = []
+    spans: dict[str, dict[str, Any]] = {}
     if resolver is None:
         raise ValueError("accepted evidence resolver is unavailable")
     for citation in control_evidence_references(record):
@@ -1015,17 +1312,53 @@ def _extract_subject_spans(record: Mapping[str, Any], resolver: Any) -> list[dic
         reference = material["reference"]
         locator = reference["locator"]
         lines = locator.get("lines")
-        spans.append({
+        spans[_hash(citation)] = {
             "citation_type": locator["kind"],
             "ref": reference["source_identity"],
             "path": locator.get("path"),
             "start_line": lines[0] if lines else None,
             "end_line": lines[1] if lines else None,
             "evidence_reference": dict(reference),
-        })
-    if not spans:
+        }
+    # Every citation of the row must resolve; only those of the failing obligations are reported.
+    failing = [spans[_hash(citation)] for citation in _failing_references(record)]
+    if not failing:
         raise ValueError("no resolving evidence was supplied for this control")
-    return spans
+    return failing
+
+
+def _failing_mechanisms(record: Mapping[str, Any]) -> list[str]:
+    failing = failing_obligations(record)
+    failing_ids = {(item.get("obligation") or {}).get("obligation_id") for item in failing}
+    stated: dict[Any, list[str]] = {}
+    for observation in record.get("observations") or ():
+        if (isinstance(observation, Mapping) and str(observation.get("mechanism") or "").strip()
+                and (not failing or observation.get("obligation_id") in failing_ids)):
+            stated.setdefault(observation.get("obligation_id"), []).append(str(observation["mechanism"]))
+    for item in failing:
+        key = (item.get("obligation") or {}).get("obligation_id")
+        if key not in stated and str(item.get("rationale") or "").strip():
+            stated[key] = [str(item["rationale"])]
+    return sorted({text.strip()[:MAX_MECHANISM_CHARS] for texts in stated.values() for text in texts})
+
+
+def _gap_failures(record: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """Every failure of a gap with its own reachability: one shown input says nothing about the others.
+
+    A failure that names no function is listed without a place. The list is empty when no failure has one.
+    """
+    from .failures import obligation_id, place_of, reach_of
+
+    found = []
+    failing = failing_obligations(record)
+    if not any(map(place_of, failing)):
+        return []
+    for answer in failing:
+        reach = reach_of(record.get("control_identity"), answer)
+        found.append({"obligation_id": obligation_id(answer), **(place_of(answer) or {}),
+                      **({"untrusted_input": reach} if reach else {}),
+                      "mechanisms": _failing_mechanisms({**record, "obligations": [answer]})})
+    return found
 
 
 def extract_verified_control_gaps(
@@ -1057,21 +1390,12 @@ def extract_verified_control_gaps(
         counts[verdict] += 1
         control_identity = str(row.get("control_identity") or "")
         asvs_id = control_identity.split(":")[-1] if ":" in control_identity else control_identity
-        cwe_ids: set[str] = set()
-        mechanisms: set[str] = set()
+        cwe_ids = set(CONTROL_CWE_IDS.get(asvs_id, ()))
         for obs in row.get("observations", ()):
-            if isinstance(obs, Mapping):
-                for cwe in obs.get("cwe_ids") or ():
-                    cwe_ids.add(str(cwe))
-                if obs.get("mechanism"):
-                    mechanisms.add(str(obs["mechanism"]))
-        for obl in row.get("obligations", ()):
-            if isinstance(obl, Mapping):
-                if obl.get("procedure_id"):
-                    mechanisms.add(str(obl["procedure_id"]))
-                if obl.get("family"):
-                    mechanisms.add(str(obl["family"]))
+            if isinstance(obs, Mapping) and not obs.get("dispute"):
+                cwe_ids.update(str(cwe) for cwe in obs.get("cwe_ids") or ())
         row_id = str(row["row_id"])
+        reach = untrusted_input_reach(row)
         gaps.append({
             "gap_id": f"owasp-gap:{row_id[:24]}",
             "row_id": row_id,
@@ -1082,21 +1406,24 @@ def extract_verified_control_gaps(
             "control_status": "not_satisfied",
             "verification_status": str(row["verification_status"]),
             "lead_eligible": bool(row.get("lead_eligible", False)),
+            **({"untrusted_input": reach} if reach else {}),
             "cwe_ids": sorted(cwe_ids),
-            "mechanisms": sorted(mechanisms),
+            "mechanisms": _failing_mechanisms(row),
             "subject_spans": spans,
+            **({"failures": failures} if (failures := _gap_failures(row)) else {}),
         })
+    confirmed = sum(gap.get("untrusted_input") != REACH_NOT_SHOWN for gap in gaps)
     return {
         "schema": OWASP_GAP_SCHEMA,
         "run_id": str(run_id),
         "assessment_mode": str(assessment_mode),
         "controls_assessed": controls_assessed,
-        "verified_gaps_indexed": len(gaps),
+        "verified_gaps_indexed": confirmed,
         "gaps_by_verdict": counts,
         "control_gaps": gaps,
         "coverage_gaps": coverage_gaps,
         "telemetry": {
             "owasp.controls_assessed": controls_assessed,
-            "owasp.verified_gaps_indexed": len(gaps),
+            "owasp.verified_gaps_indexed": confirmed,
         },
     }

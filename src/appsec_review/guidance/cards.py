@@ -88,13 +88,6 @@ CITATIONS = {
     "modeled_symbol": "lean_imports and modeled_symbols name only modules and declarations present in the "
                       "supplied formalization package; unmodeled scope or missing specifications are reported "
                       "via disposition, never by inventing axioms or sorry.",
-    "checked_source": "reason points at supplied excerpts as path:line. Source named in omitted was not "
-                      "supplied and is evidence of nothing.",
-    "finding_text": "reason says what the supplied text reports. There is no source to cite, and nothing outside "
-                    "the text counts.",
-    "modeled_function": "function_id names one supplied function, and assumptions answers every ID in that "
-                        "function's answer_for. Expressions use only that function's parameters, its result and the supplied "
-                        "memory facts. A finding that no supplied template answers is no_property.",
 }
 
 
@@ -717,6 +710,8 @@ def request_card(request: Any) -> dict[str, Any]:
             citation = "candidate_issue"
             scope_ids("issue_ids", [row.get("issue_id") for row in task.get("issues", ())])
             rows = [dataset("package_excerpts", available=bool(task.get("sources")), authority="provisional")]
+        elif request.role == "applicability_router":
+            rows = [dataset("accepted_component_evidence", available=bool(task.get("evidence")))]
         elif request.role in WORKBENCH_DISPATCHED:
             citation = "owasp_typed_reference"
             # The assembled request (owasp_workbench/batching.py) carries each evidence record once under
@@ -848,19 +843,6 @@ def request_card(request: Any) -> dict[str, Any]:
                                          if isinstance(row, Mapping)])
             rows = [dataset("first_party_excerpts", available=bool(excerpts), authority="direct"),
                     dataset("deterministic_facets", available=bool(task.get("deterministic_facets")))]
-        elif citation == "checked_source":
-            check = task.get("check")
-            excerpts = check.get("excerpts") if isinstance(check, Mapping) else None
-            scope_ids("paths", request.allowed_paths)
-            rows = [dataset("source_excerpts", available=bool(excerpts), authority="direct")]
-        elif citation == "finding_text":
-            rows = [dataset("finding_text", available=bool(task.get("finding")), authority="provisional")]
-        elif citation == "modeled_function":
-            shown = [row for row in task.get("source", ()) if isinstance(row, Mapping)]
-            scope_ids("paths", [*request.allowed_paths, *(row.get("path") for row in shown)])
-            rows = [dataset("first_party_excerpts", available=bool(shown), authority="direct"),
-                    dataset("modeled_functions", available=bool(task.get("functions")))]
-            omissions += len(task.get("source_not_shown", ()))
         elif citation == "inventory_path_sha256":
             scope_files([*task.get("evidence_inventory", ()), *(
                 row for unit in task.get("build_units", ())

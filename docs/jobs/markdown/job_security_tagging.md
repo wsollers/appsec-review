@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "review inference and guidance"
 status: "current"
 jobs: ["job_security_tagging"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 
 # job_security_tagging — Visual Architecture & Dataflow Dossier
@@ -21,7 +21,7 @@ last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 | **Steps / Tasks** | 7 steps / 12 tasks (max workers: `4`) |
 | **Accepted Inputs** | 106 artifacts (56 required, 50 optional) from 24 upstream producer(s) |
 | **Published Datasets** | 2 datasets (1 indexed, 1 artifact-only) |
-| **Downstream Consumers** | 11 job(s) consume sealed `current/out/` artifacts |
+| **Downstream Consumers** | 12 job(s) consume sealed `current/out/` artifacts |
 | **Retrieval Indexes / MCP** | `tags` / `coverage`, `find`, `query_dataset_inventory`, `search`, `trace` |
 | **Bound Tools** | Container: None · Internal: None |
 | **Model / Guidance** | Providers: profile · Models: profile · Specialized workers: 1 |
@@ -83,7 +83,8 @@ flowchart LR
     DN7["job_remediation_planning<br/>2 artifact(s)"]:::down
     DN8["job_review_data_indexing<br/>2 artifact(s)"]:::down
     DN9["job_review_package_assembly<br/>2 artifact(s)"]:::down
-    DN10["job_threat_model_generation<br/>1 artifact(s)"]:::down
+    DN10["job_source_only_judgment<br/>2 artifact(s)"]:::down
+    DN11["job_threat_model_generation<br/>1 artifact(s)"]:::down
   end
   UP0 --> ENGINE
   UP1 --> ENGINE
@@ -109,6 +110,7 @@ flowchart LR
   SEAL --> DN8
   SEAL --> DN9
   SEAL --> DN10
+  SEAL --> DN11
 ```
 
 ---
@@ -276,7 +278,9 @@ flowchart LR
    `CODE_GRAPH_FACTS`, optional `ALTERNATE_CPG_INDEX`, `TREE_SITTER_AST`, `PRIORITY_ITEMS`,
    scanner/compiled/history/dependency shards, etc.) and verify target fingerprint agreement.
 2. Resolve project/component subjects under explicit ownership rules, recording component
-   coverage and a component-topology hash. Freeze upstream shard, topology, and ownership
+   coverage and a component-topology hash. Files belong to components by folder and by the source
+   lists of Visual Studio projects; a file listed by several projects counts for each of them
+   ([rules](../../architecture/collation-pass.md#35-component-roll-up-and-target-class)). Freeze upstream shard, topology, and ownership
    identities.
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
@@ -286,7 +290,7 @@ flowchart LR
 ### Step 3: `collection` (3 tasks)
 
 1. In `collection.source_facts`, stream catalog language/path facts and eligible graph entry/sink
-   facts in bounded shard chunks (`max_entities_per_shard = 200000`) across the AAA-scale corpus.
+   facts in bounded shard chunks (`max_entities_per_shard = 500000`) across the AAA-scale corpus.
    For invoked tags, verify graph schema, admissibility, mapped class, exact source span, and
    component ownership; reject or qualify nonresolving facts with named reasons. The
    [behavior leaves](../../architecture/security-tag-taxonomy.md#behavior-leaves-what-the-code-does)
@@ -297,10 +301,10 @@ flowchart LR
    do not turn a scanner assertion into independent confirmation.
 3. In `collection.coverage_gaps`, turn noncomplete upstream coverage and missing required index
    families into reported gap tags. Merge duplicate assignment identities under the AAA-scale
-   assignment ceiling (`max_assignments = 2000000`) without corpus-dropping truncation; overflow
+   assignment ceiling (`max_assignments = 5000000`) without corpus-dropping truncation; overflow
    fails rather than silently dropping tags.
 
-For an upload/PII review, use the [catalog editing procedure](#edit-the-pii-and-upload-catalog)
+For an upload/PII review, use the [catalog editing procedure](../../operations/job_security_tagging.md#edit-the-pii-and-upload-catalog)
 to change which declarations and reads qualify.
 An accepted schema may yield `data:potential-upload:photo` or a declared
 `data:personal-field:email` without compilation. Declarations come from inline OpenAPI 3.0/3.1
@@ -323,7 +327,8 @@ is an input to a search term or an output of the classifier.
 1. In `collation.collate_facets`, classify cataloged source files under the resolved
    `source_dispositions` table (`[jobs.job_security_tagging.settings.collation]`), stream only
    hash-verified first-party source bytes within configured per-file (`max_source_bytes_per_file = 262144`)
-   and AAA-scale per-component (`max_files_per_component = 100000`) bounds, evaluate lexical/path,
+   and AAA-scale per-component (`max_files_per_component = 500000`) bounds, decode them as UTF-8 or
+   Windows-1252, evaluate lexical/path,
    tag-to-facet, and facet-to-facet rules across the closed `role`, `exposure`, `trust`,
    `mechanism`, `asset`, and `state` namespaces, roll up facets per component, derive `target:*`
    classes, and publish `collation.json` (`appsec-review/collation-pass/1`) and `facet-facts.json`
@@ -334,7 +339,8 @@ is an input to a search term or an output of the classifier.
    `unit-purpose-proposal/1` claims only when every `role`/`asset` value is in the pinned
    vocabulary, every claim cites a supplied `path:line` excerpt or deterministic assignment ID, and
    `purpose` is within 600 characters; rejected proposals or transport errors record a named gap
-   without altering deterministic facets.
+   without altering deterministic facets. When the provider refuses a request and fallback models
+   are configured, one of them answers, and the record names that model under `refusal_fallback`.
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
@@ -430,7 +436,7 @@ files, or runtime transfers.
 | `job_codeql_analysis` | `codeql_database` | `appsec-review/codeql-database-dir/1` | `optional` | `gap` |
 | `job_codeql_analysis` | `codeql_predecessor_import` | `appsec-review/codeql-predecessor-import/1` | `optional` | `gap` |
 | `job_codeql_analysis` | `codeql_graph_export` | `appsec-review/codeql-graph-export/1` | `optional` | `gap` |
-| `job_codeql_analysis` | `codeql_observations` | `appsec-review/codeql-sarif-normalizer/3` | `required` | `reject` |
+| `job_codeql_analysis` | `codeql_observations` | `appsec-review/codeql-sarif-normalizer/4` | `required` | `reject` |
 | `job_codeql_analysis` | `codeql_plan_and_summary` | `appsec-review/codeql-analysis-handoff/1` | `required` | `reject` |
 | `job_cpg_analysis` | `cpg_graph_coverage` | `appsec-review/retrieval-index/2` | `required` | `reject` |
 | `job_cpg_analysis` | `cpg_scope_coverage` | `appsec-review/cpp-index-coverage/1` | `optional` | `gap` |
@@ -522,8 +528,8 @@ files, or runtime transfers.
 | Key | Default Value |
 | --- | --- |
 | `collation` | `{3 keys}` |
-| `max_assignments` | `2000000` |
-| `max_entities_per_shard` | `200000` |
+| `max_assignments` | `5000000` |
+| `max_entities_per_shard` | `500000` |
 | `taxonomy` | `{6 keys}` |
 
 ### Model Usage & Guidance
@@ -553,17 +559,19 @@ tags; interpret canonical projection through [job interchange](../../architectur
 
 | Source reason family | Scope and cost |
 | --- | --- |
-| Component, source-file, and observation bound messages | Named shard population reached its AAA-scale ceiling (`max_entities_per_shard = 200000`, `max_files_per_component = 100000`). |
+| Component, source-file, and observation bound messages | Named shard population reached its AAA-scale ceiling (`max_entities_per_shard = 500000`, `max_files_per_component = 500000`). |
+| `collation:source_unread:<path>: source is not decodable text` | The file is UTF-16 or other text that cannot be decoded, so it gets no facets. |
 | Disabled Swift and `language has no lang tag mapping` | Language facts are unsupported or policy-excluded. |
 | `graph-capability:missing_graph`, `producer_coverage`, `producer_fact_gap`, `entity_bound`, `missing_site_facts` | Graph capability coverage is incomplete or absent. |
 | `graph-capability:conflicting_fact`, `malformed_fact`, `ineligible_fact`, `unsupported_language`, `unmapped_class` | Named fact cannot supply an invoked tag. |
 | `graph-capability:source_unresolved`, `source_span_mismatch`, `component_scope_disagreement`, `component_ownership` | Exact source/ownership association failed or is ambiguous/unowned. |
+| `project-sources:<project file>: <reason>` | The source list of this project is missing or partial, so files it builds may have no owner. |
 | Required index unavailable; upstream coverage gap tags | Missing evidence family or inherited producer coverage, not negative security evidence. |
 | Standing invoked-capability, deferred MITRE crosswalk, and unimplemented crosswalk-scope statements | Only eligible mapped graph classes are covered; `taint_path`, `iac_resource`, `k8s_object`, and `container_stage` scopes are not implemented. |
 | `gap:catalog-fixture` and `<namespace>: <rollup_gap>` | Inspect fixture assignments and namespace rollup limitations; these views are not complete external taxonomy coverage. |
 
 Invalid taxonomy hashes, assignment basis/derivation errors, upstream shard drift, and assignment
-overflow (`max_assignments = 2000000`) fail the attempt before `current` moves, not advisory gaps.
+overflow (`max_assignments = 5000000`) fail the attempt before `current` moves, not advisory gaps.
 
 ### Acceptance Checks (Charter A–D)
 
@@ -594,6 +602,9 @@ Instances write to `jobs/job_security_tagging/default/attempt_<NNNN>/out/` and a
 capability rules, crosswalk, component topology, and upstream shard digests. When
 `settings.collation.model_pass.enabled` is `false` (default), no model is dispatched; when enabled,
 `collation.model_pass` runs through the recorded inference transport after deterministic collation.
+Each step loads the whole accepted index. The first step of the run to check a large sealed shard leaves
+a [validation receipt](../../architecture/indexing-and-query-reuse.md#shard-validation-receipts), and the
+other steps accept it or wait for the check in progress, so the index is not hashed again in every step.
 See [jobs and runtime](../../architecture/jobs-and-runtime.md),
 [recovery and repair](../../operations/recovery-repair.md), [job-local operational tuning](../../operations/job-tuning.md), and
 [security-tagging](../../operations/security-tagging.md#tuning-and-whole-job-recovery-job_security_tagging).

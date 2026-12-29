@@ -9,14 +9,14 @@ result is never published as a clean one. No product executes target code or a s
 from __future__ import annotations
 
 from collections import Counter, defaultdict
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 import json
 from pathlib import Path
 import re
 import sqlite3
 import string
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import unquote
 
 from appsec_review.indexing.behavior import project_behaviors
@@ -26,9 +26,15 @@ from appsec_review.indexing.links import (
     LinkContext,
 )
 from appsec_review.indexing.store import ShardSet, digest
-from appsec_review.retrieval.model import EntityKind, EntityRecord, LogicalIdentity, RelationKind, RelationRecord
+from appsec_review.retrieval.boundary_members import BOUNDARY_SCHEMA, member_pages
+from appsec_review.retrieval.model import (
+    EntityKind, EntityRecord, LogicalIdentity, RelationKind, RelationRecord, normalize_relative_path,
+)
 from appsec_review.retrieval.precomputed import QUERY_SETS, RETIRED_GRAPH_SETS
 from appsec_review.storage import file_sha256
+
+if TYPE_CHECKING:
+    from appsec_review.threat_model.contract import SourceSpan
 
 
 FIRST_STAGE_SETS = (
@@ -60,6 +66,9 @@ class ProductContext:
     threat_model: Mapping[str, Any] = field(default_factory=dict)
     source_dispositions: SourceDispositions = field(default_factory=SourceDispositions)
     unit_statuses: Mapping[str, Mapping[str, str]] = field(default_factory=dict)
+    # Owning component ids of a file, primary first (indexing.component_owners); None when they are not usable.
+    component_owners: Callable[[str], tuple[tuple[str, ...], str]] | None = None
+    component_owner_problem: str = ""
 
     @property
     def link_context(self) -> LinkContext:
@@ -380,7 +389,7 @@ def _build_build_provenance(context: ProductContext, selected: tuple[Mapping[str
                     "link_input_count": len(links_into.get(identity, ())),
                     "observations": observations[:8], "observation_count": len(observations)})
         derived.entities.append(fact_record)
-        for target in (*sources[:20], *observations[:8]):
+        for target in (*sources[:20], *observations):
             derived.relations.append(RelationRecord(RelationKind.DERIVED_FROM, fact_record.identity.value, target,
                                                     True, 1.0, None, {"query_set": name}))
     for gap in _coverage_gaps(shards, link_shards, 5):
@@ -408,6 +417,25 @@ def _feed_database(context: ProductContext, feed: str, logical: str) -> tuple[sq
     return database, None
 
 
+def published_maven_packages(context: ProductContext) -> tuple[Callable[[str], str | None] | None, str | None]:
+    """Looks up whether the pinned OSV index lists a Maven ``group:artifact``, or says why it cannot be asked.
+
+    Reports of malicious packages do not count: an attacker can publish under the name of an in-house library.
+    """
+    database, problem = _feed_database(context, "osv", REFERENCE_FEED_FILES["osv"])
+    if database is None:
+        return None, problem
+    snapshot = _feed_reference(context, "osv")["snapshot_id"]
+
+    def published(coordinate: str) -> str | None:
+        row = database.execute(
+            "SELECT min(advisory_id) FROM package WHERE ecosystem = 'Maven' AND name = ? "
+            "AND advisory_id NOT LIKE 'MAL-%'", (coordinate,)).fetchone()
+        return f"listed as a published package by {row[0]} in OSV snapshot {snapshot}" if row[0] else None
+
+    return published, None
+
+
 def _feed_reference(context: ProductContext, feed: str) -> dict[str, Any]:
     pin = context.feeds.get(feed) or {}
     return {key: pin.get(key) for key in ("feed_id", "status", "snapshot_id", "manifest_sha256", "published_at",
@@ -417,13 +445,15 @@ def _feed_reference(context: ProductContext, feed: str) -> dict[str, Any]:
 # Observation shards whose ``tool_observation`` rows carry scanner-reported package/advisory pairs: the
 # evidence-collection scanners, artifact security analysis, and dependency intelligence's model-free NVD
 # CPE range lookup of corroborated native releases (``native-advisory``, match_basis ``cpe-range``).
-ADVISORY_SCANNER_SHARDS = frozenset({"osv_scanner", "grype", "syft", "artifact-security", "native-advisory"})
+ADVISORY_SCANNER_SHARDS = frozenset({"osv_scanner", "grype", "syft", "artifact-security", "native-advisory",
+                                     "library-reachability"})
 
 
 def _select_dependency_advisories(shards: ShardSet) -> tuple[Mapping[str, Any], ...]:
     return (*shards.select(index="observations", job="job_evidence_collection"),
             *shards.select(index="observations", job="job_artifact_security_analysis"),
             *shards.select(index="observations", job="job_dependency_intelligence"),
+            *shards.select(index="observations", job="job_library_reachability"),
             *shards.select(index="inventory", job="job_dependency_intelligence"))
 
 
@@ -1055,7 +1085,7 @@ def _build_dependency_advisories(context: ProductContext, selected: tuple[Mappin
                         "observation_count": len(set(entry["observations"])), "intelligence": intelligence,
                         **reference})
             derived.entities.append(record_fact)
-            for observation in sorted(set(entry["observations"]))[:8]:
+            for observation in sorted(set(entry["observations"])):
                 derived.relations.append(RelationRecord(RelationKind.DERIVED_FROM, record_fact.identity.value,
                                                         observation, True, 1.0, None, {"query_set": name}))
     finally:
@@ -1164,7 +1194,7 @@ def _build_reference_intelligence(context: ProductContext, selected: tuple[Mappi
                         "observations": observations[:8], "tools": sorted(entry["tools"])[:10],
                         "rules": sorted(entry["rules"])[:10]})
             derived.entities.append(record_fact)
-            for observation in observations[:8]:
+            for observation in observations:
                 derived.relations.append(RelationRecord(RelationKind.DERIVED_FROM, record_fact.identity.value,
                                                         observation, True, 1.0, None, {"query_set": name}))
     finally:
@@ -1435,7 +1465,7 @@ def _build_history_context(context: ProductContext, selected: tuple[Mapping[str,
                         "source_file": link["target_id"], "exact": link["exact"],
                         "mapping_method": link["payload"].get("mapping_method")}})
         derived.entities.append(record_fact)
-        for target in sorted(set(entry["records"]))[:12]:
+        for target in sorted(set(entry["records"])):
             derived.relations.append(RelationRecord(RelationKind.DERIVED_FROM, record_fact.identity.value, target,
                                                     True, 1.0, None, {"query_set": name}))
     if len(candidates) > context.max_facts:
@@ -1480,8 +1510,9 @@ def _control_resolver(run_root: Path, snapshot: str, publication: Mapping[str, A
 
     upstream = publication["accepted_upstream_manifest"]
     path = safe_path(run_root, upstream["path"])
+    from appsec_review.config.timeouts import retrieval_limits
     core = RetrievalCore(run_root.parent, run_root.name, manifest_path=path,
-                         manifest_sha256=upstream["sha256"])
+                         manifest_sha256=upstream["sha256"], limits=retrieval_limits(None))
     if core.manifest["target_snapshot"] != snapshot:
         core.close()
         raise ValueError("OWASP publication concerns a different target snapshot")
@@ -1493,8 +1524,14 @@ def _control_resolver(run_root: Path, snapshot: str, publication: Mapping[str, A
 def _control_assessment(record: Mapping[str, Any], publication: Mapping[str, Any],
                         reference: Mapping[str, Any], resolver: Any) -> dict[str, Any]:
     """Re-resolve the original references, including the independent review and counterevidence."""
-    from appsec_review.owasp_workbench.engine import control_evidence_references, verified_control_gap_candidate
+    from appsec_review.owasp_workbench.engine import (
+        CONTROL_CWE_IDS, REACH_NOT_SHOWN, control_evidence_references, untrusted_input_reach,
+        verified_control_gap_candidate,
+    )
     from appsec_review.owasp_workbench.evidence import redact
+    from appsec_review.owasp_workbench.observations import (
+        REVIEWER_ONLY, dispute_label, dispute_of, missing_reviewer_only,
+    )
 
     _DIAGNOSTIC_TOKEN_SPAN = re.compile(
         r"(?<![\w$.-])"
@@ -1550,7 +1587,11 @@ def _control_assessment(record: Mapping[str, Any], publication: Mapping[str, Any
                          "resolved": resolved, "resolution_gap": reason})
     unresolved = sum(not item["resolved"] for item in evidence)
     obligations = clean(record.get("obligations") or [])
-    observations = clean(record.get("observations") or [])
+    # The saved obligations hold the reviewer's full answer, also when the attempt recorded no observation for it.
+    recorded = list(record.get("observations") or ())
+    reviewer_only = missing_reviewer_only(str(record.get("row_id")), record.get("obligations") or (), recorded)
+    stated = [*recorded, *reviewer_only]
+    observations = clean(stated)
     # Validated custody is copied verbatim, not passed through free-text redaction or depth truncation.
     for original, copied in zip(record.get("obligations") or (), obligations, strict=True):
         for assessment, target in ((original, copied),
@@ -1564,14 +1605,18 @@ def _control_assessment(record: Mapping[str, Any], publication: Mapping[str, Any
                 citation = original_check.get("reference")
                 if isinstance(citation, Mapping) and digest(citation) in categories:
                     copied_check["reference"] = dict(citation)
-    for original, copied in zip(record.get("observations") or (), observations, strict=True):
+    for original, copied in zip(stated, observations, strict=True):
         copied["evidence"] = [dict(item) if digest(item) in categories else clean(item)
                               for item in original.get("evidence") or ()]
     adverse = {item["obligation"]["obligation_id"]: item for item in obligations
                if item.get("final_outcome") == "not_satisfied"}
+    # Only the independent reviewer failed these: only the reviewer's evidence counts.
+    disputed = {(item["obligation"]["obligation_id"], digest(dispute)): item["independent_assessment"]
+                for item in obligations if (dispute := dispute_of(item))}
     anchored = []
     for observation in observations:
-        obligation = adverse.get(observation.get("obligation_id"))
+        obligation = (disputed.get((observation.get("obligation_id"), digest(observation["dispute"])))
+                      if observation.get("dispute") else adverse.get(observation.get("obligation_id")))
         contradictions = {digest(item) for item in (obligation or {}).get("contradictory", ())}
         if (isinstance(observation.get("mechanism"), str) and observation["mechanism"].strip()
                 and any(digest(item) in contradictions and categories.get(digest(item)) in {
@@ -1580,17 +1625,23 @@ def _control_assessment(record: Mapping[str, Any], publication: Mapping[str, Any
             anchored.append(observation)
     mode = (record.get("assessment_mode", "qualification")
             if publication.get("assessment_mode") == "assessment" else "qualification")
+    # A row that the assessor failed is not marked as a finding of the reviewer only.
+    disputes = [item["dispute"] for item in anchored if item.get("dispute")
+                and (item["dispute"].get("reason") != REVIEWER_ONLY or record.get("control_status") == "cannot_verify")]
     eligible = bool(mode == publication.get("assessment_mode") == "assessment"
-                    and record.get("lead_eligible") is True and evidence and not unresolved and anchored
+                    and (record.get("lead_eligible") is True or reviewer_only) and evidence and not unresolved and anchored
                     and record.get("applicability") in {"applicable", "conditional"}
-                    and record.get("control_status") == "not_satisfied"
-                    and record.get("verification_status") in {
-                        "independently_assessed", "dissent", "pending", "unresolved"})
+                    and ((record.get("control_status") == "not_satisfied"
+                          and record.get("verification_status") in {
+                              "independently_assessed", "dissent", "pending", "unresolved"})
+                         or (record.get("control_status") == "cannot_verify"
+                             and record.get("verification_status") in {"dissent", "unresolved"} and disputes)))
     gaps = clean(list(record.get("gaps") or ()))
     if not evidence:
         gaps.append("assessment_unavailable: no resolving evidence was supplied for this control")
     if unresolved:
         gaps.append(f"validator_gap: {unresolved} citation(s) do not resolve to accepted upstream evidence")
+    reach = untrusted_input_reach(record) if record.get("control_status") == "not_satisfied" else None
     return {
         "control_identity": record.get("control_identity"), "component_id": record.get("component_id"),
         "applicability": record.get("applicability"), "control_status": record.get("control_status"),
@@ -1600,27 +1651,45 @@ def _control_assessment(record: Mapping[str, Any], publication: Mapping[str, Any
             {"verified_gap": True}
             if (
                 verified_control_gap_candidate({**record, "assessment_mode": mode})
-                and evidence and not unresolved
+                and evidence and not unresolved and reach != REACH_NOT_SHOWN
             )
             else {}
         ),
+        **({"untrusted_input": reach} if reach else {}),
         "execution_completion": record.get("execution_completion"),
         "worker_attempt_count": record.get("worker_attempt_count"),
         "reviewer_attempt_count": record.get("reviewer_attempt_count"),
+        "shared_answer_count": record.get("shared_answer_count", 0),
+        **({"shared_answers": clean(record["shared_answers"])} if record.get("shared_answers") else {}),
         "coverage_completeness": record.get("coverage_completeness"),
         "evidence": evidence, "obligations": obligations, "observations": observations,
         "disagreements": clean(record.get("disagreements") or []),
         "limitations": clean(record.get("limitations") or []), "gaps": gaps,
-        "message": "; ".join(item["mechanism"] for item in anchored)[:1024],
+        "message": "; ".join(dispute_label(item.get("dispute")) + item["mechanism"] for item in anchored)[:1024],
+        **({"dispute": dict(disputes[0])} if disputes else {}),
         "interpretation": "analyst-assessed context, never direct vulnerability or component-safety proof",
-        "rule_cwe": {"V1.2.4": ["CWE-89"], "V6.2.1": ["CWE-521"],
-                     "V8.2.1": ["CWE-862"], "V8.3.1": ["CWE-862"]}.get(
-                         str(record.get("control_identity", "")).split(":")[-1], []),
+        "rule_cwe": list(CONTROL_CWE_IDS.get(str(record.get("control_identity", "")).split(":")[-1], ())),
         "evidence_truncated": 0, "unresolved_evidence": unresolved,
         "assessment_bounds": dict(publication.get("assessment_bounds") or {}),
         "accepted_upstream_manifest": dict(publication.get("accepted_upstream_manifest") or {}),
         "workbench_reference": dict(reference),
     }
+
+
+def _failure_assessment(record: Mapping[str, Any], obligation_ids: Iterable[str], publication: Mapping[str, Any],
+                        reference: Mapping[str, Any], resolver: Any) -> dict[str, Any]:
+    """The assessment of these failed answers alone: their own evidence, limits, state and reachability."""
+    from appsec_review.owasp_workbench.failures import failed_answers, obligation_id, own_record, reach_of
+
+    wanted = set(obligation_ids)
+    answers = [item for item in failed_answers(record) if obligation_id(item) in wanted]
+    if not wanted or {obligation_id(item) for item in answers} != wanted:
+        raise ValueError("OWASP failure names an answer that its accepted row does not hold")
+    assessment = _control_assessment(own_record(record, answers), publication, reference, resolver)
+    if assessment["control_status"] == "cannot_verify" and (
+            reach := reach_of(record.get("control_identity"), answers[0])):
+        assessment["untrusted_input"] = reach  # Failed by the reviewer only; the question of reach is the same.
+    return assessment
 
 
 def load_control_assessment(run_root: Path, snapshot: str, result: Mapping[str, Any], *,
@@ -1638,7 +1707,9 @@ def load_control_assessment(run_root: Path, snapshot: str, result: Mapping[str, 
     publication_key = "publication:" + digest({
         "run_root": str(run_root.resolve()), "snapshot": snapshot,
         "path": reference["manifest_path"], "sha256": reference["manifest_sha256"]})
-    key = "assessment:" + digest({"publication": publication_key, "reference": reference})
+    failure = result.get("failure")
+    key = "assessment:" + digest({"publication": publication_key, "reference": reference,
+                                  "failure": failure, "failures": result.get("failures")})
     if key in cache:
         return cache[key]
     if publication_key not in cache:
@@ -1677,8 +1748,15 @@ def load_control_assessment(run_root: Path, snapshot: str, result: Mapping[str, 
     try:
         if resolver_key not in cache:
             cache[resolver_key] = _control_resolver(run_root, snapshot, publication)
-        cache[key] = _control_assessment(rows[0], publication, reference, cache[resolver_key])
-        return cache[key]
+        if failure:
+            value = {**_failure_assessment(rows[0], failure["obligation_ids"], publication, reference,
+                                           cache[resolver_key]), "failure": dict(failure)}
+        else:
+            value = _control_assessment(rows[0], publication, reference, cache[resolver_key])
+            value.update({name: result[name] for name in (
+                "failures", "failure_count", "failures_without_lead", "failures_beyond_fact_bound") if name in result})
+        cache[key] = value
+        return value
     finally:
         if not caller_supplied_cache:
             temp_res = cache.get(resolver_key)
@@ -1690,7 +1768,8 @@ def control_evidence_candidate(record: Mapping[str, Any]) -> bool:
     """Coverage-only rows stay in the workbench ledger, not assessed-subject context."""
     return (record.get("applicability") in {"applicable", "conditional"}
             and record.get("control_status") in {"satisfied", "not_satisfied", "cannot_verify"}
-            and (bool(record.get("worker_attempt_count")) or record.get("execution_completion") == "reused")
+            and (bool(record.get("worker_attempt_count")) or bool(record.get("shared_answer_count"))
+                 or record.get("execution_completion") == "reused")
             and any(item.get("obligation", {}).get("supported") is True
                     and item["obligation"].get("subject_id")
                     for item in record.get("obligations") or ()))
@@ -1713,6 +1792,79 @@ def _build_control_evidence(context: ProductContext, selected: tuple[Mapping[str
             resolver.close()
 
 
+MAX_LISTED_FAILURES = 400
+
+
+@dataclass(frozen=True)
+class _Finding:
+    """One failed answer with its copies: the fact that becomes a lead."""
+
+    identity: str
+    key: Mapping[str, Any]
+    shard: Mapping[str, Any]
+    assessment: dict[str, Any]
+    copies: Sequence[Any]
+
+
+def _control_findings(
+    context: ProductContext, groups: Sequence[Sequence[Any]], shard_of: Mapping[str, Mapping[str, Any]],
+    reference_of: Callable[[Mapping[str, Any], Mapping[str, Any]], dict[str, Any]], resolver: Any,
+) -> list[_Finding]:
+    from appsec_review.owasp_workbench.failures import obligation_id
+
+    findings = []
+    for copies in groups:
+        chosen = None
+        for item in copies:  # A copy stands in only when the evidence of the stronger one cannot be used.
+            shard = shard_of[str(item.record.get("row_id"))]
+            value = _failure_assessment(item.record, [obligation_id(answer) for answer in item.answers], context.owasp,
+                                        reference_of(shard, item.record), resolver)
+            if chosen is None or value["lead_eligible"]:
+                chosen = item, shard, value
+            if value["lead_eligible"]:
+                break
+        item, shard, assessment = chosen
+        others = sorted(str(copy.record.get("component_id")) for copy in copies)
+        assessment["failure"] = {
+            **(item.place or {}), "obligation_ids": [obligation_id(answer) for answer in item.answers],
+            "components": list(dict.fromkeys([str(item.record.get("component_id")), *others])),
+            "answers": [{"component_id": str(copy.record.get("component_id")), "row_id": str(copy.record.get("row_id")),
+                         "obligation_id": obligation_id(answer)} for copy in copies for answer in copy.answers],
+        }
+        identity = LogicalIdentity.derive(EntityKind.PRECOMPUTED_FACT, context.snapshot,
+                                          {"query_set": "control_evidence", "key": item.key}).value
+        findings.append(_Finding(identity, item.key, shard, assessment, copies))
+    at_place: dict[tuple[Any, ...], list[_Finding]] = defaultdict(list)
+    for finding in findings:
+        if (place := finding.copies[0].place) and finding.assessment["lead_eligible"]:
+            at_place[tuple(place.values())].append(finding)
+    for together in at_place.values():
+        for finding in together:
+            if linked := [{"lead": other.identity, "control_identity": other.assessment["control_identity"]}
+                          for other in together if other is not finding]:
+                finding.assessment["failure"]["linked"] = linked
+    return findings
+
+
+def _listed_failures(record: Mapping[str, Any], findings: Mapping[tuple[str, str], _Finding]) -> dict[str, Any]:
+    """What the summary row says about its findings; it stays a finding itself for those that have no fact.
+
+    A finding whose evidence cannot be used has a fact, but it is no lead.
+    """
+    from appsec_review.owasp_workbench.failures import failed_answers, obligation_id, place_of, reach_of
+
+    listed, beyond = [], 0
+    for answer in failed_answers(record):
+        reach = reach_of(record.get("control_identity"), answer)
+        finding = findings.get((str(record.get("row_id")), obligation_id(answer)))
+        beyond += finding is None
+        listed.append({"lead": finding.identity if finding and finding.assessment["lead_eligible"] else None,
+                       "obligation_id": obligation_id(answer), **(place_of(answer) or {}),
+                       **({"untrusted_input": reach} if reach else {})})
+    return {"failures": listed[:MAX_LISTED_FAILURES], "failure_count": len(listed),
+            "failures_without_lead": sum(item["lead"] is None for item in listed), "failures_beyond_fact_bound": beyond}
+
+
 def _build_control_evidence_with_resolver(
     context: ProductContext,
     name: str,
@@ -1720,6 +1872,8 @@ def _build_control_evidence_with_resolver(
     components: Mapping[str, str],
     resolver: Any,
 ) -> Derived:
+    from appsec_review.owasp_workbench.failures import by_finding, failed_answers, obligation_id, split_failures
+
     results: list[tuple[Mapping[str, Any], Mapping[str, Any]]] = []
     for shard in context.owasp["shards"]:
         if shard.get("family") != "control-result":
@@ -1731,24 +1885,29 @@ def _build_control_evidence_with_resolver(
         consume_named(context.run_root, path, namespace="owasp-shard", expected_sha256=shard["sha256"])
         for record in json.loads(path.read_text(encoding="utf-8")).get("records", ()):
             results.append((shard, record))
-    omitted = sum(not control_evidence_candidate(record) and record.get("applicability") != "not_applicable"
+    omitted = sum(not control_evidence_candidate(record)
+                  and "not_applicable" not in (record.get("applicability"), record.get("control_status"))
                   for _, record in results)
+    if do_not_apply := sum(record.get("control_status") == "not_applicable" for _, record in results):
+        derived.count("questions_do_not_apply", do_not_apply)
     results = [pair for pair in results if control_evidence_candidate(pair[1])]
     results.sort(key=lambda pair: (str(pair[1].get("component_id")), str(pair[1].get("control_identity"))))
     if omitted:
         derived.gap(f"assessment_unavailable: {omitted} coverage-only control-result rows retained in the "
                     "workbench ledger; no assessed subject evidence is projected")
     unresolved_total = 0
-    for shard, record in results[:context.max_facts]:
-        component = str(record.get("component_id"))
-        reference = {"family": "control-result", "shard_id": shard.get("shard_id"),
-                     "manifest_path": context.owasp.get("manifest_path"),
-                     "manifest_sha256": context.owasp.get("manifest_sha256"),
-                     "path": shard["path"], "sha256": shard["sha256"], "row_id": record.get("row_id"),
-                     "query": "query_precomputed query_set=control_evidence"}
-        assessment = _control_assessment(record, context.owasp, reference, resolver)
+    projected = results[:context.max_facts]
+
+    def reference_of(shard: Mapping[str, Any], record: Mapping[str, Any]) -> dict[str, Any]:
+        return {"family": "control-result", "shard_id": shard.get("shard_id"),
+                "manifest_path": context.owasp.get("manifest_path"),
+                "manifest_sha256": context.owasp.get("manifest_sha256"),
+                "path": shard["path"], "sha256": shard["sha256"], "row_id": record.get("row_id"),
+                "query": "query_precomputed query_set=control_evidence"}
+
+    def add_fact(assessment: Mapping[str, Any], shard: Mapping[str, Any], key: Mapping[str, Any], label: str,
+                 **fields: Any) -> None:
         evidence, gaps = assessment["evidence"], [*assessment["gaps"], *assessment["limitations"]]
-        unresolved_total += assessment["unresolved_evidence"]
         # Deep custody and obligation trees stay losslessly in the hash-pinned authority. Copying them
         # through sanitize_producer_data's depth limit would silently corrupt typed citations.
         result = {key: value for key, value in assessment.items()
@@ -1757,22 +1916,63 @@ def _build_control_evidence_with_resolver(
         result["evidence"] = [{"source_identity": item.get("source_identity"), "resolved": item["resolved"],
                                "resolution_gap": item["resolution_gap"]} for item in evidence]
         record_fact = fact(
-            context.snapshot, name, context.rule_version,
-            {"row": record.get("row_id"), "control": record.get("control_identity"), "component": component},
-            name=f"{record.get('control_identity')} {component}",
-            text=f"control evidence {record.get('control_identity')} {component} {record.get('control_status')}",
-            subject_identity=components.get(component), status="partial" if gaps else "complete", gaps=gaps,
+            context.snapshot, name, context.rule_version, key,
+            name=f"{assessment['control_identity']} {label}",
+            text=f"control evidence {assessment['control_identity']} {label} {assessment['control_status']}",
+            subject_identity=components.get(str(assessment["component_id"])),
+            status="partial" if gaps else "complete", gaps=gaps,
             basis="accepted OWASP workbench control result; the workbench shard remains the authority and is "
                   "referenced, not copied", upstream=[{"name": "owasp/control-result",
                                                        "shard_id": str(shard.get("shard_id")),
                                                        "sha256": str(shard.get("sha256"))}],
-            result=result)
+            result=result, **fields)
         derived.entities.append(record_fact)
         for item in evidence:
             if item["resolved"]:
                 derived.relations.append(RelationRecord(RelationKind.DERIVED_FROM, record_fact.identity.value,
                                                         item["source_identity"], True, 1.0, None,
                                                         {"query_set": name, "role": "control-evidence"}))
+
+    groups = by_finding(item for _, record in projected for item in split_failures(record))
+    room = max(0, context.max_facts - len(projected))
+    findings = _control_findings(context, groups[:room], {str(record.get("row_id")): shard for shard, record in projected},
+                                 reference_of, resolver)
+    finding_of = {(str(copy.record.get("row_id")), obligation_id(answer)): finding
+                  for finding in findings for copy in finding.copies for answer in copy.answers}
+    split = {str(copy.record.get("row_id")) for group in groups for copy in group}
+    answers = sum(len(failed_answers(record)) for _, record in projected)
+    leads, unusable = 0, []
+    for shard, record in projected:
+        assessment = _control_assessment(record, context.owasp, reference_of(shard, record), resolver)
+        if str(record.get("row_id")) in split:
+            assessment.update(_listed_failures(record, finding_of))
+        elif failed_answers(record):
+            leads += assessment["lead_eligible"]
+            if not assessment["lead_eligible"]:
+                unusable.append(f"{assessment['control_identity']} {assessment['component_id']}")
+        unresolved_total += assessment["unresolved_evidence"]
+        component = str(record.get("component_id"))
+        add_fact(assessment, shard, {"row": record.get("row_id"), "control": record.get("control_identity"),
+                                     "component": component}, component)
+    for finding in findings:
+        block = finding.assessment["failure"]
+        label = block.get("function") or block["components"][0]
+        leads += finding.assessment["lead_eligible"]
+        if not finding.assessment["lead_eligible"]:
+            unusable.append(f"{finding.assessment['control_identity']} {label}")
+        add_fact(finding.assessment, finding.shard, finding.key, label, fact_type="failure",
+                 subject_path=block.get("path"))
+    beyond = len(groups) - len(findings)
+    for label, amount in (("failed_answers", answers), ("failure_leads", leads),
+                          ("failures_without_usable_evidence", len(unusable)), ("failures_beyond_fact_bound", beyond),
+                          ("failed_answers_merged", answers - leads - len(unusable) - beyond)):
+        if amount:
+            derived.count(label, amount)
+    if unusable:
+        derived.gap(f"failure_not_a_lead: {len(unusable)} failed answer(s) have no evidence that can be used, so they "
+                    f"are no lead: {', '.join(sorted(unusable)[:10])}")
+    if beyond:
+        derived.gap(f"truncated: {beyond} failed function(s) exceeded the fact bound; their rows stay one lead each")
     if len(results) > context.max_facts:
         derived.gap(f"truncated: {len(results) - context.max_facts} control result(s) exceeded the fact bound")
     if unresolved_total:
@@ -1896,13 +2096,39 @@ def _str_items(value: Any) -> tuple[str, ...]:
     return ()
 
 
+# File, component and document membership is a lookup key, so it is kept whole up to this safety limit; the
+# retrieval layer shortens what it shows. The other boundary details are samples with their own counts.
+_BOUNDARY_MEMBER_LIMIT = 10_000
+_BOUNDARY_LINK_LIMIT = 10_000
+_BOUNDARY_TEXT_PATHS = 32
+_BOUNDARY_COMPONENT_LINKS = 16
+# Model interactions that check a caller or use key material. Their code needs a reviewer without a scanner lead.
+_MODEL_CHECK_INTERACTIONS = frozenset({"auth_verify", "secret_read"})
+_MODEL_CHECK_REFERENCES = 16
+
+
+def _locator_span(locator: Any) -> SourceSpan | None:
+    """The source span of a model evidence locator, or None when it names no source."""
+    from appsec_review.threat_model.contract import SourceSpan
+    match = re.fullmatch(r"(.+):([0-9]+)-([0-9]+)(?:#b([0-9]+)-([0-9]+))?@([0-9a-f]{64})",
+                         locator) if isinstance(locator, str) else None
+    if match is None:
+        return None
+    try:
+        return SourceSpan(match[1], match[6], int(match[2]), int(match[3]),
+                          int(match[4]) if match[4] else None, int(match[5]) if match[5] else None)
+    except ValueError:
+        return None
+
+
 def _build_threat_boundaries(context: ProductContext, selected: tuple[Mapping[str, Any], ...]) -> Derived:
     """Index generated DFD/threat-model trust boundaries, cross-boundary flows, entry points, and threats."""
     name = "threat_boundaries"
     derived = Derived()
     shards = context.shards
     tm_state = context.threat_model or {}
-    tm_accepted = tm_state.get("status") == "accepted"
+    # A degraded model is still used; its gaps, on every row and on the shard, say that it is incomplete.
+    tm_accepted = tm_state.get("status") in {"accepted", "degraded"}
 
     doc_shards = shards.select(index="documents", job=CATALOG)
     doc_rows = [
@@ -1919,6 +2145,9 @@ def _build_threat_boundaries(context: ProductContext, selected: tuple[Mapping[st
         for row in shards.entities(shards.select(index="source", job=CATALOG), kinds=("source_file",))
         if (row.get("location") or {}).get("path")
     } if tm_accepted else {}
+    sources_by_path: dict[str, set[str]] = defaultdict(set)
+    for (listed_path, _sha), source_identity in sources_by_location.items():
+        sources_by_path[listed_path].add(source_identity)
 
     boundaries: dict[str, dict[str, Any]] = {}
     dfd_doc = tm_state.get("dfd") if tm_accepted and isinstance(tm_state.get("dfd"), Mapping) else {}
@@ -1958,7 +2187,11 @@ def _build_threat_boundaries(context: ProductContext, selected: tuple[Mapping[st
                 "cross_boundary_flows": [],
                 "threats": [],
                 "source_paths": set(),
+                "evidence_paths": set(),
                 "source_identities": set(),
+                "member_identities": set(),
+                "linked_paths": set(),
+                "document_paths": set(),
                 "evidence_refs": set(),
                 "citations": {},
                 "projection_gaps": set(),
@@ -1973,11 +2206,16 @@ def _build_threat_boundaries(context: ProductContext, selected: tuple[Mapping[st
                 entry["trust_level"] = trust_level[:64]
         return entry
 
-    def _record_source_path(raw_path: Any, file_sha: Any, bucket: dict[str, Any]) -> None:
-        if not isinstance(raw_path, str) or not raw_path or "\x00" in raw_path:
+    def _model_path(raw_path: str) -> str:
+        return normalize_relative_path(re.sub(r"^(?:\.?/)+", "", raw_path.replace("\\", "/")))
+
+    def _record_source_path(raw_path: Any, file_sha: Any, bucket: dict[str, Any], *, direct: bool) -> None:
+        if not isinstance(raw_path, str) or not raw_path:
             return
-        norm = raw_path.replace("\\", "/").lstrip("./")
-        if not norm or norm.startswith("/") or ".." in norm.split("/"):
+        try:
+            norm = _model_path(raw_path)
+        except ValueError:
+            derived.count("unusable_boundary_source_paths")
             return
         if context.source_dispositions.configured and (
             context.source_dispositions.classify(norm) != FIRST_PARTY
@@ -1985,12 +2223,21 @@ def _build_threat_boundaries(context: ProductContext, selected: tuple[Mapping[st
             derived.count("excluded_non_first_party_boundary_sources")
             return
         bucket["source_paths"].add(norm)
+        if direct:
+            bucket["evidence_paths"].add(norm)
         if isinstance(file_sha, str) and re.fullmatch(r"[0-9a-f]{64}", file_sha):
             source = sources_by_location.get((norm, file_sha))
             if source:
                 bucket["source_identities"].add(source)
+                bucket["linked_paths"].add(norm)
+        elif len(known := sources_by_path.get(norm, ())) == 1:
+            # The model lists member files without a digest. The accepted snapshot holds one record for the path,
+            # which links the file; only a cited digest may assign a threat, so it is kept apart.
+            bucket["member_identities"].update(known)
+            bucket["linked_paths"].add(norm)
 
-    def _collect_evidence(items: Any, bucket: dict[str, Any]) -> None:
+    def _collect_evidence(items: Any, bucket: dict[str, Any], *, direct: bool = True) -> None:
+        """``direct`` evidence is about the boundary itself, not about an element that merely belongs to it."""
         if not isinstance(items, (list, tuple)):
             return
         for raw_item in items:
@@ -2019,7 +2266,7 @@ def _build_threat_boundaries(context: ProductContext, selected: tuple[Mapping[st
                                     and shard.get("producer", {}).get("job") == publication.get("job")):
                                 with open_shard(context.run_root, shard) as database:
                                     found = database.execute(
-                                        "SELECT e.identity, l.path, l.file_sha256, l.mapping_method, "
+                                        "SELECT e.identity, l.path, l.file_sha256, l.start_line, l.end_line, l.mapping_method, "
                                         "l.confidence, l.ambiguous "
                                         "FROM entities e LEFT JOIN locations l ON l.entity_id = e.identity "
                                         "WHERE e.identity = ? AND e.kind = ?", (entity_id, item.get("entity_kind"))
@@ -2040,21 +2287,13 @@ def _build_threat_boundaries(context: ProductContext, selected: tuple[Mapping[st
                         bucket["projection_gaps"].add(
                             f"citation_unavailable: {entity_id} is not in its hash-pinned admitted shard")
                 locator = item.get("locator")
-                match = re.fullmatch(
-                    r"(.+):([0-9]+)-([0-9]+)(?:#b([0-9]+)-([0-9]+))?@([0-9a-f]{64})",
-                    locator) if isinstance(locator, str) else None
-                if match:
-                    from appsec_review.threat_model.contract import SourceSpan
-                    try:
-                        span = SourceSpan(match[1], match[6], int(match[2]), int(match[3]),
-                                          int(match[4]) if match[4] else None, int(match[5]) if match[5] else None)
-                    except ValueError:
-                        continue
-                    _record_source_path(span.path, span.file_sha256, bucket)
+                if (span := _locator_span(locator)) is not None:
+                    _record_source_path(span.path, span.file_sha256, bucket, direct=direct)
                 elif isinstance(item.get("path"), str) and item.get("path"):
-                    _record_source_path(item.get("path"), item.get("file_sha256") or item.get("content_sha256"), bucket)
+                    _record_source_path(item.get("path"), item.get("file_sha256") or item.get("content_sha256"),
+                                        bucket, direct=direct)
                 elif location is not None and location.get("path") and location.get("file_sha256"):
-                    _record_source_path(location["path"], location["file_sha256"], bucket)
+                    _record_source_path(location["path"], location["file_sha256"], bucket, direct=direct)
 
     def _attach_element(elem_id: str, bucket: dict[str, Any], *, include_member: bool) -> None:
         if include_member:
@@ -2074,8 +2313,8 @@ def _build_threat_boundaries(context: ProductContext, selected: tuple[Mapping[st
             *_str_items(attrs.get("source_modules")),
             *_str_items(attrs.get("path")),
         ):
-            _record_source_path(src_p, None, bucket)
-        _collect_evidence(elem.get("evidence"), bucket)
+            _record_source_path(src_p, None, bucket, direct=False)
+        _collect_evidence(elem.get("evidence"), bucket, direct=False)
 
     def _retain(bucket: dict[str, Any], field: str, key: str, item: dict[str, Any]) -> None:
         seen = bucket["seen_details"][field]
@@ -2116,14 +2355,15 @@ def _build_threat_boundaries(context: ProductContext, selected: tuple[Mapping[st
     flow_to_boundaries: dict[str, set[str]] = defaultdict(set)
     flow_endpoint_boundaries: dict[str, set[str]] = defaultdict(set)
     flows_by_elem: dict[str, list[tuple[str, str]]] = defaultdict(list)
-    for flow in (
+    model_flows = (
         *(dfd_doc.get("flows") or ()),
         *(dfd_doc.get("data_flows") or ()),
         *(dfd_doc.get("interactions") or ()),
         *(tm_doc.get("flows") or ()),
         *(tm_doc.get("data_flows") or ()),
         *(tm_doc.get("interactions") or ()),
-    ):
+    )
+    for flow in model_flows:
         if not isinstance(flow, Mapping):
             continue
         flow_id = flow.get("id") or flow.get("flow_id")
@@ -2258,12 +2498,14 @@ def _build_threat_boundaries(context: ProductContext, selected: tuple[Mapping[st
         for bid in _str_items(mit.get("boundary_ids") or mit.get("boundaries") or mit.get("boundary_id")):
             _collect_evidence(mit.get("evidence"), _ensure_boundary(bid))
 
-    for ep in (
+    entry_point_boundaries: dict[str, set[str]] = defaultdict(set)
+    entry_points = (
         *(tm_doc.get("entry_points") or ()),
         *(tm_doc.get("entrypoints") or ()),
         *(dfd_doc.get("entry_points") or ()),
         *(dfd_doc.get("entrypoints") or ()),
-    ):
+    )
+    for ep in entry_points:
         if not isinstance(ep, Mapping):
             continue
         ep_id = ep.get("id") or ep.get("entry_point_id")
@@ -2276,6 +2518,7 @@ def _build_threat_boundaries(context: ProductContext, selected: tuple[Mapping[st
             or _resolve_elem_boundaries(str(proc_id))
             if isinstance(proc_id, str) and proc_id else set()
         )
+        entry_point_boundaries[ep_id].update(target_bids)
         if not target_bids:
             derived.gap(f"unassigned_entry_point: {ep_id} has no declared process trust boundary")
         for target_bid in sorted(target_bids):
@@ -2316,7 +2559,8 @@ def _build_threat_boundaries(context: ProductContext, selected: tuple[Mapping[st
             for pid in _str_items(threat.get("piece_ids") or threat.get("piece_id")):
                 inferred_t_bids.update(piece_to_boundaries.get(pid, ()))
             if not inferred_t_bids and isinstance(threat.get("evidence"), (list, tuple)):
-                probe = {"source_paths": set(), "source_identities": set(), "evidence_refs": set(),
+                probe = {"source_paths": set(), "evidence_paths": set(), "source_identities": set(),
+                         "member_identities": set(), "linked_paths": set(), "evidence_refs": set(),
                          "citations": {}, "projection_gaps": set(), "component_ids": set()}
                 _collect_evidence(threat.get("evidence"), probe)
                 for sid in probe["source_identities"]:
@@ -2383,6 +2627,8 @@ def _build_threat_boundaries(context: ProductContext, selected: tuple[Mapping[st
             b_entry["doc_identities"].add(row["identity"])
             if isinstance(loc_path, str):
                 b_entry["source_paths"].add(loc_path)
+                b_entry["evidence_paths"].add(loc_path)
+                b_entry["document_paths"].add(loc_path)
         elif kind == "threat_model" and subtype == "threat":
             for bid in fields.get("boundaries") or ():
                 if isinstance(bid, str) and bid:
@@ -2396,6 +2642,8 @@ def _build_threat_boundaries(context: ProductContext, selected: tuple[Mapping[st
                     })
                     if isinstance(loc_path, str):
                         b_entry["source_paths"].add(loc_path)
+                        b_entry["evidence_paths"].add(loc_path)
+                        b_entry["document_paths"].add(loc_path)
 
     upstream = _upstream(selected)
     model_pin = []
@@ -2407,21 +2655,48 @@ def _build_threat_boundaries(context: ProductContext, selected: tuple[Mapping[st
     ordered_ids = sorted(boundaries)
     for bid in ordered_ids[:context.max_facts]:
         b_entry = boundaries[bid]
-        comp_ids = sorted(b_entry["component_ids"])[:16]
-        src_paths = sorted(b_entry["source_paths"])[:16]
+        declared_ids = sorted(b_entry["component_ids"])
+        declared_set = set(declared_ids)
+        member_paths = b_entry["source_paths"] - b_entry["document_paths"]
+        owned_files: Counter[str] = Counter()
+        shared_files: Counter[str] = Counter()
+        unowned = 0
+        if context.component_owners is not None:
+            for path in member_paths:
+                owners, _basis = context.component_owners(path)
+                owned_files.update(owners)
+                if len(owners) > 1:
+                    shared_files.update(owners)
+                unowned += not owners
+        b_entry["component_ids"].update(owned_files)
+        comp_ids = sorted(b_entry["component_ids"])[:_BOUNDARY_MEMBER_LIMIT]
+        component_links = [
+            {"component_id": cid, "basis": "declared" if cid in declared_set else "member_files",
+             "files": owned_files[cid], "shared_files": shared_files[cid]}
+            for cid in sorted(comp_ids, key=lambda item: (item not in declared_set, -owned_files[item], item))
+        ]
+        # At the safety limit the files the boundary's own evidence names are the ones to keep.
+        src_paths = sorted(sorted(b_entry["source_paths"], key=lambda path: (path not in b_entry["evidence_paths"], path))
+                           [:_BOUNDARY_MEMBER_LIMIT])
+        ev_paths = sorted(b_entry["evidence_paths"])[:_BOUNDARY_MEMBER_LIMIT]
         ev_refs = sorted(b_entry["evidence_refs"])[:24]
-        doc_ids = sorted(b_entry["doc_identities"])[:16]
-        subj_id = next((components_by_native[cid] for cid in comp_ids if cid in components_by_native), None)
+        doc_ids = sorted(b_entry["doc_identities"])[:_BOUNDARY_MEMBER_LIMIT]
+        # Components that only member files name are a list, not an answer: one is the subject only when it is alone.
+        subj_id = next((components_by_native[cid] for cid in declared_ids or (comp_ids if len(comp_ids) == 1 else ())
+                        if cid in components_by_native), None)
         if subj_id is None:
             subj_id = min(b_entry["source_identities"], default=None)
         if subj_id is None and doc_ids:
             subj_id = doc_ids[0]
-        subj_path = src_paths[0] if src_paths else None
+        subj_path = next(iter(ev_paths or src_paths), None)
+        text_paths = list(dict.fromkeys((*ev_paths, *src_paths)))
+        text_omitted = max(0, len(b_entry["source_paths"]) - _BOUNDARY_TEXT_PATHS)
         row_gaps: list[str] = sorted(b_entry["projection_gaps"])
         for gap in row_gaps:
             derived.gap(f"{bid}: {gap}")
-        for field, bound in (("element_ids", 32), ("component_ids", 16), ("source_paths", 16),
-                             ("evidence_refs", 24), ("doc_identities", 16), ("entry_points", 16),
+        for field, bound in (("element_ids", 32), ("component_ids", _BOUNDARY_MEMBER_LIMIT),
+                             ("source_paths", _BOUNDARY_MEMBER_LIMIT), ("evidence_refs", 24),
+                             ("doc_identities", _BOUNDARY_MEMBER_LIMIT), ("entry_points", 16),
                              ("cross_boundary_flows", 16), ("threats", 16)):
             total = len(b_entry["seen_details"].get(field, b_entry[field]))
             omitted = max(0, total - bound)
@@ -2430,6 +2705,18 @@ def _build_threat_boundaries(context: ProductContext, selected: tuple[Mapping[st
                 row_gaps.append(gap)
                 derived.gap(gap)
                 derived.count(f"omitted_{field}", omitted)
+        unlinked = len(member_paths - b_entry["linked_paths"])
+        if unlinked and tm_accepted:
+            gap = (f"unlinked_source_files: {bid}: {unlinked} of {len(member_paths)} files have no single record in "
+                   "the accepted source catalogue for the listed path and digest")
+            row_gaps.append(gap)
+            derived.gap(gap)
+            derived.count("unlinked_boundary_source_files", unlinked)
+        if unowned:
+            gap = f"unowned_source_files: {bid}: {unowned} of {len(member_paths)} files have no owning component"
+            row_gaps.append(gap)
+            derived.gap(gap)
+            derived.count("unowned_boundary_source_files", unowned)
         if not b_entry["threats"]:
             row_gaps.append("no candidate threats enumerated for this trust boundary")
         if tm_gaps:
@@ -2439,8 +2726,9 @@ def _build_threat_boundaries(context: ProductContext, selected: tuple[Mapping[st
             {"boundary_id": bid},
             name=f"boundary {bid} {b_entry['name']}"[:256],
             text=(f"threat boundary {bid} {b_entry['name']} {b_entry['trust_level']} "
-                  + " ".join(src_paths) + " "
-                  + " ".join(t["category"] for t in b_entry["threats"])),
+                  + " ".join(t["category"] for t in b_entry["threats"]) + " "
+                  + " ".join(text_paths[:_BOUNDARY_TEXT_PATHS])
+                  + (f" (+{text_omitted} more files)" if text_omitted else "")),
             subject_identity=subj_id,
             subject_path=subj_path,
             status="partial" if row_gaps else "complete",
@@ -2450,14 +2738,19 @@ def _build_threat_boundaries(context: ProductContext, selected: tuple[Mapping[st
             upstream=upstream[:16],
             fact_type="threat_boundary",
             result={
-                "schema": "appsec-review/threat-boundary-index/1",
+                "schema": BOUNDARY_SCHEMA,
                 "boundary_id": bid,
                 "name": b_entry["name"],
                 "trust_level": b_entry["trust_level"],
                 "origin": b_entry["origin"],
                 "element_ids": sorted(b_entry["element_ids"])[:32],
-                "component_ids": comp_ids,
-                "source_paths": src_paths,
+                **member_pages("component_ids", comp_ids),
+                "component_state": ("none", "one", "several")[min(len(comp_ids), 2)],
+                "component_links": component_links[:_BOUNDARY_COMPONENT_LINKS],
+                "component_links_omitted": max(0, len(component_links) - _BOUNDARY_COMPONENT_LINKS),
+                **member_pages("source_paths", src_paths),
+                "source_path_count": len(b_entry["source_paths"]),
+                **member_pages("evidence_paths", ev_paths),
                 "entry_points": b_entry["entry_points"][:16],
                 "cross_boundary_flows": b_entry["cross_boundary_flows"][:16],
                 "threats": b_entry["threats"][:16],
@@ -2474,16 +2767,17 @@ def _build_threat_boundaries(context: ProductContext, selected: tuple[Mapping[st
             if cid in components_by_native:
                 linked_targets.append(components_by_native[cid])
         linked_targets.extend(sorted(b_entry["source_identities"]))
+        linked_targets.extend(sorted(b_entry["member_identities"]))
         linked_targets.extend(doc_ids)
         linked_targets.extend(sorted(b_entry["citations"]))
         linked_targets = list(dict.fromkeys(linked_targets))
-        if len(linked_targets) > 16:
-            gap = f"truncated: {bid}: {len(linked_targets) - 16} boundary provenance links omitted"
+        if len(linked_targets) > _BOUNDARY_LINK_LIMIT:
+            gap = f"truncated: {bid}: {len(linked_targets) - _BOUNDARY_LINK_LIMIT} boundary provenance links omitted"
             derived.gap(gap)
             record_fact.payload["gaps"] = bounded_gaps([*record_fact.payload["gaps"], gap])
             record_fact.payload["coverage_status"] = "partial"
-            derived.count("omitted_provenance_links", len(linked_targets) - 16)
-        for target_id in linked_targets[:16]:
+            derived.count("omitted_provenance_links", len(linked_targets) - _BOUNDARY_LINK_LIMIT)
+        for target_id in linked_targets[:_BOUNDARY_LINK_LIMIT]:
             derived.relations.append(
                 RelationRecord(RelationKind.DERIVED_FROM, record_fact.identity.value, target_id,
                                True, 1.0, None, {
@@ -2495,6 +2789,101 @@ def _build_threat_boundaries(context: ProductContext, selected: tuple[Mapping[st
     if len(ordered_ids) > context.max_facts:
         derived.gap(f"truncated: {len(ordered_ids) - context.max_facts} trust boundary record(s) exceeded the fact bound")
     derived.count("threat_boundaries", len(derived.entities))
+    if tm_accepted and boundaries and context.component_owner_problem:
+        derived.gap(f"component ownership: {context.component_owner_problem}; trust boundaries keep only the "
+                    "components that the model declares")
+
+    checks: dict[tuple[str, str, int, int], dict[str, Any]] = {}
+    unresolved_checks = 0
+    for record, id_fields, group in (
+        *((flow, ("id", "flow_id"), "flow_ids") for flow in model_flows),
+        *((ep, ("id", "entry_point_id"), "entry_point_ids") for ep in entry_points),
+    ):
+        if not isinstance(record, Mapping) or record.get("interaction") not in _MODEL_CHECK_INTERACTIONS:
+            continue
+        record_id = next((record[key] for key in id_fields if isinstance(record.get(key), str) and record[key]), None)
+        if record_id is None:
+            continue
+        resolved = False
+        for raw_item in record.get("evidence") or ():
+            item = ev_by_ref.get(raw_item) if isinstance(raw_item, str) else raw_item
+            if not isinstance(item, Mapping):
+                continue
+            publication = item.get("publication")
+            cited = citation_locations.get((str(item.get("entity_id")), str(
+                publication.get("sha256") if isinstance(publication, Mapping) else None))) or {}
+            span = _locator_span(item.get("locator"))
+            path, sha256, first, last = (
+                (span.path, span.file_sha256, span.start_line, span.end_line) if span is not None
+                else (cited.get("path"), cited.get("file_sha256"), cited.get("start_line"), cited.get("end_line")))
+            if not isinstance(path, str) or type(first) is not int or type(last) is not int:
+                continue
+            try:
+                path = _model_path(path)
+            except ValueError:
+                continue
+            if (path, str(sha256)) not in sources_by_location:
+                continue
+            resolved = True
+            if context.source_dispositions.configured and context.source_dispositions.classify(path) != FIRST_PARTY:
+                derived.count("excluded_non_first_party_model_checks")
+                continue
+            check = checks.setdefault((path, str(sha256), first, last), {
+                "interactions": set(), "proves": set(), "flow_ids": set(), "entry_point_ids": set(),
+                "boundary_ids": set(), "enclosing_symbols": set(), "evidence_refs": set(), "cited": set()})
+            check["interactions"].add(record["interaction"])
+            check[group].add(record_id)
+            if group == "flow_ids":
+                check["boundary_ids"].update(flow_to_boundaries.get(record_id, ()))
+                if record["interaction"] == "auth_verify":
+                    attributes = record.get("attributes")
+                    proofs = _str_items(attributes.get("proves")) if isinstance(attributes, Mapping) else ()
+                    check["proves"].update(proofs or ("identity",))
+            else:
+                check["boundary_ids"].update(entry_point_boundaries.get(record_id, ()))
+            if isinstance(record.get("enclosing_symbol"), str) and record["enclosing_symbol"]:
+                check["enclosing_symbols"].add(record["enclosing_symbol"][:200])
+            if isinstance(item.get("ref"), str):
+                check["evidence_refs"].add(item["ref"])
+            if cited:
+                check["cited"].add(item["entity_id"])
+        unresolved_checks += not resolved
+    if unresolved_checks:
+        derived.gap(f"model_check_unresolved: {unresolved_checks} authentication or key-material record(s) of the "
+                    "model cite no source location in the accepted catalogue")
+    room = max(0, context.max_facts - len(derived.entities))
+    for (path, sha256, first, last), check in sorted(checks.items())[:room]:
+        source_identity = sources_by_location[(path, sha256)]
+        owners, owner_basis = (context.component_owners(path) if context.component_owners is not None
+                               else ((), "unknown"))
+        site = {"path": path, "file_sha256": sha256, "start_line": first, "end_line": last}
+        lists = {key: sorted(check[key]) for key in ("flow_ids", "entry_point_ids", "boundary_ids",
+                                                     "enclosing_symbols", "evidence_refs")}
+        check_gaps = [f"truncated: {len(values) - _MODEL_CHECK_REFERENCES} of {len(values)} {key} omitted"
+                      for key, values in lists.items() if len(values) > _MODEL_CHECK_REFERENCES]
+        check_fact = fact(
+            context.snapshot, name, context.rule_version, {"kind": "model_check", "site": site},
+            name=f"model check {path}:{first}"[:256],
+            text=f"model check {' '.join(sorted(check['interactions']))} {path} "
+                 + " ".join(lists["enclosing_symbols"][:_MODEL_CHECK_REFERENCES]),
+            subject_identity=source_identity, subject_path=path,
+            status="partial" if check_gaps else "complete", gaps=check_gaps,
+            basis="source location that the accepted generated threat model cites for an authentication or "
+                  "key-material step; a place to look, not evidence that the check is right or wrong",
+            upstream=upstream[:16], fact_type="model_check",
+            result={**site, "interactions": sorted(check["interactions"]), "proves": sorted(check["proves"]),
+                    **{key: values[:_MODEL_CHECK_REFERENCES] for key, values in lists.items()},
+                    "component_ids": list(owners), "component_basis": owner_basis, "authority": "routing_context"},
+        )
+        derived.entities.append(check_fact)
+        derived.count("model_check")
+        for target_id in (source_identity, *sorted(check["cited"])):
+            derived.relations.append(RelationRecord(
+                RelationKind.DERIVED_FROM, check_fact.identity.value, target_id, True, 1.0, None,
+                {"query_set": name, "authority": "routing_context", "mapping_method": "generated-model-provenance"}))
+    if len(checks) > room:
+        derived.gap(f"truncated: {len(checks) - room} model check record(s) exceeded the fact bound")
+
     project_behaviors(context, derived, selected, dfd_doc, model_pin, sources_by_location)
     if not tm_accepted and not doc_rows:
         reason = tm_state.get("reason") or "no accepted generated model or catalogued target DFD/threat-model document"
@@ -2710,24 +3099,24 @@ def _build_document_context(context: ProductContext, selected: tuple[Mapping[str
 
 
 PRODUCT_RULES: tuple[ProductRule, ...] = (
-    ProductRule("build_provenance", "build-provenance/1", _select_build_provenance, _build_build_provenance,
+    ProductRule("build_provenance", "build-provenance/2", _select_build_provenance, _build_build_provenance,
                 links=("representation",)),
     ProductRule("artifact_inventory", "artifact-inventory/1", _select_artifact_inventory, _build_artifact_inventory),
-    ProductRule("dependency_advisories", "dependency-advisories/4", _select_dependency_advisories,
+    ProductRule("dependency_advisories", "dependency-advisories/5", _select_dependency_advisories,
                 _build_dependency_advisories, links=("package_advisory",), feeds=REFERENCE_FEEDS),
-    ProductRule("scanner_correlation", "scanner-correlation/2", _select_scanner_correlation,
-                _build_scanner_correlation),
+    ProductRule("scanner_correlation", "scanner-correlation/3", _select_scanner_correlation,
+                _build_scanner_correlation, feeds=("osv",)),
     ProductRule("ci_trust", "ci-trust/1", _select_ci_trust, _build_ci_trust),
-    ProductRule("history_context", "history-context/1", _select_history_context, _build_history_context,
+    ProductRule("history_context", "history-context/2", _select_history_context, _build_history_context,
                 links=("history_code",)),
-    ProductRule("control_evidence", "control-evidence/5", _select_control_evidence, _build_control_evidence,
+    ProductRule("control_evidence", "control-evidence/9", _select_control_evidence, _build_control_evidence,
                 owasp=True),
-    ProductRule("reference_intelligence", "reference-intelligence/2", _select_reference,
+    ProductRule("reference_intelligence", "reference-intelligence/3", _select_reference,
                 _build_reference_intelligence, feeds=("mitre",)),
     ProductRule("symbol_links", "symbol-links/1", _select_symbol_links, _build_symbol_links,
                 links=("symbol_syntax",)),
     ProductRule("document_context", "document-context/2", _select_document_context, _build_document_context),
-    ProductRule("threat_boundaries", "threat-boundaries/4", _select_threat_boundaries, _build_threat_boundaries,
+    ProductRule("threat_boundaries", "threat-boundaries/7", _select_threat_boundaries, _build_threat_boundaries,
                 threat_model=True),
 )
 assert tuple(rule.query_set for rule in PRODUCT_RULES) == FIRST_STAGE_SETS

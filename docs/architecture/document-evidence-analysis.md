@@ -4,7 +4,7 @@ kind: "architecture"
 subsystem: "scanners and evidence collection"
 status: "current"
 jobs: ["job_document_issue_analysis", "job_inference_security_review", "job_review_data_indexing", "job_review_package_assembly", "job_target_catalog"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # Target document analysis and finding handoff
 
@@ -90,6 +90,8 @@ line location, relation links, authority and gap status. It does not execute tes
 declared control is present. A request without an accepted OpenAPI operation is partial coverage,
 not a vulnerability. These facts are available through `query_precomputed(query_set="document_context")`
 and remain discoverable through `search`, `find`, `trace`, and `read_excerpt`.
+Zero facts is the right result when the target has no OpenAPI, Postman, DFD or threat-model document and none
+of its other document records names a route or a boundary; design headings and unit-test cases alone name neither.
 
 The dataset inventory audits both the original `target_documents` shard and the derived
 `precomputed_products` shard. Product fingerprints bind rule version, bounds, accepted shard
@@ -99,11 +101,12 @@ hashes, and target snapshot. A later accepted input creates a new product identi
 boundary context fact. It grants the fact and at most 64 exact source-record identities through
 the scoped retrieval capability, with an explicit truncation gap for any omitted context. The
 package has no scanner lead, uses a synthetic document-corpus scope, and carries a gap until an
-implementation component is resolved. Its `nominates` evidence is a computed review question,
+implementation component is resolved. An implementation file that no component owns gives the
+scope `unassigned`, never another component's identifier. Its `nominates` evidence is a computed review question,
 not a finding. Package membership is audited against every accepted document-context fact and
 hash-verified on read. Document hunts can be assembled when scanner correlation is unavailable;
 that absence is recorded as a separate gap. The package format is
-`appsec-review/review-package/3`.
+`appsec-review/review-package/7`.
 
 `job_document_issue_analysis` consumes the accepted package handoff and re-verifies package
 membership and bytes against the accepted index set. It searches accepted source-file identities,

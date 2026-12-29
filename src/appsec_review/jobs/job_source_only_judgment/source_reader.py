@@ -20,7 +20,9 @@ from urllib.parse import quote
 from appsec_review.jobs.artifacts import SOURCE_FILES
 from appsec_review.jobs.job_independent_review_club.dissection_scope import EVALUATOR_ROOTS, TARGET_GUIDANCE_RE
 from appsec_review.jobs.job_lean_finding_verification.candidates import normalize_target_path
+from appsec_review.retrieval.index import MAX_INDEXED_TEXT_CHARS
 from appsec_review.retrieval.source_resolution import read_source_bytes, source_native
+from appsec_review.retrieval.source_text import decode_source_lossy
 from appsec_review.runtime.job import JobContext
 
 from .findings import index_manifest
@@ -71,7 +73,7 @@ class SourceTree:
         item = self.files[path]
         data = read_source_bytes(self.run_root, self.target_root, target_snapshot=self.target_snapshot,
                                  path=path, sha256=item.sha256, native=item.native, limit=MAX_FILE_BYTES)
-        text = data.decode("utf-8", errors="replace")
+        text = decode_source_lossy(data)
         # Only \n ends a line here, as in the index; str.splitlines() would also split at form feeds.
         lines = tuple(line.removesuffix("\r") for line in text.removesuffix("\n").split("\n")) if text else ()
         with self._lock:
@@ -94,13 +96,13 @@ class SourceTree:
         found, complete = set(), set()
         for index in self.indexes:
             with closing(_open(index)) as database:
-                for path, whole, hit in database.execute(
-                        "SELECT native_id, length(CAST(text AS BLOB)), instr(lower(text), lower(?)) > 0 "
+                for path, whole, characters, hit in database.execute(
+                        "SELECT native_id, length(CAST(text AS BLOB)), length(text), instr(lower(text), lower(?)) > 0 "
                         "FROM entities WHERE kind = 'source_file'", (query,)):
                     item = self.files.get(path)
                     if item is None:
                         continue
-                    if whole >= item.size:
+                    if whole >= item.size and characters < MAX_INDEXED_TEXT_CHARS:
                         complete.add(path)
                     if hit:
                         found.add(path)

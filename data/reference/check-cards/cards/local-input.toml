@@ -1,0 +1,52 @@
+schema = "appsec-review/check-card/1"
+id = "local-input"
+version = 1
+title = "Arguments, environment and local files as input"
+intent = "Whoever can set these values may have fewer rights than the program that reads them."
+cwes = []
+capecs = ["CAPEC-13"]
+languages = ["any"]
+applies_to = [
+  "interaction:argument_read", "interaction:environment_read", "interaction:file_read", "source:argv",
+  "source:environment", "source:file", "source:local_user", "tag:surface:entry:cli", "tag:surface:entry:env-config",
+  "tag:surface:entry:file-input",
+]
+
+[[items]]
+id = "who-sets"
+owner = "inference"
+question = "Who can set this value, and do they have fewer rights than the program?"
+problem = "A user with fewer rights can set it for a program with more."
+ruled_out = "Only the same user or an administrator can."
+facts = ["callers", "configuration", "value_source"]
+cwes = ["CWE-269", "CWE-807"]
+
+[[items]]
+id = "value-checked"
+owner = "inference"
+question = "Are range, length and form checked before use?"
+problem = "The value is used as a size, path, command or switch without a check."
+ruled_out = "A check lies before the first use."
+facts = ["function", "value_source"]
+controls = ["V2.2.1"]
+cwes = ["CWE-20", "CWE-1284"]
+[items.partial]
+"V1.3.3" = "Dangerous contexts other than this one."
+
+[[items]]
+id = "file-origin"
+owner = "inference"
+question = "Is the file read only from a place that others cannot write?"
+problem = "It is searched in shared or current directories."
+ruled_out = "A fixed path with checked rights is used."
+facts = ["function", "callees", "configuration"]
+cwes = ["CWE-426", "CWE-732"]
+
+[[items]]
+id = "weakens-protection"
+owner = "inference"
+question = "Can the value switch off a check or widen access in the shipped build?"
+problem = "A switch turns off certificates, sign-in or limits."
+ruled_out = "It is not built in or needs an administrator."
+facts = ["function", "build_settings"]
+cwes = ["CWE-489", "CWE-807"]

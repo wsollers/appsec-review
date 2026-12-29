@@ -33,6 +33,7 @@ from appsec_review.fault_context import activity, fault_scope, inventory_sample
 from appsec_review.observability.inventory import inventory_call, phase, shard_done
 from appsec_review.observability.spans import count_work
 from appsec_review.retrieval import dfd_controls
+from appsec_review.retrieval.boundary_members import BOUNDARY_SCHEMA, boundary_members, member_sql
 from appsec_review.retrieval._query_work import (
     _QUERY, CursorError, RequestError, _QueryWork, connect_shard, read_packed,
 )
@@ -59,6 +60,8 @@ from appsec_review.retrieval.router import (
     make_cached_query_entry,
     summarize_shard_coverage_gaps,
 )
+from appsec_review.retrieval.shard_counts import shard_counts
+from appsec_review.retrieval.source_text import SourceEncodingError, decode_source_text
 from appsec_review.review.context_rows import OwnLines, distance
 from appsec_review.stall import work_finished
 from appsec_review.storage import RunStore, file_sha256
@@ -72,6 +75,7 @@ _RUN_ID = re.compile(r"^\d{4}-\d{2}-\d{2}-\d{4}$")
 _WORD = re.compile(r"[\w.$:/@+-]+", re.UNICODE)
 _LOGICAL_IDENTITY_RE = re.compile(r"^asr:([a-z][a-z0-9_]*):([0-9a-f]{64})$")
 MAX_POOLED_SHARDS_PER_THREAD = 16
+OPEN_LIMIT_S = 24 * 3600.0  # For reading or hashing whole shards of tens of GB on a busy disk.
 _MAPPED_SHARD_BYTES = 0x7FFF0000  # The most SQLite maps of one file.
 _EAGER_ROUTE_CACHE_MAX_ROWS = 4_096
 _ACTIVE_MCP: ContextVar[Mapping[str, str] | None] = ContextVar("active_appsec_mcp", default=None)
@@ -234,11 +238,6 @@ def retrieval_caller(*, job_id: str, caller_kind: str, cell_id: str | None = Non
         yield
     finally:
         _CALLER.reset(token)
-
-
-def active_caller() -> Mapping[str, Any]:
-    """The caller set by ``retrieval_caller``, or an empty mapping."""
-    return _CALLER.get()
 
 
 @dataclass(frozen=True, slots=True)
@@ -701,6 +700,34 @@ _DENIED_PAYLOAD_FIELD = re.compile(
 )
 
 
+_SHOWN_BOUNDARY_MEMBERS = 16
+
+
+def _shown_boundary(result: Mapping[str, Any], asked_path: str | None = None) -> dict[str, Any]:
+    """The boundary record as a reader sees it: a few of its files and components, and how many are left out.
+
+    The index holds every file so that each one finds its boundary. The file that was asked about comes first,
+    then the files named by the boundary's own evidence.
+    """
+    shown = {key: value for key, value in result.items() if not key.startswith("more_")}
+    if not isinstance(result.get("source_paths"), list):
+        return shown
+    paths, evidence = boundary_members(result, "source_paths"), boundary_members(result, "evidence_paths")
+    asked = [asked_path] if asked_path is not None and asked_path in paths else []
+    for name, values, first in (
+        ("source_paths", paths, (*asked, *evidence)),
+        ("evidence_paths", evidence, asked if asked_path in evidence else ()),
+        ("component_ids", boundary_members(result, "component_ids"), ()),
+    ):
+        total = len(values)
+        if name == "source_paths" and isinstance(result.get("source_path_count"), int):
+            total = max(total, result["source_path_count"])
+        if total > _SHOWN_BOUNDARY_MEMBERS:
+            shown[name] = list(dict.fromkeys((*first, *values)))[:_SHOWN_BOUNDARY_MEMBERS]
+            shown[f"{name}_omitted"] = total - len(shown[name])
+    return shown
+
+
 @dataclass(slots=True)
 class _ShardCache:
     lock: RLock = field(default_factory=RLock)
@@ -741,6 +768,16 @@ def _shard_entity_count(facts: _ShardSnapshot) -> int | None:
                 return sum(counts.values())
             return None
     return None
+
+
+def _open_file_limit() -> int:
+    """How many files this process may have open."""
+    try:
+        import resource
+    except ImportError:  # Windows
+        return 512
+    soft = resource.getrlimit(resource.RLIMIT_NOFILE)[0]
+    return sys.maxsize if soft == resource.RLIM_INFINITY else soft
 
 
 def _file_stamp(path: Path) -> tuple[int, ...]:
@@ -896,27 +933,6 @@ class _PooledConnectionProxy:
         setattr(self._require_open(), name, value)
 
 
-def _projection_counts(database: sqlite3.Connection, shard: Mapping[str, Any]) -> tuple[tuple[str, int], ...]:
-    # Count queryable rows, not generic AST or inventory entities from a different producer.
-    from .syntax_contract import CFG_SCHEMA, SCHEMA as SYNTAX_SCHEMA
-
-    name = shard["name"]
-    if name == "analysis" and shard.get("producer", {}).get("job") == "job_tree_sitter_ast":
-        cfg, syntax = database.execute(
-            "SELECT count(*) FILTER (WHERE json_extract(e.payload_json, '$.cfg.schema')=?), "
-            "count(*) FILTER (WHERE json_extract(e.payload_json, '$.syntax.schema')=? "
-            "AND json_type(e.payload_json, '$.syntax.source_identity')='text') "
-            "FROM entities e JOIN locations l ON e.identity=l.entity_id WHERE e.kind='ast_node'",
-            (CFG_SCHEMA, SYNTAX_SCHEMA)).fetchone()
-        return (("cfg_function", cfg), ("syntax", syntax))
-    if name == "inventory":
-        count, = database.execute(
-            "SELECT count(*) FROM entities WHERE json_extract(payload_json, '$.job_id')='job_sanitizer_build' "
-            "AND json_extract(payload_json, '$.record_type')='sanitizer_readiness'").fetchone()
-        return (("sanitizer_readiness", count),)
-    return ()
-
-
 _BUILT_AT_ONCE = 100        # full rows read in one statement while a page is filled
 
 
@@ -943,11 +959,10 @@ class _ObservationTotals:
     def __init__(self) -> None:
         self.rows, self.by_tool, self.by_severity = 0, Counter(), Counter()
 
-    def add(self, payload: Mapping[str, Any]) -> None:
-        from appsec_review.retrieval.observations import normalize_reported_severity, scanner_of
+    def add(self, scanner: str, severity: str) -> None:
         self.rows += 1
-        self.by_tool[scanner_of(payload)] += 1
-        self.by_severity[normalize_reported_severity(payload)["value"]] += 1
+        self.by_tool[scanner] += 1
+        self.by_severity[severity] += 1
 
     def record(self) -> dict[str, Any]:
         from appsec_review.retrieval.observations import REPORTED_SEVERITIES
@@ -979,7 +994,6 @@ def _filled_page(keys: Sequence[tuple], offset: int, build: Callable[[list[tuple
                 return page, True
             page.append(row)
     return page, True
-
 
 class RetrievalCore:
     """Read immutable shards for exactly one accepted run and manifest set."""
@@ -1137,6 +1151,10 @@ class RetrievalCore:
                     snapshot_prevalidated=(pre_snapshot is not None and selection is None),
                 )
         self._shard_cache = shard_cache
+        # Graph shard sha256 -> how far its call sites were searched for unresolved indirect calls.
+        self.unresolved_call_sites: dict[str, tuple[str, tuple[str, ...], bool]] = {}
+        # SHA-256 of each shard ``prepare_graph_lookup`` verified, and the file's stamp at that time.
+        self.lookup_shard_stamps: dict[str, tuple[int, ...]] = {}
         self._router = ShardRouter()
         self._query_cache = BoundedQueryCache()
         self._thread_local = threading.local()
@@ -1273,14 +1291,20 @@ class RetrievalCore:
         from appsec_review.retrieval.worker_process import resolve
         return resolve(name)(self, *args, **kwargs)
 
+    def keep_every_shard_open(self) -> None:
+        """Pool a connection to every shard, as far as half of the open-file limit goes.
+
+        For one thread that goes through all shards again and again; every reuse still checks its file.
+        """
+        self._pooled_shards = max(self._pooled_shards, min(len(self._shard_cache), _open_file_limit() // 2))
+
     def renew_connection_state(self) -> None:
         """Start without connections in a process split off from the one that opened this core.
 
         The process answers one lookup at a time. It keeps a connection to every shard, as far as its open-file
         limit goes, and reads them through the file cache it shares with the other processes.
         """
-        import resource
-        self._pooled_shards = min(len(self._shard_cache), resource.getrlimit(resource.RLIMIT_NOFILE)[0] // 2)
+        self._pooled_shards = min(len(self._shard_cache), _open_file_limit() // 2)
         self._map_shards = True
         self._finalizer.detach()
         self._thread_local = threading.local()
@@ -1305,19 +1329,22 @@ class RetrievalCore:
     def prepare_routes(self) -> None:
         """Read which shards can answer what, so that the processes split off from this one share it."""
         from appsec_review.graph.contract import GRAPH_INDEX
-        from appsec_review.retrieval.graph import indirect_call_sites
+        from appsec_review.retrieval.graph import prepare_unresolved_sites
 
-        deadline = self.clock() + 24 * 3600.0
+        deadline = self.clock() + OPEN_LIMIT_S
         for name in self.indexes:
             for shard in dict.__getitem__(self.indexes, name):
                 with self._routed_read(shard, deadline) as (facts, _):
                     profile = self._router.ensure_file_paths(shard, facts, lambda: self._database(shard, deadline))
                     if name == GRAPH_INDEX and EntityKind.CALL_SITE.value in profile.entity_kinds:
                         with closing(self._database(shard, deadline)) as database:
-                            indirect_call_sites(self, shard, database)
+                            prepare_unresolved_sites(self, shard, database)
 
-    def warm_shard_digests(self, *, max_workers: int = 4) -> None:
-        """Pre-verify shard digests and snapshot counts in an active ``validation_scope`` outside per-query deadlines."""
+    def warm_shard_digests(self, *, max_workers: int = 4, counts: bool = True) -> None:
+        """Pre-verify shard digests and snapshot counts in an active ``validation_scope`` outside per-query deadlines.
+
+        Only the dataset inventory needs the counts. A caller that never asks for it passes ``counts=False``.
+        """
         from appsec_review.storage.shared import PublicationThreadPoolExecutor, safe_path
         from appsec_review.storage.validation import current_validation
 
@@ -1329,7 +1356,7 @@ class RetrievalCore:
         if all(
             (c := self._shard_cache.get(_shard_key(shard))) is not None
             and c.snapshot is not None
-            and c.snapshot.kind_counts is not None
+            and (not counts or c.snapshot.kind_counts is not None)
             for shard in shards
         ):
             for shard in shards:
@@ -1349,7 +1376,7 @@ class RetrievalCore:
             if not path.is_file():
                 return
             try:
-                with self._routed_read(shard, self.clock() + 3600.0, counts=True):
+                with self._routed_read(shard, self.clock() + OPEN_LIMIT_S, counts=counts):
                     pass
             finally:
                 if workers > 1:
@@ -1737,9 +1764,8 @@ class RetrievalCore:
                 if build_counts:
                     assert database is not None
                     with phase("sqlite"), activity("sqlite.read", path=path):
-                        kinds = tuple((k, n) for k, n in database.execute(
-                            "SELECT kind, count(*) FROM entities GROUP BY kind ORDER BY kind"))
-                        snapshot = replace(snapshot, kind_counts=kinds, projection_counts=_projection_counts(database, shard))
+                        kinds, projections = shard_counts(self.run_root, path, shard, database, wait=work is None)
+                        snapshot = replace(snapshot, kind_counts=kinds, projection_counts=projections)
                 self._check_deadline(deadline, shard=shard)
                 with activity("file.metadata", path=path):
                     if before != _file_stamp(path):
@@ -1872,6 +1898,9 @@ class RetrievalCore:
         if index == "tags" and (raw.get("privacy_metadata_only") is True
                                 or privacy_tag(row["name"]) or privacy_tag(raw.get("tag"))):
             raw = assignment_metadata(raw, subject_only=row["kind"] != EntityKind.TAG_ASSIGNMENT.value)
+        if index == "precomputed" and isinstance(raw.get("result"), Mapping) \
+                and raw["result"].get("schema") == BOUNDARY_SCHEMA:
+            raw["result"] = _shown_boundary(raw["result"])
         payload = RetrievalCore._safe_payload(raw)
         if row["kind"] == EntityKind.TOOL_OBSERVATION.value:
             from .observations import observation_projection
@@ -1905,6 +1934,11 @@ class RetrievalCore:
         else:
             value["artifact_reference"] = {"index": index, "identity": row["identity"]}
         return value
+
+    def _focus_boundary(self, item: dict[str, Any], result: Any, path: str | None) -> None:
+        """Make a boundary found through ``path`` show that file among the few it lists."""
+        if path is not None and isinstance(result, Mapping) and result.get("schema") == BOUNDARY_SCHEMA:
+            item["payload"]["result"] = self._safe_payload(_shown_boundary(result, path), depth=1)
 
     @staticmethod
     def _safe_common(value: Any) -> dict[str, Any]:
@@ -2004,7 +2038,8 @@ class RetrievalCore:
             timed_out = (isinstance(exc, RetrievalGap) and isinstance(exc.__cause__, sqlite3.OperationalError)
                          and "interrupted" in str(exc.__cause__).lower())
             self._audit(work, parent, filters, {"status": "timeout" if timed_out else "error",
-                        "truncated": timed_out, "coverage_gaps": [str(exc)] if timed_out else []})
+                        "truncated": timed_out, "coverage_gaps": [str(exc)] if timed_out else [],
+                        "error_class": type(exc).__name__, "error": str(exc)[:AUDIT_GAP_CHARS]})
             raise
         else:
             if work.response.get("status") != "timeout":
@@ -2037,6 +2072,7 @@ class RetrievalCore:
                        orchestrator="retrieval", details={
                             **caller, **work.metrics(), **(work.diagnostics or {}), "status": response.get("status", "ok"),
                             **({} if work.worker_wait_ms is None else {"worker_wait_ms": work.worker_wait_ms}),
+                            **{key: response[key] for key in ("error_class", "error") if response.get(key)},
                             "mcp_tool": work.tool, "manifest_sha256": self.manifest_sha256,
                             "query_sha256": work.request_hash, "filters": filters,
                             "result_count": len(response.get("results", ())) if result_count is None else result_count,
@@ -2837,7 +2873,10 @@ class RetrievalCore:
                       **({"line": line} if line is not None else {}),
                       **(_order_of(_own_lines) if by_cell else {})}
         request_hash = self._request_hash("find", parameters)
-        offset = self._offset(cursor, request_hash)
+        state = self._cursor_state(cursor, request_hash)
+        offset, position = state["offset"], None if by_cell else state.get("position")
+        if identity is None and offset and position is None and not by_cell:
+            raise CursorError("invalid find cursor; restart pagination")
         extra: dict[str, Any] = {}
 
         def operation(deadline: float):
@@ -2869,11 +2908,19 @@ class RetrievalCore:
                 located = path is not None or line is not None
                 join_kind = "INNER JOIN" if located else "LEFT JOIN"
                 order_col = "l.entity_id" if located else "e.identity"
+                if located and kind is not None:
+                    # An identity starts with its kind, so this skips the file's rows of other kinds.
+                    clauses.append("l.entity_id>=? AND l.entity_id<?")
+                    values.extend((f"asr:{kind}:", f"asr:{kind};"))
+                if position is not None:
+                    # Continue after the last returned row: an offset would read every earlier row again.
+                    clauses.append(order_col + ">=?")
+                    values.append(position[0])
                 selected = (f"FROM entities e {join_kind} locations l "
                             f"ON l.entity_id=e.identity WHERE {' AND '.join(clauses)}")
                 matching = f"(SELECT e.identity {selected} ORDER BY {order_col} LIMIT ?)"
                 if not by_cell:
-                    values.append(offset + limit + 1)
+                    values.append(limit + 2)  # the last returned identity may be read again
                 use_router = self._can_use_router_cache()
                 for number, shard in enumerate(self.indexes[index_name]):
                     shard_id_val = str(shard.get("shard_id", "default"))
@@ -2898,12 +2945,13 @@ class RetrievalCore:
                                     continue
                     with closing(self._database(shard, deadline)) as database:
                         if by_cell:
+                            from appsec_review.retrieval.observations import normalize_reported_severity, scanner_of
                             for row in database.execute(
                                     "SELECT e.identity, e.payload_json, l.path, l.start_line, l.end_line " + selected,
                                     values):
                                 self._check_deadline(deadline)
                                 payload = json.loads(row["payload_json"])
-                                totals.add(payload)
+                                totals.add(scanner_of(payload), normalize_reported_severity(payload)["value"])
                                 found.append((*_nearness(_own_lines, row["path"], row["start_line"], row["end_line"]),
                                               row["path"] or "", row["start_line"] or 0, row["identity"], index_name,
                                               shard_id_val, number))
@@ -2917,6 +2965,8 @@ class RetrievalCore:
                     if not use_router:
                         gaps.extend(f"{index_name}/{shard_id_val}: {gap}"
                                     for gap in shard.get("gaps", ()))
+            if position is not None:
+                found = [item for item in found if list(item[:3]) > position]
             found.sort()
             if by_cell:
                 def build(keys: list[tuple]) -> list[dict[str, Any]]:
@@ -2925,7 +2975,7 @@ class RetrievalCore:
                 rows, one_line = _filled_page(found, offset, build, _cell_bytes, _cell_rows)
                 extra.update(list_totals=totals.record(), one_line=one_line)
                 return rows, gaps, len(found) > offset + len(rows), offset
-            page = found[offset:offset + limit]
+            page = found[:limit]
             # Only the rows of this page are read in full: a file can have thousands of them.
             of_shard: dict[tuple[str, str, int], list[str]] = {}
             for entity, *shard_key in page:
@@ -2938,7 +2988,10 @@ class RetrievalCore:
                             f"WHERE e.identity IN ({','.join('?' for _ in entities)})", entities):
                         items[row["identity"], index_name, shard_id, number] = {
                             **self._entity(row, index_name), "shard_id": shard_id}
-            return [items[key] for key in page], gaps, len(found) > offset + limit, offset
+            page_cursors = [self._cursor(offset, request_hash, position=position)]
+            page_cursors.extend(self._cursor(offset + ordinal, request_hash, position=list(item[:3]))
+                                for ordinal, item in enumerate(page, 1))
+            return [items[key] for key in page], gaps, len(found) > limit, offset, False, page_cursors
         response = self._execute("find", parameters, operation, cache=not by_cell)
         return {**response, **extra}
 
@@ -2955,6 +3008,7 @@ class RetrievalCore:
                 for row in database.execute(
                         "SELECT e.*, l.* FROM entities e LEFT JOIN locations l ON l.entity_id=e.identity "
                         f"WHERE e.identity IN ({','.join('?' for _ in entities)})", entities):
+                    self._check_deadline(deadline)
                     payload = json.loads(row["payload_json"])
                     rows[row["identity"], index_name, shard_id, number] = {
                         **self._entity(row, index_name), "shard_id": shard_id, "scanner": scanner_of(payload),
@@ -3037,9 +3091,9 @@ class RetrievalCore:
             except (OSError, ValueError) as exc:
                 return [], [str(exc)], False, 0
             try:
-                lines = data.decode("utf-8").splitlines()
-            except UnicodeDecodeError:
-                return [], ["source excerpt is not UTF-8 text"], False, 0
+                lines = decode_source_text(data).text.splitlines()
+            except SourceEncodingError:
+                return [], ["source excerpt is not decodable text"], False, 0
             raw_start = int(location["start_line"])
             raw_end = int(location["end_line"])
             if (
@@ -3065,17 +3119,14 @@ class RetrievalCore:
             return [result], [], False, 0
         return self._execute("read_excerpt", parameters, operation)
 
-    def read_source_lines(
-        self, *, identity: str, replace_invalid: bool = False,
-    ) -> tuple[dict[str, Any] | None, str | None]:
+    def read_source_lines(self, *, identity: str) -> tuple[dict[str, Any] | None, str | None]:
         """Every line of the verified source file that holds ``identity``'s accepted location.
 
         Returns ``({"location": ..., "lines": [...]}, None)`` or ``(None, reason)``. Like
         ``read_excerpt``, this resolves an accepted entity to target bytes or explicit,
-        run-bound generated-source custody. Both paths verify the source digest, UTF-8,
-        and byte bound. Generated paths never fall back to the target tree. Review-package
+        run-bound generated-source custody. Both paths verify the source digest, text encoding
+        (``source_text``), and byte bound. Generated paths never fall back to the target tree. Review-package
         spans are therefore always read through an accepted, resolving entity.
-        ``replace_invalid`` returns text that is not UTF-8 with U+FFFD for each unknown byte.
         """
         from .source_resolution import source_lines
         parsed = LogicalIdentity.parse(identity)
@@ -3095,9 +3146,9 @@ class RetrievalCore:
         except (OSError, ValueError) as exc:
             return None, str(exc)
         try:
-            lines = source_lines(data, replace_invalid=replace_invalid)
-        except UnicodeDecodeError:
-            return None, "source excerpt is not UTF-8 text"
+            lines = source_lines(data)
+        except SourceEncodingError:
+            return None, "source excerpt is not decodable text"
         return {"location": dict(location), "lines": lines}, None
 
     def _source_data(self, location: Mapping[str, Any]) -> bytes:
@@ -3825,8 +3876,12 @@ class RetrievalCore:
                     clauses.append("json_extract(e.payload_json, '$.subject_identity') = ?")
                     values.append(subject)
                 if path is not None:
-                    clauses.append("(l.path = ? OR json_extract(e.payload_json, '$.subject_path') = ?)")
+                    matches = "l.path = ? OR json_extract(e.payload_json, '$.subject_path') = ?"
                     values.extend((path, path))
+                    if query_set == "threat_boundaries":
+                        matches += f" OR {member_sql('source_paths')}"
+                        values.append(path)
+                    clauses.append(f"({matches})")
                 sql = ("SELECT e.*, l.* FROM entities e LEFT JOIN locations l ON l.entity_id=e.identity WHERE " +
                        " AND ".join(clauses) + " ORDER BY e.identity LIMIT ?")
                 values.append(offset + limit + 1)
@@ -3836,6 +3891,8 @@ class RetrievalCore:
                         if item["payload"].get("schema") != FACT_SCHEMA:
                             gaps.append(f"precomputed/{shard['shard_id']}: unsupported fact schema")
                             continue
+                        if path is not None and query_set == "threat_boundaries":
+                            self._focus_boundary(item, json.loads(row["payload_json"]).get("result"), path)
                         item["shard_id"] = shard.get("shard_id", "default")
                         found.append(item)
                     areas = list(database.execute("SELECT area, status, gap FROM coverage ORDER BY area"))
@@ -3891,37 +3948,36 @@ class RetrievalCore:
             self, self.graph_settings, database=database, seed=seed, symbol=symbol, observation=observation,
             direction=direction, depth=depth, limit=limit, include=include, cursor=cursor, graph_scopes=graph_scopes)
 
-    def _lead_states(self, deadline: float) -> tuple[dict[str, Mapping[str, Any]], list[str]]:
-        """Suppression and duplicate state from the accepted scanner_correlation lead facts."""
-        shards = [shard for shard in self.indexes.get("precomputed", ())
-                  if shard.get("producer", {}).get("query_set") == "scanner_correlation"]
-        if not shards:
-            return {}, ["accepted scanner_correlation lead facts are unavailable: suppression and duplicate "
-                        "state is unknown"]
-        use_router = self._can_use_router_cache()
-        stamps_list: list[tuple[tuple[str, str, str], tuple[int, ...]]] = []
-        if use_router:
-            for shard in shards:
-                with self._routed_read(shard, deadline, read_rows=False) as (facts, _):
-                    stamps_list.append((_shard_key(shard), facts.stamp))
-            cached_ls = self._router.get_lead_states(tuple(stamps_list), sys.maxsize)
-            if cached_ls is not None:
-                return cached_ls[0], list(cached_ls[1])
-        states: dict[str, Mapping[str, Any]] = {}
-        for shard in shards:
+    def _lead_state_shards(self) -> list[Mapping[str, Any]]:
+        return [shard for shard in self.indexes.get("precomputed", ())
+                if shard.get("producer", {}).get("query_set") == "scanner_correlation"]
+
+    def _lead_states(self, shards: Sequence[Mapping[str, Any]], observations: Sequence[str],
+                     deadline: float) -> dict[str, dict[str, Any]]:
+        """Suppression and duplicate state of these observations, from their scanner_correlation lead facts.
+
+        A lead fact's identity is derived from its observation, so each one is read by primary key.
+        """
+        snapshot = self.manifest["target_snapshot"]
+        leads = {LogicalIdentity.derive(EntityKind.PRECOMPUTED_FACT, snapshot, {
+            "query_set": "scanner_correlation", "key": {"fact_type": "lead", "key": observation}}).value: observation
+            for observation in dict.fromkeys(observations)}
+        states: dict[str, dict[str, Any]] = {}
+        wanted = list(leads)
+        for shard in shards if wanted else ():
             with closing(self._database(shard, deadline)) as database:
-                for row in database.execute(
-                        "SELECT payload_json FROM entities WHERE kind='precomputed_fact' "
-                        "AND json_extract(payload_json, '$.fact_type') = 'lead'"):
+                for start in range(0, len(wanted), 500):
                     self._check_deadline(deadline)
-                    result = json.loads(row["payload_json"]).get("result") or {}
-                    if isinstance(result.get("observation_id"), str):
-                        states[result["observation_id"]] = {key: result.get(key) for key in (
-                            "suppressed", "suppression_status", "suppression_ids", "duplicate_of", "duplicate_method",
-                            "component_id", "flow_ids")}
-        if use_router:
-            self._router.put_lead_states(tuple(stamps_list), sys.maxsize, states, ())
-        return states, []
+                    batch = wanted[start:start + 500]
+                    for row in database.execute(
+                            "SELECT identity, payload_json FROM entities WHERE identity IN "
+                            f"({','.join('?' * len(batch))})", batch):
+                        result = json.loads(row["payload_json"]).get("result") or {}
+                        if result.get("observation_id") == leads[row["identity"]]:
+                            states[leads[row["identity"]]] = {key: result.get(key) for key in (
+                                "suppressed", "suppression_status", "suppression_ids", "duplicate_of",
+                                "duplicate_method", "component_id", "flow_ids")}
+        return states
 
     def query_dfd_controls(self, *, subject: str, view: str = "assessment", limit: int = 20,
                            cursor: str | None = None) -> dict[str, Any]:
@@ -4034,6 +4090,7 @@ class RetrievalCore:
         extra: dict[str, Any] = {}
 
         def operation(deadline: float):
+            # Only sort keys are held for the matches; the records themselves are read for the page.
             found: list[tuple[int, int, int, str, str, str, int]] = []
             gaps: list[str] = []
             totals = _ObservationTotals()
@@ -4043,11 +4100,15 @@ class RetrievalCore:
             if not candidates:
                 gaps.append("accepted observation indexes are unavailable" if shard is None
                             else f"observation shard is unavailable: {shard}")
-            states, state_gaps = self._lead_states(deadline)
-            gaps.extend(state_gaps)
-            if (suppressed is not None or duplicate is not None) and state_gaps:
-                return [], gaps + ["suppression/duplicate filters cannot be evaluated; no result is a clean answer"], \
-                    False, offset
+            lead_shards = self._lead_state_shards()
+            by_state = suppressed is not None or duplicate is not None
+            counted: dict[tuple[str, int], tuple[str, str]] = {}
+            if not lead_shards:
+                gaps.append("accepted scanner_correlation lead facts are unavailable: suppression and duplicate "
+                            "state is unknown")
+                if by_state:
+                    return [], gaps + ["suppression/duplicate filters cannot be evaluated; no result is a clean "
+                                       "answer"], False, offset
             for number, identity in candidates:
                 self._check_deadline(deadline)
                 shard_id = str(identity.get("shard_id", "default"))
@@ -4103,12 +4164,11 @@ class RetrievalCore:
                             continue
                         if observation_class is not None and classify(payload) != observation_class:
                             continue
-                        state = states.get(row["identity"])
-                        if suppressed is not None and (state is None or bool(state.get("suppressed")) != suppressed):
-                            continue
-                        if duplicate is not None and (state is None or bool(state.get("duplicate_of")) != duplicate):
-                            continue
-                        totals.add(payload)
+                        kind_of = scanner_of(payload), reported["value"]
+                        if by_state:             # counted when its state is known
+                            counted[row["identity"], number] = kind_of
+                        else:
+                            totals.add(*kind_of)
                         found.append((*_nearness(_own_lines, row["path"], row["start_line"], row["end_line"]),
                                       SEVERITY_ORDER[reported["value"]], row["identity"], "observations", shard_id,
                                       number))
@@ -4116,6 +4176,18 @@ class RetrievalCore:
                                 for row in database.execute(
                                     "SELECT area, status, gap FROM coverage WHERE status != 'complete' ORDER BY area"))
                 gaps.extend(f"observations/{shard_id}: {gap}" for gap in identity.get("gaps", ()))
+            states: dict[str, dict[str, Any]] = {}
+            if by_state:
+                states = self._lead_states(lead_shards, [match[3] for match in found], deadline)
+                unknown = sum(match[3] not in states for match in found)
+                if unknown:
+                    gaps.append(f"{unknown} matching observation(s) have no scanner_correlation lead; their "
+                                "suppression and duplicate state is unknown and they are not listed")
+                found = [match for match in found if (state := states.get(match[3])) is not None
+                         and (suppressed is None or bool(state.get("suppressed")) == suppressed)
+                         and (duplicate is None or bool(state.get("duplicate_of")) == duplicate)]
+                for match in found:
+                    totals.add(*counted[match[3], match[6]])
             found.sort()
             if candidates and not found:
                 # First, because an answer has room for only some of the gaps of a large run.
@@ -4123,10 +4195,9 @@ class RetrievalCore:
 
             def build(keys: list[tuple]) -> list[dict[str, Any]]:
                 rows = self._observation_rows([key[-4:] for key in keys], deadline)
+                known = states if by_state else self._lead_states(lead_shards, [key[3] for key in keys], deadline)
                 for row in rows:
-                    state = states.get(row["identity"])
-                    row.update(observation_class=classify(row["payload"]),
-                               lead_state=dict(state) if state is not None else None,
+                    row.update(observation_class=classify(row["payload"]), lead_state=known.get(row["identity"]),
                                authority="tool observation; scanner severity orders review and is not an "
                                          "adjudicated finding severity")
                 return rows
@@ -4555,12 +4626,26 @@ class RetrievalCore:
                 if not shards:
                     gaps.append(f"precomputed query set {query_set} is unavailable")
                 for shard_id, shard, database in opened_shards:
-                    clauses = ["e.kind='precomputed_fact'",
-                               "(e.identity > ? OR (e.identity = ? AND ? > ?))"]
-                    values: list[Any] = [position[0], position[0], shard_id, position[1]]
+                    sort_key, sort_values = "e.identity", []
+                    if tool_name == "query_threat_boundaries" and parameters.get("path") is not None:
+                        # Most specific first: boundaries whose own evidence is in the file, then the ones that
+                        # cover the fewest files. A record made before evidence_paths existed ranks as "not".
+                        sort_key = (
+                            f"printf('%d:%010d:%s', NOT ({member_sql('evidence_paths')}), "
+                            "COALESCE(json_extract(e.payload_json, '$.result.source_path_count'), "
+                            "json_array_length(e.payload_json, '$.result.source_paths'), 0), e.identity)")
+                        sort_values = [parameters["path"]]
+                    clauses = ["e.kind='precomputed_fact'"]
+                    values: list[Any] = []
                     if subject is not None:
-                        clauses.append("(json_extract(e.payload_json, '$.subject_identity') = ? OR e.identity = ?)")
+                        matches = "json_extract(e.payload_json, '$.subject_identity') = ? OR e.identity = ?"
                         values.extend((subject, subject))
+                        if tool_name == "query_threat_boundaries":
+                            # A boundary names one subject but is linked to each component and file it covers.
+                            matches += (" OR EXISTS (SELECT 1 FROM relations r WHERE r.source_id = e.identity "
+                                        "AND r.kind = ? AND r.target_id = ?)")
+                            values.extend((RelationKind.DERIVED_FROM.value, subject))
+                        clauses.append(f"({matches})")
                     if path is not None:
                         clauses.append("COALESCE(l.path, json_extract(e.payload_json, '$.subject_path')) = ?")
                         values.append(path)
@@ -4572,26 +4657,20 @@ class RetrievalCore:
                                 clauses.append(f"json_extract(e.payload_json, '$.result.{key}') = ?")
                                 values.append(parameters[key])
                         if parameters.get("path") is not None:
-                            # source_paths is a bounded sample of a boundary's files. The modeled_module rows
-                            # of this shard name every source file of a process, so they find the rest.
                             clauses.append(
-                                "(json_extract(e.payload_json, '$.subject_path') = ? OR EXISTS "
-                                "(SELECT 1 FROM json_each(e.payload_json, '$.result.source_paths') WHERE value = ?) "
-                                "OR EXISTS (SELECT 1 FROM json_each(e.payload_json, '$.result.element_ids') "
-                                "WHERE value IN (SELECT json_extract(m.payload_json, '$.result.process_id') "
-                                "FROM entities m WHERE m.name = ? "
-                                "AND json_extract(m.payload_json, '$.fact_type') = 'modeled_module' "
-                                "AND json_extract(m.payload_json, '$.subject_path') = ?)))")
-                            # The name is indexed, so the module rows needn't be scanned; fact() cuts it at 512.
-                            module_name = f"module {parameters['path']}"[:512]
-                            values.extend((parameters["path"], parameters["path"], module_name, parameters["path"]))
+                                f"(json_extract(e.payload_json, '$.subject_path') = ? OR {member_sql('source_paths')})")
+                            values.extend((parameters["path"], parameters["path"]))
+                    if position != ["", ""]:
+                        clauses.append("(sort_key > ? OR (sort_key = ? AND ? > ?))")
+                        values.extend((position[0], position[0], shard_id, position[1]))
                     rows = iter(database.execute(
-                        "SELECT e.*, l.* FROM entities e LEFT JOIN locations l ON l.entity_id=e.identity WHERE "
-                        + " AND ".join(clauses) + " ORDER BY e.identity LIMIT ?",
-                        [*values, self.limits.max_results + 1]))
+                        f"SELECT e.*, l.*, {sort_key} AS sort_key FROM entities e "
+                        "LEFT JOIN locations l ON l.entity_id=e.identity WHERE "
+                        + " AND ".join(clauses) + " ORDER BY sort_key LIMIT ?",
+                        [*sort_values, *values, self.limits.max_results + 1]))
                     row = next(rows, None)
                     if row is not None:
-                        heapq.heappush(pending, (row["identity"], shard_id, row, rows))
+                        heapq.heappush(pending, (row["sort_key"], shard_id, row, rows))
                     gaps.extend(
                         f"precomputed/{shard_id}: {r['area']}: {r['status']}: {r['gap']}"
                         for r in database.execute(
@@ -4601,7 +4680,7 @@ class RetrievalCore:
                     gaps.extend(f"precomputed/{shard_id}: {g}" for g in shard.get("gaps", ()))
                 while pending and scanned < self.limits.max_results and len(found) < limit:
                     self._check_deadline(deadline)
-                    identity, shard_id, row, rows = heapq.heappop(pending)
+                    row_key, shard_id, row, rows = heapq.heappop(pending)
                     scanned += 1
                     payload = json.loads(row["payload_json"])
                     result_obj = payload.get("result") if isinstance(payload.get("result"), Mapping) else {}
@@ -4609,16 +4688,18 @@ class RetrievalCore:
                     self._check_deadline(deadline)
                     if matches:
                         item = self._entity(row, "precomputed")
+                        if tool_name == "query_threat_boundaries":
+                            self._focus_boundary(item, result_obj, parameters.get("path"))
                         item["shard_id"] = shard_id
                         found.append(item)
                         page_cursors.append(self._cursor(offset + len(found), request_hash,
-                                                         position=[identity, shard_id]))
+                                                         position=[row_key, shard_id]))
                     else:
                         page_cursors[-1] = self._cursor(offset + len(found), request_hash,
-                                                       position=[identity, shard_id])
+                                                       position=[row_key, shard_id])
                     following = next(rows, None)
                     if following is not None:
-                        heapq.heappush(pending, (following["identity"], shard_id, following, rows))
+                        heapq.heappush(pending, (following["sort_key"], shard_id, following, rows))
             scan_truncated = bool(pending) and scanned == self.limits.max_results and len(found) < limit
             if scan_truncated:
                 gaps.append(f"precomputed candidate scan bound of {self.limits.max_results} reached; "
@@ -4646,7 +4727,16 @@ class RetrievalCore:
 
         norm_path = normalize_relative_path(path) if path is not None else None
         params = {"subject": subject, "path": norm_path, "boundary_id": boundary_id, "trust_level": trust_level}
-        # The shared query applies the path itself: a boundary row alone doesn't name all its files.
+        if norm_path is not None:
+            def path_pred(payload: Mapping[str, Any], res: Mapping[str, Any]) -> bool:
+                if not pred(payload, res):
+                    return False
+                return payload.get("subject_path") == norm_path or norm_path in boundary_members(res, "source_paths")
+
+            return self._query_precomputed_filtered(
+                "query_threat_boundaries", "threat_boundaries", params, path_pred,
+                subject=subject, path=None, limit=limit, cursor=cursor,
+            )
         return self._query_precomputed_filtered(
             "query_threat_boundaries", "threat_boundaries", params, pred,
             subject=subject, path=None, limit=limit, cursor=cursor,
@@ -4656,7 +4746,7 @@ class RetrievalCore:
         self, deadline: float,
     ) -> tuple[list[tuple[str, dict[str, Any], set[str]]], list[str]] | None:
         from appsec_review.jobs.artifacts import OWASP_CONTROL_GAPS
-        from appsec_review.owasp_workbench.engine import OWASP_GAP_SCHEMA
+        from appsec_review.owasp_workbench.engine import OWASP_GAP_SCHEMA, REACH_NOT_SHOWN
         from appsec_review.runtime.artifacts import resolve_artifact_inputs
 
         self._check_deadline(deadline)
@@ -4813,9 +4903,11 @@ class RetrievalCore:
                             and verdict == "not_satisfied"
                             and verification_status == "independently_assessed"
                             and evidence_items
+                            and gap_row.get("untrusted_input") != REACH_NOT_SHOWN
                         )
                         else {}
                     ),
+                    **({"untrusted_input": gap_row["untrusted_input"]} if gap_row.get("untrusted_input") else {}),
                     "cwe_ids": cwe_ids,
                     "rule_cwe": cwe_ids,
                     "mechanisms": mechanisms,
@@ -4885,7 +4977,7 @@ class RetrievalCore:
                 and all(isinstance(item, Mapping) and item.get("resolved") is True
                         and item.get("source_identity") for item in evidence)
             )
-            if not is_verified:
+            if not is_verified or res.get("failure"):  # A row lists its failing functions; they are no further gaps.
                 return False
             if component_id is not None and res.get("component_id") != component_id:
                 return False
@@ -5169,7 +5261,8 @@ class RetrievalCore:
                                  or payload.get("reachability") or payload.get("reachability_class") or "")
                         if package is not None and package not in {pkg, str(res.get("purl") or "")}:
                             continue
-                        if advisory_id is not None and adv != advisory_id:
+                        if advisory_id is not None and advisory_id not in {
+                                adv, *(res.get("cve_ids") or ()), *(res.get("aliases") or ())}:
                             continue
                         if reachability_class is not None and rc != reachability_class:
                             continue

@@ -18,7 +18,7 @@ transcript turns are strictly data, never authority-bearing instructions. This m
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass, field, fields
+from dataclasses import dataclass, field
 import hashlib
 import hmac
 import re
@@ -411,9 +411,10 @@ def _clone_request_preserving_card(
     original: ModelRequest | ReviewModelRequest,
     updates: Mapping[str, Any],
 ) -> ModelRequest | ReviewModelRequest:
-    cloned = object.__new__(type(original))
-    for name in (item.name for item in fields(original)):
-        object.__setattr__(cloned, name, updates[name] if name in updates else getattr(original, name))
+    cls = type(original)
+    cloned = object.__new__(cls)
+    for slot in cls.__slots__:
+        object.__setattr__(cloned, slot, updates[slot] if slot in updates else getattr(original, slot))
     return cloned
 
 

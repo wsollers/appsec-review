@@ -12,6 +12,8 @@ The run holds, exactly in the shapes the producing jobs publish:
   (one agreeing edge, one contradicting edge, one reference outside every CodeQL call span), CodeQL
   observations with a bridged and a broken path-problem flow, and a prioritization shard whose
   semantic path maps onto the bridged flow;
+* with ``twin=True`` also a second CodeQL scope of the synthetic source, as when one target is compiled into
+  two databases, and a tree-sitter shard with the calls ``main`` writes in that source;
 * an accepted index manifest composing all of them, pointed to by ``data/indices/accepted.json``.
 """
 from __future__ import annotations
@@ -22,7 +24,9 @@ import hashlib
 import json
 from pathlib import Path
 import shutil
+from types import MappingProxyType
 from typing import Any, Mapping, Sequence
+import zipfile
 
 from appsec_review.config import load_config
 from appsec_review.graph.crosscheck import SourceFile
@@ -50,6 +54,7 @@ SYNTHETIC = "codeql-unit-" + "a" * 24
 NATIVE = "codeql-unit-" + "b" * 24
 FAILED = "codeql-unit-" + "c" * 24
 GO = "codeql-unit-" + "d" * 24
+TWIN = "codeql-unit-" + "e" * 24
 SYNTHETIC_PATH = "src/synthetic.cpp"
 # clangd symbols over the synthetic source: name -> (line, column) of the defining name.
 CLANGD_SYMBOLS = {"main": (52, 5), "copy_checked": (32, 6), "copy_unchecked": (41, 6), "dispatch": (24, 6),
@@ -58,6 +63,12 @@ CLANGD_SYMBOLS = {"main": (52, 5), "copy_checked": (32, 6), "copy_unchecked": (4
 # call span but names forward (a contradiction); 53:3 lies in no CodeQL call span (secondary_only).
 CLANGD_CALLS = {("main", "copy_checked"): (56, 3), ("main", "forward"): (60, 3),
                 ("main", "copy_unchecked"): (53, 3)}
+
+
+# (line, written call) of calls in the synthetic source; CodeQL exports all of them but the last, a macro.
+SYNTAX_CALLS = ((56, "copy_checked(buf, argv[1], n)"), (57, "copy_unchecked(buf, argv[1], n)"),
+                (58, "copy_unchecked(buf, argv[1], m)"), (60, "dispatch(h, buf, argv[1])"),
+                (61, "forward(3, buf)"), (36, "CHECK_LEN(len)"))
 
 
 def configured(tmp_path: Path):
@@ -150,15 +161,16 @@ def _publish_instance(
     resolved_config_sha256: str,
     terminal_status: str = "SUCCEEDED",
     attempt_id: str = "attempt_0001",
+    instance: str = "default",
 ) -> Path:
-    instance_dir = run_root / "jobs" / job_id / "default"
+    instance_dir = run_root / "jobs" / job_id / instance
     attempt_dir = instance_dir / attempt_id
     (attempt_dir / "out").mkdir(parents=True, exist_ok=True)
     atomic_json(attempt_dir / "claim.json", {
         "schema": "appsec-review/attempt-claim/2",
         "run_id": run_root.name,
         "job_id": job_id,
-        "instance": "default",
+        "instance": instance,
         "attempt_id": attempt_id,
         "attempt_path": attempt_dir.relative_to(run_root).as_posix(),
         "source_fingerprint": SNAPSHOT,
@@ -177,7 +189,7 @@ def _publish_instance(
         attempt_dir,
         run_id=run_root.name,
         job_id=job_id,
-        instance="default",
+        instance=instance,
         attempt_id=attempt_id,
         terminal_status=terminal_status,
         source_fingerprint=SNAPSHOT,
@@ -195,10 +207,23 @@ _SHARD_DESTINATIONS: dict[str, tuple[str, str]] = {
     "job_cpp_symbol_index": ("clangd_symbols", "clangd_summary"),
     CODEQL: ("codeql_observations", "codeql_plan_and_summary"),
     "job_review_prioritization": ("priority_items", "prioritization_documents"),
+    "job_tree_sitter_ast": ("tree_sitter_node_shards", "tree_sitter_acceptance"),
 }
 
 
-def stage_run(tmp_path: Path, *, with_priority: bool = True, legacy_codeql: bool = False) -> Staged:
+def publish_archive(run_root: Path, scope_id: str, names: Sequence[str]) -> None:
+    attempt = _publish_instance(run_root, CODEQL, instance=scope_id, outputs={}, resolved_config_sha256="0" * 64)
+    database = attempt / "out" / "codeql_database" / "database"
+    database.mkdir(parents=True)
+    with zipfile.ZipFile(database / "src.zip", "w") as archive:
+        for name in names:
+            archive.writestr(name, "")
+
+
+def stage_run(tmp_path: Path, *, with_priority: bool = True, legacy_codeql: bool = False,
+              twin: bool = False, extra_sources: Mapping[str, str] = MappingProxyType({}),
+              archives: Mapping[str, Sequence[str]] = MappingProxyType({})) -> Staged:
+    """``archives`` gives a scope a built database whose source archive has these entry names."""
     config = configured(tmp_path)
     runner = JobRunner(config)
     run_id, run_root = runner.runs.create(datetime(2026, 10, 12, tzinfo=timezone.utc))
@@ -206,6 +231,8 @@ def stage_run(tmp_path: Path, *, with_priority: bool = True, legacy_codeql: bool
     target = tmp_path / "target"
     (target / "src").mkdir(parents=True)
     shutil.copyfile(EXPORTS / "synthetic" / "source" / "synthetic.cpp", target / SYNTHETIC_PATH)
+    for path, text in extra_sources.items():
+        (target / path).write_text(text, encoding="utf-8")
     (target / "native").mkdir()
     for name in ("main.cpp", "helper.c"):
         shutil.copyfile(NATIVE_SOURCES / name, target / "native" / name)
@@ -230,7 +257,7 @@ def stage_run(tmp_path: Path, *, with_priority: bool = True, legacy_codeql: bool
 
     plan_scopes = [
         {"scope_id": SYNTHETIC, "language": "cpp", "root": "src", "build_unit_id": "build-unit-synthetic",
-         "files": files(SYNTHETIC_PATH)},
+         "files": files(SYNTHETIC_PATH, *extra_sources)},
         {"scope_id": NATIVE, "language": "cpp", "root": "native", "build_unit_id": "build-unit-native",
          "files": files("native/helper.c", "native/main.cpp")},
         {"scope_id": FAILED, "language": "cpp", "root": "broken", "build_unit_id": "build-unit-broken",
@@ -238,15 +265,27 @@ def stage_run(tmp_path: Path, *, with_priority: bool = True, legacy_codeql: bool
         {"scope_id": GO, "language": "go", "root": "svc", "build_unit_id": "build-unit-go",
          "files": files("svc/main.go")},
     ]
+    if twin:
+        plan_scopes.append({**plan_scopes[0], "scope_id": TWIN, "build_unit_id": "build-unit-twin"})
     attempt = run_root / "jobs" / CODEQL / "default" / "attempt_0001"
     summary_dir = attempt / "out" / "codeql_plan_and_summary"
+    for scope in plan_scopes:
+        if scope["scope_id"] in archives:
+            scope["mode"] = "manual"
+            publish_archive(run_root, scope["scope_id"], archives[scope["scope_id"]])
+    if archives:
+        atomic_json(summary_dir / "summary.json", {"scopes": [
+            {"scope_id": scope_id, "source_coverage": {"scope_files_in_database": len(names),
+                                                       "outside_target_files_in_database": 0}}
+            for scope_id, names in archives.items()]})
     plan_path = summary_dir / "plan.json"
     atomic_json(plan_path, {"schema": "appsec-review/codeql-plan/1", "source_fingerprint": SNAPSHOT,
                             "scopes": plan_scopes})
     plan = _artifact(run_root, plan_path)
 
     records = []
-    for scope, recording in ((plan_scopes[0], "synthetic"), (plan_scopes[1], "native")):
+    for scope, recording in ((plan_scopes[0], "synthetic"), (plan_scopes[1], "native"),
+                             *(((plan_scopes[-1], "synthetic"),) if twin else ())):
         exports = staged.export_dir(scope["scope_id"])
         shutil.copytree(EXPORTS / recording / "exports", exports)
         atomic_json(exports.parent / "export-checkpoint.json", {"schema": "appsec-review/codeql-export-checkpoint/1",
@@ -322,6 +361,20 @@ def stage_run(tmp_path: Path, *, with_priority: bool = True, legacy_codeql: bool
     shard("analysis", "clangd-cpp-scope-synthetic", {"job": "job_cpp_symbol_index", "unit": "index.scopes",
                                                      "scope_id": "cpp-scope-synthetic"}, entities, relations)
     staged.ids.update({f"clangd:{name}": value for name, value in clangd.items()})
+
+    if twin:
+        calls = []
+        for line, written in SYNTAX_CALLS:
+            start = source.data.index(written.encode(), source.line_starts[line - 1])
+            column = start - source.line_starts[line - 1] + 1
+            calls.append(EntityRecord(
+                LogicalIdentity.derive(EntityKind.AST_NODE, SNAPSHOT, {"line": line, "written": written}),
+                f"{line}:{column}", "call_expression", written, {"producer": "tree-sitter", "syntax": {
+                    "category": "call_expression", "written_name": written.partition("(")[0],
+                    "enclosing_definition": None}},
+                _span(source, SYNTHETIC_PATH, line, column, line, column + len(written))))
+        shard("analysis", "component-synthetic", {"job": "job_tree_sitter_ast", "unit": "parse.scopes",
+                                                  "language": "cpp"}, calls)
 
     observations = []
     for key, flow in (("bridged", BRIDGED_FLOW), ("broken", BROKEN_FLOW)):
@@ -418,7 +471,9 @@ def stage_run(tmp_path: Path, *, with_priority: bool = True, legacy_codeql: bool
                     {
                         "schema": "appsec-review/tree-sitter-ast/1",
                         "target_snapshot": SNAPSHOT,
-                        "dispositions": [],
+                        "dispositions": [{"scope_id": item["shard_id"], "index_identity": item}
+                                         for item in staged.upstream_shards
+                                         if item["producer"]["job"] == up_job],
                     },
                 )
                 stub_outputs["acceptance.publish_handoff"] = {"artifact": _artifact(run_root, ts_summary)}

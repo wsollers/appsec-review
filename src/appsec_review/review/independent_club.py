@@ -251,6 +251,10 @@ class ComponentBoardItem:
         body["pii_metadata"] = [item.to_dict() for item in self.pii_metadata]
         return body
 
+    def definition(self) -> dict[str, Any]:
+        """The area itself, without how far its review is and which team has it."""
+        return {key: value for key, value in self.to_dict().items() if key not in {"state", "claimed_by_team"}}
+
 
 @dataclass(frozen=True, slots=True)
 class SealedObservation:

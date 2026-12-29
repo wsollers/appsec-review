@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "scanners and evidence collection"
 status: "current"
 jobs: ["job_dependency_intelligence"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 
 # dependency_intelligence
@@ -30,17 +30,17 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `acceptance` | `acceptance.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_dependency_intelligence/job.py#L981) |
-| `inputs` | `inputs.load_accepted` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_dependency_intelligence/job.py#L521) |
-| `publication` | `publication.native_advisory_lookup` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_dependency_intelligence/job.py#L677) |
-| `publication` | `publication.publish_context` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_dependency_intelligence/job.py#L804) |
-| `publication` | `publication.publish_sbom` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_dependency_intelligence/job.py#L1033) |
-| `repositories` | `repositories.deduplicate` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_dependency_intelligence/job.py#L623) |
-| `resolution` | `resolution.curate_components` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_dependency_intelligence/job.py#L1025) |
-| `resolution` | `resolution.detect_dependencies` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_dependency_intelligence/job.py#L559) |
-| `resolution` | `resolution.infer_repositories` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_dependency_intelligence/job.py#L594) |
-| `resolution` | `resolution.investigate_components` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_dependency_intelligence/job.py#L1027) |
-| `scorecards` | `scorecards.fetch` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_dependency_intelligence/job.py#L631) |
+| `acceptance` | `acceptance.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_dependency_intelligence/job.py#L1033) |
+| `inputs` | `inputs.load_accepted` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_dependency_intelligence/job.py#L564) |
+| `publication` | `publication.native_advisory_lookup` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_dependency_intelligence/job.py#L727) |
+| `publication` | `publication.publish_context` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_dependency_intelligence/job.py#L854) |
+| `publication` | `publication.publish_sbom` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_dependency_intelligence/job.py#L1085) |
+| `repositories` | `repositories.deduplicate` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_dependency_intelligence/job.py#L673) |
+| `resolution` | `resolution.curate_components` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_dependency_intelligence/job.py#L1077) |
+| `resolution` | `resolution.detect_dependencies` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_dependency_intelligence/job.py#L604) |
+| `resolution` | `resolution.infer_repositories` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_dependency_intelligence/job.py#L644) |
+| `resolution` | `resolution.investigate_components` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_dependency_intelligence/job.py#L1079) |
+| `scorecards` | `scorecards.fetch` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_dependency_intelligence/job.py#L681) |
 
 ### Accepted input declarations
 
@@ -139,7 +139,7 @@ These are job-level declarations; exact per-task selection is not declared ([T-1
 | acceptance | None declared |
 | integration | `tests/integration/job_dependency_intelligence/test_native_sbom_job.py`<br>`tests/integration/test_dependency_job_acceptance.py` |
 | live | None declared |
-| unit | `tests/unit/job_dependency_intelligence/test_coordinate_consumers.py`<br>`tests/unit/job_dependency_intelligence/test_publication_contract.py`<br>`tests/unit/job_dependency_intelligence/test_contract.py`<br>`tests/unit/job_dependency_intelligence/test_dependency_intelligence.py`<br>`tests/unit/job_dependency_intelligence/test_edge_branches.py`<br>`tests/unit/job_dependency_intelligence/test_job_graph.py`<br>`tests/unit/job_dependency_intelligence/test_native_component_curation.py`<br>`tests/unit/job_dependency_intelligence/test_native_discovery.py`<br>`tests/unit/job_dependency_intelligence/test_native_inference_runtime.py`<br>`tests/unit/job_dependency_intelligence/test_native_inference_wiring.py`<br>`tests/unit/job_dependency_intelligence/test_native_metadata_investigation.py`<br>`tests/unit/job_dependency_intelligence/test_native_advisories.py`<br>`tests/unit/job_dependency_intelligence/test_native_sbom_metrics.py`<br>`tests/unit/job_dependency_intelligence/test_native_spdx.py`<br>`tests/unit/job_dependency_intelligence/test_sca_reachability.py`<br>`tests/unit/job_dependency_intelligence/test_unity_inventory.py` |
+| unit | `tests/unit/job_dependency_intelligence/test_archive_components.py`<br>`tests/unit/job_dependency_intelligence/test_coordinate_consumers.py`<br>`tests/unit/job_dependency_intelligence/test_publication_contract.py`<br>`tests/unit/job_dependency_intelligence/test_contract.py`<br>`tests/unit/job_dependency_intelligence/test_dependency_intelligence.py`<br>`tests/unit/job_dependency_intelligence/test_edge_branches.py`<br>`tests/unit/job_dependency_intelligence/test_job_graph.py`<br>`tests/unit/job_dependency_intelligence/test_native_component_curation.py`<br>`tests/unit/job_dependency_intelligence/test_native_discovery.py`<br>`tests/unit/job_dependency_intelligence/test_native_inference_runtime.py`<br>`tests/unit/job_dependency_intelligence/test_native_inference_wiring.py`<br>`tests/unit/job_dependency_intelligence/test_native_metadata_investigation.py`<br>`tests/unit/job_dependency_intelligence/test_native_advisories.py`<br>`tests/unit/job_dependency_intelligence/test_native_sbom_metrics.py`<br>`tests/unit/job_dependency_intelligence/test_native_spdx.py`<br>`tests/unit/job_dependency_intelligence/test_sca_reachability.py`<br>`tests/unit/job_dependency_intelligence/test_unity_inventory.py` |
 
 ### Dagster placement
 
@@ -367,8 +367,8 @@ Generated task and applicability bindings remain [T-147](../TODO.md) and [T-157]
    `ctx.read_json_inputs(...)`, `ctx.sqlite_inputs(...)`) from `jobs/<upstream>/*/current/out/`,
    verifying artifact hashes and snapshot agreement through
    [input contracts](../architecture/job-input-contracts.md).
-2. Construct authenticated native-file, invocation and artifact inputs (`max_source_files = 200000`,
-   `metadata_file_limit = 100000`, `native_root_limit = 50000` AAA-scale defaults under
+2. Construct authenticated native-file, invocation and artifact inputs (`max_source_files = 500000`,
+   `metadata_file_limit = 100000`, `native_root_limit = 200000` AAA-scale defaults under
    [T-5275](../TODO.md)), preserving target versus workspace domains, backing references,
    exclusions and upstream partial coverage, and write native source inventory records under the
    consolidated `dependency_auxiliary_io` (`out/dependency_auxiliary_io/`) artifact.
@@ -376,6 +376,9 @@ Generated task and applicability bindings remain [T-147](../TODO.md) and [T-157]
    accepted catalog paths under `out/dependency_auxiliary_io/`. Missing source SBOM or unmerged
    artifact inventory remains named coverage loss; changed identity is not an ordinary
    absent-input result.
+4. Read the library names that prebuilt `.jar`, `.war` and `.ear` files state in their own metadata and add
+   them as dependency components; write `archive-inventory.json` with one outcome per archive. See
+   [libraries in prebuilt Java archives](dependency-intelligence.md#libraries-in-prebuilt-java-archives).
 
 ### `resolution`
 
@@ -402,9 +405,12 @@ Generated task and applicability bindings remain [T-147](../TODO.md) and [T-157]
    named gaps, not newly authoritative package identities.
 4. In `resolution.investigate_components`, choose bounded in-scope metadata paths, authenticate
    their bytes, and validate metadata claims against retained source references. Preserve unread
-   files, unresolved locality, conflicting claims and invalid proposals. Write the investigated
-   result (`out/native_discovery_investigated/`) plus auxiliary inference inputs, prompt/response
-   traces, and usage/metrics receipts under `out/dependency_auxiliary_io/`.
+   files, unresolved locality, conflicting claims and invalid proposals. Write the investigation
+   result (`out/native_metadata_investigation/`), the investigated discovery beside the first one
+   (`out/native_discovery/investigation-native-discovery.json`), the usage and metrics receipt
+   (`out/native_inference_metrics/`), and the inference inputs and prompt/response traces under
+   `out/dependency_auxiliary_io/`. The curation step writes the same set under
+   `out/native_component_curation/` and the `curation-` file names.
 5. In `resolution.infer_repositories`, renormalize the investigated candidates. For unresolved
    native candidates only, optionally request bounded repository inference. Require matching
    candidate/schema, supported consistent host/owner/name/URL fields, supplied evidence references
@@ -425,15 +431,16 @@ Generated task and applicability bindings remain [T-147](../TODO.md) and [T-157]
 
 ### `scorecards`
 
-1. For each repository, load and normalize a valid age-bounded cache entry under its repository
-   key; invalid cache is a retained reason, followed by a bounded fetch attempt.
+1. Fetch every repository in each new attempt. The job keeps no Scorecard cache between attempts:
+   each record carries `cache.status = "disabled"` and `cache_hit_count` is always 0. The
+   `scorecard.cache_root`, `cache_max_age_seconds` and `cache_lock_timeout_seconds` settings are
+   still required and validated, but nothing reads or writes a cache with them.
 2. Fetch only through the configured HTTPS host boundary with request/response/time/retry limits.
    Persist successful raw JSON by hash (`out/scorecard_responses/`) and fan out its context to all
    grouped dependencies.
 3. Retain bounded received error/malformed-response bytes where available. Record not-found,
-   rate-limit, request, parse, host and bounds failures; cache write failure remains a reason
-   even when the fresh response was usable. Publish request/cache-hit/repository counts separately
-   (`out/scorecard_metrics/`).
+   rate-limit, request, parse, host and bounds failures. The request, repository and cache-hit
+   counts are published as `scorecard_metrics` in the handoff document.
 
 ### `publication`
 
@@ -442,7 +449,7 @@ Generated task and applicability bindings remain [T-147](../TODO.md) and [T-157]
    `out/dependency_auxiliary_io/`. Verify the converter's retained artifact, source identity and
    exact document bytes; integrity/infrastructure exceptions stop rather than masquerading as a
    conversion gap.
-2. Merge native discovery and Unity enrichment into bounded SPDX 2.3 (`out/native_sbom/`,
+2. Merge native discovery and Unity enrichment into bounded SPDX 2.3 (`out/native_spdx/`,
    `out/native_sbom_provenance/`, `out/native_sbom_metrics/`). Preserve provenance and conflicts;
    apply field/package/document/schema bounds. Conversion failure may leave partial inventory;
    schema validation failure publishes no SPDX document, but does retain provenance and metrics
@@ -474,11 +481,10 @@ Generated task and applicability bindings remain [T-147](../TODO.md) and [T-157]
 
 ### `acceptance`
 
-1. Write `dependency-intelligence-handoff.json` under `out/dependency_summary/` with upstream
-   attempt bindings, dependencies/repositories (`out/resolved_dependencies/`,
-   `out/resolved_repositories/`), Scorecard responses/metrics, raw and investigated native
-   discovery, auxiliary curation/metadata/conversion receipts (`out/dependency_auxiliary_io/`), and
-   SBOM/provenance/metrics.
+1. Write `dependency-intelligence-handoff.json` under `out/dependency_intelligence_handoff/` with
+   upstream attempt bindings, the resolved dependencies and repositories, Scorecard records and
+   metrics, references to the raw and investigated native discovery, the curation and metadata
+   results and the Unity inventory, and the SBOM, advisory-lookup and reachability results.
 2. Keep `security_findings` empty; item count is dependencies. Stream canonical
    `appsec-review/producer-gap/1` records to `gaps.jsonl`, write `<16 KB` `status.json`
    (`appsec-review/instance-status/1`) with `COMPLETED_WITH_GAPS` when reasons remain, seal
@@ -493,11 +499,11 @@ flowchart LR
   job --> inputs["inputs.load_accepted -> out/dependency_auxiliary_io/"]
   inputs --> discover["resolution.detect_dependencies -> out/native_discovery/"]
   discover --> curate["resolution.curate_components"]
-  curate --> investigate["resolution.investigate_components -> out/native_discovery_investigated/"]
-  investigate --> resolve["resolution.infer_repositories -> out/{resolved_dependencies,resolved_repositories}/"]
+  curate --> investigate["resolution.investigate_components -> out/native_metadata_investigation/"]
+  investigate --> resolve["resolution.infer_repositories"]
   resolve --> repos["repositories.deduplicate"]
-  repos --> score["scorecards.fetch -> out/{scorecard_responses,scorecard_metrics}/"]
-  investigate --> sbom["publication.publish_sbom -> out/{native_sbom,native_sbom_provenance,native_sbom_metrics}/"]
+  repos --> score["scorecards.fetch -> out/scorecard_responses/"]
+  investigate --> sbom["publication.publish_sbom -> out/{native_spdx,native_sbom_provenance,native_sbom_metrics}/"]
   resolve --> advisory["publication.native_advisory_lookup -> out/{native_advisory_lookup,native_advisory_observations}/"]
   feed["verified cve-bin-tool / NVD snapshot"] --> advisory
   inputs --> sbom
@@ -505,10 +511,10 @@ flowchart LR
   sbom --> context
   advisory --> context
   context --> sca["out/sca_reachability/ + inventory review signals"]
-  context --> publish["acceptance -> out/dependency_summary/"]
+  context --> publish["acceptance -> out/dependency_intelligence_handoff/"]
   publish --> current["chmod a-w + atomic current -> attempt_<NNNN>"]
   investigate -. "unread / conflicting / unsupported / bounded" .-> gaps["streaming gaps.jsonl (producer-gap/1)"]
-  score -. "service / cache / parse failure" .-> gaps
+  score -. "service / parse failure" .-> gaps
   sbom -. "conversion / validation failure" .-> gaps
   gaps --> current
   inputs -. "accepted identity changed" .-> stop["integrity exception"]
@@ -523,20 +529,25 @@ advisory.
 
 - Input absent/partial: `input_missing`, `upstream_partial`, `artifact_inventory_not_merged`,
   missing usable dependency identity and unresolved repository.
+- Prebuilt archives: `archive_unidentified`, `archive_identity_incomplete`, `archive_identity_candidate`,
+  `archive_coordinate_unresolved`, `archive_coordinate_unpublished`, `archive_unreadable`,
+  `archive_metadata_unread` and `archive_companion_skipped`, each naming the archive.
 - Present but unsupported: `unsupported_metadata`, `unsupported_response_file`, `unsupported_host`,
   unrecognized literal metadata and unsupported path/repository forms.
 - Coverage missing: `bounds`, `repository_bound`, `unmapped_path`, `ambiguous_root`, unread metadata,
   `identity_conflict`, `version_conflict` and `repository_conflict` (with AAA-scale defaults raised
   to `100,000` dependencies/repositories and `200,000` source files under [T-5275](../TODO.md)).
   Preserve unknown or conflicting claims rather than manufacturing a unique package.
-- Advisory/source-use coverage: `sca_reachability_gap` retains missing feed, undecidable version,
+- Index rows: `index_rows_truncated` counts list items, keys, characters and deeply nested values the row store leaves out, by field;
+  the JSON documents of the job keep them.
+- Advisory/source-use coverage: `sca_reachability_gap` retains missing feed (`osv_snapshot_not_admitted`,
+  `osv_snapshot_unavailable:<reason>`), undecidable version,
   unsupported source-use and bounded/ambiguous binding reasons. Absence of retained call sites
   is not a closed-world proof of nonreachability.
 - Tooling/read/model failures: `read_failed`, `decode_failed`, `model_unavailable`, `model_failure`,
   rejected native proposals, `sbom_conversion_failed`, `sbom_validation_failed`.
 - Scorecard failures: `scorecard_not_found`, `scorecard_rate_limit`, `scorecard_request_failure`,
-  `scorecard_malformed_response`, `scorecard_cache_invalid`, `scorecard_cache_write_failure`, host
-  rejection and request/byte bounds. A missing Scorecard says nothing about package safety.
+  `scorecard_malformed_response`, `unsupported_host` and `bounds`. A missing Scorecard says nothing about package safety.
 
 Native proposal failures may be represented as `upstream_partial` or `unsupported_metadata` with
 the specific stage/reason retained. Inspect SBOM and inference metrics, not only final reason

@@ -376,7 +376,7 @@ def test_rdi_reserializes_owasp_and_indexes_all_verified_not_satisfied_gaps(tmp_
         base,
         run_root=run_root,
         snapshot=snap,
-        version="control-evidence/5",
+        version="control-evidence/7",
         max_facts=100,
         store=store,
         owasp_doc={"status": "unavailable"},
@@ -625,12 +625,12 @@ def test_compose_limits_and_wsl_slices_provisioner_idempotence(tmp_path: Path) -
     services = compose["services"]
     code_loc = services["code-location"]
     assert float(code_loc["cpus"]) == 12.0
-    assert code_loc["mem_limit"] == "14g"
-    assert code_loc["memswap_limit"] == "14g"
-    assert code_loc["pids_limit"] == 3072
+    assert code_loc["mem_limit"] == "${APPSEC_REVIEW_CODE_LOCATION_MEMORY:-14g}"
+    assert code_loc["memswap_limit"] == "${APPSEC_REVIEW_CODE_LOCATION_MEMORY:-14g}"
+    assert code_loc["pids_limit"] == 12288
 
     def _gib(raw: str) -> float:
-        s = str(raw).strip().lower()
+        s = str(raw).strip().rpartition(":-")[2].rstrip("}").lower()
         if s.endswith("g"):
             return float(s[:-1])
         if s.endswith("m"):
@@ -642,31 +642,31 @@ def test_compose_limits_and_wsl_slices_provisioner_idempotence(tmp_path: Path) -
     total_pids = sum(int(svc["pids_limit"]) for svc in services.values())
     assert total_ram_gib == 17.5 and total_ram_gib < 20.0
     assert total_cpus == 14.5 and total_cpus < 16.0
-    assert total_pids < 6400
+    assert total_pids < 16384
 
     unit_dir = tmp_path / "systemd-units"
     script = REPO_ROOT / "scripts" / "configure-wsl-slices.sh"
     first = subprocess.run(
-        ["bash", str(script), "--unit-dir", str(unit_dir), "--no-reload"],
+        ["bash", str(script), "--env-file", "/dev/null", "--unit-dir", str(unit_dir), "--no-reload"],
         capture_output=True,
         text=True,
         check=True,
     )
     assert "updated:" in first.stdout
     second = subprocess.run(
-        ["bash", str(script), "--unit-dir", str(unit_dir), "--no-reload"],
+        ["bash", str(script), "--env-file", "/dev/null", "--unit-dir", str(unit_dir), "--no-reload"],
         capture_output=True,
         text=True,
         check=True,
     )
     assert "unchanged:" in second.stdout and "updated:" not in second.stdout
     subprocess.run(
-        ["bash", str(script), "--unit-dir", str(unit_dir), "--check"],
+        ["bash", str(script), "--env-file", "/dev/null", "--unit-dir", str(unit_dir), "--check"],
         capture_output=True,
         text=True,
         check=True,
     )
     root_slice = (unit_dir / "appsecreview.slice").read_text(encoding="utf-8")
     svc_slice = (unit_dir / "appsecreview-services.slice").read_text(encoding="utf-8")
-    assert "MemoryMax=28G" in root_slice and "CPUQuota=2400%" in root_slice and "TasksMax=12288" in root_slice
-    assert "MemoryMax=20G" in svc_slice and "CPUQuota=1600%" in svc_slice and "TasksMax=6400" in svc_slice
+    assert "MemoryMax=28G" in root_slice and "CPUQuota=2400%" in root_slice and "TasksMax=20480" in root_slice
+    assert "MemoryMax=20G" in svc_slice and "CPUQuota=1600%" in svc_slice and "TasksMax=16384" in svc_slice

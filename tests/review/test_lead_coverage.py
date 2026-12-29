@@ -10,10 +10,13 @@ from dataclasses import replace
 import json
 from pathlib import Path
 import re
+from typing import Any
 
 import jsonschema
 import pytest
 
+from appsec_review.config.risk_exceptions import parse_risk_exceptions
+from appsec_review.generic_key_hits import ORDINARY_CODE_REASON
 from appsec_review.jobs.job_evidence_collection.adapters import adapter_registry
 from appsec_review.retrieval import (
     EntityKind, EntityRecord, IndexBuilder, IndexIdentity, LogicalIdentity, SourceLocation, write_manifest,
@@ -25,10 +28,14 @@ from appsec_review.review.lead_families import (
     CLASS_FAMILY, FAMILIES, FAMILY_PRODUCERS, FAMILY_RULES, NOT_A_LEAD_CLASSES, OBSERVATION_PRODUCERS,
     collect_leads, non_lead_key, observation_family, producer_decision, lead_priority_key,
 )
+from appsec_review.review.excluded_leads import excluded_leads_document
 from appsec_review.review.package_view import ViewLimits, build_view
 from appsec_review.review.packages import (
-    OBLIGATIONS, PackageSettings, assemble_packages, cluster_leads, publish_packages,
+    OBLIGATIONS, PackageSettings, assemble_packages, cluster_leads, publish_packages, reviewable_leads,
 )
+from appsec_review.review.repeated_patterns import MIN_GROUP_SIZE, group_repeated_patterns
+from appsec_review.review.risk_exceptions import ExceptionPolicy
+from appsec_review.review.sast_accounting import build_sast_alert_accounting
 from appsec_review.review.scope import PRODUCERS, accept_manifest
 from appsec_review.review.secret_redaction import redact_message, redact_source_line
 from appsec_review.storage import file_sha256
@@ -87,6 +94,31 @@ def test_secret_lead_is_admitted_by_default_and_packaged_with_its_obligations(se
     audit = assembly.manifest["audit"]["lane_a"]
     assert audit["status"] == "passed" and audit["by_family"]["secret"] == {"critical": 0, "high": 0, "unknown": 1}
     assert assembly.manifest["audit"]["families_available"]["secret"] is True
+
+
+@pytest.mark.parametrize(("match", "kept"), [("kApiKey = REDACTED;", False), ('kApiKey, "REDACTED"', True)])
+def test_a_key_hit_on_an_ordinary_code_name_is_listed_with_its_reason_and_not_reviewed(
+        secret_run, tmp_path, monkeypatch, match, kept) -> None:
+    monkeypatch.setattr(lead_families, "native_results",
+                        lambda _root, _payload, _cache: ({"RuleID": "generic-api-key", "Match": match},))
+    scope, key = accept_manifest(secret_run.run_root), secret_run.ids["secret_key"]
+    collection = collect_leads(scope)
+    assert (key in {lead.observation_id for lead in collection.leads}) is kept
+    assert collection.available["secret"] is True
+
+    assembly = assemble_packages(scope, collection=collection)
+    publish_packages(assembly, tmp_path / "out")      # the manifest validates against the published schema
+    [entry] = [item for item in assembly.manifest["admission"] if item["lead_id"] == key]
+    if kept:
+        assert not collection.excluded and "exclusion" not in entry
+        return
+    [excluded] = collection.excluded
+    assert (excluded.lead.observation_id, excluded.reason, excluded.detail) == (
+        key, "ordinary_code", ORDINARY_CODE_REASON)
+    assert (entry["status"], entry["residual_coverage"], entry["exclusion"], entry["exclusion_detail"]) == (
+        "not_admitted", "outside_review_scope", "ordinary_code", ORDINARY_CODE_REASON)
+    assert assembly.manifest["counts"]["dispositions"]["leads"]["ordinary_code"] == 1
+    assert not [package for package in assembly.packages if key in package.lead_ids]
 
 
 def test_repository_lane_settings_admit_critical_and_high_and_assess_the_rest() -> None:
@@ -306,6 +338,219 @@ def test_a_multi_line_secret_span_is_redacted_line_by_line() -> None:
     assert span["text"][0] == "1| key = (" and span["text"][4] == "5| )"
     assert all("<redacted:" in line for line in span["text"][1:4])
     assert "MIIEvQ" not in "\n".join(span["text"]) and "BEGIN PRIVATE" not in "\n".join(span["text"])
+
+
+# ------------------------------------------------------------------------------------------ repeated patterns
+
+EXPIRED = "fixture/expired-temporary"
+UNCHECKED = "fixture/unchecked-result"
+REPEATED_SITES = 36
+
+
+@pytest.fixture(scope="module")
+def repeated_run(tmp_path_factory):
+    """CodeQL results: 36 sites of one shape, one more with a data flow, two other shapes and a small rule."""
+    fixture = build_accepted_index_set(tmp_path_factory.mktemp("lead-coverage-repeated"),
+                                       omit=("scanner_correlation",))
+    pointer = json.loads((fixture.run_root / "data/indices/accepted.json").read_text(encoding="utf-8"))
+    manifest = json.loads((fixture.run_root / pointer["manifest_path"]).read_text(encoding="utf-8"))
+    identities = [IndexIdentity(**{**raw, "gaps": tuple(raw.get("gaps", ()))}) for raw in manifest["indexes"]]
+    database = fixture.run_root / "data/indices/observations/repeated.sqlite"
+    builder = IndexBuilder(database, name="observations", fingerprint="9" * 64, target_snapshot=SNAPSHOT,
+                           shard_id="repeated")
+    ids: dict[str, list[str]] = {"repeated": [], "flow": [], "released": [], "plain": [], "small": []}
+
+    def report(group: str, rule: str, path: str, statements: list[str]) -> None:
+        name = f"item{sum(len(found) for found in ids.values())}"
+        file = fixture.target / path
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text("\n".join(["void Update() {", *(line.format(name) for line in statements), "}", ""]),
+                        encoding="utf-8", newline="\n")
+        identity = LogicalIdentity.derive(EntityKind.TOOL_OBSERVATION, SNAPSHOT, {"repeated": name})
+        line = 1 + len(statements)
+        message = f"{name} is dereferenced here but the temporary object went out of scope [here](1)."
+        extra = {"code_flows": [{"steps": [{"path": path, "line": 2}, {"path": path, "line": line}]}]} \
+            if group == "flow" else {}
+        builder.add_entity(EntityRecord(identity, rule, rule, message, {
+            "record_kind": "finding", "scanner": "codeql", "tool_id": "codeql", "observation_class": "codeql",
+            "category": "sast", "rule_id": rule, "native_rule_id": rule, "severity": "high", "native_severity": "8.8",
+            "message": message, "gaps": [], **extra,
+        }, SourceLocation(SNAPSHOT, path, file_sha256(file), 0, file.stat().st_size, line, line, 1, 1,
+                          {"fixture": path}, "fixture-exact", 1.0)))
+        ids[group].append(identity.value)
+
+    accessor = ['  Item* {0} = store.Find("a").Get();', "  int count = 1;", "  {0}->Draw(count);"]
+    for number in range(REPEATED_SITES):
+        report("repeated", EXPIRED, f"native/src/area{number % 4}/site{number:02}.cpp", accessor)
+    report("flow", EXPIRED, "native/src/area0/flow.cpp", accessor)
+    report("released", EXPIRED, "native/src/area0/released.cpp",
+           [accessor[0], "  store.Release();", accessor[2]])
+    report("plain", EXPIRED, "native/src/area1/plain.cpp", ["  Item* {0} = MakeItem();", accessor[2]])
+    for number in range(4):
+        report("small", UNCHECKED, f"native/src/area2/small{number}.cpp", accessor)
+    builder.add_coverage("repeated", "complete")
+    identities.append(IndexIdentity(
+        "observations", "appsec-review/retrieval-index/2", builder.build(), "9" * 64,
+        database.relative_to(fixture.run_root).as_posix(), {"job": "job_codeql_analysis"}, (), "repeated"))
+    path = fixture.run_root / "data/indices/manifests/repeated-manifest.json"
+    write_manifest(path, run_id=fixture.run_id, target_snapshot=SNAPSHOT, target_root=fixture.target,
+                   indexes=identities, upstream_manifests=manifest.get("upstream_manifests", ()))
+    scope = accept_manifest(fixture.run_root, manifest_path=path, manifest_sha256=file_sha256(path))
+    return scope, collect_leads(scope), ids
+
+
+def test_a_repeated_pattern_enters_lane_a_through_representatives_and_lists_every_site(repeated_run) -> None:
+    scope, collection, ids = repeated_run
+    [pattern] = collection.repeated_patterns
+    assembly = assemble_packages(scope, collection=collection)
+    lane_a = {lead_id for package in assembly.packages if package.kind == "finding_lead" for lead_id in package.lead_ids}
+    further = REPEATED_SITES - len(pattern.representatives)
+
+    assert sorted((*pattern.representatives, *pattern.members)) == sorted(ids["repeated"])
+    assert lane_a & set(ids["repeated"]) == set(pattern.representatives)
+    leads = {lead.observation_id: lead for lead in collection.leads}
+    assert len({Path(leads[lead_id].path).parent for lead_id in pattern.representatives}) == 3
+    # A data flow, another shape of the same rule and a small group each stay leads of their own.
+    assert {*ids["flow"], *ids["released"], *ids["plain"], *ids["small"]} <= lane_a
+
+    document = excluded_leads_document(collection, assembly, run_id=scope.run_id,
+                                       manifest_sha256=scope.manifest_sha256, policy={})
+    rows = {row["lead_id"]: row for row in document["leads"] if row["residual_coverage"] == "repeated_pattern"}
+    assert set(rows) == set(pattern.members)
+    for lead_id, row in rows.items():
+        assert (row["path"], row["start_line"]) == (leads[lead_id].path, leads[lead_id].start_line)
+        assert row["repeated_pattern"] == pattern.group_id and row["canonical_lead_id"] in pattern.representatives
+    [group] = document["repeated_patterns"]
+    assert group["statement"] == f"{further} further sites of the same pattern, not individually reviewed"
+    assert [gap["reason"].startswith(group["statement"]) for gap in assembly.manifest["gaps"]
+            if gap["producer"] == "repeated_patterns"] == [True]
+    schema = json.loads((ROOT / "docs/schemas/review-package-manifest.schema.json").read_text(encoding="utf-8"))
+    assert not list(jsonschema.Draft202012Validator(schema).iter_errors(assembly.manifest))
+
+    claim = "claim-" + "a" * 64
+    package = next(package.package_id for package in assembly.packages
+                   if package.kind == "finding_lead" and pattern.representatives[0] in package.lead_ids)
+    accounting = build_sast_alert_accounting(
+        manifest=assembly.manifest, collection=collection, excluded_leads_doc=document,
+        lead_packages_doc=assembly.manifest,
+        lane_doc={"lead_accounting": {package: {pattern.representatives[0]: "proposal"}},
+                  "proposals": {claim: [package]}},
+        projection_doc={"claims": {claim: {"claim_id": claim, "state": "confirmed", "lane": "lead"}}})
+    alerts = {row["observation_id"]: row for row in accounting["alerts"]}
+    assert {alerts[lead_id]["disposition"] for lead_id in pattern.members} == {"incomplete:repeated_pattern"}
+    assert accounting["repeated_patterns"][0]["same_pattern_claim_ids"] == [claim]
+
+
+def test_an_accepted_risk_leaves_before_a_repeated_pattern_is_grouped(repeated_run) -> None:
+    scope, collection, ids = repeated_run
+    exceptions = parse_risk_exceptions({"entries": [{
+        "id": "EX-1", "product": "example-product", "reason": "Accepted.", "approved_by": "Example Owner",
+        "recorded_on": "2026-01-05", "expires_on": "2026-06-30", "rules": [EXPIRED], "paths": ["native/src/area0/**"]}]})
+    filtered = collect_leads(scope, exceptions=ExceptionPolicy(exceptions, "2026-02-01", "test"))
+    leads = {lead.observation_id: lead for lead in collection.leads}
+    accepted = {lead_id for lead_id in (*ids["repeated"], *ids["flow"], *ids["released"])
+                if leads[lead_id].path.startswith("native/src/area0/")}
+    [before], [pattern] = collection.repeated_patterns, filtered.repeated_patterns
+
+    # Without the list an accepted site represents the group, so grouping first would have kept it.
+    assert accepted & set(before.representatives)
+    assert sorted((*pattern.representatives, *pattern.members)) == sorted(set(ids["repeated"]) - accepted)
+    assert {item.lead.observation_id for item in filtered.excluded if item.reason == "accepted_risk"} == accepted
+    assembly = assemble_packages(scope, collection=filtered)
+    [group] = excluded_leads_document(filtered, assembly, run_id=scope.run_id,
+                                      manifest_sha256=scope.manifest_sha256, policy={})["repeated_patterns"]
+    assert group["statement"].startswith(f"{REPEATED_SITES * 3 // 4 - len(pattern.representatives)} further sites")
+    # Each accepted site stays accounted for, by itself.
+    rows = {row["observation_id"]: row for row in build_sast_alert_accounting(
+        manifest=assembly.manifest, collection=filtered, lead_packages_doc=assembly.manifest,
+        excluded_leads_doc=excluded_leads_document(filtered, assembly, run_id=scope.run_id,
+                                                   manifest_sha256=scope.manifest_sha256, policy={}),
+        lane_doc={"lead_accounting": {}, "proposals": {}}, projection_doc={"claims": {}})["alerts"]}
+    assert all(rows[lead_id]["canonical_observation_id"] is None for lead_id in accepted & set(rows))
+    schema = json.loads((ROOT / "docs/schemas/review-package-manifest.schema.json").read_text(encoding="utf-8"))
+    assert not list(jsonschema.Draft202012Validator(schema).iter_errors(assembly.manifest))
+
+
+def test_the_first_check_covers_the_representatives_and_not_the_members(repeated_run) -> None:
+    scope, collection, _ = repeated_run
+    [pattern] = collection.repeated_patterns
+    checked = {lead.observation_id for lead in reviewable_leads(collection)}
+    assert set(pattern.representatives) <= checked and not set(pattern.members) & checked
+
+    chosen = pattern.representatives[0]
+    after = collect_leads(scope, first_check={chosen: "looks_real"})
+    assert after.repeated_patterns == collection.repeated_patterns
+    states = {lead.observation_id: lead.first_check for lead in after.leads}
+    assert states[chosen] == "looks_real" and states[pattern.representatives[1]] == "unchecked"
+    assert {states[member] for member in pattern.members} == {None}
+
+
+def test_further_sites_share_the_answer_when_the_first_check_sets_every_representative_aside(repeated_run) -> None:
+    scope, collection, _ = repeated_run
+    [pattern] = collection.repeated_patterns
+    states = {lead.observation_id: "admitted_without_check" for lead in reviewable_leads(collection)}
+    checked = collect_leads(scope, first_check={**states, **dict.fromkeys(pattern.representatives, "does_not_look_real")})
+
+    assembly = assemble_packages(scope, collection=checked)
+
+    entries = {entry["lead_id"]: entry for entry in assembly.manifest["admission"]}
+    sites = [entries[lead_id] for lead_id in (*pattern.representatives, *pattern.members)]
+    assert {(entry["status"], entry["residual_coverage"], *entry["reasons"]) for entry in sites} == {
+        ("not_admitted", "first_check_does_not_look_real")}
+    assert {entries[member]["canonical_lead_id"] for member in pattern.members} <= set(pattern.representatives)
+    [gap] = [gap for gap in assembly.manifest["gaps"] if gap["producer"] == "repeated_patterns"]
+    assert f"its {len(pattern.members)} other site(s) were not checked themselves" in gap["reason"]
+    document = excluded_leads_document(checked, assembly, run_id=scope.run_id,
+                                       manifest_sha256=scope.manifest_sha256, policy={})
+    rows = {row["lead_id"]: row for row in document["leads"]}
+    assert {rows[member]["first_check"] for member in pattern.members} == {None}
+    alerts = {row["observation_id"]: row["disposition"] for row in build_sast_alert_accounting(
+        manifest=assembly.manifest, collection=checked, excluded_leads_doc=document,
+        lead_packages_doc=assembly.manifest, lane_doc={"lead_accounting": {}, "proposals": {}},
+        projection_doc={"claims": {}})["alerts"]}
+    assert {alerts[entry["lead_id"]] for entry in sites} == {"incomplete:first_check_does_not_look_real"}
+
+
+def test_further_sites_only_fill_the_room_left_on_a_hunt_menu(repeated_run) -> None:
+    scope, collection, _ = repeated_run
+    [pattern] = collection.repeated_patterns
+
+    def hunt(max_package_bytes: int) -> tuple[Any, set[str]]:
+        settings = PackageSettings(max_package_bytes=max_package_bytes)
+        for package in assemble_packages(scope, settings, collection=collection).packages:
+            if package.kind == "hunt":
+                listed = {lead["observation_id"] for lead in package.unit_context.document.get("scanner_leads", ())}
+                if set(pattern.members) <= listed:
+                    return package, listed
+        raise AssertionError("no hunt package belongs to the pattern's unit")
+
+    whole, listed = hunt(256 * 1024)
+    assert set(whole.lead_ids) == listed
+    small, listed = hunt(len(whole.body) - 4_000)
+    omitted = set(whole.lead_ids) - set(small.lead_ids)
+    assert omitted and omitted < set(pattern.members) and omitted <= listed
+    assert small.document()["truncation"]["omitted_leads"] == len(omitted)
+
+
+def test_repeated_pattern_groups_need_a_clear_size_and_ignore_input_order(repeated_run) -> None:
+    _, collection, ids = repeated_run
+    leads = [lead for lead in collection.leads if lead.observation_id in ids["repeated"]]
+    names = {lead.observation_id: str(lead.message).split()[0] for lead in leads}
+
+    def lines(lead) -> list[str]:
+        name = names[lead.observation_id]
+        return ["void Update() {", f'  Item* {name} = store.Find("a").Get();', "  int count = 1;",
+                f"  {name}->Draw(count);"]
+
+    assert group_repeated_patterns(leads[:MIN_GROUP_SIZE - 1], lines) == ()
+    assert group_repeated_patterns(leads, lambda lead: None) == ()
+    assert group_repeated_patterns(reversed(leads), lines) == group_repeated_patterns(leads, lines) \
+        == collection.repeated_patterns
+    # The rule text and the engine do not matter: another scanner's leads group the same way, on their own.
+    other = [replace(lead, scanner="semgrep", family="source_sast", observation_id=f"{lead.observation_id}-other")
+             for lead in leads]
+    names.update({lead.observation_id: str(lead.message).split()[0] for lead in other})
+    assert [pattern.scanner for pattern in group_repeated_patterns([*leads, *other], lines)] == ["codeql", "semgrep"]
 
 
 # -- CodeQL names its weaknesses only in the rule's tags ----------------------------------------------------------

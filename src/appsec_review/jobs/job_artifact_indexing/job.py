@@ -27,6 +27,7 @@ from appsec_review.jobs.artifacts import (
 )
 from appsec_review.jobs.build_outcome import build_succeeded
 from appsec_review.jobs.job_language_build import load_accepted_language_build, windows
+from appsec_review.jobs.windows_script_receipts import is_windows_script_receipt
 from appsec_review.observability.spans import count_work, expect_work, operation_phase
 from appsec_review.retrieval import (
     INDEX_SCHEMA,
@@ -606,7 +607,14 @@ def _validate_receipts(
             raise ArtifactIndexIntegrityError("build receipt publishes enforcement-rejected artifacts")
         native_proof = None
         native_bindings: dict[tuple[str, str], list[Mapping[str, Any]]] | None = None
-        if artifacts and windows.is_windows(receipt):
+        try:
+            windows_script = is_windows_script_receipt(receipt)
+        except ValueError as exc:
+            raise ArtifactIndexIntegrityError(str(exc)) from exc
+        if windows_script:
+            if status != "SUCCEEDED":
+                raise ArtifactIndexIntegrityError("unsuccessful Windows script build publishes artifacts")
+        elif artifacts and windows.is_windows(receipt):
             # A product-only attestation admits a specific PE/PDB pair, not native TU execution.
             try:
                 windows.validate_products(run_root, receipt, source_fingerprint)

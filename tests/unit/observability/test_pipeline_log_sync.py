@@ -78,29 +78,29 @@ def test_a_queue_of_own_threads_does_not_use_up_the_wait_for_the_file(tmp_path, 
     now = [0.0]
     monkeypatch.setattr(events.time, "monotonic", lambda: now[0])
     monkeypatch.setattr(events.time, "sleep", lambda _seconds: now.__setitem__(0, now[0] + 0.5))
-    own_threads, real_file_lock = events._pipeline_thread_lock(PipelineLog(tmp_path).lock_path), events.FileLock
+    path = PipelineLog(tmp_path).path
+    real_append, real_try = events._shared_append, events._LogLock._try
 
-    class QueuedLock:
-        def acquire(self):
+    class QueuedAppend:
+        def run(self, batch, write_group):
             now[0] += 60.0                  # other threads of this process were first
-            return own_threads.acquire()
+            return real_append(path).run(batch, write_group)
 
-        def release(self):
-            own_threads.release()
+        def __getattr__(self, name):
+            return getattr(real_append(path), name)
 
-    class HeldFile(real_file_lock):
-        def __enter__(self):
-            if now[0] < 60.0 + file_held_s:
-                raise LockUnavailable("another process holds it")
-            return super().__enter__()
+    def held_file(lock):
+        if now[0] < 60.0 + file_held_s:
+            raise BlockingIOError("another process holds it")
+        real_try(lock)
 
-    monkeypatch.setattr(events, "_pipeline_thread_lock", lambda _path: QueuedLock())
-    monkeypatch.setattr(events, "FileLock", HeldFile)
+    monkeypatch.setattr(events, "_shared_append", lambda _path: QueuedAppend())
+    monkeypatch.setattr(events._LogLock, "_try", held_file)
     log = PipelineLog(tmp_path)
     if fails:
         with pytest.raises(LockUnavailable):
             emit(log, "CELL")
-        assert not own_threads.locked()
+        assert real_append(path).leader is None
     else:
         emit(log, "CELL")
         assert len(log.read()[0]) == 1

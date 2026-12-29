@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import signal
+import sqlite3
 import stat
 import subprocess
 import sys
@@ -53,6 +54,7 @@ from appsec_review.runtime.oom_guard import (
     OOM_SCORE_ADJ_TARGET,
     OOM_WORKER_START_METHOD_ENV,
     REDUCED_CONCURRENCY_ENV,
+    JobStoppedByFaultError,
     in_isolated_worker,
     quiesce_for_retry,
     run_in_isolated_worker,
@@ -60,6 +62,7 @@ from appsec_review.runtime.oom_guard import (
 )
 from appsec_review.signing.core import SignatureVerificationError
 from appsec_review.signing.sitecustomize_shim import EXIT_VERIFICATION_FAILED
+from appsec_review.storage import file_sha256, shard_receipts
 from tests.capture_fakes import build_capture_toml
 
 
@@ -652,6 +655,58 @@ workers = 1
     )
 
 
+@pytest.mark.parametrize("stop_on_fault", [False, True])
+def test_a_second_fault_stops_only_jobs_the_review_cannot_do_without(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    stop_on_fault: bool,
+) -> None:
+    monkeypatch.setenv(OOM_QUIESCE_MAX_SECONDS_ENV, "0.05")
+    monkeypatch.setenv(OOM_QUIESCE_POLL_SECONDS_ENV, "0.01")
+    monkeypatch.setenv(OOM_WORKER_START_METHOD_ENV, "fork")
+    cfg = _load_minimal_config(
+        tmp_path,
+        job_blocks="""
+[jobs.job_essential]
+name = "essential"
+workers = 1
+""",
+    )
+    calls_path = tmp_path / "calls.log"
+
+    def failing_unit(_unit_ctx: UnitContext) -> dict[str, Any]:
+        with calls_path.open("a", encoding="utf-8") as handle:
+            handle.write("attempt\n")
+        raise ValueError("planning rejected the inventory")
+
+    units = (Unit("plan.inventory", failing_unit),)
+    job = Job(
+        "job_essential",
+        "essential",
+        UnitExecutor(units).execute,
+        units=units,
+        target_access=TargetAccess.NONE,
+        stop_on_fault=stop_on_fault,
+    )
+    runner = JobRunner(cfg, oom_guard=True)
+    claim = runner.begin_attempt(job)
+    run_root = runner.runs.resolve(str(claim["run_id"]))
+
+    if stop_on_fault:
+        with pytest.raises(JobStoppedByFaultError, match="job_essential.plan.inventory.*rejected the inventory"):
+            runner.execute_unit(job, claim, "plan.inventory")
+        assert read_instance_status(run_root, "job_essential", "default") is None
+    else:
+        runner.execute_unit(job, claim, "plan.inventory")
+        outcome = runner.finalize_attempt(job, claim)
+        assert outcome["status"]["terminal_status"] == ProducerStatus.COMPLETED_WITH_GAPS.value
+
+    assert calls_path.read_text(encoding="utf-8").splitlines() == ["attempt", "attempt"]
+    outcomes = [event for event in _read_pipeline_events(run_root)
+                if event["event_type"] == "EXECUTION_RETRY_OUTCOME"]
+    assert [("stopping the review" in event["message"]) for event in outcomes] == [stop_on_fault]
+
+
 @pytest.mark.parametrize(
     ("failure_kind", "expected_exc"),
     (
@@ -952,3 +1007,149 @@ workers = 1
     assert details["mem_available_bytes"] == 512_000 * 1024
     assert details["mem_total_bytes"] == 8_192_000 * 1024
     assert not (sibling_attempt_root / "status.json").exists()
+
+
+_SHARDS = Artifact("job_shard_finish", "shards", "*.sqlite", kind="sqlite")
+_NOTES = Artifact("job_shard_finish", "notes", "notes.json", kind="json")
+_SEALED_FILES = ("shards/large.sqlite", "shards/small.sqlite", "notes/large.bin")
+_WRITABLE_FILES = ("shards/writable.sqlite", "notes/notes.json")
+
+
+class _ShardFinish:
+    """A job whose unit has left sealed and writable outputs behind, and a receipt for one of them."""
+
+    def __init__(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, finalizer: Any = None,
+                 *, last_unit_faults: bool = False) -> None:
+        monkeypatch.setenv(OOM_QUIESCE_MAX_SECONDS_ENV, "0.05")
+        monkeypatch.setenv(OOM_QUIESCE_POLL_SECONDS_ENV, "0.01")
+        monkeypatch.setenv(OOM_WORKER_START_METHOD_ENV, "fork")
+        monkeypatch.setattr(shard_receipts, "RECEIPT_MIN_BYTES", 64 * 1024)
+        monkeypatch.setattr(shard_receipts, "_SETTLED_NS", 0)
+        self.tries_path = tmp_path / "finishes.jsonl"
+
+        def write(unit: UnitContext) -> dict[str, Any]:
+            for name in ("large.sqlite", "small.sqlite", "writable.sqlite"):
+                path = unit.job.open_sqlite_output(_SHARDS, name)
+                with closing(sqlite3.connect(path)) as database, database:
+                    database.execute("CREATE TABLE facts (payload BLOB)")
+                    database.execute("INSERT INTO facts VALUES (zeroblob(?))",
+                                     (1024 if name == "small.sqlite" else 128 * 1024,))
+            unit.job.write_json(_NOTES, "notes.json", {})
+            (unit.job.output_dir(_NOTES) / "large.bin").write_bytes(bytes(128 * 1024))
+            for name in _SEALED_FILES:
+                (unit.job.attempt_root / "out" / name).chmod(0o444)
+            return {}
+
+        def last(_unit: UnitContext) -> dict[str, Any]:
+            if last_unit_faults:
+                raise RuntimeError("fault")
+            return {}
+
+        def finish(context: JobContext, result: Any) -> Any:
+            out = context.attempt_root / "out"
+            writable = sorted(name for name in (*_SEALED_FILES, *_WRITABLE_FILES)
+                              if (out / name).stat().st_mode & 0o200)
+            with self.tries_path.open("a", encoding="utf-8") as stream:
+                stream.write(json.dumps(writable) + "\n")
+            if finalizer is not None:
+                finalizer(out)
+            return result
+
+        units = (Unit("work.write", write), Unit("work.last", last, dependencies=("work.write",)))
+        self.job = Job("job_shard_finish", "shard_finish", UnitExecutor(units).execute, units=units,
+                       produces=(_SHARDS, _NOTES), result_transform=finish, target_access=TargetAccess.NONE)
+        config = _load_minimal_config(
+            tmp_path, job_blocks='[jobs.job_shard_finish]\nname = "shard_finish"\nworkers = 1')
+        self.runner = JobRunner(config, oom_guard=True)
+        self.claim = self.runner.begin_attempt(self.job)
+        for unit in units:
+            self.runner.execute_unit(self.job, self.claim, unit.unit_id)
+        self.run_root = self.runner.runs.resolve(str(self.claim["run_id"]))
+        self.attempt_root = self.run_root / str(self.claim["attempt_path"])
+        self.out = self.attempt_root / "out"
+        self.large = self.out / _SEALED_FILES[0]
+        self.digest = file_sha256(self.large)
+        assert self.receipt(write=True) == (self.digest, None)
+
+    def receipt(self, *, write: bool = False) -> tuple[str, Any] | None:
+        check = shard_receipts.ShardCheck(
+            self.run_root, self.large, shard_receipts.DIGEST, shard_receipts.DIGEST_VALIDATOR, self.digest)
+        if write:
+            check.record(shard_receipts._stamp(self.large.lstat()), self.digest, None)
+        return check.find()
+
+    def finish(self) -> str:
+        return str(self.runner.finalize_attempt(self.job, self.claim)["status"]["terminal_status"])
+
+    def writable_at_each_try(self) -> list[list[str]]:
+        return [json.loads(line) for line in self.tries_path.read_text(encoding="utf-8").splitlines()]
+
+    def assert_sealed(self) -> None:
+        assert not [path for path in (self.out, *self.out.rglob("*")) if path.stat().st_mode & 0o222]
+
+
+@pytest.mark.parametrize("degraded", [False, True])
+def test_the_first_finish_keeps_the_receipts_of_large_sealed_shards(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, degraded: bool,
+) -> None:
+    attempt = _ShardFinish(tmp_path, monkeypatch, last_unit_faults=degraded)
+
+    assert attempt.finish() == ("COMPLETED_WITH_GAPS" if degraded else "SUCCEEDED")
+
+    assert attempt.receipt() == (attempt.digest, None)
+    # Small shards and files of other kinds are made writable for the finish, as they always were.
+    assert attempt.writable_at_each_try() == [sorted({*_SEALED_FILES, *_WRITABLE_FILES} - {_SEALED_FILES[0]})]
+    attempt.assert_sealed()
+
+
+def _rewrite_everything(out: Path) -> None:
+    for name in (*_SEALED_FILES, *_WRITABLE_FILES):
+        with (out / name).open("r+b") as stream:
+            stream.write(stream.read(16))
+
+
+def test_a_repeat_after_a_finish_killed_while_sealing_can_rewrite_everything(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def killed_while_sealing(out: Path) -> None:
+        if not (tmp_path / "killed").exists():
+            (tmp_path / "killed").touch()
+            for name in _WRITABLE_FILES:
+                (out / name).chmod(0o444)
+            os.kill(os.getpid(), signal.SIGKILL)
+        _rewrite_everything(out)
+
+    attempt = _ShardFinish(tmp_path, monkeypatch, killed_while_sealing)
+
+    assert attempt.finish() == "SUCCEEDED"
+
+    assert attempt.writable_at_each_try()[1:] == [sorted((*_SEALED_FILES, *_WRITABLE_FILES))]
+    attempt.assert_sealed()
+
+
+def test_a_finish_after_a_failed_status_can_rewrite_everything(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    attempt = _ShardFinish(tmp_path, monkeypatch, _rewrite_everything)
+    attempt.runner.fail_attempt(attempt.job, attempt.claim, RuntimeError("fault"))
+
+    assert attempt.finish() == "SUCCEEDED"
+
+    assert attempt.writable_at_each_try() == [sorted((*_SEALED_FILES, *_WRITABLE_FILES))]
+    attempt.assert_sealed()
+
+
+def test_a_finalizer_that_updates_a_sealed_shard_succeeds_on_its_second_try(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def update(out: Path) -> None:
+        with closing(sqlite3.connect(out / _SEALED_FILES[0])) as database, database:
+            database.execute("INSERT INTO facts VALUES (x'00')")
+
+    attempt = _ShardFinish(tmp_path, monkeypatch, update)
+
+    assert attempt.finish() == "SUCCEEDED"
+
+    assert len(attempt.writable_at_each_try()) == 2
+    assert attempt.receipt() is None
+    attempt.assert_sealed()

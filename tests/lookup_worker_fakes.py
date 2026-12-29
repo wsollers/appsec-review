@@ -74,6 +74,11 @@ def threaded_core(run_root: Path, **options: Any) -> RetrievalCore:
     return open_retrieval_core(run_root, **options)
 
 
+def stuck_core(run_root: Path, **options: Any) -> RetrievalCore:
+    time.sleep(3600)
+    return open_retrieval_core(run_root, **options)
+
+
 def restless_core(run_root: Path, **options: Any) -> RetrievalCore:
     vars(sys.modules["__main__"]).update(IDLE_EXIT_S=0.1, EVENT_FLUSH_S=0.1)
     return open_retrieval_core(run_root, **options)

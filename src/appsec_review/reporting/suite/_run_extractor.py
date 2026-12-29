@@ -17,12 +17,14 @@ from pathlib import Path
 import re
 from typing import Any
 
+from appsec_review.reporting.revision_display import run_revision
 from appsec_review.reporting.suite._common import (
     connect_sqlite_ro,
     discover_peer_runs,
     iter_jsonl_ro,
     read_json_ro,
 )
+from appsec_review.storage import repository_root_of_run
 
 _MAX_INMEMORY_LOG_BYTES = 32 * 1024 * 1024
 
@@ -207,7 +209,7 @@ def _normalize_gap_reason(raw: str, *, code: str = "", unit_id: str = "") -> str
     return text[:200]
 
 
-def _extract_target_display(target_root: str | None, resolved_cfg: Mapping[str, Any]) -> tuple[str, str]:
+def _extract_target_repo(target_root: str | None, resolved_cfg: Mapping[str, Any]) -> str:
     repo = ""
     tgt = resolved_cfg.get("target") if isinstance(resolved_cfg.get("target"), Mapping) else {}
     for cand in (
@@ -225,18 +227,7 @@ def _extract_target_display(target_root: str | None, resolved_cfg: Mapping[str, 
         norm = str(target_root).replace("\\", "/").rstrip("/")
         parts = [p for p in norm.split("/") if p]
         repo = parts[-1] if parts else norm
-    commit = ""
-    for cand in (
-        tgt.get("sha"),
-        tgt.get("commit"),
-        tgt.get("commit_sha"),
-        tgt.get("target_sha"),
-        resolved_cfg.get("target_sha"),
-    ):
-        if isinstance(cand, str) and cand.strip():
-            commit = cand.strip()[:12]
-            break
-    return repo or "unknown-target", commit
+    return repo or "unknown-target"
 
 
 def _status_duration_s(st_map: Mapping[str, Any]) -> float | None:
@@ -519,18 +510,7 @@ def _extract_resolved_config_facts(
             target_root = cand.strip()
             break
 
-    target_sha: str | None = None
-    for cand in (
-        run_doc.get("target_sha"),
-        tgt.get("sha"),
-        tgt.get("commit"),
-        tgt.get("commit_sha"),
-        tgt.get("target_sha"),
-        resolved_cfg.get("target_sha"),
-    ):
-        if isinstance(cand, str) and cand.strip():
-            target_sha = cand.strip()
-            break
+    revision = run_revision(run_root, run_doc=run_doc, config=resolved_cfg)
 
     manifest_doc = read_json_ro(run_root / "data" / "configuration" / "manifest.json")
     manifest_map = manifest_doc if isinstance(manifest_doc, Mapping) else {}
@@ -619,7 +599,8 @@ def _extract_resolved_config_facts(
         "max_graph_jobs": dispatch_info["max_graph_jobs"],
         "profile": profile_name,
         "target_root": target_root,
-        "target_sha": target_sha,
+        "target_sha": revision.fingerprint,
+        "revision_fields": revision.report_fields(),
         "source_sha256": source_sha256,
         "created_at": created_at,
         "configured_models": configured_models,
@@ -2308,6 +2289,7 @@ def extract_single_run(
         "terminal_confirmed": terminal_confirmed,
         "target_root": cfg_facts["target_root"],
         "target_sha": cfg_facts["target_sha"],
+        **cfg_facts["revision_fields"],
         "profile": cfg_facts["profile"],
         "configured_models": cfg_facts["configured_models"],
         "source_sha256": cfg_facts["source_sha256"],
@@ -3183,6 +3165,21 @@ def _read_isr_bundle(
                 sa = sc.get("severity_assessment") if isinstance(sc.get("severity_assessment"), Mapping) else {}
                 scores_by_claim[cid] = {
                     "rating": sc.get("technical_severity") or sc.get("band"),
+                    "floor": sa.get("severity_floor"),
+                }
+        prom_scores_dir = out_dir / "independent_club_verification" / "promoted" / "scores"
+        if prom_scores_dir.is_dir():
+            for ps_file in sorted(prom_scores_dir.glob("score-*.json")):
+                ps_doc = read_json_ro(ps_file)
+                if not isinstance(ps_doc, Mapping):
+                    continue
+                cid = str(ps_doc.get("claim_id") or "").strip()
+                if not cid or cid in scores_by_claim:
+                    continue
+                ts_dim = ps_doc.get("technical_severity") if isinstance(ps_doc.get("technical_severity"), Mapping) else {}
+                sa = ps_doc.get("severity_assessment") if isinstance(ps_doc.get("severity_assessment"), Mapping) else {}
+                scores_by_claim[cid] = {
+                    "rating": ts_dim.get("rating") or (ps_doc.get("native") or {}).get("rating"),
                     "floor": sa.get("severity_floor"),
                 }
 
@@ -4510,10 +4507,12 @@ def extract_findings_bundle(
         )
 
         tech_sev_raw = isr.get("technical_severity")
-        severity = _norm_sev(
-            tech_sev_raw or hunt.get("severity") or sast.get("severity") or ver.get("severity"),
-            isr.get("lead_severities"),
-        )
+        if isr.get("finding_package_id"):
+            severity = _norm_sev(tech_sev_raw or isr.get("technical_severity_floor"))
+        else:
+            severity = _norm_sev(
+                tech_sev_raw or isr.get("technical_severity_floor") or hunt.get("severity") or sast.get("severity") or ver.get("severity"),
+            )
 
         raw_title = (
             hunt.get("topic")
@@ -4940,14 +4939,12 @@ def extract_findings_bundle(
         for fp, rows in sorted(file_map.items(), key=lambda kv: (-len(kv[1]), kv[0]))
     ]
 
-    target_repo, target_commit = _extract_target_display(cfg_facts["target_root"], cfg_map)
-    if not target_commit and cfg_facts["target_sha"]:
-        target_commit = cfg_facts["target_sha"][:12]
+    target_repo = _extract_target_repo(cfg_facts["target_root"], cfg_map)
 
     summary: dict[str, Any] = {
         "run_id": cfg_facts["run_id"],
         "target_repo": target_repo,
-        "target_commit": target_commit,
+        **cfg_facts["revision_fields"],
         "profile": cfg_facts["profile"] or "unknown",
         "total_unified_records": len(findings),
         "actionable_count": len(actionable),
@@ -5289,7 +5286,7 @@ def _load_run_source_texts_ro(
             if not cand_root.is_dir() and str(cfg_target_root).startswith("/opt/app/"):
                 rel_from_app = str(cfg_target_root).removeprefix("/opt/app/").strip("/")
                 for host_base in (
-                    run_root.resolve().parents[1],
+                    repository_root_of_run(run_root.resolve()),
                     Path(__file__).resolve().parents[4],
                 ):
                     alt = host_base.joinpath(*rel_from_app.split("/"))
@@ -5597,12 +5594,7 @@ def extract_lean_bundle(
     run_map = run_doc if isinstance(run_doc, Mapping) else {}
     cfg_facts = _extract_resolved_config_facts(root, cfg_map, run_map)
 
-    target_repo, target_commit = _extract_target_display(cfg_facts["target_root"], cfg_map)
-    if not target_commit and cfg_facts["target_sha"]:
-        target_commit = str(cfg_facts["target_sha"])[:12]
-    target_git_sha = str(run_map.get("target_git_sha") or "").strip()
-    if target_git_sha.lower() in {"", "none", "null", "unknown"}:
-        target_git_sha = ""
+    target_repo = _extract_target_repo(cfg_facts["target_root"], cfg_map)
 
     eff_findings_bundle = (
         findings_bundle
@@ -6923,8 +6915,8 @@ def extract_lean_bundle(
     lean_summary: dict[str, Any] = {
         "run_id": cfg_facts["run_id"],
         "target_repo": target_repo,
-        "target_commit": target_commit,
-        "target_git_sha": target_git_sha,
+        **cfg_facts["revision_fields"],
+        "target_git_sha": cfg_facts["revision_fields"]["target_commit"] or "",
         "target_sha": str(cfg_facts["target_sha"] or ""),
         "profile": cfg_facts["profile"] or "default",
         "toolchain": toolchain_val,

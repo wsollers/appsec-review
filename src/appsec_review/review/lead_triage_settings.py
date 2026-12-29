@@ -166,6 +166,9 @@ class TriageSettings:
             raise ValueError(f"{field}: {exc}") from exc
 
 
+CHECK_ADMITTED = ("none", "assessed", "all")
+
+
 @dataclass(frozen=True, slots=True)
 class FirstCheckSettings:
     """``settings.first_check``. Absent from a configuration means the first check is off.
@@ -187,6 +190,10 @@ class FirstCheckSettings:
 
     ``outage_fallback_model`` answers the remaining leads when the profile's model cannot be reached any more, with the
     profile's other values. Empty means none: the job stops then.
+
+    ``check_admitted`` names the leads that admission takes and that are checked first all the same: ``none``,
+    ``assessed`` (those taken only for their assessed severity, whose scanner reported a known, lower one) or ``all``
+    (every one but the KEV-listed). Their answer decides as it does for a left-out lead.
     """
 
     enabled: bool = False
@@ -199,11 +206,14 @@ class FirstCheckSettings:
     admit_true_but_harmless: bool = False
     admit_not_real: bool = False
     outage_fallback_model: str = ""
+    check_admitted: str = "none"
 
     def __post_init__(self) -> None:
         for name in ("enabled", "admit_undecided", "admit_true_but_harmless", "admit_not_real"):
             if not isinstance(getattr(self, name), bool):
                 raise ValueError(f"first_check.{name} must be a Boolean")
+        if self.check_admitted not in CHECK_ADMITTED:
+            raise ValueError(f"first_check.check_admitted must be one of {', '.join(CHECK_ADMITTED)}")
         for name, low, high in (("batch_size", 1, 100), ("max_function_lines", 1, 1_000),
                                 ("max_excerpt_lines", 1, 1_000), ("max_context_lines", 1, 4_000)):
             value = getattr(self, name)
@@ -264,5 +274,5 @@ class PreVettingSettings:
             raise ValueError(f"{field}: {exc}") from exc
 
 
-__all__ = ["ASSESSABLE", "FirstCheckSettings", "MAX_REASON", "PreVettingSettings", "RULE_BASES", "RULE_TABLE_VERSION", "TriageRule",
-           "TriageSettings", "scanner_key", "table_sha256"]
+__all__ = ["ASSESSABLE", "CHECK_ADMITTED", "FirstCheckSettings", "MAX_REASON", "PreVettingSettings", "RULE_BASES",
+           "RULE_TABLE_VERSION", "TriageRule", "TriageSettings", "scanner_key", "table_sha256"]

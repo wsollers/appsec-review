@@ -13,6 +13,7 @@ from pathlib import Path
 import re
 from typing import Any
 
+from appsec_review.retrieval.source_text import decode_source_text
 from appsec_review.storage import canonical_json
 from appsec_review.storage.shared import safe_path
 
@@ -28,14 +29,9 @@ _HASH = re.compile(r"[0-9a-f]{64}")
 _BINARY_PATH = re.compile(r"@binary/([0-9a-f]{64})/(0x[0-9a-f]{1,16})\.c")
 
 
-def source_lines(data: bytes, *, replace_invalid: bool = False) -> list[str]:
-    """The lines of a source file.
-
-    ``replace_invalid`` accepts text in another encoding and marks each unknown byte with U+FFFD. Binary data is
-    refused either way.
-    """
-    errors = "replace" if replace_invalid and b"\0" not in data else "strict"
-    return data.decode("utf-8", errors).splitlines()
+def source_lines(data: bytes) -> list[str]:
+    """The lines of a source file; ``SourceEncodingError`` for binary data."""
+    return decode_source_text(data).text.splitlines()
 
 
 def run_binding(run_root: Path) -> str:

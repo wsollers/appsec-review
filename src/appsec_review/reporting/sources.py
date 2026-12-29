@@ -52,6 +52,11 @@ class Ledger:
         return str(self.claims.get(claim_id, {}).get("state", "proposed"))
 
 
+def ledger_lines(path: Path) -> list[str]:
+    """One event per line. A model's text may hold U+2028, which ``str.splitlines`` would cut at."""
+    return path.read_text(encoding="utf-8").split("\n")
+
+
 class RunReader:
     def __init__(self, run_dir: Path) -> None:
         self.run_dir = Path(run_dir)
@@ -163,7 +168,7 @@ class RunReader:
         for shard in shards:
             ledger.shards += 1
             try:
-                lines = shard.read_text(encoding="utf-8").splitlines()
+                lines = ledger_lines(shard)
             except (OSError, ValueError) as exc:
                 self.gap(f"review ledger: {self.rel(shard)} is unreadable ({type(exc).__name__})")
                 continue
@@ -322,12 +327,15 @@ class RunReader:
     # -- review packages -----------------------------------------------------------------------
 
     def assembled_package(self, package_id: str) -> tuple[Path, dict[str, Any]] | None:
+        from appsec_review.review_packages import published_package_directories
+
         if not _SAFE_SEGMENT.match(package_id):
             return None
         for job_id in (PACKAGE_ASSEMBLY_JOB, JOB):
             for attempt_dir in self._job_attempt_dirs(job_id):
-                direct = attempt_dir / "out" / "assembled_review_packages" / "packages" / f"{package_id}.json"
-                candidates = [direct] if direct.is_file() else sorted(attempt_dir.glob(f"**/packages/{package_id}.json"))
+                published = [directory / f"{package_id}.json" for directory in published_package_directories(attempt_dir)]
+                candidates = [path for path in published if path.is_file()] or sorted(
+                    attempt_dir.glob(f"**/packages/{package_id}.json"))
                 for path in candidates:
                     value = self._merged_package(path, package_id)
                     if value is not None:

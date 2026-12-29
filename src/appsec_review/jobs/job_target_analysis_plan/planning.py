@@ -818,7 +818,7 @@ _INTERPRETED_SCOPE_LANGUAGES = frozenset({
     "python", "javascript", "typescript", "node", "ruby", "php",
     "perl", "shell", "powershell", "lua", "sql",
 })
-_SOURCE_ONLY_SCOPE_LIMIT = 50000
+_SOURCE_ONLY_SCOPE_LIMIT = 250000
 
 
 def _norm_scope_root(value: object) -> str:
@@ -1064,6 +1064,121 @@ def _component_paths(files: tuple[Mapping[str, Any], ...], components: tuple[Map
     return result
 
 
+def _json_size(value: Any) -> int:
+    return len(canonical_json(value)) - 1
+
+
+def _build_point_outline(point: Mapping[str, Any]) -> dict[str, Any]:
+    """Replace every nested list or object by its length; names, kinds and conditions stay."""
+    return {(f"{key}_count" if isinstance(item, (list, dict)) else key):
+            (len(item) if isinstance(item, (list, dict)) else item) for key, item in point.items()}
+
+
+def _reduced_build_unit(unit: Mapping[str, Any], steps: Sequence[tuple[str, int]]) -> dict[str, Any]:
+    """Return a copy of one summary unit without the detail ``steps`` name, and count that detail."""
+    value = dict(unit)
+    if not steps:
+        return value
+    detail = Counter(kind for kind, _ in steps)
+    if detail["embedded_build_units"] or detail["documents"]:
+        package = value["descriptor_package"] = dict(unit["descriptor_package"])
+        if detail["embedded_build_units"]:
+            del package["build_unit"]
+        if removed := {index for kind, index in steps if kind == "documents"}:
+            documents = package["documents"]
+            package["documents"] = [item for index, item in enumerate(documents) if index not in removed]
+            detail["document_bytes"] = sum(len(str(documents[index].get("content", "")).encode())
+                                           for index in removed)
+    if detail.pop("build_points", 0):
+        value["build_points"] = []
+        detail["build_points"] = len(unit["build_points"])
+        del detail["build_point_details"]
+    elif detail["build_point_details"]:
+        value["build_points"] = [_build_point_outline(point) for point in unit["build_points"]]
+        detail["build_point_details"] = len(unit["build_points"])
+    value["detail_omitted"] = {key: count for key, count in detail.items() if count}
+    return value
+
+
+def _build_unit_reductions(unit: Mapping[str, Any]) -> tuple[list[int], list[tuple[str, int]]]:
+    """Return one unit's reduction steps and its size after each prefix of them.
+
+    The descriptor package's embedded copy of the unit goes first because it repeats the unit. Then
+    the largest item goes first: one descriptor document, or the nested lists of all build points.
+    The outlined build points themselves go last.
+    """
+    package = unit.get("descriptor_package")
+    package = package if isinstance(package, Mapping) else {}
+    documents = package.get("documents") or []
+    points = unit.get("build_points") or []
+    size = _json_size(unit)
+    candidates = [(_json_size(item), "documents", index) for index, item in enumerate(documents)]
+    outlined = [_build_point_outline(point) for point in points]
+    if points and (saved := _json_size(points) - _json_size(outlined)) > 0:
+        candidates.append((saved, "build_point_details", 0))
+    candidates.sort(key=lambda item: (-item[0], item[1], item[2]))
+    steps, saved_bytes = [], []
+    if package.get("build_unit") is not None:
+        steps.append(("embedded_build_units", 0))
+        saved_bytes.append(_json_size(package["build_unit"]) + len('"build_unit":,'))
+    steps.extend((kind, index) for _, kind, index in candidates)
+    saved_bytes.extend(saved for saved, _, _ in candidates)
+    if points:
+        steps.append(("build_points", 0))
+        saved_bytes.append(_json_size(outlined) - 2)
+    # A separator per removed document and the exact count record are ignored here; the record is
+    # bounded by this reserve, so every size is an upper bound.
+    record = len(canonical_json({"detail_omitted": {
+        "embedded_build_units": 1, "documents": len(documents), "document_bytes": size,
+        "build_point_details": len(points), "build_points": len(points)}})) if steps else 0
+    sizes = [size]
+    for saved in saved_bytes:
+        size -= saved
+        sizes.append(size + record)
+    return sizes, steps
+
+
+def _reduce_build_unit_detail(summary: dict[str, Any], max_bytes: int) -> None:
+    """Shed bulky unit detail under one common per-unit ceiling, so small units stay whole."""
+    units = summary["build_units"]
+    plans = [_build_unit_reductions(unit) for unit in units]
+    if not any(len(sizes) > 1 for sizes, _ in plans):
+        return
+
+    def levels(ceiling: int) -> list[int]:
+        return [next((level for level, size in enumerate(sizes) if size <= ceiling),
+                     min(range(len(sizes)), key=sizes.__getitem__)) for sizes, _ in plans]
+
+    def total(chosen: Sequence[int]) -> int:
+        return sum(sizes[level] for (sizes, _), level in zip(plans, chosen))
+
+    def omitted(reduced: Sequence[Mapping[str, Any]]) -> dict[str, int]:
+        counts = Counter({"build_units": sum("detail_omitted" in unit for unit in reduced)})
+        for unit in reduced:
+            counts.update(unit.get("detail_omitted", {}))
+        return dict(counts)
+
+    # Reserve the widest counts, so the chosen ceiling never needs a second pass.
+    widest = {key: 10 ** 12 for key in ("build_units", "embedded_build_units", "documents",
+                                        "document_bytes", "build_point_details", "build_points")}
+    fixed = _json_size({**summary, "build_units": [], "bounds": {
+        **summary["bounds"], "truncated": False, "actual_bytes": max_bytes,
+        "build_unit_detail_omitted": widest}}) + 1 + max(0, len(units) - 1)
+    ceilings = sorted({size for sizes, _ in plans for size in sizes})
+    low, high = 0, len(ceilings) - 1
+    while low < high:
+        middle = (low + high + 1) // 2
+        if fixed + total(levels(ceilings[middle])) <= max_bytes:
+            low = middle
+        else:
+            high = middle - 1
+    reduced = [_reduced_build_unit(unit, steps[:level])
+               for unit, level, (_, steps) in zip(units, levels(ceilings[low]), plans)]
+    if counts := omitted(reduced):
+        summary["build_units"] = reduced
+        summary["bounds"].update(truncated=True, build_unit_detail_omitted=counts)
+
+
 def summarize_catalog(catalog: Mapping[str, Any], *, max_items: int, max_bytes: int,
                       sample_per_prefix: int) -> dict[str, Any]:
     files = tuple(sorted(catalog["files"], key=lambda item: str(item["path"])))
@@ -1122,6 +1237,9 @@ def summarize_catalog(catalog: Mapping[str, Any], *, max_items: int, max_bytes: 
         **({"subsumed_source_only_scopes": subsumed_source_scopes} if subsumed_source_scopes else {}),
     }
     summary["summary_sha256"] = "0" * 64
+    bounds = summary["bounds"]
+    omitted: dict[str, int] = {}
+
     def item_count() -> int:
         return (len(summary["language_counts"]) + len(summary["prefixes"]) +
                 sum(len(item["sample"]) for item in summary["prefixes"]) +
@@ -1129,44 +1247,38 @@ def summarize_catalog(catalog: Mapping[str, Any], *, max_items: int, max_bytes: 
                 len(summary["compile_databases"]) + len(summary["accepted_artifacts"]) +
                 len(summary["build_units"]) + len(summary["catalog_gaps"]))
 
-    def trim_illustration() -> bool:
-        for key in ("catalog_gaps", "accepted_artifacts", "recognized_build_files",
-                    "compile_databases", "components"):
-            if summary[key]:
-                summary[key].pop()
-                return True
-        for prefix in reversed(summary["prefixes"]):
-            if prefix["sample"]:
-                prefix["sample"].pop()
-                return True
-        if summary["prefixes"]:
-            summary["prefixes"].pop()
-            return True
-        if summary["language_counts"]:
-            summary["language_counts"].pop()
-            return True
-        return False
+    def trim_illustrations(*, items: int = 0, size: int = 0) -> bool:
+        """Drop whole illustrative records until the named excess is gone; count each one."""
+        removed_items = removed_bytes = 0
+        for name, records in (
+                *((key, summary[key]) for key in ("catalog_gaps", "accepted_artifacts",
+                                                  "recognized_build_files", "compile_databases", "components")),
+                *(("prefix_samples", prefix["sample"]) for prefix in reversed(summary["prefixes"])),
+                ("prefixes", summary["prefixes"]), ("language_counts", summary["language_counts"])):
+            while records and (removed_items < items or removed_bytes < size):
+                record = records.pop()
+                removed_items += 1
+                removed_bytes += _json_size(record) + bool(records) if size else 0
+                omitted[name] = omitted.get(name, 0) + 1
+        if removed_items:
+            bounds.update(truncated=True, omitted_records=omitted)
+        return removed_items >= items and removed_bytes >= size
 
-    while item_count() > max_items:
-        if not trim_illustration():
-            raise ValueError("summary item budget is too small for accepted build-unit identities")
-        summary["bounds"]["truncated"] = True
-    while True:
-        summary["bounds"]["items_emitted"] = item_count()
-        while summary["bounds"]["actual_bytes"] != len(canonical_json(summary)):
-            summary["bounds"]["actual_bytes"] = len(canonical_json(summary))
-        actual = summary["bounds"]["actual_bytes"]
-        if actual <= max_bytes:
-            break
-        if not trim_illustration():
-            for unit in reversed(summary["build_units"]):
-                documents = unit.get("descriptor_package", {}).get("documents", [])
-                if documents:
-                    documents.pop()
-                    break
-            else:
-                raise ValueError("summary byte budget is too small for required identity metadata")
-        summary["bounds"]["truncated"] = True
+    def settle_bytes() -> int:
+        bounds.update(items_emitted=item_count(), actual_bytes=0)
+        while bounds["actual_bytes"] != (actual := len(canonical_json(summary))):
+            bounds["actual_bytes"] = actual
+        return bounds["actual_bytes"]
+
+    if not trim_illustrations(items=item_count() - max_items):
+        raise ValueError("summary item budget is too small for accepted build-unit identities")
+    if (actual := settle_bytes()) > max_bytes:
+        # The accepted catalog retains every shed detail, so it goes before any identity record.
+        _reduce_build_unit_detail(summary, max_bytes)
+        while (actual := settle_bytes()) > max_bytes:
+            if not trim_illustrations(size=actual - max_bytes):
+                if settle_bytes() > max_bytes:
+                    raise ValueError("summary byte budget is too small for required identity metadata")
     hash_payload = dict(summary)
     hash_payload.pop("summary_sha256")
     summary["summary_sha256"] = hashlib.sha256(canonical_json(hash_payload)).hexdigest()
@@ -1224,8 +1336,18 @@ def changelog_priority(history: Mapping[str, Any] | None, hashes: Mapping[str, s
             "files": files}
 
 
+def _history_coverage_detail(history: Mapping[str, Any] | None) -> str | None:
+    """Name the inventoried files that accepted source history does not cover, with counts."""
+    if history is None or history.get("stale_reason") or not history.get("coverage"):
+        return None
+    return str(history["coverage"]["detail"])
+
+
 def history_priority(history: Mapping[str, Any] | None, catalog: Mapping[str, Any]) -> dict[str, Any]:
-    """Project accepted churn-led history ranks onto accepted catalog identities only."""
+    """Project accepted churn-led history ranks onto accepted catalog identities only.
+
+    ``reason`` also qualifies an available ranking that covers only part of the target.
+    """
     if history is None:
         return {"status": "UNAVAILABLE", "reason": "source history job is not in this graph",
                 "handoff_sha256": None, "history_identity": None, "ranking": None, "components": [], "files": [],
@@ -1240,6 +1362,7 @@ def history_priority(history: Mapping[str, Any] | None, catalog: Mapping[str, An
     status = "AVAILABLE" if ranking.get("files") or ranking.get("components") else "UNAVAILABLE"
     reason = None if status == "AVAILABLE" else str(history.get("sources", {}).get("git", {}).get("reason") or
                                                     "no ranked history")
+    reason = "; ".join(part for part in (reason, _history_coverage_detail(history)) if part) or None
     return {
         "status": status, "reason": reason, "handoff_sha256": history.get("handoff_sha256"),
         "history_identity": history.get("history_identity"), "ranking": ranking.get("identity"),
@@ -1312,6 +1435,8 @@ def deterministic_plan(catalog: Mapping[str, Any], summary: Mapping[str, Any],
         gaps.append("build topology: no recognized build system in the accepted catalog")
     if not compile_databases:
         gaps.append("build topology: no accepted compile database; compiled-unit coverage is unavailable")
+    if detail := _history_coverage_detail(history):
+        gaps.append(f"source history: {detail}")
     gaps.append("build topology: logical descriptor targets do not establish compiled link outputs without accepted build artifacts")
     generated = [{"path": item.get("path"), "status": "excluded", "reason": item.get("reason")}
                  for item in catalog.get("gaps", ()) if isinstance(item, Mapping) and
@@ -1761,6 +1886,79 @@ def _fit_feedback_remediation_request(request, req_byte_cap: int):
     return best
 
 
+_PROMPT_SHRINK_ATTEMPTS = 3
+
+
+def _fit_feedback_summary(request, max_bytes: int, inventory: Mapping[str, Mapping[str, Any]]):
+    """Return ``request`` with build-unit detail shed until its sanitized bytes fit ``max_bytes``.
+
+    Only the model's copy shrinks. Each shed document is offered back in ``evidence_inventory``, so the
+    model can still ask for it by identity. The result may exceed the bound when the unit identities
+    alone do; the caller checks.
+    """
+    from dataclasses import replace
+
+    def size(summary: Mapping[str, Any]) -> int:
+        return len(prepare_feedback_request(replace(request, summary=summary))[1])
+
+    original = {**request.summary, "bounds": dict(request.summary.get("bounds") or {})}
+    units = list(original.get("build_units") or ())
+    offered = list(original.get("evidence_inventory") or ())
+    hidden = int(original.get("evidence_inventory_omitted") or 0)
+    if size(request.summary) <= max_bytes or not units:
+        return request
+
+    def shed(summary_bytes: int) -> dict[str, Any]:
+        summary = {**original, "build_units": units, "bounds": dict(original["bounds"])}
+        _reduce_build_unit_detail(summary, summary_bytes)
+        returned, reduced_units = [], []
+        for before, after in zip(units, summary["build_units"]):
+            earlier = before.get("detail_omitted")
+            if earlier and after.get("detail_omitted") != earlier:
+                counts = Counter(earlier)
+                counts.update(after["detail_omitted"])
+                if counts["build_points"]:
+                    counts.pop("build_point_details", None)
+                after = {**after, "detail_omitted": dict(counts)}
+            reduced_units.append(after)
+            kept = {item["path"] for item in after.get("descriptor_package", {}).get("documents", ())}
+            returned.extend(item["path"] for item in before.get("descriptor_package", {}).get("documents", ())
+                            if item["path"] not in kept)
+        summary["build_units"] = reduced_units
+        if any("detail_omitted" in unit for unit in reduced_units):
+            totals = Counter({"build_units": sum("detail_omitted" in unit for unit in reduced_units)})
+            for unit in reduced_units:
+                totals.update(unit.get("detail_omitted", {}))
+            summary["bounds"]["build_unit_detail_omitted"] = dict(totals)
+        listed = {item["path"] for item in offered}
+        summary["evidence_inventory"] = [
+            *({key: inventory[path][key] for key in ("path", "sha256", "size_bytes")}
+              for path in sorted(set(returned) - listed) if path in inventory), *offered]
+        return summary
+
+    # Sanitizing and the returned inventory entries change the size, so aim again at the measured excess.
+    target = _json_size(original) - (size(original) - max_bytes)
+    summary = shed(target)
+    for _ in range(4):
+        excess = size(summary) - max_bytes
+        if excess <= 0:
+            break
+        target -= excess
+        summary = shed(target)
+    entries = summary["evidence_inventory"]
+    if size(summary) > max_bytes and entries:
+        low, high = 0, len(entries) - 1
+        while low < high:
+            middle = (low + high + 1) // 2
+            if size({**summary, "evidence_inventory": entries[:middle]}) <= max_bytes:
+                low = middle
+            else:
+                high = middle - 1
+        summary["evidence_inventory"] = entries[:low]
+        summary["evidence_inventory_omitted"] = hidden + len(entries) - low
+    return replace(request, summary=summary)
+
+
 def _feedback_inventory(request, catalog):
     """Source inventory bounded by selected unit roots and their exact accepted descriptors."""
     units = [unit for unit in catalog.get("build_units", ())
@@ -1997,6 +2195,18 @@ def bounded_feedback(infer, request, *, catalog, limits, read_document, cache_ro
     rem_used = 0
     last_fault_cause: str | None = None
     exhausted_logged = False
+    prompt_shrinks = 0
+
+    def shrink_request(max_bytes: int) -> bool:
+        nonlocal current, request
+        fitted = _fit_feedback_summary(current, max_bytes, inventory)
+        if len(prepare_feedback_request(fitted)[1]) >= len(prepare_feedback_request(current)[1]):
+            return False
+        current = fitted
+        # Evidence rounds rebuild from `request`, so it keeps the same reduction.
+        request = replace(request, summary={name: value for name, value in fitted.summary.items()
+                                            if name != "evidence"})
+        return True
 
     def _planning_role_id(raw_role: str) -> str:
         cleaned = str(raw_role or "").strip()
@@ -2085,7 +2295,12 @@ def bounded_feedback(infer, request, *, catalog, limits, read_document, cache_ro
             errors.append("internal_feedback_deadline")
             break
         current, request_bytes = prepare_feedback_request(current)
-        if len(request_bytes) > min(limits.max_request_bytes, current.max_input_tokens * 4):
+        byte_cap = min(limits.max_request_bytes, current.max_input_tokens * 4)
+        if len(request_bytes) > byte_cap and (rounds or len(current.allowed_build_units) == 1):
+            # The caller splits larger groups. Build scripts tokenize densely, so assume 3 bytes a token here.
+            shrink_request(min(byte_cap, current.max_input_tokens * 3))
+            current, request_bytes = prepare_feedback_request(current)
+        if len(request_bytes) > byte_cap:
             errors.append("feedback_request_byte_bound")
             break
         calls += 1
@@ -2112,6 +2327,23 @@ def bounded_feedback(infer, request, *, catalog, limits, read_document, cache_ro
                 errors = ["model_output_invalid", *[r for r in diag.fault_reasons if r != "model_output_invalid"]][:20]
                 if not remediate_output(diag, errors):
                     break
+                continue
+            if (isinstance(exc, ExecutionLimit) and exc.code == "model_token_cap"
+                    and getattr(exc, "dimension", "input") == "input"):
+                tokens, cap = getattr(exc, "tokens", None), getattr(exc, "cap", None)
+                if tokens and cap:
+                    errors = [f"model_token_cap: prompt used {tokens} of {cap} input tokens"]
+                ratio = min(0.9, cap / tokens * 0.9) if tokens and cap else 0.6
+                if (prompt_shrinks >= _PROMPT_SHRINK_ATTEMPTS or safety.active()
+                        or not shrink_request(int(len(request_bytes) * ratio))):
+                    break
+                prompt_shrinks += 1
+                used = engine.calls - engine.fallback_calls
+                if used >= engine.max_calls - engine.fallback_calls:
+                    engine.extend_for_remediation(
+                        extra_calls=1, extra_timeout_seconds=call_timeout_seconds if used >= limits.max_calls else 0.0)
+                call_limit = max(call_limit, used + 1)
+                current = replace(current, repair_errors=(), prior_response=None, remediation_attempt=0)
                 continue
             if not repair_allowed(exc):
                 break

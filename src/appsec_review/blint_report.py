@@ -26,6 +26,8 @@ FINDINGS_FILE = "findings.json"
 REVIEWS_FILE = "reviews.json"
 METADATA_SUFFIX = "-metadata.json"
 MAX_REPORT_BYTES = 64 * 1024 * 1024
+# Per-binary metadata carries exception and symbol tables, about 70 MB for a large game executable.
+MAX_METADATA_BYTES = 128 * 1024 * 1024
 MAX_ITEMS = 20_000
 # Hardening facts kept from each per-binary metadata file (the rest — strings, symbols — is large).
 _DIRECT_METADATA_FIELDS = (
@@ -122,7 +124,11 @@ def _items(document: Any, key: str) -> tuple[list[dict[str, Any]], bool, int]:
 
 
 def assemble(reports_dir: Path) -> dict[str, Any]:
-    """Read a blint ``--reports`` directory; malformed JSON raises (a parse gap, never 'clean')."""
+    """Read a blint ``--reports`` directory; malformed JSON raises (a parse gap, never 'clean').
+
+    A metadata file over ``MAX_METADATA_BYTES`` is listed in ``skipped_metadata`` and the other
+    binaries and all findings are kept.
+    """
     findings_path, reviews_path = reports_dir / FINDINGS_FILE, reports_dir / REVIEWS_FILE
     finding_items, finding_truncated, finding_total = (
         _items(_load(findings_path), "findings") if findings_path.is_file() else ([], False, 0))
@@ -134,15 +140,21 @@ def assemble(reports_dir: Path) -> dict[str, Any]:
     reviews = [{key: item.get(key) for key in ("id", "title", "severity", "filename", "exe_name")
                 if key in item}
                for item in review_items]
-    analyzed = []
+    analyzed: list[dict[str, Any]] = []
+    skipped: list[dict[str, Any]] = []
     metadata_paths = sorted(reports_dir.glob("*" + METADATA_SUFFIX))
     for path in metadata_paths[:MAX_ITEMS]:
-        document = _load(path)
+        size = path.stat().st_size
+        if size > MAX_METADATA_BYTES:
+            skipped.append({"report": path.name, "size_bytes": size})
+            continue
+        document = json.loads(path.read_text(encoding="utf-8"))
         if not isinstance(document, Mapping):
             raise ValueError(f"blint metadata report is malformed: {path.name}")
         analyzed.append(_assemble_metadata(path.name, document))
     return {"schema": SCHEMA, "findings": findings, "finding_count": len(findings),
             "reviews": reviews, "analyzed": analyzed, "analyzed_count": len(analyzed),
+            "skipped_metadata": skipped,
             "truncated": finding_truncated or review_truncated or len(metadata_paths) > MAX_ITEMS,
             "reported_counts": {"findings": finding_total, "reviews": review_total,
                                 "analyzed": len(metadata_paths)}}

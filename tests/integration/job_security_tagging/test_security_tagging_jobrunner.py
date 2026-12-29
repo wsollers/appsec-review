@@ -59,7 +59,8 @@ def test_job_tags_accepted_indexes_and_publishes_queryable_shards(tmp_path: Path
     scope = json.loads((run_root / outcome["result"]["outputs"]["scope.resolve_inputs"]["artifact"]["path"])
                        .read_text(encoding="utf-8"))
     assert scope["schema"] == SCOPE_SCHEMA and scope["ownership_rules"] == ownership_rules()
-    assert scope["component_topology_sha256"] == component_topology_sha256(scope["components"], ownership_rules())
+    assert scope["component_topology_sha256"] == component_topology_sha256(
+        scope["components"], ownership_rules(), scope["project_sources"])
     assert {record["subject"]["component_ownership"] for record in records} >= {"owned", "not_applicable"}
 
     pointer = json.loads((run_root / "data" / "indices" / "accepted.json").read_text(encoding="utf-8"))
@@ -72,10 +73,9 @@ def test_job_tags_accepted_indexes_and_publishes_queryable_shards(tmp_path: Path
     auth = by_tag["role:auth"]
     assert {record["basis"] for record in auth} == {"declared", "derived"}
     assert any(record["evidence"][0]["rule"] == "lex-py-auth-import" for record in auth)
-    library = by_tag["target:library"][0]
-    assert library["basis"] == "derived" and library["evidence"][0]["rests_on_absence"] is True
-
     handoff = outcome["result"]["outputs"]["publication.publish_handoff"]
+    assert not any(tag.startswith("target:") for tag in by_tag)
+    assert any("target_class_unresolved" in gap for gap in handoff["gaps"])
     assert handoff["security_findings"] == [] and handoff["gaps"]
     cloud = json.loads((run_root / outcome["result"]["outputs"]["publication.publish_tag_cloud"]["artifact"]["path"])
                        .read_text(encoding="utf-8"))

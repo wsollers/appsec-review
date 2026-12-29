@@ -21,18 +21,18 @@ from tests.unit.job_debug_symbol_indexing.support import (
 def published(tmp_path, monkeypatch, target, *, transform=lambda result: result):
     context = job_context(tmp_path, target=target)
     binary, debug, output = (("tiny.elf", None, "tiny.dwarf.txt") if target == "clang"
-                             else ("tiny.exe", "tiny.pdb", "tiny.pdb.yaml"))
+                             else ("tiny.exe", "tiny.pdb", "tiny.pdb"))
     items = [artifact(context.run_root, binary, (FIXTURES / binary).read_bytes())]
     if debug:
         items.append(artifact(context.run_root, debug, (FIXTURES / debug).read_bytes(), "debug-information"))
     source = source_shard(context.run_root, (FIXTURES / "tiny.c").read_bytes(),
                           path="tests/fixtures/debug_symbols/tiny.c")
     upstream = manifest(context.run_root, [catalog_shard(context.run_root, items), source])
-    tool_settings = settings(tmp_path, "llvm_dwarfdump" if target == "clang" else "llvm_pdbutil")
+    tool_settings = settings(tmp_path, "llvm_dwarfdump" if target == "clang" else "native_pdb")
 
     def reader(binary, debug_file, *, target, settings):
         return transform(extract_symbols(binary, debug_file, target=target, settings=tool_settings,
-                                         runner=fixture_runner(output)))
+                                         runner=fixture_runner(output, tmp_path)))
 
     job = build_job(extractor=reader)
     outputs = {"decide.target": decide(monkeypatch, job, context, accepted_inputs(items, upstream))}

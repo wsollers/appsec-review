@@ -20,7 +20,8 @@ fact's ``graph-cross-check/1`` block; the block's state is the most doubtful of 
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from bisect import bisect_right
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -28,7 +29,7 @@ from appsec_review.graph.contract import (
     AUTHORITY, CROSS_CHECK_RULE, GRAPH_FACT_SCHEMA, Coverage, CrossCheckState, Dispatch, Family, GraphFact,
     Producer, admissibility, fact_identity,
 )
-from appsec_review.graph.crosscheck import CrossCheckResult, _relations_unique
+from appsec_review.graph.crosscheck import CrossCheckResult, ShardRows, _relations_unique, select_rows
 from appsec_review.indexing.store import ShardSet
 from appsec_review.retrieval.model import EntityKind, RelationKind, RelationRecord, SourceLocation
 
@@ -38,6 +39,7 @@ METHOD_CALL = "svf-indirect-call-in-span"
 METHOD_ALIAS = "svf-points-to-intersection"
 SVF_KINDS = (EntityKind.POINTS_TO_SET.value, EntityKind.INDIRECT_CALL_TARGETS.value)
 _DYNAMIC = frozenset({Dispatch.FUNCTION_POINTER_RESOLVED.value, Dispatch.VIRTUAL_RESOLVED.value})
+_CHECKED_DISPATCH = _DYNAMIC | {Dispatch.UNRESOLVED_INDIRECT.value}
 _RANK = {CrossCheckState.DISAGREE: 0, CrossCheckState.PARTIAL: 1, CrossCheckState.AGREE: 2,
          CrossCheckState.NOT_COVERED: 3}
 _SINK_ROLES = {"memory_write": ("store", "call_arg"), "memory_read": ("load", "call_arg"),
@@ -75,7 +77,7 @@ class SvfShard:
     index: str
     shard_id: str
     sha256: str
-    entities: tuple[Mapping[str, Any], ...] = ()
+    entities: Iterable[Mapping[str, Any]] = ()
 
     @property
     def upstream(self) -> dict[str, str]:
@@ -84,7 +86,7 @@ class SvfShard:
 
 def read_svf(shard_set: ShardSet, shard: Mapping[str, Any]) -> SvfShard:
     return SvfShard(str(shard["name"]), str(shard.get("shard_id", "default")), str(shard["sha256"]),
-                    tuple(shard_set.entities([shard], kinds=SVF_KINDS)))
+                    ShardRows(shard_set, shard, SVF_KINDS))
 
 
 @dataclass(frozen=True, slots=True)
@@ -106,16 +108,59 @@ class _Row:
         return bool(self.payload.get("complete")) and bool(self.payload.get("module_closed_world"))
 
 
-def _rows(shards: Sequence[SvfShard]) -> list[_Row]:
-    rows = []
+class _Spans:
+    """Whether a path's line/column point lies in any of some spans (the :func:`_inside` rule)."""
+
+    def __init__(self, spans: Iterable[tuple[str, int, int, int, int]]):
+        by_path: dict[str, list[tuple[tuple[int, int], tuple[int, int]]]] = {}
+        for path, start_line, start_column, end_line, end_column in set(spans):
+            by_path.setdefault(path, []).append(((start_line, start_column), (end_line, end_column)))
+        self.paths: dict[str, tuple[list[tuple[int, int]], list[tuple[int, int]]]] = {}
+        for path, items in by_path.items():
+            items.sort()
+            furthest = [items[0][1]]
+            for _, end in items[1:]:
+                furthest.append(max(furthest[-1], end))
+            self.paths[path] = ([start for start, _ in items], furthest)
+
+    def __contains__(self, point: tuple[str, int, int]) -> bool:
+        starts, furthest = self.paths.get(point[0], ((), ()))
+        index = bisect_right(starts, point[1:])
+        return index > 0 and furthest[index - 1] >= point[1:]
+
+
+def _rows(shards: Sequence[SvfShard], spans: Iterable[tuple[str, int, int, int, int]]) -> dict[str, list[_Row]]:
+    """The located rows inside any of ``spans``, by path and in identity order; no other row is held."""
+    wanted = _Spans(spans)
+
+    def keep(location: Mapping[str, Any]) -> bool:
+        return (not location.get("ambiguous") and bool(location.get("path"))
+                and (str(location["path"]), int(location["start_line"]), int(location["start_column"])) in wanted)
+
+    rows: dict[str, list[_Row]] = {}
     for shard in shards:
-        for entity in shard.entities:
+        for entity in select_rows(shard.entities, paths=wanted.paths, keep=keep):
             location = entity.get("location") or {}
-            if not location or location.get("ambiguous") or not location.get("path"):
-                continue
-            rows.append(_Row(str(entity["identity"]), str(entity["kind"]), entity.get("payload") or {},
-                             str(location["path"]), int(location["start_line"]), int(location["start_column"]), shard))
-    return sorted(rows, key=lambda row: row.identity)
+            if location and keep(location):
+                rows.setdefault(str(location["path"]), []).append(
+                    _Row(str(entity["identity"]), str(entity["kind"]), entity.get("payload") or {},
+                         str(location["path"]), int(location["start_line"]), int(location["start_column"]), shard))
+    for members in rows.values():
+        members.sort(key=lambda row: row.identity)
+    return rows
+
+
+def _compared_spans(facts: Iterable[GraphFact], by_id: Mapping[str, GraphFact]) -> Iterable[
+        tuple[str, int, int, int, int]]:
+    """Every span :func:`_call_verdict` or :func:`_guard_verdict` can look rows up in."""
+    for fact in facts:
+        locations: tuple[SourceLocation | None, ...] = ()
+        if fact.family is Family.CALL_SITE and fact.payload["result"]["callee"]["dispatch"] in _CHECKED_DISPATCH:
+            locations = (fact.location,)
+        elif fact.family is Family.GUARD_FACT:
+            sink = by_id.get(str(fact.payload["result"]["sink"]["sink_site"]))
+            locations = (fact.location, sink.location if sink is not None else None)
+        yield from (span for span in map(_span, locations) if span is not None)
 
 
 def _span(location: SourceLocation | Mapping[str, Any] | None) -> tuple[str, int, int, int, int] | None:
@@ -156,13 +201,14 @@ class _Verdict:
     contradicting: tuple[_Row, ...] = ()
 
 
-def _call_verdict(fact: GraphFact, rows: Sequence[_Row]) -> tuple[_Verdict | None, list[dict[str, str]]]:
+def _call_verdict(fact: GraphFact, rows: Mapping[str, Sequence[_Row]]) -> tuple[_Verdict | None, list[dict[str, str]]]:
     """Returns the verdict and, for an unresolved CodeQL call, SVF's target names."""
     span = _span(fact.location)
     callee = fact.payload["result"]["callee"]
     if span is None:
         return None, []
-    matched = [row for row in rows if row.kind == EntityKind.INDIRECT_CALL_TARGETS.value and _inside(row, span)]
+    matched = [row for row in rows.get(span[0], ())
+               if row.kind == EntityKind.INDIRECT_CALL_TARGETS.value and _inside(row, span)]
     if not matched:
         return None, []
     targets: dict[str, dict[str, str]] = {}
@@ -208,7 +254,7 @@ def _alias(compare: Sequence[_Row], sink: Sequence[_Row]) -> str:
     return NO_ALIAS if all(row.complete for row in [*compare, *sink]) else UNKNOWN
 
 
-def _guard_verdict(fact: GraphFact, sink: GraphFact | None, rows: Sequence[_Row]) -> _Verdict | None:
+def _guard_verdict(fact: GraphFact, sink: GraphFact | None, rows: Mapping[str, Sequence[_Row]]) -> _Verdict | None:
     result = fact.payload["result"]
     condition = _span(fact.location) if result.get("condition") else None
     if sink is None or condition is None or sink.location is None:
@@ -221,9 +267,10 @@ def _guard_verdict(fact: GraphFact, sink: GraphFact | None, rows: Sequence[_Row]
     if roles is None:
         return None
     argument = sink_result.get("argument_index")
-    compares = [row for row in rows if row.kind == EntityKind.POINTS_TO_SET.value
+    compares = [row for row in rows.get(condition[0], ()) if row.kind == EntityKind.POINTS_TO_SET.value
                 and row.payload.get("role") == "compare" and _inside(row, condition)]
-    operands = [row for row in rows if row.kind == EntityKind.POINTS_TO_SET.value and _inside(row, sink_span)
+    operands = [row for row in rows.get(sink_span[0], ())
+                if row.kind == EntityKind.POINTS_TO_SET.value and _inside(row, sink_span)
                 and row.payload.get("role") in roles
                 and (row.payload.get("role") != "call_arg" or row.payload.get("operand") == argument)]
     if not compares or not operands:
@@ -318,8 +365,8 @@ def svf_cross_check(facts: Sequence[GraphFact], shards: Sequence[SvfShard], *, t
     if not shards:
         return CrossCheckResult(tuple(facts), (), {"rule": SVF_RULE, "states": {}, "secondary_only": 0,
                                                    "shards": []})
-    rows = _rows(shards)
     by_id = {fact.identity.value: fact for fact in facts}
+    rows = _rows(shards, _compared_spans(facts, by_id))
     updated: list[GraphFact] = []
     new_facts: dict[str, GraphFact] = {}
     relations: list[RelationRecord] = []
@@ -327,8 +374,7 @@ def svf_cross_check(facts: Sequence[GraphFact], shards: Sequence[SvfShard], *, t
     for fact in sorted(facts, key=lambda item: item.identity.value):
         verdict: _Verdict | None = None
         targets: list[dict[str, str]] = []
-        if fact.family is Family.CALL_SITE and fact.payload["result"]["callee"]["dispatch"] in (
-                _DYNAMIC | {Dispatch.UNRESOLVED_INDIRECT.value}):
+        if fact.family is Family.CALL_SITE and fact.payload["result"]["callee"]["dispatch"] in _CHECKED_DISPATCH:
             verdict, targets = _call_verdict(fact, rows)
         elif fact.family is Family.GUARD_FACT:
             verdict = _guard_verdict(fact, by_id.get(str(fact.payload["result"]["sink"]["sink_site"])), rows)

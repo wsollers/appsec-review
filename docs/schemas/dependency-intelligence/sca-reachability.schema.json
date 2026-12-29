@@ -79,6 +79,10 @@
             "type": "array",
             "items": { "type": "string", "minLength": 1 }
           },
+          "aliases": {
+            "type": "array",
+            "items": { "type": "string", "minLength": 1 }
+          },
           "package_name": {
             "type": "string",
             "minLength": 1

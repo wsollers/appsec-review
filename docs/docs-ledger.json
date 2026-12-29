@@ -220,14 +220,6 @@
       "decision_record": false,
       "disposition": "keep",
       "kind": "operations",
-      "path": "containers/tools/esbmc/README.md",
-      "reason": "Reusable ESBMC tooling image: contents, build, isolation and limits.",
-      "subsystem": "images and deployment"
-    },
-    {
-      "decision_record": false,
-      "disposition": "keep",
-      "kind": "operations",
       "path": "containers/tools/exe-viewer/README.md",
       "reason": "Pinned exe-viewer headless binary dissection and code-flow graph container documentation.",
       "subsystem": "images and deployment"
@@ -300,14 +292,6 @@
       "decision_record": false,
       "disposition": "keep",
       "kind": "operations",
-      "path": "containers/tools/klee/README.md",
-      "reason": "Reusable KLEE tooling image: contents, build, isolation and limits. No job uses it.",
-      "subsystem": "images and deployment"
-    },
-    {
-      "decision_record": false,
-      "disposition": "keep",
-      "kind": "operations",
       "path": "containers/tools/lean/README.md",
       "reason": "Offline tool-lean container recipe, pre-compiled Lean/Mathlib cache, and 2-CPU/4-GiB runtime limits.",
       "subsystem": "images and deployment"
@@ -318,14 +302,6 @@
       "kind": "operations",
       "path": "containers/tools/mobsfscan/README.md",
       "reason": "Retain the source-reconciled current documentation at the docs/docs-sync.json boundary; historical decisions and validation limits remain unchanged.",
-      "subsystem": "images and deployment"
-    },
-    {
-      "decision_record": false,
-      "disposition": "keep",
-      "kind": "operations",
-      "path": "containers/tools/native-cpp-packages/README.md",
-      "reason": "Image with library packages for configuring C++ projects the review did not build: packages, setting, build and limits.",
       "subsystem": "images and deployment"
     },
     {
@@ -617,14 +593,6 @@
       "subsystem": "code intelligence"
     },
     {
-      "decision_record": false,
-      "disposition": "keep",
-      "kind": "architecture",
-      "path": "docs/architecture/ddnet-udp-components.md",
-      "reason": "Components, contracts and modeling limits of the DDNet UDP stack for generated Lean models.",
-      "subsystem": "scanners and evidence collection"
-    },
-    {
       "decision_record": true,
       "disposition": "keep",
       "kind": "architecture",
@@ -687,14 +655,6 @@
       "path": "docs/architecture/engineering-security-signals.md",
       "reason": "Retain the source-reconciled current documentation at the docs/docs-sync.json boundary; historical decisions and validation limits remain unchanged.",
       "subsystem": "scanners and evidence collection"
-    },
-    {
-      "decision_record": true,
-      "disposition": "keep",
-      "kind": "architecture",
-      "path": "docs/architecture/esbmc-bounded-analysis.md",
-      "reason": "Document the ESBMC harness, judgments, limits of a pass and evidence rules.",
-      "subsystem": "code intelligence"
     },
     {
       "decision_record": true,
@@ -814,6 +774,14 @@
       "kind": "architecture",
       "path": "docs/architecture/lean-formalization-verification.md",
       "reason": "Lean 4 baseline formalization verification, forked finding verification, epistemic verdicts, and 3-layer fault barrier.",
+      "subsystem": "scanners and evidence collection"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "architecture",
+      "path": "docs/architecture/library-reachability.md",
+      "reason": "Canonical design for the known vulnerabilities of bundled libraries: inventory, linkage, reverse call trees and status.",
       "subsystem": "scanners and evidence collection"
     },
     {
@@ -1597,7 +1565,7 @@
       "disposition": "generated",
       "kind": "generated",
       "path": "docs/jobs/markdown/job_lean_finding_verification.md",
-      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Markdown) for job_cbmc_analysis produced by scripts/generate-job-dossiers.py.",
+      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Markdown) for job_lean_finding_verification produced by scripts/generate-job-dossiers.py.",
       "subsystem": "review inference and guidance"
     },
     {
@@ -1605,15 +1573,7 @@
       "disposition": "generated",
       "kind": "generated",
       "path": "docs/jobs/markdown/job_lean_formalization.md",
-      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Markdown) for job_cbmc_analysis produced by scripts/generate-job-dossiers.py.",
-      "subsystem": "scanners and evidence collection"
-    },
-    {
-      "decision_record": false,
-      "disposition": "generated",
-      "kind": "generated",
-      "path": "docs/jobs/markdown/job_lean_history.md",
-      "reason": "Generated job_lean_history dataflow dossier from scripts/generate-job-dossiers.py.",
+      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Markdown) for job_lean_formalization produced by scripts/generate-job-dossiers.py.",
       "subsystem": "scanners and evidence collection"
     },
     {
@@ -1692,6 +1652,14 @@
       "decision_record": false,
       "disposition": "generated",
       "kind": "generated",
+      "path": "docs/jobs/markdown/job_results_repository_push.md",
+      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Markdown) for job_results_repository_push produced by scripts/generate-job-dossiers.py.",
+      "subsystem": "reporting and metrics"
+    },
+    {
+      "decision_record": false,
+      "disposition": "generated",
+      "kind": "generated",
       "path": "docs/jobs/markdown/job_review_data_indexing.md",
       "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Markdown) for job_review_data_indexing produced by scripts/generate-job-dossiers.py.",
       "subsystem": "runtime interchange"
@@ -1743,6 +1711,14 @@
       "path": "docs/jobs/markdown/job_source_history_analysis.md",
       "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Markdown) for job_source_history_analysis produced by scripts/generate-job-dossiers.py.",
       "subsystem": "scanners and evidence collection"
+    },
+    {
+      "decision_record": false,
+      "disposition": "generated",
+      "kind": "generated",
+      "path": "docs/jobs/markdown/job_source_only_judgment.md",
+      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Markdown) for job_source_only_judgment produced by scripts/generate-job-dossiers.py.",
+      "subsystem": "review inference and guidance"
     },
     {
       "decision_record": false,
@@ -2029,7 +2005,7 @@
       "disposition": "generated",
       "kind": "generated",
       "path": "docs/jobs/pdf/job_lean_finding_verification.pdf",
-      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Letter Landscape PDF) for job_cbmc_analysis produced by scripts/generate-job-dossiers.py.",
+      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Letter Landscape PDF) for job_lean_finding_verification produced by scripts/generate-job-dossiers.py.",
       "subsystem": "review inference and guidance"
     },
     {
@@ -2037,15 +2013,7 @@
       "disposition": "generated",
       "kind": "generated",
       "path": "docs/jobs/pdf/job_lean_formalization.pdf",
-      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Letter Landscape PDF) for job_cbmc_analysis produced by scripts/generate-job-dossiers.py.",
-      "subsystem": "scanners and evidence collection"
-    },
-    {
-      "decision_record": false,
-      "disposition": "generated",
-      "kind": "generated",
-      "path": "docs/jobs/pdf/job_lean_history.pdf",
-      "reason": "Offline Letter Landscape rendering of the Lean history dossier and generated Lean flow using tool-report-latex.",
+      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Letter Landscape PDF) for job_lean_formalization produced by scripts/generate-job-dossiers.py.",
       "subsystem": "scanners and evidence collection"
     },
     {
@@ -2364,6 +2332,14 @@
       "decision_record": false,
       "disposition": "keep",
       "kind": "operations",
+      "path": "docs/operations/codeql-rule-triage.md",
+      "reason": "Record which CodeQL rules a review runs: the minimum severity level and the curated list of rules left out by name.",
+      "subsystem": "code intelligence"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "operations",
       "path": "docs/operations/cpp-compiled-analysis.md",
       "reason": "Retain the source-reconciled current documentation at the docs/docs-sync.json boundary; historical decisions and validation limits remain unchanged.",
       "subsystem": "code intelligence"
@@ -2644,14 +2620,6 @@
       "decision_record": false,
       "disposition": "keep",
       "kind": "operations",
-      "path": "docs/operations/job_esbmc_analysis.md",
-      "reason": "Canonical operational job contract for job_esbmc_analysis.",
-      "subsystem": "code intelligence"
-    },
-    {
-      "decision_record": false,
-      "disposition": "keep",
-      "kind": "operations",
       "path": "docs/operations/job_evidence_collection.md",
       "reason": "Retain the authored T-130 job process and acceptance around its regenerated contract.",
       "subsystem": "scanners and evidence collection"
@@ -2708,46 +2676,6 @@
       "decision_record": false,
       "disposition": "keep",
       "kind": "operations",
-      "path": "docs/operations/job_lean_claim_intake.md",
-      "reason": "Canonical operational job contract for job_lean_claim_intake.",
-      "subsystem": "scanners and evidence collection"
-    },
-    {
-      "decision_record": false,
-      "disposition": "keep",
-      "kind": "operations",
-      "path": "docs/operations/job_lean_correspondence.md",
-      "reason": "Canonical operational job contract for job_lean_correspondence.",
-      "subsystem": "scanners and evidence collection"
-    },
-    {
-      "decision_record": false,
-      "disposition": "keep",
-      "kind": "operations",
-      "path": "docs/operations/job_lean_coverage_indexing.md",
-      "reason": "Canonical operational job contract for job_lean_coverage_indexing.",
-      "subsystem": "scanners and evidence collection"
-    },
-    {
-      "decision_record": false,
-      "disposition": "keep",
-      "kind": "operations",
-      "path": "docs/operations/job_lean_determination.md",
-      "reason": "Canonical operational job contract for job_lean_determination.",
-      "subsystem": "review inference and guidance"
-    },
-    {
-      "decision_record": false,
-      "disposition": "keep",
-      "kind": "operations",
-      "path": "docs/operations/job_lean_fact_proof.md",
-      "reason": "Canonical operational job contract for job_lean_fact_proof.",
-      "subsystem": "review inference and guidance"
-    },
-    {
-      "decision_record": false,
-      "disposition": "keep",
-      "kind": "operations",
       "path": "docs/operations/job_lean_finding_verification.md",
       "reason": "Canonical operational job contract for job_lean_finding_verification.",
       "subsystem": "review inference and guidance"
@@ -2764,41 +2692,9 @@
       "decision_record": false,
       "disposition": "keep",
       "kind": "operations",
-      "path": "docs/operations/job_lean_history.md",
-      "reason": "Canonical operational job contract for job_lean_history.",
+      "path": "docs/operations/job_library_reachability.md",
+      "reason": "Canonical operational job contract for job_library_reachability.",
       "subsystem": "scanners and evidence collection"
-    },
-    {
-      "decision_record": false,
-      "disposition": "keep",
-      "kind": "operations",
-      "path": "docs/operations/job_lean_model_generation.md",
-      "reason": "Canonical operational job contract for job_lean_model_generation.",
-      "subsystem": "scanners and evidence collection"
-    },
-    {
-      "decision_record": false,
-      "disposition": "keep",
-      "kind": "operations",
-      "path": "docs/operations/job_lean_proposition_freeze.md",
-      "reason": "Canonical operational job contract for job_lean_proposition_freeze.",
-      "subsystem": "review inference and guidance"
-    },
-    {
-      "decision_record": false,
-      "disposition": "keep",
-      "kind": "operations",
-      "path": "docs/operations/job_lean_round_record.md",
-      "reason": "Canonical operational job contract for job_lean_round_record.",
-      "subsystem": "scanners and evidence collection"
-    },
-    {
-      "decision_record": false,
-      "disposition": "keep",
-      "kind": "operations",
-      "path": "docs/operations/job_lean_statement_check.md",
-      "reason": "Canonical operational job contract for job_lean_statement_check.",
-      "subsystem": "review inference and guidance"
     },
     {
       "decision_record": false,
@@ -2871,6 +2767,14 @@
       "path": "docs/operations/job_remediation_validation.md",
       "reason": "Retain the authored T-130 job process and acceptance around its regenerated contract.",
       "subsystem": "review inference and guidance"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "operations",
+      "path": "docs/operations/job_results_repository_push.md",
+      "reason": "Canonical operational job contract for job_results_repository_push.",
+      "subsystem": "reporting and metrics"
     },
     {
       "decision_record": false,
@@ -3196,6 +3100,14 @@
       "decision_record": false,
       "disposition": "keep",
       "kind": "operations",
+      "path": "docs/operations/risk-exceptions.md",
+      "reason": "Recording accepted findings with an expiry date, what the review and reports do with them, and the filter for a finished run.",
+      "subsystem": "reporting and metrics"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "operations",
       "path": "docs/operations/run-monitor.md",
       "reason": "Bounded five-minute one-shot run monitor over pipeline.jsonl, epoch/dispatch denominators, and usage caveats.",
       "subsystem": "reporting and metrics"
@@ -3419,14 +3331,6 @@
     {
       "decision_record": true,
       "disposition": "keep",
-      "kind": "architecture",
-      "path": "docs/plans/lean-vulnerability-determination.md",
-      "reason": "Active chunk plan for deciding reported vulnerabilities on generated Lean models.",
-      "subsystem": "scanners and evidence collection"
-    },
-    {
-      "decision_record": true,
-      "disposition": "keep",
       "kind": "history",
       "path": "docs/plans/native-compiler-profiles.md",
       "reason": "Preserve Native admission from builder-image compiler profiles as a planning and decision record linked from the current subsystem view.",
@@ -3462,14 +3366,6 @@
       "kind": "process",
       "path": "docs/processes/commit-review-prompt.md",
       "reason": "Reusable multi-agent commit-range code, test, and documentation parity review prompt.",
-      "subsystem": "testing and operations"
-    },
-    {
-      "decision_record": true,
-      "disposition": "keep",
-      "kind": "process",
-      "path": "docs/processes/formalization-value-evaluation.md",
-      "reason": "Pre-registered plan that decides whether Lean formalization has value; changes are recorded in its change log.",
       "subsystem": "testing and operations"
     },
     {
@@ -4588,88 +4484,8 @@
       "decision_record": false,
       "disposition": "keep",
       "kind": "schema",
-      "path": "docs/schemas/lean/failure-classes-answer.schema.json",
-      "reason": "Closed JSON Schema contract (failure-classes-answer.schema.json) for the answer of the agent that names the kinds of failure a finding reports.",
-      "subsystem": "scanners and evidence collection"
-    },
-    {
-      "decision_record": false,
-      "disposition": "keep",
-      "kind": "schema",
-      "path": "docs/schemas/lean/harness-reading.schema.json",
-      "reason": "Closed JSON Schema contract (harness-reading.schema.json) for a plain reading of what a bounded model checking harness tests.",
-      "subsystem": "scanners and evidence collection"
-    },
-    {
-      "decision_record": false,
-      "disposition": "keep",
-      "kind": "schema",
-      "path": "docs/schemas/lean/lean-claim-intake.schema.json",
-      "reason": "Closed JSON Schema contract (lean-claim-intake.schema.json) for collecting findings as Lean claims.",
-      "subsystem": "scanners and evidence collection"
-    },
-    {
-      "decision_record": false,
-      "disposition": "keep",
-      "kind": "schema",
-      "path": "docs/schemas/lean/lean-claim-set.schema.json",
-      "reason": "Closed JSON Schema contract (lean-claim-set.schema.json) for the claims that Lean has to decide.",
-      "subsystem": "scanners and evidence collection"
-    },
-    {
-      "decision_record": false,
-      "disposition": "keep",
-      "kind": "schema",
-      "path": "docs/schemas/lean/lean-component-contract.schema.json",
-      "reason": "Closed JSON Schema contract (lean-component-contract.schema.json) for a component contract: its functions, assumptions and facts.",
-      "subsystem": "scanners and evidence collection"
-    },
-    {
-      "decision_record": false,
-      "disposition": "keep",
-      "kind": "schema",
-      "path": "docs/schemas/lean/lean-contract-choice.schema.json",
-      "reason": "Closed JSON Schema contract (lean-contract-choice.schema.json) for the contract that answers for a function several contracts list.",
-      "subsystem": "scanners and evidence collection"
-    },
-    {
-      "decision_record": false,
-      "disposition": "keep",
-      "kind": "schema",
       "path": "docs/schemas/lean/lean-counterexample-witness.schema.json",
       "reason": "Closed JSON Schema contract (lean-counterexample-witness.schema.json) for Lean formalization and finding verification.",
-      "subsystem": "scanners and evidence collection"
-    },
-    {
-      "decision_record": false,
-      "disposition": "keep",
-      "kind": "schema",
-      "path": "docs/schemas/lean/lean-description-tests.schema.json",
-      "reason": "Closed JSON Schema contract (lean-description-tests.schema.json) for tests of a library description against the real function.",
-      "subsystem": "scanners and evidence collection"
-    },
-    {
-      "decision_record": false,
-      "disposition": "keep",
-      "kind": "schema",
-      "path": "docs/schemas/lean/lean-determination-result.schema.json",
-      "reason": "Closed JSON Schema contract (lean-determination-result.schema.json) for the decision for one claim.",
-      "subsystem": "scanners and evidence collection"
-    },
-    {
-      "decision_record": false,
-      "disposition": "keep",
-      "kind": "schema",
-      "path": "docs/schemas/lean/lean-fact-proof.schema.json",
-      "reason": "Closed JSON Schema contract (lean-fact-proof.schema.json) for what became of proving one fact statement.",
-      "subsystem": "scanners and evidence collection"
-    },
-    {
-      "decision_record": false,
-      "disposition": "keep",
-      "kind": "schema",
-      "path": "docs/schemas/lean/lean-fact-statement.schema.json",
-      "reason": "Closed JSON Schema contract (lean-fact-statement.schema.json) for what has to be proved about one function for one fact.",
       "subsystem": "scanners and evidence collection"
     },
     {
@@ -4708,70 +4524,6 @@
       "decision_record": false,
       "disposition": "keep",
       "kind": "schema",
-      "path": "docs/schemas/lean/lean-frozen-proposition.schema.json",
-      "reason": "Closed JSON Schema contract (lean-frozen-proposition.schema.json) for the statement of a claim, frozen before any proof search.",
-      "subsystem": "scanners and evidence collection"
-    },
-    {
-      "decision_record": false,
-      "disposition": "keep",
-      "kind": "schema",
-      "path": "docs/schemas/lean/lean-function-correspondence.schema.json",
-      "reason": "Closed JSON Schema contract (lean-function-correspondence.schema.json) for how well a model function matches the compiled function.",
-      "subsystem": "scanners and evidence collection"
-    },
-    {
-      "decision_record": false,
-      "disposition": "keep",
-      "kind": "schema",
-      "path": "docs/schemas/lean/lean-history.schema.json",
-      "reason": "Closed declaration history and external assumption metadata contract.",
-      "subsystem": "scanners and evidence collection"
-    },
-    {
-      "decision_record": false,
-      "disposition": "keep",
-      "kind": "schema",
-      "path": "docs/schemas/lean/lean-library-descriptions.schema.json",
-      "reason": "Closed JSON Schema contract (lean-library-descriptions.schema.json) for what one library version documents about its functions.",
-      "subsystem": "scanners and evidence collection"
-    },
-    {
-      "decision_record": false,
-      "disposition": "keep",
-      "kind": "schema",
-      "path": "docs/schemas/lean/lean-maintenance-round.schema.json",
-      "reason": "Closed JSON Schema contract (lean-maintenance-round.schema.json) for what one round reused, regenerated or reopened.",
-      "subsystem": "scanners and evidence collection"
-    },
-    {
-      "decision_record": false,
-      "disposition": "keep",
-      "kind": "schema",
-      "path": "docs/schemas/lean/lean-model-disagreement.schema.json",
-      "reason": "Closed JSON Schema contract (lean-model-disagreement.schema.json) for an input on which a model does not do what the compiled code does.",
-      "subsystem": "scanners and evidence collection"
-    },
-    {
-      "decision_record": false,
-      "disposition": "keep",
-      "kind": "schema",
-      "path": "docs/schemas/lean/lean-model-manifest.schema.json",
-      "reason": "Closed JSON Schema contract (lean-model-manifest.schema.json) for the generated Lean models of one component.",
-      "subsystem": "scanners and evidence collection"
-    },
-    {
-      "decision_record": false,
-      "disposition": "keep",
-      "kind": "schema",
-      "path": "docs/schemas/lean/lean-object-access.schema.json",
-      "reason": "Closed JSON Schema contract (lean-object-access.schema.json) for the functions that can change what a fact says about an object.",
-      "subsystem": "scanners and evidence collection"
-    },
-    {
-      "decision_record": false,
-      "disposition": "keep",
-      "kind": "schema",
       "path": "docs/schemas/lean/lean-obligation-proposal.schema.json",
       "reason": "Closed JSON Schema contract (lean-obligation-proposal.schema.json) for Lean formalization and finding verification.",
       "subsystem": "scanners and evidence collection"
@@ -4780,80 +4532,24 @@
       "decision_record": false,
       "disposition": "keep",
       "kind": "schema",
-      "path": "docs/schemas/lean/lean-proof-answer.schema.json",
-      "reason": "Closed JSON Schema contract (lean-proof-answer.schema.json) for one answer of the Lean proof writer.",
-      "subsystem": "review inference and guidance"
-    },
-    {
-      "decision_record": false,
-      "disposition": "keep",
-      "kind": "schema",
-      "path": "docs/schemas/lean/lean-round-bundle.schema.json",
-      "reason": "Closed JSON Schema contract (lean-round-bundle.schema.json) for the file list of a saved round of Lean decisions.",
+      "path": "docs/schemas/library-reachability/library-reachability.schema.json",
+      "reason": "Closed JSON Schema contract (library-reachability.schema.json) for the known vulnerabilities of bundled libraries.",
       "subsystem": "scanners and evidence collection"
     },
     {
       "decision_record": false,
       "disposition": "keep",
       "kind": "schema",
-      "path": "docs/schemas/lean/lean-run-record.schema.json",
-      "reason": "Closed JSON Schema contract (lean-run-record.schema.json) for the saved record of one run of Lean decisions.",
+      "path": "docs/schemas/library-reachability/library-trace.schema.json",
+      "reason": "Closed JSON Schema contract (library-trace.schema.json) for the known vulnerabilities of bundled libraries.",
       "subsystem": "scanners and evidence collection"
     },
     {
       "decision_record": false,
       "disposition": "keep",
       "kind": "schema",
-      "path": "docs/schemas/lean/lean-snapshot-inventory.schema.json",
-      "reason": "Closed JSON Schema contract (lean-snapshot-inventory.schema.json) for the fingerprint of every function in one build.",
-      "subsystem": "scanners and evidence collection"
-    },
-    {
-      "decision_record": false,
-      "disposition": "keep",
-      "kind": "schema",
-      "path": "docs/schemas/lean/lean-statement-choice.schema.json",
-      "reason": "Closed JSON Schema contract (lean-statement-choice.schema.json) for choosing the Lean statement of a claim.",
-      "subsystem": "review inference and guidance"
-    },
-    {
-      "decision_record": false,
-      "disposition": "keep",
-      "kind": "schema",
-      "path": "docs/schemas/lean/lean-thread-access.schema.json",
-      "reason": "Closed JSON Schema contract (lean-thread-access.schema.json) for what other threads can write of the memory a function uses.",
-      "subsystem": "scanners and evidence collection"
-    },
-    {
-      "decision_record": false,
-      "disposition": "keep",
-      "kind": "schema",
-      "path": "docs/schemas/lean/lean-vulnerability-list.schema.json",
-      "reason": "Closed JSON Schema contract (lean-vulnerability-list.schema.json) for a supplied list of vulnerabilities to decide.",
-      "subsystem": "scanners and evidence collection"
-    },
-    {
-      "decision_record": false,
-      "disposition": "keep",
-      "kind": "schema",
-      "path": "docs/schemas/lean/statement-check-answer.schema.json",
-      "reason": "Closed JSON Schema contract (statement-check-answer.schema.json) for the answer of the agent that checks a statement.",
-      "subsystem": "scanners and evidence collection"
-    },
-    {
-      "decision_record": false,
-      "disposition": "keep",
-      "kind": "schema",
-      "path": "docs/schemas/lean/statement-check-request.schema.json",
-      "reason": "Closed JSON Schema contract (statement-check-request.schema.json) for everything the checking agent is shown.",
-      "subsystem": "scanners and evidence collection"
-    },
-    {
-      "decision_record": false,
-      "disposition": "keep",
-      "kind": "schema",
-      "path": "docs/schemas/lean/statement-check.schema.json",
-      "reason": "Closed JSON Schema contract (statement-check.schema.json) for one independent answer about a statement, harness or assumption.",
+      "path": "docs/schemas/library-reachability/library-vulnerability.schema.json",
+      "reason": "Closed JSON Schema contract (library-vulnerability.schema.json) for the known vulnerabilities of bundled libraries.",
       "subsystem": "scanners and evidence collection"
     },
     {

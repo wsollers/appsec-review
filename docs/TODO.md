@@ -4,7 +4,7 @@ kind: "process"
 subsystem: "testing and operations"
 status: "current"
 jobs: ["job_artifact_indexing", "job_artifact_security_analysis", "job_binary_evidence_indexing", "job_build_environment_analysis", "job_build_iteration", "job_change_context_analysis", "job_ci_configuration_analysis", "job_clang_static_analysis", "job_code_graph_index", "job_codeql_analysis", "job_cpg_analysis", "job_cpp_compiled_analysis", "job_cpp_symbol_index", "job_debug_symbol_indexing", "job_dependency_intelligence", "job_document_issue_analysis", "job_dossier_publication", "job_evidence_collection", "job_final_publication_gate", "job_final_report_publication", "job_image_pin_verification", "job_inference_security_review", "job_language_build", "job_model_connectivity", "job_openvex_export", "job_owasp_control_assessment", "job_poc_generation", "job_post_build_security_assessment", "job_profile_data", "job_project_build", "job_remediation_planning", "job_remediation_validation", "job_review_data_indexing", "job_review_intake", "job_review_package_assembly", "job_review_prioritization", "job_sanitizer_build", "job_source_history_analysis", "job_svf_alias_analysis", "job_target_acquisition", "job_target_analysis_plan", "job_target_catalog", "job_test_coverage", "job_third_party_data_sync", "job_threat_model_generation", "job_threat_model_report", "job_tree_sitter_ast"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # TODO registry
 
@@ -135,7 +135,7 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 | T-113 | [Walk every job into tests/unit with code-level tests under the enforced tier](#t-113-walk-every-job-into-testsunit-with-code-level-tests-under-the-enforced-tier) | testing | in-progress |
 | T-114 | [Declare the debug-symbol decision dataset with the schema the job writes](#t-114-declare-the-debug-symbol-decision-dataset-with-the-schema-the-job-writes) | binary | done (2026-11-13, 9c41d5e45f8bbcc5bb473db52b4cf72c0507fa16) |
 | T-115 | [Record code-graph live verification in fixture provenance and test it against the lock](#t-115-record-code-graph-live-verification-in-fixture-provenance-and-test-it-against-the-lock) | graph | open |
-| T-116 | [Make the code-graph docs name all eight pinned export packs](#t-116-make-the-code-graph-docs-name-all-eight-pinned-export-packs) | graph | open |
+| T-116 | [Make the code-graph docs name all eight pinned export packs](#t-116-make-the-code-graph-docs-name-all-eight-pinned-export-packs) | graph | done (2026-12-27, branch docs/sync-2026-12-27) |
 | T-117 | [Fix the stale image_id comments in appsec-review.toml (not during an active walk)](#t-117-fix-the-stale-image_id-comments-in-appsec-reviewtoml-not-during-an-active-walk) | images | open |
 | T-118 | [Run and record the JavaScript/TypeScript graph-export live tier](#t-118-run-and-record-the-javascripttypescript-graph-export-live-tier) | codeql | open |
 | T-119 | [Run and record the C# graph-export live tier](#t-119-run-and-record-the-c-graph-export-live-tier) | codeql | open |
@@ -197,6 +197,7 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 | T-175 | [Gate dynamic PoC and sanitizer execution on sandboxing architecture review](#t-175-gate-dynamic-poc-and-sanitizer-execution-on-sandboxing-architecture-review) | testing | blocked |
 | T-176 | [Expand radar dimensions to 12 axes and redesign executive reports and dossiers](#t-176-expand-radar-dimensions-to-12-axes-and-redesign-executive-reports-and-dossiers) | review | done (2026-11-17, 4c9cb5ef2, docs/tasks/2026-11-17-t176-executive-report-dossier-and-12axis-radar.md) |
 | T-177 | [Rebuild and register container images compile CodeQL packs and refresh Dagster pins](#t-177-rebuild-and-register-container-images-compile-codeql-packs-and-refresh-dagster-pins) | images | done (2026-11-17, docs/tasks/2026-11-17-t177-wsl-container-dagster-smoke-readiness.md) |
+| T-178 | [Publish the delay-load imports of built Windows programs](#t-178-publish-the-delay-load-imports-of-built-windows-programs) | binary | open |
 | T-5000 | [Hunt packages reference their unit's context once](#t-5000-hunt-packages-reference-their-units-context-once) | review | in-progress |
 | T-5001 | [Bound the run-wide pipeline log and stream its reporting consumers](#t-5001-bound-the-run-wide-pipeline-log-and-stream-its-reporting-consumers) | pipeline | open |
 | T-5002 | [Bind OWASP finding packages to their obligations so a batch fits the model input budget](#t-5002-bind-owasp-finding-packages-to-their-obligations-so-a-batch-fits-the-model-input-budget) | review | done (2026-11-25, T-5002 entry) |
@@ -303,7 +304,7 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 | T-024 | [Replace the Python build-capture tool wrapper with a static Go binary](#t-024-replace-the-python-build-capture-tool-wrapper-with-a-static-go-binary) | build | open |
 | T-025 | [Prove and extend the dataflow lane; build the contract and deployment lanes](#t-025-prove-and-extend-the-dataflow-lane-build-the-contract-and-deployment-lanes) | graph | open |
 | T-026 | [Acquire dynamic execution evidence](#t-026-acquire-dynamic-execution-evidence) | evidence | open |
-| T-027 | [Add Perforce history to source history analysis](#t-027-add-perforce-history-to-source-history-analysis) | history | open |
+| T-027 | [Add Perforce history to source history analysis](#t-027-add-perforce-history-to-source-history-analysis) | history | in-progress |
 | T-028 | [Consider following Git submodules in source history analysis](#t-028-consider-following-git-submodules-in-source-history-analysis) | history | open |
 | T-029 | [Finish deferred source history signals](#t-029-finish-deferred-source-history-signals) | history | open |
 | T-030 | [Extend change-context analysis](#t-030-extend-change-context-analysis) | history | open |
@@ -512,24 +513,31 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 | T-5278 | [Investigate GitHub Copilot claude-opus-5.5 128k prompt-budget enforcement vs 1M catalog limit](#t-5278-investigate-github-copilot-claude-opus-55-128k-prompt-budget-enforcement-vs-1m-catalog-limit) | pipeline | open |
 | T-5279 | [Cache review_admission shard population across all cell roles and isolate RetrievalGap as WORKER_GAP](#t-5279-cache-review_admission-shard-population-across-all-cell-roles-and-isolate-retrievalgap-as-worker_gap) | review | done (2026-12-14, fix/retrieval-gap-and-step-salvage) |
 | T-5280 | [Extract and run CodeQL cert-c-coding-standards for C translation units](#t-5280-extract-and-run-codeql-cert-c-coding-standards-for-c-translation-units) | codeql | open |
-| T-5281 | [Accept the snapshot argument in the integration retrieval manifest patch](#t-5281-accept-the-snapshot-argument-in-the-integration-retrieval-manifest-patch) | testing | done (2026-12-22, ae39acbf5) |
-| T-5282 | [Repair the job tests that the snapshot error was hiding](#t-5282-repair-the-job-tests-that-the-snapshot-error-was-hiding) | testing | open |
-| T-5283 | [Generate the missing job dossiers and refresh the rest](#t-5283-generate-the-missing-job-dossiers-and-refresh-the-rest) | pipeline | open |
-| T-5284 | [Stop containers that a killed worker left running](#t-5284-stop-containers-that-a-killed-worker-left-running) | pipeline | open |
-| T-5285 | [Limit an unreadable execution folder to its CodeQL scope](#t-5285-limit-an-unreadable-execution-folder-to-its-codeql-scope) | codeql | open |
-| T-5286 | [Check where the Windows build keeps its own records](#t-5286-check-where-the-windows-build-keeps-its-own-records) | windows | open |
-| T-5287 | [Report where special compiler options were used or left out](#t-5287-report-where-special-compiler-options-were-used-or-left-out) | native | open |
-| T-5288 | [Give the CodeQL images Node.js for TypeScript](#t-5288-give-the-codeql-images-nodejs-for-typescript) | codeql | open |
-| T-5289 | [Record every option the C++ replay leaves out](#t-5289-record-every-option-the-c-replay-leaves-out) | native | done (2026-12-23, 3dbcf671e and `lean/extract/build_difference.py`) |
-| T-5290 | [Reconcile the documentation with the code since b51de8986](#t-5290-reconcile-the-documentation-with-the-code-since-b51de8986) | pipeline | open |
-| T-5291 | [Look up known vulnerabilities of the system libraries that the target links](#t-5291-look-up-known-vulnerabilities-of-the-system-libraries-that-the-target-links) | data | open |
-| T-5292 | [Build a CMake project whose directories come from add_subdirectory](#t-5292-build-a-cmake-project-whose-directories-come-from-add_subdirectory) | topology | open |
-| T-5293 | [Model the code of app that its own Dockerfile builds](#t-5293-model-the-code-of-app-that-its-own-dockerfile-builds) | native | open |
-| T-5294 | [Let a repaired comparison end a contradiction it checked again](#t-5294-let-a-repaired-comparison-end-a-contradiction-it-checked-again) | native | open |
-| T-5295 | [Finish the fallback for refused model calls](#t-5295-finish-the-fallback-for-refused-model-calls) | review | open |
 | T-5296 | [Complete the source-only judgment after its first reviews](#t-5296-complete-the-source-only-judgment-after-its-first-reviews) | review | open |
-| T-5297 | [Refute findings about code that no input can reach](#t-5297-refute-findings-about-code-that-no-input-can-reach) | native | open |
-| T-5298 | [Free the leases of a killed step process or stack](#t-5298-free-the-leases-of-a-killed-step-process-or-stack) | pipeline | open |
+| T-5297 | [Build parallel Windows tool containers to eliminate WSL Plan 9 I/O overhead](#t-5297-build-parallel-windows-tool-containers-to-eliminate-wsl-plan-9-io-overhead) | windows | open |
+| T-5298 | [Support target text that is not UTF-8 in remediation patches and build descriptors](#t-5298-support-target-text-that-is-not-utf-8-in-remediation-patches-and-build-descriptors) | evidence | open |
+| T-5300 | [Answer CPG slice and call-path queries from the shard instead of memory](#t-5300-answer-cpg-slice-and-call-path-queries-from-the-shard-instead-of-memory) | graph | done (2026-12-26, fix/cpg-lookup-index) |
+| T-5301 | [Free the leases of a killed step process or stack](#t-5301-free-the-leases-of-a-killed-step-process-or-stack) | pipeline | open |
+| T-5302 | [Read the pages of a large shard's payload check in order](#t-5302-read-the-pages-of-a-large-shards-payload-check-in-order) | graph | open |
+| T-5303 | [Fit the memory per worker and the caps of 8 to measured runs](#t-5303-fit-the-memory-per-worker-and-the-caps-of-8-to-measured-runs) | pipeline | open |
+| T-5304 | [Size the pools whose worker count comes from the configuration](#t-5304-size-the-pools-whose-worker-count-comes-from-the-configuration) | pipeline | open |
+| T-5305 | [Read current job outputs in the stepwise and verification tools](#t-5305-read-current-job-outputs-in-the-stepwise-and-verification-tools) | testing | open |
+| T-5306 | [Prove the library analysis on a large product and decide whether to switch it on](#t-5306-prove-the-library-analysis-on-a-large-product-and-decide-whether-to-switch-it-on) | testing | open |
+| T-5307 | [Export the library call graph to the shared reachability core](#t-5307-export-the-library-call-graph-to-the-shared-reachability-core) | graph | open |
+| T-5308 | [Read more kinds of binaries in the library analysis](#t-5308-read-more-kinds-of-binaries-in-the-library-analysis) | binary | open |
+| T-5309 | [Find the vulnerable function of more library CVEs](#t-5309-find-the-vulnerable-function-of-more-library-cves) | data | open |
+| T-5310 | [Report a library CVE once and export it without a dependency bundle](#t-5310-report-a-library-cve-once-and-export-it-without-a-dependency-bundle) | evidence | open |
+| T-5311 | [Record the compiler's own options in a Windows project build](#t-5311-record-the-compilers-own-options-in-a-windows-project-build) | windows | open |
+| T-5312 | [Assess session controls in C# and Python code](#t-5312-assess-session-controls-in-c-and-python-code) | review | open |
+| T-5313 | [Ask the remaining controls of network services that are not HTTP](#t-5313-ask-the-remaining-controls-of-network-services-that-are-not-http) | review | open |
+| T-5314 | [Leave out control questions about functions the linker dropped](#t-5314-leave-out-control-questions-about-functions-the-linker-dropped) | evidence | open |
+| T-5315 | [Decide the CodeQL threat model for programs without remote input](#t-5315-decide-the-codeql-threat-model-for-programs-without-remote-input) | codeql | done (2026-12-28, fix/csharp-source-scan) |
+| T-5316 | [Count the source files in excluded directories](#t-5316-count-the-source-files-in-excluded-directories) | evidence | open |
+| T-5317 | [Analyze Java without a build when no build is usable](#t-5317-analyze-java-without-a-build-when-no-build-is-usable) | codeql | open |
+| T-5318 | [Use the check cards in the running reviews](#t-5318-use-the-check-cards-in-the-running-reviews) | review | open |
+| T-5319 | [Find the places for replay, workflow state and client-supplied state](#t-5319-find-the-places-for-replay-workflow-state-and-client-supplied-state) | review | open |
+| T-5320 | [Write check cards for build pipelines, containers and cloud files](#t-5320-write-check-cards-for-build-pipelines-containers-and-cloud-files) | review | open |
+| T-5321 | [Find the places for signal handlers, page protection and mail](#t-5321-find-the-places-for-signal-handlers-page-protection-and-mail) | review | open |
 
 ## Active entries
 
@@ -2206,7 +2214,7 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 
 ### T-116 — Make the code-graph docs name all eight pinned export packs
 
-- **State:** open
+- **State:** done (2026-12-27, branch docs/sync-2026-12-27)
 - **Area:** graph
 - **Why:** `docs/architecture/indexing-and-query-reuse.md` (line 509) and `docs/operations/review-data-indexing.md` (line 326) say only C/C++ has a graph export pack. `containers/tools/codeql/assets.lock.json` `export_query_packs` pins cpp, csharp, go, java, javascript, python, ruby and rust, and `appsec-review.toml` configures all eight.
 - **Scope:** rewrite the two passages to the per-language table of `code-graph-precomputation.md` section 8 (pinned, live-recorded, hand-authored, deferred). Documentation only; `appsec-review.toml` is not touched here (T-117).
@@ -3146,6 +3154,15 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 - **Scope:** in WSL `/home/wsollers/projects/appsec-review` (`ssh wsl-ubuntu`), verify the 9 smoke targets (`targets/appsec-review-smoke-<lang>` at `v1.0.0`) and external `appsec-review-smoke-guide`, rebuild and smoke all enabled non-manual catalog images plus `tool-report-latex`, run `scripts/compile-codeql-queries.sh`, rebuild the Dagster stack image (`scripts/stack-rebuild.sh`), refresh and operator-sign `deploy/dagster/host-pins.toml`, and verify `job_image_pin_verification` readiness without starting an unauthorized live review run.
 - **Done when:** every active catalog image and the Dagster application image build and pass smoke probes in WSL, CodeQL packs compile cleanly, `deploy/dagster/host-pins.toml` and its signature verify against the operator key, and readiness status is recorded in `docs/tasks/2026-11-17-t177-wsl-container-dagster-smoke-readiness.md`.
 - **Refs:** T-050, T-051, T-057, T-145, T-168, `containers/catalog.toml`, `containers/build.py`, `scripts/compile-codeql-queries.sh`, `scripts/stack-rebuild.sh`, `deploy/dagster/host-pins.toml`, `docs/operations/run-readiness.md`, `docs/operations/test-targets.md`, `docs/tasks/2026-11-17-t177-wsl-container-dagster-smoke-readiness.md`.
+
+### T-178 — Publish the delay-load imports of built Windows programs
+
+- **State:** open
+- **Area:** binary
+- **Why:** The threat model ties a library to a program by the import table that `job_post_build_security_assessment` publishes in `build_security`. For Windows files that job reads only the normal import directory. A library that a program imports only with delay load therefore gives no link, and nothing says so.
+- **Scope:** read the delay-load import directory in the PE inspection, within the same bounds as the normal imports, and publish the names marked as delay-loaded. Let the threat model's structure lane use them as `import_table` links.
+- **Done when:** a unit test with a PE file that has only a delay-load import of a library shows the name in the inspection record, and a structure lane test shows the link.
+- **Refs:** `src/appsec_review/jobs/job_post_build_security_assessment/`, `src/appsec_review/threat_model/lanes/structure.py`, `docs/architecture/dfd-and-threat-model-generation.md` section 6.2.
 
 ### T-5000 — Hunt packages reference their unit's context once
 
@@ -6828,164 +6845,78 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 - **Done when:** `audit-codeql:custom-2.27.0` passes `inventory` verification with both `cert-cpp` and `cert-c` locked in `assets.lock.json`, `job_codeql_analysis` executes `cert-c-default.qls` alongside `cert-cpp-default.qls` on C/C++ scopes, and C translation units emit verified `c/cert/*` SARIF findings without coverage gaps.
 - **Refs:** `containers/tools/codeql/Dockerfile.custom-source`, `containers/tools/codeql/assets.lock.json`, `appsec-review.toml`, `rules/cpp-cert/bundle-lock.json`, `src/appsec_review/jobs/job_codeql_analysis/job.py`.
 
-### T-5281 — Accept the snapshot argument in the integration retrieval manifest patch
-
-- **State:** done (2026-12-22, ae39acbf5)
-- **Area:** testing
-- **Why:** `_install_runner_retrieval_manifest_closure_patch` in `tests/integration/conftest.py` replaces `runner._materialize_retrieval_manifest` with a function that takes no `snapshot` argument. `runtime/runner.py` has passed one since `c65acca00`, so an integration test that runs a job through `JobRunner` fails with a `TypeError`.
-- **Scope:** Accept and forward the runner's current arguments in the patch, or remove the patch if the runner no longer needs it. Then remove the bypass in `tests/integration/job_lean_proposition_freeze/test_freeze_in_container.py`.
-- **Done when:** that test passes without its bypass.
-- **Refs:** `tests/integration/conftest.py`, `src/appsec_review/runtime/runner.py`
-
-### T-5282 — Repair the job tests that the snapshot error was hiding
-
-- **State:** open
-- **Area:** testing
-- **Why:** T-5281 stopped most tests that run a job through `JobRunner` before they reached their own checks. With it fixed, 41 of 157 tests in nine integration files still fail, and so do 40 of 72 in `tests/orchestration`. 32 of the 41 already failed before `c65acca00`.
-- **Scope:** Each cause below; none is a fault in the T-5281 fix.
-  - `_wrapped_execute_unit` in `tests/orchestration/conftest.py` does not accept the runner's `oom_guard` argument (10 tests).
-  - Tests that read files the job runtime no longer writes: `latest.json` (14, `test_build_environment_graph.py`) and `attempts/attempt_0001/status.json` (5, `test_ci_configuration_analysis_graph.py`), and three imports of removed `datasets` modules.
-  - `AssertionError: emit_svg = true` (9, `test_threat_model_jobrunner.py`) and `invalid run id: test-run` (10, `test_definitions.py`).
-  - Four tests in `test_review_data_indexing_jobrunner.py` that passed at `c65acca00` and a later change broke: `test_review_packages_keep_complete_membership_and_detect_tampering`, `test_build_facts_keep_order_and_never_expose_exact_argv_or_environment` and both cases of `test_indexing_can_resume_after_real_downstream_attempts`.
-  - Single failures in the evidence collection, inference review, completion and topology tests.
-- **Done when:** both sets pass, or each test that no longer applies is removed with its reason.
-- **Refs:** T-5281, `tests/integration/conftest.py`, `tests/orchestration/conftest.py`
-
-### T-5283 — Generate the missing job dossiers and refresh the rest
-
-- **State:** open
-- **Area:** pipeline
-- **Why:** These registered jobs have no page in `docs/jobs/`: `job_esbmc_analysis`, `job_lean_claim_intake`, `job_lean_model_generation`, `job_lean_correspondence`, `job_lean_proposition_freeze`, `job_lean_statement_check`, `job_lean_fact_proof`, `job_lean_determination`, `job_lean_round_record` and `job_lean_coverage_indexing`. The PDF pages need a browser, which the Linux checkout does not have. The developer guide therefore has no dossier for these jobs.
-- **Scope:** Run `scripts/generate-job-dossiers.py` for all jobs where a browser is available, then rebuild the developer guide. CBMC's dossier changes too, because it now shares its engine with ESBMC.
-- **Done when:** every registered job has a Markdown page and a PDF, and the developer guide includes them.
-- **Refs:** `scripts/generate-job-dossiers.py`, `scripts/build-developer-guide.sh`, `docs/generated/developer-guide-jobs.tex`
-
-### T-5284 — Stop containers that a killed worker left running
-
-- **State:** open
-- **Area:** pipeline
-- **Why:** `docker run` containers are removed by `tracked_container` when a step ends in order. When a worker is killed, `quiesce_for_retry` ends its process group, closes the retrieval pools and cleans temporary folders, but it does not look for the containers that worker had started. An old container, for example one building a CodeQL database, can keep using memory and writing to its folder while the retry runs. This was found by reading the code; it has not been observed.
-- **Scope:** Before a retry starts, find the containers recorded for the ended attempt, remove them, and confirm that they are gone. `ResourceAdmission.reconcile` already compares records with running containers, but only the image builder's admission uses it. A container that cannot be confirmed as removed has to stop the retry with a clear message.
-- **Done when:** a test ends a worker while its container is recorded as running, and the retry starts only after that container is confirmed gone; a second test shows the message when it cannot be removed.
-- **Refs:** `src/appsec_review/runtime/oom_guard.py`, `src/appsec_review/runtime/resources.py`
-
-### T-5285 — Limit an unreadable execution folder to its CodeQL scope
-
-- **State:** open
-- **Area:** codeql
-- **Why:** When the `executions` folder of one CodeQL scope cannot be read, the executor raises `PermissionError`. The job treats that as a failure of the whole job instead of the scope, so the results of all other scopes are lost for that attempt. This was seen with stand-in containers, not in a review.
-- **Scope:** Report the scope as failed with the path and the reason, and let the other scopes finish. An unreadable folder must not count as an empty one, and its contents must not be reused.
-- **Done when:** a test with two scopes, one with an unreadable `executions` folder, publishes the results of the other scope and a named gap for the unreadable one.
-- **Refs:** `src/appsec_review/container_runtime/executor.py`, `src/appsec_review/jobs/job_codeql_analysis/`
-
-### T-5286 — Check where the Windows build keeps its own records
-
-- **State:** open
-- **Area:** windows
-- **Why:** The project, language, JVM and WebAssembly builds keep their receipts in a metadata folder that no build mounts. For the Windows build this has not been checked: its published files lie below the build workspaces, and it is not established which of its records share a folder with files that a build writes. A build that cleans or replaces its output folder could then remove or change a record that the job reads later.
-- **Scope:** List every file that the Windows build job writes for itself and reads again, and where it lies relative to the folders a build can write. Move any that share such a folder to the metadata folder, as the other builds do.
-- **Done when:** the list is in the job's operations document, and a test shows that a build which replaces its output folder leaves the job's records unchanged.
-- **Refs:** `src/appsec_review/jobs/job_language_build/windows.py`
-
-### T-5287 — Report where special compiler options were used or left out
-
-- **State:** open
-- **Area:** native
-- **Why:** A compile command can have options that load code into the compiler or read more options from a file, such as `-fplugin=`, `-specs=` or `@file`. The analyses treat them in two ways, and most results do not say which. `job_sanitizer_build` and the build mode of `job_codeql_analysis` run the target's own build commands again, so the options apply in full, and neither job reports it. `job_clang_static_analysis`, `job_svf_alias_analysis`, `job_cpg_analysis`, `job_cpp_symbol_index`, `job_cbmc_analysis` and `job_esbmc_analysis` take their commands from `job_cpp_compiled_analysis`, which has already left these options out. If macros or include paths may be missing because of that, only the C++ job has a gap for it. This was found by reading the code.
-- **Scope:** Name the affected files in the results of the two jobs that run the build again. Keep the options there, because without them the build makes a different program. Let the other six jobs repeat the C++ job's gap for the files they analyze, using `dropped_options` in the normalized commands. No change is needed in `job_evidence_collection` (cppcheck gets no options from the target), `job_remediation_validation` (refuses options it does not know), `job_poc_generation` (leaves these options out and records it) or `job_lean_model_generation` (makes no model of such a file).
-- **Done when:** for a target with one file that is compiled with `@file`, a test of each of the eight jobs finds that file named in the job's result.
-- **Refs:** `src/appsec_review/jobs/compiler_options.py`, `src/appsec_review/jobs/cpp_index_scopes.py`, `docs/operations/cpp-compiled-analysis.md`
-
-### T-5288 — Give the CodeQL images Node.js for TypeScript
-
-- **State:** open
-- **Area:** codeql
-- **Why:** CodeQL needs Node.js to read TypeScript, and none of the CodeQL images on the review host had `node` on its `PATH`. In a small test project with TypeScript files, creating the JavaScript database ended with exit code 2 in the `preinstalled-source` image. The scope was reported as failed, not as clean. That Node.js is the cause is likely but was not confirmed.
-- **Scope:** Confirm the cause by running the same project in an image with Node.js. If it is confirmed, add a pinned Node.js to the image used for JavaScript and TypeScript scopes that are not built.
-- **Done when:** a project with one TypeScript file gives a database that contains the file, and the scope's result says so.
-- **Refs:** `src/appsec_review/codeql/runtime.py`, `src/appsec_review/jobs/job_codeql_analysis/`, T-118
-
-### T-5289 — Record every option the C++ replay leaves out
-
-- **State:** done (2026-12-23, 3dbcf671e and `lean/extract/build_difference.py`)
-- **Area:** native
-- **Why:** `job_cpp_compiled_analysis` keeps only some kinds of options when it repeats a compile command: include paths, `-x`, `--target`, `-D`, `-U`, `-std=`, `-f…`, `-m…` and `-W…`. Options that load code are recorded when they are left out, but others are not. Some of those change what is compiled: `-O2` defines `__OPTIMIZE__`, `-pthread` defines `_REENTRANT`, and `-ansi`, `-undef`, `-nostdinc` and `-isysroot` change the language, the macros or the headers. The replay, every job that uses its commands and the Lean models can then describe slightly different code, and no result says so. This was found by reading the code.
-- **Scope:** Keep the options that affect preprocessing or the language where the analysis compiler supports them. Record every other option that is left out, except those that only name outputs or control messages. Decide for each recorded kind whether it is a gap, and whether `job_lean_model_generation` can still make a model of the file.
-- **Done when:** a test with one command for each option above shows that it is either in the replayed command or recorded as left out.
-- **Refs:** `src/appsec_review/jobs/job_cpp_compiled_analysis/job.py` (`_sanitize_arguments`), `src/appsec_review/jobs/job_lean_model_generation/project.py`
-
-### T-5290 — Reconcile the documentation with the code since b51de8986
-
-- **State:** open
-- **Area:** pipeline
-- **Why:** The last pass over all documentation ended at `b51de8986cdc5ed32eeb07844c7783b3a50b2c88` (`f449b706b`, 2026-12-21). Later commits moved `synced_commit` in `docs/docs-sync.json` forward without such a pass, so pages claimed a check that had not been made. The value is back at `b51de8986`. On 2026-12-23, 154 files outside `docs`, `tests` and `data/lean/evaluation` had changed since then on `main`, and 406 on `feat/lean-finding-determination`. Pages that those changes affect may be out of date.
-- **Scope:** Follow `.claude/skills/docs-sync/SKILL.md` for everything from `b51de8986` to the current `main`, once `feat/lean-finding-determination` is merged. Update the pages that no longer fit the code, then move `synced_commit` and every `last reconciled` line forward together.
-- **Done when:** `docs/docs-sync.json` and all pages name the commit up to which the pages were compared with the code, and `tests/docs` and `tests/test_docs_sync.py` pass.
-- **Refs:** `docs/docs-sync.json`, `.claude/skills/docs-sync/SKILL.md`, `tests/docs/test_docs_frontmatter.py`
-
-### T-5291 — Look up known vulnerabilities of the system libraries that the target links
-
-- **State:** open
-- **Area:** data
-- **Why:** `job_dependency_intelligence` looks up the library copies in the target's source. A build can link the package of the build image instead, often in another version. The Lean model manifest records the linked package with its version, but nothing looks it up. The page with the Lean decisions therefore says "not looked up" for each of these libraries.
-- **Scope:** Look up the packages of the build image that the target links, by the package URLs in `linked_libraries` of the model manifest or in the build's own record. A distribution fixes a vulnerability without changing the upstream version, so version ranges from NVD would report fixed packages as vulnerable. Use the distribution's own advisory data, which names the fixed package version. Without that data, keep the answer "not looked up".
-- **Done when:** a test with a package that the distribution has fixed reports no known vulnerability, the same test with the version before the fix reports it, and the page shows both answers.
-- **Refs:** `src/appsec_review/jobs/job_dependency_intelligence/native_advisories.py`, `src/appsec_review/lean/determination/model.py` (`LinkedLibrary`), `src/appsec_review/reporting/suite/library_advisories.py`, `docs/operations/dependency-intelligence.md`
-
-### T-5292 — Build a CMake project whose directories come from add_subdirectory
-
-- **State:** open
-- **Area:** topology
-- **Why:** Build discovery folds a directory that its parent includes with a literal `add_subdirectory` into the parent's unit. The build topology then looks for a unit of its own at that directory, finds none, and records an `unresolved_owner` gap. Targets from that directory end up as `external_requirement` gaps. Both kinds block, so an ordinary CMake project that is split into directories gets no build. This was found with a small test project; the C++ projects reviewed so far have no such call.
-- **Scope:** Treat a directory that discovery folded into a parent as part of that parent: read its declarations and resolve its targets there. A directory that neither is a unit nor was folded must still block, and so must one that two parents include.
-- **Done when:** a test with a root `CMakeLists.txt`, a library in a directory added with `add_subdirectory` and an executable that links it gives one build unit without blocking gaps, and the two cases that must still block have a test each.
-- **Refs:** `src/appsec_review/jobs/build_topology.py`, `src/appsec_review/jobs/build_discovery.py`, `src/appsec_review/jobs/build_points.py` (`FOLDING_VIAS`), `docs/architecture/build-topology-and-iterations.md`
-
-### T-5293 — Model the code of app that its own Dockerfile builds
-
-- **State:** open
-- **Area:** native
-- **Why:** the review of Smoke C++ builds the top folder, which uses replacement headers for `cpp-httplib`, OpenSSL and JSON. The Dockerfile builds `app` on its own with the real libraries. The Lean models describe the first version, so a finding in a function that differs can be confirmed but not refuted. On the real code, 58 of the 124 modeled functions of `app` differ, and only 25 places in its files can be refuted.
-- **Scope:** Make `app` the main build for the `smoke-app-*` contracts, so that their models describe the code its Dockerfile builds. The top folder then becomes the other project in the comparison. This needs the image `tool-native-cpp-packages` for the main build of these contracts, and contracts for the library functions that the replacement headers hide today. The image's package versions and its Clang still differ from those of the Dockerfile. Decide this after the first registered Smoke C++ run.
-- **Done when:** the manifests of the `smoke-app-*` contracts name the `app` build, and a finding in a function that uses the real JSON or HTTP library can be refuted.
-- **Refs:** `src/appsec_review/jobs/job_lean_model_generation/other_projects.py`, `src/appsec_review/jobs/job_lean_model_generation/other_code.py`, `containers/tools/native-cpp-packages/README.md`, `docs/operations/job_lean_model_generation.md`
-
-### T-5294 — Let a repaired comparison end a contradiction it checked again
-
-- **State:** open
-- **Area:** native
-- **Why:** if a real call contradicts the description of an outside function, no refutation may rest on that description until its Lean text changes, even if the comparison itself was at fault and has been repaired. This is safe, but leaves claims undecided.
-- **Scope:** record the digest of the full input text with each contradiction, and let `DescriptionTests` name the earlier contradictions whose call was made again. A contradiction ends only if the same call of the same code was checked again and fits. A document that lists as many contradictions as it may hold never ends one.
-- **Done when:** unit tests show that a contradiction ends for such a call, and stays if the call was not made, could not be checked, or got another answer from the real function.
-- **Refs:** `src/appsec_review/lean/determination/description_tests.py`, `src/appsec_review/jobs/job_lean_correspondence/described.py`, `docs/operations/job_lean_determination.md`
-
-### T-5295 — Finish the fallback for refused model calls
-
-- **State:** open
-- **Area:** review
-- **Why:** when a Copilot model refuses a request, the models of `inference.refusal_fallback_models` get it in turn. `job_lean_statement_check` doesn't use that list yet, so a refusal there leaves a claim undecided. No live review has used the list.
-- **Scope:** use `RefusalFallback` in the question loop of `job_lean_statement_check`, with its own rule for a yes from another model than the configured one. `index_checks` counts only the answers of the configured checker, so it must learn about those models too. Add a unit test for the bridge of the independent review club, whose own second model must not get a request that a Copilot model refused. Read the counts per job after the next review that meets a refusal.
-- **Done when:** a unit test shows a refused question of the statement check answered by the next model under that rule, the bridge has its test, and the metrics of a live review show which models refused and which answered.
-- **Refs:** `src/appsec_review/inference/refusal_fallback.py`, `src/appsec_review/jobs/job_lean_statement_check/asking.py`, `src/appsec_review/lean/determination/statement_check.py`, `src/appsec_review/jobs/job_independent_review_club/manager.py`, `docs/operations/model-profiles.md`
 ### T-5296 — Complete the source-only judgment after its first reviews
 
 - **State:** open
 - **Area:** review
-- **Why:** `job_source_only_judgment` records one blind verdict per finding. It has been tested with scripted answers and with a few real calls on made-up code, not in a review. It has no visual dossier, because the generator needs a browser for the PDF.
-- **Scope:** Generate the dossier page and PDF with `scripts/generate-job-dossiers.py`; after the first reviews, compare verdicts, gaps, tokens and time with the review's own results, and ask the user whether the verdict may do more than stand beside them.
-- **Done when:** The job has its dossier, and the user has decided on the future role of the verdict from real runs.
-- **Refs:** `docs/operations/job_source_only_judgment.md`, `src/appsec_review/jobs/job_source_only_judgment/judge.py`, `scripts/generate-job-dossiers.py`.
+- **Why:** `job_source_only_judgment` records one blind verdict per finding. It has been tested with scripted answers and with a few real calls on made-up code, not in a review. The shared helper that sends a refused request to other models isn't on this branch yet, so here a refusal is a gap at once; the job uses the helper without a change as soon as it is merged, but only scripted answers have shown that. The job has no visual dossier, because the generator needs a browser for the PDF. Ids T-5281 to T-5295 belong to a branch that isn't merged yet, which is why this one doesn't follow T-5280.
+- **Scope:** After the merge with the shared refusal helper, check that `test_a_refused_finding_goes_to_the_fallback_models` runs instead of being skipped, and remove its skip; generate the dossier page and PDF with `scripts/generate-job-dossiers.py`; after the first reviews, compare verdicts, gaps, tokens and time with the review's own results, and ask the user whether the verdict may do more than stand beside them; drop `ALLOCATED_ELSEWHERE` from `tests/test_todo_registry.py` once those ids have arrived.
+- **Done when:** The refusal test runs without a skip, the job has its dossier, the user has decided on the future role of the verdict from real runs, and the TODO test has no list of ids from elsewhere.
+- **Refs:** `docs/operations/job_source_only_judgment.md`, `src/appsec_review/jobs/job_source_only_judgment/judge.py`, `src/appsec_review/inference/execution.py`, `scripts/generate-job-dossiers.py`, `tests/test_todo_registry.py`.
 
-### T-5297 — Refute findings about code that no input can reach
-
+### T-5297 — Build parallel Windows tool containers to eliminate WSL Plan 9 I/O overhead
 - **State:** open
-- **Area:** native
-- **Why:** a finding is only refuted if an input of the comparison ran its lines. Code that nothing can reach never runs, so a finding there is always undecided, although it is a false positive.
-- **Scope:** Prove that the place is never reached, on a model in which every compiled definition of the place ends with an error instead. A definition where that changes nothing leaves the finding undecided. The error must be one that the frozen statement forbids, not one it excuses. Every path to the place needs a branch that an agreed input ran and left the other way, because otherwise the model of the branch itself is untested. Any run of the compiled program that reaches the place contradicts the proof, also one of the input search and one that proves nothing else. Give such a refutation its own mark in the result.
-- **Done when:** unit tests show a refutation for an unreachable place, and that a wrong model of the branch before it, an excused error, a definition without the place and a native run that reaches it each prevent one.
-- **Refs:** `src/appsec_review/lean/determination/reached.py`, `src/appsec_review/lean/determination/acceptance.py`, `docs/operations/job_lean_determination.md`
+- **Area:** windows
+- **Why:** Reading large Windows checkouts (100k+ source files, multi-hundred-MiB PDBs, and 20+ GiB CodeQL databases) from WSL across `/mnt/*` incurs severe Plan 9 (`9p`) filesystem overhead, while duplicating 100+ GiB trees inside WSL VHDX volumes wastes disk and still cannot trace Windows builds.
+- **Scope:** Extend the Windows Server Core container pattern introduced in `containers/tools/codeql/Dockerfile.windows*` (`--isolation=process`, direct NTFS bind mounts) to the remaining source, SBOM, and binary analysis tool images in `containers/tools/*` so Windows reviews execute natively against NTFS volumes without crossing Plan 9.
+- **Done when:** Enabled scanner, symbol, and SBOM tool images have verified `windows/amd64` Dockerfiles and runtime adapter support with unit and live container smoke coverage.
+- **Refs:** `containers/tools/codeql/Dockerfile.windows-bundle`, `containers/tools/codeql/Dockerfile.windows-custom-source`, `src/appsec_review/container_runtime/windows_codeql_build.py`, `containers/catalog.toml`
 
-### T-5298 — Free the leases of a killed step process or stack
+### T-027 — Add Perforce history to source history analysis
+
+- **State:** in-progress
+- **Area:** history
+- **Why:** history analysis reads only local Git and optional GitHub facts. A target from Perforce
+  gets no change history and no changelist identity, so ranking, change context and reports work
+  without them.
+- **Scope:** done so far: honest gaps for files outside every repository, revision labels that never
+  show a fingerprint as a commit, `history_unavailable:<reason>` in ranks and hunt briefs, exclusion
+  of Perforce client files, and one closed read-only `p4` runner. Still to build, as designed in
+  [`architecture/source-history-analysis.md`](architecture/source-history-analysis.md)
+  ("Perforce design"):
+  - one setting that chooses the source-control systems for a run;
+  - one source revision record for Git, Perforce or neither, and a target name that does not depend
+    on the revision, used by reports, resume checks and run comparison;
+  - an exporter for Windows and Linux that writes a private, bounded, hash-pinned history file from
+    an existing login, and reads only new changes when an earlier file exists;
+  - history and change-context analysis from that file, including integrations, with named gaps for
+    files cut by a limit and integrations whose source is unknown;
+  - line history, fix-on-fix and past-fix leads from the same file.
+
+  Known limits of the finished part: a target with Git history switched off reads change logs only;
+  a change log in an excluded nested directory can be listed twice; Perforce client files are not
+  recognised when they are UTF-16, renamed, or mixed into an ordinary `.env` file, and build and
+  proof-of-concept workspace copies can still contain them; command-line and stepwise launches show a
+  fingerprint as the revision; and target identity still falls back from a commit to a fingerprint.
+- **Done when:** a review of a Perforce target reports its changelist, ranks files from exported
+  history with every limit named, resumes only when the history file changes, and runs without a
+  `p4` client or network; and a Git target's output is unchanged.
+- **Refs:** `src/appsec_review/source_control/`,
+  `src/appsec_review/jobs/job_source_history_analysis/`,
+  `src/appsec_review/indexing/history_coverage.py`,
+  `src/appsec_review/reporting/revision_display.py`,
+  `src/appsec_review/target_acquisition/perforce.py`,
+  [`operations/source-history-analysis.md`](operations/source-history-analysis.md), T-028, T-029,
+  T-097.
+
+### T-5298 — Support target text that is not UTF-8 in remediation patches and build descriptors
+- **State:** open
+- **Area:** evidence
+- **Why:** Source review decodes Windows-1252 and marked UTF-16 files, but some target-text readers still require UTF-8. A finding in such a file is reported, yet remediation records `source_encoding_unsupported` and offers no patch. Build descriptors, CI files and dependency manifests in those encodings remain named gaps, or are left out silently by the catalog descriptor readers.
+- **Scope:** Define remediation edit offsets in original file bytes through the proposal, patch, validation workspace, GitHub export and suite reader, and write patched files back in their own encoding. Use `retrieval/source_text.py` in the descriptor, CI, deployment and dependency-manifest readers where the format allows it.
+- **Done when:** a unit test applies a remediation patch to a Windows-1252 file without changing any other byte, and a Windows-1252 build descriptor is parsed or named as a gap.
+- **Refs:** `src/appsec_review/retrieval/source_text.py`, `src/appsec_review/jobs/job_remediation_planning/`, `src/appsec_review/jobs/job_remediation_validation/workspace.py`, `src/appsec_review/reporting/github_export.py`, `src/appsec_review/jobs/build_discovery.py`
+
+### T-5300 — Answer CPG slice and call-path queries from the shard instead of memory
+
+- **State:** done (2026-12-26, fix/cpg-lookup-index)
+- **Area:** graph
+- **Why:** `query_cpg_slice` and `query_call_paths` load the whole published Alternate CPG into Python objects, about 5 KB per node or edge (812 MB measured for 154,000 rows). A very large C++ target publishes millions of rows, which no worker can hold, so the loader refuses more than `_MAX_LOADED_CPG_ROWS` (800,000) and both tools answer with no results and the gap `alternate_cpg_query_memory_bound`. The published graph is complete; only these two queries are lost for such a target.
+- **Scope:** answer both tools from the shard's own tables: name and path lookup through an indexed column or the shard's search table, neighbours through the relation indexes, precomputed paths by key, with the existing depth, hop, state and deadline bounds. Keep the result ids, ordering, cursors and gaps the same as the in-memory path. Then remove the row bound.
+- **Done when:** a unit test shows both tools returning identical responses from the disk-backed and the in-memory path on one fixture, and a memory check shows that a query's peak does not grow with the number of rows in the shard.
+- **Refs:** `src/appsec_review/retrieval/graph.py` (`_load_accepted_alternate_cpg`, `_MAX_LOADED_CPG_ROWS`, `query_cpg_slice`, `query_call_paths`), `src/appsec_review/jobs/job_code_graph_index/alternate_cpg.py` (`load_cpg_from_sqlite`), `src/appsec_review/retrieval/core.py` (query preload), `docs/jobs/markdown/job_code_graph_index.md`.
+
+### T-5301 — Free the leases of a killed step process or stack
 
 - **State:** open
 - **Area:** pipeline
@@ -6993,6 +6924,188 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 - **Scope:** Record which container an owner ran in. Before the first job of a run starts, free leases whose owner's container is confirmed gone and whose tool containers are confirmed stopped. Leave persistent leases and image builds to their own reconcilers.
 - **Done when:** a unit test kills a step process that holds a lease, and the next run frees it before its first job. A second shows that an owner in another, running container keeps its lease.
 - **Refs:** `src/appsec_review/runtime/resources.py`, `src/appsec_review/runtime/runner.py`, `docs/operations/recovery-repair.md`
+
+### T-5302 — Read the pages of a large shard's payload check in order
+
+- **State:** open
+- **Area:** graph
+- **Why:** the first payload check of a shard of about 40 GB is slow because one thread waits for one uncached 4 KB page at a time, about 1,600 reads per second. A larger SQLite page cache doesn't help enough: on a synthetic 2.4 GB shard it cut repeated reads from 13 to 1.7 GiB but the time by 14% at most. Validation receipts limit the cost to once per run.
+- **Scope:** look up the endpoints of relations that point outside the shard with an ordered join, or read the index pages in file order before the lookups. Keep the accept and reject results the same.
+- **Done when:** a unit test shows the same results as the present check on good and on corrupted shards, and a measurement on a shard larger than free memory shows a shorter first check.
+- **Refs:** `src/appsec_review/retrieval/index.py` (`_open_relations`, `_validate_payload_database`), `docs/architecture/indexing-and-query-reuse.md`
+
+### T-5303 — Fit the memory per worker and the caps of 8 to measured runs
+
+- **State:** open
+- **Area:** pipeline
+- **Blocks:** T-5304
+- **Why:** `runtime/host_sizing.py` assumes the memory each worker needs, and that SQLite, hashing and reader pools still gain between 4 and 8 workers. The runs it was fitted to held no memory per step.
+- **Scope:** After two completed reviews with `MEMORY_PEAK_MEASURED` and `process_peak_memory_bytes`, collect their rows with `scripts/collect-step-resources.py`, one of them on a machine with 8 GB or less for Linux. Replace the assumed figures, and set each cap where the reading rate stops growing.
+- **Done when:** each number of the `Kind` table names the rows it comes from, and no figure is marked as assumed.
+- **Refs:** `src/appsec_review/runtime/host_sizing.py`, `docs/operations/job-tuning.md`, `scripts/collect-step-resources.py`
+
+### T-5304 — Size the pools whose worker count comes from the configuration
+
+- **State:** open
+- **Area:** pipeline
+- **Blocked by:** T-5303
+- **Why:** step and task `workers`, and counts such as `concurrency` of the parser, static analysis, CodeQL and build jobs, are fixed numbers, so they are the same on a laptop and a server. The loader needs a whole number in three places, and the resolved number is kept with the run.
+- **Scope:** Accept `workers = "auto"` for steps that run independent tool containers or SQLite readers, resolve it when the step starts, and keep the word, not the number, in the resolved configuration. Leave steps with one unit, steps whose order matters and pools of model calls as they are. Parsing in Python threads stays at 4 or less, because more threads used no more than one core.
+- **Done when:** a run configured with `"auto"` has the same job configuration hashes on two machines with different worker counts, and a run frozen before the change still restarts.
+- **Refs:** `src/appsec_review/config/loader.py`, `src/appsec_review/config/operational.py`, `src/appsec_review/runtime/oom_guard.py`, `src/appsec_review/runtime/host_sizing.py`
+
+### T-5305 — Read current job outputs in the stepwise and verification tools
+
+- **State:** open
+- **Area:** testing
+- **Why:** jobs publish under `jobs/<job>/<instance>/current/` and no longer write `data/jobs/<job>/latest.json` or `handoff.json`, but three operator tools still depend on them. `stepwise.py` does not start at all: `stepwise_rewind.py` imports `tagged_upstream_handoffs`, which `orchestration/topology.py` no longer has, and `tests/test_operator_scripts.py` hides this with a stand-in. `verify.py --run-id` reads the old pointers. `review-recover` finds no accepted job in a run made by current code, imports the same broken module and calls `admit-repair`, a CLI command that does not exist.
+- **Scope:** Read `jobs/<job>/<instance>/current/status.json` and `out/` in `stepwise.py`, `stepwise_rewind.py`, `verify.py` and the `review-recover` part of `ops.py`, and remove the `appsec/upstream_handoffs` run tag, which no job reads. Decide whether `review-recover` is repaired or removed in favour of `review-restart`. Most of `src/appsec_review/acceptance/` already reads the current layout.
+- **Done when:** `stepwise.py --help` runs, a unit test takes a run in the current layout through its check and the normalized comparison without a stand-in for the topology module, `verify.py --run-id` accepts such a run, and `review-recover` works on such a run or is removed.
+- **Refs:** `deploy/dagster/bin/stepwise.py`, `deploy/dagster/bin/stepwise_rewind.py`, `deploy/dagster/bin/verify.py`, `deploy/dagster/bin/ops.py`, `tests/test_operator_scripts.py`, `docs/operations/operator-scripts.md`, `docs/processes/local-dagster-parity.md`
+
+### T-5306 — Prove the library analysis on a large product and decide whether to switch it on
+
+- **State:** open
+- **Area:** testing
+- **Why:** `job_library_reachability` and `scripts/library-reachability.sh` were tried on small fixtures, on one finished Linux run and on the developer build of one large Windows product: 74 binaries in about three minutes, with samples of the reported edges, every proven version and a sample of the fix commits checked by hand. No shipping build was checked, and no review has run with the job on.
+- **Scope:** Run the command with the shipping binaries of a large Windows product (`--shipped`), and one new review with the job on. Record time, memory per step and `answered_share`, check ten rows by hand against source and binary, and add the job's dossier with its PDF under `docs/jobs/`.
+- **Done when:** both runs are recorded, the ten rows hold or their defects are fixed, memory stays within `memory_mib`, and the default of `enabled` is decided and documented.
+- **Refs:** `docs/operations/job_library_reachability.md`, `docs/architecture/library-reachability.md`, `src/appsec_review/library_reachability/`
+
+### T-5307 — Export the library call graph to the shared reachability core
+
+- **State:** open
+- **Area:** graph
+- **Why:** The library analysis can read a whole-program store of the shared core (`--program-store`), which only holds source code that CodeQL saw. Prebuilt libraries and calls that exist only in binaries aren't in it. The job itself has no input for the store yet.
+- **Scope:** Write the binary edges into the core's store format as one more producer, give the job the store as an optional input once a job publishes it, and try it with a full store of a large product. Don't add a second forward sweep.
+- **Done when:** a fixture where a receive function returns its data to a caller that passes it to a prebuilt library gets `reachable_attacker_input` through the core, and a run without the store gives the same result as today.
+- **Refs:** `src/appsec_review/library_reachability/program_answers.py`, `src/appsec_review/library_reachability/callgraph.py`, `docs/architecture/library-reachability.md`
+
+### T-5308 — Read more kinds of binaries in the library analysis
+
+- **State:** open
+- **Area:** binary
+- **Why:** Only x86-64 PE and ELF code is decoded. A binary for ARM64 or 32-bit x86, a stripped ELF file with its symbols in a separate file, and managed code end in a gap, so their libraries stay "reachability unknown".
+- **Scope:** Find the debug file of a stripped ELF binary by build id, add ARM64 calls and address loads, and read calls of managed assemblies into native libraries. Each stays a named gap until then.
+- **Done when:** a fixture of each kind has a call tree, or the gap names the kind that is still missing.
+- **Refs:** `src/appsec_review/library_reachability/`, `docs/architecture/library-reachability.md`
+
+### T-5309 — Find the vulnerable function of more library CVEs
+
+- **State:** open
+- **Area:** data
+- **Why:** Many advisories name no function. Their fix commits now give candidates, but many CVEs have no fix commit that a public source names, and a candidate isn't always the faulty function.
+- **Scope:** Find fixes that name the CVE only in release notes or in a distribution's patches, offer an optional model call through the inference layer that picks the faulty function out of the candidates or proposes names which must exist in source or symbols, and add reviewed rows to `code_patterns.json` and `preconditions.json`.
+- **Done when:** the share of rows with a known function rises on a recorded run, every name shows where it came from, and without a model the result is as before.
+- **Refs:** `src/appsec_review/library_reachability/functions.py`, `src/appsec_review/library_reachability/code_patterns.json`, `src/appsec_review/library_reachability/signatures.json`
+
+### T-5310 — Report a library CVE once and export it without a dependency bundle
+
+- **State:** open
+- **Area:** evidence
+- **Why:** Dependency intelligence reports a native CVE from the version alone and the library analysis reports it again with its path, so the review can get two leads for one CVE. The OpenVEX companion exists only with a dependency-intelligence handoff, so without one the library CVEs are missing from it.
+- **Scope:** Join the two leads on CVE, library and version and keep the evidence of both. Let the companion be made from the library result alone.
+- **Done when:** a run with both jobs has one lead per CVE and library version, and a run with only the library job has a companion with its CVEs.
+- **Refs:** `src/appsec_review/jobs/job_library_reachability/observations.py`, `src/appsec_review/jobs/job_openvex_export/dependencies.py`
+
+### T-5311 — Record the compiler's own options in a Windows project build
+
+- **State:** open
+- **Area:** windows
+- **Why:** A captured Windows build publishes a CodeQL database, a protected MSBuild binary log and the built binaries. When the build tool passes its arguments to `cl.exe` through standard input or a response file, none of these outputs has a readable copy, so `/GS`, `/guard:cf`, `/sdl`, `/W` and `/O` are unknown for most source files. Defines, include paths and the language standard are known from the extractor's log.
+- **Scope:** Make the Windows build runner publish the arguments it can see for each compiler process: the MSBuild tracking logs (`*.command.*.tlog`, UTF-16), response files, and standard input when the build uses it. Publish them as a protected compile database with the source prefix of the build, and let `indexing/compile_facts.py` map its drive paths. The runner is part of the Windows CodeQL image, so this needs an image build.
+- **Done when:** a fresh Windows build that passes its arguments by standard input has `compile_flags` facts with `native_options_recorded: true`, and the counted gap for those files is gone.
+- **Refs:** `containers/tools/codeql/windows_codeql_runner.ps1`, `src/appsec_review/jobs/job_language_build/windows.py`, `src/appsec_review/indexing/compile_facts.py`
+
+### T-5312 — Assess session controls in C# and Python code
+
+- **State:** open
+- **Area:** review
+- **Why:** Only C and C++ source has a recogniser for session code. No C# source is read at all, and Python has no session procedure, so `V7.2.2`, `V7.2.3`, `V7.3.1`, `V7.3.2` and `V7.4.1` are not assessed for a C# or Python component even when it creates, checks and ends sessions itself. The row says so, but nobody looks at the code.
+- **Scope:** Recognise functions, methods and types that create, keep or end a session in C# and Python, with the phases of `session_code.py`, and add reviewed procedures for the five controls. Include sessions that the framework manages through configuration. Do not add a word match: an id getter, a telemetry session and an issue tracker's ticket stay out.
+- **Done when:** a C# and a Python component with session code get questions for each phase their code has, each with its own source, and a component without session code still gets none and says why.
+- **Refs:** T-5011, T-5013, `src/appsec_review/owasp_workbench/session_code.py`, `src/appsec_review/owasp_workbench/c_procedures.py`, `src/appsec_review/owasp_workbench/engine.py`, `docs/architecture/owasp-control-workbench.md`
+
+### T-5313 — Ask the remaining controls of network services that are not HTTP
+
+- **State:** open
+- **Area:** review
+- **Why:** A native network service gets access control questions for `V8.2.1`, `V8.2.2` and `V8.3.1` only. `V8.1.x` (documented rules), `V8.2.3` (access per field) and `V8.4.1` (tenants) have no question, and neither do V9 and V13 to V15 for C and C++. Of V6, V11 and V12 only the controls that `login_code.py` and `crypto_code.py` name are asked. The rows say `unsupported_missing_evidence`, but nobody looks at the code.
+- **Scope:** Add recognisers and reviewed procedures for the remaining controls that a native service can break: the content of self-contained tokens, key management, the protocol version and encryption of a connection, uploads, secrets in configuration. A key written into the source is hidden by the redaction and needs a deterministic check instead of a question. Also recognise a handler that gets its sender from a member or a global instead of a parameter.
+- **Done when:** each added control gives a native service questions with their own source, a component without such code gets none and says why, and the questions of other controls stay the same.
+- **Refs:** T-5013, T-5312, `src/appsec_review/owasp_workbench/request_code.py`, `src/appsec_review/owasp_workbench/c_procedures.py`, `src/appsec_review/owasp_workbench/engine.py`, `docs/architecture/owasp-control-workbench.md`
+
+### T-5314 — Leave out control questions about functions the linker dropped
+
+- **State:** open
+- **Area:** evidence
+- **Why:** Control questions leave out files and lines that no reviewed build compiled. A function that was compiled but dropped by the linker, or that nothing calls, still gets questions. No evidence in a run proves that: link maps are kept but not decoded, a missing symbol can mean an inlined function, and the call graph leaves out calls through pointers and macros.
+- **Scope:** Decode the link maps of the supported linkers into the functions each program discarded, and give them to the control assessment. Record questions about a function that every program of the reviewed builds discarded as not asked, with that reason. No lists of names.
+- **Done when:** a fixture with a decoded link map gets no question about a discarded function and a counted gap instead, an inlined function keeps its questions, and a run without link maps asks as before.
+- **Refs:** `src/appsec_review/jobs/job_post_build_security_assessment/assessment.py`, `src/appsec_review/owasp_workbench/build_files.py`, `docs/architecture/owasp-control-workbench.md`
+
+### T-5315 — Decide the CodeQL threat model for programs without remote input
+
+- **State:** done (2026-12-28, fix/csharp-source-scan)
+- **Area:** codeql
+- **Why:** The CodeQL queries run with the default threat model, where only remote input is a source. Command-line tools and desktop programs that pass their arguments, files or environment to a sink get no results, and no gap says so. A synthetic C# tree of 17 command-line programs gave 0 results, and results only when local input counted as a source. Decided: C# adds `file` (`settings.csharp_threat_models`), and not the command line, environment or registry.
+- **Scope:** Decide whether local input is a source for all projects, for selected ones, or not at all. Add the choice as a typed setting, record it with the query results, and include it in the query checkpoint identity.
+- **Done when:** the published results name the threat model that was used, and a fixture with a command injection from a file gives a result.
+- **Refs:** `src/appsec_review/codeql/runtime.py`, `src/appsec_review/config/codeql.py`, `docs/operations/codeql-analysis.md`
+
+### T-5316 — Count the source files in excluded directories
+
+- **State:** open
+- **Area:** evidence
+- **Why:** A directory that matches an exclusion pattern becomes one `configured_exclusions` entry without the number of files or their languages. The language census counts accepted files only, so a report reader can't see how much code of a language was left out.
+- **Scope:** Count the files per language in each excluded directory, within a limit, and show the totals with the pattern in the coverage part of the report. The exclusion rules stay the same.
+- **Done when:** a fixture with source files in an excluded directory gives the count per language and the reason in the catalog and in the report.
+- **Refs:** `src/appsec_review/jobs/cataloging.py`, `src/appsec_review/jobs/job_target_catalog/job.py`
+
+### T-5317 — Analyze Java without a build when no build is usable
+
+- **State:** open
+- **Area:** codeql
+- **Why:** Java files without a usable build get a gap and no CodeQL scope. CodeQL can also extract Java without a build, as C# now does.
+- **Scope:** Prove source-only Java extraction offline in the `java` build image, then add an explicit fallback like `csharp_source_fallback`. Kotlin has the same language family but no source-only extraction, so its files stay a gap.
+- **Done when:** a Java fixture without a build gives planted findings from a source-only scope without network, and Kotlin files are still named as not assessed.
+- **Refs:** `src/appsec_review/jobs/job_codeql_analysis/planning.py`, `src/appsec_review/codeql/source_only_runner.py`, `docs/operations/codeql-analysis.md`
+
+### T-5318 — Use the check cards in the running reviews
+
+- **State:** open
+- **Area:** review
+- **Why:** The check cards are a library that no job uses, so a review cannot yet show the minimum it looked at.
+- **Scope:** Ask the checklist after the free reading in the OWASP control assessment, the inference review and the Review Club, at the places named in `docs/architecture/check-cards.md`. Reuse procedure results, answer the tool items from the hardening checks, and publish the coverage record next to the report. Move the selection settings to the central TOML configuration and the answer rules to registered runtime guidance. Make the extra OWASP turn a setting and record its tokens, so that runs with and without it can be compared; the library already splits the questions to the output limit. Meet the three requirements named there: refused and set-aside questions stay so, a failed checklist changes no accepted answer or sealed observation, and a sealed receipt proves the first reading. Pass only citations that the resolver accepted to `mapping.reuse`, the built files from the artifacts, and the shown source and the tool rows from sealed receipts. Never send a checklist to a role in `reviewers_without_cards`, and give the inside-out reader its crosswalk rows only after its first sealed observation.
+- **Done when:** a review publishes a coverage record in which every item of every applicable place has one outcome, the report lists only confirmed findings and does not wait for an unfinished checklist, and tests prove that the first reading is sealed before the checklist is sent and that a refused checklist leaves the accepted answer as it was.
+- **Refs:** `docs/architecture/check-cards.md`, `src/appsec_review/check_cards/`
+
+### T-5319 — Find the places for replay, workflow state and client-supplied state
+
+- **State:** open
+- **Area:** review
+- **Why:** No recogniser marks these places by themselves. The cards `order-and-replay` and `client-state` apply only where a remote request or an HTTP handler is recognised, so their count of places is too low.
+- **Scope:** Add facts for a stored state that a message changes, and for a check of a counter, nonce or time. Name them in `applies_to` of the two cards.
+- **Done when:** fixtures with a state change behind an unrecognised message handler get both cards, and the coverage record states how the places were found.
+- **Refs:** T-5318, `data/reference/check-cards/cards/order-and-replay.toml`, `data/reference/check-cards/cards/client-state.toml`
+
+### T-5320 — Write check cards for build pipelines, containers and cloud files
+
+- **State:** open
+- **Area:** review
+- **Why:** The taxonomy has `infra:` tags, but no card applies to them. The crosswalk has few weaknesses for these files.
+- **Scope:** Add cards for pipeline definitions, container files and deployment files from public benchmarks, in own words. Give an item to a tool where a scanner already decides it.
+- **Done when:** every `infra:` tag has a card or a stated reason, and the coverage record no longer lists these places as places without a card.
+- **Refs:** T-5318, `data/reference/check-cards/`, `data/reference/taxonomy/vocabulary.json`
+
+### T-5321 — Find the places for signal handlers, page protection and mail
+
+- **State:** open
+- **Area:** review
+- **Why:** No fact marks a function registered as a signal handler, a call that changes page protection, or a call that sends mail. Their check items are asked only where another fact of the card holds, so most such places are never asked about.
+- **Scope:** Add facts for the registration of a signal handler, for calls that make memory executable on Windows and Linux, and for sending mail. Name them in `applies_to` of the cards that hold the items.
+- **Done when:** fixtures with each of the three get their item without another fact at the place, and the design document no longer lists them as kinds of place without a fact.
+- **Refs:** T-5318, T-5319, `data/reference/check-cards/cards/`, `docs/architecture/check-cards.md`
 
 ## Legacy backlog
 
@@ -8225,25 +8338,6 @@ artifacts already retained by accepted builds; they do not execute tests or prof
 coverage/profile generation, sanitizer logs, fuzz corpora, and IAST traces are not yet available.
 Define a separately authorized, isolated execution job before producing them. Positive traces may
 support reachability; zero coverage is a gap and never refutes a claim.
-
-### T-027 — Add Perforce history to source history analysis
-
-`job_source_history_analysis` implements local Git and optional GitHub enrichment only. Perforce is
-designed in [`architecture/source-history-analysis.md`](architecture/source-history-analysis.md)
-but not built. Implement it as a second history source behind the same signals, ranking, `history`
-shard, and plan `history_priority` contract:
-
-- export mode first: consume an operator-produced, SHA-256-pinned `p4 -ztag -Mj` bundle with no
-  network or credentials in the review;
-- then server mode in a pinned `tool-p4` image whose only egress is the configured `P4PORT`, with a
-  pinned changelist, configured `ssl:` trust fingerprint, a ticket from an environment-variable
-  secret, and target `P4CONFIG`/`P4ENVIRO`/`.p4config` ignored;
-- bind every inventory file to `@N` with `p4 fstat -Ol` digests, reporting `ktext`, purged, and
-  protections-hidden paths as per-path gaps;
-- use `p4 describe -ds` for churn, `p4 fixes` for exact fix classification, and bounded
-  `filelog -i` integration following;
-- review the Helix Core CLI license before cataloging the image, and add the history identity probe
-  inputs (server identity, depot scope, changelist, bundle hash) so resume reruns on any change.
 
 ### T-028 — Consider following Git submodules in source history analysis
 

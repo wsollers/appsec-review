@@ -8,6 +8,7 @@ import re
 from typing import Any, Mapping
 
 from .atomic import canonical_json
+from .runs import repository_root_of_run
 from .shared import (RECEIPT_SCHEMA, REQUESTS, SharedArtifacts, current, immutable_bytes, put_bytes,
                      reference, safe_path, verify_reference)
 
@@ -78,7 +79,7 @@ def _claim(owner: SharedArtifacts) -> Mapping[str, Any]:
             or reference(owner.run_root, owner.run_root / "data/configuration/resolved.json")["sha256"],
         }
     return {
-        "repository_root": str(owner.run_root.parent.parent),
+        "repository_root": str(repository_root_of_run(owner.run_root)),
         "resolved_config_sha256": reference(owner.run_root, owner.run_root / "data/configuration/resolved.json")["sha256"],
     }
 
@@ -368,7 +369,7 @@ def consume_pin(run_root: Path, pin: Mapping[str, Any], *, observe: bool = True)
         selected_claim = (
             json.loads(verify_reference(run_root, actor_claim).read_bytes())
             if isinstance(actor_claim, Mapping)
-            else {"repository_root": str(run_root.parent.parent), "resolved_config_sha256": proof["configuration"]["sha256"]}
+            else {"repository_root": str(repository_root_of_run(run_root)), "resolved_config_sha256": proof["configuration"]["sha256"]}
         )
         selected_root, _ = _configured_root(run_root, selected_claim, proof["feed_id"])
         if Path(pin["directory"]) != selected_root / Path(proof["manifest"]["path"]).parent:

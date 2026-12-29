@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "code intelligence"
 status: "current"
 jobs: ["job_code_graph_index"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 
 # code_graph_index
@@ -34,11 +34,11 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `acceptance` | `acceptance.publish_handoff` | 1 | `index` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_code_graph_index/job.py#L588) |
-| `correlate` | `correlate.scopes` | 1 | `index` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_code_graph_index/job.py#L499) |
-| `crosscheck` | `crosscheck.scopes` | 1 | `index` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_code_graph_index/job.py#L388) |
-| `load` | `load.accepted_inputs` | 1 | `index` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_code_graph_index/job.py#L291) |
-| `normalize` | `normalize.scopes` | 1 | `index` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_code_graph_index/job.py#L361) |
+| `acceptance` | `acceptance.publish_handoff` | 1 | `index` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_code_graph_index/job.py#L612) |
+| `correlate` | `correlate.scopes` | 1 | `index` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_code_graph_index/job.py#L521) |
+| `crosscheck` | `crosscheck.scopes` | 1 | `index` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_code_graph_index/job.py#L399) |
+| `load` | `load.accepted_inputs` | 1 | `index` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_code_graph_index/job.py#L298) |
+| `normalize` | `normalize.scopes` | 1 | `index` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_code_graph_index/job.py#L372) |
 
 ### Accepted input declarations
 
@@ -51,7 +51,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 | `job_codeql_analysis` | `codeql_database` | `appsec-review/codeql-database-dir/1` | current_out | optional | gap |
 | `job_codeql_analysis` | `codeql_predecessor_import` | `appsec-review/codeql-predecessor-import/1` | current_out | optional | gap |
 | `job_codeql_analysis` | `codeql_graph_export` | `appsec-review/codeql-graph-export/1` | current_out | optional | gap |
-| `job_codeql_analysis` | `codeql_observations` | `appsec-review/codeql-sarif-normalizer/3` | current_out | required | reject |
+| `job_codeql_analysis` | `codeql_observations` | `appsec-review/codeql-sarif-normalizer/4` | current_out | required | reject |
 | `job_codeql_analysis` | `codeql_plan_and_summary` | `appsec-review/codeql-analysis-handoff/1` | current_out | required | reject |
 | `job_codeql_analysis` | `codeql_cache_initialization` | `appsec-review/codeql-cache-initialization/1` | current_out | optional | gap |
 | `job_cpg_analysis` | `cpg_graph_coverage` | `appsec-review/retrieval-index/2` | current_out | required | reject |
@@ -168,7 +168,7 @@ flowchart LR
   input6 -. schema .-> input_schema6
   producer7["job_codeql_analysis"]
   input7["codeql_observations"]
-  input_schema7["appsec-review/codeql-sarif-normalizer/3"]
+  input_schema7["appsec-review/codeql-sarif-normalizer/4"]
   producer7 --> input7 --> job
   input7 -. schema .-> input_schema7
   producer8["job_codeql_analysis"]
@@ -426,7 +426,7 @@ Source: [handler graph](../../src/appsec_review/jobs/job_code_graph_index/job.py
 
 1. For unreused scopes with successful exports, validate bounded export documents and map rows
    against accepted source bytes and catalog classifications (`appsec-review/graph-catalog/1`
-   revision 2, classifying `send`/`sendto`/`sendmsg`/`write`/`writev` as `network_output` and
+   revision 4, classifying `send`/`sendto`/`sendmsg`/`write`/`writev` as `network_output` and
    `fwrite` as `file_write` under [T-5017](../TODO.md)).
 2. Build call sites, sinks, entry points, flow summaries, dataflow paths, guards and ranges,
    retaining ambiguity, unresolved operands, language-specific unavailability and truncation.
@@ -435,13 +435,18 @@ Source: [handler graph](../../src/appsec_review/jobs/job_code_graph_index/job.py
    `excluded_<disposition>` counts while preserving paths with a first-party source or sink (plus
    that sink site) and every function symbol as a callee boundary ([T-5016](../TODO.md)).
    Enforce path/step/text bounds; do not promote post-dominating-only checks to guarding predicates.
+   A function over `max_neighbors_per_function` keeps every call once before any call's further possible
+   targets; the function's gap counts what is left out and only a kept call that lost a target becomes
+   partial (`truncated_neighbors`). A flow's paths are searched shortest first, up to 4,096 paths or
+   262,144 partial paths (`path_enumeration_bound`); a flow that only returns to its own start is named
+   `flow_without_end`.
 3. Write a normalized stage with facts, symbols, relations and per-family coverage. Failed or
    absent exports skip this stage, not the later unavailable-family publication.
 
 ### `crosscheck`
 
 1. Read that stage and independent call producers (`clangd`, Clang AST, LLVM IR, and `tree-sitter`
-   syntax call expressions matched by exact span). Compare supported call locations/targets;
+   syntax call expressions matched by exact span or C/C++ callee-name position). Compare supported call locations/targets;
    preserve agree, disagree, partial and not-covered states and bounded secondary-only sites
    (syntax never contradicts).
 2. Apply analyzer sink corroboration when available, then SVF cross-checking. Only appropriately
@@ -452,7 +457,8 @@ Source: [handler graph](../../src/appsec_review/jobs/job_code_graph_index/job.py
 
 ### `correlate`
 
-1. Reuse a valid completed scope within the attempt when possible. For an unavailable export,
+1. Reuse a scope whose checkpoint and shards still verify, from this attempt or an earlier completed
+   one. For an unavailable export,
    publish no graph facts and one unavailable row per family plus a database card.
 2. Otherwise correlate tool-observation code flows against the graph; use optional priority only
    as context. Retain broken/unindexed flow reasons with a bounded diagnostic list, and apply
@@ -485,9 +491,21 @@ Source: [handler graph](../../src/appsec_review/jobs/job_code_graph_index/job.py
    nodes, semantic edges, syntactic fallback edges, linked entry points and precomputed sink paths
    from the original graph-family fact count.
 
+   The build verifies every accepted CFG artifact first, then assembles one source file at a time.
+   Nodes, edges and the sort runs behind the published order are kept in unlinked scratch files
+   under the unit directory and the temporary directory, so memory follows the compact symbol and call
+   indexes rather than the total CFG size. Up to four processes read the Tree-sitter shards of
+   a large target ahead of the build; the result does not depend on them. Scratch space is released when
+   the step ends, including after a kill. Plan disk for it: scratch, the JSONL and the shard exist at the
+   same time.
+   Accepted index files that `load` read in full in the same attempt are not read again to check their
+   digest, unless their device, inode, size, mtime or ctime has changed. The new shards always are.
+
 `query_cpg_slice` and `query_call_paths` read the published Alternate CPG shard through the
 authenticated database boundary. They retain producer gaps, deadlines, bounded depth/hops and
-cursor identity. Failure to find a path within a bound does not prove nonreachability; neither a
+cursor identity. Failure to find a path within a bound does not prove nonreachability, and the
+[answer says](code-graph-index.md#alternate-graph-lookups-by-path) whether there is no way, only a longer
+one, or the search was cut; neither a
 slice nor a syntactic fallback supplies an independent semantic security verdict.
 
 A large graph can't be read within one lookup's deadline. The review club and the inference review
@@ -496,6 +514,9 @@ therefore build a compact lookup index once, before their first lookup, at
 It says only how nodes and edges connect: returned records still come from the published shard, and
 the same shard filters and index selection apply. A failed build fails the job. A missing or
 different index makes a lookup answer with a named gap, never with "no path".
+The index is staged and sorted on disk, so neither its build nor a lookup needs memory in proportion to
+the graph, and no graph size is refused. SQLite sorts in the temporary directory: plan space there and
+beside the index.
 
 The same step builds one file per syntax shard of `job_tree_sitter_ast`, at
 `data/indexing/cfg-lookup/<shard sha256>.v1.sqlite`, for `query_cfg_function` and
@@ -544,9 +565,10 @@ The producer streams canonical `appsec-review/producer-gap/1` records to `gaps.j
   ambiguous step locations, unmatched sources and omitted paths.
 - Independent disagreement: `cross_check_disagreements`, `svf_cross_check_disagreements`,
   `secondary_only`; unresolvable clangd references and per-edge location omissions are retained.
-- Correlation/neighborhood loss: `sarif_correlation_broken`, missing flow indices, producer not
-  run, and bounded flow/diagnostic/symbol/CPG/trace/related-symbol rows. Inspect shard coverage as
-  well as top-level outcome reasons.
+- Correlation/neighborhood loss: `sarif_correlation_broken` (the first line has the totals), split into
+  `sarif_correlation_mismatch` and `sarif_rule_not_modelled` (no repair needed for the latter), missing
+  flow indices, producer not run, and bounded flow/diagnostic/symbol/CPG/trace/related-symbol rows.
+  Inspect shard coverage as well as top-level outcome reasons.
 - Export hash/source/cross-scope/catalog-pin errors or disappearance of consumed shards raise an
   integrity exception. They are not successful graph coverage gaps.
 
@@ -574,8 +596,9 @@ Known limitations still require the walk's explicit expected-cause decision.
 (up to compatible `[operational.*]` tuning), `input_identity`, and upstream `current` attempt
 bindings match. Topological `--restart-from-job` unlinks `current` on `job_code_graph_index` and
 all transitive descendants while preserving historical `attempt_<NNNN>` directories and valid
-upstream `*/current` symlinks; any rerun executes all scopes in a fresh `attempt_<NNNN>/`
-directory, seals `out/` read-only (`chmod a-w`), and atomically flips `current -> attempt_<NNNN>`.
+upstream `*/current` symlinks; any rerun runs every step in a fresh `attempt_<NNNN>/`
+directory (a scope with an unchanged identity reuses its verified shards from an earlier completed
+attempt), seals `out/` read-only (`chmod a-w`), and atomically flips `current -> attempt_<NNNN>`.
 Scope shard fingerprints bind snapshot, language/root/build unit, database/export identity/status/reasons,
 seeds, file identities, catalog/column/normalizer releases, rules/settings/tool version and all
 secondary/analyzer/observation/priority shard references. No CodeQL queries or models execute in

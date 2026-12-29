@@ -6,13 +6,15 @@ re-resolves each counted relation's cited entity through the bounded retrieval c
 re-resolved content hash equals the relation's ``content_sha256``. A changed or vanished entity is
 reported as unresolved, so its payload-derived factor becomes missing rather than silently
 re-read. Accepted security-tag assignments come from the accepted ``security_tagging`` shards,
-indexed once by subject and component; no target tree is scanned.
+indexed once by subject and component; no target tree is scanned. An assignment on a file that several
+projects list counts for each of them.
 """
 from __future__ import annotations
 
 from collections import defaultdict
 from typing import Any, Mapping
 
+from appsec_review.tag_subjects import subject_components
 from appsec_review.retrieval.core import RetrievalCore
 from appsec_review.review.evidence import _content_record
 from appsec_review.review.identity import sha256_hex
@@ -43,9 +45,8 @@ class AcceptedEvidenceSource:
                 identity = str(row["identity"])
                 if isinstance(subject.get("logical_id"), str):
                     self._by_subject[subject["logical_id"]].append(TagAssignment(identity, tag, basis, "entity"))
-                if isinstance(subject.get("component_id"), str):
-                    self._by_component[subject["component_id"]].append(
-                        TagAssignment(identity, tag, basis, "component"))
+                for component_id in subject_components(subject):
+                    self._by_component[component_id].append(TagAssignment(identity, tag, basis, "component"))
 
     def _component(self, path: str | None, payload: Mapping[str, Any]) -> str | None:
         scope = payload.get("scope") if isinstance(payload.get("scope"), Mapping) else {}
@@ -79,7 +80,7 @@ class AcceptedEvidenceSource:
             return None
         owners = set(components)
         owners |= {self._component_ids[item] for item in anchors if item in self._component_ids}
-        owners |= {component.component_id for path in paths if (component := self._scope.component_for(path))}
+        owners |= {component.component_id for path in paths for component in self._scope.components_for(path)}
         found: dict[str, TagAssignment] = {}
         for anchor in sorted(anchors):
             for item in self._by_subject.get(anchor, ()):

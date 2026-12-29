@@ -7,8 +7,8 @@ content is producer data: it is read as rows and never interpreted as instructio
 from __future__ import annotations
 
 from collections.abc import Iterable, Iterator, Mapping, Sequence
-from contextlib import closing
-from dataclasses import dataclass
+from contextlib import closing, suppress
+from dataclasses import dataclass, replace
 import hashlib
 import json
 import os
@@ -30,7 +30,7 @@ from appsec_review.retrieval.index import (
     open_selected_shard,
 )
 from appsec_review.retrieval.model import canonical_json
-from appsec_review.storage import file_sha256
+from appsec_review.storage import atomic_bytes, file_sha256
 
 _ORIG_FILE_SHA256 = file_sha256
 _NON_JSON_HANDOFF_EXTENSIONS: frozenset[str] = frozenset({
@@ -46,6 +46,10 @@ _MAX_INLINE_GUARD_BYTES = 65_536
 _COARSE_CLOCK_WINDOW_NS = 25_000_000
 _MAX_HANDOFF_MEMO_ENTRIES = 8
 _MAX_HANDOFF_MEMO_BYTES = 4 * 1024 * 1024
+_MAX_OUTLINE_MEMO_ENTRIES = 64
+_MAX_OUTLINE_MEMO_BYTES = 32 * 1024 * 1024
+_GUARD_MEMO_BYTES = 512
+_OUTLINE_SCHEMA = "appsec-review/handoff-outlines/1"
 
 FileStatStamp = tuple[str, int, int, int, int, int, int]
 
@@ -68,6 +72,8 @@ class _CachedHandoffEntry:
     handoff_bytes: bytes
     sha256: str
     path: str
+    # Size of the full handoff; larger than ``handoff_bytes`` only for an outline.
+    full_size: int = 0
 
     def materialize(self) -> "AcceptedHandoff":
         return AcceptedHandoff(
@@ -81,6 +87,7 @@ class _CachedHandoffEntry:
 _HANDOFF_MEMO_LOCK = threading.RLock()
 _HANDOFF_MEMO: dict[tuple[str, str], _CachedHandoffEntry] = {}
 _LEGACY_HANDOFF_MEMO: dict[tuple[str, str], _CachedHandoffEntry] = {}
+_OUTLINE_MEMO: dict[tuple[str, str], _CachedHandoffEntry] = {}
 
 
 def _file_stat_stamp(path: Path | str, st: os.stat_result | None = None) -> FileStatStamp:
@@ -202,9 +209,70 @@ def _store_memo_entry(memo: dict[tuple[str, str], _CachedHandoffEntry], key: tup
         memo[key] = entry
 
 
-def clear_handoff_memo() -> None:
-    """Clear all in-memory synthetic and legacy handoff cache entries."""
+def _canonical_parts(payload: Mapping[str, Any]) -> Iterator[bytes]:
+    """``canonical_json(payload)`` in pieces, so that a large handoff is never held twice as text."""
+    yield b"{"
+    for position, key in enumerate(sorted(payload)):
+        yield (b"," if position else b"") + canonical_json(key) + b":"
+        value = payload[key]
+        if key == "outputs":
+            yield b"{"
+            for index, name in enumerate(sorted(value)):
+                yield (b"," if index else b"") + canonical_json(name) + b":"
+                yield canonical_json(value[name])
+            yield b"}"
+        else:
+            yield canonical_json(value)
+    yield b"}"
+
+
+def _digest_and_small_bytes(payload: Mapping[str, Any]) -> tuple[str, int, bytes | None]:
+    """The digest and size of the canonical handoff, and its bytes when they are small enough to keep."""
+    hasher, size, kept = hashlib.sha256(), 0, []
+    for part in _canonical_parts(payload):
+        hasher.update(part)
+        size += len(part)
+        if size <= _MAX_HANDOFF_MEMO_BYTES:
+            kept.append(part)
+        else:
+            kept.clear()
+    return hasher.hexdigest(), size, b"".join(kept) if size <= _MAX_HANDOFF_MEMO_BYTES else None
+
+
+def _outline_bytes(handoff: Mapping[str, Any]) -> bytes:
+    """The handoff without its unit bodies; of ``outputs`` only the references that callers follow."""
+    outputs: dict[str, dict[str, Any]] = {}
+    raw = handoff.get("outputs")
+    for name, value in raw.items() if isinstance(raw, Mapping) else ():
+        if not isinstance(value, Mapping):
+            continue
+        keep = ("index_manifest", "artifact") if name == "execution.scopes" else ("index_manifest",)
+        if refs := {key: value[key] for key in keep if isinstance(value.get(key), Mapping)}:
+            outputs[name] = refs
+    return canonical_json({**handoff, "outputs": outputs})
+
+
+def _outline_memo_bytes(entry: _CachedHandoffEntry) -> int:
+    return len(entry.handoff_bytes) + _GUARD_MEMO_BYTES * (len(entry.file_guards) + len(entry.dir_stamps))
+
+
+def _store_outline(key: tuple[str, str], entry: _CachedHandoffEntry) -> None:
+    size = _outline_memo_bytes(entry)
     with _HANDOFF_MEMO_LOCK:
+        _OUTLINE_MEMO.pop(key, None)
+        if size > _MAX_OUTLINE_MEMO_BYTES:
+            return
+        total = sum(map(_outline_memo_bytes, _OUTLINE_MEMO.values()))
+        while _OUTLINE_MEMO and (len(_OUTLINE_MEMO) >= _MAX_OUTLINE_MEMO_ENTRIES
+                                 or total + size > _MAX_OUTLINE_MEMO_BYTES):
+            total -= _outline_memo_bytes(_OUTLINE_MEMO.pop(next(iter(_OUTLINE_MEMO))))
+        _OUTLINE_MEMO[key] = entry
+
+
+def clear_handoff_memo() -> None:
+    """Clear all in-memory handoff and outline cache entries."""
+    with _HANDOFF_MEMO_LOCK:
+        _OUTLINE_MEMO.clear()
         _HANDOFF_MEMO.clear()
         _LEGACY_HANDOFF_MEMO.clear()
 
@@ -243,6 +311,12 @@ def _verified_or_observed_file(
     )
     ret_bytes = raw_bytes if need_bytes else None
 
+    def observed_sha256() -> str:
+        # The bytes the caller will decode are the ones to hash; reading a large file twice is waste.
+        if raw_bytes is not None and file_sha256 is _ORIG_FILE_SHA256:
+            return inline_sha or hashlib.sha256(raw_bytes).hexdigest()
+        return file_sha256(path)
+
     if val is not None:
         rkey = ("handoff-file-sha256", before[0], "")
         with val.lock:
@@ -280,7 +354,7 @@ def _verified_or_observed_file(
             if alias_hit is not None:
                 _invalidate_validation_alias(val, before)
 
-        sha = file_sha256(path)
+        sha = observed_sha256()
         after = _file_stat_stamp(path)
         guard = _TrackedFileGuard(after, sha, None)
         if after == before:
@@ -292,7 +366,7 @@ def _verified_or_observed_file(
                 val.records[rkey] = (guard, sha)
         return sha, guard, ret_bytes
 
-    sha = file_sha256(path)
+    sha = observed_sha256()
     after = _file_stat_stamp(path)
     return sha, _TrackedFileGuard(after, sha, None), ret_bytes
 
@@ -333,6 +407,7 @@ class AcceptedHandoff:
 def _synthetic_handoff_from_instances(run_root: Path, job_id: str) -> AcceptedHandoff | None:
     from appsec_review.jobs.artifacts import ARTIFACTS_BY_JOB
     from appsec_review.runtime.artifacts import completed_instances
+    from appsec_review.runtime.unit_results import unit_result_of, unit_result_path
     from appsec_review.storage.validation import current_validation
 
     resolved_run_root = Path(run_root).resolve()
@@ -373,6 +448,7 @@ def _synthetic_handoff_from_instances(run_root: Path, job_id: str) -> AcceptedHa
     job_config_sha256 = str(primary_status.get("job_config_sha256") or "")
 
     file_guards: list[_TrackedFileGuard] = []
+    referenced: list[_TrackedFileGuard] = []
     dir_stamps: list[FileStatStamp] = []
     absent_paths: list[str] = []
 
@@ -422,11 +498,23 @@ def _synthetic_handoff_from_instances(run_root: Path, job_id: str) -> AcceptedHa
                     res_doc = json.loads(res_raw.decode("utf-8"))
                 except (UnicodeDecodeError, ValueError):
                     res_doc = None
+                del res_raw
             if isinstance(res_doc, Mapping):
                 raw_outputs = res_doc.get("outputs")
                 if isinstance(raw_outputs, Mapping):
                     for unit_key, unit_val in raw_outputs.items():
                         if isinstance(unit_val, Mapping):
+                            if (unit_ref := unit_result_of(unit_val)) is not None:
+                                unit_file = unit_result_path(resolved_run_root, unit_ref)
+                                unit_st = unit_file.stat()
+                                unit_sha, unit_guard, _ = _verified_or_observed_file(
+                                    resolved_run_root, unit_file, val, st=unit_st)
+                                if unit_sha != unit_ref["sha256"]:
+                                    raise ValueError(
+                                        f"completed unit result hash mismatch: {unit_ref['path']}")
+                                referenced.append(unit_guard)
+                                artifacts.append({"path": str(unit_ref["path"]), "sha256": unit_sha,
+                                                  "size_bytes": unit_st.st_size})
                             prefix = "" if inst == "default" else f"{inst}."
                             outputs.setdefault(f"{prefix}{unit_key}", dict(unit_val))
         else:
@@ -510,13 +598,15 @@ def _synthetic_handoff_from_instances(run_root: Path, job_id: str) -> AcceptedHa
             absent_paths.append(str(out_root))
 
     known_paths = {str(item["path"]) for item in artifacts if isinstance(item.get("path"), str)}
+    # Rows name the same target files again and again; each path is looked up in the run only once.
+    not_in_run: set[str] = set()
 
     def _collect_output_refs(node: Any, *, allow_missing_file: bool = False) -> None:
         if isinstance(node, Mapping):
             raw_p = node.get("path")
             raw_sha = node.get("sha256")
             if isinstance(raw_p, str) and raw_p and isinstance(raw_sha, str) and len(raw_sha) == 64:
-                if raw_p not in known_paths:
+                if raw_p not in known_paths and (allow_missing_file or raw_p not in not_in_run):
                     cand_file = (resolved_run_root / raw_p).resolve()
                     in_run = resolved_run_root in cand_file.parents and cand_file.is_file()
                     if in_run or allow_missing_file:
@@ -524,21 +614,26 @@ def _synthetic_handoff_from_instances(run_root: Path, job_id: str) -> AcceptedHa
                         if in_run:
                             cst = cand_file.stat()
                             entry["size_bytes"] = cst.st_size
-                            file_guards.append(_TrackedFileGuard(_file_stat_stamp(cand_file, cst), raw_sha, None))
+                            referenced.append(_TrackedFileGuard(_file_stat_stamp(cand_file, cst), raw_sha, None))
                         elif isinstance(node.get("size_bytes"), int):
                             entry["size_bytes"] = node["size_bytes"]
                         artifacts.append(entry)
                         known_paths.add(raw_p)
+                    else:
+                        not_in_run.add(raw_p)
             for child in node.values():
                 _collect_output_refs(child)
         elif isinstance(node, (list, tuple)):
             for child in node:
                 _collect_output_refs(child)
 
+    collected_manifests: set[str] = set()
+
     def _collect_manifest_index_refs(manifest_ref: Mapping[str, Any]) -> None:
         m_rel = manifest_ref.get("path")
-        if not isinstance(m_rel, str) or not m_rel:
+        if not isinstance(m_rel, str) or not m_rel or m_rel in collected_manifests:
             return
+        collected_manifests.add(m_rel)
         m_file = (resolved_run_root / m_rel).resolve()
         if resolved_run_root not in m_file.parents or not m_file.is_file() or m_file.is_symlink():
             return
@@ -632,24 +727,30 @@ def _synthetic_handoff_from_instances(run_root: Path, job_id: str) -> AcceptedHa
     }
     if resolved_config_sha256:
         payload["resolved_config_sha256"] = resolved_config_sha256
-    payload_bytes = canonical_json(payload)
-    raw_sha = hashlib.sha256(payload_bytes).hexdigest()
-
-    _store_memo_entry(
-        _HANDOFF_MEMO,
-        memo_key,
-        _CachedHandoffEntry(
-            job_id=job_id,
-            instance_targets=instance_targets,
-            symlink_targets=_live_symlink_targets(resolved_run_root, job_id),
-            file_guards=tuple(file_guards),
-            dir_stamps=tuple(dict.fromkeys(dir_stamps)),
-            absent_paths=tuple(dict.fromkeys(absent_paths)),
-            handoff_bytes=payload_bytes,
-            sha256=raw_sha,
-            path=first_status_rel,
-        ),
+    entry = _CachedHandoffEntry(
+        job_id=job_id,
+        instance_targets=instance_targets,
+        symlink_targets=_live_symlink_targets(resolved_run_root, job_id),
+        # A full load does not read the files a result only refers to, so an outline need not either.
+        file_guards=(*file_guards, *(replace(guard, sha256=None) for guard in referenced)),
+        dir_stamps=tuple(dict.fromkeys(dir_stamps)),
+        absent_paths=tuple(dict.fromkeys(absent_paths)),
+        handoff_bytes=b"",
+        sha256="",
+        path=first_status_rel,
     )
+    with _HANDOFF_MEMO_LOCK:
+        known = _OUTLINE_MEMO.get(memo_key)
+    if known is not None and known.full_size > _MAX_HANDOFF_MEMO_BYTES and known == replace(
+            entry, handoff_bytes=known.handoff_bytes, sha256=known.sha256, full_size=known.full_size):
+        # Built from the very same verified files, so the digest is already known.
+        return AcceptedHandoff(job_id, payload, known.sha256, first_status_rel)
+    raw_sha, full_size, payload_bytes = _digest_and_small_bytes(payload)
+    if payload_bytes is not None:
+        _store_memo_entry(_HANDOFF_MEMO, memo_key, replace(
+            entry, handoff_bytes=payload_bytes, sha256=raw_sha, file_guards=(*file_guards, *referenced)))
+    _store_outline(memo_key, replace(
+        entry, handoff_bytes=_outline_bytes(payload), sha256=raw_sha, full_size=full_size))
     return AcceptedHandoff(job_id, payload, raw_sha, first_status_rel)
 
 
@@ -661,6 +762,118 @@ def gap_reason_text(value: Any) -> str:
             if isinstance(text, str) and text:
                 return text
     return str(value)
+
+
+def accepted_handoff_sha256(run_root: Path, job_id: str) -> str | None:
+    """``accepted_handoff(...).sha256``, without building the body when the run snapshot vouches for it."""
+    from appsec_review.storage.validation import current_validation
+
+    val = current_validation(Path(run_root).resolve())
+    if val is not None and val.snapshot is not None:
+        with suppress(FileNotFoundError, ValueError):
+            if (sha256 := val.snapshot.verify_handoff_sha256(job_id)) is not None:
+                count_work("handoff_validations")
+                return sha256
+    accepted = accepted_handoff_outline(run_root, job_id)
+    return None if accepted is None else accepted.sha256
+
+
+def accepted_handoff_outline(run_root: Path, job_id: str) -> AcceptedHandoff | None:
+    """``accepted_handoff`` without the unit bodies in ``outputs``, for callers that do not read them.
+
+    Path, digest, ``artifacts`` and every other key are the full handoff's own. ``outputs`` holds only
+    index manifest references and the ``execution.scopes`` artifact. The first call reads the whole
+    result; later calls in this process, or after ``admit_handoff_outlines``, recheck the files the
+    handoff was built from and read the whole result again as soon as one of them differs.
+    """
+    from appsec_review.runtime.artifacts import completed_instances
+    from appsec_review.storage.validation import current_validation
+
+    resolved_run_root = Path(run_root).resolve()
+    val = current_validation(resolved_run_root)
+    if val is None or val.snapshot is None:
+        with _HANDOFF_MEMO_LOCK:
+            known = _OUTLINE_MEMO.get((os.path.realpath(resolved_run_root), job_id))
+        if known is not None:
+            targets = tuple((inst, os.path.realpath(current))
+                            for inst, current, _ in completed_instances(resolved_run_root, job_id))
+            hit = _verify_cached_entry(resolved_run_root, job_id, known, instance_targets=targets)
+            if hit is not None:
+                count_work("handoff_validations")
+                return hit
+    accepted = accepted_handoff(resolved_run_root, job_id)
+    return None if accepted is None else AcceptedHandoff(
+        job_id, json.loads(_outline_bytes(accepted.handoff)), accepted.sha256, accepted.path)
+
+
+def save_handoff_outlines(run_root: Path, attempt_root: Path) -> dict[str, str]:
+    """Write the outlines this process holds for a later process of the same attempt.
+
+    The returned reference belongs in the unit's output, which binds the file to its digest.
+    """
+    root = os.path.realpath(run_root)
+
+    def relative(path: str) -> str:
+        return Path(path).relative_to(root).as_posix()
+
+    with _HANDOFF_MEMO_LOCK:
+        held = sorted((key[1], entry) for key, entry in _OUTLINE_MEMO.items() if key[0] == root)
+    outlines: dict[str, Any] = {}
+    for job_id, entry in held:
+        try:
+            outlines[job_id] = {
+                "sha256": entry.sha256, "path": entry.path, "full_size": entry.full_size,
+                "instances": [[name, relative(target)] for name, target in entry.instance_targets],
+                "current": [list(item) for item in entry.symlink_targets],
+                "files": [[relative(guard.stamp[0]), *guard.stamp[1:], guard.sha256] for guard in entry.file_guards],
+                "directories": [[relative(stamp[0]), *stamp[1:]] for stamp in entry.dir_stamps],
+                "absent": [relative(path) for path in entry.absent_paths],
+                "handoff": json.loads(entry.handoff_bytes),
+            }
+        except ValueError:
+            continue
+    payload = canonical_json({"schema": _OUTLINE_SCHEMA, "outlines": outlines})
+    path = Path(attempt_root) / "metadata" / "handoff-outlines.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    atomic_bytes(path, payload)
+    return {"file": path.relative_to(run_root).as_posix(), "digest": hashlib.sha256(payload).hexdigest()}
+
+
+def admit_handoff_outlines(run_root: Path, reference: Mapping[str, Any] | None) -> None:
+    """Take over the outlines of an earlier unit; each use still rechecks the files behind them.
+
+    Without a reference (an older checkpoint) or its file, handoffs are read in full as before.
+    """
+    if reference is None:
+        return
+    root = os.path.realpath(run_root)
+    try:
+        payload = (Path(root) / str(reference["file"])).read_bytes()
+    except FileNotFoundError:
+        return
+    if hashlib.sha256(payload).hexdigest() != reference["digest"]:
+        raise ValueError("handoff outlines changed after they were written")
+    document = json.loads(payload)
+    if document.get("schema") != _OUTLINE_SCHEMA:
+        return
+
+    def absolute(relative: str) -> str:
+        return os.path.join(root, *relative.split("/"))
+
+    for job_id, item in document["outlines"].items():
+        _store_outline((root, job_id), _CachedHandoffEntry(
+            job_id=job_id,
+            instance_targets=tuple((name, absolute(target)) for name, target in item["instances"]),
+            symlink_targets=tuple((name, target) for name, target in item["current"]),
+            file_guards=tuple(_TrackedFileGuard((absolute(path), *stamp), sha256)
+                              for path, *stamp, sha256 in item["files"]),
+            dir_stamps=tuple((absolute(path), *stamp) for path, *stamp in item["directories"]),
+            absent_paths=tuple(absolute(path) for path in item["absent"]),
+            handoff_bytes=canonical_json(item["handoff"]),
+            sha256=item["sha256"],
+            path=item["path"],
+            full_size=item["full_size"],
+        ))
 
 
 def accepted_handoff(run_root: Path, job_id: str) -> AcceptedHandoff | None:
@@ -709,22 +922,20 @@ def accepted_handoff(run_root: Path, job_id: str) -> AcceptedHandoff | None:
         handoff = json.loads(hraw.decode("utf-8"))
         if not isinstance(handoff, Mapping):
             return None
-        handoff_bytes = canonical_json(handoff)
-        _store_memo_entry(
-            _LEGACY_HANDOFF_MEMO,
-            memo_key,
-            _CachedHandoffEntry(
-                job_id=job_id,
-                instance_targets=(),
-                symlink_targets=_live_symlink_targets(resolved_run_root, job_id),
-                file_guards=(latest_guard, hguard),
-                dir_stamps=(),
-                absent_paths=(),
-                handoff_bytes=handoff_bytes,
-                sha256=hsha,
-                path=rel,
-            ),
+        entry = _CachedHandoffEntry(
+            job_id=job_id,
+            instance_targets=(),
+            symlink_targets=_live_symlink_targets(resolved_run_root, job_id),
+            file_guards=(latest_guard, hguard),
+            dir_stamps=(),
+            absent_paths=(),
+            handoff_bytes=b"",
+            sha256=hsha,
+            path=rel,
         )
+        if len(hraw) <= _MAX_HANDOFF_MEMO_BYTES:
+            _store_memo_entry(_LEGACY_HANDOFF_MEMO, memo_key, replace(entry, handoff_bytes=canonical_json(handoff)))
+        _store_outline(memo_key, replace(entry, handoff_bytes=_outline_bytes(handoff), full_size=len(hraw)))
         count_work("handoff_validations")
         return AcceptedHandoff(job_id, handoff, hsha, rel)
     except (OSError, ValueError, TypeError):
@@ -734,10 +945,15 @@ def accepted_handoff(run_root: Path, job_id: str) -> AcceptedHandoff | None:
 def handoff_manifests(run_root: Path, handoff: Mapping[str, Any]) -> list[Mapping[str, Any]]:
     """Verified retrieval manifests published by a completed job, in deterministic order."""
     found: dict[tuple[str, str], Mapping[str, Any]] = {}
+    checked: set[tuple[str, str]] = set()
     for output in handoff.get("outputs", {}).values():
         reference = output.get("index_manifest") if isinstance(output, Mapping) else None
         if not isinstance(reference, Mapping) or not isinstance(reference.get("path"), str):
             continue
+        # Several outputs of one job usually name the same manifest.
+        if (key := (reference["path"], str(reference.get("sha256", "")))) in checked:
+            continue
+        checked.add(key)
         path = (run_root / reference["path"]).resolve()
         if run_root.resolve() not in path.parents or not path.is_file():
             raise ValueError("handoff index manifest is unavailable or outside the run")
@@ -871,6 +1087,25 @@ _THIRD_PARTY_SQL_EXPR = (
     + ")"
 )
 
+_SYNTAX_NODES_PAGE = 20_000
+# "+" and CROSS JOIN fix the plan: the locations are read once in entity order, which needs no sort, with one
+# entity lookup for each match. A page comes back as one JSON text because each row fetched takes the interpreter
+# lock again, which makes several scanning threads slower than one.
+_SYNTAX_NODES_SQL = """
+SELECT json_group_array(json(node)) FROM (
+    SELECT json_array(l.entity_id, e.name, json_extract(e.payload_json, '$.named'), l.path, l.file_sha256,
+                      l.start_byte, l.end_byte, l.start_line, l.end_line, l.start_column, l.end_column) AS node
+    FROM locations l CROSS JOIN entities e ON e.identity = l.entity_id
+    WHERE l.entity_id > ? AND e.kind = 'ast_node' AND (
+        (+l.path, l.start_line) IN (
+            SELECT json_extract(file.value, '$[0]'), line.value
+            FROM json_each(?) file, json_each(file.value, '$[1]') line)
+        OR (+l.path, l.start_byte, l.end_byte) IN (
+            SELECT json_extract(file.value, '$[0]'), json_extract(span.value, '$[0]'), json_extract(span.value, '$[1]')
+            FROM json_each(?) file, json_each(file.value, '$[1]') span))
+    ORDER BY l.entity_id LIMIT ?)
+"""
+
 
 _NAMES_AT_ONCE = 500        # identities in one statement
 
@@ -922,16 +1157,22 @@ class ShardSet:
                  "sha256": str(shard["sha256"])} for shard in sorted(shards, key=shard_key)]
 
     def entities(self, shards: Iterable[Mapping[str, Any]], *, kinds: Sequence[str] = (),
-                 limit: int | None = None) -> Iterator[dict[str, Any]]:
-        """Yield entity rows in (shard, identity) order; ``limit`` bounds the total rows returned."""
-        return self._entity_rows(shards, kinds=kinds, limit=limit)
+                 limit: int | None = None, paths: Sequence[str] | None = None) -> Iterator[dict[str, Any]]:
+        """Yield entity rows in (shard, identity) order; ``limit`` bounds the total rows returned.
+
+        ``paths`` returns only entities located in those files, found through the path index.
+        """
+        if paths is not None and limit is not None:
+            raise ValueError("entity rows cannot be bounded by both paths and limit")
+        return self._entity_rows(shards, kinds=kinds, limit=limit, paths=paths)
 
     def behavior_assignments(self, shard: Mapping[str, Any], limit: int) -> Iterator[dict[str, Any]]:
         """Page the qualified assignments, without spending the behavior bound on unrelated tags."""
         return self._entity_rows((shard,), kinds=("tag_assignment",), limit=limit, behavior_only=True)
 
     def _entity_rows(self, shards: Iterable[Mapping[str, Any]], *, kinds: Sequence[str],
-                     limit: int | None, behavior_only: bool = False) -> Iterator[dict[str, Any]]:
+                     limit: int | None, behavior_only: bool = False,
+                     paths: Sequence[str] | None = None) -> Iterator[dict[str, Any]]:
         sorted_shards = sorted(shards, key=shard_key)
         if limit is not None and limit <= 0:
             return
@@ -950,6 +1191,12 @@ class ShardSet:
 
         if limit is None:
             sql = base_select
+            if paths is not None:
+                # CROSS JOIN fixes the join order: the few wanted locations first, then their entities.
+                sql = sql.replace("FROM entities e LEFT JOIN locations l ON l.entity_id = e.identity",
+                                  "FROM locations l CROSS JOIN entities e ON e.identity = l.entity_id")
+                base_clauses.append("l.path IN (SELECT value FROM json_each(?))")
+                base_params.append(json.dumps(list(paths)))
             if base_clauses:
                 sql += " WHERE " + " AND ".join(base_clauses)
             sql += " ORDER BY e.identity"
@@ -995,6 +1242,26 @@ class ShardSet:
                         f"WHERE e.identity IN ({','.join('?' for _ in batch)})", batch):
                     yield dict(row)
 
+    def syntax_nodes(self, shard: Mapping[str, Any], lines: Mapping[str, Iterable[int]],
+                     spans: Mapping[str, Iterable[tuple[int, int]]]) -> Iterator[list[Any]]:
+        """Yield the syntax nodes of one shard, by identity, on a start line or byte span asked for per file.
+
+        A node is ``[identity, type, named, path, file_sha256, start_byte, end_byte, start_line, end_line,
+        start_column, end_column]``. SQLite compares every location; only the matches are handed to Python.
+        """
+        with closing(self._open_shard(shard)) as database:
+            paths = [row[0] for row in database.execute("SELECT DISTINCT path FROM locations")]
+            wanted = [json.dumps([[path, sorted(keys[path])] for path in paths if path in keys])
+                      for keys in (lines, spans)]
+            if wanted == ["[]", "[]"]:
+                return
+            last, nodes = "", [[]] * _SYNTAX_NODES_PAGE
+            while len(nodes) == _SYNTAX_NODES_PAGE:
+                nodes = json.loads(database.execute(
+                    _SYNTAX_NODES_SQL, (last, *wanted, _SYNTAX_NODES_PAGE)).fetchone()[0])
+                yield from nodes
+                last = nodes[-1][0] if nodes else last
+
     def relations(self, shards: Iterable[Mapping[str, Any]], *, kinds: Sequence[str] = ()) -> Iterator[dict[str, Any]]:
         for shard in sorted(shards, key=shard_key):
             sql = "SELECT relation_id, kind, source_id, target_id, exact, confidence, ambiguity, payload_json FROM relations"
@@ -1017,6 +1284,10 @@ class ShardSet:
                              "area": row["area"], "status": row["status"], "gap": row["gap"]}
                             for row in database.execute("SELECT area, status, gap FROM coverage ORDER BY area, status, gap"))
         return rows
+
+    def entity_count(self, shard: Mapping[str, Any]) -> int:
+        with closing(self._open_shard(shard)) as database:
+            return int(database.execute("SELECT COUNT(*) FROM entities").fetchone()[0])
 
     def entity_ids(self) -> set[str]:
         found: set[str] = set()

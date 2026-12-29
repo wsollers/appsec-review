@@ -3,9 +3,15 @@
 from __future__ import annotations
 
 import json
+import os
+import sqlite3
+import sys
+import time
+from contextlib import contextmanager
 from dataclasses import asdict, replace
+from functools import partial
 from pathlib import Path
-from types import SimpleNamespace
+from types import MappingProxyType, SimpleNamespace
 from typing import Any
 
 import pytest
@@ -604,13 +610,15 @@ def test_syntactic_fallback_across_all_nine_smoke_languages(
 ) -> None:
     assert set(SUPPORTED_LANGUAGES) == {"cpp", "java", "javascript", "python", "ruby", "go", "csharp", "rust", "php"}
     validator = _validator()
+    # A C++ name such as handle_request says nothing about its callers; a program entry name does.
+    entry_name = "main" if lang == "cpp" else "handle_request"
     ast_tree = _make_two_fn_ast(
         fn_type=fn_type,
         body_type=body_type,
         if_type=if_type,
         ret_type=ret_type,
         call_type=call_type,
-        entry_name="handle_request",
+        entry_name=entry_name,
         helper_name="run_worker",
         guard_expr=guard_expr,
         sink_call=sink_call,
@@ -644,7 +652,7 @@ def test_syntactic_fallback_across_all_nine_smoke_languages(
     paths = find_interprocedural_paths(cpg, entrypoint_only=True, sink_class=expected_sink, language=lang, max_hops=10)
     assert len(paths) >= 1
     top = paths[0]
-    assert top["source_name"] == "handle_request"
+    assert top["source_name"] == entry_name
     assert top["hop_count"] == 2
     assert top["entrypoint_linked"] is True
     assert top["resolution_tier"] == "syntactic_fallback"
@@ -1748,3 +1756,554 @@ def test_accepted_cfg_extracts_producer_gap_reason_and_filters_third_party(tmp_p
     assert "tree_sitter_cfg_partial: app/src/parser.cpp: cfg_unmodeled_construct:try_statement" in cpg["gaps"]
     assert not any("third_party/zlib/inflate.c" in g for g in cpg["gaps"])
     assert not any("{'code':" in g for g in cpg["gaps"])
+
+
+def _accepted_scopes(root: Path, count: int, *, functions: int) -> list[dict[str, Any]]:
+    """Accepted tree-sitter scopes of equal size: one file each, calling into the next one."""
+    shards, dispositions, artifacts = [], [], []
+    for index in range(count):
+        scope_id, digest, path = f"python-m{index}", f"{index:064x}", f"pkg/mod_{index}.py"
+        files = [
+            synthesize_file_cfg(_make_two_fn_ast(
+                fn_type="function_definition", body_type="block", if_type="if_statement",
+                ret_type="return_statement", call_type="call", entry_name=f"handle_{index}_{number}",
+                helper_name=f"handle_{(index + 1) % count}_{number}", guard_expr="input_val is not None",
+                sink_call="eval",
+            ), language="python", path=path if not number else f"pkg/mod_{index}_{number}.py")
+            for number in range(functions)
+        ]
+        refs, _ = write_scope_cfg_artifacts(
+            run_root=root,
+            cfg_dir=root / "jobs/job_tree_sitter_ast/default/attempt_0001/out/tree_sitter_cfg" / digest,
+            scope_id=scope_id, language="python", grammar="python", target_snapshot=SNAPSHOT, file_results=files,
+        )
+        database = root / f"jobs/job_tree_sitter_ast/default/attempt_0001/out/tree_sitter_ast/{digest}.sqlite"
+        sha = IndexBuilder(database, name="analysis", fingerprint=digest, target_snapshot=SNAPSHOT,
+                           shard_id=scope_id).build()
+        shard = json.loads(json.dumps(asdict(IndexIdentity(
+            "analysis", "appsec-review/retrieval-index/2", sha, digest, database.relative_to(root).as_posix(),
+            {"job": "job_tree_sitter_ast"}, (), scope_id,
+        ))))
+        shards.append(shard)
+        dispositions.append({"scope_id": scope_id, "index_identity": shard, "cfg_artifacts": refs})
+        artifacts += [*refs.values(), {"path": shard["relative_path"], "sha256": sha}]
+    _accepted_tree_sitter(
+        root,
+        amend_summary=lambda summary: summary["dispositions"].extend(dispositions),
+        amend_handoff=lambda handoff: handoff["artifacts"].extend(artifacts),
+    )
+    return shards
+
+
+def _extraction_peak(root: Path, count: int) -> int:
+    import tracemalloc
+
+    from appsec_review.jobs.job_code_graph_index.cpg_spill import SpillArea
+
+    shards = _accepted_scopes(root, count, functions=30)
+    _extract_tree_sitter_files(root, shards[:1], target_snapshot=SNAPSHOT, gaps=[])
+    with SpillArea(root) as spill:
+        tracemalloc.start()
+        try:
+            files = _extract_tree_sitter_files(root, shards, target_snapshot=SNAPSHOT, gaps=[], spill=spill)
+            assert sum(1 for file in files if file["cfg_nodes"]) == 30 * count
+            return tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+
+
+def test_extraction_memory_does_not_grow_with_the_number_of_scopes(tmp_path: Path) -> None:
+    few = _extraction_peak(tmp_path / "few", 2)
+    many = _extraction_peak(tmp_path / "many", 10)
+    assert many < 2 * few, (few, many)
+
+
+def test_spilled_build_publishes_the_same_bytes_as_the_in_memory_build(tmp_path: Path, monkeypatch) -> None:
+    from appsec_review.jobs.job_code_graph_index import cpg_spill
+
+    shards = _accepted_scopes(tmp_path, 4, functions=3)
+    settings = {"run_id": tmp_path.name, "target_snapshot": SNAPSHOT,
+                "upstream_shards": shards, "graph_shards": []}
+    published = []
+    for spilled in (False, True):
+        if spilled:
+            monkeypatch.setattr(cpg_spill, "_LIVE_RECORD_LIMIT", 0)
+            monkeypatch.setattr(cpg_spill, "_BUCKET_BUFFER_BYTES", 300)
+            monkeypatch.setattr(cpg_spill, "_WRITE_BUFFER_BYTES", 64)
+        root = tmp_path / f"out-{spilled}"
+        unit = root / "data/unit"
+        unit.mkdir(parents=True)
+        with cpg_spill.SpillArea(unit) as spill:
+            cpg, shas = build_run_alternate_cpg(tmp_path, **settings, **({"spill": spill} if spilled else {}))
+            assert cpg["counts"]["alternate_cpg_edges"] > 0 and cpg["paths"]
+            publish_alternate_cpg(root, unit, cpg, job_id="job_code_graph_index", unit_id="u",
+                                  file_shas=shas, consume_cpg=True)
+        assert not list(unit.glob(".scratch-*"))
+        published.append({path.relative_to(root): path.read_bytes() for path in root.rglob("*") if path.is_file()})
+    assert len(published[0]) >= 5
+    assert published[0] == published[1]
+
+
+def _graph_with_large_records() -> dict[str, Any]:
+    """A graph whose nodes and edges include records the index must shorten, in identity order."""
+    graph = synthesize_alternate_cpg(**_contradicted_calls(12, 3), target_snapshot=SNAPSHOT)
+    nodes, edges = list(graph["nodes"]), list(graph["edges"])
+    nodes[1] = {**nodes[1], "note": "n" * 9000}
+    nodes[4] = {**nodes[4], "note": {f"key {index}": 'quote " \\ \u00e9 \0' for index in range(300, 0, -1)}}
+    edges[2] = {**edges[2], "note": "e" * 9000}
+    edges[8] = {**edges[8], "note": {f"key {index}": "\U0001f600" * 3 for index in range(300, 0, -1)}}
+    edges[5] = {**edges[5], "target_id": "node:unknown"}
+    # Groups of several edges between two nodes: a few that differ, and more than the index keeps of a list.
+    for original, copies, changes in (
+        (edges[4], 3, [{"resolution_tier": "other"}, {"resolution_tier": "codeql_semantic", "path": "unknown"},
+                       {"evidence": [{"confidence": 0.25}, {"confidence": True}]}]),
+        (edges[6], 3, [{}, {"disputed": True}]),
+        (edges[7], 600, [{"exact": False}, {}]),
+    ):
+        for index in range(copies):
+            edge_id = f"{original['edge_id'][:-6]}{index:06x}"
+            edges.append({**original, **changes[index % len(changes)], "edge_id": edge_id})
+    return {**graph, "nodes": nodes, "edges": sorted(edges, key=lambda edge: edge["edge_id"])}
+
+
+def _published(root: Path, graph: dict[str, Any], *, spilled: bool, shas: dict[str, str] | None = None) -> dict[Any, bytes]:
+    from appsec_review.jobs.job_code_graph_index.cpg_spill import BucketSpill, SortedRecords, SpillArea
+
+    unit = root / "data/unit"
+    unit.mkdir(parents=True)
+    graph = dict(graph)
+    with SpillArea(root) as area:
+        if spilled:
+            for records, identity in (("nodes", "node_id"), ("edges", "edge_id")):
+                file = area.file()
+                spill = BucketSpill(file)
+                for record in graph[records]:
+                    spill.add(record[identity], record)
+                graph[records] = SortedRecords(file, spill)
+        publish_alternate_cpg(root, unit, graph, job_id="job_code_graph_index", unit_id="u", file_shas=shas)
+    assert not [path for path in root.rglob("*") if path.name.startswith(".")]
+    return {path.relative_to(root): path.read_bytes() for path in root.rglob("*") if path.is_file()}
+
+
+def _two_record_writers(monkeypatch) -> None:
+    from appsec_review.jobs.job_code_graph_index import alternate_cpg as alt
+
+    for name, value in {"_PARALLEL_NODES": 0, "_PARALLEL_EDGES": 0, "_PARALLEL_GROUPED_EDGES": 0,
+                        "_NODE_BATCH": 3, "_EDGE_BATCH": 2}.items():
+        monkeypatch.setattr(alt, name, value)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows cannot hand an open file to another process")
+def test_records_written_by_several_processes_are_the_same_bytes(tmp_path: Path, monkeypatch, reader_choices) -> None:
+    graph = _graph_with_large_records()
+    in_memory = _published(tmp_path / "memory", graph, spilled=False)
+    one = _published(tmp_path / "one", graph, spilled=True)
+    assert [workers for workers, _reason in reader_choices] == [1] * len(reader_choices)
+    reasons = [reason for _workers, reason in reader_choices]
+    assert reasons[0] == "the graph is held in memory"
+    assert "records are written before more processes would have started" in reasons[-1]
+    reader_choices.clear()
+    _two_record_writers(monkeypatch)
+    several = _published(tmp_path / "several", graph, spilled=True)
+    assert {workers for workers, _reason in reader_choices} == {2} and len(reader_choices) == len(reasons) // 2
+    assert in_memory == one == several and len(one) == 5
+    summary = json.loads(next(data for path, data in one.items() if path.name.endswith("summary.json")))
+    assert [gap for gap in summary["gaps"] if gap.startswith("alternate_cpg_projection_limited") and "count=5" in gap]
+
+
+@pytest.mark.parametrize("processes", (False, True))
+def test_a_node_with_two_source_identities_fails_the_publication(tmp_path: Path, monkeypatch, processes) -> None:
+    if processes:
+        if sys.platform == "win32":
+            pytest.skip("Windows cannot hand an open file to another process")
+        _two_record_writers(monkeypatch)
+    graph = _graph_with_large_records()
+    position, node = next((position, node) for position, node in enumerate(graph["nodes"]) if node.get("path"))
+    graph["nodes"][position] = {**node, "location": {"path": node["path"], "file_sha256": "a" * 64}}
+    with pytest.raises(IntegrityError, match="conflicting source identity"):
+        _published(tmp_path / "out", graph, spilled=True, shas={node["path"]: "b" * 64})
+
+
+def test_large_records_end_a_batch(monkeypatch) -> None:
+    from appsec_review.jobs.job_code_graph_index import alternate_cpg as alt
+
+    monkeypatch.setattr(alt, "_BATCH_BYTES", 10)
+    assert list(alt._batches([b"123456", b"123456", b"1", {}, {}], 3)) == [[b"123456", b"123456"], [b"1", {}, {}]]
+
+
+def test_groups_of_edges_stay_whole_in_batches_of_even_size(monkeypatch) -> None:
+    from appsec_review.jobs.job_code_graph_index import alternate_cpg as alt
+
+    monkeypatch.setattr(alt, "_EDGE_BATCH", 3)
+    monkeypatch.setattr(alt, "_BATCH_BYTES", 10)
+    entries = [("a", 0, b"1"), *(("b", 0, b"2") for _ in range(5)), ("c", 0, b"1234567890"), ("d", 0, b"4")]
+    assert list(alt._group_batches(entries)) == [
+        [("a", [b"1"]), ("b", [b"2"] * 5)], [("c", [b"1234567890"])], [("d", [b"4"])]]
+
+
+def _syntax_shards(root: Path, count: int, *, rows: int) -> list[dict[str, Any]]:
+    """Analysis shards of functions, calls and other nodes; files are shared between shards."""
+    from appsec_review.retrieval import EntityKind, EntityRecord, LogicalIdentity, SourceLocation
+    from appsec_review.retrieval.index import INDEX_SCHEMA
+
+    shards = []
+    for index in range(count):
+        path = root / f"data/indices/analysis/syntax-{index}.sqlite"
+        builder = IndexBuilder(path, name="analysis", fingerprint="d" * 64, target_snapshot=SNAPSHOT,
+                               shard_id=f"c-scope-{index}")
+        for row in range(rows):
+            category = ("function", "call", "loop")[row % 3]
+            native = {"source_domain": "target", "row": row} if row % 2 else {}
+            builder.add_entity(EntityRecord(
+                LogicalIdentity.derive(EntityKind.AST_NODE, SNAPSHOT, {"shard": index, "row": row}),
+                f"ast:{index}:{row}", f"name_{row}", "node",
+                {"language": "c", "syntax": {"category": category, "written_name": f"name_{row}"},
+                 "cfg": {"function_id": f"fn:{index}:{row}", "gaps": [f"gap {index} {row}"],
+                         "truncated": row % 6 == 0} if category == "function" else {}},
+                SourceLocation(SNAPSHOT, f"src/file_{(index + row) % 7}.c", "c" * 64, row, row + 5, row + 1, row + 2,
+                               1, 9, native, "exact", 1.0, False),
+            ))
+        sha = builder.build()
+        shards.append(asdict(IndexIdentity(
+            "analysis", INDEX_SCHEMA, sha, "d" * 64, path.relative_to(root).as_posix(),
+            {"job": "job_tree_sitter_ast", "language": "c"}, (), f"c-scope-{index}")))
+    return shards
+
+
+def _read_shards(root: Path, shards: list[dict[str, Any]], *, spilled: bool = True) -> tuple[list[Any], list[str]]:
+    from appsec_review.jobs.job_code_graph_index.cpg_spill import SpillArea
+    from appsec_review.review.dispositions import SourceDispositions
+
+    gaps: list[str] = []
+    with SpillArea(root) as spill:
+        # A verified manifest gives read-only mappings.
+        files = _extract_tree_sitter_files(root, [MappingProxyType(shard) for shard in shards], gaps=gaps,
+                                           target_snapshot=SNAPSHOT,
+                                           dispositions=SourceDispositions(vendored=("src/file_3.c",)),
+                                           spill=spill if spilled else None)
+        return list(files), gaps
+
+
+@pytest.fixture
+def reader_choices(monkeypatch) -> list[tuple[int, str]]:
+    """The worker counts and reasons written to the pipeline log; two readers start for any shard size."""
+    from appsec_review.jobs.job_code_graph_index import alternate_cpg as alt
+    from appsec_review.runtime import capacity
+
+    choices: list[tuple[int, str]] = []
+    monkeypatch.setattr(capacity, "_write_event", lambda details, event=None: choices.append(
+        (details["workers"], details["reason"])))
+    monkeypatch.setattr(alt, "_accepted_cfg", lambda *args: [])
+    monkeypatch.setattr(alt, "_SHARD_READERS", 2)
+    monkeypatch.setattr(alt, "_PARALLEL_READ_BYTES", 0)
+    return choices
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows cannot hand an open file to another process")
+def test_shards_are_read_by_several_processes_while_the_telemetry_sampler_runs(
+        tmp_path: Path, monkeypatch, reader_choices) -> None:
+    from appsec_review.jobs.job_code_graph_index import alternate_cpg as alt, cpg_spill
+    from appsec_review.observability import spans
+    from appsec_review.observability.events import EventLog
+
+    shards = _syntax_shards(tmp_path, 5, rows=40)
+    pids: list[int] = []
+    start = cpg_spill._Reader.start
+    monkeypatch.setattr(cpg_spill._Reader, "start",
+                        lambda self, item, file: (pids.append(self._process.pid), start(self, item, file))[1])
+    monkeypatch.setattr(spans, "_settings", spans.SamplingSettings(0.02, 0.01))
+    events = EventLog(tmp_path / "events.jsonl")
+    with spans.operation_span(events, "publish") as span:
+        sampler = spans._SAMPLER.thread
+        assert sampler is not None and sampler.is_alive()
+        in_processes = _read_shards(tmp_path, shards)
+        samples = span.state_counts["samples"]
+        deadline = time.monotonic() + 5
+        while span.state_counts["samples"] < samples + 3 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert span.state_counts["samples"] >= samples + 3 and spans._SAMPLER.thread is sampler
+    assert len(pids) == 5 and len(set(pids)) == 2
+    assert not [pid for pid in set(pids) if Path(f"/proc/{pid}").exists()]
+
+    monkeypatch.setattr(alt, "_PARALLEL_READ_BYTES", 1 << 40)
+    assert in_processes == _read_shards(tmp_path, shards) == _read_shards(tmp_path, shards, spilled=False)
+    assert len(in_processes[0]) == 7 and len(in_processes[1]) > 60
+    assert [workers for workers, _reason in reader_choices] == [2, 1, 1]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows cannot hand an open file to another process")
+def test_a_shard_a_process_cannot_read_fails_the_build(tmp_path: Path, reader_choices) -> None:
+    shards = _syntax_shards(tmp_path, 3, rows=6)
+    path = tmp_path / shards[1]["relative_path"]
+    path.chmod(0o600)
+    path.write_bytes(b"no database" * 1000)
+    with pytest.raises(sqlite3.DatabaseError, match="not a database"):
+        _read_shards(tmp_path, shards)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows cannot hand an open file to another process")
+def test_an_error_in_a_reading_process_is_raised_and_the_item_not_read_again(
+        tmp_path: Path, monkeypatch, reader_choices) -> None:
+    from appsec_review.jobs.job_code_graph_index.cpg_spill import SpillArea, read_in_processes
+
+    # A module of its own, so that a new process can import the function too.
+    (tmp_path / "reader_failing_once.py").write_text(
+        "def read(path):\n"
+        "    with open(path, 'a+') as calls:\n"
+        "        calls.write('called ')\n"
+        "        calls.seek(0)\n"
+        "        first = calls.read() == 'called '\n"
+        "    yield 1\n"
+        "    if first:\n"
+        "        raise ValueError('only the first time')\n"
+        "    yield 2\n", encoding="utf-8")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path), prepend=os.pathsep)
+    from reader_failing_once import read
+
+    calls = tmp_path / "calls"
+    values = []
+    with SpillArea(tmp_path) as spill, pytest.raises(ValueError, match="only the first time"):
+        for value in read_in_processes(read, [str(calls)], spill, workers=2, pool="shard-readers"):
+            values.append(value)
+    assert values == [1]
+    assert calls.read_text(encoding="utf-8") == "called "
+    assert reader_choices == []
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows cannot hand an open file to another process")
+def test_a_reading_process_that_dies_is_an_error_and_not_a_wait(tmp_path: Path) -> None:
+    from appsec_review.jobs.job_code_graph_index.cpg_spill import SpillArea, read_in_processes
+
+    with SpillArea(tmp_path) as spill, pytest.raises(RuntimeError, match=r"without a result \(exit code 9\)"):
+        list(read_in_processes(os._exit, [9, 9, 9], spill, workers=2, pool="shard-readers"))
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows cannot hand an open file to another process")
+def test_an_item_over_the_memory_limit_of_a_process_is_read_by_the_calling_one(
+        tmp_path: Path, monkeypatch, reader_choices) -> None:
+    from appsec_review.jobs.job_code_graph_index.cpg_spill import SpillArea, read_in_processes
+    from appsec_review.runtime import host_sizing
+
+    monkeypatch.setattr(host_sizing, "READER_PROCESSES",
+                        replace(host_sizing.READER_PROCESSES, worker_bytes=256 * host_sizing.MIB))
+    large = 300 * host_sizing.MIB  # Zeros nothing writes to, so the memory is reserved but never used.
+    with SpillArea(tmp_path) as spill:
+        values = read_in_processes(partial(map, bytes), [(1, 2, large, 3), (4,)], spill, workers=2,
+                                   pool="shard-readers")
+        assert [len(value) for value in values] == [1, 2, large, 3, 4]
+    assert reader_choices == [(1, "an item needs more than the 256 MiB one process may use")]
+
+
+def test_syntax_rows_are_read_in_table_order_and_not_through_the_kind_index(tmp_path: Path, monkeypatch) -> None:
+    from appsec_review.jobs.job_code_graph_index import alternate_cpg as alt
+
+    shards = _syntax_shards(tmp_path, 1, rows=40)
+    plans: list[str] = []
+    open_shard = alt.open_shard
+
+    @contextmanager
+    def explaining(*args, **kwargs):
+        with open_shard(*args, **kwargs) as database:
+            def execute(sql, params):
+                plans.append(" / ".join(row[3] for row in database.execute("EXPLAIN QUERY PLAN " + sql, params)))
+                return database.execute(sql, params)
+
+            yield SimpleNamespace(execute=execute)
+
+    monkeypatch.setattr(alt, "open_shard", explaining)
+    rows = list(alt._tree_sitter_ast_rows(tmp_path, shards[0], target_snapshot=SNAPSHOT, dispositions=None,
+                                          encoded=True))
+    assert len(rows) >= 40 and len(plans) == 1
+    assert plans[0].startswith("SCAN e") and "entities_kind" not in plans[0] and "TEMP B-TREE" not in plans[0]
+
+    shard_set = alt.ShardSet(tmp_path, shards)
+    by_index = list(alt._located_entities(shard_set, kinds=("ast_node",)))
+    assert "entities_kind" in plans[1]
+    assert by_index == list(alt._located_entities(shard_set, kinds=("ast_node",), most_rows=True))
+
+
+def test_reading_in_one_process_records_why(tmp_path: Path, monkeypatch, reader_choices) -> None:
+    from appsec_review.jobs.job_code_graph_index import alternate_cpg as alt, cpg_spill
+
+    def refuse(*_args, **_kwargs):
+        raise AssertionError("started a reading process")
+
+    monkeypatch.setattr(alt, "read_in_processes", refuse)
+    shards = _syntax_shards(tmp_path, 2, rows=6)
+    with monkeypatch.context() as other_system:
+        other_system.delattr(cpg_spill.socket, "send_fds", raising=False)
+        _read_shards(tmp_path, shards)
+    _read_shards(tmp_path, shards[:1])
+    monkeypatch.setattr(alt, "_PARALLEL_READ_BYTES", 1 << 40)
+    _read_shards(tmp_path, shards)
+    assert [workers for workers, _reason in reader_choices] == [1, 1, 1]
+    for (_workers, reason), part in zip(reader_choices, ("cannot hand an open file", "fewer than two shards", "MiB of shards"),
+                                        strict=True):
+        assert part in reason
+
+
+def _contradicted_calls(callers: int, contradictions: int) -> dict[str, Any]:
+    """Functions that all call one function on line 5, and contradictions of some of these calls."""
+    def symbol(name: str) -> dict[str, Any]:
+        path = f"src/{name}.c"
+        return {"identity": f"sym:{name}", "kind": "symbol", "name": name,
+                "payload": {"family": "symbol", "kind": "function", "exact": True},
+                "location": {"path": path, "start_line": 1, "end_line": 9}}
+
+    names = [f"caller_{index}" for index in range(callers)]
+    facts = [symbol(name) for name in ("shared", *names)]
+    relations = []
+    for name in names:
+        facts.append({
+            "identity": f"call:{name}", "kind": "call_site", "name": "shared",
+            "payload": {"family": "call_site", "exact": True, "result": {
+                "caller": {"symbol": f"sym:{name}", "display": name},
+                "callee": {"symbol": "sym:shared", "display": "shared", "dispatch": "direct"}}},
+            "location": {"path": f"src/{name}.c", "start_line": 5, "end_line": 5}})
+    for index in range(contradictions):
+        name = names[index]
+        # The fact is unknown, so only the target and the named site select the disputed call.
+        relations.append({
+            "kind": "CONTRADICTS", "source_id": f"other:{name}", "target_id": "sym:shared",
+            "ambiguity": f"another target at {name}",
+            "payload": {"producer": "clangd", "references": [{"path": f"src/{name}.c", "line": 5, "column": 1}]}})
+    return {"codeql_facts": facts, "codeql_relations": relations}
+
+
+def _calls_by_path(cpg: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    return {edge["path"]: edge for edge in cpg["edges"] if edge["edge_kind"] == "CALLS"}
+
+
+def test_contradictions_dispute_only_the_named_calls_spilled_or_in_memory(tmp_path: Path, monkeypatch) -> None:
+    from appsec_review.jobs.job_code_graph_index import cpg_spill
+
+    monkeypatch.setattr(cpg_spill, "_LIVE_RECORD_LIMIT", 0)
+    inputs = _contradicted_calls(6, 2)
+    first = inputs["codeql_relations"][0]
+    inputs["codeql_relations"].append({**first, "ambiguity": "a second reason"})
+    in_memory = synthesize_alternate_cpg(**inputs)
+    calls = _calls_by_path(in_memory)
+    assert len(calls) == 6
+    reasons = {path: str(edge["evidence"]) for path, edge in calls.items()}
+    assert "another target at caller_0" in reasons["src/caller_0.c"] and "a second reason" in reasons["src/caller_0.c"]
+    assert "another target at caller_1" in reasons["src/caller_1.c"]
+    assert [path for path, edge in sorted(calls.items()) if not edge["exact"]] == ["src/caller_0.c", "src/caller_1.c"]
+    with cpg_spill.SpillArea(tmp_path) as spill:
+        spilled = synthesize_alternate_cpg(**inputs, spill=spill)
+        assert list(spilled["edges"]) == list(in_memory["edges"])
+        assert list(spilled["gaps"]) == list(in_memory["gaps"])
+
+    unlocated = [{**first, "payload": {"producer": "svf"}}]
+    everywhere = synthesize_alternate_cpg(**{**inputs, "codeql_relations": unlocated})
+    assert not any(edge["exact"] for edge in _calls_by_path(everywhere).values())
+
+
+def test_a_contradiction_does_not_read_every_call_of_its_target(tmp_path: Path, monkeypatch) -> None:
+    from appsec_review.jobs.job_code_graph_index import cpg_spill
+
+    loads = []
+    load = cpg_spill.RecordStore.__getitem__
+    monkeypatch.setattr(cpg_spill.RecordStore, "__getitem__",
+                        lambda store, key: (loads.append(key), load(store, key))[1])
+    counts = []
+    for contradictions in (0, 60):
+        loads.clear()
+        with cpg_spill.SpillArea(tmp_path) as spill:
+            synthesize_alternate_cpg(**_contradicted_calls(60, contradictions), spill=spill)
+        counts.append(len(loads))
+    assert counts[1] - counts[0] < 60 * 10, counts
+
+
+def test_a_fact_decodes_the_guards_of_its_own_block_only(tmp_path: Path, monkeypatch) -> None:
+    from appsec_review.jobs.job_code_graph_index import cpg_spill
+
+    blocks, calls = 40, 30
+    inputs = _contradicted_calls(calls, 0)
+    path = "src/caller_0.c"
+    span = {"path": path, "start_line": 1, "end_line": blocks}
+    for fact in inputs["codeql_facts"]:
+        if fact["identity"] == "sym:caller_0":
+            fact["location"] = span
+        elif fact["kind"] == "call_site":  # Every call is in one function, each in a block of its own.
+            line = 2 + int(fact["identity"].rpartition("_")[2])
+            fact["location"] = {"path": path, "start_line": line, "end_line": line}
+            fact["payload"]["result"]["caller"] = {"symbol": "sym:caller_0", "display": "caller_0"}
+
+    def syntax(guards: int) -> dict[str, Any]:
+        return {"path": path, "language": "c", "calls": [], "cfg_edges": [],
+                "functions": [{"function_id": "f", "name": "caller_0", "start_line": 1, "end_line": blocks}],
+                "cfg_nodes": [{
+                    "node_id": f"b{line}", "function_id": "f", "function_name": "caller_0", "block_kind": "statement",
+                    "start_line": line, "end_line": line, "calls": [], "defs": [], "uses": [],
+                    "guard_dominators": [{"node_id": f"b{line}", "branch": "true_branch", "line": line,
+                                          "guard_expression": f"check_{line}_{guard}(value)",
+                                          "guard_polarity": "null_check"} for guard in range(guards)],
+                } for line in range(1, blocks + 1)]}
+
+    decoded = []
+    decode = cpg_spill.decode_record
+    monkeypatch.setattr(cpg_spill, "decode_record", lambda raw: (decoded.append(len(raw)), decode(raw))[1])
+    # Without its cache, as on a large program where neighbouring facts are in different functions.
+    get = cpg_spill.ValueLog.get
+    monkeypatch.setattr(cpg_spill.ValueLog, "get", lambda log, handle: (log._cache.clear(), get(log, handle))[1])
+    read = {}
+    for guards in (1, 9):
+        decoded.clear()
+        with cpg_spill.SpillArea(tmp_path) as spill:
+            graph = synthesize_alternate_cpg(**{**inputs, "tree_sitter_files": [syntax(guards)]}, spill=spill)
+            edges = [edge for edge in graph["edges"] if edge["edge_kind"] == "CALLS"]
+        read[guards] = sum(decoded)
+        assert sorted((edge["line"], [guard["guard_expression"] for guard in edge["guard_dominators"]])
+                      for edge in edges) == [
+            (line, [f"check_{line}_{guard}(value)" for guard in range(guards)]) for line in range(2, calls + 2)]
+    # Reading the whole function for every call would add the guards of every block, over 500,000 bytes.
+    assert read[9] - read[1] < 60_000, read
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows cannot hand an open file to another process")
+def test_a_digest_table_finds_whole_entries_only_and_works_in_another_process(tmp_path: Path) -> None:
+    from appsec_review.jobs.job_code_graph_index import cpg_spill
+
+    # The second key also occurs across the first entry and the start of the next one.
+    first = b"\x01\x02" + b"\x01\x02\x05" + b"\x07" * 11
+    inside = (first + b"\x05" + b"\x01\x02")[2:18]
+    values = {first: 5, b"\x01\x02" + b"\xff" * 14: 3, b"\xff" * 16: 0, b"\0" * 16: 255}
+    keys = [*values, inside, b"\x01\x02" + b"\0" * 14, b"\x09" * 16]
+    expected = [5, 3, 0, 255, None, None, None]
+    with cpg_spill.SpillArea(tmp_path) as spill:
+        file = spill.file()
+        file.append(b"something before the table")
+        table = cpg_spill.DigestTable(file, values)
+        assert [table.get(key) for key in keys] == expected
+        found = cpg_spill.read_in_processes(
+            partial(map, table.get), [keys, keys[::-1]], spill, workers=2, pool="edge-records", inherited=(file,))
+        assert list(found) == [*expected, *expected[::-1]]
+        empty = cpg_spill.DigestTable(spill.file(), {})
+        assert empty.get(first) is None
+
+
+def test_spill_file_returns_neighbouring_and_scattered_values_in_the_requested_order(tmp_path: Path) -> None:
+    from appsec_review.jobs.job_code_graph_index import cpg_spill
+
+    with cpg_spill.SpillArea(tmp_path) as spill:
+        file = spill.file()
+        values = [bytes([index % 251]) * (index * 37 % 9000) for index in range(400)]
+        handles = [file.append(value) for value in values]
+        order = [*range(400), *range(399, -1, -7), 5, 5, *range(0, 400, 3)]
+        assert list(file.read_many(handles[index] for index in order)) == [values[index] for index in order]
+
+
+def test_record_store_items_keep_order_and_do_not_make_records_live(tmp_path: Path) -> None:
+    from appsec_review.jobs.job_code_graph_index import cpg_spill
+
+    with cpg_spill.SpillArea(tmp_path) as spill:
+        store = cpg_spill.RecordStore(spill.file())
+        for index in range(20):
+            store[f"k{index}"] = {"value": index}
+        store._evict(15)
+        store["k3"]["value"] = 300
+        live = list(store._live)
+        assert [(key, item["value"]) for key, item in store.items()] == [
+            (f"k{index}", 300 if index == 3 else index) for index in range(20)]
+        assert list(store._live) == live

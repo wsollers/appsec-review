@@ -24,6 +24,9 @@ The registry fixes the two causes:
 - **A gate that compiles.** `containers/build.py query-packs` type-checks every registered pack in
   its pinned image, offline. Any failure fails the command. Nothing is recorded as a gap.
 
+[`codeql-triage/excluded-rules.toml`](codeql-triage/excluded-rules.toml) is not a pack: it lists the CodeQL
+rules a review leaves out by name. See [CodeQL rule triage](../docs/operations/codeql-rule-triage.md).
+
 ## Verifying
 
 The opt-in [Lua game-security pack](lua-game-security/README.md) provides Semgrep/OpenGrep

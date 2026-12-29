@@ -13,6 +13,7 @@ from appsec_review.threat_model.contract import (
     Limits,
     MitigationState,
     Stride,
+    Stride,
     canonical,
 )
 from appsec_review.threat_model.lanes import extract_interactions, interactions
@@ -106,6 +107,20 @@ def test_extract_interactions_handles_six_expanded_interactions_via_syntax_calls
         assert len(mit_facts) == 1
         assert mit_facts[0].attributes["mitigation_kind"] == "auth_verification"
         assert mit_facts[0].attributes["state_hint"] == MitigationState.EVIDENCE_FOUND.value
+        assert "proves" not in fact.attributes
+
+
+def test_a_shared_key_callback_is_an_auth_check_that_does_not_name_the_user() -> None:
+    callee = "SSL_CTX_set_psk_server_callback"
+    view = FakeEvidenceView().add_call(
+        callee, _call_node("call:psk", callee, path="src/tls.cpp", line=25, language="cpp"))
+    facts = extract_interactions(view, load_reference(ROOT), Limits()).facts
+    check = next(fact for fact in facts if fact.kind is FactKind.INTERACTION)
+    assert (check.attributes["interaction"], check.attributes["proves"]) == ("auth_verify", "shared_key")
+    mitigation = next(fact for fact in facts if fact.kind is FactKind.MITIGATION_HINT)
+    assert "holds the shared key, not who the user is" in mitigation.attributes["summary"]
+    assert mitigation.attributes["mitigation_kind"] == "shared_key_check"
+    assert tuple(mitigation.attributes["stride_hints"]) == (Stride.SPOOFING.value,)
 
 
 def test_extract_interactions_handles_six_expanded_interactions_via_graph_sink_entry_and_flow() -> None:
@@ -323,7 +338,7 @@ def test_extract_interactions_emits_mitigation_hints_from_guards_sanitizers_and_
     assert identities == sorted(identities)
 
 
-def test_extract_interactions_records_truncation_gap_on_guard_queries() -> None:
+def test_extract_interactions_reads_every_guard_in_batches() -> None:
     rules = load_reference(ROOT)
     view = FakeEvidenceView().add(
         record(*GRAPH_INPUT, "guard", "guard:1", {"component_id": COMP, "verified": True}, at=span("src/a.c", 1)),
@@ -331,5 +346,47 @@ def test_extract_interactions_records_truncation_gap_on_guard_queries() -> None:
         record(*GRAPH_INPUT, "guard", "guard:3", {"component_id": COMP, "verified": True}, at=span("src/a.c", 3)),
     )
     result = extract_interactions(view, rules, Limits(max_query_rows=2))
-    trunc_scopes = {gap["scope_id"] for gap in result.gaps if gap["code"] == "truncated"}
-    assert "graph.guard" in trunc_scopes
+    assert not [gap for gap in result.gaps if gap["code"] == "truncated"]
+    assert result.ledger[0].records_read == 3
+
+
+def test_crypto_signal_is_not_a_secret_read_but_credential_calls_are() -> None:
+    rules = load_reference(ROOT)
+    assert rules.interaction_for_signal("sensitive_wrapper", "crypto") is None
+    view = FakeEvidenceView().add(record(
+        *SIGNAL_INPUT, "review_signal", "sig:hash",
+        {"rule_id": "crypto.hash", "basis": "verified_semantic_path", "category": "sensitive_wrapper",
+         "surface": "crypto", "path": "src/checksum.cpp", "function_id": "src/checksum.cpp#sum@9:1"},
+        at=span("src/checksum.cpp", 9)))
+    for line, callee in ((20, "CredReadW"), (31, "CryptUnprotectData")):
+        view.add_call(callee, _call_node(
+            f"call:{callee}", callee, path="src/login_store.cpp", line=line, language="cpp"))
+    result = extract_interactions(view, rules, Limits())
+    assert {(fact.attributes["interaction"], fact.attributes["path"], fact.attributes["callee"])
+            for fact in result.facts if fact.kind is FactKind.INTERACTION} == {
+        ("secret_read", "src/login_store.cpp", "CredReadW"),
+        ("secret_read", "src/login_store.cpp", "CryptUnprotectData"),
+    }
+
+
+def test_input_at_the_start_of_a_data_flow_is_placed_where_it_arrives() -> None:
+    def flow(identity: str, entry: str) -> Any:
+        return record(*GRAPH_INPUT, "dataflow_path", identity, _graph_envelope("dataflow_path", {
+            "source": {"entry_point": entry, "source_class": "remote"},
+            "sink": {"sink_site": "sink:copy", "sink_class": "memory_write"},
+        }), at=span("src/strings.cpp", 400))
+
+    entry = record(*GRAPH_INPUT, "entry_point", "entry:recv", _graph_envelope("entry_point", {
+        "source_class": "remote", "api_or_parameter": {"api": "recv"},
+    }), at=span("src/socket.cpp", 12))
+    view = FakeEvidenceView()
+    view.add(entry, flow("flow:known", "entry:recv"), flow("flow:unknown", "entry:absent"))
+
+    result = extract_interactions(view, load_reference(ROOT), Limits())
+
+    site, = (fact for fact in result.facts if fact.kind is FactKind.INTERACTION)
+    assert (site.attributes["interaction"], site.attributes["path"], site.attributes["callee"]) == (
+        "network_receive", "src/socket.cpp", "recv")
+    assert {ev.entity_id for ev in site.evidence} == {"entry:recv"}
+    gap, = (item for item in result.gaps if item["scope_id"] == "graph.flow_source")
+    assert gap["reason"].startswith("1 data flows")

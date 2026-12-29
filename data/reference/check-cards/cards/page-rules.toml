@@ -1,0 +1,100 @@
+schema = "appsec-review/check-card/1"
+id = "page-rules"
+version = 1
+title = "Rules a page gives the browser"
+intent = "The browser runs, shows and passes on only what the page is meant to."
+cwes = ["CWE-830", "CWE-1021", "CWE-1022"]
+capecs = ["CAPEC-103"]
+languages = ["any"]
+applies_to = ["tag:func:net:http-response", "tag:func:mobile:webview"]
+
+[[items]]
+id = "content-policy"
+owner = "inference"
+question = "Which scripts and other content does the content policy of the page allow?"
+problem = "There is no policy, it allows any script, or it leaves plug-in objects and the base address open."
+ruled_out = "Every response has one that forbids objects and a foreign base and allows scripts by a list, nonce or hash."
+facts = ["function", "callers", "configuration"]
+controls = ["V3.4.3"]
+cwes = ["CWE-79", "CWE-830"]
+[items.level3]
+"V3.4.3" = "Whether each response gets a policy of its own that names scripts by nonce or hash."
+
+[[items]]
+id = "framing"
+owner = "inference"
+question = "Which other pages may show this one in a frame?"
+problem = "Any page may, or only the older X-Frame-Options header is set."
+ruled_out = "The policy's frame-ancestors rule is on every response and names nobody or the pages that need it."
+facts = ["function", "callers", "configuration"]
+controls = ["V3.4.6"]
+cwes = ["CWE-1021"]
+
+[[items]]
+id = "opener"
+owner = "inference"
+question = "Does a page that opens this one, or is opened by it, keep a handle on its window?"
+problem = "No opener policy is set, so a foreign page can steer or watch the window."
+ruled_out = "Each page is sent with an opener policy of same-origin, or the form that allows its own pop-ups."
+facts = ["function", "callers", "configuration"]
+controls = ["V3.4.8"]
+cwes = ["CWE-1022"]
+
+[[items]]
+id = "no-guessing"
+owner = "inference"
+question = "Do all responses tell the browser not to guess the content type (nosniff)?"
+problem = "Some responses lack the X-Content-Type-Options header."
+ruled_out = "One place sets it for all responses, errors and files included."
+facts = ["function", "callers", "configuration"]
+controls = ["V3.4.4"]
+cwes = ["CWE-430"]
+
+[[items]]
+id = "referrer"
+owner = "inference"
+question = "What does the browser tell another site about the page that the user came from?"
+problem = "The full address goes out, with ids, search words or an internal host name."
+ruled_out = "A referrer policy leaves out path and query, and the host name of an internal application too."
+facts = ["function", "callers", "configuration"]
+controls = ["V3.4.5"]
+cwes = ["CWE-200"]
+
+[[items]]
+id = "https-only-header"
+owner = "inference"
+question = "Which responses carry a Strict-Transport-Security header, with what maximum age, and for which subdomains?"
+problem = "Some responses lack it, the age is under a year, or subdomains are left out."
+ruled_out = "One place sets it for all responses with at least a year and all subdomains, or the application is not reached by a browser."
+facts = ["callers", "configuration"]
+controls = ["V3.4.1"]
+
+[[items]]
+id = "wrong-context"
+owner = "inference"
+question = "What does the browser do when data or an uploaded file is opened directly as a page?"
+problem = "It shows the content as a page of the application, with its rights."
+ruled_out = "It is sent as a download or in a sandbox, or refused when the browser says that it wants a page."
+facts = ["function", "configuration"]
+controls = ["V3.2.1"]
+cwes = ["CWE-79", "CWE-430"]
+
+[[items]]
+id = "outside-assets"
+owner = "inference"
+question = "Are scripts, styles and fonts from other hosts tied to one version and checked by a hash?"
+problem = "The other host can change what the page runs."
+ruled_out = "Each has a fixed version and an integrity value, or everything comes from the application's own host."
+facts = ["function", "configuration"]
+controls = ["V3.6.1"]
+cwes = ["CWE-830", "CWE-494"]
+
+[[items]]
+id = "page-messages"
+owner = "inference"
+question = "Does a page check origin and form of a message from another window before using it?"
+problem = "Any window can send it, or the form is not checked."
+ruled_out = "The origin is compared exactly with a list, the form is checked and everything else is dropped, or the page takes no messages."
+facts = ["function", "callees"]
+controls = ["V3.5.5"]
+cwes = ["CWE-346"]

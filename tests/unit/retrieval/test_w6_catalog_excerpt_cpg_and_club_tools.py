@@ -47,6 +47,8 @@ from appsec_review.review.capability import (
     TOOL_OBSERVATION_PREFIX,
     tool_has_granted_index,
 )
+from appsec_review.review.evidence import resolve_relation
+from appsec_review.review.models import EvidenceRelation, Predicate
 from appsec_review.runtime import UnitContext
 from appsec_review.storage import file_sha256
 
@@ -235,6 +237,35 @@ def test_m2_18_catalog_language_none_iac_fts_and_legacy_excerpt_resilience(tmp_p
 
     sym_ex = legacy_core.read_excerpt(identity=line1_sym_id.value, context_lines=2)["results"][0]
     assert sym_ex["excerpt_end_line"] == 3
+
+
+def test_citation_in_windows_1252_source_resolves_against_original_bytes(tmp_path: Path) -> None:
+    target = tmp_path / "target"
+    target.mkdir()
+    first = b"// R\xe9sum\xe9 parser\r\n"
+    body = b"void copy_name(char* out, const char* in) { strcpy(out, in); } // \xa9\r\n"
+    path = target / "names.cpp"
+    path.write_bytes(first + body)
+    location = SourceLocation(
+        SNAPSHOT, "names.cpp", file_sha256(path), len(first), len(first) + len(body), 2, 2, 1, 1,
+        {"line": 2}, "source-line-exact", 1.0,
+    )
+    symbol = LogicalIdentity.derive(EntityKind.SYMBOL, SNAPSHOT, {"path": "names.cpp", "name": "copy_name"})
+    runs = tmp_path / "runs"
+    run_root = runs / RUN_ID
+    shard = _build_shard(run_root, name="analysis", shard_id="default",
+                         entities=[EntityRecord(symbol, "copy_name", "copy_name", "copy_name", {}, location)])
+    core = _open_core(runs, run_root, target, [shard])
+
+    excerpt = core.read_excerpt(identity=symbol.value, context_lines=0)
+    assert excerpt["coverage_gaps"] == []
+    assert "strcpy(out, in); } // \u00a9" in excerpt["results"][0]["excerpt"]
+    relation = resolve_relation(
+        core, claim_id="claim-" + "1" * 64, predicate=Predicate.AFFECTED_CONSTRUCT, kind=RelationKind.SUPPORTS,
+        entity_id=symbol.value, producing_cell_id="cell-" + "1" * 64, retrieval_receipt_sha256="a" * 64,
+    )
+    assert isinstance(relation, EvidenceRelation)
+    assert relation.kind is RelationKind.SUPPORTS and relation.complete
 
 
 def test_narrow_read_excerpt_and_batched_resolve_identities_telemetry(tmp_path: Path) -> None:
@@ -618,3 +649,32 @@ def test_m2_01_m2_02_club_verifier_callers_and_sast_blind_tool_grants(tmp_path: 
             vocabulary=vocab, crosswalk=xwalk,
         )
         assert verify_bundle(bundle) == bundle["sha256"]
+
+
+def test_an_advisory_is_found_by_every_name_it_is_published_under(tmp_path: Path) -> None:
+    from appsec_review.review.packages import _ScaReachabilityContext
+
+    run_root, target = tmp_path / "runs" / RUN_ID, tmp_path / "target"
+    run_root.mkdir(parents=True)
+    target.mkdir()
+    payload = {"signal_kind": "sca_reachability", "advisory_id": "CVE-2020-0001", "cve_ids": ["CVE-2020-0001"],
+               "aliases": ["GHSA-aaaa-aaaa-aaaa", "PYSEC-2020-1"], "package_name": "danger",
+               "reachability": "reachability_unknown"}
+    identity = LogicalIdentity.derive(EntityKind.REVIEW_SIGNAL, SNAPSHOT, {"advisory": "CVE-2020-0001"})
+    shard = _build_shard(run_root, name="inventory", shard_id="dependency-intelligence",
+                         entities=[EntityRecord(identity, "sca:1", "SCA", "SCA", payload)],
+                         producer={"job": "job_dependency_intelligence"})
+    core = _open_core(tmp_path / "runs", run_root, target, [shard])
+    for name in ("CVE-2020-0001", "GHSA-aaaa-aaaa-aaaa", "PYSEC-2020-1"):
+        assert len(core.query_sca_reachability(advisory_id=name)["results"]) == 1
+    assert core.query_sca_reachability(advisory_id="GHSA-bbbb-bbbb-bbbb")["results"] == []
+
+    dependency_shard = {"name": "inventory", "producer": {"job": "job_dependency_intelligence"}}
+    row = {"identity": identity.value, "kind": "review_signal", "name": "SCA", "payload": payload}
+    context = _ScaReachabilityContext(SimpleNamespace(
+        source_files=(), select=lambda accept: [dependency_shard] if accept(dependency_shard) else [],
+        shard_sha256=lambda _: "a" * 64, store=SimpleNamespace(
+            entities=lambda shards, kinds=None: [row] if kinds is None else [], relations=lambda shards, kinds=None: [])))
+    lead = SimpleNamespace(family="dependency_advisory", rule_id="GHSA-aaaa-aaaa-aaaa", advisory=None,
+                           observation_id="missing")
+    assert [match[0] for match in context.matching_signals(lead)] == [identity.value]

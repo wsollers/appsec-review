@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "reporting and metrics"
 status: "current"
 jobs: ["job_threat_model_report"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 
 # job_threat_model_report — Visual Architecture & Dataflow Dossier
@@ -48,7 +48,8 @@ JSON, Markdown, self-contained HTML, and LaTeX/PDF (`appsec-review/tool-report-l
 ### Report structure
 
 1. **Executive Threat Model Summary**: system element/flow/crossing counts, STRIDE distribution bar
-   chart, crossing observations, documented roles, trust assumptions, and named gaps.
+   chart, **What this model does not cover**, crossing observations, documented roles and trust
+   assumptions.
 2. **Overall System Threat Model**: system DFD (`diagrams/system-dfd.svg` in Markdown, embedded SVG
    in HTML, vector TikZ in LaTeX/PDF) and STRIDE candidate questions. The summary table identifies
    each row by a report-local `TM-…` number and lists its expected controls, **not** controls found
@@ -56,6 +57,19 @@ JSON, Markdown, self-contained HTML, and LaTeX/PDF (`appsec-review/tool-report-l
 3. **Functional Piece Threat Models**: each piece has its own diagram
    (`diagrams/pieces/<slug>.svg`), scoped questions, control assessments and crossing observations,
    using that piece's evidence document.
+
+### What this model does not cover
+
+JSON (`coverage`), Markdown, HTML and PDF carry the same section, whatever the display settings are.
+It is built only from the accepted `result.json` (`gaps`) and `threat-model.json` (`unknowns`, assets
+with an empty `held_by`, pieces without elements). Topics appear in this order: limits reached,
+evidence not available, items that belong to no known program, nothing located, evidence only partly
+complete, open questions. Within a topic, equal causes are grouped with a count, most frequent first:
+at most five reasons with three examples each, then "and N more". The section names the two files
+that hold the full lists. Gap wordings the report does not know are shown as reported, with numbers,
+quoted text and paths masked for grouping. An empty section states that nothing was reported, which
+does not show that the model is complete. Reports published before this section existed have no
+`coverage` and remain valid.
 
 ### Reading a control assessment
 
@@ -86,8 +100,8 @@ reports keep their own schema and rendered outputs. The new renderer does not re
 - `enabled` (`bool`, default `false` in schema; `true` in `appsec-review.toml`): requires
   `jobs.job_threat_model_generation.settings.enabled = true`.
 - `include_pieces` (`bool`, default `true`): include per-piece DFD diagrams and issue tables.
-- `include_roles_and_assumptions` (`bool`, default `true`): include documented roles, assumptions,
-  and gaps.
+- `include_roles_and_assumptions` (`bool`, default `true`): include documented roles and
+  assumptions.
 - `include_boundary_controls` (`bool`, default `true`): include separate system and piece crossing
   observations.
 - `max_threats_per_section` (`int` in `[1, 2000]`; `1000` in `appsec-review.toml`): bound displayed
@@ -201,10 +215,11 @@ flowchart LR
    live target repository (`TargetAccess.ACCEPTED_EVIDENCE`).
 2. Validate the system bundle (`dfd.json`, `threat-model.json`, `evidence.json`, `result.json`) and
    every sorted functional-piece bundle (`pieces/<slug>/*`) against pinned schemas, binding optional
-   system and piece SVG diagrams when present.
-3. Record `producer_reported_gap` when `job_threat_model_generation` completed with gaps and
-   `input_unavailable` when upstream `views/dfd.svg` is absent, then write `verified-inputs.json`
-   into `out/threat_model_reports/`.
+   system and piece SVG diagrams when present (`views/threat-model.svg`, else `views/dfd.svg`).
+   The base configuration publishes none (`emit_svg = false`), and the report then draws the
+   diagrams itself. That is not a gap.
+3. Record `producer_reported_gap` when `job_threat_model_generation` completed with gaps, then write
+   `verified-inputs.json` into `out/threat_model_reports/`.
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
@@ -302,8 +317,6 @@ flowchart LR
 - `producer_reported_gap`: upstream `job_threat_model_generation` reported non-empty coverage gaps,
   or PDF compilation was disabled (`render_pdf = false`) or left non-rendered with a diagnostic
   reason in `receipt.json`.
-- `input_unavailable`: upstream `views/dfd.svg` (or optional piece SVG view) was not published in
-  `GENERATED_MODEL_VIEWS`.
 - `truncated`: candidate STRIDE questions in the system section or a functional-piece section
   exceeded `max_threats_per_section` (up to `2000`; `1000` in `appsec-review.toml`), bounding the
   rendered table while accounting for the omitted row count.
@@ -327,7 +340,7 @@ updated.
    that `threat-model-report.json`, `.md`, `.html`, `diagrams/*.svg`, and `.tex`/`.pdf` agree, and
    that no candidate row is promoted to a confirmed vulnerability finding.
 3. **C. Gaps:** Reconcile `gaps.jsonl` (`appsec-review/producer-gap/1`) and `status.json`
-   (`appsec-review/instance-status/1`) against upstream threat-model gaps, missing SVG views,
+   (`appsec-review/instance-status/1`) against upstream threat-model gaps,
    `max_threats_per_section` truncations, and `receipt.json` LaTeX/PDF status; stop on any
    unexplained gap or silent truncation.
 4. **D. Baseline:** On an authorized walk, record `stepwise.py accept` with corpus namespace,

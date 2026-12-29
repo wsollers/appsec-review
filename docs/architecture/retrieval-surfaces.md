@@ -4,7 +4,7 @@ kind: "architecture"
 subsystem: "code intelligence"
 status: "current"
 jobs: ["job_binary_evidence_indexing", "job_independent_review_club"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # Retrieval surfaces: tools, MCP, review cells, and skills
 
@@ -120,8 +120,7 @@ CodeQL `graph` facts, clangd symbols, `debug_symbols`, Clang AST/LLVM IR, `build
 produced-artifact `artifacts` (`job_artifact_indexing`), Ghidra `binary`, DFD, history, and
 non-SAST behavior/PII metadata `tags` (`PiiMetadataRef` carries metadata only)?while excluding
 `job_evidence_collection`, `job_codeql_analysis` SARIF `observations`,
-`job_clang_static_analysis`, `job_cbmc_analysis`, `job_esbmc_analysis`, and
-`job_artifact_security_analysis`.
+`job_clang_static_analysis`, `job_cbmc_analysis`, and `job_artifact_security_analysis`.
 
 Within `scanner_blind = true` cells, `query_observations`, `query_codeql`, the `observations`
 index, and any `asr:tool_observation:` entity or prefix are denied, and
@@ -158,6 +157,8 @@ wait for each other.
   caller's own limit (debug symbol layouts); the caller waits for that limit plus a minute. Waiting for a
   worker is recorded separately (`worker_wait_ms`) and ends early when `stopping()` says so or the core is
   closed.
+  Opening the shared helper has 24 hours: a shard of tens of GB may be read once in full. A helper that
+  is not ready by then is ended and the job reports it.
 - **Failures.** A worker that dies is replaced and its lookup runs once more. If that one dies as well,
   the answer has status `timeout` and the gap `lookup unanswered: ...`, never an empty `ok`. A worker that
   overruns its limit by more than a minute is ended and its lookup counts as unanswered. A helper that dies

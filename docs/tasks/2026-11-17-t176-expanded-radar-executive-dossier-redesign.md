@@ -4,7 +4,7 @@ kind: "task"
 subsystem: "reporting and metrics"
 status: "current"
 jobs: ["job_dossier_publication", "job_final_publication_gate", "job_final_report_publication", "job_openvex_export"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # Task plan T-176: Expand radar dimensions to 12 axes and redesign executive reports and dossiers
 

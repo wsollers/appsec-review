@@ -113,7 +113,7 @@ max_queries = 0
 max_turns = 1
 thinking_min_output_tokens = 4096
 
-# First check (settings.first_check): the cheap look at every lead admission leaves out stays on a cheap model
+# First check (settings.first_check): the cheap look at leads before the full review stays on a cheap model
 # in every tier. For the other candidate set model = "gemini-4-hydrogen"; the limits fit both.
 [jobs.job_inference_security_review.settings.models.first_check]
 provider = "copilot-sdk"
@@ -298,41 +298,3 @@ max_input_tokens = 200000
 max_output_tokens = 32768
 max_queries = 0
 max_turns = 2
-
-[jobs.job_lean_proposition_freeze.settings.models.default]
-provider = "copilot-sdk"
-model = "gemini-4-neon"
-reasoning = "high"
-max_input_tokens = 200000
-max_output_tokens = 32768
-max_queries = 0
-max_turns = 2
-timeout_seconds = 900
-
-[jobs.job_lean_statement_check.settings.models.default]
-provider = "copilot-sdk"
-model = "gemini-4-hydrogen"
-reasoning = "high"
-max_input_tokens = 200000
-max_output_tokens = 32768
-max_queries = 0
-max_turns = 2
-timeout_seconds = 360
-
-[jobs.job_lean_fact_proof.settings]
-workers = 8
-total_seconds = 43200
-
-[jobs.job_lean_determination.settings]
-workers = 8
-total_seconds = 43200
-
-[jobs.job_lean_determination.settings.models.default]
-provider = "copilot-sdk"
-model = "gemini-4-neon"
-reasoning = "high"
-max_input_tokens = 200000
-max_output_tokens = 32768
-max_queries = 0
-max_turns = 2
-timeout_seconds = 900

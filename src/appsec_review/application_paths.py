@@ -48,6 +48,7 @@ def verify_runtime_assets() -> None:
         "rules/codeql-graph-export/catalog.json",
         "rules/codeql-graph-export/catalog.schema.json",
         "rules/codeql-graph-export/columns.json",
+        "rules/codeql-triage/excluded-rules.toml",
         "rules/sei-cert/pack.lock.json",
     ):
         application_asset(relative)

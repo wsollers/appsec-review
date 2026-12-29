@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "testing and operations"
 status: "current"
 jobs: []
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # Operational status, cost provenance, quality trends and retention
 
@@ -97,10 +97,14 @@ resource was not acquired, not that cleanup is overdue.
 Central events at `ERROR`/`CRITICAL`, event names ending in `FAILED`, and `STOP` retain
 synchronous fsync. Other records are written through under the same lock immediately and
 fsynced at interpreter exit by `sync_all`; they are not buffered out of other readers' view.
+Threads of one process that write at the same time share one lock, one write and at most one fsync;
+each returns only when its own record has reached the state above.
 A machine crash may lose records since the last sync. Oversized critical records fail
 explicitly; oversized progress retains its span/sequence plus an explicit truncation marker.
 Existing operation spans measure `telemetry.lock_wait`, `telemetry.fsync` and
 `telemetry.aggregate`; outside an active span those measurements are unavailable, not zero.
+In a shared append the thread that writes counts `telemetry.lock_wait` until it has the file lock, and it
+alone counts the `telemetry.fsync`; the other threads count `telemetry.lock_wait` until their record is written.
 
 ## Execution and cost accounting
 
@@ -219,12 +223,14 @@ All cooperating offline claims and catalog changes must take the same `.retentio
 
 Accepted status records, immutable `jobs/` instance directories, audit roots, `run.json`
 (`appsec-review/run-metadata/1`), configuration, logs, build workspaces, active/leased/held runs
-and their transitive dependencies are retained. Known authoritative `jobs`, `data/jobs`, `data/build`,
+and their transitive dependencies are retained when the catalog gives them a role other than
+`artifact` or sets `retain`. Within a run, `data/jobs`, `data/build`,
 `data/logs`, `data/configuration`, `data/guidance` and `data/orchestration` paths are protected
-even if mislabelled. Reachability handles cycles and shared/cross-run objects once.
+even if mislabelled. The run's top-level `jobs/` directory, where current job outputs are, isn't on that
+list: mark its files with `retain` or another role, or an unreferenced one can be removed.
+Reachability handles cycles and shared/cross-run objects once.
 No dependency is deleted because it is old. Only unreferenced catalogued artifact **files**
-can be removed; run directories and `jobs/<job_id>/<instance>/attempt_NNNN/` forensic directories
-are untouched.
+can be removed; directories are untouched.
 
 Planning bounds: 1,000 roots, 10,000 objects, 20,000 directory entries, 16 MiB per object and
 64 MiB total object verification. Unknown files/roots, symlinks, hardlinks, nonregular files,

@@ -23,6 +23,7 @@ from appsec_review.runtime.contracts import TargetAccess
 from appsec_review.runtime.registry import builtin_registry
 from appsec_review.threat_model.contract import JOB_ID, Limits
 from appsec_review.threat_model.index_view import DECLARED_INPUTS, _infer_legacy_shard_owner
+from tests.threat_model_support import with_socket_arguments
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = ROOT / "tests" / "fixtures" / "threat_model" / "client_server_c"
@@ -75,7 +76,7 @@ def test_job_is_registered_configured_and_in_the_graph_before_indexing_without_b
     assert {step: tuple(configured.step(step).tasks) for step in configured.steps} == dict(TOPOLOGY)
     job = registry.build(JOB_ID)
     assert [unit.unit_id for unit in job.units] == [f"{step}.{task}" for step, tasks in TOPOLOGY.items() for task in tasks]
-    assert job.strict_gaps is True and job.name == configured.name
+    assert job.strict_gaps is True and job.stop_on_fault is True and job.name == configured.name
     assert not {"inference", "deterministic", "inspection", "provenance"} & set(TOPOLOGY)
     assert {_pool_for(unit.unit_id, JOB_ID) for unit in job.units} == {"application", "lifecycle"}
 
@@ -85,7 +86,8 @@ def test_job_is_registered_configured_and_in_the_graph_before_indexing_without_b
         "job_ci_configuration_analysis", "job_evidence_collection",
         "job_code_graph_index", "job_cpp_symbol_index", "job_svf_alias_analysis",
         "job_codeql_analysis", "job_clang_static_analysis", "job_cpp_compiled_analysis",
-        "job_binary_evidence_indexing",
+        "job_binary_evidence_indexing", "job_artifact_security_analysis",
+        "job_post_build_security_assessment",
     )
     assert {(item.job, item.name) for item in job.consumes} == set(DECLARED_INPUTS)
     assert CATALOG in {item.job for item in job.consumes if not item.optional}
@@ -215,8 +217,11 @@ def test_job_runner_executes_generation_and_report_end_to_end(tmp_path: Path) ->
                     )
                     shard_path = unit.job.open_sqlite_output(owner_art, f"{shard_id or 'default'}.sqlite")
                     b = IndexBuilder(shard_path, name=idx_name, fingerprint=fp, target_snapshot=snapshot, shard_id=shard_id or "default")
-                    for ent in entities:
+                    records, relations = with_socket_arguments(entities)
+                    for ent in records:
                         b.add_entity(ent)
+                    for relation in relations:
+                        b.add_relation(relation)
                     b.add_coverage(cov_domain, "complete")
                     sha = b.build()
                     ident = IndexIdentity(

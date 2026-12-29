@@ -563,6 +563,7 @@ def _triage_reduction(inputs: TelemetryInputs) -> Box:
 # --- independent review club -------------------------------------------------------------------
 
 SOURCE_ONLY_TITLE = "Judgment from the source code alone"
+LIBRARY_TITLE = "Known vulnerabilities in bundled libraries"
 ISSUE_GATE_TITLE = "Filter before vetting"
 #: The rows of the filter's table: what is counted, and where it is in the numbers of a source.
 _GATE_ROWS = (
@@ -672,6 +673,32 @@ def _source_only_judgment(inputs: TelemetryInputs) -> tuple[Block, ...]:
         _field("Answered by", _breakdown(section.get("answered_by"))),
         Field("Input tokens", fmt.count(usage.get("input_tokens"))),
         Field("Output tokens", fmt.count(usage.get("output_tokens"))),
+    )), Para(str(section.get("interpretation") or ""), muted=True))),)
+
+
+def _library_reachability(inputs: TelemetryInputs) -> tuple[Block, ...]:
+    section = inputs.summary.get("library_reachability")
+    if not isinstance(section, Mapping) or section.get("enabled") is not True and section.get("available") is not True:
+        return ()
+    if section.get("available") is not True:
+        return (Box(BoxKind.GAP, LIBRARY_TITLE, meta=fmt.UNAVAILABLE, items=(
+            Para("The run has no accepted result about bundled libraries. This is a gap, not a clean result."),)),)
+    libraries, cves, binaries, paths = (_mapping(section, name) for name in ("libraries", "cves", "binaries", "paths"))
+    share = _number(section.get("answered_share"))
+    return (Box(BoxKind.GAP if section.get("gap_counts") else BoxKind.RESULT, LIBRARY_TITLE, items=(Fields((
+        Field("Libraries found", fmt.count(libraries.get("found"))),
+        _field("Versions", _breakdown(section.get("versions"))),
+        _field("Linkage", _breakdown(section.get("linkage"))),
+        Field("CVEs", fmt.count(cves.get("distinct"))),
+        Field("Results with a known vulnerable function", fmt.count(cves.get("with_known_function"))),
+        Field("Results without one", fmt.count(cves.get("without_known_function"))),
+        Field("Binaries analysed", fmt.count(binaries.get("analysed"))),
+        Field("Functions disassembled", fmt.count(binaries.get("functions_disassembled"))),
+        Field("Indirect calls not resolved", fmt.count(binaries.get("indirect_calls_unresolved"))),
+        Field("Call trees with a product caller", fmt.count(paths.get("traces_with_product_caller"))),
+        _field("Results", _breakdown(section.get("statuses"))),
+        Field("Answered", f"{share:.1%}" if share is not None else fmt.UNAVAILABLE),
+        _field("Gaps", _breakdown(section.get("gap_counts"))),
     )), Para(str(section.get("interpretation") or ""), muted=True))),)
 
 
@@ -896,6 +923,7 @@ def overview_sections(inputs: TelemetryInputs) -> tuple[Block, ...]:
         _triage_reduction(inputs),
         *_issue_gate(inputs),
         *_source_only_judgment(inputs),
+        *_library_reachability(inputs),
         *_independent_review_club(inputs),
         Heading(2, "Data quality", anchor("telemetry", "quality")),
         _quality(inputs),

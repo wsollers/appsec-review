@@ -10,6 +10,7 @@ import re
 from typing import Any
 
 from appsec_review.review.claims import normalize_cwe
+from appsec_review.review.risk_exceptions import keep_dependencies, keep_hits
 
 from ._tracker_common import (
     SEVERITY_RANK,
@@ -234,6 +235,7 @@ SCANNER_DISPLAY_NAMES: Mapping[str, str] = {
     "tool-zizmor": "Zizmor",
     "native-advisory-lookup": "DepIntel",
     "sca-reachability": "DepIntel",
+    "library-reachability": "LibReach",
     "dependency-intelligence": "DepIntel",
     "tool-cve-bin-tool": "cve-bin-tool",
     "cve-bin-tool": "cve-bin-tool",
@@ -1688,7 +1690,7 @@ def build_critical_sast_tracker(
 
         is_sca = (
             cat_raw in {"dependency_advisory", "vulnerability_matching"}
-            or scanner in {"native-advisory-lookup", "tool-cve-bin-tool", "cve-bin-tool", "grype", "tool-grype"}
+            or scanner in {"native-advisory-lookup", "library-reachability", "tool-cve-bin-tool", "cve-bin-tool", "grype", "tool-grype"}
             or rule_id.upper().startswith("CVE-")
         )
         category_norm = (
@@ -1758,6 +1760,9 @@ def build_critical_sast_tracker(
             primary_code_hits.append(hit)
         else:
             corroborating_low_hits.append(hit)
+
+    primary_code_hits = keep_hits(downstream.risk_exceptions, primary_code_hits)
+    corroborating_low_hits = keep_hits(downstream.risk_exceptions, corroborating_low_hits)
 
     # 2. Deduplicate primary code & IaC SAST hits by (path, overlapping/adjacent line ±2, vuln family)
     primary_code_hits.sort(
@@ -1894,6 +1899,8 @@ def build_critical_sast_tracker(
             "message": desc,
             "observation_ids": [h.observation_id for h in obs_list],
         })
+
+    sca_clusters = keep_dependencies(downstream.risk_exceptions, sca_clusters)
 
     # 4. Assemble unified FindingRows with live 3-state status resolution
     finding_rows: list[dict[str, Any]] = []

@@ -11,7 +11,7 @@ from dataclasses import dataclass
 import re
 from typing import Any, Iterable, Mapping, Sequence
 
-from appsec_review.jobs import source_only_view
+from appsec_review.jobs import library_reachability_view, source_only_view
 from appsec_review.jobs.completion_contracts import DOSSIER_SCHEMA
 from .dimensions import build_radar_tracker
 from .dossier_receipts import FORMAT_LEGACY, FORMAT_UNLOADED
@@ -29,23 +29,6 @@ from .executive_candidates import (
 )
 from .executive_posture import SUPPLY_CHAIN_REACHABILITY_REASON, build_attack_chain_cards, build_named_coverage_gaps
 from .html import render_html
-from .lean_marks import (
-    LABEL,
-    MARK,
-    NONE_LEFT,
-    NOTICE,
-    NOTICE_TITLE,
-    PAGE_HTML,
-    SECTION,
-    SEE_PAGE,
-    SET_APART,
-    main_list,
-    mark_cells,
-    mark_fields,
-    mark_heads,
-    notice_lines,
-    set_apart,
-)
 from .model import Box, Bullets, Cell, Document, Field, Fields, Heading, Para, Table
 from .review_scope import issue_box, owasp_box, summary_line
 from .technical_evidence import attack_path, citations, provider_scores, source_location, standards
@@ -321,8 +304,7 @@ def _ordered_findings(
         staged.append((sort_key, (item, poc_label, fix_label)))
 
     staged.sort(key=lambda pair: pair[0])
-    # Findings with a section of their own come last, so the numbers of the main list have no holes.
-    return sorted((row for _key, row in staged), key=lambda row: bool(row[0].get(SET_APART)))
+    return [row for _key, row in staged]
 
 
 def _finding_blocks(index: int, item: Mapping[str, Any], bound: BoundDossier | None, *, poc_label: str | None = None) -> list[Any]:
@@ -338,7 +320,7 @@ def _finding_blocks(index: int, item: Mapping[str, Any], bound: BoundDossier | N
         _fields((("Accepted state", words(item.get("state"))),
                  ("Technical severity", clean((item.get("ship_block") or {}).get("technical_severity"))
                   or "N/A — not rated; scoring factors unavailable"),
-                 ("Independently confirmed", _verification(item)), *mark_fields(item))),
+                 ("Independently confirmed", _verification(item)))),
         Para("Mechanism and impact", muted=True),
         Para(clean(dossier.get("statement")) or missing),
         Para("Accepted impact classification: " + (
@@ -359,7 +341,7 @@ def _finding_blocks(index: int, item: Mapping[str, Any], bound: BoundDossier | N
               Para("Attack path: entry to vulnerable function (cited static evidence)", muted=True),
               Para("Cited means retained predicate evidence, not an observed execution. Analyst-assessed evidence "
                    "remains noncounted; claim preconditions remain assumed; missing transitions remain unknown. "
-                   "Neither citation order nor a conditional CBMC or ESBMC witness establishes an ordered execution path.",
+                   "Neither citation order nor a conditional CBMC witness establishes an ordered execution path.",
                    muted=True),
               _table(("Stage", "Accepted path evidence / limits", "Evidence"),
                      ((row.stage, row.assessment, row.references) for row in attack_path(dossier, refs)),
@@ -445,13 +427,6 @@ def _finding_blocks(index: int, item: Mapping[str, Any], bound: BoundDossier | N
             Box(BoxKind.CLAIM, "Technical finding", items=tuple(items))]
 
 
-def _finding_names(report: Mapping[str, Any], ordered: Sequence[tuple[Mapping[str, Any], str, str]]) -> dict[str, str]:
-    """How this report names each finding: by its number, or by the title in the table of withheld packages."""
-    return {**{row["claim_id"]: f"F{index:02}" for index, (row, *_) in enumerate(ordered, 1)},
-            **{row["claim_id"]: f'"{row.get("title") or row["finding_package_id"]}" (withheld)'
-               for row in report["withheld"]}}
-
-
 def _summary_blocks(
     report: Mapping[str, Any],
     ordered_rows: Sequence[tuple[Mapping[str, Any], str, str]] | None = None,
@@ -459,9 +434,7 @@ def _summary_blocks(
     counts, status = report["summary"]["package_counts"], report["status"]
     accounting = report["summary"].get("accounting") or {}
     states = accounting.get("claims_by_state") or {}
-    ordered = ordered_rows if ordered_rows is not None else _ordered_findings(report)
-    ranked = [row for row in ordered if not row[0].get(SET_APART)]
-    more = mark_heads(report)
+    ranked = list(ordered_rows) if ordered_rows is not None else _ordered_findings(report)
     club = _extract_independent_club_summary(report)
     complete = ("It may be presented as complete." if status["review_complete"] else
                 "It may not be presented as complete. See Coverage and limitations for the recorded gaps.")
@@ -504,7 +477,7 @@ def _summary_blocks(
         ))
     scope_items.append(
         _table(
-            ("ID", "Technical issue", "Severity", "PoC", "Fix validation", *more),
+            ("ID", "Technical issue", "Severity", "PoC", "Fix validation"),
             (
                 (
                     f"F{index:02}",
@@ -520,13 +493,12 @@ def _summary_blocks(
                     or "N/A",
                     poc_lbl,
                     fix_lbl,
-                    *mark_cells(row),
                 )
                 for index, (row, poc_lbl, fix_lbl) in enumerate(ranked, 1)
             ),
-            (.08, .34, .12, .16, .16, .14) if more else (.08, .48, .12, .16, .16),
+            (.08, .48, .12, .16, .16),
         )
-        if ranked else Para(NONE_LEFT if report["findings"] else "No publishable confirmed findings. " + NOT_CLEAN)
+        if ranked else Para("No publishable confirmed findings. " + NOT_CLEAN)
     )
     scope_items.append(Para(
         "Summary IDs refer to the technical details below, ordered by severity, ship-block status, "
@@ -536,8 +508,6 @@ def _summary_blocks(
     ))
     return [
         Heading(1, "Scope and summary", "summary"),
-        *((Box(BoxKind.PROVENANCE, NOTICE_TITLE, items=(
-            _bullets((*notice_lines(report, _finding_names(report, ordered)), SEE_PAGE)),)),) if NOTICE in report else ()),
         Box(BoxKind.RESULT, "Review scope", items=tuple(scope_items)),
         Box(BoxKind.RESULT, "Method and assurance", items=(
             Para(POLICY_STATEMENT),
@@ -565,6 +535,18 @@ def _source_only_box(document: Mapping[str, Any]) -> Box:
     if gaps:
         items.append(_bullets(gaps))
     return Box(BoxKind.GAP if document.get("gaps") else BoxKind.RESULT, source_only_view.TITLE, items=tuple(items))
+
+
+def _library_box(document: Mapping[str, Any]) -> Box:
+    """Known vulnerabilities of bundled libraries, the reachable ones first."""
+    rows, _left_out = library_reachability_view.table_rows(document)
+    notes = library_reachability_view.notes(document)
+    items: list[Any] = [_fields(library_reachability_view.summary_lines(document)), Para(library_reachability_view.NOTE, muted=True)]
+    if rows:
+        items.append(_table(library_reachability_view.HEADINGS, rows, (.13, .12, .17, .07, .10, .15, .26)))
+    if notes:
+        items.append(_bullets(notes))
+    return Box(BoxKind.GAP if document.get("gaps") else BoxKind.RESULT, library_reachability_view.TITLE, items=tuple(items))
 
 
 def _attachment_blocks(report: Mapping[str, Any]) -> list[Any]:
@@ -612,6 +594,8 @@ def _attachment_blocks(report: Mapping[str, Any]) -> list[Any]:
         )))
     if isinstance(report.get("source_only_judgment"), Mapping):
         blocks.append(_source_only_box(report["source_only_judgment"]))
+    if isinstance(report.get("library_vulnerabilities"), Mapping):
+        blocks.append(_library_box(report["library_vulnerabilities"]))
     for key, title in (("poc_outcomes", "Proof-of-concept outcomes (compile only)"),
                        ("remediation_planning", "Remediation proposals"),
                        ("remediation_validation", "Remediation validation")):
@@ -651,48 +635,24 @@ def _backlog_verification(row: Mapping[str, Any]) -> str:
     return f"{link}. Verifier independence: {_yes(independent)}."
 
 
-def _backlog_table(rows: Sequence[Mapping[str, Any]], more: tuple[str, ...]) -> Any:
-    return _table(("Title / package", "Accepted state", "Missing predicates", "Verification record", *more),
-                  ((row.get("title") or row["finding_package_id"], words(row.get("state")),
-                    "Unknown" if row.get("missing_predicates") is None else
-                    ", ".join(words(value) for value in row["missing_predicates"]) or "None listed",
-                    _backlog_verification(row), *mark_cells(row)) for row in rows),
-                  (.28, .13, .22, .22, .15) if more else (.30, .15, .25, .30))
-
-
-def _set_apart_blocks(report: Mapping[str, Any], ordered_rows: Sequence[tuple[Mapping[str, Any], str, str]],
-                      by_claim: Mapping[str, BoundDossier]) -> list[Any]:
-    """The refuted findings in full when they are not in the main lists. The numbers go on from there."""
-    backlog = set_apart(report["verification_backlog"])
-    findings = [(index, row, poc) for index, (row, poc, _fix) in enumerate(ordered_rows, 1) if row.get(SET_APART)]
-    if not backlog and not findings:
-        return []
-    blocks: list[Any] = [Heading(1, SECTION, "lean-refuted"), Box(BoxKind.PROVENANCE, "Where the reasons are", items=(Para(SEE_PAGE),))]
-    for index, row, poc in findings:
-        blocks += _finding_blocks(index, row, by_claim.get(row["claim_id"]), poc_label=poc)
-    if backlog:
-        blocks.append(Box(BoxKind.COUNTER, "From the verification backlog", items=(
-            _backlog_table(backlog, (LABEL,)), *(Para(f"{row.get('title') or row['finding_package_id']}: "
-                                                      f"{row[MARK].text}") for row in backlog))))
-    return blocks
-
-
 def _backlog_blocks(report: Mapping[str, Any]) -> list[Any]:
-    backlog, withheld = main_list(report["verification_backlog"]), report["withheld"]
-    more = mark_heads(report)
+    backlog, withheld = report["verification_backlog"], report["withheld"]
     return [
         Heading(1, "Verification backlog and withheld packages", "backlog"),
         Box(BoxKind.COUNTER, "Supported but not independently confirmed", items=(
             Para("Missing predicates are requirements not established by the accepted evidence. "
                  "An empty list or a linked review does not establish confirmation."),
-            _backlog_table(backlog, more),
-        ) if backlog else (Para(NONE_LEFT if report["verification_backlog"] else "None recorded."),)),
-        Box(BoxKind.COUNTER, "Withheld from publication", items=(
-            _table(("Title / package", "Accepted state", "Withholding reason", *more),
+            _table(("Title / package", "Accepted state", "Missing predicates", "Verification record"),
                    ((row.get("title") or row["finding_package_id"], words(row.get("state")),
-                     "; ".join(words(value) for value in row.get("withheld_reasons") or ()) or "Not recorded",
-                     *mark_cells(row))
-                    for row in withheld), (.40, .15, .30, .15) if more else (.45, .15, .40))
+                     "Unknown" if row.get("missing_predicates") is None else
+                     ", ".join(words(value) for value in row["missing_predicates"]) or "None listed",
+                     _backlog_verification(row)) for row in backlog), (.30, .15, .25, .30)),
+        ) if backlog else (Para("None recorded."),)),
+        Box(BoxKind.COUNTER, "Withheld from publication", items=(
+            _table(("Title / package", "Accepted state", "Withholding reason"),
+                   ((row.get("title") or row["finding_package_id"], words(row.get("state")),
+                     "; ".join(words(value) for value in row.get("withheld_reasons") or ()) or "Not recorded")
+                    for row in withheld), (.45, .15, .40))
             if withheld else Para("None recorded."),)),
     ]
 
@@ -824,16 +784,12 @@ def executive_document(
     ordered_rows = _ordered_findings(report, by_claim)
     blocks = _summary_blocks(report, ordered_rows)
     blocks.append(Heading(1, "Technical findings", "findings", new_page=bool(ordered_rows)))
-    main_rows = [row for row in ordered_rows if not row[0].get(SET_APART)]
-    for index, (item, poc_lbl, _fix_lbl) in enumerate(main_rows, 1):
+    for index, (item, poc_lbl, _fix_lbl) in enumerate(ordered_rows, 1):
         blocks += _finding_blocks(index, item, by_claim.get(item["claim_id"]), poc_label=poc_lbl)
-    if ordered_rows and not main_rows:
-        blocks.append(Box(BoxKind.PROVENANCE, "No finding in the main list", items=(Para(NONE_LEFT),)))
     if not report["findings"]:
         blocks.append(Box(BoxKind.GAP, "No publishable confirmed findings", items=(
             Para("No finding package is publishable as confirmed. " + NOT_CLEAN),)))
     blocks += _backlog_blocks(report)
-    blocks += _set_apart_blocks(report, ordered_rows, by_claim)
     blocks += _attachment_blocks(report)
     blocks += _coverage_blocks(report, dossiers)
     blocks += _reference_blocks(report, dossiers)
@@ -886,11 +842,13 @@ def render_executive_html(
     claim_metadata: Mapping[str, Mapping[str, Any]] | None = None,
     independent_club_verification: Mapping[str, Any] | None = None,
     source_only_judgment: Mapping[str, Any] | None = None,
+    library_vulnerabilities: Mapping[str, Any] | None = None,
     companion_links: Mapping[str, str] | None = None,
 ) -> str:
     _ = source_date_epoch  # HTML rendering is pure and reads no clock or epoch formatting
     report_view = with_attached_records(report, independent_club_verification=independent_club_verification,
-                                        source_only_judgment=source_only_judgment)
+                                        source_only_judgment=source_only_judgment,
+                                        library_vulnerabilities=library_vulnerabilities)
     normalized_dossiers = _normalize_dossiers(report_view, dossiers)
     by_claim = {row.finding["claim_id"]: row for row in normalized_dossiers if row.kind == "confirmed_finding"}
     ordered_rows = _ordered_findings(report_view, by_claim)
@@ -917,7 +875,7 @@ def render_executive_html(
         remediation_metadata=remediation_metadata,
         claim_metadata=claim_metadata,
         dossier_links=dossier_links,
-        companion_links={**(companion_links or {}), NOTICE_TITLE: PAGE_HTML} if NOTICE in report_view else companion_links,
+        companion_links=companion_links,
     )
 
 

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 import hashlib
 import json
 from pathlib import Path, PurePosixPath
@@ -61,6 +61,13 @@ from appsec_review.jobs.build_bookkeeping import (
     BookkeepingExclusions, bookkeeping_reason, cargo_profile_directories,
 )
 from appsec_review.config.build_outputs import BuildOutputPolicy
+from appsec_review.config.windows_build_script import (
+    WindowsBuildScriptSettings,
+    build_windows_script_argv,
+    configured_windows_build_scripts,
+    parse_windows_build_script,
+    parse_windows_build_scripts,
+)
 from appsec_review.config.cmake_recipes import parse_cmake_recipe_preference
 from appsec_review.config.windows_msvc import parse_windows_msvc
 from appsec_review.jobs.build_discovery import (
@@ -73,6 +80,7 @@ from appsec_review.jobs.cataloging import source_fingerprint, write_json
 from appsec_review.inference import Infer, ModelRequest
 from appsec_review.jobs.job_target_analysis_plan import load_accepted_plan
 from appsec_review.jobs.windows_msvc_admission import supported_variant, windows_image, windows_recipe, windows_selections
+from appsec_review.jobs.windows_script_receipts import is_windows_script_receipt
 from appsec_review.runtime import Job, Unit, UnitContext, UnitExecutor
 from appsec_review.runtime.artifacts import Artifact, resolve_artifact_inputs, sanitize_instance_slug
 from appsec_review.runtime.resources import ImagePreparationUnavailable
@@ -855,6 +863,10 @@ def _fit_repair_request_budget(request: ModelRequest) -> ModelRequest:
     return best
 
 
+# Where and how long an attempt ran says nothing about the repair, and differs each time the job runs.
+_NOT_FOR_REPAIR_MODEL = frozenset({"refusal_fallback", "attempt_identity", "duration_ms", "streams"})
+
+
 def _infer_repair(unit: UnitContext, *, action: Mapping[str, Any], recipe: Mapping[str, Any],
                   dockerfile: bytes, diagnostics: Mapping[str, Any], attempts: list[Mapping[str, Any]],
                   repair_number: int, infer: Infer,
@@ -900,7 +912,7 @@ def _infer_repair(unit: UnitContext, *, action: Mapping[str, Any], recipe: Mappi
         },
         "dockerfile": dockerfile.decode("utf-8", "replace"),
         "failure": diagnostics,
-        "prior_attempts": [{key: value for key, value in item.items() if key != "refusal_fallback"}
+        "prior_attempts": [{key: value for key, value in item.items() if key not in _NOT_FOR_REPAIR_MODEL}
                            for item in attempts[-10:]],
         "guidance_bundle_sha256": guidance_sha,
     }
@@ -1639,7 +1651,13 @@ def _execute_native_probe_with_repairs(
     }, executed_entry)
 
 
-def load_accepted_builds(run_root: Path, *, for_execution: bool = False) -> Mapping[str, Any]:
+def load_accepted_builds(run_root: Path, *, for_execution: bool = False,
+                         families: Collection[str] | None = None) -> Mapping[str, Any]:
+    """Load the accepted dispatches; ``for_execution`` also guards them against the accepted plan.
+
+    ``families`` limits that guard to the dispatches the caller will execute. The returned document
+    is always complete, so a caller that passes it must not execute any other family.
+    """
     accepted = accepted_handoff(run_root, "job_project_build")
     if accepted is None:
         raise ValueError("job_project_build has no accepted handoff")
@@ -1676,7 +1694,9 @@ def load_accepted_builds(run_root: Path, *, for_execution: bool = False) -> Mapp
     if document.get("schema") != SCHEMA:
         raise ValueError("project-build dispatch schema is unsupported")
     for receipt in document["probe_receipts"]:
-        if receipt.get("family") == "native" and receipt.get("commands"):
+        # A Windows script build runs outside the Linux sandbox and has no enforcement record.
+        if (not is_windows_script_receipt(receipt) and receipt.get("family") == "native"
+                and receipt.get("commands")):
             proofs = receipt.get("enforcement", ())
             if len(proofs) != 1:
                 raise ValueError("native build must retain exactly one captured enforcement record")
@@ -1684,18 +1704,43 @@ def load_accepted_builds(run_root: Path, *, for_execution: bool = False) -> Mapp
     if type(for_execution) is not bool:
         raise ValueError("project-build execution reader mode must be explicit")
     if for_execution:
-        from appsec_review.jobs.build_topology_artifacts import guard_cache_action
+        from appsec_review.jobs.build_topology_artifacts import AcceptedPlanReader, guard_cache_action
+        reader = AcceptedPlanReader(run_root)
         for dispatch in document.get("build_dispatches", ()):
-            guard_cache_action(run_root, dispatch, graph=document["execution_graph"])
+            if families is None or dispatch.get("family") in families:
+                guard_cache_action(run_root, dispatch, graph=document["execution_graph"], reader=reader)
     handoff_sha = str(accepted.get("attempt_id") or accepted.get("handoff_sha256") or artifact_sha)
     return {**document, "project_build_handoff_sha256": handoff_sha,
             "project_build_artifact_sha256": artifact_sha}
+
+
+def configured_windows_build_script_recipe(unit_config_settings: Mapping[str, Any]) -> dict[str, Any] | None:
+    if not isinstance(unit_config_settings, Mapping):
+        raise ValueError("unit_config_settings must be a mapping")
+    ws = parse_windows_build_script(unit_config_settings.get("windows_build_script"), allow_host_paths=True)
+    if ws is None:
+        multi = parse_windows_build_scripts(unit_config_settings.get("windows_build_scripts"), allow_host_paths=True)
+        ws = multi[0] if multi else None
+    if ws is None:
+        return None
+    return {
+        "id": ws.id,
+        "configure_commands": [list(ws.clean_command)] if ws.clean_command else [],
+        "build_commands": [build_windows_script_argv(ws)],
+        "source_root": ws.source_root,
+        "working_directory": ws.working_directory,
+        "environment": dict(ws.environment),
+        "timeout_seconds": ws.timeout_seconds,
+        "provenance": "operator-windows-build-script",
+    }
 
 
 def _validate_config(context, _result) -> None:
     from appsec_review.config.unity import parse_unity_build_settings
     parse_unity_build_settings(context.config.settings.get("unity"))
     parse_windows_msvc(context.config.settings.get("windows_msvc"))
+    parse_windows_build_script(context.config.settings.get("windows_build_script"), allow_host_paths=True)
+    parse_windows_build_scripts(context.config.settings.get("windows_build_scripts"), allow_host_paths=True)
     parse_cmake_recipe_preference(context.config.settings.get("cmake_recipe_preference"))
     parse_build_repair_bounds(context.config.settings.get("repair_bounds"))
     expected = ("plan", "image", "static_dispatch", "probe", "build_dispatch", "acceptance")
@@ -2060,8 +2105,25 @@ def _control_dispositions(
     return mapped
 
 
+def _matching_windows_script(
+    action: Mapping[str, Any], win_scripts: Sequence[WindowsBuildScriptSettings]
+) -> WindowsBuildScriptSettings | None:
+    if action.get('family') not in {'native', 'dotnet'}:
+        return None
+    if action.get('build_system') in {'unity', 'windows_script'} or 'windows_msvc' in action:
+        return None
+    act_root = str(action.get('root') or '.').replace('\\', '/').strip('/') or '.'
+    for ws in win_scripts:
+        if ws.family != action.get('family'):
+            continue
+        ws_root = ws.target_root.replace('\\', '/').strip('/') or '.'
+        if ws_root == '.' or act_root == ws_root or act_root.startswith(ws_root + '/'):
+            return ws
+    return None
+
+
 def build_job(*, executor_factory=None, image_resolver_factory=None, unity_executor_factory=None,
-              infer: Infer | None = None) -> Job:
+              windows_script_executor_factory=None, infer: Infer | None = None) -> Job:
     def plan(unit: UnitContext) -> Mapping[str, Any]:
         accepted = load_accepted_plan(unit.job.run_root)
         actions = list(accepted["build_topology"]["build_actions"])
@@ -2144,12 +2206,21 @@ def build_job(*, executor_factory=None, image_resolver_factory=None, unity_execu
             for item in resolved_actions
             if item.get("capture_authority") == "primary" and isinstance(item.get("recipe"), Mapping)
         }
+        win_scripts = configured_windows_build_scripts(unit.job.config.settings, allow_host_paths=True)
         decisions = []
         actions = []
         gaps = []
         policy = unit.job.config.build_capture.mode.value
         for action in resolved_actions:
             facts = facts_from_build_unit(action)
+            superseding_ws = _matching_windows_script(action, win_scripts)
+            if superseding_ws is not None and facts.inventory_complete:
+                decision = secondary_capture_authority_decision(
+                    feature=ProcessingFeature.BUILD_CAPTURE, policy=policy, facts=facts,
+                    configuration_sha256=configuration_sha256,
+                    primary_build_unit_id=superseding_ws.build_unit_id)
+                decisions.append(decision.as_dict())
+                continue
             primary_id = primary_units.get((str(action.get("root")), str(action.get("family"))))
             if (action.get("capture_authority") == "secondary" and primary_id is not None and
                     primary_id != str(action.get("build_unit_id")) and facts.inventory_complete):
@@ -2488,6 +2559,18 @@ def build_job(*, executor_factory=None, image_resolver_factory=None, unity_execu
                     if updated_entry is not None:
                         preparations[str(action["build_unit_id"])] = updated_entry
                     receipts.append(receipt)
+            if family in {"native", "dotnet"}:
+                win_scripts = [
+                    ws for ws in configured_windows_build_scripts(unit.job.config.settings, allow_host_paths=True)
+                    if ws.family == family
+                ]
+                if win_scripts:
+                    from appsec_review.jobs.windows_script_build import execute_windows_script_build
+                    for ws in win_scripts:
+                        receipt = execute_windows_script_build(
+                            unit, ws, executor_factory=windows_script_executor_factory
+                        )
+                        receipts.append({**receipt, "probe_disposition": receipt.get("probe_disposition", "COMPUTED")})
             if family == "dotnet":
                 from appsec_review.config.unity import parse_unity_build_settings
                 from appsec_review.jobs.unity_build import execute_unity_build

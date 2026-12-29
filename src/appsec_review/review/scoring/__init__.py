@@ -27,19 +27,19 @@ from appsec_review.review.scoring.risk_model import DEFAULT_RISK_MODEL, RiskMode
 
 DEFAULT_IMPLEMENTATION = "application_risk_matrix/3"
 
-Builder = Callable[[Mapping[str, Any], "RiskModel | None", "ImpactCatalog | None"], ScoringProvider]
+Builder = Callable[[Mapping[str, Any], "RiskModel | None", "ImpactCatalog | None", bool], ScoringProvider]
 
 
 def _matrix_v1(_overrides: Mapping[str, Any], model: RiskModel | None,
-               _catalog: ImpactCatalog | None) -> ScoringProvider:
+               _catalog: ImpactCatalog | None, _assume_real: bool = False) -> ScoringProvider:
     if model is not None:
         raise ValueError("application_risk_matrix/1 takes no risk model; use application_risk_matrix/3")
     return ApplicationRiskMatrixProvider(LEGACY_CWE_IMPACT_CLASSES)
 
 
 def _matrix_v3(overrides: Mapping[str, Any], model: RiskModel | None,
-               catalog: ImpactCatalog | None) -> ScoringProvider:
-    return ApplicationRiskMatrixV3Provider(overrides, model or DEFAULT_RISK_MODEL, catalog)
+               catalog: ImpactCatalog | None, assume_real: bool = False) -> ScoringProvider:
+    return ApplicationRiskMatrixV3Provider(overrides, model or DEFAULT_RISK_MODEL, catalog, assume_real=assume_real)
 
 
 # Closed table: implementation id -> (provider id, builder). /1 stays selectable for comparison and
@@ -52,19 +52,21 @@ IMPLEMENTATIONS: Mapping[str, tuple[str, Builder]] = {
 
 
 def build_provider(implementation: str, cwe_impact_overrides: Mapping[str, Any] | None = None,
-                   model: RiskModel | None = None, catalog: ImpactCatalog | None = None) -> ScoringProvider:
+                   model: RiskModel | None = None, catalog: ImpactCatalog | None = None, *,
+                   assume_real: bool = False) -> ScoringProvider:
     try:
         _, builder = IMPLEMENTATIONS[implementation]
     except KeyError as exc:
         raise ValueError(f"unknown scoring provider implementation: {implementation}") from exc
-    return builder(cwe_impact_overrides or {}, model, catalog)
+    return builder(cwe_impact_overrides or {}, model, catalog, assume_real)
 
 
 def default_registry(cwe_impact_overrides: Mapping[str, Any] | None = None, *,
                      implementation: str = DEFAULT_IMPLEMENTATION, model: RiskModel | None = None,
-                     catalog: ImpactCatalog | None = None) -> ProviderRegistry:
+                     catalog: ImpactCatalog | None = None, assume_real: bool = False) -> ProviderRegistry:
     """A closed registry holding ``application_risk_matrix`` at ``implementation``."""
-    return ProviderRegistry((build_provider(implementation, cwe_impact_overrides, model, catalog),))
+    return ProviderRegistry((build_provider(implementation, cwe_impact_overrides, model, catalog,
+                                            assume_real=assume_real),))
 
 
 def registry_from_settings(scoring: Any, catalog: ImpactCatalog | None = None) -> ProviderRegistry:
@@ -84,7 +86,8 @@ def registry_from_settings(scoring: Any, catalog: ImpactCatalog | None = None) -
             DEFAULT_IMPLEMENTATION if name == "application_risk_matrix" else None)
         if implementation in IMPLEMENTATIONS and IMPLEMENTATIONS[implementation][0] == name:
             providers.append(build_provider(implementation, scoring.cwe_impact_overrides,
-                                            getattr(configured, "model", None), catalog))
+                                            getattr(configured, "model", None), catalog,
+                                            assume_real=bool(getattr(scoring, "assume_real", False))))
         else:
             unavailable.append(UnavailableProvider(name, implementation, (
                 f"scoring provider {name} is enabled but has no implementation in this build"

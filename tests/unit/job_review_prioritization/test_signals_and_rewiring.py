@@ -1133,3 +1133,10 @@ def test_non_first_party_dispositions_excluded_from_prioritization_and_sast_sile
         result["outputs"]["publish.index_priority"]["index_identity"]["fingerprint"]
         != override_result["outputs"]["publish.index_priority"]["index_identity"]["fingerprint"]
     )
+
+
+@pytest.mark.parametrize("label,expected", [("MODERATE", "medium"), ("Medium", "medium"), (None, "high")])
+def test_advisory_databases_moderate_is_medium(label, expected):
+    from appsec_review.jobs.job_review_prioritization.composite import _norm_severity
+
+    assert _norm_severity(label, default="high") == expected

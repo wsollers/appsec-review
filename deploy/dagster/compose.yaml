@@ -8,17 +8,19 @@ x-dagster-environment: &dagster-environment
   # A configured [[target_acquisition.systems]] id that target_acquisition acquires into targets/<id>/
   # before intake; APPSEC_REVIEW_TARGET must then be /opt/app/targets/<id>. Empty reviews the target as is.
   APPSEC_REVIEW_SYSTEM: ${APPSEC_REVIEW_SYSTEM:-}
+  # Optional product slug storing runs under /opt/app/runs/<product>/<run-id>; empty keeps /opt/app/runs/<run-id>.
+  APPSEC_REVIEW_PRODUCT: ${APPSEC_REVIEW_PRODUCT:-}
   # "reuse" keeps every model answer for a restarted attempt of the same run, "renew" ignores the earlier ones
   # (docs/operations/recovery-repair.md); "record" is for a parity walk (docs/processes/local-dagster-parity.md).
   APPSEC_REVIEW_MODEL_RECORDING: ${APPSEC_REVIEW_MODEL_RECORDING:-}
   # A capacity overlay under /opt/app/test/acceptance (docs/operations/inference-security-review.md); empty otherwise.
   APPSEC_REVIEW_CONFIG_OVERLAY: ${APPSEC_REVIEW_CONFIG_OVERLAY:-}
+  # Optional host-local target exclusions/dispositions file under data/ (for example data/local-exclusions.toml); empty otherwise.
+  APPSEC_REVIEW_EXCLUSIONS_FILE: ${APPSEC_REVIEW_EXCLUSIONS_FILE:-}
   # Runtime profile: dev by default; all explicit choices are in docs/operations/model-profiles.md.
   APPSEC_REVIEW_PROFILE: ${APPSEC_REVIEW_PROFILE:-dev}
   # Optional CBMC bounded model checking override (true/false); empty uses profile/base TOML (false by default).
   APPSEC_REVIEW_CBMC: ${APPSEC_REVIEW_CBMC:-}
-  # Optional ESBMC bounded model checking override (true/false); empty uses profile/base TOML (true by default).
-  APPSEC_REVIEW_ESBMC: ${APPSEC_REVIEW_ESBMC:-}
   # The implementation-release manifest the code-location start measures from the mounted checkout
   # (docs/architecture/deployment-image-and-source-mount.md); every service reads this one copy.
   APPSEC_REVIEW_RELEASE_MANIFEST: /var/dagster/release/implementation-release.json
@@ -33,8 +35,6 @@ x-dagster-environment: &dagster-environment
   APPSEC_REVIEW_EFFECTIVE_MEMORY_MAX_BYTES: ${APPSEC_REVIEW_EFFECTIVE_MEMORY_MAX_BYTES:-}
   APPSEC_REVIEW_MAX_COPILOT_DAEMONS: ${APPSEC_REVIEW_MAX_COPILOT_DAEMONS:-auto}
   APPSEC_REVIEW_GLOBAL_MAX_COPILOT_DAEMONS: ${APPSEC_REVIEW_GLOBAL_MAX_COPILOT_DAEMONS:-auto}
-  # How many Lean containers may run on the server fleet at once.
-  APPSEC_REVIEW_LEAN_CONTAINERS: ${APPSEC_REVIEW_LEAN_CONTAINERS:-8}
 
 x-dagster-service: &dagster-service
   # The exact image ID that lifecycle.py start/reload verified on this host against the trusted keys;
@@ -172,9 +172,12 @@ services:
   code-location:
     <<: *dagster-service
     cpus: 12.0
-    mem_limit: 14g
-    memswap_limit: 14g
-    pids_limit: 3072
+    # Per-host tunable; keep it below the services slice (scripts/configure-wsl-slices.sh).
+    mem_limit: ${APPSEC_REVIEW_CODE_LOCATION_MEMORY:-14g}
+    memswap_limit: ${APPSEC_REVIEW_CODE_LOCATION_MEMORY:-14g}
+    # The application reads this limit and starts no model call that does not fit. It cannot see the services
+    # slice, whose TasksMax (scripts/configure-wsl-slices.sh) must exceed the sum of all limits in this file.
+    pids_limit: 12288
     group_add:
       - "${APPSEC_DOCKER_GID:-0}"
     # The in-container gate (appsec_review.signing.container_self_check) requires this container's own
@@ -215,6 +218,8 @@ services:
       # Source-history GitHub enrichment only. lifecycle.py fills it from the creating shell's `gh`
       # login when unset; never stored in .env, and model workers never see it.
       GITHUB_TOKEN: ${GITHUB_TOKEN:-}
+      # Private results repository push token (william-sollers_xbox/ only); only code-location executes step subprocesses.
+      APPSEC_XBOX_PUSH_TOKEN: ${APPSEC_XBOX_PUSH_TOKEN:-}
       # Result-cache AUTH secret; runs execute in code-location subprocesses, so only this service needs it.
       APPSEC_RESULT_CACHE_PASSWORD: ${APPSEC_RESULT_CACHE_PASSWORD:?Run deploy/dagster/bin/bootstrap.py first}
       HOME: /tmp

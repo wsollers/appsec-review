@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "reporting and metrics"
 status: "current"
 jobs: ["job_dossier_publication"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 
 # job_dossier_publication — Visual Architecture & Dataflow Dossier
@@ -150,8 +150,8 @@ flowchart LR
    and projection, requiring exact claim, finding-package and content-hash identities.
 2. Explicitly opt into the decision-audit reader over the consumed decision-audit artifact. Verify
    its complete bundle and original scanner/control source permissions, retaining actual read pins
-   in the snapshot. `when_output_declared` admits historical declaration absence, not undeclared
-   reads or present schema/authority mismatches.
+   in the snapshot. A review from before the audit existed is read as `legacy_unrecorded`; undeclared
+   reads and present schema/authority mismatches still fail.
 3. Load optional consumed `job_poc_generation`, `job_remediation_planning` and
    `job_remediation_validation` summaries from `jobs/<upstream>/*/current/out/`. Verify their
    review binding, item/gap counts, nested references and nonexecution assurance; validation must
@@ -159,13 +159,17 @@ flowchart LR
    finding is a confirmed or supported one in the [filtered issue stream](../../architecture/filtered-issue-stream.md). Read
    the bounded, hash-bound exact-edit `patch` reference when present and validate its existing
    schema. Do not look for nonexistent `proposed_patch` or `unified_diff` plan fields.
+   Load the consumed [`job_lean_finding_verification`](../../operations/job_lean_finding_verification.md) results the
+   same way. A result is used only when its claim and finding package (id and hash) are the dossier's
+   own. It adds one Lean section with the verdict, proof strength, source correspondence, axioms and any
+   counterexample. It never changes the finding's state or score.
 4. Bind the review's source manifest and attack-chain manifest. Write the attempt-owned input
    snapshot inside `jobs/job_dossier_publication/default/attempt_<NNNN>/`; malformed or changed
    accepted evidence fails the unit.
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W0 | `load.verify_inputs` | **DET** | `1` / `application` | _none (entry)_ | In-process / undeclared (`T-147`) · [`job.py#L269`](../../../src/appsec_review/jobs/job_dossier_publication/job.py#L269) |
+| W0 | `load.verify_inputs` | **DET** | `1` / `application` | _none (entry)_ | In-process / undeclared (`T-147`) · [`job.py#L270`](../../../src/appsec_review/jobs/job_dossier_publication/job.py#L270) |
 
 ### Step 2: `dossiers` (1 task)
 
@@ -202,7 +206,7 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W1 | `dossiers.create` | **DET** | `1` / `application` | `load.verify_inputs` | In-process / undeclared (`T-147`) · [`job.py#L603`](../../../src/appsec_review/jobs/job_dossier_publication/job.py#L603) |
+| W1 | `dossiers.create` | **DET** | `1` / `application` | `load.verify_inputs` | In-process / undeclared (`T-147`) · [`job.py#L606`](../../../src/appsec_review/jobs/job_dossier_publication/job.py#L606) |
 
 ### Step 3: `acceptance` (1 task)
 
@@ -223,7 +227,7 @@ is discovered from a guessed path. See [private format custody](../../operations
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W2 | `acceptance.publish_handoff` | **SEAL** | `1` / `lifecycle` | `load.verify_inputs`, `dossiers.create` | In-process / undeclared (`T-147`) · [`job.py#L610`](../../../src/appsec_review/jobs/job_dossier_publication/job.py#L610) |
+| W2 | `acceptance.publish_handoff` | **SEAL** | `1` / `lifecycle` | `load.verify_inputs`, `dossiers.create` | In-process / undeclared (`T-147`) · [`job.py#L613`](../../../src/appsec_review/jobs/job_dossier_publication/job.py#L613) |
 
 ---
 
@@ -258,7 +262,7 @@ is discovered from a guessed path. See [private format custody](../../operations
 | `job_code_graph_index` | `alternate_cpg_index` | `appsec-review/alternate-cpg/1` | `optional` | `gap` |
 | `job_codeql_analysis` | `codeql_predecessor_import` | `appsec-review/codeql-predecessor-import/1` | `optional` | `gap` |
 | `job_codeql_analysis` | `codeql_graph_export` | `appsec-review/codeql-graph-export/1` | `optional` | `gap` |
-| `job_codeql_analysis` | `codeql_observations` | `appsec-review/codeql-sarif-normalizer/3` | `required` | `reject` |
+| `job_codeql_analysis` | `codeql_observations` | `appsec-review/codeql-sarif-normalizer/4` | `required` | `reject` |
 | `job_codeql_analysis` | `codeql_plan_and_summary` | `appsec-review/codeql-analysis-handoff/1` | `required` | `reject` |
 | `job_cpg_analysis` | `cpg_graph_coverage` | `appsec-review/retrieval-index/2` | `required` | `reject` |
 | `job_cpg_analysis` | `cpg_scope_coverage` | `appsec-review/cpp-index-coverage/1` | `optional` | `gap` |
@@ -289,7 +293,7 @@ is discovered from a guessed path. See [private format custody](../../operations
 | `job_review_data_indexing` | `cross_domain_links` | `appsec-review/retrieval-index/2` | `required` | `reject` |
 | `job_review_data_indexing` | `precomputed_products` | `appsec-review/retrieval-index/2` | `required` | `reject` |
 | `job_review_data_indexing` | `index_manifest` | `appsec-review/retrieval-manifest/2` | `required` | `reject` |
-| `job_review_data_indexing` | `validation_snapshot` | `appsec-review/validation-snapshot/1` | `optional` | `gap` |
+| `job_review_data_indexing` | `validation_snapshot` | `appsec-review/validation-snapshot/2` | `optional` | `gap` |
 | `job_review_prioritization` | `priority_items` | `appsec-review/retrieval-index/2` | `required` | `reject` |
 | `job_review_prioritization` | `prioritization_documents` | `appsec-review/review-prioritization/1` | `required` | `reject` |
 | `job_security_tagging` | `tag_assignments` | `appsec-review/tag-assignment/1` | `required` | `reject` |
@@ -372,7 +376,7 @@ is discovered from a guessed path. See [private format custody](../../operations
 | `max_source_excerpts` | `4` |
 | `max_text_chars` | `1800` |
 | `render_pdf` | `true` |
-| `render_timeout_seconds` | `600` |
+| `render_timeout_seconds` | `long_tool` |
 
 ### Epistemic Gaps & Fail Gates
 

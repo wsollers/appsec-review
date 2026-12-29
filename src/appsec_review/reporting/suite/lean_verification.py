@@ -15,6 +15,8 @@ from collections.abc import Mapping, Sequence
 import re
 from typing import Any
 
+from appsec_review.reporting.revision_display import revision_from_fields
+
 from ._common import PALETTE, esc, esc_json_script, fmt_dur, fmt_int, fmt_tokens
 from ._run_extractor import SEV_COLORS
 
@@ -1253,10 +1255,7 @@ def render_lean_verification_html(lean_bundle: Mapping[str, Any]) -> str:
 
     run_id = _scrub_text(summary.get("run_id"), "unknown-run")
     target_repo = _scrub_text(summary.get("target_repo"), "target")
-    target_sha_disp = _scrub_text(
-        summary.get("target_git_sha") or summary.get("target_commit") or str(summary.get("target_sha") or "")[:12],
-        "unpinned",
-    )
+    revision = revision_from_fields(summary)
     toolchain = _scrub_text(summary.get("toolchain"), "leanprover/lean4:v4.37.1")
     f_status = _scrub_text(summary.get("formalization_job_status"), "NOT_APPLICABLE").upper()
     v_status = _scrub_text(summary.get("verification_job_status"), "NOT_APPLICABLE").upper()
@@ -1707,7 +1706,7 @@ def render_lean_verification_html(lean_bundle: Mapping[str, Any]) -> str:
       </p>
       <div class="hero-pills">
         <span class="hpill">Run: {_esc_clean(run_id)}</span>
-        <span class="hpill">Target SHA: {_esc_clean(target_sha_disp)}</span>
+        <span class="hpill">{esc(revision.label)}: {_esc_clean(revision.short)}</span>
         <span class="hpill">Toolchain: {_esc_clean(toolchain)}</span>
         <span class="hpill" data-job-badge="formalization">Formalization Job: <span class="badge {_job_status_badge_cls(f_status)}">{esc(f_status)}</span></span>
         <span class="hpill" data-job-badge="verification">Verification Job: <span class="badge {_job_status_badge_cls(v_status)}">{esc(v_status)}</span></span>

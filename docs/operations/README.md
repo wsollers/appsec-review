@@ -4,7 +4,7 @@ kind: "generated"
 subsystem: "testing and operations"
 status: "current"
 jobs: []
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 
 <!-- generated from: document frontmatter by scripts/generate-docs.py; do not edit -->
@@ -38,7 +38,6 @@ last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 | [CodeQL images](../../containers/tools/codeql/README.md) | images and deployment | current |
 | [cppcheck tool image](../../containers/tools/cppcheck/README.md) | images and deployment | current |
 | [cve-bin-tool tool image](../../containers/tools/cve-bin-tool/README.md) | images and deployment | current |
-| [Reusable ESBMC tooling image](../../containers/tools/esbmc/README.md) | images and deployment | current |
 | [exe-viewer tool image](../../containers/tools/exe-viewer/README.md) | images and deployment | current |
 | [tool-ghidra: pinned Ghidra headless decompilation closure](../../containers/tools/ghidra/README.md) | images and deployment | current |
 | [git tool image](../../containers/tools/git/README.md) | images and deployment | current |
@@ -48,10 +47,8 @@ last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 | [hadolint tool image](../../containers/tools/hadolint/README.md) | images and deployment | current |
 | [infer tool image](../../containers/tools/infer/README.md) | images and deployment | current |
 | [tool-joern: pinned Joern/c2cpg runtime closure](../../containers/tools/joern/README.md) | images and deployment | current |
-| [Reusable KLEE tooling image](../../containers/tools/klee/README.md) | images and deployment | current |
 | [Reusable Lean 4 formalization and proof-checking image](../../containers/tools/lean/README.md) | images and deployment | current |
 | [mobsfscan tool image](../../containers/tools/mobsfscan/README.md) | images and deployment | current |
-| [native-cpp-packages tool image](../../containers/tools/native-cpp-packages/README.md) | images and deployment | current |
 | [native-cpp tool image](../../containers/tools/native-cpp/README.md) | images and deployment | current |
 | [opengrep tool image](../../containers/tools/opengrep/README.md) | images and deployment | current |
 | [osv-scanner tool image](../../containers/tools/osv-scanner/README.md) | images and deployment | current |
@@ -80,6 +77,7 @@ last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 | [Operating Clang static analysis](clang-static-analysis.md) | scanners and evidence collection | current |
 | [Code-graph index](code-graph-index.md) | code intelligence | current |
 | [Cross-language CodeQL analysis](codeql-analysis.md) | code intelligence | current |
+| [CodeQL rule triage](codeql-rule-triage.md) | code intelligence | current |
 | [C/C++ compiled-analysis operations](cpp-compiled-analysis.md) | code intelligence | current |
 | [C/C++ index jobs: clangd symbol index and Joern CPG](cpp-index-jobs.md) | code intelligence | current |
 | [Debug-symbol indexing](debug-symbol-indexing.md) | code intelligence | current |
@@ -115,7 +113,6 @@ last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 | [detailed_finding_report](job_detailed_finding_report.md) | reporting and metrics | current |
 | [document_issue_analysis](job_document_issue_analysis.md) | review inference and guidance | current |
 | [dossier_publication](job_dossier_publication.md) | reporting and metrics | current |
-| [ESBMC bounded analysis](job_esbmc_analysis.md) | code intelligence | current |
 | [evidence_collection](job_evidence_collection.md) | scanners and evidence collection | current |
 | [final_publication_gate](job_final_publication_gate.md) | reporting and metrics | current |
 | [final_report_publication](job_final_report_publication.md) | reporting and metrics | current |
@@ -123,18 +120,9 @@ last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 | [Independent Review Club](job_independent_review_club.md) | review inference and guidance | current |
 | [inference_security_review](job_inference_security_review.md) | review inference and guidance | current |
 | [language_build](job_language_build.md) | target acquisition and build | current |
-| [Collecting findings for Lean to decide](job_lean_claim_intake.md) | scanners and evidence collection | current |
-| [Comparing Lean models with their native code](job_lean_correspondence.md) | scanners and evidence collection | current |
-| [Indexing what Lean covers](job_lean_coverage_indexing.md) | scanners and evidence collection | current |
-| [Deciding findings with Lean](job_lean_determination.md) | review inference and guidance | current |
-| [Proving facts about objects with Lean](job_lean_fact_proof.md) | review inference and guidance | current |
 | [Forked Lean finding verification](job_lean_finding_verification.md) | review inference and guidance | current |
 | [Lean formalization baseline verification](job_lean_formalization.md) | scanners and evidence collection | current |
-| [Tracking external assumptions and Lean declaration history](job_lean_history.md) | scanners and evidence collection | current |
-| [Generating Lean models from compiled C and C++](job_lean_model_generation.md) | scanners and evidence collection | current |
-| [Freezing a Lean statement for each finding](job_lean_proposition_freeze.md) | review inference and guidance | current |
-| [Saving a finished round of Lean decisions](job_lean_round_record.md) | scanners and evidence collection | current |
-| [Checking what each Lean statement says](job_lean_statement_check.md) | review inference and guidance | current |
+| [Known vulnerabilities in bundled libraries](job_library_reachability.md) | scanners and evidence collection | current |
 | [model_connectivity](job_model_connectivity.md) | review inference and guidance | current |
 | [openvex_export](job_openvex_export.md) | reporting and metrics | current |
 | [owasp_control_assessment](job_owasp_control_assessment.md) | review inference and guidance | current |
@@ -144,6 +132,7 @@ last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 | [project_build](job_project_build.md) | target acquisition and build | current |
 | [remediation_planning](job_remediation_planning.md) | review inference and guidance | current |
 | [remediation_validation](job_remediation_validation.md) | review inference and guidance | current |
+| [results_repository_push](job_results_repository_push.md) | reporting and metrics | current |
 | [review_data_indexing](job_review_data_indexing.md) | runtime interchange | current |
 | [review_intake](job_review_intake.md) | target acquisition and build | current |
 | [review_package_assembly](job_review_package_assembly.md) | review inference and guidance | current |
@@ -184,6 +173,7 @@ last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 | [Operating review-data indexing](review-data-indexing.md) | runtime interchange | current |
 | [Review prioritization operations](review-prioritization.md) | review inference and guidance | current |
 | [Starting an appsec review: features and flags](review-startup.md) | testing and operations | current |
+| [Leaving known results out of the reports (risk exceptions)](risk-exceptions.md) | reporting and metrics | current |
 | [Five-minute review monitoring](run-monitor.md) | reporting and metrics | current |
 | [Run readiness: preparing a host for review runs](run-readiness.md) | images and deployment | current |
 | [Operating the sanitizer build](sanitizer-build.md) | target acquisition and build | current |

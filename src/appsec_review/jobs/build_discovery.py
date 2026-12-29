@@ -1104,7 +1104,7 @@ INTERPRETED_LANGUAGE_SUFFIXES: dict[str, str] = {
     ".js": "javascript", ".mjs": "javascript", ".cjs": "javascript", ".ts": "typescript", ".lua": "lua", ".sql": "sql",
 }
 _INTERPRETED_SUFFIXES = INTERPRETED_LANGUAGE_SUFFIXES
-SOURCE_ONLY_SCOPE_SOURCE_LIMIT = 50000
+SOURCE_ONLY_SCOPE_SOURCE_LIMIT = 250000
 
 
 def source_only_scopes(files: Sequence[Mapping[str, Any]],

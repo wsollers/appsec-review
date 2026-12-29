@@ -271,7 +271,7 @@ def test_text_in_another_encoding_is_shown(target: _Target) -> None:
     excerpts, missing = _excerpts(target, area)
     assert not missing
     text = next(excerpt["excerpt"] for excerpt in excerpts if excerpt["path"] == SMALL)
-    assert text.split("\n")[:3] == ["int Small(int Value) {", "    return Value; // gr\ufffd\ufffder", "}"]
+    assert text.split("\n")[:3] == ["int Small(int Value) {", "    return Value; // gr\u00f6\u00dfer", "}"]
 
 
 def test_source_spans_of_a_slice_lie_in_its_lines(target: _Target) -> None:

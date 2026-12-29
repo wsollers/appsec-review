@@ -21,6 +21,7 @@ from appsec_review.jobs.job_post_build_security_assessment.assessment import (
 from appsec_review.jobs.job_post_build_security_assessment.hardening import (
     ELF_CHECKS, FAMILY_EXPECTATIONS, PE_CHECKS, Expectation,
 )
+from appsec_review.jobs.job_post_build_security_assessment import job as post_build
 from appsec_review.jobs.job_post_build_security_assessment.job import family_build_cases
 from tests.capture_fakes import minimal_elf
 
@@ -142,6 +143,28 @@ def test_family_cases_cover_go_rust_dotnet_and_wheel_members_but_not_native_lane
                           "family-build-unit-py1"}
     record = inspect_binary(tmp_path / cases["family-build-unit-go1"]["artifacts"][0]["path"])
     assert record["format"] == "ELF" and record["executed"] is False
+
+
+def _windows(receipt: dict) -> dict:
+    return {**receipt, "image": {**receipt["image"], "executor_kind": "windows-container"}}
+
+
+def test_windows_native_build_replaces_its_blocked_native_lane_case(tmp_path: Path) -> None:
+    pe = b"MZ" + bytes(62)
+    built = _windows(_receipt(tmp_path, "native", "game", {"game.exe": pe}, kinds={"game.exe": "executable"},
+                              database=3))
+    empty = _windows(_receipt(tmp_path, "native", "tools", {"readme.txt": b"x"}, kinds={"readme.txt": "other"}))
+    linux = _receipt(tmp_path, "native", "lib", {"a.out": minimal_elf()}, kinds={"a.out": "executable"})
+    catalogs = {"game": {"project_key": "game"}, "tools": {"project_key": "tools"}, "lib": {"project_key": "lib"}}
+    cases = {"game": {"terminal_status": "BLOCKED_BY_COMPILE", "gaps": ["cannot replay a Windows build"]},
+             "tools": {"terminal_status": "BLOCKED_BY_COMPILE", "gaps": ["cannot replay a Windows build"]},
+             "lib": {"terminal_status": "SUCCEEDED"}}
+    gaps = post_build._admit_family_cases(cases, catalogs, {"receipts": [built, empty, linux]}, tmp_path)
+    assert set(cases) == {"family-game", "tools", "lib"}
+    assert cases["family-game"]["family"] == "native"
+    assert [Path(item["path"]).name for item in cases["family-game"]["artifacts"]] == ["game.exe"]
+    assert cases["family-game"]["gaps"] == ["cannot replay a Windows build"]
+    assert gaps == ["tools: the Windows build succeeded but no binary was available to inspect"]
 
 
 class _Capture:

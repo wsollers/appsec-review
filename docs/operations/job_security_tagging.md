@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "review inference and guidance"
 status: "current"
 jobs: ["job_security_tagging"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 
 # security_tagging
@@ -29,18 +29,18 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `collation` | `collation.collate_facets` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_security_tagging/job.py#L572) |
-| `collation` | `collation.model_pass` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_security_tagging/job.py#L589) |
-| `collection` | `collection.coverage_gaps` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_security_tagging/job.py#L567) |
-| `collection` | `collection.observation_facts` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_security_tagging/job.py#L561) |
-| `collection` | `collection.source_facts` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_security_tagging/job.py#L541) |
-| `crosswalk` | `crosswalk.apply_crosswalk` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_security_tagging/job.py#L614) |
-| `integrity` | `integrity.validate_assignments` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_security_tagging/job.py#L648) |
-| `publication` | `publication.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_security_tagging/job.py#L698) |
-| `publication` | `publication.publish_index` | 1 | `index` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_security_tagging/job.py#L672) |
-| `publication` | `publication.publish_tag_cloud` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_security_tagging/job.py#L689) |
-| `scope` | `scope.resolve_inputs` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_security_tagging/job.py#L521) |
-| `taxonomy` | `taxonomy.load_taxonomy` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_security_tagging/job.py#L509) |
+| `collation` | `collation.collate_facets` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_security_tagging/job.py#L593) |
+| `collation` | `collation.model_pass` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_security_tagging/job.py#L612) |
+| `collection` | `collection.coverage_gaps` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_security_tagging/job.py#L588) |
+| `collection` | `collection.observation_facts` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_security_tagging/job.py#L582) |
+| `collection` | `collection.source_facts` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_security_tagging/job.py#L561) |
+| `crosswalk` | `crosswalk.apply_crosswalk` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_security_tagging/job.py#L637) |
+| `integrity` | `integrity.validate_assignments` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_security_tagging/job.py#L671) |
+| `publication` | `publication.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_security_tagging/job.py#L721) |
+| `publication` | `publication.publish_index` | 1 | `index` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_security_tagging/job.py#L695) |
+| `publication` | `publication.publish_tag_cloud` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_security_tagging/job.py#L712) |
+| `scope` | `scope.resolve_inputs` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_security_tagging/job.py#L536) |
+| `taxonomy` | `taxonomy.load_taxonomy` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_security_tagging/job.py#L524) |
 
 ### Accepted input declarations
 
@@ -77,7 +77,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 | `job_codeql_analysis` | `codeql_database` | `appsec-review/codeql-database-dir/1` | current_out | optional | gap |
 | `job_codeql_analysis` | `codeql_predecessor_import` | `appsec-review/codeql-predecessor-import/1` | current_out | optional | gap |
 | `job_codeql_analysis` | `codeql_graph_export` | `appsec-review/codeql-graph-export/1` | current_out | optional | gap |
-| `job_codeql_analysis` | `codeql_observations` | `appsec-review/codeql-sarif-normalizer/3` | current_out | required | reject |
+| `job_codeql_analysis` | `codeql_observations` | `appsec-review/codeql-sarif-normalizer/4` | current_out | required | reject |
 | `job_codeql_analysis` | `codeql_plan_and_summary` | `appsec-review/codeql-analysis-handoff/1` | current_out | required | reject |
 | `job_cpg_analysis` | `cpg_graph_coverage` | `appsec-review/retrieval-index/2` | current_out | required | reject |
 | `job_cpg_analysis` | `cpg_scope_coverage` | `appsec-review/cpp-index-coverage/1` | current_out | optional | gap |
@@ -351,7 +351,7 @@ flowchart LR
   input30 -. schema .-> input_schema30
   producer31["job_codeql_analysis"]
   input31["codeql_observations"]
-  input_schema31["appsec-review/codeql-sarif-normalizer/3"]
+  input_schema31["appsec-review/codeql-sarif-normalizer/4"]
   producer31 --> input31 --> job
   input31 -. schema .-> input_schema31
   producer32["job_codeql_analysis"]
@@ -787,24 +787,27 @@ See the [handler](../../src/appsec_review/jobs/job_security_tagging/job.py),
    `CODE_GRAPH_FACTS`, optional `ALTERNATE_CPG_INDEX`, `TREE_SITTER_AST`, `PRIORITY_ITEMS`,
    scanner/compiled/history/dependency shards, etc.) and verify target fingerprint agreement.
 2. Resolve project/component subjects under explicit ownership rules, recording component
-   coverage and a component-topology hash. Freeze upstream shard, topology, and ownership
+   coverage and a component-topology hash. Files belong to components by folder and by the source
+   lists of Visual Studio projects; a file listed by several projects counts for each of them
+   ([rules](../architecture/collation-pass.md#35-component-roll-up-and-target-class)). Freeze upstream shard, topology, and ownership
    identities.
 
 ### `collection`
 
 1. In `collection.source_facts`, stream catalog language/path facts and eligible graph entry/sink
-   facts in bounded shard chunks (`max_entities_per_shard = 200000`) across the AAA-scale corpus.
+   facts in bounded shard chunks (`max_entities_per_shard = 500000`) across the AAA-scale corpus.
    For invoked tags, verify graph schema, admissibility, mapped class, exact source span, and
    component ownership; reject or qualify nonresolving facts with named reasons. The
    [behavior leaves](../architecture/security-tag-taxonomy.md#behavior-leaves-what-the-code-does)
    keep written call candidates separate from resolved operations and classify PII movement
-   only on a connected output path.
+   only on a connected output path. Large shards are read by
+   [several processes](job-tuning.md#pools-for-tools-sqlite-files-and-containers), with the same result.
 2. In `collection.observation_facts`, map only configured producer/rule combinations and
    observations from read-only producer SQLite shards. Preserve reported weakness/severity basis;
    do not turn a scanner assertion into independent confirmation.
 3. In `collection.coverage_gaps`, turn noncomplete upstream coverage and missing required index
    families into reported gap tags. Merge duplicate assignment identities under the AAA-scale
-   assignment ceiling (`max_assignments = 2000000`) without corpus-dropping truncation; overflow
+   assignment ceiling (`max_assignments = 5000000`) without corpus-dropping truncation; overflow
    fails rather than silently dropping tags.
 
 For an upload/PII review, use the [catalog editing procedure](#edit-the-pii-and-upload-catalog)
@@ -824,7 +827,8 @@ is an input to a search term or an output of the classifier.
 1. In `collation.collate_facets`, classify cataloged source files under the resolved
    `source_dispositions` table (`[jobs.job_security_tagging.settings.collation]`), stream only
    hash-verified first-party source bytes within configured per-file (`max_source_bytes_per_file = 262144`)
-   and AAA-scale per-component (`max_files_per_component = 100000`) bounds, evaluate lexical/path,
+   and AAA-scale per-component (`max_files_per_component = 500000`) bounds, decode them as UTF-8 or
+   Windows-1252, evaluate lexical/path,
    tag-to-facet, and facet-to-facet rules across the closed `role`, `exposure`, `trust`,
    `mechanism`, `asset`, and `state` namespaces, roll up facets per component, derive `target:*`
    classes, and publish `collation.json` (`appsec-review/collation-pass/1`) and `facet-facts.json`
@@ -835,7 +839,8 @@ is an input to a search term or an output of the classifier.
    `unit-purpose-proposal/1` claims only when every `role`/`asset` value is in the pinned
    vocabulary, every claim cites a supplied `path:line` excerpt or deterministic assignment ID, and
    `purpose` is within 600 characters; rejected proposals or transport errors record a named gap
-   without altering deterministic facets.
+   without altering deterministic facets. When the provider refuses a request and fallback models
+   are configured, one of them answers, and the record names that model under `refusal_fallback`.
 
 ### `crosswalk`
 
@@ -912,17 +917,19 @@ tags; interpret canonical projection through [job interchange](../architecture/j
 
 | Source reason family | Scope and cost |
 | --- | --- |
-| Component, source-file, and observation bound messages | Named shard population reached its AAA-scale ceiling (`max_entities_per_shard = 200000`, `max_files_per_component = 100000`). |
+| Component, source-file, and observation bound messages | Named shard population reached its AAA-scale ceiling (`max_entities_per_shard = 500000`, `max_files_per_component = 500000`). |
+| `collation:source_unread:<path>: source is not decodable text` | The file is UTF-16 or other text that cannot be decoded, so it gets no facets. |
 | Disabled Swift and `language has no lang tag mapping` | Language facts are unsupported or policy-excluded. |
 | `graph-capability:missing_graph`, `producer_coverage`, `producer_fact_gap`, `entity_bound`, `missing_site_facts` | Graph capability coverage is incomplete or absent. |
 | `graph-capability:conflicting_fact`, `malformed_fact`, `ineligible_fact`, `unsupported_language`, `unmapped_class` | Named fact cannot supply an invoked tag. |
 | `graph-capability:source_unresolved`, `source_span_mismatch`, `component_scope_disagreement`, `component_ownership` | Exact source/ownership association failed or is ambiguous/unowned. |
+| `project-sources:<project file>: <reason>` | The source list of this project is missing or partial, so files it builds may have no owner. |
 | Required index unavailable; upstream coverage gap tags | Missing evidence family or inherited producer coverage, not negative security evidence. |
 | Standing invoked-capability, deferred MITRE crosswalk, and unimplemented crosswalk-scope statements | Only eligible mapped graph classes are covered; `taint_path`, `iac_resource`, `k8s_object`, and `container_stage` scopes are not implemented. |
 | `gap:catalog-fixture` and `<namespace>: <rollup_gap>` | Inspect fixture assignments and namespace rollup limitations; these views are not complete external taxonomy coverage. |
 
 Invalid taxonomy hashes, assignment basis/derivation errors, upstream shard drift, and assignment
-overflow (`max_assignments = 2000000`) fail the attempt before `current` moves, not advisory gaps.
+overflow (`max_assignments = 5000000`) fail the attempt before `current` moves, not advisory gaps.
 
 ## Acceptance
 
@@ -953,6 +960,9 @@ Instances write to `jobs/job_security_tagging/default/attempt_<NNNN>/out/` and a
 capability rules, crosswalk, component topology, and upstream shard digests. When
 `settings.collation.model_pass.enabled` is `false` (default), no model is dispatched; when enabled,
 `collation.model_pass` runs through the recorded inference transport after deterministic collation.
+Each step loads the whole accepted index. The first step of the run to check a large sealed shard leaves
+a [validation receipt](../architecture/indexing-and-query-reuse.md#shard-validation-receipts), and the
+other steps accept it or wait for the check in progress, so the index is not hashed again in every step.
 See [jobs and runtime](../architecture/jobs-and-runtime.md),
 [recovery and repair](recovery-repair.md), [job-local operational tuning](job-tuning.md), and
 [security-tagging](security-tagging.md#tuning-and-whole-job-recovery-job_security_tagging).

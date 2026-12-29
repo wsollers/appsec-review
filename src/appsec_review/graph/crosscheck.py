@@ -18,26 +18,45 @@ Producers and what each may conclude:
 * ``tree-sitter`` call expressions (T-5016): ``ast_node`` rows whose syntax projection has category
   ``call_expression``, with exact byte spans and a *written* callee name. A CodeQL ``call_site`` whose
   exact span equals a syntax call expression ``agree``s when the written name matches the callee's
-  name, and is ``partial`` when the written text differs (a macro, a function pointer, an overload:
-  syntax never resolves a callee, so it can never contradict one). A syntax call expression in a
-  parsed file that CodeQL covers but at a span CodeQL reports no call for becomes a bounded
-  ``secondary_only`` fact; a file CodeQL exported no call for is not judged.
+  name, and is ``partial`` when the written text differs (a function pointer, an overload: syntax never
+  resolves a callee, so it can never contradict one). A syntax call expression in a parsed file that
+  CodeQL covers but at a span CodeQL reports no call for becomes a bounded ``secondary_only`` fact; a
+  file CodeQL exported no call for is not judged.
+
+  In C and C++ CodeQL often locates a call at the callee name alone (``Name`` in ``obj.Name()``). Such a
+  call matches the one syntax call whose callee name is written at that position, when the names are
+  equal; a name position belongs to a single call, so neither an argument nor another call of a chain
+  can match. A constructor, destructor, conversion or operator call, and a call a macro expands to, has
+  no callee name in the source: another name written at its span leaves it ``not_covered``.
 
 Missing secondary shards leave every fact ``not_covered``; cross-check is a second opinion, never a
 prerequisite. Disagreement is published, never merged or dropped.
+
+Shard rows are read lazily, one shard at a time, and filtered in SQL (:class:`ShardRows`). What is kept is
+bounded by the CodeQL facts and the published output, never by the number of rows in the shards. A tree-sitter
+shard that several scopes use is read once for all of them (:class:`SharedSyntaxCalls`).
 """
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
+from contextlib import closing
 from dataclasses import dataclass, field, replace
+from functools import lru_cache
 import hashlib
-from typing import Any
+import json
+from pathlib import Path
+import re
+import sqlite3
+import tempfile
+from threading import Lock
+from typing import Any, NamedTuple
 
 from appsec_review.graph.contract import (
     AUTHORITY, CROSS_CHECK_RULE, GRAPH_FACT_SCHEMA, Coverage, CrossCheckState, Dispatch, Family, GraphFact,
     Producer, admissibility, fact_identity,
 )
-from appsec_review.indexing.store import ShardSet
+from appsec_review.graph.catalog import LANGUAGE_ALIASES
+from appsec_review.indexing.store import ShardSet, shard_key
 from appsec_review.retrieval.model import (
     EntityKind, EntityRecord, RelationKind, RelationRecord, SourceLocation, canonical_json,
 )
@@ -46,8 +65,12 @@ METHOD_CLANGD_SPAN = "clangd-reference-in-span"
 METHOD_IR_NAME = "ir-name-same-tu"
 METHOD_AST_NAME = "ast-name-same-tu"
 METHOD_TREE_SITTER_SPAN = "tree-sitter-call-span"
+METHOD_TREE_SITTER_NAME = "tree-sitter-callee-name-position"
 # Syntax-only facts per scope beyond which further unmatched call expressions are counted, not published.
 MAX_SYNTAX_ONLY_FACTS = 2000
+# Dispatches whose callee is a function the source names, so a macro is all that can hide the name.
+_NAMED_DISPATCH = frozenset({Dispatch.DIRECT.value, Dispatch.VIRTUAL_RESOLVED.value,
+                             Dispatch.TEMPLATE_INSTANTIATION.value, Dispatch.EXTERNAL_UNDEFINED.value})
 METHOD_SYMBOL_SPAN = "definition-span-equal"
 METHOD_SYMBOL_NAME = "name-and-file"
 
@@ -59,7 +82,6 @@ SECONDARY_KINDS: Mapping[Producer, str] = {
 }
 _DYNAMIC = frozenset({Dispatch.VIRTUAL_RESOLVED.value, Dispatch.FUNCTION_POINTER_RESOLVED.value,
                       Dispatch.TEMPLATE_INSTANTIATION.value})
-_SYNTAX_SPAN = ("start_byte", "end_byte", "ambiguous", "start_line", "end_line", "start_column", "end_column")
 _STATE_RANK = {CrossCheckState.DISAGREE: 0, CrossCheckState.PARTIAL: 1, CrossCheckState.AGREE: 2,
                CrossCheckState.NOT_COVERED: 3}
 
@@ -114,19 +136,175 @@ class SourceFile:
         return None if units > 0 else start + consumed
 
 
+_LOCATION_COLUMNS = ("path", "file_sha256", "start_byte", "end_byte", "start_line", "end_line", "start_column",
+                     "end_column", "ambiguous")
+_SYNTAX_CALL = ("syntax.category", "call_expression")
+# Partial expression index over syntax category; IndexBuilder writes it to ``analysis`` shards only.
+_SYNTAX_INDEX = "syntax_lookup"
+# A selected row's entity and location lie anywhere in the file. Through a small page cache SQLite copies the
+# same pages again and again; a mapping reads them in place, from memory the kernel can take back. 2 GiB is the
+# most SQLite maps, so the end of a larger shard is still read through the page cache.
+_MAPPED_BYTES = 2 << 30
+
+
+class SharedSyntaxCalls:
+    """The call rows of tree-sitter shards that several scopes use, read from each shard only once.
+
+    The first scope that needs a shard copies the call rows of ``paths`` (the files of all those scopes) to a
+    scratch file under ``directory``, in shard order. Every scope then reads the copy, so which scope came
+    first changes no result, and no rows are held in memory. The files are removed when this object closes.
+    """
+
+    def __init__(self, directory: Path, paths: Collection[str]):
+        self._scratch = tempfile.TemporaryDirectory(prefix="syntax-calls-", dir=directory)
+        self._paths = frozenset(paths)
+        self._lock = Lock()
+        self._copies: dict[tuple[str, str, str], tuple[Lock, Path]] = {}
+
+    def rows(self, shard_rows: "ShardRows", paths: Collection[str]) -> Iterator[Sequence[Any]]:
+        if not self._paths.issuperset(paths):
+            raise ValueError("a scope asks for syntax calls outside the files the shared copy covers")
+        key = (*shard_key(shard_rows.shard), str(shard_rows.shard["sha256"]))
+        with self._lock:
+            lock, copy = self._copies.setdefault(key, (Lock(), Path(self._scratch.name, f"{len(self._copies)}.jsonl")))
+        with lock:
+            if not copy.exists():
+                self._write(copy, shard_rows)
+        with copy.open("rb", buffering=1 << 20) as lines:
+            for line in lines:
+                row = json.loads(line)
+                if row[3] in paths:
+                    yield row
+
+    def _write(self, copy: Path, shard_rows: "ShardRows") -> None:
+        partial = copy.with_suffix(".partial")
+        with partial.open("wb", buffering=1 << 20) as out:
+            for row in shard_rows._rows(("syntax",), _SYNTAX_CALL, self._paths):
+                out.write(json.dumps(tuple(row)).encode("ascii") + b"\n")
+        partial.replace(copy)
+
+    def __enter__(self) -> "SharedSyntaxCalls":
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self._scratch.cleanup()
+
+
+@dataclass(frozen=True, slots=True)
+class ShardRows:
+    """One shard's entity rows of some kinds, read again from the shard on every use.
+
+    Plain iteration yields the ``ShardSet.entities`` rows. :meth:`select` and :meth:`located_paths` read
+    only the rows and fields a comparison needs, so discarded payloads are never decoded or held.
+    ``shared`` holds the syntax calls of a shard that several scopes use.
+    """
+
+    shard_set: ShardSet
+    shard: Mapping[str, Any]
+    kinds: tuple[str, ...]
+    shared: SharedSyntaxCalls | None = None
+
+    def __iter__(self) -> Iterator[Mapping[str, Any]]:
+        return self.shard_set.entities([self.shard], kinds=self.kinds)
+
+    @property
+    def _kind_sql(self) -> str:
+        # A literal, not a parameter: SQLite uses a partial index only when it can prove its condition.
+        return "(" + " OR ".join("e.kind = '" + kind.replace("'", "''") + "'" for kind in self.kinds) + ")"
+
+    def select(self, *, fields: Sequence[str] | None = None, where: tuple[str, str] | None = None,
+               paths: Collection[str] | None = None,
+               keep: Callable[[Mapping[str, Any]], bool] | None = None) -> Iterator[dict[str, Any]]:
+        """Yield ``{identity, kind, name, payload, location}`` rows, in no promised order.
+
+        ``fields`` are the top-level payload keys to decode (all when ``None``), ``where`` one payload path
+        and its required text value, ``paths`` the only location paths wanted, and ``keep`` a location
+        predicate applied before any payload is decoded.
+        """
+        offset = 3 + len(_LOCATION_COLUMNS)
+        rows = (self.shared.rows(self, paths)
+                if self.shared is not None and paths is not None and where == _SYNTAX_CALL and fields == ("syntax",)
+                else self._rows(fields, where, paths))
+        with closing(rows):
+            for row in rows:
+                location = None if row[3] is None else dict(zip(_LOCATION_COLUMNS, row[3:offset]))
+                if keep is not None and (location is None or not keep(location)):
+                    continue
+                payload = (json.loads(row[offset]) if fields is None else
+                           {name: json.loads(value) for name, value in zip(fields, row[offset:]) if value is not None})
+                yield {"identity": row[0], "kind": row[1], "name": row[2], "payload": payload, "location": location}
+
+    def _open(self) -> sqlite3.Connection:
+        database = self.shard_set._open_shard(self.shard)
+        database.execute(f"PRAGMA mmap_size = {_MAPPED_BYTES}")
+        return database
+
+    def _rows(self, fields: Sequence[str] | None, where: tuple[str, str] | None,
+              paths: Collection[str] | None) -> Iterator[Sequence[Any]]:
+        """``identity, kind, name``, the location columns and the JSON text of each field, undecoded."""
+        parts = ("e.payload_json",) if fields is None else tuple(f"e.payload_json -> '$.{name}'" for name in fields)
+        clauses, parameters = [self._kind_sql], []
+        if where is not None:
+            clauses.append(f"json_extract(e.payload_json, '$.{where[0]}') = ?")
+            parameters.append(where[1])
+        if paths is not None:
+            # Unary plus: join by entity id. The (path, entity_id) index would cost one seek per row and path.
+            clauses.append("+l.path IN (SELECT value FROM json_each(?))")
+            parameters.append(json.dumps(sorted(paths)))
+        with closing(self._open()) as database:
+            hint = ""
+            if where == _SYNTAX_CALL and self.kinds == (EntityKind.AST_NODE.value,) and database.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?", (_SYNTAX_INDEX,)).fetchone():
+                hint = f" INDEXED BY {_SYNTAX_INDEX}"
+            # CROSS JOIN keeps entities as the outer loop, so the row filter runs before any location lookup.
+            join = "LEFT JOIN" if paths is None else "CROSS JOIN"
+            columns = ", ".join(("e.identity", "e.kind", "e.name", *(f"l.{name}" for name in _LOCATION_COLUMNS), *parts))
+            yield from database.execute(f"SELECT {columns} FROM entities e{hint} {join} locations l "
+                                        "ON l.entity_id = e.identity WHERE " + " AND ".join(clauses), parameters)
+
+    def located_paths(self, candidates: Collection[str]) -> set[str]:
+        """The candidate paths at which this shard locates at least one row; reads no payload."""
+        with closing(self._open()) as database:
+            # CROSS JOIN: look the path up first. Starting from entities scans them all for every absent path.
+            return {str(row[0]) for row in database.execute(
+                "SELECT c.value FROM json_each(?) c WHERE EXISTS (SELECT 1 FROM locations l CROSS JOIN entities e "
+                f"ON e.identity = l.entity_id WHERE l.path = c.value AND {self._kind_sql})",
+                (json.dumps(sorted(candidates)),))}
+
+
+@dataclass(frozen=True, slots=True)
+class ShardRelations:
+    """One shard's relation rows of some kinds, in relation id order, read again on every iteration."""
+
+    shard_set: ShardSet
+    shard: Mapping[str, Any]
+    kinds: tuple[str, ...]
+
+    def __iter__(self) -> Iterator[Mapping[str, Any]]:
+        return self.shard_set.relations([self.shard], kinds=self.kinds)
+
+
+def select_rows(entities: Iterable[Mapping[str, Any]], **narrow: Any) -> Iterable[Mapping[str, Any]]:
+    """Narrow lazy shard rows; already materialised rows pass through, so callers recheck what they need."""
+    return entities.select(**narrow) if isinstance(entities, ShardRows) else entities
+
+
+def _located_paths(entities: Iterable[Mapping[str, Any]], candidates: Collection[str]) -> set[str]:
+    if isinstance(entities, ShardRows):
+        return entities.located_paths(candidates)
+    return {path for row in entities if (path := str((row.get("location") or {}).get("path") or "")) in candidates}
+
+
 @dataclass(frozen=True, slots=True)
 class SecondaryShard:
-    """Accepted rows of one secondary shard (``ShardSet.entities``/``relations`` row shapes).
-
-    ``read_secondary`` keeps only the entity fields the cross-check reads (:func:`_checked_rows`).
-    """
+    """Accepted rows of one secondary shard (``ShardSet.entities``/``relations`` row shapes)."""
 
     producer: Producer
     index: str
     shard_id: str
     sha256: str
-    entities: tuple[Mapping[str, Any], ...] = ()
-    relations: tuple[Mapping[str, Any], ...] = ()
+    entities: Iterable[Mapping[str, Any]] = ()  # read more than once: a sequence or ShardRows
+    relations: Iterable[Mapping[str, Any]] = ()
     tool_version: str = "unknown"
 
     @property
@@ -134,57 +312,17 @@ class SecondaryShard:
         return {"index": self.index, "shard_id": self.shard_id, "sha256": self.sha256}
 
 
-def _checked_rows(rows: Iterable[Mapping[str, Any]], producer: Producer) -> Iterator[dict[str, Any]]:
-    """Reduce full entity rows to the fields :func:`cross_check` and :func:`link_symbols` read.
-
-    A large C++ scope has millions of AST rows whose decoded payloads and text need far more memory than
-    the graph itself, while the cross-check uses only their call expressions and, for tree-sitter, which
-    paths were parsed. Row order is kept, and a parsed path without a call expression keeps one row.
-    """
-    shared: dict[Any, Any] = {}
-    parsed: set[Any] = set()
-
-    def share(value: Any) -> Any:
-        return shared.setdefault(value, value) if isinstance(value, str) else value
-
-    for row in rows:
-        payload = row.get("payload") or {}
-        location = row.get("location") or {}
-        path = share(location.get("path"))
-        if producer is Producer.CLANGD:
-            yield {"identity": row["identity"], "kind": share(row.get("kind")), "name": row.get("name"),
-                   "payload": {"definition": payload.get("definition")}}
-        elif producer is Producer.LLVM_IR:
-            yield {"identity": row["identity"], "name": row.get("name"), "location": {"path": path}}
-        elif producer is Producer.CLANG_AST:
-            if payload.get("kind") != "CallExpr" or not path:
-                continue
-            referenced = payload.get("referenced_decl")
-            name = referenced.get("name") if isinstance(referenced, Mapping) else None
-            yield {"identity": row["identity"], "location": {"path": path},
-                   "payload": {"kind": "CallExpr", "referenced_decl": {"name": share(name)}}}
-        elif path:
-            syntax = payload.get("syntax")
-            if isinstance(syntax, Mapping) and syntax.get("category") == "call_expression":
-                parsed.add(path)
-                yield {"identity": row["identity"],
-                       "location": {"path": path, **{name: location.get(name) for name in _SYNTAX_SPAN}},
-                       "payload": {"syntax": {"category": "call_expression",
-                                              "written_name": share(syntax.get("written_name")),
-                                              "enclosing_definition": share(syntax.get("enclosing_definition"))}}}
-            elif path not in parsed:
-                parsed.add(path)
-                yield {"identity": row["identity"], "location": {"path": path}, "payload": {}}
-
-
 def read_secondary(shard_set: ShardSet, shard: Mapping[str, Any], producer: Producer | str, *,
-                   tool_version: str = "unknown") -> SecondaryShard:
-    """Read one accepted secondary shard's producer entities and ``CALLS`` relations."""
+                   tool_version: str = "unknown", shared: SharedSyntaxCalls | None = None) -> SecondaryShard:
+    """Bind one accepted secondary shard's producer entities and ``CALLS`` relations; rows are read on use.
+
+    ``shared`` serves the syntax calls of a tree-sitter shard that other scopes use too.
+    """
     producer = Producer(producer)
     if producer is Producer.CODEQL_EXPORT:
         raise ValueError("codeql-export is the primary producer, not a cross-check input")
-    entities = tuple(_checked_rows(shard_set.entities([shard], kinds=(SECONDARY_KINDS[producer],)), producer))
-    relations = tuple(shard_set.relations([shard], kinds=(RelationKind.CALLS.value,)))
+    entities = ShardRows(shard_set, shard, (SECONDARY_KINDS[producer],), shared)
+    relations = ShardRelations(shard_set, shard, (RelationKind.CALLS.value,))
     return SecondaryShard(producer, str(shard["name"]), str(shard.get("shard_id", "default")), str(shard["sha256"]),
                           entities, relations, tool_version)
 
@@ -222,6 +360,95 @@ def _names(name: Any) -> frozenset[str]:
     return frozenset(value for value in (text, _tail(text)) if value)
 
 
+class _Callee(NamedTuple):
+    """The callee name at the end of a C/C++ callee expression or qualified name, with its byte span."""
+    name: str
+    start: int
+    end: int
+    operator: bool
+
+
+_OPERATOR_TAIL = re.compile(
+    rb"(?<!\w)operator\s*(\(\s*\)|\[\s*\]|[-+*/%^&|~!=<>,]{1,3}|(?<=\s)[A-Za-z_][\w\s:<>,*&]*)\s*\Z")
+_IDENTIFIER_TAIL = re.compile(rb"((?:~\s*)?[A-Za-z_$\x80-\xff][\w$\x80-\xff]*)\s*\Z")
+_MACRO_DEFINITION = re.compile(rb"#[ \t]*define[ \t]+([A-Za-z_]\w*)")
+_BRACKETS = {ord(">"): ord("<"), ord(")"): ord("("), ord("]"): ord("["), ord("}"): ord("{")}
+
+
+def _before_group(text: bytes) -> int | None:
+    """Start of the bracketed group ``text`` ends with, or ``None`` when it is not balanced."""
+    stack: list[int] = []
+    for index in range(len(text) - 1, -1, -1):
+        value = text[index]
+        if value in _BRACKETS:
+            if value == ord(">") and (text[index - 1:index] == b"-" or stack and stack[-1] != ord("<")):
+                continue  # ``->``, or a comparison inside parentheses
+            stack.append(_BRACKETS[value])
+        elif stack and value == stack[-1]:
+            stack.pop()
+            if not stack:
+                return index
+    return None
+
+
+@lru_cache(maxsize=65536)
+def _written_callee(text: bytes) -> _Callee | None:
+    """The name a callee expression calls: ``f`` for ``a.b()->n::f<int>``, nothing for ``f(x)`` or ``(*f)``."""
+    text = text.rstrip()
+    operator = _OPERATOR_TAIL.search(text)
+    if operator is None and text.endswith(b">"):
+        start = _before_group(text)
+        if start is None:
+            return None
+        text = text[:start].rstrip()
+        operator = _OPERATOR_TAIL.search(text)
+    if operator is not None:
+        name = b"operator" + b"".join(operator[1].split())
+        return _Callee(name.decode("utf-8", "replace"), operator.start(), operator.end(), True)
+    match = _IDENTIFIER_TAIL.search(text)
+    if match is None:
+        return None
+    return _Callee(b"".join(match[1].split()).decode("utf-8", "replace"), match.start(1), match.end(1), False)
+
+
+@lru_cache(maxsize=65536)
+def _resolved_callee(display: str) -> tuple[str | None, bool]:
+    """The unqualified C/C++ name CodeQL resolved, and whether such a callee is called without writing its name."""
+    text = display.encode("utf-8", "surrogatepass").strip()
+    callee = _written_callee(text)
+    if callee is None and text.endswith(b")"):
+        start = _before_group(text)
+        text = text[:start] if start else b""
+        callee = _written_callee(text)
+    if callee is None:
+        return None, False
+    if callee.operator or callee.name.startswith("~"):
+        return callee.name, True
+    scope = text[:callee.start].rstrip()
+    owner = _written_callee(scope[:-2]) if scope.endswith(b"::") else None
+    return callee.name, owner is not None and owner.name == callee.name
+
+
+@dataclass(slots=True)
+class _SyntaxCall:
+    identity: str
+    written: str
+    callee: str | None
+    enclosing: str | None
+    shard: SecondaryShard
+    path: str
+    start: int
+    end: int
+    line: int
+    end_line: int
+    column: int
+    end_column: int
+    covered: bool = False
+
+    def order(self) -> tuple[str, int, int, str, str]:
+        return self.path, self.start, self.end, self.written, self.identity
+
+
 def _exact_location(fact: GraphFact) -> SourceLocation | None:
     location = fact.location
     if location is None or location.ambiguous or location.confidence != 1.0:
@@ -245,36 +472,43 @@ def link_symbols(graph_symbols: Sequence[EntityRecord], clangd: Sequence[Seconda
     an ambiguous ``name-and-file`` link. Returns the link map ``{(graph_id, clangd_id): exact}`` with
     both orientations, and the relations.
     """
-    by_file: dict[str, list[tuple[Mapping[str, Any], tuple[int, int] | None]]] = {}
-    for shard in clangd:
-        for row in shard.entities:
+    wanted = {symbol.location.path for symbol in graph_symbols
+              if symbol.identity.kind is EntityKind.SYMBOL and symbol.location is not None}
+    by_file: dict[str, list[tuple[str, frozenset[str], tuple[int, int] | None]]] = {}
+    for shard in clangd if wanted else ():
+        for row in select_rows(shard.entities, fields=("definition",)):
             definition = (row.get("payload") or {}).get("definition")
             if row.get("kind") != EntityKind.SYMBOL.value or not isinstance(definition, Mapping):
                 continue
             path = str(definition.get("path", ""))
+            if path not in wanted:
+                continue
             source = sources.get(path)
             span = None
             if source is not None:
                 start = source.offset(int(definition.get("line", 0) or 0), int(definition.get("column", 0) or 0))
                 end = source.offset(int(definition.get("end_line", 0) or 0), int(definition.get("end_column", 0) or 0))
                 span = (start, end) if start is not None and end is not None else None
-            by_file.setdefault(path, []).append((row, span))
+            by_file.setdefault(path, []).append((str(row["identity"]), _names(row.get("name")), span))
+    for rows in by_file.values():
+        rows.sort(key=lambda item: item[0])
     links: dict[tuple[str, str], bool] = {}
     relations: list[RelationRecord] = []
     for symbol in sorted(graph_symbols, key=lambda item: item.identity.value):
         location = symbol.location
         if symbol.identity.kind is not EntityKind.SYMBOL or location is None:
             continue
-        for row, span in sorted(by_file.get(location.path, ()), key=lambda item: str(item[0]["identity"])):
-            if not (_names(symbol.name) & _names(row.get("name"))):
+        symbol_names = _names(symbol.name)
+        for clangd_id, names, span in by_file.get(location.path, ()):
+            if not symbol_names & names:
                 continue
             exact = (span == (location.start_byte, location.end_byte) and not location.ambiguous
                      and (sources.get(location.path) is None or sources[location.path].sha256 == location.file_sha256))
             method = METHOD_SYMBOL_SPAN if exact else METHOD_SYMBOL_NAME
-            links[(symbol.identity.value, str(row["identity"]))] = exact
-            links[(str(row["identity"]), symbol.identity.value)] = exact
+            links[(symbol.identity.value, clangd_id)] = exact
+            links[(clangd_id, symbol.identity.value)] = exact
             relations.append(RelationRecord(
-                RelationKind.SAME_AS, symbol.identity.value, str(row["identity"]), exact, 1.0 if exact else 0.5,
+                RelationKind.SAME_AS, symbol.identity.value, clangd_id, exact, 1.0 if exact else 0.5,
                 None if exact else "CodeQL and clangd symbols share a file and name but not a definition byte span",
                 {"rule": CROSS_CHECK_RULE, "method": method, "producer": Producer.CLANGD.value}))
     return links, _relations_unique(relations)
@@ -351,11 +585,6 @@ def cross_check(facts: Sequence[GraphFact], inputs: CrossCheckInputs, *, target_
         raise ValueError("cross-check scope requires a scope_id")
     links, relations = link_symbols(graph_symbols, inputs.clangd, sources=sources)
     out_relations: list[RelationRecord] = list(relations)
-    clangd_names: dict[str, str] = {}
-    for shard in inputs.clangd:
-        for row in shard.entities:
-            clangd_names[str(row["identity"])] = str(row.get("name") or "")
-    symbols = _Symbols(links, clangd_names)
     calls = sorted((fact for fact in facts if fact.family is Family.CALL_SITE), key=lambda item: item.identity.value)
     verdicts: dict[str, dict[Producer, _Verdict]] = {fact.identity.value: {} for fact in calls}
     consulted: dict[str, list[dict[str, str]]] = {fact.identity.value: [] for fact in calls}
@@ -374,9 +603,12 @@ def cross_check(facts: Sequence[GraphFact], inputs: CrossCheckInputs, *, target_
         for (path, start, end), members in sorted(grouped.items(), key=lambda item: item[0]):
             spans.setdefault(path, []).append((start, end, members))
         assigned: dict[tuple[str, int, int], list[dict[str, Any]]] = {}
-        orphans: list[tuple[SecondaryShard, dict[str, Any]]] = []
+        # Keyed so that the same reference seen through several shards is held once; the first one is published.
+        unmatched: dict[tuple[str, int, str, str], tuple[SecondaryShard, dict[str, Any]]] = {}
+        referenced: set[str] = set()
         unlocated = 0
         for shard in inputs.clangd:
+            upstream = shard.upstream
             for relation in shard.relations:
                 if relation.get("kind") != RelationKind.CALLS.value:
                     continue
@@ -395,16 +627,24 @@ def cross_check(facts: Sequence[GraphFact], inputs: CrossCheckInputs, *, target_
                         continue
                     reference = {"caller": str(relation["source_id"]), "callee": str(relation["target_id"]),
                                  "path": path, "line": line, "column": column, "offset": offset,
-                                 "shard": shard.upstream}
+                                 "shard": upstream}
+                    referenced.update((reference["caller"], reference["callee"]))
                     containing = [(end - start, start, end) for start, end, _ in spans.get(path, ())
                                   if start <= offset < end]
                     if containing:
                         _, start, end = min(containing)
                         assigned.setdefault((path, start, end), []).append(reference)
                     else:
-                        orphans.append((shard, reference))
+                        unmatched.setdefault((path, offset, reference["caller"], reference["callee"]),
+                                             (shard, reference))
         if unlocated:
             summary_gaps.append(f"{unlocated} clangd call references beyond the per-edge location bound were not checked")
+        clangd_names: dict[str, str] = {}
+        for shard in inputs.clangd:
+            for row in select_rows(shard.entities, fields=()):
+                if str(row["identity"]) in referenced:
+                    clangd_names[str(row["identity"])] = str(row.get("name") or "")
+        symbols = _Symbols(links, clangd_names)
         for key, members in grouped.items():
             references = sorted(assigned.get(key, ()), key=lambda item: (item["offset"], item["callee"], item["caller"]))
             for fact in members:
@@ -468,8 +708,7 @@ def cross_check(facts: Sequence[GraphFact], inputs: CrossCheckInputs, *, target_
                 verdicts[fact.identity.value][Producer.CLANGD] = _Verdict(
                     CrossCheckState.NOT_COVERED, METHOD_CLANGD_SPAN, "the fact has no exact call span")
         # clangd references no CodeQL span contains become secondary_only facts.
-        for shard, reference in sorted(orphans, key=lambda item: (item[1]["path"], item[1]["offset"],
-                                                                    item[1]["caller"], item[1]["callee"])):
+        for _, (shard, reference) in sorted(unmatched.items(), key=lambda item: item[0]):
             source = sources[reference["path"]]
             caller_name = clangd_names.get(reference["caller"]) or reference["caller"]
             callee_name = clangd_names.get(reference["callee"]) or reference["callee"]
@@ -505,44 +744,53 @@ def cross_check(facts: Sequence[GraphFact], inputs: CrossCheckInputs, *, target_
 
     # LLVM IR: callee and caller name within the same translation unit; confirm or not cover only.
     if inputs.llvm_ir:
-        ir_entities: dict[str, tuple[str, str]] = {}
+        # Only translation units with a CodeQL call can confirm or add anything, so only their edges are kept.
+        call_paths = {fact.location.path for fact in calls if fact.location is not None}
+        ir_callers: dict[str, tuple[str, str]] = {}
         for shard in inputs.llvm_ir:
-            for row in shard.entities:
-                location = row.get("location") or {}
-                if location.get("path"):
-                    ir_entities[str(row["identity"])] = (str(row.get("name") or ""), str(location["path"]))
-        ir_paths = {value[1] for value in ir_entities.values()}
-        edges: dict[str, list[tuple[str, str, str, str, SecondaryShard]]] = {}
+            for row in select_rows(shard.entities, fields=()):
+                path = str((row.get("location") or {}).get("path") or "")
+                if path in call_paths:
+                    ir_callers[str(row["identity"])] = (str(row.get("name") or ""), path)
+                elif path:
+                    ir_callers.pop(str(row["identity"]), None)
+        ir_paths = {path for _, path in ir_callers.values()}
+        pairs: dict[tuple[str, str], SecondaryShard] = {}
         for shard in inputs.llvm_ir:
             for relation in shard.relations:
-                caller_row, callee_row = ir_entities.get(str(relation["source_id"])), ir_entities.get(
-                    str(relation["target_id"]))
-                if relation.get("kind") != RelationKind.CALLS.value or caller_row is None or callee_row is None:
-                    continue
-                edges.setdefault(caller_row[1], []).append(
-                    (caller_row[0], callee_row[0], str(relation["source_id"]), str(relation["target_id"]), shard))
+                if relation.get("kind") == RelationKind.CALLS.value and str(relation["source_id"]) in ir_callers:
+                    pairs.setdefault((str(relation["source_id"]), str(relation["target_id"])), shard)
+        targets = {target for _, target in pairs}
+        ir_callees: dict[str, str] = {}
+        for shard in inputs.llvm_ir:
+            for row in select_rows(shard.entities, fields=()):
+                if str(row["identity"]) in targets and (row.get("location") or {}).get("path"):
+                    ir_callees[str(row["identity"])] = str(row.get("name") or "")
+        edges: dict[str, list[tuple[str, str, str, str, SecondaryShard]]] = {}
+        for (caller_id, callee_id), shard in pairs.items():
+            if callee_id in ir_callees:
+                caller_name, path = ir_callers[caller_id]
+                edges.setdefault(path, []).append((caller_name, ir_callees[callee_id], caller_id, callee_id, shard))
         for path in edges:
             edges[path].sort(key=lambda item: item[:4])
-        covered_pairs: set[tuple[str, str, str]] = set()
         codeql_callers: dict[str, set[str]] = {}
         for fact in calls:
             caller, callee = _call_parts(fact)
             location = fact.location
             path = location.path if location is not None else ""
-            caller_names, callee_names = _names(caller.get("display")), _names(callee.get("display"))
             if path:
-                codeql_callers.setdefault(path, set()).update(caller_names)
+                codeql_callers.setdefault(path, set()).update(_names(caller.get("display")))
             if path not in ir_paths:
                 verdicts[fact.identity.value][Producer.LLVM_IR] = _Verdict(
                     CrossCheckState.NOT_COVERED, METHOD_IR_NAME, "no LLVM IR translation unit for this path")
                 continue
-            match = next((edge for edge in edges.get(path, ())
-                          if edge[0] in caller_names and edge[1] in callee_names), None)
+            caller_names, callee_names = _names(caller.get("display")), _names(callee.get("display"))
+            match = next((edge for edge in edges.get(path, ()) if edge[0] in caller_names and edge[1] in callee_names),
+                         None)
             if match is None:
                 verdicts[fact.identity.value][Producer.LLVM_IR] = _Verdict(
                     CrossCheckState.NOT_COVERED, METHOD_IR_NAME, "no IR call with this caller and callee name")
                 continue
-            covered_pairs.add((path, match[0], match[1]))
             verdicts[fact.identity.value][Producer.LLVM_IR] = _Verdict(CrossCheckState.AGREE, METHOD_IR_NAME)
             consulted[fact.identity.value].append(match[4].upstream)
             out_relations.append(RelationRecord(
@@ -595,127 +843,205 @@ def cross_check(facts: Sequence[GraphFact], inputs: CrossCheckInputs, *, target_
 
     # Clang AST: CallExpr nodes with a referencedDecl name, within the same translation unit.
     if inputs.clang_ast:
-        nodes: dict[str, list[tuple[str, str, SecondaryShard]]] = {}
+        wanted_names: dict[str, set[str]] = {}
+        for fact in calls:
+            if fact.location is not None:
+                wanted_names.setdefault(fact.location.path, set()).update(_names(_call_parts(fact)[1].get("display")))
         tu_paths: set[str] = set()
-        for shard in inputs.clang_ast:
-            for row in shard.entities:
+        named_paths: set[str] = set()
+        ast_calls: dict[tuple[str, str], tuple[str, SecondaryShard]] = {}  # lowest node identity per path and name
+        for shard in inputs.clang_ast if wanted_names else ():
+            for row in select_rows(shard.entities, fields=("kind", "referenced_decl"), where=("kind", "CallExpr"),
+                                   paths=wanted_names):
                 payload = row.get("payload") or {}
-                location = row.get("location") or {}
-                if payload.get("kind") != "CallExpr" or not location.get("path"):
+                path = str((row.get("location") or {}).get("path") or "")
+                if payload.get("kind") != "CallExpr" or path not in wanted_names:
                     continue
-                tu_paths.add(str(location["path"]))
-                referenced = payload.get("referenced_decl")
-                name = referenced.get("name") if isinstance(referenced, Mapping) else None
-                if name:
-                    nodes.setdefault(str(location["path"]), []).append((str(name), str(row["identity"]), shard))
-        for path in nodes:
-            nodes[path].sort(key=lambda item: item[:2])
+                tu_paths.add(path)
+                referenced_decl = payload.get("referenced_decl")
+                name = referenced_decl.get("name") if isinstance(referenced_decl, Mapping) else None
+                if not name:
+                    continue
+                named_paths.add(path)
+                key, node_id = (path, str(name)), str(row["identity"])
+                if key[1] in wanted_names[path] and (key not in ast_calls or node_id < ast_calls[key][0]):
+                    ast_calls[key] = (node_id, shard)
         for fact in calls:
             _, callee = _call_parts(fact)
             path = fact.location.path if fact.location is not None else ""
-            if path not in nodes:
+            if path not in named_paths:
                 reason = ("Clang AST CallExpr nodes carry no referencedDecl" if path in tu_paths
                           else "no Clang AST translation unit for this path")
                 verdicts[fact.identity.value][Producer.CLANG_AST] = _Verdict(
                     CrossCheckState.NOT_COVERED, METHOD_AST_NAME, reason)
                 continue
-            callee_names = _names(callee.get("display"))
-            match = next((node for node in nodes[path] if node[0] in callee_names), None)
+            match = next((ast_calls[(path, name)] for name in sorted(_names(callee.get("display")))
+                          if (path, name) in ast_calls), None)
             if match is None:
                 verdicts[fact.identity.value][Producer.CLANG_AST] = _Verdict(
                     CrossCheckState.NOT_COVERED, METHOD_AST_NAME, "no CallExpr names this callee")
                 continue
             verdicts[fact.identity.value][Producer.CLANG_AST] = _Verdict(CrossCheckState.AGREE, METHOD_AST_NAME)
-            consulted[fact.identity.value].append(match[2].upstream)
+            consulted[fact.identity.value].append(match[1].upstream)
             out_relations.append(RelationRecord(
-                RelationKind.DERIVED_FROM, fact.identity.value, match[1], False, 0.5,
+                RelationKind.DERIVED_FROM, fact.identity.value, match[0], False, 0.5,
                 "Clang AST CallExpr matched by referenced callee name within the same translation unit",
                 {"rule": CROSS_CHECK_RULE, "producer": Producer.CLANG_AST.value, "method": METHOD_AST_NAME}))
 
-    # Tree-sitter: syntax call expressions at the exact CodeQL call span; written names, never resolution.
+    # Tree-sitter: syntax call expressions at the CodeQL call span or callee name; written names, never resolution.
     if inputs.tree_sitter:
-        syntax_calls: dict[str, dict[tuple[int, int], list[dict[str, Any]]]] = {}
+        native = LANGUAGE_ALIASES.get(str(scope.get("language") or "").strip().lower()) == "cpp"
+        # path -> start byte -> end bytes of the CodeQL call spans.
+        codeql_spans: dict[str, dict[int, tuple[int, ...]]] = {}
+        for fact in calls:
+            location = _exact_location(fact)
+            if location is not None and location.path in sources:
+                ends = codeql_spans.setdefault(location.path, {})
+                known = ends.get(location.start_byte, ())
+                if location.end_byte not in known:
+                    ends[location.start_byte] = (*known, location.end_byte)
+        # Kept: the syntax calls at CodeQL call spans, and the first MAX_SYNTAX_ONLY_FACTS of the others.
+        # A file CodeQL exported no call in is not judged: whole-file absence is a coverage question, not a fact.
         parsed_paths: set[str] = set()
-        for shard in inputs.tree_sitter:
-            for row in shard.entities:
+        at_span: dict[tuple[str, int, int], list[_SyntaxCall]] = {}
+        at_name: dict[tuple[str, int, int], list[_SyntaxCall]] = {}
+        orphans: list[tuple[tuple[str, int, int, str, str, int], _SyntaxCall]] = []
+        orphan_count = 0
+        # Every row outside these files is ignored, so without them no shard is read.
+        for shard in inputs.tree_sitter if codeql_spans else ():
+            parsed_paths |= _located_paths(shard.entities, codeql_spans)
+            for row in select_rows(shard.entities, fields=("syntax",), where=_SYNTAX_CALL, paths=codeql_spans):
                 location = row.get("location") or {}
                 path = str(location.get("path") or "")
-                if not path or path not in sources:
-                    continue
-                parsed_paths.add(path)
                 syntax = (row.get("payload") or {}).get("syntax")
-                if not isinstance(syntax, Mapping) or syntax.get("category") != "call_expression":
+                if (path not in codeql_spans or not isinstance(syntax, Mapping)
+                        or syntax.get("category") != "call_expression"):
                     continue
                 start, end = location.get("start_byte"), location.get("end_byte")
                 if not isinstance(start, int) or not isinstance(end, int) or location.get("ambiguous"):
                     continue
+                spans = codeql_spans[path]
+                callee, named = None, []
+                anchor = syntax.get("name_span") if native else None
+                if isinstance(anchor, Mapping):
+                    first, last = anchor.get("start_byte"), anchor.get("end_byte")
+                    if isinstance(first, int) and isinstance(last, int) and start <= first < last <= end:
+                        callee = _written_callee(sources[path].data[first:last])
+                        if callee is not None:
+                            # The span starts at the name, or at the qualified name or receiver before it.
+                            named = [(path, begin, stop) for begin in {first, first + callee.start}
+                                     for stop in spans.get(begin, ())
+                                     if first + callee.end <= stop <= end and (begin, stop) != (start, end)]
                 enclosing = syntax.get("enclosing_definition")
-                syntax_calls.setdefault(path, {}).setdefault((start, end), []).append({
-                    "identity": str(row["identity"]), "written": str(syntax.get("written_name") or ""),
-                    "enclosing": str(enclosing) if enclosing else None, "shard": shard,
-                    "line": int(location.get("start_line") or 0), "end_line": int(location.get("end_line") or 0),
-                    "column": int(location.get("start_column") or 0),
-                    "end_column": int(location.get("end_column") or 0)})
-        for path in syntax_calls:
-            for members in syntax_calls[path].values():
-                members.sort(key=lambda item: (item["written"], item["identity"]))
-        codeql_spans: dict[str, set[tuple[int, int]]] = {}
+                node = _SyntaxCall(
+                    str(row["identity"]), str(syntax.get("written_name") or ""), callee.name if callee else None,
+                    str(enclosing) if enclosing else None, shard, path, start, end,
+                    int(location.get("start_line") or 0), int(location.get("end_line") or 0),
+                    int(location.get("start_column") or 0), int(location.get("end_column") or 0))
+                for key in named:
+                    at_name.setdefault(key, []).append(node)
+                if end in spans.get(start, ()):
+                    node.covered = True
+                    at_span.setdefault((path, start, end), []).append(node)
+                if named or node.covered:
+                    continue
+                orphans.append(((*node.order(), orphan_count), node))
+                orphan_count += 1
+                if len(orphans) > 2 * MAX_SYNTAX_ONLY_FACTS:
+                    orphans.sort(key=lambda item: item[0])
+                    del orphans[MAX_SYNTAX_ONLY_FACTS:]
+        for members in (*at_span.values(), *at_name.values()):
+            members.sort(key=lambda item: (item.written, item.identity))
+        payloads: dict[tuple[str, str], dict[str, Any]] = {}
+        called: set[str] | None = None
+
+        def matched(node: _SyntaxCall, method: str) -> dict[str, Any]:
+            return payloads.setdefault((node.written, method), {
+                "rule": CROSS_CHECK_RULE, "producer": Producer.TREE_SITTER.value, "method": method,
+                "written_name": node.written[:256]})
+
         for fact in calls:
             location = _exact_location(fact)
             if location is None:
                 verdicts[fact.identity.value][Producer.TREE_SITTER] = _Verdict(
                     CrossCheckState.NOT_COVERED, METHOD_TREE_SITTER_SPAN, "the fact has no exact call span")
                 continue
-            span = (location.start_byte, location.end_byte)
-            codeql_spans.setdefault(location.path, set()).add(span)
             if location.path not in parsed_paths:
                 verdicts[fact.identity.value][Producer.TREE_SITTER] = _Verdict(
                     CrossCheckState.NOT_COVERED, METHOD_TREE_SITTER_SPAN, "no tree-sitter shard parsed this path")
                 continue
-            nodes = syntax_calls.get(location.path, {}).get(span, [])
+            _, callee_block = _call_parts(fact)
+            display = str(callee_block.get("display") or "")
+            name, implicit = _resolved_callee(display) if native else (None, False)
+            key = (location.path, location.start_byte, location.end_byte)
+            nodes, method = at_span.get(key), METHOD_TREE_SITTER_SPAN
             if not nodes:
-                verdicts[fact.identity.value][Producer.TREE_SITTER] = _Verdict(
-                    CrossCheckState.NOT_COVERED, METHOD_TREE_SITTER_SPAN, "no syntax call expression at this span")
-                continue
-            _, callee = _call_parts(fact)
-            names = _names(callee.get("display"))
-            match = next((node for node in nodes if _names(node["written"]) & names), None)
-            node = match or nodes[0]
-            consulted[fact.identity.value].append(node["shard"].upstream)
-            if match is not None:
-                verdicts[fact.identity.value][Producer.TREE_SITTER] = _Verdict(
-                    CrossCheckState.AGREE, METHOD_TREE_SITTER_SPAN)
-                out_relations.append(RelationRecord(
-                    RelationKind.DERIVED_FROM, fact.identity.value, node["identity"], True, 1.0, None,
-                    {"rule": CROSS_CHECK_RULE, "producer": Producer.TREE_SITTER.value,
-                     "method": METHOD_TREE_SITTER_SPAN, "written_name": node["written"][:256]}))
+                match = None
+                for node in at_name.get(key, ()):
+                    if name is not None and node.callee == name:
+                        match, method = match or node, METHOD_TREE_SITTER_NAME
+                        node.covered = True
+                    elif not implicit or name == "operator()":
+                        node.covered = True  # CodeQL does report the call written here, under another name
+                if match is None:
+                    verdicts[fact.identity.value][Producer.TREE_SITTER] = _Verdict(
+                        CrossCheckState.NOT_COVERED, METHOD_TREE_SITTER_SPAN, "no syntax call expression at this span")
+                    continue
+                node = match
             else:
-                detail = (f"syntax writes {node['written'][:120]!r} where CodeQL resolves "
-                          f"{str(callee.get('display') or 'an unresolved callee')[:120]!r}; written names do not "
+                names = _names(display)
+                match = next((node for node in nodes if _names(node.written) & names
+                              or name is not None and name == node.callee), None)
+                node = match or nodes[0]
+            if match is None and native:
+                reason = None
+                if implicit:
+                    reason = "the compiler inserts this constructor, destructor, conversion or operator call"
+                elif callee_block.get("dispatch") in _NAMED_DISPATCH:
+                    # A call that names its function writes that name unless a macro does. A name the scope calls as
+                    # a function, and never defines as a macro, is the exception that stays partial.
+                    if called is None:
+                        displays = (str(_call_parts(item)[1].get("display") or "") for item in calls)
+                        called = {value for value, _ in map(_resolved_callee, displays) if value}
+                        called -= {found.decode("ascii") for source in sources.values()
+                                   for found in _MACRO_DEFINITION.findall(source.data)}
+                    written = node.callee or _resolved_callee(node.written)[0]
+                    if written is not None and written not in called:
+                        reason = "the call comes from a macro expansion"
+                if reason is not None:
+                    verdicts[fact.identity.value][Producer.TREE_SITTER] = _Verdict(
+                        CrossCheckState.NOT_COVERED, METHOD_TREE_SITTER_SPAN,
+                        f"syntax writes {node.written[:120]!r}, not {display[:120]!r}: {reason}")
+                    continue
+            consulted[fact.identity.value].append(node.shard.upstream)
+            if match is not None:
+                verdicts[fact.identity.value][Producer.TREE_SITTER] = _Verdict(CrossCheckState.AGREE, method)
+                out_relations.append(RelationRecord(
+                    RelationKind.DERIVED_FROM, fact.identity.value, node.identity, True, 1.0, None,
+                    matched(node, method)))
+            else:
+                detail = (f"syntax writes {node.written[:120]!r} where CodeQL resolves "
+                          f"{(display or 'an unresolved callee')[:120]!r}; written names do not "
                           "resolve callees")
                 verdicts[fact.identity.value][Producer.TREE_SITTER] = _Verdict(
                     CrossCheckState.PARTIAL, METHOD_TREE_SITTER_SPAN, detail)
                 out_relations.append(RelationRecord(
-                    RelationKind.DERIVED_FROM, fact.identity.value, node["identity"], False, 0.5, detail[:1024],
-                    {"rule": CROSS_CHECK_RULE, "producer": Producer.TREE_SITTER.value,
-                     "method": METHOD_TREE_SITTER_SPAN, "written_name": node["written"][:256]}))
+                    RelationKind.DERIVED_FROM, fact.identity.value, node.identity, False, 0.5, detail[:1024],
+                    matched(node, METHOD_TREE_SITTER_SPAN)))
+        # Only a compiler-inserted call sits at the callee name of these, so CodeQL does not report the written call.
+        for node in {id(node): node for members in at_name.values() for node in members if not node.covered}.values():
+            orphans.append(((*node.order(), orphan_count), node))
+            orphan_count += 1
+        del codeql_spans, at_span, at_name  # freed before the updated facts are built
+        orphans.sort(key=lambda item: item[0])
         # Syntax calls in files CodeQL covers, at spans CodeQL reports no call for: bounded secondary_only facts.
-        orphans: list[tuple[str, tuple[int, int], dict[str, Any]]] = []
-        for path in sorted(syntax_calls):
-            spans = codeql_spans.get(path)
-            if not spans:
-                continue  # CodeQL exported no call in this file; whole-file absence is a coverage question, not a fact
-            for span in sorted(syntax_calls[path]):
-                if span in spans:
-                    continue
-                orphans.extend((path, span, node) for node in syntax_calls[path][span])
-        if len(orphans) > MAX_SYNTAX_ONLY_FACTS:
-            summary_gaps.append(f"{len(orphans) - MAX_SYNTAX_ONLY_FACTS} tree-sitter call expressions without a "
+        if orphan_count > MAX_SYNTAX_ONLY_FACTS:
+            summary_gaps.append(f"{orphan_count - MAX_SYNTAX_ONLY_FACTS} tree-sitter call expressions without a "
                                 f"CodeQL call site beyond the {MAX_SYNTAX_ONLY_FACTS} bound were not published")
-        for path, (start, end), node in orphans[:MAX_SYNTAX_ONLY_FACTS]:
+        for (path, start, end, *_), node in orphans[:MAX_SYNTAX_ONLY_FACTS]:
             source = sources[path]
-            caller = node["enclosing"] or f"tree-sitter:{path}"
-            written = node["written"] or "<unnamed call>"
+            caller = node.enclosing or f"tree-sitter:{path}"
+            written = node.written or "<unnamed call>"
             identity = fact_identity(Family.CALL_SITE, target_snapshot, {
                 "scope_id": scope["scope_id"], "caller_symbol": caller, "path": path, "start_byte": start,
                 "end_byte": end, "callee_name": written})
@@ -723,17 +1049,17 @@ def cross_check(facts: Sequence[GraphFact], inputs: CrossCheckInputs, *, target_
                 continue
             seen.add(identity.value)
             location = SourceLocation(
-                target_snapshot, path, source.sha256, start, end, node["line"], node["end_line"] or node["line"],
-                node["column"], node["end_column"] or node["column"],
-                {"producer": Producer.TREE_SITTER.value, "ast_node": node["identity"]},
+                target_snapshot, path, source.sha256, start, end, node.line, node.end_line or node.line,
+                node.column, node.end_column or node.column,
+                {"producer": Producer.TREE_SITTER.value, "ast_node": node.identity},
                 "tree-sitter-call-expression", 1.0, False)
             payload = _secondary_payload(
-                family=Family.CALL_SITE, producer=node["shard"], scope=scope,
-                result={"caller": {"symbol": node["enclosing"], "display": None},
+                family=Family.CALL_SITE, producer=node.shard, scope=scope,
+                result={"caller": {"symbol": node.enclosing, "display": None},
                         "callee": {"symbol": None, "display": written, "dispatch": Dispatch.SECONDARY_ONLY.value,
                                    "candidate_count": 0},
                         "argument_count": None, "in_loop": "unknown",
-                        "secondary": {"producer": Producer.TREE_SITTER.value, "ast_node": node["identity"],
+                        "secondary": {"producer": Producer.TREE_SITTER.value, "ast_node": node.identity,
                                       "written_name": written[:256]}},
                 gaps=["secondary_only: no CodeQL call_site covers this syntax call expression; this is missing "
                       "CodeQL coverage, not a CodeQL negative",
@@ -741,8 +1067,8 @@ def cross_check(facts: Sequence[GraphFact], inputs: CrossCheckInputs, *, target_
                 producers=[{"name": Producer.TREE_SITTER.value, "state": CrossCheckState.AGREE.value,
                             "method": METHOD_TREE_SITTER_SPAN}])
             new_facts.append(GraphFact(identity, f"{written} (syntax call)"[:256], payload, location))
-            if node["enclosing"]:
-                out_relations.append(RelationRecord(RelationKind.CONTAINS, node["enclosing"], identity.value, True,
+            if node.enclosing:
+                out_relations.append(RelationRecord(RelationKind.CONTAINS, node.enclosing, identity.value, True,
                                                     1.0, None, {"rule": CROSS_CHECK_RULE,
                                                                 "producer": Producer.TREE_SITTER.value}))
 

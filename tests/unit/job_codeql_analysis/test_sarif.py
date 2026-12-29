@@ -730,3 +730,54 @@ def test_codeql_normalize_one_indexes_srcroot_locations_and_observed_at_edges(
     assert relations["SUPPORTS"] == 2
     assert relations["DERIVED_FROM"] == 1
     assert coverage == [("complete", None)]
+
+
+def test_locations_outside_the_language_file_list_map_through_the_accepted_catalog() -> None:
+    """C++ inline files and scripts inside HTML are target source, though no scope suffix lists them."""
+    from appsec_review.jobs.job_codeql_analysis.sarif import (
+        AcceptedSources, normalize_sarif, outside_target_gap, scope_first_party)
+    from appsec_review.review.dispositions import SourceDispositions
+
+    def physical(uri: str) -> dict[str, object]:
+        return {"physicalLocation": {"artifactLocation": {"uri": uri, "uriBaseId": "%SRCROOT%"},
+                                     "region": {"startLine": 3}}}
+
+    files = [{"path": "Core/Pool.cpp", "sha256": "a" * 64}]
+    catalog = AcceptedSources.of([*files, {"path": "Core/Pool.inl", "sha256": "b" * 64},
+                                  {"path": "web/index.html", "sha256": "c" * 64}])
+    uris = ("core/pool.inl", "web/index.html", "libs/other/pool.inl", "libs/other/readme", "gen/out.inl")
+    results = [{"ruleId": "r", "locations": [physical(uri)]} for uri in uris]
+    results.append({"ruleId": "r", "locations": [physical("core/pool.cpp")], "codeFlows": [
+        {"threadFlows": [{"locations": [{"location": physical("core/pool.inl")}]}]}]})
+    document = {"version": "2.1.0", "runs": [{
+        "originalUriBaseIds": {"%SRCROOT%": {"uri": "file:///D:/build/tree/"}}, "results": results}]}
+
+    def normalized(**extra: object) -> list[dict[str, object]]:
+        return normalize_sarif(document, files=files, root=".", query_identity="q", result_limit=10,
+                               source_prefixes=("D:/build/tree",), **extra)[0]
+
+    records = normalized(catalog=lambda: catalog)
+    # A file of the same name elsewhere is never a match: only the exact accepted path is.
+    assert [record["location"]["path"] for record in records] == [
+        "Core/Pool.inl", "web/index.html", None, None, None, "Core/Pool.cpp"]
+    assert records[0]["location"]["file_sha256"] == "b" * 64
+    assert records[5]["flows"][0]["location"]["path"] == "Core/Pool.inl"
+
+    dispositions = SourceDispositions(generated=("gen/**",))
+    kept, excluded = scope_first_party(records, dispositions)
+    assert len(kept) == 3 and excluded == {"generated": 1, "outside_target": 2}
+    gap = outside_target_gap(records, dispositions)
+    assert gap is not None and gap.startswith("outside_target: 2 CodeQL results")
+    assert gap.endswith("(.inl 1, no extension 1)")
+    assert outside_target_gap(kept, dispositions) is None
+
+
+def test_the_catalog_is_not_read_when_the_scope_files_place_every_location() -> None:
+    from appsec_review.jobs.job_codeql_analysis.sarif import map_location
+
+    def unused() -> object:
+        raise AssertionError("the accepted catalog was read")
+
+    mapped = map_location({"artifactLocation": {"uri": "a.cpp"}}, root=".", catalog=unused,
+                          files=[{"path": "a.cpp", "sha256": "a" * 64}])
+    assert mapped.path == "a.cpp"

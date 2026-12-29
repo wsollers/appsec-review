@@ -15,6 +15,7 @@ from appsec_review.jobs.job_code_graph_index.scopes import (
     SUCCEEDED,
     _merge_entries,
     _producer_entry,
+    _replay_fallback_scopes,
     analyzer_producer,
     apply_seeded_coverage,
     artifact,
@@ -664,3 +665,20 @@ def test_checkpoints_seeded_coverage_database_card_and_publish_scope_edges(tmp_p
 
     unav = unavailable_coverage({"scope_id": "s-fail", "export_status": "FAILED", "export_gaps": ["g1"]})
     assert len(coverage_dicts(unav)) == 7
+
+
+def test_a_replay_fallback_scope_may_hold_only_files_of_a_planned_csharp_build() -> None:
+    def scope(scope_id: str, mode: str, language: str = "csharp", digest: str = "a" * 64) -> dict[str, Any]:
+        return {"scope_id": scope_id, "language": language, "mode": mode,
+                "files": [{"path": "App/A.cs", "sha256": digest}]}
+
+    planned = {"built": scope("built", "manual")}
+    added = scope("fallback", "none")
+    assert _replay_fallback_scopes({}, planned) == {}
+    assert _replay_fallback_scopes({"fallback_scopes": [added]}, planned) == {"fallback": added}
+    for wrong in (scope("built", "none"), scope("x", "manual"), scope("x", "none", "java"),
+                  scope("x", "none", digest="b" * 64), {**added, "files": []}):
+        with pytest.raises(IntegrityError, match="does not match the accepted plan"):
+            _replay_fallback_scopes({"fallback_scopes": [wrong]}, planned)
+    with pytest.raises(IntegrityError, match="does not match the accepted plan"):
+        _replay_fallback_scopes({"fallback_scopes": [added]}, {"built": scope("built", "none")})

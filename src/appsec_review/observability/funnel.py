@@ -62,9 +62,11 @@ SCANNER_JOBS: tuple[str, ...] = (
     "job_codeql_analysis",
     "job_artifact_security_analysis",
     "job_dependency_intelligence",
+    "job_library_reachability",
 )
 
-# How the accounting (reason) and the package manifest (residual coverage) name a lead the severity policy left out.
+# How the accounting (reason) and the package manifest (residual coverage) name a lead that the severity
+# policy or the first check left out.
 _FIRST_CHECK_OUTCOMES = ("first_check_true_but_harmless", "first_check_does_not_look_real", "first_check_undecided",
                          "first_check_rated_below_vetting", "first_check_not_reachable", "first_check_no_input_path")
 SEVERITY_POLICY_REASONS = ("severity_policy", "exploration_cutoff", *_FIRST_CHECK_OUTCOMES)
@@ -98,6 +100,8 @@ def scanner_owner_job(scanner_name: str) -> str:
         return "job_threat_model_generation"
     if low == "native-advisory-lookup":
         return "job_dependency_intelligence"
+    if low == "library-reachability":
+        return "job_library_reachability"
     if low == "deterministic-build-security-rules":
         return "job_post_build_security_assessment"
     return "job_evidence_collection"
@@ -1566,7 +1570,7 @@ def _build_conversions_and_rows(
 
 
 def severity_policy_skips(by_disposition: Mapping[str, Any]) -> int:
-    """Eligible alerts left without a review for their severity, whatever the first check then said of them."""
+    """Eligible alerts that their severity or the first check left without a full review."""
     skipped = ("set_aside:below_severity", *(f"incomplete:{reason}" for reason in SEVERITY_POLICY_REASONS))
     return sum(_nonneg_int(by_disposition.get(name)) or 0 for name in skipped)
 
@@ -1614,7 +1618,7 @@ def compute_run_funnel(
 
     pkg_manifests = _find_job_json_files(run_root, "job_inference_security_review", "package-manifest.json")
     if not pkg_manifests:
-        pkg_manifests = _find_job_json_files(run_root, "job_review_package_assembly", "package-manifest.json")
+        pkg_manifests = _find_job_json_files(run_root, "job_review_package_assembly", "manifest.json")
     pkg_manifest = pkg_manifests[-1] if pkg_manifests else None
 
     review_handoffs = _find_job_json_files(run_root, "job_inference_security_review", "inference-review-handoff.json")
@@ -2388,7 +2392,7 @@ def render_funnel_markdown_section(funnel: Mapping[str, Any]) -> list[str]:
                 f"judge mode `{jmode}`",
                 f"skipped medium leads `{_fmt_int(trunc.get('skipped_medium_leads'))}`",
                 f"skipped low leads `{_fmt_int(trunc.get('skipped_low_leads'))}`",
-                f"severity-policy skips `{_fmt_int(trunc.get('skipped_severity_policy_total'))}`",
+                f"left out by severity policy or first check `{_fmt_int(trunc.get('skipped_severity_policy_total'))}`",
                 f"out-of-scope exclusions `{_fmt_int(trunc.get('excluded_observations_total'))}`",
                 f"truncated packages `{_fmt_int(trunc.get('truncated_packages_count'))}`",
                 f"capped remediation candidates `{_fmt_int(trunc.get('capped_remediation_candidates'))}`",

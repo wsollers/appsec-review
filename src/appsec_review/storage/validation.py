@@ -13,6 +13,7 @@ from typing import Any, Callable, Iterator, ParamSpec, TypeVar
 from appsec_review.fault_context import activity
 
 from .atomic import file_sha256
+from .shard_receipts import DIGEST, DIGEST_VALIDATOR, ShardCheck, checked_once
 from .validation_snapshot import (
     ValidationSnapshot,
     resolve_run_validation_snapshot_copy,
@@ -63,6 +64,15 @@ class ValidationContext:
             snapshot=self.snapshot.copy() if self.snapshot is not None else None,
         )
 
+    def adopt(self, worker: "ValidationContext") -> None:
+        """Take over what a worker thread verified in its private copy of this context."""
+        if worker is self:
+            return
+        with self.lock:
+            self.hashes.update(worker.hashes)
+            self.aliases.update(worker.aliases)
+            self.records.update(worker.records)
+
     def _resolved(self, path: Path) -> Path:
         real = os.path.realpath(path)
         if real == self._run_root_real or not real.startswith(self._run_root_prefix):
@@ -75,7 +85,25 @@ class ValidationContext:
         with self.lock:
             self.aliases[_alias_key(path)] = digest
 
-    def _observe_resolved(self, path: Path) -> str:
+    def verified_stamp(self, path: Path, digest: str) -> AliasKey | None:
+        """The identity of ``path`` when this context has read its bytes and found ``digest``."""
+        stamp = _alias_key(path)
+        with self.lock:
+            return stamp if self.aliases.get(stamp) == digest else None
+
+    def accept_stamp(self, path: Path, digest: str, stamp: AliasKey) -> bool:
+        """Take over a digest an earlier step of the same attempt verified, if the file is still that one.
+
+        Any write changes the inode's ctime, so a file that differs in any part is read again.
+        """
+        self._resolved(path)
+        if _alias_key(path) != stamp:
+            return False
+        with self.lock:
+            self.aliases[stamp] = digest
+        return True
+
+    def _observe_resolved(self, path: Path, expected: str | None = None) -> str:
         from appsec_review.observability.inventory import phase, validation_lock
         with validation_lock(self.lock):
             with phase("file_checks"), activity("file.metadata", path=path):
@@ -84,7 +112,11 @@ class ValidationContext:
             if cached is not None:
                 return cached
             with phase("digest"):
-                actual = file_sha256(path)
+                # Another process of this run may have hashed a large sealed shard already.
+                actual = checked_once(
+                    ShardCheck(Path(self._run_root_real), path, DIGEST, DIGEST_VALIDATOR, expected),
+                    lambda: file_sha256(path),
+                    describe=lambda digest: (digest, None), restore=lambda digest, _result: digest)
             with phase("file_checks"), activity("file.metadata", path=path):
                 if _alias_key(path) == before:
                     self.aliases[before] = actual
@@ -119,7 +151,7 @@ class ValidationContext:
                     if admitted is not None and path.stat().st_size == admitted:
                         return expected
             if key not in self.hashes:
-                actual = self._observe_resolved(path)
+                actual = self._observe_resolved(path, expected)
                 if actual != expected:
                     raise ValueError("target evidence integrity mismatch")
                 self.hashes[key] = actual

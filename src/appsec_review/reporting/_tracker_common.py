@@ -557,6 +557,7 @@ class DownstreamDecisionSnapshot:
     isr_attempt: JobAttemptRef | None = None
     poc_attempt: JobAttemptRef | None = None
     final_attempt: JobAttemptRef | None = None
+    risk_exceptions: Any = None      # review.risk_exceptions.TrackerExceptions, when the run has a list
 
     def link_claims(self, cid_a: str | None, cid_b: str | None) -> None:
         if cid_a and cid_b and cid_a != cid_b:

@@ -11,6 +11,7 @@ from typing import Any
 from appsec_review.config.limits import limit_count
 from appsec_review.config.timeouts import retrieval_limits
 from appsec_review.interchange import ProducerStatus
+from appsec_review.jobs.accepted_review import open_source_context_core
 from appsec_review.jobs.artifacts import (
     CLAIM_LEDGER,
     INDEPENDENT_CLUB_VERIFICATION,
@@ -20,7 +21,6 @@ from appsec_review.jobs.artifacts import (
     REVIEW_INDEX_MANIFEST,
     SCORES_AND_FINDINGS,
 )
-from appsec_review.jobs.source_context import open_source_context_core
 from appsec_review.lean import (
     LeanCorrespondenceStatus,
     LeanFileCoverageStatus,
@@ -446,7 +446,8 @@ def _load_claim_ledger_index(
         name = item.path.name
         if name.endswith(".jsonl"):
             try:
-                for line in item.path.read_text(encoding="utf-8").splitlines():
+                # Not splitlines(): model text may hold U+2028, which would cut an event in two.
+                for line in item.path.read_text(encoding="utf-8").split("\n"):
                     if not line.strip():
                         continue
                     ev = json.loads(line)

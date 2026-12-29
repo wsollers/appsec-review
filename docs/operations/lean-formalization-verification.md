@@ -3,8 +3,8 @@ title: "Lean formalization verification operations"
 kind: "operations"
 subsystem: "scanners and evidence collection"
 status: "current"
-jobs: ["job_lean_finding_verification", "job_lean_formalization", "job_lean_history"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+jobs: ["job_lean_finding_verification", "job_lean_formalization"]
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # Lean formalization verification operations
 
@@ -27,16 +27,14 @@ Ubuntu 24.04 runtime base. In [`containers/catalog.toml`](../../containers/catal
   supplied, so hosts without `tool-lean` pass [`job_image_pin_verification`](image-pin-verification.md)
   without error and degrade cleanly to `COMPLETED_WITH_GAPS` only if a target actually contains a
   `formalization/` Lake package.
-- Lean containers run only on a fleet of servers, never on the review host. Set
-  `APPSEC_REVIEW_LEAN_FLEET` to the folder that holds the fleet client; see
-  [Where Lean runs](../../containers/tools/lean/README.md#where-lean-runs).
-- On hosts that run Lean formalization verification, build, pin, and (when image signing enforcement
-  is enabled) sign `tool-lean` from the Linux/WSL checkout. The servers must hold the same image ID:
+- On hosts that run Lean formalization verification, build, smoke-test, pin, and (when image
+  signing enforcement is enabled) sign `tool-lean` from the Linux/WSL checkout:
 
 ```bash
 # 1. Fetch/verify hash-locked Lean 4.37.1 + Mathlib cache assets and build tool-lean offline
 python3 containers/build.py build tool-lean
-python3 "$APPSEC_REVIEW_LEAN_FLEET/fleet.py" run -- /opt/lean/bin/lake --version
+python3 containers/build.py smoke tool-lean
+python3 containers/build.py security tool-lean
 
 # 2. Record the local daemon's tool-lean image digest in host-pins.toml (including manual entries)
 appsec-review update-image-pins --include-manual --write
@@ -68,17 +66,10 @@ Both jobs are enabled by default in `appsec-review.toml` and parsed fail-closed 
 | `lean_num_threads` | `2` | `1..8` | Exported as `LEAN_NUM_THREADS` alongside `--cpus 2`. |
 | `lean_memory_mb` | `3072` | `256..16384` | Lean internal heap cap (`-M 3072`, in MiB) inside the 4 GiB container. |
 | `lean_max_heartbeats` | `200000` | `1000..10000000` | Deterministic Lean heartbeat cap (`-T 200000`). |
-| `command_timeout_seconds` | `300` | `1..3600` | Per-invocation wall-clock timeout for `lake build`, `leanchecker`, and axiom audits. |
+| `command_timeout_seconds` | `300` | `1..3600` | Has no effect at present: the job reads it but does not pass it on. Each command gets the tool's own limit of 600 seconds (`containers/tools/lean/tool.toml`). |
 | `max_source_excerpt_files` | `512` | `1..10000` | Maximum `check-sources.sh` excerpt entries verified in Python. |
-| `max_negative_controls` | `32` | `1..512` | Maximum negative-control Lean modules checked for expected rejection. |
+| `max_negative_controls` | `32` | `1..512` | Maximum negative-control Lean modules checked. Each one must compile without a forbidden axiom or tactic; a control that does not is a `negative_control_failed` gap. |
 | `require_leanchecker` | `true` | `bool` | Requires fresh `leanchecker` kernel environment replay on built `.olean` outputs. |
-
-### `[jobs.job_lean_history.settings]`
-
-Off by default. Keep baseline formalization enabled and submit explicit `assumptions` and
-`declarations` in the central configuration. See the [history guide](job_lean_history.md) for
-the contract, prior digest workflow and gap meanings. This job uses no Lean container and
-cannot substitute external evidence for the package axiom audit.
 
 ### `[jobs.job_lean_finding_verification.settings]`
 
@@ -89,16 +80,16 @@ cannot substitute external evidence for the package axiom audit.
 | `workers` | `2` | `1..8` | Kernel checks (Lean containers) at the same time. |
 | `formulation_workers` | `6` (`"auto"` in `copilot-dev`) | `1..16` or `"auto"` | Obligation writers at the same time. `"auto"` follows the [shared dispatcher](job-tuning.md#how-many-calls-and-workers-run-at-once). |
 | `max_candidates` | `"all"` | `"all"` or a positive integer | Candidate/adjudicated findings evaluated per run; an integer leaves the rest recorded as waiting. |
-| `max_excerpt_lines` | `120` | `1..1000` | Bounded source-excerpt window supplied to `lean_obligation_writer`. |
+| `max_excerpt_lines` | `240` | `1..1000` | Bounded source-excerpt window supplied to `lean_obligation_writer`. |
 | `max_lean_module_bytes` | `65536` | `1..1048576` | Byte cap on each generated or read `.lean` module (`64 KiB`). |
 | `memory` / `memory_swap` | `"4g"` / `"4g"` | `<N>[mg]` | Hard Docker `--memory` and `--memory-swap` caps. |
 | `lean_num_threads` | `2` | `1..8` | `LEAN_NUM_THREADS` inside `tool-lean`. |
 | `lean_memory_mb` | `3072` | `256..16384` | Lean `-M` internal heap limit in MiB. |
 | `lean_max_heartbeats` | `200000` | `1000..10000000` | Lean `-T` tactic/elaboration heartbeat cap. |
-| `command_timeout_seconds` | `180` | `1..3600` | Per-obligation `tool-lean` timeout in seconds. |
+| `command_timeout_seconds` | `"quick_tool"` (300) | a [shared timeout](job-tuning.md#shared-timeouts) or `1..7200` | Per-obligation `tool-lean` timeout in seconds. |
 | `require_leanchecker` | `true` | `bool` | Replays compiled obligation `.olean` files through `leanchecker`. |
 | `enable_model_formulation` | `true` | `bool` | Enables `lean_obligation_writer` LLM formulation (`false` restricts execution to deterministic checks). |
-| `models.default` | `claude-sonnet-4-6` (`high`, `128k`/`16k`, `240s`) | `LeanModelProfile` | Model profile for `lean_obligation_writer` (overridden per family in `profiles/*.toml`). |
+| `models.default` | `claude-sonnet-4-6` (`high`, `128k`/`16k`, `quick_model` = 900 s) | `LeanModelProfile` | Model profile for `lean_obligation_writer` (overridden per family in `profiles/*.toml`). |
 | `retry.max_attempts` | `3` | `1..6` | Transport/output retry cap alongside `[turn_limits].response_remediation_attempts = 3`. |
 
 To disable either job in a profile or local TOML config before starting a run, set
@@ -186,11 +177,10 @@ Because of the 3-layer non-halting fault barrier, neither Lean job ever halts a 
 | Observed `terminal_status` & payload `status` | Root cause | Operator action |
 | --- | --- | --- |
 | `NOT_APPLICABLE` (`status: "not_applicable"`) | Target checkout has no `formalization/` Lake directory (normal for targets without a Lean study). | None required; downstream jobs proceed cleanly with zero gaps. |
-| `COMPLETED_WITH_GAPS` with `ImageUnavailableError` / `SignatureVerificationError` | Target has `formalization/`, but `tool-lean` is not built, pinned in `host-pins.toml`, or signed on this host. | Build, pin (`update-image-pins --include-manual --write`), and sign `tool-lean`, then run a targeted restart from `job_lean_formalization`. |
-| `COMPLETED_WITH_GAPS` with `execution_error` and "could not run" | The check never ran: `APPSEC_REVIEW_LEAN_FLEET` is not set, the fleet is down, no server has the pinned image, or a server did not apply the requested limits. The gap text names which. This says nothing about the proof. | Run `python3 "$APPSEC_REVIEW_LEAN_FLEET/fleet.py" status`, fix the named cause, then run a targeted restart from the affected Lean job. |
+| `COMPLETED_WITH_GAPS` with `ImageUnavailableError` / `SignatureVerificationError` | Target has `formalization/`, but `tool-lean` is not built, pinned in `host-pins.toml`, or signed on this host. | Build, smoke, pin (`update-image-pins --include-manual --write`), and sign `tool-lean`, then run a targeted restart from `job_lean_formalization`. |
 | `COMPLETED_WITH_GAPS` with `excerpt_checks.mismatched > 0` | Target C++/source file moved relative to `formalization/check-sources.sh` SHA-256 digests. | Drifted files automatically downgrade from `EXCERPT_SHA256_VERIFIED` to `EXCERPT_MISMATCH` (`MODEL_PROVEN` at most, never `SOURCE_PROPERTY_PROVEN`). Refresh the target's formalization study if correspondence is expected. |
 | `COMPLETED_WITH_GAPS` with `forbidden_axioms_found` | A theorem depended on `sorryAx`, `Lean.ofReduceBool` (`bv_decide`), or `Lean.trustCompiler` (`native_decide`). | Replace `sorry`/`bv_decide`/`native_decide` with kernel-checked tactics (`simp`, `omega`, `bv_omega`, `decide`). |
-| `COMPLETED_WITH_GAPS` with `oom` (`exit 137`) or `timeout` (`exit 124`) | Elaboration or tactic search exceeded `-M 3072` / `4g` memory or `-T 200000` / wall-clock timeout. | Inspect `out/lean_formalization_tool_io/` or `out/lean_verification_cells/` receipts; tune `lean_max_heartbeats` or `command_timeout_seconds` within typed bounds if justified. |
+| `COMPLETED_WITH_GAPS` with `oom` (`exit 137`) or `timeout` (`exit 124`) | Elaboration or tactic search exceeded `-M 3072` / `4g` memory or `-T 200000` / wall-clock timeout. | Inspect `out/lean_formalization_tool_io/` or `out/lean_verification_cells/` receipts; tune `lean_max_heartbeats` within typed bounds if justified; `command_timeout_seconds` helps only `job_lean_finding_verification`. |
 
 ### Targeted recovery without rerunning upstream analysis
 

@@ -3,11 +3,12 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 import hashlib
 import json
+import os
 from pathlib import Path
 from typing import Any
 
 from appsec_review.config.loader import (
-    OVERLAY_LAYER, PENDING_JOBS, PROFILE_LAYER, overlay_capacity_keys, profile_override_keys)
+    EXCLUSIONS_LAYER, OVERLAY_LAYER, PENDING_JOBS, PROFILE_LAYER, local_exclusions_keys, overlay_capacity_keys, profile_override_keys)
 from appsec_review.config.host_pins import HOST_PINS_LAYER, parse_host_pins
 from appsec_review.inference.refusal_fallback import FALLBACK_PROVIDER
 from appsec_review.interchange import path_gap_records
@@ -180,26 +181,22 @@ def required_models(document: Mapping[str, Any]) -> tuple[list[dict[str, Any]], 
     """Split the configured provider/model pairs into those a run can use and those it cannot.
 
     A pair is required when the model setting is enabled and the owning job is enabled
-    (``runtime.selection.resolved_job_is_enabled``: ``jobs.<id>.settings.enabled`` is not ``false``)
-    and, in a collection-only run, part of its frozen graph. The rest are recorded with the reason they
+    (``runtime.selection.resolved_job_is_enabled``: ``jobs.<id>.settings.enabled`` is not ``false``). The rest are recorded with the reason they
     are not required, so a connectivity gate never blocks a review on a model only a disabled job
     or a disabled model setting names, and the handoff still shows every configured pair. The refusal
     fallback models are checked in the same way: a missing one is a gap, not a blocked review.
     """
     from appsec_review.runtime.selection import resolved_job_is_enabled
     jobs = document.get("jobs", {})
-    graph = document.get("collection_graph")
     required: list[dict[str, Any]] = []
     not_required: list[dict[str, Any]] = []
     for item in configured_models(document):
         job = jobs.get(item["job_id"], {}) if isinstance(jobs, Mapping) else {}
         job_enabled = resolved_job_is_enabled(item["job_id"], job if isinstance(job, Mapping) else {})
-        collected = graph is None or item["job_id"] in graph
-        if item["enabled"] and job_enabled and collected:
+        if item["enabled"] and job_enabled:
             required.append(item)
         else:
-            reason = ("job disabled" if not job_enabled else
-                      "model setting disabled" if not item["enabled"] else "job outside the collection graph")
+            reason = "job disabled" if not job_enabled else "model setting disabled"
             not_required.append({**item, "reason": reason})
     if any(item["provider"] == FALLBACK_PROVIDER for item in required):
         section = document.get("inference")
@@ -387,6 +384,13 @@ def build_job(*, check_models: ModelCheck | None = None) -> Job:
                     "path": ov_rec["path"],
                     "sha256": ov_rec["sha256"],
                 })
+            exc_rec = resolved.get("configuration_exclusions")
+            if isinstance(exc_rec, Mapping):
+                extra.append({
+                    "layer": EXCLUSIONS_LAYER,
+                    "path": exc_rec["path"],
+                    "sha256": exc_rec["sha256"],
+                })
             hp_path = unit.job.run_root / "data/configuration/host-pins.toml"
             if hp_path.is_file():
                 extra.append({
@@ -424,21 +428,59 @@ def build_job(*, check_models: ModelCheck | None = None) -> Job:
             layers.append(dict(layer))
             result["profile_keys"] = keys
         record = resolved.get("configuration_overlay")
-        if record is None and not extra:
-            pass
-        elif (record is None or len(extra) != 1 or extra[0].get("layer") != OVERLAY_LAYER or
-                extra[0].get("sha256") != record.get("sha256") or extra[0].get("path") != record.get("path")):
-            raise ValueError("configuration overlay layer does not match the resolved configuration")
+        if record is None:
+            if extra and extra[0].get("layer") == OVERLAY_LAYER:
+                raise ValueError("configuration overlay layer does not match the resolved configuration")
         else:
+            if (not extra or extra[0].get("layer") != OVERLAY_LAYER or
+                    extra[0].get("sha256") != record.get("sha256") or extra[0].get("path") != record.get("path")):
+                raise ValueError("configuration overlay layer does not match the resolved configuration")
             keys = list(overlay_capacity_keys(record.get("document")))
             if keys != record.get("keys"):
                 raise ValueError("configuration overlay capacity keys do not match the resolved configuration")
-            layers.append(dict(extra[0]))
+            layers.append(dict(extra.pop(0)))
             result["capacity_keys"] = keys
+        exc_record = resolved.get("configuration_exclusions")
+        if exc_record is None and not extra:
+            pass
+        elif (exc_record is None or len(extra) != 1 or extra[0].get("layer") != EXCLUSIONS_LAYER or
+                extra[0].get("sha256") != exc_record.get("sha256") or extra[0].get("path") != exc_record.get("path")):
+            raise ValueError("configuration local exclusions layer does not match the resolved configuration")
+        else:
+            exc_keys = list(local_exclusions_keys(exc_record.get("document")))
+            if exc_keys != exc_record.get("keys"):
+                raise ValueError("configuration local exclusions keys do not match the resolved configuration")
+            layers.append(dict(extra.pop(0)))
+            result["exclusions_keys"] = exc_keys
+        push_job_doc = (resolved.get("jobs") or {}).get("job_results_repository_push")
+        if isinstance(push_job_doc, Mapping) and isinstance(push_job_doc.get("settings"), Mapping):
+            push_raw = push_job_doc["settings"]
+            if push_raw.get("enabled") is True:
+                from appsec_review.jobs.job_results_repository_push.settings import ResultsRepositoryPushSettings
+                push_settings = ResultsRepositoryPushSettings.from_mapping(push_raw)
+                if not os.environ.get(push_settings.token_env, "").strip():
+                    raise ValueError(
+                        f"enabled job_results_repository_push requires non-empty environment variable "
+                        f"{push_settings.token_env} at run start"
+                    )
+        proj_build_doc = (resolved.get("jobs") or {}).get("job_project_build")
+        if (
+            check_models is not None
+            and isinstance(proj_build_doc, Mapping)
+            and isinstance(proj_build_doc.get("settings"), Mapping)
+        ):
+            from appsec_review.config.windows_build_script import configured_windows_build_scripts
+            from appsec_review.container_runtime.windows_codeql_build import _WindowsDockerClient
+            import time as _time
+
+            for ws in configured_windows_build_scripts(proj_build_doc["settings"], allow_host_paths=True):
+                _WindowsDockerClient(ws, deadline=_time.monotonic() + 30.0).verify_daemon_and_image()
         profiled, overlaid = "profile_keys" in result, "capacity_keys" in result
+        excluded = "exclusions_keys" in result
         strategy = ("explicit-or-repository-default" + ("-with-profile" if profiled else "") +
                     ("-and-" if profiled and overlaid else "-with-" if overlaid else "") +
-                    ("capacity-overlay" if overlaid else ""))
+                    ("capacity-overlay" if overlaid else "") +
+                    ("-with-local-exclusions" if excluded else ""))
         return {"strategy": strategy + "-with-host-pins",
                 "layers": [*layers, host_layer], **result}
 
@@ -462,7 +504,8 @@ def build_job(*, check_models: ModelCheck | None = None) -> Job:
                 "coverage_gaps": snapshot["gaps"], "gaps": coverage_gap_records(unit.unit_id, snapshot["gaps"]),
                 "configured_exclusions": snapshot["configured_exclusions"],
                 "excluded_assets": snapshot["excluded_assets"],
-                "file_discovery": snapshot["file_discovery"]}
+                "file_discovery": snapshot["file_discovery"],
+                **{key: snapshot[key] for key in ("scm_client_files_excluded",) if key in snapshot}}
 
     def fingerprint_target(unit: UnitContext) -> Mapping[str, Any]:
         actual = source_fingerprint(_target(unit))

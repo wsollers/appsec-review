@@ -97,6 +97,25 @@ def native_cache_job(action, calls, *, releases=None):
                output_validators=(check_output,))
 
 
+def test_shared_reader_parses_the_plan_once_and_still_rejects_a_changed_action(tmp_path, monkeypatch):
+    from appsec_review.jobs.build_topology_artifacts import AcceptedPlanReader
+    from appsec_review.jobs.job_target_analysis_plan import job as plan_job
+    _, root, graph, action = accepted_native(tmp_path)
+    loads = []
+    real = plan_job.load_accepted_plan
+    monkeypatch.setattr(plan_job, "load_accepted_plan",
+                        lambda *args, **kwargs: loads.append(1) or real(*args, **kwargs))
+    reader = AcceptedPlanReader(root)
+    expected = guard_action(root, action, graph=graph)
+    loads.clear()
+    assert [guard_action(root, action, graph=graph, reader=reader) for _ in range(3)] == [expected] * 3
+    assert loads == [1]
+    changed = copy.deepcopy(action)
+    changed["recipe"]["build_commands"][0].append("-g")
+    with pytest.raises(ValueError, match="matching immutable refinement"):
+        guard_action(root, changed, reader=reader)
+
+
 def test_late_recipe_gets_new_accepted_sidecar_without_mutating_source_plan(tmp_path):
     runner, root, graph, first = accepted_native(tmp_path)
     before = graph.copy()
@@ -379,6 +398,34 @@ def test_oversized_canonical_index_replacement_preserves_prior_bytes(tmp_path):
     with pytest.raises(ValueError, match="index publication exceeds its byte bound"):
         publish_refinement(root, [action])
     assert pointer.read_bytes() == before
+
+
+def test_large_publication_is_stored_in_verified_parts_and_graphs_keep_their_strict_bound(tmp_path, monkeypatch):
+    from appsec_review.jobs import build_topology_artifacts as artifacts
+    from appsec_review.storage import canonical_json
+    monkeypatch.setattr(artifacts, "FILE_BYTE_LIMIT", 8192)
+    monkeypatch.setattr(artifacts, "PART_BYTES", 4096)
+    small = artifacts._retain(tmp_path, "inputs", {"actions": ["small"]})
+    assert (tmp_path / small["path"]).read_bytes() == canonical_json({"actions": ["small"]})
+
+    value = {"actions": [f"action-{index:05d}" for index in range(1000)]}
+    stored = artifacts._retain(tmp_path, "inputs", value)
+    assert stored == artifacts._retain(tmp_path, "inputs", value)
+    assert artifacts._read(tmp_path, stored) == value
+    manifest = json.loads((tmp_path / stored["path"]).read_bytes())
+    assert manifest["schema"] == artifacts.PARTS_SCHEMA
+    assert manifest["size_bytes"] == len(canonical_json(value)) == sum(
+        part["size_bytes"] for part in manifest["parts"])
+
+    reordered = canonical_json({**manifest, "parts": manifest["parts"][::-1]})
+    forged = artifacts.immutable_bytes(tmp_path, "artifacts/build/topology/inputs/forged.json", reordered)
+    with pytest.raises(ValueError, match="do not reproduce"):
+        artifacts._read(tmp_path, forged)
+    monkeypatch.setattr(artifacts, "PARTS_BYTE_LIMIT", 8192)
+    with pytest.raises(ValueError, match="exceeds its category byte bound"):
+        artifacts._retain(tmp_path, "inputs", {**value, "extra": True})
+    with pytest.raises(ValueError, match="exceeds its category byte bound"):
+        artifacts._retain(tmp_path, "graphs", {"padding": "x" * (16 * 1024 * 1024)})
 
 
 def _cmake_unit_with_links(tmp_path: Path, cmake_text: str):

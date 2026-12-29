@@ -835,33 +835,42 @@ def test_reexecute_selected_steps_from_steps_salvages_completed_units() -> None:
         )
 
 
-def _plan_shape(**inputs: tuple[str, ...]) -> dict:
-    return {
-        key: {
-            "inputs": [(source, "Any", [(source, "result", None)]) for source in sources],
-            "outputs": [("result", "Any", False)],
-        }
-        for key, sources in inputs.items()
-    }
+def _plan_shape(edges: dict[str, tuple[str, ...]]) -> dict:
+    return {key: {"inputs": [("start", "Nothing", [(parent, "result", None)]) for parent in parents], "outputs": []}
+            for key, parents in edges.items()}
 
 
-def test_a_repeated_step_may_wait_for_another_repeated_step() -> None:
-    reexec = _load_reexecute_module()
-    old = _plan_shape(kept=(), hunts=(), leads=(), review=("kept", "hunts"))
-    new = _plan_shape(kept=(), hunts=(), leads=(), review=("kept", "hunts", "leads"))
-
-    assert reexec.changed_repeated_steps(old, new, {"hunts", "leads", "review"}) == ["review"]
-    assert reexec.changed_repeated_steps(old, old, {"review"}) == []
+_PARENT_PLAN = {
+    "scan__begin": (), "scan__run": ("scan__begin",), "scan__finalize": ("scan__run",),
+    "review__begin": ("scan__finalize",), "review__pack": ("review__begin",),
+    "review__read": ("review__begin",), "review__finalize": ("review__pack", "review__read"),
+}
 
 
-@pytest.mark.parametrize(("new", "reason"), [
-    (_plan_shape(kept=("other",), other=(), review=("kept",)), "kept steps"),
-    (_plan_shape(kept=(), other=(), review=("kept", "other")), "read other kept outputs"),
-    (_plan_shape(kept=(), review=("kept",)), "steps"),
-], ids=["kept-step-changed", "new-kept-input", "step-removed"])
-def test_a_plan_change_that_reaches_kept_work_is_refused(new: dict, reason: str) -> None:
-    reexec = _load_reexecute_module()
-    old = _plan_shape(kept=(), other=(), review=("kept",))
+@pytest.mark.parametrize("edit, expected", [
+    ({"review__read": ("review__begin", "review__pack")}, ["review__read"]),
+    ({"review__check": ("review__read",)}, ["review__check"]),
+    ({"review__read": None, "review__finalize": ("review__pack",)}, ["review__finalize", "review__read"]),
+    ({}, []),
+], ids=["edge", "added", "removed", "same"])
+def test_a_restart_accepts_graph_changes_inside_jobs_that_run_again(edit, expected) -> None:
+    mod = _load_reexecute_module()
+    edges = {key: parents for key, parents in {**_PARENT_PLAN, **edit}.items() if parents is not None}
+    selected = set(mod.selected_steps({key: set(parents) for key, parents in edges.items()}, "job_review"))
+    assert mod.changed_steps(_plan_shape(_PARENT_PLAN), _plan_shape(edges), selected) == expected
 
-    with pytest.raises(ValueError, match=f"I/O types changed.*{reason}"):
-        reexec.changed_repeated_steps(old, new, {"review"})
+
+@pytest.mark.parametrize("edit, from_steps, named", [
+    ({"scan__run": ()}, (), "scan__run"),
+    ({"scan__run": None, "scan__finalize": ("scan__begin",)}, (), "scan__finalize, scan__run"),
+    ({"intake__begin": (), "intake__finalize": ("intake__begin",)}, (), "intake__begin, intake__finalize"),
+    ({"review__pack": ()}, ("review__read",), "review__pack"),
+    ({"review__pack": None, "review__finalize": ("review__read",)}, ("review__read",), "review__pack"),
+], ids=["kept-edge", "kept-removed", "new-upstream-job", "kept-step-of-partial-job", "dropped-step-of-partial-job"])
+def test_a_restart_refuses_graph_changes_in_kept_steps(edit, from_steps, named) -> None:
+    mod = _load_reexecute_module()
+    edges = {key: parents for key, parents in {**_PARENT_PLAN, **edit}.items() if parents is not None}
+    selected = set(mod.selected_steps({key: set(parents) for key, parents in edges.items()}, "job_review",
+                                      from_steps=from_steps))
+    with pytest.raises(ValueError, match=f"would not run again: {named};"):
+        mod.changed_steps(_plan_shape(_PARENT_PLAN), _plan_shape(edges), selected)

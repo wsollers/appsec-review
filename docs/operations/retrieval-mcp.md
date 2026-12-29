@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "testing and operations"
 status: "current"
 jobs: ["job_code_graph_index", "job_review_data_indexing", "job_review_prioritization"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # Operating the read-only operator MCP gateway
 
@@ -22,8 +22,15 @@ Start it over stdio:
 appsec-review-mcp --runs-dir runs --run-id <application-run-id>
 ```
 
-For a stricter deployment pin, copy the `manifest_sha256` from
-`runs/<run-id>/data/indices/accepted.json` and add:
+For a stricter deployment pin, take the SHA-256 (`sha256sum`) of the index manifest the gateway will
+select and add it. The gateway takes the first of these that exists:
+
+1. `runs/<run-id>/jobs/job_document_issue_analysis/<instance>/current/out/document_navigation/retrieval-manifest.json`
+2. `runs/<run-id>/jobs/job_review_data_indexing/<instance>/current/out/index_manifest/index-manifest.json`
+3. for old runs only, the manifest that `runs/<run-id>/data/indices/accepted.json` names (no job
+   writes that file any more)
+
+The selected manifest changes once document issue analysis completes, so take the pin after that job.
 
 ```text
 --manifest-sha256 <64-lowercase-hex-digest>
@@ -31,9 +38,9 @@ For a stricter deployment pin, copy the `manifest_sha256` from
 
 An application ID has the form `YYYY-MM-DD-NNNN`; a Dagster dispatch is a separate UUID.
 There is no `latest` selection. Startup rejects invalid selection or endpoint configuration.
-`inspect_run` distinguishes missing runs, unaccepted index state, unsupported pointer versions and
-verified acceptance. Evidence calls fail when the accepted pointer/handoff is absent, the handoff
-is not accepted, the pin differs, a path escapes the run, or a manifest/index hash or embedded
+`inspect_run` distinguishes missing runs, a run without an index manifest, unsupported old pointer
+versions and verified acceptance. Evidence calls fail when no completed attempt has an index
+manifest, the pin differs, a path escapes the run, or a manifest/index hash or embedded
 identity differs. The first verified manifest binds the session when no explicit pin was supplied;
 later calls cannot silently switch to another accepted manifest. Those failures require repairing
 or rerunning the producer; operators must not edit generated run material.
@@ -95,7 +102,6 @@ absent. Network access occurs only when that tool is called, not at registration
 | `inspect_attempt` | Exact job/attempt status, failure class, status-byte identity and protected failure references. |
 | `read_logs` | Bounded structural events with exact job/attempt/level/event-type filters and byte/hash references. |
 | `inspect_recovery_plan` | An exact recorded `RESUME_PLANNED` event selected by the log reference's `offset` and `sha256`. |
-| `query_lean_coverage` | What Lean covers in this run and what the shipped programs contain. Lookup only. |
 | `inspect_dagster` | Exact UUID at the startup-configured endpoint, with independently verified application binding. |
 
 Accepted artifact discovery and coverage use the existing `query_artifacts`, `coverage` and
@@ -121,19 +127,10 @@ read-only planning path suppresses the planner event, so calling it does not cre
 event rather than invoking that CLI. Recipe replay, promotion, job execution and restarts remain
 separately authorized manual operations.
 
-`query_lean_coverage` reads the private index of
-[`job_lean_coverage_indexing`](job_lean_coverage_indexing.md). Its `mode` is `summary`, `functions`,
-`function`, `assumptions`, `assumption_users`, `findings`, `earlier_jobs`, `binaries`, `gaps` or `issues`.
-Each row names the artifact it came from. Check a decision against that artifact, never against the
-index. `issues` lists the jobs that asked for the index without permission. Only this operator service
-offers the tool: the servers that review jobs use do not list it and answer it like an unknown tool.
-Do not use it in a session that reviews findings or writes, checks or proves Lean statements.
-
 Development procedures are canonical in
 [`run-triage-and-repair`](../../.claude/skills/run-triage-and-repair/SKILL.md),
 [`add-a-job-contract`](../../.claude/skills/add-a-job-contract/SKILL.md),
-[`add-runtime-guidance`](../../.claude/skills/add-runtime-guidance/SKILL.md),
-[`inspect-lean-coverage`](../../.claude/skills/inspect-lean-coverage/SKILL.md), and
+[`add-runtime-guidance`](../../.claude/skills/add-runtime-guidance/SKILL.md), and
 [`codeql-release-recompile`](../../.claude/skills/codeql-release-recompile/SKILL.md).
 They reuse existing coordination/docs procedures. They are never runtime-worker guidance.
 
@@ -293,7 +290,7 @@ shard manifest. It scopes by shard `family` (`standards`, `component-classificat
 control, component, project, evidence mode, validator, batch, disposition, or shard and returns
 explicit pagination, truncation, ambiguity, and coverage gaps. A run without an accepted workbench manifest returns an availability gap, not an
 empty-coverage claim. Complete pinned catalogs are not full assessment coverage: only four narrow
-Python static procedures are implemented; qualification/unsupported/unresolved rows remain
+Python and twenty C/C++ static procedures are implemented; qualification/unsupported/unresolved rows remain
 explicit. The MCP-only query is not a review-cell tool. Review cells instead receive the accepted
 PRECOMPUTED `control_evidence` projection in provisional lead/hunt packages, then retrieve original
 evidence through scoped in-process tools. Every PRECOMPUTED interpretation is indirect for every
@@ -333,7 +330,7 @@ intelligence, documents and review packages; the complete list and product contr
 [`indexing-and-query-reuse.md`](../architecture/indexing-and-query-reuse.md).
 `job_review_data_indexing` publishes the stage-1 sets (`build_provenance`, `artifact_inventory`,
 `dependency_advisories`, `scanner_correlation`, `ci_trust`, `history_context`, `control_evidence`,
-`reference_intelligence`, `symbol_links`, `document_context`); the unpublished sets
+`reference_intelligence`, `symbol_links`, `document_context`, `threat_boundaries`); the unpublished sets
 (`hotspot_context`, `review_package`, `redacted_secret_exposure`, `contract_enforcement`,
 `deployment_exposure`, `test_intent`; `QUERY_SETS` in `retrieval/precomputed.py`) return an
 unavailable gap until they are built. The former graph sets
@@ -360,7 +357,9 @@ suppression and duplicate state, source-file or artifact identity, and exact pat
 line range. Each result carries the native severity, normalized value, normalization basis and
 rule (`appsec-review/reported-severity/1`) and its lead state. Results order by reported severity
 and are tool observations, never confirmed findings. Non-complete scanner coverage is returned as
-gaps; suppression and duplicate filters need the accepted `scanner_correlation` shard.
+gaps; suppression and duplicate filters need the accepted `scanner_correlation` shard. Lead state is
+read by observation identity for the rows a query needs, so the number of leads in a run is not
+limited. With either filter, observations that have no lead are left out and counted in a gap.
 Seeded Clang-Tidy and Static Analyzer observations add four optional filters: `seed` (`path:line`, a
 ledger location the diagnostic was labelled against), `function` (the IR function holding it),
 `fix_it` (boolean; a fix-it is reported, never applied) and `min_trace_length` (analyzer path steps).

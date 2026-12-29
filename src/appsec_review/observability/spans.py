@@ -47,6 +47,9 @@ _PHASES = frozenset({
     "index.prepare", "index.sqlite_write", "index.sqlite_vacuum", "index.digest", "index.publish",
     "index.link", "index.custody_bind", "index.lock_wait", "index.reuse_verify",
     "storage.fsync", "storage.copy", "build.output_classify",
+    "graph.read_shards", "graph.synthesize", "graph.syntax", "graph.semantic", "graph.contradictions",
+    "graph.call_links", "graph.path_search", "graph.fingerprint", "graph.node_records", "graph.edge_records",
+    "graph.edge_groups", "graph.path_records", "graph.sink_facts", "graph.manifest", "graph.verify_shards", "graph.scorecard",
     "telemetry.lock_wait", "telemetry.fsync", "telemetry.aggregate",
 })
 MAX_SPAN_PHASES = 32
@@ -100,6 +103,20 @@ def _io() -> dict[str, int] | None:
         result.update({name: int(values[name]) for name in ("syscr", "syscw") if name in values})
     except (KeyError, ValueError):
         return None
+    return result
+
+
+def _process_memory() -> dict[str, int | None]:
+    """The process's peak since it started, and what it holds now that is not a mapped file."""
+    try:
+        lines = (_PROC_ROOT / "status").read_text(encoding="ascii", errors="replace").splitlines()
+    except OSError:
+        lines = []
+    values = {name: rest.split() for name, _, rest in (line.partition(":") for line in lines)}
+    result: dict[str, int | None] = {}
+    for field_name, proc_name in (("process_peak_memory_bytes", "VmHWM"), ("process_anonymous_bytes", "RssAnon")):
+        amount = values.get(proc_name)
+        result[field_name] = int(amount[0]) * 1024 if amount and amount[0].isdigit() else None
     return result
 
 
@@ -178,6 +195,7 @@ def _resources(start: _Usage, end: _Usage, source: str, *, thread_reason: str | 
         "child_cpu_unavailable_reason": "children_accounted_by_executor_not_parent_span",
         "peak_rss_bytes": None,
         "peak_rss_unavailable_reason": "process_high_water_mark_not_attributable_to_span",
+        **_process_memory(),
         "logical_read_bytes": None, "logical_write_bytes": None,
         "physical_read_bytes": None, "physical_write_bytes": None,
         "io_unavailable_reason": None,
@@ -363,6 +381,24 @@ def operation_phase(name: str) -> _Phase:
     if name not in _PHASES:
         raise ValueError(f"unknown operation phase: {name}")
     return _Phase(name)
+
+
+class PhaseSequence:
+    """Consecutive sub-phases of one long function: each :meth:`start` ends the phase before it."""
+
+    __slots__ = ("_current",)
+
+    def __init__(self) -> None:
+        self._current: _Phase | None = None
+
+    def start(self, name: str) -> None:
+        self.stop()
+        self._current = operation_phase(name).__enter__()
+
+    def stop(self) -> None:
+        if self._current is not None:
+            self._current.__exit__()
+            self._current = None
 
 
 class _Registration:

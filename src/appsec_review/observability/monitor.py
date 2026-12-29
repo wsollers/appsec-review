@@ -11,7 +11,6 @@ import re
 from typing import Any, Mapping, Sequence
 from uuid import UUID
 
-from appsec_review import private_index
 from appsec_review.observability.funnel import (
     COST_BASIS as FUNNEL_COST_BASIS,
     FUNNEL_STAGE_ORDER,
@@ -714,9 +713,6 @@ def poll_run(run_root: Path, *, dagster_run_id: str | None = None, save: bool = 
         "signals": ["no_recent_events_is_not_proof_of_dead_worker"] if (
             _age(now, last_event) is None or _age(now, last_event) >= 300) else [],
     }
-    refused, refused_gaps = private_index.read_issues(run_root)
-    if refused or refused_gaps:
-        report["refused_index_requests"] = _refused_requests(refused, refused_gaps, max_rows=max_rows)
     report["models"]["scope"] = "application_run_all_epochs"
     report["gaps"] = sorted(set(report["gaps"] + gaps + (
         ["pipeline_" + follower.read_status] if not complete else [])))
@@ -737,15 +733,6 @@ def poll_run(run_root: Path, *, dagster_run_id: str | None = None, save: bool = 
             report["delta"] = {"available": False, "reason": "checkpoint_size_bound_exceeded"}
         atomic_json(destination / "snapshot.json", report)
     return report
-
-
-def _refused_requests(rows: Sequence[Mapping[str, Any]], gaps: Sequence[str], *, max_rows: int) -> dict[str, Any]:
-    by_job: dict[str, int] = {}
-    for row in rows:
-        by_job[str(row["job_id"])] = by_job.get(str(row["job_id"]), 0) + row["count"]
-    return {"index": private_index.INDEX, "count": sum(by_job.values()), "jobs": len(by_job),
-            "by_job": dict(sorted(by_job.items(), key=lambda item: (-item[1], item[0]))[:max_rows]),
-            "gaps": list(gaps)}
 
 
 def render_report(report: Mapping[str, Any]) -> str:
@@ -870,11 +857,6 @@ def render_report(report: Mapping[str, Any]) -> str:
                + report["models"]["omitted_model_rows"] + report["models"]["omitted_job_role_rows"])
     if omitted:
         lines.append(f"{omitted} detail rows omitted; retained totals/coverage are not silently discarded.")
-    if refused := report.get("refused_index_requests"):
-        lines.append(f"Issue: {refused['count']} requests for {refused['index']} from {refused['jobs']} jobs that may "
-                     f"not use it, all refused; the jobs went on. {json.dumps(refused['by_job'])}"
-                     + (f"; {', '.join(refused['gaps'])}" if refused["gaps"] else "")
-                     + f". Details: {private_index.TOOL} with mode issues.")
     if state["blocked"]:
         lines.append("Blockage signals: " + json.dumps(state["blocked"], sort_keys=True))
     lines.append("Retry/invalid/no-progress work warrants investigation, not proved waste. "
@@ -882,10 +864,53 @@ def render_report(report: Mapping[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def resolve_runs_root(
+    runs_root: Path | None,
+    run_id: str,
+    environ: Mapping[str, str] | None = None,
+) -> Path:
+    from appsec_review.config.loader import (
+        PRODUCT_ENVIRONMENT,
+        PRODUCT_SLUG_RE,
+        RESERVED_PRODUCT_SLUGS,
+        resolve_product_slug,
+    )
+
+    explicit = runs_root is not None
+    base = Path("runs") if runs_root is None else Path(runs_root)
+    if explicit and base != Path("runs") and (base / run_id).is_dir():
+        return base
+    env_map = os.environ if environ is None else environ
+    product = resolve_product_slug(env_map.get(PRODUCT_ENVIRONMENT))
+    if not explicit or base == Path("runs") or base.name == "runs":
+        primary = (base / product) if (product is not None and base.name != product) else base
+        if (primary / run_id).is_dir():
+            return primary
+        if product is not None and (base / run_id).is_dir():
+            return base
+        if base.is_dir():
+            matches = [
+                child
+                for child in sorted(base.iterdir())
+                if child.is_dir()
+                and not child.name.startswith(".")
+                and child.name not in RESERVED_PRODUCT_SLUGS
+                and PRODUCT_SLUG_RE.fullmatch(child.name) is not None
+                and child.name != run_id
+                and (child / run_id).is_dir()
+            ]
+            if len(matches) > 1:
+                raise ValueError(f"application run {run_id} is ambiguous across product directories")
+            if len(matches) == 1:
+                return matches[0]
+        return primary
+    return base
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--run-id", required=True, help="Exact application run ID; never latest")
-    parser.add_argument("--runs-root", type=Path, default=Path("runs"))
+    parser.add_argument("--runs-root", type=Path, default=None)
     parser.add_argument("--dagster-run-id", help="Optional exact Dagster UUID (not application run ID)")
     parser.add_argument("--save", action="store_true", help="Write only run-owned monitor checkpoint/snapshot")
     parser.add_argument("--json", action="store_true", help="Print the structured snapshot instead of text")
@@ -895,7 +920,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", args.run_id):
         parser.error("application run ID must be one safe path component")
     try:
-        report = poll_run(args.runs_root / args.run_id, dagster_run_id=args.dagster_run_id,
+        effective_runs_root = resolve_runs_root(args.runs_root, args.run_id)
+        report = poll_run(effective_runs_root / args.run_id, dagster_run_id=args.dagster_run_id,
                           save=args.save, pages=args.pages, max_rows=args.rows)
     except (OSError, ValueError) as exc:
         parser.error(f"monitor input unavailable or invalid ({type(exc).__name__})")

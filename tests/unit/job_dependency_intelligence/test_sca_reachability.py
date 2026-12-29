@@ -18,6 +18,8 @@ from appsec_review.jobs.job_dependency_intelligence.reachability import (
     REACHABILITY_UNKNOWN,
     evaluate_sca_reachability,
     scan_target_reachability_index,
+    _compare_ecosystem_versions,
+    _evaluate_advisory_version_bounds,
     _resolve_osv_source,
 )
 from appsec_review.jobs.job_third_party_data_sync.publication import publish_snapshot
@@ -1129,3 +1131,212 @@ def test_di03_ecosystem_isolation_and_fixed_version_upper_bounds(tmp_path: Path)
     assert "osv_dependency_identity_incomplete:npm-constraint" in doc["gaps"]
     assert any("sca_version_uncomparable:CVE-2026-3100:debug" in g for g in doc["gaps"])
     assert doc["coverage"] == "partial"
+
+
+def _order(ecosystem, *versions):
+    """Every version is older than each later one, in both directions."""
+    for index, older in enumerate(versions):
+        for newer in versions[index + 1:]:
+            pair = (_compare_ecosystem_versions(older, newer, ecosystem), _compare_ecosystem_versions(newer, older, ecosystem))
+            assert pair == (-1, 1), (older, newer)
+
+
+def test_maven_versions_follow_comparable_version():
+    # The first two lists and the equal pairs are those of Maven's own ComparableVersionTest.
+    _order("Maven", *"""1-alpha2snapshot 1-alpha2 1-alpha-123 1-beta-2 1-beta123 1-m2 1-m11 1-rc 1-cr2 1-rc123
+        1-SNAPSHOT 1 1-sp 1-sp2 1-sp123 1-abc 1-def 1-pom-1 1-1-snapshot 1-1 1-2 1-123""".split())
+    _order("Maven", *"""2.0 2.0.a 2-1 2.0.2 2.0.123 2.1.0 2.1-a 2.1b 2.1-c 2.1-1 2.1.0.1 2.2 2.123 11.a2 11.a11 11.b2
+        11.b11 11.m2 11.m11 11 11.a 11b 11c 11m""".split())
+    _order("Maven", "1.0-rc1-SNAPSHOT", "1.0-rc1", "1.0", "1.0-jre", "1.0-redhat-1", "1.0-1", "1.0.1")
+    for left, right in (("1", "1.0.0"), ("1", "1-0"), ("1a", "1.0.0-a"), ("1", "1ga"), ("1", "1-FINAL"), ("1cr", "1rc"),
+                        ("1a1", "1-alpha-1"), ("1m3", "1-milestone-3"), ("2-x", "2.0.x"), ("1.0-r5", "1.0-r5")):
+        assert _compare_ecosystem_versions(left, right, "Maven") == 0, (left, right)
+
+
+def test_other_package_ecosystems_keep_their_own_qualifier_order():
+    _order("RubyGems", "1.0.0-rc.1", "1.0", "1.0.0.1", "1.1.a2", "1.1.a10", "1.1")
+    _order("NuGet", "1.0.0-alpha", "1.0.0-final", "1.0.0-rc.2", "1.0.0-rc.10", "1.0.0-sp1", "1.0", "1.0.0.1")
+    _order("Packagist", "1.0-dev", "1.0-alpha2", "v1.0.0-beta", "1.0.0-RC1", "1.0.0", "1.0-p1", "1.0.1")
+    _order("CRAN", "1.0", "1.0-1", "1.0-10", "1.1")
+    _order("Hackage", "1.0", "1.0.0", "1.0.10", "1.1")
+    assert _compare_ecosystem_versions("1.0.0+build1", "1.0", "NuGet") == 0
+    assert _compare_ecosystem_versions("1.0-odd", "1.0", "Packagist") is None
+
+
+@pytest.mark.parametrize("version,introduced,fixed,expected", [
+    ("10.0-jre", "10.0", "32.0", "affected"),
+    ("1.0-1", "1.0", "1.1", "affected"),
+    ("1.0-redhat-1", "1.0", "1.1", "affected"),
+    ("1.0-rc1-SNAPSHOT", "0", "1.0-rc1", "affected"),
+    ("1.3.1-vendor-1", "0", "1.3.1", "not_affected"),
+])
+def test_maven_repackaged_release_is_placed_after_its_release(version, introduced, fixed, expected):
+    ranges = [{"type": "ECOSYSTEM", "events": [{"introduced": introduced}, {"fixed": fixed}]}]
+    assert _evaluate_advisory_version_bounds(version, "Maven", ranges=ranges) == (expected, [])
+
+
+@pytest.mark.parametrize("version", ["${revision}", "1.0,2", "[1.0]", "1.0 beta", "1.0\u00e9", "RELEASE", "1" * 300],
+                         ids=["property", "comma", "range", "space", "non-ascii", "word", "overlong"])
+def test_maven_text_that_is_no_version_is_undetermined(version):
+    ranges = [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "1.0"}]}]
+    assert _evaluate_advisory_version_bounds(version, "Maven", ranges=ranges) == (
+        "undetermined", ["version_unparseable:Maven"])
+
+
+def _known(tmp_path, records, *, scanners=(), native=(), version="1.0", settings=None):
+    """The rows for one Python package that OSV ``records``, scanners and the NVD lookup report on."""
+    database = tmp_path / "build.sqlite"
+    _build_osv_sqlite(database, [
+        {**record, "affected": [{"package": {"ecosystem": "PyPI", "name": "danger"}, "versions": [version]}]}
+        for record in records])
+    document = evaluate_sca_reachability(
+        source_fingerprint=SNAPSHOT, repository_root=ROOT, run_root=tmp_path / "run", target_root=None,
+        dependencies=[{"dependency_id": "dep-1", "name": "danger", "version": version, "ecosystem": "PyPI",
+                       "purl": f"pkg:pypi/danger@{version}"}],
+        scanner_advisories=[{"package": "danger", "version": version, "ecosystem": "PyPI", "scanner": "scan", **item}
+                            for item in scanners],
+        native_advisory_matches=[{"name": "danger", "version": version, "ecosystem": "PyPI", "archive": True,
+                                  "dependency_ids": ["dep-1"], "purl": None, **item} for item in native],
+        osv_snapshot=_pin(tmp_path / "feed", database), settings=settings)
+    schema = json.loads((ROOT / "docs/schemas/dependency-intelligence/sca-reachability.schema.json").read_text())
+    jsonschema.validate(document, schema)
+    return document
+
+
+def _severity(label):
+    return {"database_specific": {"severity": label}}
+
+
+def test_one_vulnerability_under_several_ids_is_one_row(tmp_path):
+    document = _known(tmp_path, [
+        {"id": "GHSA-aaaa-aaaa-aaaa", "aliases": ["CVE-2020-0001", "PYSEC-2020-1"], **_severity("MODERATE")},
+        {"id": "PYSEC-2020-1", "aliases": ["GHSA-aaaa-aaaa-aaaa"]},
+        {"id": "PYSEC-2020-2", "aliases": ["SNYK-2"]}, {"id": "GHSA-bbbb-bbbb-bbbb", "aliases": ["SNYK-2"]},
+        {"id": "GHSA-cccc-cccc-cccc", "aliases": ["CVE-2020-0003"]},
+    ], scanners=[{"advisory": "CVE-2020-0001", "severity": "CRITICAL", "version": "v1.0"},
+                 {"advisory": "VENDOR-7", "aliases": ["CVE-2020-0003"], "severity": "low"}])
+    rows = {row["advisory_id"]: row for row in document["advisories"]}
+    assert list(rows) == ["CVE-2020-0001", "CVE-2020-0003", "GHSA-bbbb-bbbb-bbbb"]
+    first = rows["CVE-2020-0001"]
+    assert first["aliases"] == ["GHSA-aaaa-aaaa-aaaa", "PYSEC-2020-1"] and first["cve_ids"] == ["CVE-2020-0001"]
+    assert first["match_sources"] == ["osv-index", "scan"] and first["severity"] == "CRITICAL"
+    assert first["package_version"] == "1.0" and first["dependency_ids"] == ["dep-1"]
+    assert rows["CVE-2020-0003"]["aliases"] == ["GHSA-cccc-cccc-cccc", "VENDOR-7"]
+    assert rows["GHSA-bbbb-bbbb-bbbb"]["aliases"] == ["PYSEC-2020-2", "SNYK-2"]
+    assert document["telemetry"]["advisories_matched"] == 3
+
+
+def test_scanner_row_with_only_a_package_name_joins_the_package_the_index_matched(tmp_path):
+    bare = {"version": None, "ecosystem": None, "severity": "UNKNOWN"}
+    document = _known(tmp_path, [{"id": "GHSA-aaaa-aaaa-aaaa", "aliases": ["CVE-2020-0001"], **_severity("HIGH")}],
+                      scanners=[{**bare, "advisory": "GHSA-aaaa-aaaa-aaaa"},
+                                {**bare, "advisory": "GHSA-dddd-dddd-dddd"},
+                                {**bare, "advisory": "GHSA-aaaa-aaaa-aaaa", "package": "other"}])
+    rows = {(row["advisory_id"], row["package_name"]): row for row in document["advisories"]}
+    assert len(rows) == len(document["advisories"]) == 3
+    known = rows["GHSA-aaaa-aaaa-aaaa", "danger"]
+    assert known["match_sources"] == ["osv-index", "scan"] and known["severity"] == "HIGH"
+    assert known["dependency_ids"] == ["dep-1"] and known["package_version"] == "1.0"
+    unresolved = {key for key, row in rows.items() if not row["dependency_ids"]}
+    assert unresolved == {("GHSA-dddd-dddd-dddd", "danger"), ("GHSA-aaaa-aaaa-aaaa", "other")}
+    assert sorted(gap for gap in document["gaps"] if gap.startswith("sca_dependency_binding_unresolved")) == [
+        "sca_dependency_binding_unresolved:GHSA-aaaa-aaaa-aaaa:other",
+        "sca_dependency_binding_unresolved:GHSA-dddd-dddd-dddd:danger"]
+
+
+@pytest.mark.parametrize("ecosystem,kind,owned,fork,short", [
+    ("Maven", "maven", "org.example:codec", "io.fork:codec", "codec"),
+    ("npm", "npm", "@example/codec", "@fork/codec", "codec"),
+    ("Packagist", "composer", "example/codec", "fork/codec", "codec"),
+    ("Go", "golang", "example.org/team/codec", "example.org/fork/codec", "codec"),
+])
+def test_scanner_row_that_states_a_group_joins_only_the_package_of_that_group(tmp_path, ecosystem, kind, owned,
+                                                                             fork, short):
+    """One advisory lists a library and its fork; only the library is a dependency."""
+    database = tmp_path / "build.sqlite"
+    _build_osv_sqlite(database, [{"id": "GHSA-aaaa-aaaa-aaaa", "affected": [
+        {"package": {"ecosystem": ecosystem, "name": name}, "versions": ["1.0"]} for name in (owned, fork)]}])
+
+    def evaluate(stated: str, root: str) -> dict:
+        return evaluate_sca_reachability(
+            source_fingerprint=SNAPSHOT, repository_root=ROOT, run_root=tmp_path / root / "run", target_root=None,
+            dependencies=[{"dependency_id": "dep-1", "name": owned, "version": "1.0", "ecosystem": ecosystem,
+                           "purl": f"pkg:{kind}/{owned.replace(':', '/').replace('@', '%40')}@1.0"}],
+            scanner_advisories=[{"package": stated, "version": None, "ecosystem": None, "scanner": "scan",
+                                 "advisory": "GHSA-aaaa-aaaa-aaaa"}],
+            osv_snapshot=_pin(tmp_path / root / "feed", database))
+
+    path = owned.replace(":", "/")
+    same = [owned, short, owned.upper(), f"pkg:{kind}/{path.upper()}", f"pkg:{kind}/{path}@1.0?type=x"]
+    for index, stated in enumerate([*same, path]):
+        [row] = evaluate(stated, f"joined{index}")["advisories"]
+        assert row["package_name"] == owned and row["match_sources"] == ["osv-index", "scan"]
+    other = "pypi" if kind != "pypi" else "npm"
+    for index, stated in enumerate([fork, fork.upper(), f"pkg:{kind}/{fork.replace(':', '/')}@1.0",
+                                    f"pkg:{kind}/{path}@2.0", f"pkg:{other}/{path}@1.0"]):
+        document = evaluate(stated, f"apart{index}")
+        assert {(row["package_name"], tuple(row["dependency_ids"])) for row in document["advisories"]} == {
+            (owned, ("dep-1",)), (stated, ())}
+        assert f"sca_dependency_binding_unresolved:GHSA-aaaa-aaaa-aaaa:{stated}" in document["gaps"]
+
+
+@pytest.mark.parametrize("row", [
+    {"version": "1.0", "ecosystem": "Go"},
+    {"version": "1.0", "purl": "pkg:golang/example.org/team/codec@1.0"},
+    {"ecosystem": "Go", "fixed_versions": ["2.0"]},
+    {"purl": "pkg:golang/example.org/team/codec", "fixed_versions": ["2.0"]},
+])
+@pytest.mark.parametrize("names,expected", [
+    (["example.org/Team/codec"], {("example.org/Team/codec", ("dep-0",))}),
+    # Which of the two the row means is unknown, so it binds to neither.
+    (["example.org/Team/codec", "example.org/TEAM/codec"], {("example.org/team/codec", ())}),
+])
+def test_scanner_row_that_states_an_ecosystem_joins_the_one_name_that_differs_only_in_case(tmp_path, row, names,
+                                                                                          expected):
+    document = evaluate_sca_reachability(
+        source_fingerprint=SNAPSHOT, repository_root=ROOT, run_root=tmp_path / "run", target_root=None,
+        dependencies=[{"dependency_id": f"dep-{index}", "name": name, "version": "1.0", "ecosystem": "Go",
+                       "purl": f"pkg:golang/{name}@1.0"} for index, name in enumerate(names)],
+        scanner_advisories=[{"package": "example.org/team/codec", "scanner": "scan",
+                             "advisory": "GHSA-aaaa-aaaa-aaaa", **row}])
+    assert {(item["package_name"], tuple(item["dependency_ids"])) for item in document["advisories"]} == expected
+    assert any(gap.startswith("sca_dependency_binding_unresolved") for gap in document["gaps"]) == (len(names) > 1)
+
+
+def test_record_listing_two_cves_supports_both_and_joins_neither(tmp_path):
+    both = {"id": "GHSA-aaaa-aaaa-aaaa", "aliases": ["CVE-2020-0001", "CVE-2020-0002"], **_severity("CRITICAL")}
+    [alone] = _known(tmp_path / "a", [both])["advisories"]
+    assert (alone["advisory_id"], alone["cve_ids"]) == ("GHSA-aaaa-aaaa-aaaa", ["CVE-2020-0001", "CVE-2020-0002"])
+    rows = _known(tmp_path / "b", [both, {"id": "CVE-2020-0001", **_severity("LOW")},
+                                   {"id": "PYSEC-2020-9", "aliases": ["GHSA-aaaa-aaaa-aaaa"]}])
+    found = {row["advisory_id"]: row for row in rows["advisories"]}
+    assert {key: row["cve_ids"] for key, row in found.items()} == {
+        "CVE-2020-0001": ["CVE-2020-0001"], "CVE-2020-0002": ["CVE-2020-0002"]}
+    assert all("GHSA-aaaa-aaaa-aaaa" in row["aliases"] for row in found.values())
+    # The joint record's severity does not say which of the two it rates, so a record about one of them wins.
+    assert (found["CVE-2020-0001"]["severity"], found["CVE-2020-0002"]["severity"]) == ("LOW", "CRITICAL")
+
+
+def test_record_related_to_two_vulnerabilities_joins_neither(tmp_path):
+    rows = _known(tmp_path, [
+        {"id": "GHSA-aaaa-aaaa-aaaa", "aliases": ["CVE-2020-0001"]},
+        {"id": "GHSA-bbbb-bbbb-bbbb", "aliases": ["CVE-2020-0002"]},
+        {"id": "PYSEC-2020-9", "aliases": ["GHSA-aaaa-aaaa-aaaa", "GHSA-bbbb-bbbb-bbbb"]}])["advisories"]
+    assert [row["advisory_id"] for row in rows] == ["GHSA-aaaa-aaaa-aaaa", "GHSA-bbbb-bbbb-bbbb", "PYSEC-2020-9"]
+
+
+@pytest.mark.parametrize("osv,expected", [(None, "HIGH"), ("LOW", "HIGH"), ("CRITICAL", "CRITICAL")])
+def test_nvd_severity_fills_or_raises_the_osv_severity(tmp_path, osv, expected):
+    record = {"id": "GHSA-aaaa-aaaa-aaaa", "aliases": ["CVE-2020-0001"], **(_severity(osv) if osv else {})}
+    [row] = _known(tmp_path, [record], native=[{"cve_id": "CVE-2020-0001", "severity": "HIGH"}])["advisories"]
+    assert row["severity"] == expected and row["match_sources"] == ["native-advisory-lookup", "osv-index"]
+
+
+def test_advisory_limit_counts_vulnerabilities_not_their_names(tmp_path):
+    records = [{"id": f"GHSA-aaaa-aaaa-000{index}", "aliases": [f"CVE-2020-000{index}"]} for index in range(3)]
+    scanners = [{"advisory": f"CVE-2020-000{index}"} for index in range(3)]
+    document = _known(tmp_path / "a", records, scanners=scanners, settings=DependencyIntelligenceSettings(max_advisories=3))
+    assert len(document["advisories"]) == 3 and not any("truncated" in gap for gap in document["gaps"])
+    document = _known(tmp_path / "b", records[:1], scanners=scanners, settings=DependencyIntelligenceSettings(max_advisories=1))
+    assert [row["cve_ids"] for row in document["advisories"]] == [["CVE-2020-0000"]]
+    assert "sca_advisories_truncated:omitted=2" in document["gaps"]

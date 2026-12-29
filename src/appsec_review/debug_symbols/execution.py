@@ -18,7 +18,7 @@ from appsec_review.container_runtime.executor import (
     ContainerExecutor, ExecutionRequest, ExecutionResult, ImageUnavailableError, Mount,
 )
 from appsec_review.debug_symbols._reader_binary import ReaderFailure
-from appsec_review.debug_symbols._container_export import ARGUMENTS
+from appsec_review.debug_symbols._container_export import ARGUMENTS, MAX_PDB_RECORDS, PDB_READER
 from appsec_review.debug_symbols.contract import RetainedDump, SymbolIntegrityError
 from appsec_review.jobs.artifacts import DEBUG_READER_EXECUTIONS
 from appsec_review.jobs.job_review_intake.job import resolved_configuration
@@ -35,9 +35,41 @@ _TOOL_ID = "tool-native-cpp"
 _PROVISION_LOCK = threading.Lock()
 _EVENT_LOCK = threading.Lock()
 _GAPS = {42: "tool_unavailable", 43: "tool_failed", 44: "tool_timeout",
-         45: "output_limit", 46: "export_configuration_invalid", 125: "image_incompatible",
+         45: "output_limit", 46: "export_configuration_invalid", 47: "malformed_input",
+         48: "unsupported_pdb_format", 125: "image_incompatible",
          126: "tool_unavailable", 127: "tool_unavailable"}
 _COMPATIBLE = {"tool_unavailable", "image_unavailable", "image_incompatible"}
+
+
+_DETAIL_LINES = 5
+_DETAIL_CHARACTERS = 300
+
+
+def diagnostic_excerpt(raw: bytes) -> str | None:
+    """The first lines of a reader's stderr as one short line without control bytes or paths."""
+    lines = []
+    for line in raw[:16384].decode("utf-8", "replace").splitlines():
+        text = " ".join("".join(char if char.isprintable() else " " for char in line).split())
+        if text:
+            # ";" separates gaps in the coverage records.
+            lines.append(re.sub(r"\S*[/\\]\S*", "<path>", text).replace(";", ","))
+        if len(lines) == _DETAIL_LINES:
+            break
+    text = " | ".join(lines)
+    return (text if len(text) <= _DETAIL_CHARACTERS else text[:_DETAIL_CHARACTERS] + "...") or None
+
+
+def _export_values(name: str, arguments: Sequence[str]) -> tuple[str, ...]:
+    """Launcher values for an approved request; only the PDB record budget is variable."""
+    values = tuple(arguments)
+    if name == PDB_READER:
+        if (len(values) == 2 and values[0] == "--max-records"
+                and re.fullmatch(r"[1-9][0-9]{0,8}", values[1])
+                and int(values[1]) <= MAX_PDB_RECORDS):
+            return values[1:]
+    elif name in ARGUMENTS and values == ARGUMENTS[name]:
+        return ()
+    raise SymbolIntegrityError("unapproved debug-symbol export command")
 
 
 def _execution_seconds(result: ExecutionResult) -> float:
@@ -72,6 +104,7 @@ def execution_plan(repository_root: Path, run_root: Path) -> dict[str, Any]:
     if tool.expected_image_id is None or "/usr/bin/python3" not in (
             tool.executable, *tool.additional_executables):
         raise SymbolIntegrityError("managed debug-symbol reader image is not pinned or approved")
+    settings = resolved.get("jobs", {}).get("job_debug_symbol_indexing", {}).get("settings", {})
     releases = ComponentReleases(resolved.get("review_policy", {}).get("releases", {}))
     release = releases.values.get("job_debug_symbol_indexing", releases.values.get("platform"))
     return {"schema": "appsec-review/debug-symbol-execution-plan/2",
@@ -81,7 +114,8 @@ def execution_plan(repository_root: Path, run_root: Path) -> dict[str, Any]:
             "runtime_policy": dict(catalog.policy),
             "reader_policy": {"executable": tool.executable,
                               "additional_executables": list(tool.additional_executables),
-                              "cpus": tool.cpus, "memory": tool.memory,
+                              "cpus": tool.cpus,
+                              "memory": settings.get("reader", {}).get("memory", "4g"),
                               "pids_limit": tool.pids_limit, "timeout_seconds": tool.timeout_seconds,
                               "output_bytes": tool.output_bytes},
             "fallback": {"image_id": tool.expected_image_id, "user": tool.user}}
@@ -159,8 +193,7 @@ class ContainerExporter:
 
     def __call__(self, name: str, arguments: Sequence[str], source: Path, *,
                  timeout_seconds: float, max_output_bytes: int) -> RetainedDump:
-        if name not in ARGUMENTS or tuple(arguments) != ARGUMENTS[name]:
-            raise SymbolIntegrityError("unapproved debug-symbol export command")
+        values = _export_values(name, arguments)
         if self.launcher.read_bytes() != self.payload:
             raise SymbolIntegrityError("debug-symbol launcher identity changed")
         execution_elapsed = 0.0
@@ -174,19 +207,22 @@ class ContainerExporter:
             if remaining <= 0:
                 raise ReaderFailure("tool_timeout")
             template = self.catalog.tool(_TOOL_ID)
+            # The launcher must stop the reader before the container's own deadline: its timeout is a
+            # named gap for this file, while the executor's timeout stops the whole review.
+            budget = min(remaining, template.timeout_seconds - 3)
             tool = replace(template, tag=image["image_id"], expected_image_id=image["image_id"],
-                           user=image["user"], timeout_seconds=min(
-                               template.timeout_seconds, math.ceil(remaining) + 3),
+                           user=image["user"], timeout_seconds=math.ceil(budget) + 3,
                            output_bytes=min(template.output_bytes, 4096))
             catalog = replace(self.catalog, tools={**self.catalog.tools, tool.tool_id: tool})
             scratch = self.scratch / environment
             request = ExecutionRequest(
                 tool_id=tool.tool_id,
                 argv=("/usr/bin/python3", "-I", "-S", "-B", _DRIVER, name,
-                      str(max_output_bytes), str(remaining)),
+                      str(max_output_bytes), str(budget), *values),
                 target_root=source, scratch_root=scratch,
                 extra_mounts=(Mount(self.launcher, _DRIVER, True, supplied_platform=True),),
                 working_directory="/scratch", file_size_limit_bytes=max_output_bytes + 1,
+                memory=self.plan["reader_policy"]["memory"],
                 environment={"LANG": "C.UTF-8", "LC_ALL": "C.UTF-8", "HOME": "/tmp"},
                 accepted_exit_codes=frozenset({0, *_GAPS}),
             )
@@ -248,5 +284,10 @@ class ContainerExporter:
                 self._event("DEBUG_SYMBOL_READER_FALLBACK", name, environment, attempt_started,
                             reason=outcome)
                 continue
-            raise ReaderFailure(outcome)
+            diagnostics = scratch / "export.stderr"
+            detail = None
+            if "diagnostics" in attempt:
+                with diagnostics.open("rb") as stream:
+                    detail = diagnostic_excerpt(stream.read(16384))
+            raise ReaderFailure(outcome, detail)
         raise ReaderFailure("tool_unavailable")

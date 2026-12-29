@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "code intelligence"
 status: "current"
 jobs: ["job_binary_evidence_indexing"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 
 # job_binary_evidence_indexing — Visual Architecture & Dataflow Dossier
@@ -21,7 +21,7 @@ last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 | **Steps / Tasks** | 3 steps / 3 tasks (max workers: `1`) |
 | **Accepted Inputs** | 7 artifacts (6 required, 1 optional) from 2 upstream producer(s) |
 | **Published Datasets** | 3 datasets (1 indexed, 2 artifact-only) |
-| **Downstream Consumers** | 12 job(s) consume sealed `current/out/` artifacts |
+| **Downstream Consumers** | 13 job(s) consume sealed `current/out/` artifacts |
 | **Retrieval Indexes / MCP** | `binary` / `coverage`, `find`, `query_dataset_inventory`, `read_excerpt`, `trace` |
 | **Bound Tools** | Container: None · Internal: None |
 | **Model / Guidance** | None (deterministic / non-LLM) |
@@ -71,7 +71,8 @@ flowchart LR
     DN8["job_review_data_indexing<br/>3 artifact(s)"]:::down
     DN9["job_review_package_assembly<br/>3 artifact(s)"]:::down
     DN10["job_security_tagging<br/>3 artifact(s)"]:::down
-    DN11["job_threat_model_generation<br/>1 artifact(s)"]:::down
+    DN11["job_source_only_judgment<br/>3 artifact(s)"]:::down
+    DN_MORE["+1 more downstream jobs"]:::down
   end
   UP0 --> ENGINE
   UP1 --> ENGINE
@@ -87,6 +88,7 @@ flowchart LR
   SEAL --> DN9
   SEAL --> DN10
   SEAL --> DN11
+  SEAL --> DN_MORE
 ```
 
 ---

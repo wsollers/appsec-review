@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "review inference and guidance"
 status: "current"
 jobs: ["job_remediation_validation"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 
 # job_remediation_validation — Visual Architecture & Dataflow Dossier
@@ -155,12 +155,16 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W0 | `load.verify_inputs` | **LLM** | `1` / `application` | _none (entry)_ | In-process / undeclared (`T-147`) · [`job.py#L237`](../../../src/appsec_review/jobs/job_remediation_validation/job.py#L237) |
+| W0 | `load.verify_inputs` | **LLM** | `1` / `application` | _none (entry)_ | In-process / undeclared (`T-147`) · [`job.py#L251`](../../../src/appsec_review/jobs/job_remediation_validation/job.py#L251) |
 
 ### Step 2: `assess` (1 task)
 
-1. In `assess.validate`, emit one outcome for every planning item. Candidate overflow and missing
-   proposals remain `manual_validation_required` with explicit reasons.
+1. In `assess.validate`, emit one outcome for every planning item. Missing proposals, and rows beyond
+   a numeric `max_candidates` (shipped as `"all"`), remain `manual_validation_required` with explicit
+   reasons. The shared dispatcher decides
+   [how many items run at once](../../operations/job-tuning.md#how-many-calls-and-workers-run-at-once).
+   `steps.assess.workers` (10) limits only the local work: copying, patching, compiling and the
+   optional sandbox. An item gives its slot to another one while its reviewer runs.
 2. Verify each plan, adjudication, evidence relations and source context against the accepted
    finding. Parse the exact patch; reject changed baseline hashes, fuzzy edits or invalid scope.
 3. Re-admit the complete source context against validation's own `max_source_files`,
@@ -207,7 +211,7 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W1 | `assess.validate` | **LLM** | `1` / `inference_teams` | `load.verify_inputs` | In-process / undeclared (`T-147`) · [`job.py#L649`](../../../src/appsec_review/jobs/job_remediation_validation/job.py#L649) |
+| W1 | `assess.validate` | **LLM** | `1` / `inference_teams` | `load.verify_inputs` | In-process / undeclared (`T-147`) · [`job.py#L667`](../../../src/appsec_review/jobs/job_remediation_validation/job.py#L667) |
 
 ### Step 3: `acceptance` (1 task)
 
@@ -224,7 +228,7 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W2 | `acceptance.publish_handoff` | **SEAL** | `1` / `lifecycle` | `load.verify_inputs`, `assess.validate` | In-process / undeclared (`T-147`) · [`job.py#L794`](../../../src/appsec_review/jobs/job_remediation_validation/job.py#L794) |
+| W2 | `acceptance.publish_handoff` | **SEAL** | `1` / `lifecycle` | `load.verify_inputs`, `assess.validate` | In-process / undeclared (`T-147`) · [`job.py#L803`](../../../src/appsec_review/jobs/job_remediation_validation/job.py#L803) |
 
 ---
 
@@ -268,7 +272,7 @@ flowchart LR
 | --- | --- |
 | `adapters` | `native_syntax` |
 | `bounds` | `{16 keys}` |
-| `command_timeout_seconds` | `120` |
+| `command_timeout_seconds` | `quick_tool` |
 | `enabled` | `true` |
 | `output_bytes` | `65536` |
 | `reviewer` | `{8 keys}` |
@@ -329,6 +333,9 @@ No standalone validation semantic cache or sub-job unit salvage is implemented. 
 in a fresh `jobs/job_remediation_validation/default/attempt_<NNNN>/` directory with clean scratch
 trees, reloads upstream `*/current/out/` `Artifact`s at publication, seals `attempt_<NNNN>`
 read-only (`chmod a-w`), and atomically flips `current -> attempt_<NNNN>`.
+When the operator switches it on, a restarted attempt can take a
+[recorded model answer](../../operations/recovery-repair.md#reusing-paid-answers-after-a-restart) for an identical
+reviewer request; copies, checks and publication still run in full.
 
 Running `--restart-from-job` on `job_remediation_validation` or an upstream dependency invokes
 `prepare_topological_restart`, unlinking `current` on `job_remediation_validation` and transitive

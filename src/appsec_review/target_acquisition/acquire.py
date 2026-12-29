@@ -232,8 +232,8 @@ def _materialize(request: TargetRequest, settings: TargetAcquisitionSettings, st
         user = _environment_value(environ, source.user_env, "Perforce user")
         ticket = _environment_value(environ, source.ticket_env, "Perforce ticket")
         secrets.append(ticket)
-        p4 = perforce.P4(settings.p4_executable, port=source.port, user=user, ticket=ticket,
-                         scratch=scratch / "p4", timeout=settings.command_timeout_seconds)
+        p4 = perforce.connect(settings.p4_executable, port=source.port, user=user, ticket=ticket,
+                              scratch=scratch / "p4", timeout=settings.command_timeout_seconds)
         result = perforce.materialize(p4, depot_path=source.depot_path, changelist=source.changelist,
                                       trust_fingerprint=source.trust_fingerprint, port=source.port, dest=staging,
                                       max_files=settings.max_files, max_total_bytes=settings.max_total_bytes,

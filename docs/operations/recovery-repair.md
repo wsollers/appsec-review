@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "testing and operations"
 status: "current"
 jobs: ["job_ci_configuration_analysis", "job_independent_review_club", "job_model_connectivity", "job_review_intake", "job_source_history_analysis"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # Recovery and repair admission
 
@@ -16,9 +16,9 @@ captured commands, workers, Docker builds, or models.
 
 Prefer topological recovery of the existing application run (`runs/<run_id>/run.json`,
 `appsec-review/run-metadata/1`) when its frozen inputs remain compatible.
-Inspect the exact plan before restarting (`appsec-review plan-repair` or
-`appsec-review plan-resume`): report `REUSE` and `RUN` job counts and their reasons separately from
-any top-level errors. If a small repair invalidates unrelated jobs, diagnose the `Job.consumes` /
+Inspect the exact plan before restarting. `appsec-review plan-resume` gives `REUSE` or `RUN` and the
+reasons for each job; `appsec-review plan-repair` lists the jobs that run again and the jobs that are
+kept, without reasons. Report the job counts and reasons separately from any top-level errors. If a small repair invalidates unrelated jobs, diagnose the `Job.consumes` /
 `schedule_after` dependency boundary rather than choosing a new run or forcing the whole graph. New
 runs still require the operator's explicit decision.
 
@@ -64,12 +64,11 @@ The setting isn't part of the configuration. You can switch it on for a run that
 jobs stay finished.
 
 ```sh
-# Once, before the review starts:
+# Once, before the review starts, or between a stop and a restart of the same run (no run may be active):
 scripts/stack-restart.sh --code-location-only --recording reuse
 
-# After a crash or cancel, restart the interrupted job. The stack keeps the setting:
-scripts/review-start.sh --run-id RUN --parent-run-id FAILED_DAGSTER_UUID \
-  --restart-from-job job_inference_security_review
+# After a crash or cancel, restart the same run. The reload in this command keeps the setting:
+scripts/review-restart.sh --run-id RUN
 
 # Only if the old answers were the problem: switch, restart the job, wait until every job
 # to be renewed has started, then switch back once no run is active.
@@ -79,10 +78,19 @@ scripts/stack-restart.sh --code-location-only --recording reuse
 
 `renew` acts on every job that starts while it is set. Switching back doesn't bring the old answers back.
 
+The setting lives in the environment of the `code-location` container. The stack scripts and `review-restart` carry it
+over; it is lost only when that container is removed, or when `lifecycle.py reload` is called directly without it.
+
+**Where the answers are:** in `data/inference-recordings/` of the run folder, readable only by the account that runs the
+containers. With `reuse` and `renew` a file holds the answer and a hash of the request, not the prompt. Answers can
+still quote target source. No job publishes this folder, and it isn't part of the results push.
+
 **What goes to the provider again:**
 
 - A request that differs in any way: prompt, model, reasoning, guidance, limits, lookup answers or cell. A change in
-  the code that renders the request counts too.
+  the code that renders the request counts too. So does different evidence behind the lookups: the request holds the
+  hash of the retrieval copy, though not where the copy is stored. In `job_owasp_control_assessment` the number of the
+  request in its batch and the number of the try don't count, so a batch whose other questions changed keeps the rest.
 - A call that failed, timed out or was refused, and an answer that broke a limit.
 - A conversation that ended without a valid answer because its repairs were used up: from its first invalid answer on.
 - An answer that secret redaction changed on disk, and a damaged, truncated or edited file.
@@ -110,73 +118,20 @@ If the validation code has changed, the repair request differs and is asked live
   again because they had failed.
 - An answer that can't be recorded, for example because the disk is full, never fails the call. The log shows
   `MODEL_RECORDING_FAULT`, and that answer is asked again after a restart.
-- An answer belongs to its job and unit. A run started with `appsec-review` and one started with Dagster don't share
+- An answer belongs to its job and unit. The validation and verification cells of `job_owasp_control_assessment`
+  use each other's answers, because the cell that starts first asks for all of them. An attempt without a
+  `max_batches` cap reuses everything that a capped one of the same run paid for. A run started with `appsec-review` and one started with Dagster don't share
   answers for jobs with units.
-- `job_independent_review_club` reuses almost nothing, because its requests contain IDs that are new in every attempt.
-  Once it has finished, it is kept as a whole like any other job.
+- A restarted `job_independent_review_club` reuses its answers for an area even if another team takes it this time.
+  Which areas are still free, and which team's question has arrived, depends on timing, so the choice of an area or an
+  answer with other questions in it can be asked again, and what follows from it too.
+- `job_project_build` builds again in every attempt, and its repair request holds the end of the build log. A repair
+  is reused only if the log is the same to the byte, so a log with times or parallel output is asked again.
 
 Dagster graph assembly and deployment-only asset verification stay separate from job execution
 contracts (`Job.produces` and `Job.consumes` in `src/appsec_review/jobs/artifacts.py`). Actual
 computation code, validators, material job configuration (`job_config_sha256`), or target checkout
 fingerprint changes cause whole-job recomputation, never partial or fallback outputs.
-
-### Lean jobs repeat when their code changes
-
-For most jobs, a resume compares the target, the settings and the inputs of a finished job, but not its code. A
-Lean result can dismiss a finding, so a result that older code made must not stay. For these nine jobs the code is
-part of the input identity (`src/appsec_review/jobs/lean_code.py`): `job_lean_model_generation`,
-`job_lean_correspondence`, `job_lean_claim_intake`, `job_lean_proposition_freeze`, `job_lean_statement_check`,
-`job_lean_fact_proof`, `job_lean_determination`, `job_lean_round_record` and `job_lean_coverage_indexing`.
-
-When the code has changed, `plan-resume` shows `RUN` with the reason `input identity changed`. The job runs again as
-a whole, and so does every job that reads from it, including the two report jobs.
-
-| Change in | Jobs that run again |
-| --- | --- |
-| A contract, library description or stand-in in `data/lean/`, the generator in `src/appsec_review/lean/extract/`, or the C and C++ files in `src/appsec_review/lean/compare/` | All nine |
-| The rules that decide a finding, such as `rules.py`, `acceptance.py` and `facts.py` in `src/appsec_review/lean/determination/` | All nine. Model generation uses the same rules to decide what still holds from an earlier round |
-| Claim intake: its folder, or what it shares with later jobs, such as `intake.py` and `source_search.py` in `src/appsec_review/lean/determination/`, the Lean schemas and `job_lean_finding_verification/` | All except model generation and the comparison |
-| The freeze: its folder, or the prompts and skills of the statement author | The freeze and the statement check, and the four jobs of the row for proofs |
-| The statement check: its folder, or its prompts and skills | The statement check, and the four jobs of the row for proofs |
-| The comparison: `job_lean_correspondence/`, or the Python files in `src/appsec_review/lean/compare/` except `pointees.py` | The comparison, and the four jobs of the row for proofs |
-| Proofs and counterexamples: for example `checker.py` and `counterexample.py` in `src/appsec_review/lean/determination/`, the proof libraries, the prompts and skills of the proof writer, `job_lean_determination/` or `job_lean_fact_proof/` | The fact proof, the determination, the round record and the coverage index |
-| Only `job_lean_round_record/` | The round record and the coverage index |
-| Only `job_lean_coverage_indexing/` | The coverage index |
-
-**What counts as code.** The key covers the Python files in the job's folder and all project code they import,
-directly or through other files, also from the folders of other jobs. A Lean job that needs the source context
-therefore imports `jobs/source_context.py` and not `jobs/accepted_review.py`, which leads to the review and report
-jobs. The key also covers the headers, Lean files and scripts beside the Lean code, the files in `data/lean/` that
-this code names, the Lean schemas, and the instructions, skills and answer formats of the Lean workers. Any change to
-such a file counts, even a comment.
-
-**What doesn't count:**
-
-- The general code that every job uses: `runtime/`, `config/`, `storage/`, `inference/`, `guidance/`,
-  `container_runtime/`, `signing/`, `observability/`, `interchange.py`, `application_paths.py` and `jobs/artifacts.py`
-  in `src/appsec_review/`. After a fix there that changes a Lean result, restart from the first Lean job it affects.
-- Container images. After an image change, restart from the first Lean job that uses the image.
-- `job_lean_finding_verification`, `job_lean_formalization` and `job_lean_history`. No finding is dismissed because
-  of them, so they follow the general rule.
-- How the reports show a decision. No Lean job repeats after such a change, only the reports.
-
-**The two report jobs.** `job_final_report_publication` and `job_detailed_finding_report` run again after a change in
-the code that shows Lean decisions, so a report doesn't keep a "refuted" that the code would no longer show. That
-code is `jobs/lean_decisions.py`, `reporting/lean_marks.py`, `reporting/linked_page.py`,
-`reporting/suite/lean_determination*.py`, `reporting/suite/lean_nothing_judged.py` and
-`reporting/suite/library_advisories.py` in `src/appsec_review/` (`SHOWN_BY` in `jobs/lean_decisions.py`). A change in
-other report code repeats nothing, also where that code places a mark or counts it, such as `reporting/executive_report.py`.
-The key only exists in runs in which `job_lean_claim_intake` or `job_lean_round_record` has finished. Without the Lean
-jobs, both reports are reused as before.
-
-**Before you resume:**
-
-- Model generation can take over an hour on a large project. The freeze, the statement check, the fact proof and
-  the determination ask a model, and a repeated job asks everything again that it cannot take from an earlier *round*.
-- Attempts that were recorded before these jobs had the key have none, so the first resume repeats them once. The
-  same holds for the two reports of a run with Lean results.
-- A Dagster restart from a chosen job doesn't run the jobs before it and doesn't compare their code. `plan-repair`
-  only looks at their status. Use `plan-resume` to see which Lean job has to run first, and restart from there.
 
 ### Whole-job recovery for `job_independent_review_club`
 
@@ -187,9 +142,9 @@ jobs, both reports are reused as before.
   `SUCCEEDED`, `COMPLETED_WITH_GAPS`, or `NOT_APPLICABLE`) is reused as a whole (`REUSE`), while any
   failed, interrupted, or topologically restarted execution reruns from scratch in a fresh
   `jobs/job_independent_review_club/default/attempt_NNNN/` directory without importing prior area
-  claims, sealed `outside_in`/`inside_out` observations, or partial propositions. Its requests contain
-  assignment IDs of the attempt, so [paid answers](#reusing-paid-answers-after-a-restart) are
-  almost never reused either: a restarted club costs the full amount again.
+  claims, sealed `outside_in`/`inside_out` observations, or partial propositions. Its requests don't
+  name the attempt, team or assignment, so [paid answers](#reusing-paid-answers-after-a-restart)
+  are reused.
 - **Attempt-scoped `club_board.sqlite3`:** the SQLite coordination database and its
   `team_inbox` / `cross_team_inbox` mailbox rows are attempt-local operational state, never
   published under `out/` and never reused across attempts or read by downstream jobs.
@@ -206,8 +161,9 @@ jobs, both reports are reused as before.
 ## Operational configuration revisions
 
 `config.operational.OPERATIONAL_SETTINGS` explicitly declares exact execution, coverage, and
-`-dev`-only development leaves across 56 of the 65 configured jobs (the remaining nine declare no
-independent mutable job-local setting; [job tuning](job-tuning.md) describes the settings), while analyzer retries isolate per-attempt working directories as
+`-dev`-only development leaves across 53 of the 56 configured jobs (the remaining three jobs have
+no independent mutable job-local setting and are explicitly accounted for in
+[job tuning](job-tuning.md)), while analyzer retries isolate per-attempt working directories as
 documented in [analyzer attempt scopes](analyzer-attempt-scopes.md). Names or suffixes such as
 `timeout`, `workers` or `limit` never grant compatibility by convention: undeclared changes,
 authority, models, scope and output semantics remain material.
@@ -231,6 +187,20 @@ contract, custody, stopped-worker or publication-integrity checks.
 
 ## Targeted parent re-execution
 
+**In normal use, run `review-restart`.** It does this whole procedure for one application run: stop,
+wait for the `wave1_error_state` run, optional update to `origin/main`, choice of the restart jobs,
+reload, reconcile, launch dry run, launch, and the wait until the new run is started. Look at the
+plan first; the dry run changes nothing and works while the run is still active:
+
+```sh
+scripts/review-restart.sh --run-id RUN --dry-run
+scripts/review-restart.sh --run-id RUN --update
+```
+
+See [Restarting the same run after a fix](operator-scripts.md#restarting-the-same-run-after-a-fix)
+for the options and the refusals. The rest of this section
+explains the mechanism and the single commands, for when you must choose the boundary yourself.
+
 Resuming an application run ID and restarting from a specific job are complementary topological
 operations (`runtime/resume.py`, `runtime/repair.py`). `review-start --run-id RUN` (or direct
 `appsec-review resume --run-id RUN --target TARGET`) inspects every `jobs/<job_id>/*/current/status.json`
@@ -251,13 +221,9 @@ scripts/review-start.sh --run-id RUN --parent-run-id FAILED_DAGSTER_UUID \
 
 Repeat `--restart-from-job` in `scripts/review-start.sh` for independent failed jobs; the plan
 selects the union of their transitive DAG descendant closures (`Job.consumes` and `schedule_after`),
-not their successful common ancestor. Run the Linux Dagster wrapper over the configured WSL SSH
-connection from Windows; the native PowerShell wrapper does not expose `--parent-run-id`.
-
-The new plan must have the same steps as the parent run. A step that repeats may depend on another
-step that also repeats, for example after a repair that makes one unit wait for a second one; the
-dry-run plan lists these under `changed_steps`. A change to a kept step, or a repeated step that
-would read an output of a kept step it didn't read before, is refused.
+not their successful common ancestor. On Windows, `scripts/review-start.ps1` has the same options as
+`-ParentRunId`, `-RestartFromJob` and `-RestartFromStep`. When the stack runs in WSL, add `-Wsl` or
+run the Linux wrapper over the configured WSL SSH connection.
 
 When `--restart-from-job <job_id>` runs, `runtime.repair.prepare_topological_restart` enforces clean
 directory-level invalidation:
@@ -279,11 +245,30 @@ unlinking `current` across the invalidated closure guarantees downstream jobs ca
 read stale outputs from superseded attempts, and `<job_id>` plus its descendants execute fresh
 `attempt_NNNN/` directories in topological order.
 
+**A plain resume does not pick up changed code.** `REUSE` depends on the terminal status, the configuration and the
+source fingerprint, not on the implementation. After a change to how review data is indexed or packages are
+assembled, name the first job whose output changed:
+
+| Changed | `--restart-from-job` |
+| --- | --- |
+| Rules in `job_review_data_indexing` (such as trust boundary links and checks named by the threat model), with or without package assembly | `job_review_data_indexing` |
+| Only package assembly | `job_review_package_assembly` |
+| File ownership rules, or a run whose `job_security_tagging` output predates them | `job_security_tagging` |
+
+Without the restart, packages keep the old links, or a later reader stops with `review package directory or assembly
+rule mismatch`. To see whether the tagging output can stay, compare `schema` and `ownership_rules` in its `scope.json`
+with `jobs/file_owners.py`, and check that it has `project_sources`. If they do not match, indexing
+does not fail: it records a `component ownership` gap, trust boundaries keep only the components that the threat
+model declares, and scanner leads keep their folder-root component.
+
 Before Dagster submission, the wrapper verifies the same application run (`runs/<run_id>/run.json`),
 compatible frozen configuration and profile/overlay selection, stopped workers, and retained
 upstream `current` instances. It refuses missing upstream outputs, failed steps outside the selected
 boundary, or mismatched configuration, and never silently falls back to an unguarded whole-graph
-launch. Choose an upstream producer as `--restart-from-job` whenever its computed artifacts need
+launch. The execution graph may differ from the parent's only in steps that run again: a repair can add,
+remove or reconnect steps inside the restarted jobs, and the plan lists them as `changed_steps`. A
+change to any kept step is refused and the message names the step.
+Choose an upstream producer as `--restart-from-job` whenever its computed artifacts need
 repair; do not retain known-bad upstream outputs merely to save time.
 
 ## Development input overrides
@@ -390,7 +375,7 @@ manually delete lease files or `attempt_*` directories. First-error stopping rem
 A cancelled step, or a worker that crashed or ran out of memory, stops its own tool containers and
 frees its resource leases. The attempt's `logs/events.jsonl` records this as `RESOURCE_RELEASED` or
 `RESOURCE_QUARANTINED` with `reason: owner_process_died`; `RESOURCE_SETTLEMENT_FAILED` means it did
-not work. Killing the step process itself or the whole stack skips that cleanup (T-5298). In that
+not work. Killing the step process itself or the whole stack skips that cleanup (T-5301). In that
 case, look for files under `runs/metadata/resource-admission/leases/` before starting another run: a
 leftover lease holds CPU and memory until later jobs time out waiting for it. Release it with
 `ResourceAdmission.reconcile()`, run in the container that owned the process, because lease owners
@@ -425,17 +410,22 @@ appsec-review resume --run-id RUN --target TARGET --restart-from-job JOB
   renames a temporary symlink over `current`. A crash before the symlink swap leaves `current`
   absent so incomplete outputs are never read by downstream consumers.
 
-### Guarded Dagster recovery (`scripts/review-recover` and `scripts/review-start`)
+### Guarded Dagster recovery by hand
 
-For a Dagster `wave1_review` run, stop any active run (`scripts/review-stop-id.sh`), reload the
+To continue the same run after a code fix, use `scripts/review-restart.sh --run-id RUN`, which does all
+of this in the right order. By hand, for a Dagster `wave1_review` run, stop any active run (`scripts/review-stop-id.sh`), reload the
 code-location container if Python sources changed (`scripts/stack-restart.sh --code-location-only`),
-and either resume from a specific boundary with `scripts/review-start.sh --run-id RUN --parent-run-id
-FAILED_DAGSTER_UUID --restart-from-job JOB` or use the guarded `scripts/review-recover.sh RUN`
-wrapper (see [operator scripts](operator-scripts.md#recovering-a-failed-run)). Every recorded
-Dagster dispatch of `RUN` must be terminal before recovery proceeds, and `--force` overrides only
-the active-run guard for *other* reviews, never a non-terminal dispatch of `RUN` itself.
+and resume from a specific boundary with `scripts/review-start.sh --run-id RUN --parent-run-id
+FAILED_DAGSTER_UUID --restart-from-job JOB`. Every recorded Dagster dispatch of `RUN` must be terminal
+before recovery proceeds, and `--force` overrides only the active-run guard for *other* reviews, never a
+non-terminal dispatch of `RUN` itself.
+
+`scripts/review-recover.sh` does not work on runs made by the current code
+([why](operator-scripts.md#recovering-a-failed-run), [T-5305](../TODO.md)).
 
 ### Stepwise walk comparison accounting
+
+`stepwise.py` does not start at present ([T-5305](../TODO.md)); these rules apply once it is repaired.
 
 In stepwise corpus verification (`deploy/dagster/bin/stepwise.py`), replayed jobs are compared
 against preserved normalized corpus keys without broad environmental reclassification: semantic

@@ -16,6 +16,8 @@ from collections.abc import Mapping
 import re
 from typing import Any
 
+from appsec_review.reporting.revision_display import revision_from_fields
+
 from ._common import PALETTE, esc, esc_json_script, fmt_int
 from ._run_extractor import (
     POC_COLORS,
@@ -781,10 +783,7 @@ def _normalize_summary(
         "run_id": _scrub_inline_urls(_safe_str(s.get("run_id"), "unknown")) or "unknown",
         "target_repo": _scrub_inline_urls(_safe_str(s.get("target_repo"), "unknown"))
         or "unknown",
-        "target_commit": _scrub_inline_urls(
-            _safe_str(s.get("target_commit"), "unknown")
-        )
-        or "unknown",
+        **revision_from_fields(s).report_fields(),
         "profile": _scrub_inline_urls(_safe_str(s.get("profile"), "default"))
         or "default",
         "total_unified_records": _safe_int(
@@ -3093,7 +3092,7 @@ _WORKBENCH_JS = r"""
     }
     const header = [
       "# AppSec Review Patch Bundle \u2014 Developer Action & Remediation Workbench",
-      "# Run: " + (SUMMARY.run_id || "unknown") + " | Target: " + (SUMMARY.target_repo || "unknown") + "@" + (SUMMARY.target_commit || "unknown"),
+      "# Run: " + (SUMMARY.run_id || "unknown") + " | Target: " + (SUMMARY.target_repo || "unknown") + " | " + (SUMMARY.target_revision || "Revision not recorded"),
       "# Included patches: " + patched.length + " (from " + currentList.length + " filtered findings)",
       "",
     ].join("\n");
@@ -4202,7 +4201,11 @@ _WORKBENCH_JS = r"""
     const out = {
       run_id: SUMMARY.run_id || "unknown",
       target_repo: SUMMARY.target_repo || "unknown",
-      target_commit: SUMMARY.target_commit || "unknown",
+      target_commit: SUMMARY.target_commit || null,
+      target_changelist: SUMMARY.target_changelist || null,
+      target_fingerprint: SUMMARY.target_fingerprint || null,
+      target_revision_kind: SUMMARY.target_revision_kind || "unknown",
+      target_revision: SUMMARY.target_revision || "Revision not recorded",
       profile: SUMMARY.profile || "default",
       poc_execution_policy: POC_POLICY,
       tier_counts: TIER_COUNTS,
@@ -4770,14 +4773,14 @@ def render_developer_workbench_html(findings_bundle: Mapping[str, Any]) -> str:
       <h1 class="hero-title">AppSec Review &middot; Developer Action &amp; Remediation Workbench</h1>
       <p class="hero-sub">
         Developer remediation cockpit for <strong>{esc(summary['target_repo'])}</strong>
-        (<code>{esc(summary['target_commit'])}</code>) uniting <strong>4-Tier Empirical Proof Stratification</strong>,
+        (<code>{esc(summary['target_revision'])}</code>) uniting <strong>4-Tier Empirical Proof Stratification</strong>,
         <strong>Keyboard-Driven IDE Split-Pane Triage</strong> across all <strong>{fmt_int(summary['total_unified_records'])} unified records</strong>
         ({fmt_int(summary['actionable_count'])} actionable, {summary['dismissed_count']} dismissed, {summary['unclear_count']} unclear), and
         side-by-side <strong>Attack Proof &amp; FP-Guard Audit vs. Verified Patch &amp; Invariant</strong> inspection.
       </p>
       <div class="hero-pills">
         <span class="hpill hpill-primary">Run {esc(summary['run_id'])} &middot; {esc(summary['profile'])}</span>
-        <span class="hpill">Target: {esc(summary['target_repo'])} @ {esc(summary['target_commit'])}</span>
+        <span class="hpill">Target: {esc(summary['target_repo'])} &middot; {esc(summary['target_revision'])}</span>
         <span class="hpill hpill-amber">PoC Execution: {esc(poc_policy)}</span>
         <span class="hpill">{fmt_int(summary['unrated_count'])} Unrated (Blind)</span>
         <span class="hpill">{fmt_int(summary['total_unified_records'])} Total Unified Records</span>
@@ -4992,7 +4995,8 @@ def render_developer_workbench_html(findings_bundle: Mapping[str, Any]) -> str:
         </ul>
         <div class="custody-card mono">
           <div class="custody-row"><span class="muted">Run ID</span><strong>{esc(summary['run_id'])}</strong></div>
-          <div class="custody-row"><span class="muted">Target Repo</span><strong>{esc(summary['target_repo'])}@{esc(summary['target_commit'])}</strong></div>
+          <div class="custody-row"><span class="muted">Target Repo</span><strong>{esc(summary['target_repo'])}</strong></div>
+          <div class="custody-row"><span class="muted">Revision</span><strong>{esc(summary['target_revision'])}</strong></div>
           <div class="custody-row"><span class="muted">Unified Records</span><strong>{summary['total_unified_records']} ({summary['actionable_count']} act / {summary['dismissed_count']} dism / {summary['unclear_count']} uncl)</strong></div>
           <div class="custody-row"><span class="muted">Proof Tiers</span><strong>T1={tier_counts['T1']} &middot; T2={tier_counts['T2']} &middot; T3={tier_counts['T3']} &middot; T4={tier_counts['T4']}</strong></div>
           <div class="custody-row"><span class="muted">Validated / Diffs</span><strong>{summary['validated_patches']} ({summary['build_checked']}B + {summary['static_checked']}S) / {summary['patches_with_diff']} diffs</strong></div>

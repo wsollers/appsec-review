@@ -1,0 +1,158 @@
+schema = "appsec-review/check-card/1"
+id = "login"
+version = 1
+title = "Signing in and recovering access"
+intent = "Only the right person gets in, on every way in, and guessing does not pay."
+cwes = ["CWE-178", "CWE-203", "CWE-287", "CWE-288", "CWE-304", "CWE-307", "CWE-308"]
+capecs = ["CAPEC-16", "CAPEC-49", "CAPEC-50", "CAPEC-114", "CAPEC-115", "CAPEC-560", "CAPEC-565", "CAPEC-600"]
+languages = ["any"]
+applies_to = [
+  "recognizer:c_login_check/1", "recognizer:c_sign_in/1", "recognizer:python_password_comparison/1",
+  "tag:func:authn:password", "tag:func:authn:mfa", "tag:func:authn:webauthn", "tag:func:authn:credential-recovery",
+  "interaction:auth_verify",
+]
+
+[always_ask]
+area = "authentication"
+reason = "These are a handful of places and each decides who gets in."
+
+[[items]]
+id = "every-way-in"
+owner = "inference"
+question = "Do all ways to sign in, old and internal ones included, apply the same checks?"
+problem = "Another path, version or test account skips a check, or exists without being listed anywhere."
+ruled_out = "All paths go through one function, or each is seen to apply the checks."
+facts = ["callers", "configuration"]
+controls = ["V6.3.4"]
+cwes = ["CWE-288", "CWE-287"]
+
+[[items]]
+id = "fails-closed"
+owner = "inference"
+question = "Does every outcome other than explicit success refuse?"
+problem = "An error, an empty value or an unknown state signs the user in."
+ruled_out = "Success is set in one place, after all checks."
+attacker = "Send an empty password."
+facts = ["function", "callees"]
+controls = ["V16.5.3"]
+cwes = ["CWE-287", "CWE-636"]
+
+[[items]]
+id = "guessing"
+owner = "inference"
+question = "Is guessing slowed down per account and per sender?"
+problem = "Any number of tries is possible, or the limit is kept by the client."
+ruled_out = "Failed tries are counted on the server and lead to a delay or block."
+facts = ["function", "callers", "configuration"]
+controls = ["V6.3.1"]
+cwes = ["CWE-307"]
+
+[[items]]
+id = "code-guessing"
+owner = "inference"
+question = "How often can a wrong short code be entered before it stops working?"
+problem = "Any number of tries is possible while the code is valid."
+ruled_out = "The server counts the tries, and a few wrong ones end the code or block the sign-in."
+facts = ["function", "callers", "configuration"]
+controls = ["V6.6.3"]
+cwes = ["CWE-307"]
+
+[[items]]
+id = "second-factor"
+owner = "inference"
+question = "Does every way in need a second proof that the server checks?"
+problem = "One password is enough, or the second step can be left out or answered by the client."
+ruled_out = "The session gets its rights only after both proofs were checked for the same account."
+facts = ["function", "callers"]
+controls = ["V6.3.3"]
+cwes = ["CWE-304", "CWE-308"]
+[items.level3]
+"V6.3.3" = "Whether one factor is a hardware device that resists phishing and needs an action of the user."
+
+[[items]]
+id = "code-bound"
+owner = "inference"
+question = "Is a code or confirmation accepted only for the sign-in that asked for it?"
+problem = "It also works for another account, an earlier start or a later one."
+ruled_out = "The server keeps it with the one start it was made for and compares both."
+facts = ["function", "callees"]
+controls = ["V6.6.2"]
+cwes = ["CWE-294"]
+
+[[items]]
+id = "code-once"
+owner = "inference"
+question = "What happens when a sign-in code that already worked is entered again?"
+problem = "It works again, also in a second request at the same moment."
+ruled_out = "It is used up in the same step that accepts it."
+facts = ["function", "callees", "locks"]
+controls = ["V6.5.1"]
+cwes = ["CWE-294"]
+
+[[items]]
+id = "default-accounts"
+owner = "inference"
+question = "Are there built-in accounts or passwords?"
+problem = "A known name and password work, or an account such as root or admin exists from the start and can sign in."
+ruled_out = "None exist, or they are disabled as shipped."
+facts = ["value_source", "configuration"]
+controls = ["V6.3.2"]
+cwes = ["CWE-1392", "CWE-798"]
+
+[[items]]
+id = "existence-at-sign-in"
+owner = "inference"
+question = "Can a failed sign-in show whether the account exists?"
+problem = "Text, code or time differ between an unknown account and a wrong password."
+ruled_out = "The same answer is given and similar work is done for both."
+facts = ["function", "callees"]
+controls = ["V6.3.8"]
+cwes = ["CWE-203", "CWE-208"]
+
+[[items]]
+id = "existence-at-registration"
+owner = "inference"
+question = "Can registration show whether an account exists?"
+problem = "The answer on the page, its code or its time differs for a name or address that is already in use."
+ruled_out = "The page gives the same answer for both, and only a message to the address itself says more."
+facts = ["function", "callees"]
+controls = ["V6.3.8"]
+cwes = ["CWE-203", "CWE-208"]
+
+[[items]]
+id = "existence-at-recovery"
+owner = "inference"
+question = "Can a request to recover an account show whether it exists?"
+problem = "Text, code or time differ for an unknown account."
+ruled_out = "The same answer is given for both, after similar work or before any message is prepared."
+facts = ["function", "callees"]
+controls = ["V6.3.8"]
+cwes = ["CWE-203", "CWE-208"]
+
+[[items]]
+id = "one-name"
+owner = "inference"
+question = "Can two ways of writing a name reach one account, or one name two accounts?"
+problem = "Case, similar letters or spaces are treated differently at registration, sign-in and recovery."
+ruled_out = "One form is made in one place and used everywhere."
+facts = ["callers", "callees"]
+cwes = ["CWE-178"]
+
+[[items]]
+id = "recorded"
+owner = "inference"
+question = "Are successful and failed sign-ins recorded?"
+problem = "One of them leaves no record."
+ruled_out = "Both paths write one."
+facts = ["function", "callees"]
+controls = ["V16.3.1"]
+cwes = ["CWE-778"]
+
+[[items]]
+id = "email-as-factor"
+owner = "inference"
+question = "Which channels carry a code or link that signs a user in?"
+problem = "A code or link sent by email is accepted as the only or the second proof."
+ruled_out = "Email is not among the accepted proofs."
+facts = ["function", "callees", "configuration"]
+controls = ["V6.3.6"]

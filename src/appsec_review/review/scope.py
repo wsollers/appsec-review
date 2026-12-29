@@ -12,10 +12,11 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 import json
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from typing import Any
 
 from appsec_review.indexing.store import ShardSet, shard_key, shard_summary
+from appsec_review.jobs.component_roots import Component, owners_or_folder, root_of, under
 from appsec_review.retrieval.core import RetrievalGap, resolve_accepted_manifest
 from appsec_review.retrieval.index import IndexSelection, load_verified_manifest
 from appsec_review.review.dispositions import DISPOSITIONS, DISPOSITION_RULE, FIRST_PARTY, SourceDispositions
@@ -27,8 +28,11 @@ from appsec_review.storage import file_sha256
 SCOPE_RULE = "appsec-review/review-scope/1"
 GAP_STATES = ("missing", "skipped", "failed", "unavailable", "partial", "stale", "ambiguous", "truncated")
 # Dependency scanner observation shards: the evidence-collection package scanners and dependency
-# intelligence's NVD CPE range lookup of corroborated native releases (``native-advisory``).
-DEPENDENCY_SHARDS = frozenset({"osv_scanner", "grype", "native-advisory"})
+# intelligence's NVD CPE range lookup of corroborated native releases (``native-advisory``), and the
+# bundled libraries with their reachability (``library-reachability``).
+DEPENDENCY_SHARDS = frozenset({"osv_scanner", "grype", "native-advisory", "library-reachability"})
+# Other owners of a shared file named in a unit's context: common code can belong to tens of projects.
+MAX_SHARED_OWNERS = 8
 REFERENCE_QUERY_SETS = ("dependency_advisories", "reference_intelligence")
 
 
@@ -174,13 +178,6 @@ class ProducerCoverage:
 
 
 @dataclass(frozen=True, slots=True)
-class Component:
-    component_id: str
-    root: str
-    identity: str
-
-
-@dataclass(frozen=True, slots=True)
 class BuildUnit:
     build_unit_id: str
     root: str
@@ -195,15 +192,6 @@ class SourceFile:
     language: str | None
     # Source disposition (review/dispositions.py): first_party unless a configured glob names it otherwise.
     disposition: str = FIRST_PARTY
-
-
-def _root_of(value: Any) -> str:
-    text = str(value or ".").replace("\\", "/").strip("/")
-    return "." if text in {"", "."} else str(PurePosixPath(text))
-
-
-def _under(path: str, root: str) -> bool:
-    return root == "." or path == root or path.startswith(root + "/")
 
 
 def _by_root(items: Iterable[Any]) -> dict[str, Any]:
@@ -224,7 +212,7 @@ def _by_path(sources: Iterable[SourceFile]) -> dict[str, SourceFile]:
 
 
 def _roots_of(path: str) -> Iterator[str]:
-    """Every root that ``_under`` accepts for the path, the longest first."""
+    """Every root that ``under`` accepts for the path, the longest first."""
     yield path
     end = path.rfind("/")
     while end >= 0:
@@ -236,8 +224,8 @@ def _roots_of(path: str) -> Iterator[str]:
 
 
 def _longest(path: str | None, by_root: Mapping[str, Any]) -> Any | None:
+    """What ``component_roots.longest_root`` finds, without going through all items for each path."""
     return None if path is None else next((by_root[root] for root in _roots_of(path) if root in by_root), None)
-
 
 @dataclass(frozen=True, slots=True)
 class AcceptedScope:
@@ -262,6 +250,9 @@ class AcceptedScope:
     selection: IndexSelection | None = None
     excluded_shards: tuple[Mapping[str, Any], ...] = ()
     _manifest: Mapping[str, Any] | None = field(default=None, repr=False)
+    # Accepted component owners of a path, most exposed first, as security tagging decided them with the
+    # project source lists. ``None``: the review has no such decision and the folder alone names the owner.
+    file_owners: Callable[[str], tuple[Component, ...]] | None = field(default=None, repr=False, compare=False)
     # Lookups by path, built on first use: a review asks for the place of every lead and file many times.
     _places: dict[str, Mapping[str, Any]] = field(default_factory=dict, init=False, repr=False, compare=False)
 
@@ -294,8 +285,41 @@ class AcceptedScope:
             found = self._places[name] = build()
         return found
 
-    def component_for(self, path: str | None) -> Component | None:
+    def folder_component_for(self, path: str | None) -> Component | None:
         return _longest(path, self._place("components", lambda: _by_root(self.components)))
+
+    def components_for(self, path: str | None) -> tuple[Component, ...]:
+        """Every component that owns ``path``, most exposed first; the folder's component when nothing else does."""
+        folder = self.folder_component_for(path)
+        return owners_or_folder(path, () if folder is None else (folder,), self.file_owners)
+    def component_for(self, path: str | None) -> Component | None:
+        """The one component a unit or package for ``path`` is filed under: the first of ``components_for``."""
+        return next(iter(self.components_for(path)), None)
+
+    def owns(self, component_id: str, path: str | None) -> bool:
+        """Whether a producer may name ``component_id`` for ``path``: one of its owners or its folder's component."""
+        folder = self.folder_component_for(path)
+        return (folder is not None and folder.component_id == component_id) or any(
+            item.component_id == component_id for item in self.components_for(path))
+
+    def review_components(self, component_id: str, path: str | None) -> tuple[str, ...]:
+        """Component ids to file evidence of ``component_id`` on ``path`` under.
+
+        A file of several components is reviewed once, under the first owner, so evidence that another owner
+        holds on it is filed there too.
+        """
+        owners = [item.component_id for item in self.components_for(path)]
+        return tuple(dict.fromkeys((component_id, owners[0]))) if component_id in owners else (component_id,)
+
+    def shared_owners(self, component_id: str, paths: Iterable[str]) -> tuple[Component, ...]:
+        """The other owners of ``paths``, most exposed first and bounded, for the reviewer's context."""
+        ranks: dict[Component, int] = {}
+        for path in paths:
+            for rank, item in enumerate(self.components_for(path)):
+                if item.component_id != component_id:
+                    ranks[item] = min(rank, ranks.get(item, rank))
+        return tuple(sorted(ranks, key=lambda item: (ranks[item], item.component_id, item.identity)))[
+            :MAX_SHARED_OWNERS]
 
     def build_unit_for(self, path: str | None) -> BuildUnit | None:
         return _longest(path, _by_root(self.build_units))
@@ -303,7 +327,7 @@ class AcceptedScope:
     def build_unit_ids_for(self, path: str | None) -> frozenset[str]:
         """Every build unit whose root contains the path; two build units can share one root (``.``)."""
         return frozenset() if path is None else frozenset(
-            item.build_unit_id for item in self.build_units if _under(path, item.root))
+            item.build_unit_id for item in self.build_units if under(path, item.root))
 
     def source_for(self, path: str | None) -> SourceFile | None:
         return self._place("sources", lambda: _by_path(self.source_files)).get(path)
@@ -563,7 +587,7 @@ def accept_manifest(run_root: Path, *, manifest_path: Path | None = None,
             producers_list = [by_name[item.producer] for item in producers_list]
     producers = tuple(producers_list)
 
-    components = sorted({Component(str(row["native_id"]), _root_of(row["payload"].get("root")), row["identity"])
+    components = sorted({Component(str(row["native_id"]), root_of(row["payload"].get("root")), row["identity"])
                          for row in store.entities(by_name["catalog_components"].shards, kinds=("component",))},
                         key=lambda item: (item.component_id, item.identity))
     units: dict[str, BuildUnit] = {}
@@ -572,7 +596,7 @@ def accept_manifest(run_root: Path, *, manifest_path: Path | None = None,
         if not isinstance(unit_id, str) or not unit_id:
             continue
         languages = row["payload"].get("languages") or ()
-        candidate = BuildUnit(unit_id, _root_of(row["payload"].get("root")), row["identity"],
+        candidate = BuildUnit(unit_id, root_of(row["payload"].get("root")), row["identity"],
                               tuple(sorted(str(item) for item in languages)))
         if unit_id in units and units[unit_id] != candidate:
             raise IntegrityError(f"accepted build catalog declares build unit {unit_id} twice")

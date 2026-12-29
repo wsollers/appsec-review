@@ -18,8 +18,8 @@ _ASVS_COMMIT = "5cf9b032440be53ce345ab3c130fda46ba1ce7a2"
 _UNKNOWN = (
     "Missing, truncated, redacted, ambiguous, declaration-only or non-resolving evidence cannot "
     "establish a decisive outcome.",
-    "Unresolved prerequisites, effective controls or materially relevant alternate paths require "
-    "cannot_verify, not an assumption of compliance or a failure inferred from absence.",
+    "An unresolved prerequisite, effective control or alternate path requires cannot_verify only if it could "
+    "change the answer: name it and what depends on it. Never assume compliance or infer a failure from absence.",
 )
 _C_LIMITS = (
     "Recognition is lexical over the complete function: a call is a name followed by a parenthesis, "
@@ -52,6 +52,36 @@ _SESSION_QUESTIONS = (
     "After termination or reset, can the old state or buffer still be reached by the same or another "
     "connection?",
     "Is a timeout or lifetime bound enforced by code, by documentation only, or not at all?",
+)
+_SIGN_IN_PREREQUISITES = (
+    "Resolve which credential, ticket or token the function handles, who issued it and which party can choose it.",
+    "Resolve where that credential is verified and whether the result decides what happens next.",
+    "Resolve whether the code runs in the client, which its user controls, or in a trusted backend service.",
+)
+_REQUEST_PREREQUISITES = (
+    "Resolve where the message or request comes from and which of its values the sender can choose.",
+    "Resolve how the function knows who the sender is: from the authenticated connection, or from the message.",
+    "Resolve the checks that dominate the change: in this function, in the functions it calls and in its callers.",
+    "Resolve whether the function runs in the trusted service or in the client, which its user controls.",
+)
+_REQUEST_LIMITS = (
+    "A function is recognised by a parameter that says who sent a message, by the names around it and by a call that "
+    "changes something. A handler that gets its sender from a global or a member is not recognised.",
+    "Which rights the operation needs is a decision of the product; only what the source shows about it counts.",
+)
+_LOGIN_LIMITS = (
+    "A function is recognised by its name and by the names it uses. A check with neutral names, or one that a "
+    "platform service makes, is not recognised.",
+)
+_CRYPTO_PREREQUISITES = (
+    "Resolve what the operation protects and against whom. An operation that protects nothing is no failure.",
+    "Resolve where the key, the nonce, the salt or the random value comes from, and who can know or choose it.",
+    "Resolve which algorithm, mode and parameters are really selected, including a value that a caller passes.",
+)
+_CRYPTO_LIMITS = (
+    "Calls are recognised by the names of widely used libraries and system interfaces. The implementation of the "
+    "library, its build options and its version are not shown.",
+    "Text that looks like a secret is hidden in the source shown, so a hidden value does not tell whether it is fixed.",
 )
 _LOG_PREREQUISITES = (
     "Resolve what the function writes, to which stream or facility, and which values of the message "
@@ -103,8 +133,8 @@ C_PROCEDURE_FIELDS: tuple[Mapping[str, Any], ...] = (
         c.COMMAND_SINK,
         invariant="The named function's operating-system command call cannot carry client-influenced text "
                   "into command structure.",
-        subject_scope="One complete function containing popen/system/exec*-family or posix_spawn calls; not "
-                      "every process launch in the component.",
+        subject_scope="One complete function containing popen/system/exec*-family, posix_spawn or Windows "
+                      "CreateProcess/ShellExecute/WinExec calls; not every process launch in the component.",
         prerequisites=_INPUT_PREREQUISITES,
         questions=_INPUT_QUESTIONS + (
             "Is the command built from a literal and an exec*-style argument vector, or by formatting client "
@@ -300,6 +330,51 @@ C_PROCEDURE_FIELDS: tuple[Mapping[str, Any], ...] = (
                        "The operation and the missing check are both cited."),
     ),
     _procedure(
+        "V7.2.1",
+        "Verify that the application performs all session token verification using a trusted, backend service.",
+        c.SIGN_IN,
+        invariant="The token or credential the named function checks is verified by a trusted backend "
+                  "service.",
+        subject_scope="One complete function that checks a token, ticket or credential or admits a connection by "
+                      "one.",
+        prerequisites=_SIGN_IN_PREREQUISITES,
+        questions=(
+            "Is the token's validity decided by a trusted backend service, or by code its holder controls?",
+            "Does the function check the value itself, or only that some value is present?",
+            "Can a missing, malformed or rejected token still reach the authenticated path?",
+        ),
+        support="A trusted backend service verifies the token before the authenticated path is taken.",
+        contradiction="A resolved path accepts a token on a client-side or presence-only check, or goes on after "
+                      "verification failed.",
+        satisfied=("Cited source shows the verification by a trusted backend service and its result deciding the "
+                   "path.",
+                   "Material paths that skip the verification are resolved."),
+        not_satisfied=("Cited source shows an authenticated path taken without that verification.",
+                       "The missing or untrusted check and the path are both cited."),
+    ),
+    _procedure(
+        "V7.2.4",
+        "Verify that the application generates a new session token on user authentication, including "
+        "re-authentication, and terminates the current session token.",
+        c.SIGN_IN,
+        invariant="The named sign-in ends with a new session token and the previous one no longer works.",
+        subject_scope="One complete function that signs a user in, requests a login ticket or token, or takes over "
+                      "the session token of a login answer.",
+        prerequisites=_SIGN_IN_PREREQUISITES,
+        questions=(
+            "Is a new session token generated or received on every sign-in and re-authentication?",
+            "Is the previous session token terminated where it is accepted, not only replaced in memory?",
+            "Can a caller choose or keep the session token across the sign-in?",
+        ),
+        support="Every sign-in yields a new session token and the previous one is terminated.",
+        contradiction="A resolved sign-in keeps the existing session token, or leaves the previous one usable.",
+        satisfied=("Cited source shows the new token and the termination of the previous one on the named path.",
+                   "Material re-authentication paths are resolved."),
+        not_satisfied=("Cited source shows a sign-in that keeps the session token or leaves the previous one "
+                       "usable.",
+                       "The sign-in and the kept or surviving token are both cited."),
+    ),
+    _procedure(
         "V7.2.2",
         "Verify that the application uses either self-contained or reference tokens that are dynamically "
         "generated for session management, i.e. not using static API secrets and keys.",
@@ -439,6 +514,28 @@ C_PROCEDURE_FIELDS: tuple[Mapping[str, Any], ...] = (
                        "The value's provenance and the write are both cited."),
     ),
     _procedure(
+        "V16.3.1",
+        "Verify that all authentication operations are logged, including successful and unsuccessful attempts. "
+        "Additional metadata, such as the type of authentication or factors used, should also be collected.",
+        c.SIGN_IN,
+        invariant="The named authentication operation is logged whether it succeeds or fails.",
+        subject_scope="One complete function that signs a user in, admits a connection or checks a credential; not "
+                      "the log itself.",
+        prerequisites=_SIGN_IN_PREREQUISITES + (
+            "Resolve whether the function, its callers or its completion handler writes the log entry.",),
+        questions=(
+            "Is a successful attempt logged, with who and by which type of authentication?",
+            "Is every failed attempt logged, including early returns, exceptions and rejected credentials?",
+            "Is the log written where the person signing in cannot suppress it?",
+        ),
+        support="Both outcomes of the named operation reach a resolved log write with that metadata.",
+        contradiction="A resolved success or failure path of the operation ends without any log entry.",
+        satisfied=("Cited source shows the log write for success and for each failure path.",
+                   "Material callers and completion handlers are resolved."),
+        not_satisfied=("Cited source shows an authentication outcome that no resolved code logs.",
+                       "The outcome and the path without a log write are both cited."),
+    ),
+    _procedure(
         "V16.3.4",
         "Verify that the application logs unexpected errors and security control failures such as backend TLS "
         "failures.",
@@ -513,6 +610,469 @@ C_PROCEDURE_FIELDS: tuple[Mapping[str, Any], ...] = (
         not_satisfied=("Cited source shows a fail-open continuation or a leaked/corrupted resource on a resolved "
                        "error path.",
                        "The error exit and the continuation are both cited."),
+    ),
+    _procedure(
+        "V1.2.4",
+        "Verify that data selection or database queries (e.g., SQL, HQL, NoSQL, Cypher) use parameterized "
+        "queries, ORMs, entity frameworks, or are otherwise protected from SQL Injection and other database "
+        "injection attacks. This is also relevant when writing stored procedures.",
+        c.SQL_SINK,
+        invariant="Each SQL text that the named function executes or prepares has a structure that no externally "
+                  "influenced value can change.",
+        subject_scope="One complete function with calls that execute or prepare an SQL text which is not visibly "
+                      "constant. Calls with a constant text and the execution of an already prepared statement are "
+                      "not listed.",
+        prerequisites=_INPUT_PREREQUISITES + (
+            "Resolve how the query argument of each named call is built in this function: constant text, "
+            "concatenation, a format call, a stream, or a value that the caller or another function supplies. "
+            "query_lines, where given, are lines that declare, assign or extend a variable of that argument; they "
+            "are a reading aid and can be incomplete.",
+            "Resolve what a helper does with its arguments: whether it binds them or inserts them into the text.",
+        ),
+        questions=_INPUT_QUESTIONS + (
+            "Does any value reach the text by concatenation, a format call or a stream, or do all values go "
+            "through placeholders and bound parameters?",
+            "If a table, column or sort name is variable, does it come from a fixed allowlist?",
+            "If a value is escaped instead of bound, does the escaping fit the connection's character set and is "
+            "the value inside quotes?",
+        ),
+        support="The text is made only of constants, allowlisted names and values whose type cannot carry SQL, and "
+                "every other value is bound or correctly escaped, on every path to the call.",
+        contradiction="A resolved path puts externally influenced text into the SQL text without binding, an "
+                      "allowlist or fitting escaping.",
+        satisfied=("Cited construction shows the complete text of each named call and that no external value is "
+                   "part of its structure.",
+                   "Material callers and helpers that supply or change the text are resolved."),
+        not_satisfied=("Cited source traces a concrete externally influenced value into the SQL text of a named "
+                       "call.",
+                       "The resolved path has no effective binding, allowlist or escaping; concatenation alone is "
+                       "insufficient."),
+        cannot_verify=("A text that comes from an unresolved caller, helper, member or macro cannot establish "
+                       "separation or injection.",),
+        static_limits=("SQL calls are recognised by client function name, by database method name, or by an object "
+                       "or namespace whose name says database. Other wrappers, and statement objects that take "
+                       "the text in a constructor, are not recognised.",),
+    ),
+    _procedure(
+        "V8.2.1",
+        "Verify that the application ensures that function-level access is restricted to consumers with explicit "
+        "permissions.",
+        c.REMOTE_REQUEST,
+        invariant="The named function carries out its operation only for a sender who is allowed to use it.",
+        subject_scope="One complete function that carries out an operation for a remote sender.",
+        prerequisites=_REQUEST_PREREQUISITES,
+        questions=(
+            "Is the operation meant for every signed-in sender, or only for some role, state or relation?",
+            "Is that right decided from state the service holds, before the operation has an effect?",
+            "Can a sender reach the operation without that right, for example before sign-in or in another state?",
+        ),
+        support="A check on state the service holds decides whether this sender may use the operation, before any "
+                "effect.",
+        contradiction="A resolved path carries out a restricted operation for a sender whose right to it is not "
+                      "checked.",
+        satisfied=("Cited source shows the check, what it is based on, and that it dominates the operation's effect.",
+                   "The source shows which senders are allowed, or that the operation is open to every sender."),
+        not_satisfied=("Cited source shows that the operation is restricted and that a sender without the right "
+                       "reaches its effect.",
+                       "The callers and called functions that could hold the check are resolved."),
+        static_limits=_REQUEST_LIMITS,
+    ),
+    _procedure(
+        "V8.2.2",
+        "Verify that the application ensures that data-specific access is restricted to consumers with explicit "
+        "permissions to specific data items to mitigate insecure direct object reference (IDOR) and broken object "
+        "level authorization (BOLA).",
+        c.REMOTE_REQUEST,
+        invariant="The named function acts on an object that the sender names only if the sender has a right to that "
+                  "object.",
+        subject_scope="One complete function that acts, for a remote sender, on an object that the sender names by an "
+                      "identifier, handle or index.",
+        prerequisites=_REQUEST_PREREQUISITES,
+        questions=(
+            "Which object does the sender's identifier select, and whose objects can it select?",
+            "Is the object looked up among the sender's own objects, or is its owner or access right compared with "
+            "the sender before it is used?",
+            "Can another sender's object be read, changed, moved or destroyed with a chosen identifier?",
+        ),
+        support="The selected object is tied to the sender by its lookup or by an ownership or access check before "
+                "it is used.",
+        contradiction="A resolved path uses an object that the sender selected without tying it to the sender.",
+        satisfied=("Cited source shows the lookup or check that ties the object to the sender and dominates its use.",
+                   "Every identifier of the message that the function uses is covered."),
+        not_satisfied=("Cited source shows the sender's identifier selecting an object that is used without such a "
+                       "lookup or check.",
+                       "The callers and called functions that could hold the check are resolved, and the object can "
+                       "belong to somebody else."),
+        cannot_verify=("If the lookup is in a function that is not shown, whether it is limited to the sender's own "
+                       "objects is unknown.",),
+        static_limits=_REQUEST_LIMITS,
+    ),
+    _procedure(
+        "V8.3.1",
+        "Verify that the application enforces authorization rules at a trusted service layer and doesn't rely on "
+        "controls that an untrusted consumer could manipulate, such as client-side JavaScript.",
+        c.REMOTE_REQUEST,
+        invariant="The named function does not rely on a value that the sender claims where the service must decide.",
+        subject_scope="One complete function that acts, for a remote sender, on a claimed value such as an amount, a "
+                      "price, a position, an owner or a role.",
+        prerequisites=_REQUEST_PREREQUISITES,
+        questions=(
+            "Which values of the message decide what the sender gets, pays, reaches or may do?",
+            "Does the service compute or check each of them from its own state, or does it take the sender's word?",
+            "Is there a check that exists only in the client that sends the message?",
+        ),
+        support="The service computes or checks the claimed value from its own state before it has an effect.",
+        contradiction="A resolved path lets a value that the sender claims decide a right, a cost or a result without "
+                      "a check by the service.",
+        satisfied=("Cited source shows the service's own check or computation, and that it dominates the effect.",
+                   "Every claimed value that has an effect is covered."),
+        not_satisfied=("Cited source shows the claimed value reaching its effect without a check by the service.",
+                       "The callers and called functions that could hold the check are resolved."),
+        static_limits=_REQUEST_LIMITS,
+    ),
+    _procedure(
+        "V6.3.1",
+        "Verify that controls to prevent attacks such as credential stuffing and password brute force are "
+        "implemented according to the application's security documentation.",
+        c.LOGIN_CHECK,
+        invariant="Somebody who tries many passwords or codes at the named check is slowed down or stopped.",
+        subject_scope="One complete function that decides whether a password, a passcode or a one-time code is right.",
+        prerequisites=_SIGN_IN_PREREQUISITES,
+        questions=(
+            "Can a remote party reach this check again and again with other values?",
+            "Which code counts failed tries for the account or the sender, and what happens at the limit?",
+            "Can the counter be avoided, for example with a new connection or another account name?",
+        ),
+        support="Failed tries are counted by the service and a limit, a delay or a lock applies before the next check.",
+        contradiction="A resolved path lets a remote party repeat the check without a limit.",
+        satisfied=("Cited source shows the count of failed tries and the limit that dominates the check.",
+                   "The paths that reach the check are resolved."),
+        not_satisfied=("Cited source shows that a remote party can repeat the check.",
+                       "The callers and called functions that could hold the limit are resolved and have none."),
+        cannot_verify=("If the limit could be in a caller or in a service that is not shown, it is unknown.",),
+        static_limits=_LOGIN_LIMITS,
+    ),
+    _procedure(
+        "V6.3.2",
+        "Verify that default user accounts (e.g., \"root\", \"admin\", or \"sa\") are not present in the "
+        "application or are disabled.",
+        c.LOGIN_CHECK,
+        invariant="The named sign-in accepts no account that is built into the program.",
+        subject_scope="One complete function of a sign-in that uses a fixed, well-known user name.",
+        prerequisites=_SIGN_IN_PREREQUISITES,
+        questions=(
+            "Is the fixed name used to sign in, or only to refuse, display or describe an account?",
+            "Is it accepted with a fixed or an empty password, or without any check?",
+            "Is this code part of the reviewed builds, and which setting enables it?",
+        ),
+        support="The fixed name gives no access: it is refused, disabled or only a label.",
+        contradiction="A resolved path signs somebody in under the built-in account.",
+        satisfied=("Cited source shows that the fixed name cannot be used to sign in.",),
+        not_satisfied=("Cited source shows the sign-in with the built-in account and what enables it.",),
+        static_limits=_LOGIN_LIMITS,
+    ),
+    _procedure(
+        "V6.3.4",
+        "Verify that, if the application includes multiple authentication pathways, there are no undocumented"
+        " pathways and that security controls and authentication strength are enforced consistently.",
+        c.LOGIN_CHECK,
+        invariant="No path of the named sign-in admits somebody with less proof than the normal path asks for.",
+        subject_scope="One complete function that signs somebody in and names a way around the normal check, such as a "
+                      "guest, offline, debug or fake sign-in.",
+        prerequisites=_SIGN_IN_PREREQUISITES,
+        questions=(
+            "What selects the other path: a build option, a setting, a command line or something the remote party sends?",
+            "Which proof of identity does the normal path need that the other one does not?",
+            "Can the other path be reached in the reviewed builds, and what may somebody do who used it?",
+        ),
+        support="The other path needs the same proof, or it cannot be reached in the reviewed builds, or it gives no "
+                "more than an unknown user has.",
+        contradiction="A resolved path signs somebody in with less proof than the normal path needs.",
+        satisfied=("Cited source shows what each path needs and that the weaker one cannot be reached or gives nothing.",),
+        not_satisfied=("Cited source shows the weaker path, what selects it, and that it can be reached.",
+                       "What the path gives to the user is cited."),
+        cannot_verify=("If a setting or a build option that is not shown selects the path, whether it can be reached is "
+                       "unknown.",),
+        static_limits=_LOGIN_LIMITS,
+    ),
+    _procedure(
+        "V6.8.1",
+        "Verify that, if the application supports multiple identity providers (IdPs), the user's identity "
+        "cannot be spoofed via another supported identity provider (eg. by using the same user identifier). "
+        "The standard mitigation would be for the application to register and identify the user using a "
+        "combination of the IdP ID (serving as a namespace) and the user's ID in the IdP.",
+        c.LOGIN_CHECK,
+        invariant="Users of two identity providers with the same user id are never taken for the same user.",
+        subject_scope="One complete function that names, looks up or signs in a user by a user id and an identity "
+                      "provider or platform.",
+        prerequisites=_SIGN_IN_PREREQUISITES,
+        questions=(
+            "Is the user looked up by provider and user id together, or by the user id alone?",
+            "Who chooses the provider value: the sender, or the service that checked the proof of identity?",
+            "Does the check of the proof use the same provider value as the lookup?",
+        ),
+        support="Provider and user id together identify the user, and the provider is the one that vouched for the user.",
+        contradiction="A resolved path identifies the user by the user id alone or by a provider that the sender claims.",
+        satisfied=("Cited source shows the combined identity at the lookup and where the provider value comes from.",),
+        not_satisfied=("Cited source shows a lookup without the provider, or with a provider that was not checked.",
+                       "The source shows that more than one provider is supported."),
+        cannot_verify=("If the service that maps the user is not shown, how it uses the provider is unknown.",),
+        static_limits=_LOGIN_LIMITS,
+    ),
+    _procedure(
+        "V6.8.2",
+        "Verify that the presence and integrity of digital signatures on authentication assertions (for "
+        "example on JWTs or SAML assertions) are always validated, rejecting any assertions that are unsigned"
+        " or have invalid signatures.",
+        c.LOGIN_CHECK,
+        invariant="The named function trusts nothing in a ticket or token before its signature is found valid.",
+        subject_scope="One complete function that reads, decodes or checks a login ticket, an identity token or another "
+                      "signed proof of identity.",
+        prerequisites=_SIGN_IN_PREREQUISITES,
+        questions=(
+            "Is the signature or the authentication tag checked, with a key of the issuer and a fixed algorithm?",
+            "Is a value from the ticket used before that check, or although the check failed?",
+            "Is a ticket without a signature, or one that is out of date, refused?",
+        ),
+        support="The signature is checked with the issuer's key before any value of the ticket is used, and failure ends "
+                "the sign-in.",
+        contradiction="A resolved path uses values of a ticket whose signature is missing, not checked or wrong.",
+        satisfied=("Cited source shows the check and that it dominates every use of the ticket.",
+                   "The path of a failed check is cited."),
+        not_satisfied=("Cited source shows a use of the ticket without a check, or after a failed one.",
+                       "The callers and called functions that could hold the check are resolved."),
+        cannot_verify=("If a platform service that is not shown checks the ticket, the result is unknown.",),
+        static_limits=_LOGIN_LIMITS,
+    ),
+    _procedure(
+        "V11.2.1",
+        "Verify that industry-validated implementations (including libraries and hardware-accelerated "
+        "implementations) are used for cryptographic operations.",
+        c.CRYPTOGRAPHY,
+        invariant="Data that needs protection is not protected by a cipher the program made itself.",
+        subject_scope="One complete function that changes data with a cipher or an obfuscation of its own.",
+        prerequisites=_CRYPTO_PREREQUISITES,
+        questions=(
+            "Which data goes through this function, and does its secrecy or integrity matter to anybody?",
+            "Is it a known algorithm in a well-tested implementation, or one written for this program?",
+            "Does another, approved protection apply to the same data?",
+        ),
+        support="The data needs no protection, or an approved implementation protects it as well.",
+        contradiction="A resolved path relies on the home-made cipher to protect a secret or a decision.",
+        satisfied=("Cited source shows what the data is and that nothing relies on this function to protect it.",),
+        not_satisfied=("Cited source shows the home-made cipher and the secret or decision that relies on it.",),
+        cannot_verify=("If the data that goes through the function is not known, whether it needs protection is unknown.",),
+        static_limits=_CRYPTO_LIMITS,
+    ),
+    _procedure(
+        "V11.2.4",
+        "Verify that all cryptographic operations are constant-time, with no 'short-circuit' operations in "
+        "comparisons, calculations, or returns, to avoid leaking information.",
+        c.CRYPTOGRAPHY,
+        invariant="The time of the named comparison does not tell how much of a secret value was right.",
+        subject_scope="One complete function that compares a secret, a message authentication code or a signature.",
+        prerequisites=_CRYPTO_PREREQUISITES,
+        questions=(
+            "Does the comparison stop at the first difference, as memcmp and strcmp do?",
+            "Can a remote party send chosen values to it many times and measure the answer?",
+            "Is the compared value secret, and does it stay the same between tries?",
+        ),
+        support="The comparison takes the same time for every value, or its time tells nothing useful.",
+        contradiction="A comparison that stops early decides about a secret that a remote party can try repeatedly.",
+        satisfied=("Cited source shows a comparison in constant time, or why its time tells nothing.",),
+        not_satisfied=("Cited source shows the early end, the secret value and how a remote party reaches it.",),
+        static_limits=_CRYPTO_LIMITS,
+    ),
+    _procedure(
+        "V11.3.1",
+        "Verify that insecure block modes (e.g., ECB) and weak padding schemes (e.g., PKCS#1 v1.5) are not "
+        "used.",
+        c.CRYPTOGRAPHY,
+        invariant="The named function does not encrypt with the block mode ECB or the padding of PKCS#1 v1.5.",
+        subject_scope="One complete function that names the block mode ECB or the encryption padding of PKCS#1 v1.5.",
+        prerequisites=_CRYPTO_PREREQUISITES,
+        questions=(
+            "Is the mode or padding used for encryption here, or only compared, listed or refused?",
+            "Does it encrypt more than one block of data that somebody can choose or see?",
+            "Is it the building block of an approved mode, such as counter mode?",
+        ),
+        support="The weak mode or padding is not used for encryption, or is only a part of an approved mode.",
+        contradiction="A resolved path encrypts data with the weak mode or padding.",
+        satisfied=("Cited source shows the mode or padding really used and that it is approved.",),
+        not_satisfied=("Cited source shows data encrypted with the weak mode or padding, and what the data is.",),
+        static_limits=_CRYPTO_LIMITS,
+    ),
+    _procedure(
+        "V11.3.2",
+        "Verify that only approved ciphers and modes such as AES with GCM are used.",
+        c.CRYPTOGRAPHY,
+        invariant="The named function encrypts with an approved cipher and mode, a secret key and a nonce that is never "
+                  "used twice.",
+        subject_scope="One complete function that encrypts data with a library or system interface.",
+        prerequisites=_CRYPTO_PREREQUISITES,
+        questions=(
+            "Which cipher, mode and key length are used, and who selects them?",
+            "Is the key fixed in the program or the same for everybody?",
+            "Is the nonce or initialization vector new for each message under the same key?",
+        ),
+        support="The cipher and mode are approved, the key is not fixed in the program and the nonce does not repeat.",
+        contradiction="A resolved path encrypts with a weak cipher, a fixed key or a repeated nonce.",
+        satisfied=("Cited source shows the cipher and mode, where the key comes from and how the nonce is made.",),
+        not_satisfied=("Cited source shows the weak cipher, the fixed key or the repeated nonce at the named call.",),
+        cannot_verify=("If a caller selects the cipher or gives the key or nonce and is not shown, they are unknown.",),
+        static_limits=_CRYPTO_LIMITS,
+    ),
+    _procedure(
+        "V11.3.3",
+        "Verify that encrypted data is protected against unauthorized modification preferably by using an "
+        "approved authenticated encryption method or by combining an approved encryption method with an "
+        "approved MAC algorithm.",
+        c.CRYPTOGRAPHY,
+        invariant="The named function gives out decrypted data only after it is known to be unchanged.",
+        subject_scope="One complete function that decrypts data with a library or system interface.",
+        prerequisites=_CRYPTO_PREREQUISITES,
+        questions=(
+            "Is the data authenticated, by the mode itself or by a message authentication code or signature?",
+            "Is that check made before the decrypted data is used, and does a failure stop its use?",
+            "Can somebody else change the encrypted data between its writer and this function?",
+        ),
+        support="The authentication is checked before the data is used, and a failure is an error for the caller.",
+        contradiction="A resolved path uses decrypted data that was not authenticated or whose check failed.",
+        satisfied=("Cited source shows the authentication check and what happens when it fails.",),
+        not_satisfied=("Cited source shows decrypted data that is used without the check or after its failure.",
+                       "The source shows that somebody else can change the encrypted data."),
+        cannot_verify=("If a caller could authenticate the data and is not shown, the protection is unknown.",),
+        static_limits=_CRYPTO_LIMITS,
+    ),
+    _procedure(
+        "V11.4.1",
+        "Verify that only approved hash functions are used for general cryptographic use cases, including "
+        "digital signatures, HMAC, KDF, and random bit generation. Disallowed hash functions, such as MD5, "
+        "must not be used for any cryptographic purpose.",
+        c.CRYPTOGRAPHY,
+        invariant="The named function protects a value with an approved hash function.",
+        subject_scope="One complete function that hashes with a key, or hashes a secret, a token or data to be signed.",
+        prerequisites=_CRYPTO_PREREQUISITES,
+        questions=(
+            "Which hash function is used, and who selects it?",
+            "Does something rely on it: a signature, a message authentication code, a key or a token?",
+            "If a key is mixed in, is it done as an approved HMAC, and where does the key come from?",
+        ),
+        support="An approved hash function is used, or nothing relies on the hash for protection.",
+        contradiction="A resolved path relies on MD5, SHA-1 or a hash of its own to protect something.",
+        satisfied=("Cited source shows the hash function used and what relies on it.",),
+        not_satisfied=("Cited source shows the disallowed hash function and the protection that relies on it.",),
+        static_limits=_CRYPTO_LIMITS,
+    ),
+    _procedure(
+        "V11.4.2",
+        "Verify that passwords are stored using an approved, computationally intensive, key derivation "
+        "function (also known as a \"password hashing function\"), with parameter settings configured based on "
+        "current guidance. The settings should balance security and performance to make brute-force attacks "
+        "sufficiently challenging for the required level of security.",
+        c.CRYPTOGRAPHY,
+        invariant="A stored password is hashed so slowly that guessing it is not practical.",
+        subject_scope="One complete function that hashes a password.",
+        prerequisites=_CRYPTO_PREREQUISITES,
+        questions=(
+            "Is the result stored or compared with a stored value, or is it used for something else?",
+            "Is the function a password hash such as Argon2, scrypt, bcrypt or PBKDF2, with which work factor?",
+            "Is there a salt of its own for each password?",
+        ),
+        support="A password hash with a sufficient work factor and a salt for each password is used.",
+        contradiction="A resolved path stores or checks a password with a fast hash, or without a salt.",
+        satisfied=("Cited source shows the password hash, its work factor and the salt.",),
+        not_satisfied=("Cited source shows the fast or unsalted hash and that its result is stored or checked.",),
+        static_limits=_CRYPTO_LIMITS,
+    ),
+    _procedure(
+        "V11.4.4",
+        "Verify that the application uses approved key derivation functions with key stretching parameters "
+        "when deriving secret keys from passwords. The parameters in use must balance security and "
+        "performance to prevent brute-force attacks from compromising the resulting cryptographic key.",
+        c.CRYPTOGRAPHY,
+        invariant="A key made from a password costs so much work that guessing the password is not practical.",
+        subject_scope="One complete function that derives a key from a password.",
+        prerequisites=_CRYPTO_PREREQUISITES,
+        questions=(
+            "Which derivation function, hash and number of rounds are used?",
+            "Is there a salt, and is it different for each password?",
+            "Is the password chosen by a person, or a random value that cannot be guessed?",
+        ),
+        support="An approved derivation function with a salt and enough rounds is used.",
+        contradiction="A resolved path derives a key from a password with too little work or a fixed salt.",
+        satisfied=("Cited source shows the derivation function, the rounds and the salt.",),
+        not_satisfied=("Cited source shows the weak derivation and what the key protects.",),
+        static_limits=_CRYPTO_LIMITS,
+    ),
+    _procedure(
+        "V11.5.1",
+        "Verify that all random numbers and strings which are intended to be non-guessable must be generated "
+        "using a cryptographically secure pseudo-random number generator (CSPRNG) and have at least 128 bits "
+        "of entropy. Note that UUIDs do not respect this condition.",
+        c.CRYPTOGRAPHY,
+        invariant="Nobody can guess the secret value that the named function makes.",
+        subject_scope="One complete function that makes a key, a token, a session id, a nonce, a salt or another secret "
+                      "from a random source.",
+        prerequisites=_CRYPTO_PREREQUISITES,
+        questions=(
+            "Is the source a cryptographically secure generator, or one such as rand, mt19937 or a time value?",
+            "How many random bits does the value have, and does a conversion or a small range reduce them?",
+            "Must the value be secret: what does somebody gain who guesses it?",
+        ),
+        support="The value comes from a cryptographically secure generator and has at least 128 random bits.",
+        contradiction="A resolved path uses a value from a predictable generator, or a short one, as a secret.",
+        satisfied=("Cited source shows the generator and the number of random bits.",),
+        not_satisfied=("Cited source shows the predictable or short value and what relies on it as a secret.",),
+        cannot_verify=("If the generator is behind a function that is not shown, whether it is secure is unknown.",
+                       "If the use of the value is not shown, whether it must be secret is unknown."),
+        static_limits=_CRYPTO_LIMITS,
+    ),
+    _procedure(
+        "V11.6.1",
+        "Verify that only approved cryptographic algorithms and modes of operation are used for key "
+        "generation and seeding, and digital signature generation and verification. Key generation algorithms"
+        " must not generate insecure keys vulnerable to known attacks, for example, RSA keys which are "
+        "vulnerable to Fermat factorization.",
+        c.CRYPTOGRAPHY,
+        invariant="Key pairs and digital signatures are made and checked with approved algorithms, and a wrong signature "
+                  "is refused.",
+        subject_scope="One complete function that makes a key pair, or makes or checks a digital signature.",
+        prerequisites=_CRYPTO_PREREQUISITES,
+        questions=(
+            "Which algorithm, key size or curve, hash and padding are used, and who selects them?",
+            "When a signature is checked, is every result other than valid refused, errors included?",
+            "Whose public key is used, and how is it known to be the right one?",
+        ),
+        support="The algorithm and key size are approved, and only a valid signature is accepted.",
+        contradiction="A resolved path uses a weak algorithm or key, or goes on after a signature that is not valid.",
+        satisfied=("Cited source shows the algorithm and key size, and the handling of every result of a check.",),
+        not_satisfied=("Cited source shows the weak algorithm or key, or the accepted wrong signature.",),
+        static_limits=_CRYPTO_LIMITS,
+    ),
+    _procedure(
+        "V12.3.2",
+        "Verify that TLS clients validate certificates received before communicating with a TLS server.",
+        c.CRYPTOGRAPHY,
+        invariant="The named function does not let a connection go on with a server whose certificate is not valid.",
+        subject_scope="One complete function that turns a certificate check off, replaces it or decides its result.",
+        prerequisites=(
+            "Resolve which connections the setting applies to and what is sent over them.",
+            "Resolve what enables it: a build option, a setting, a command line, or nothing.",
+            "Resolve whether another check, such as a pinned certificate, takes its place.",
+        ),
+        questions=(
+            "Is the check of the certificate chain or of the host name off, and in which reviewed builds?",
+            "If a callback decides, does it accept a certificate that the library refused?",
+            "Can somebody between the two sides use this to read or change the traffic?",
+        ),
+        support="The certificate and the host name are checked, or an equal check of its own takes their place.",
+        contradiction="A resolved path connects without the check of the certificate or of the host name.",
+        satisfied=("Cited source shows the check that applies and that its failure ends the connection.",),
+        not_satisfied=("Cited source shows the check turned off or its failure ignored, and that the path can be "
+                       "reached.",),
+        cannot_verify=("If a setting that is not shown turns the check off, its value in use is unknown.",),
+        static_limits=_CRYPTO_LIMITS[:1],
     ),
 )
 

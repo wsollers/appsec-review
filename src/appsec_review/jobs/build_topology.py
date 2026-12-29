@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 import copy
 from dataclasses import dataclass
@@ -930,6 +931,7 @@ _identity_graph1 = topology_identity
 _ready_graph1 = ready_build_units
 BUILD_TOPOLOGY_SCHEMA = "appsec-review/build-topology/2"
 BUNDLE_SCHEMA = "appsec-review/build-topology-evidence/1"
+GRAPH_BYTE_LIMIT = 16 * 1024 * 1024
 REFINEMENT_SCHEMA = "appsec-review/build-topology-refinement/1"
 ENFORCEMENT_SCHEMA = "appsec-review/native-target-enforcement/2"
 RULES = "source-scoped-topology/4"
@@ -1325,6 +1327,82 @@ def index_nodes_by_id(nodes: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
 
 
 def _compile_build_topology_from_bundle(bundle, *, source_fingerprint, environment=None):
+    graph = _bound_graph_evidence(_compile_complete_graph(
+        bundle, source_fingerprint=source_fingerprint, environment=environment))
+    validate_build_topology(graph)
+    return graph
+
+
+# A later build job reads these from the accepted graph; relations also name their facts.
+_RETAINED_PREDICATES = frozenset({
+    "project_descriptor", "TargetFramework", "TargetFrameworks", "TargetFrameworkVersion",
+    "RuntimeIdentifier", "RuntimeIdentifiers", "ProjectReference", "PackageReference"})
+_MANAGED_PROJECT_SUFFIXES = frozenset({".csproj", ".vbproj", ".fsproj"})
+
+
+def _bound_graph_evidence(complete):
+    """Fit the published graph in its byte bound by omitting whole groups of repeated evidence.
+
+    The evidence bundle keeps every declaration, so a complete graph is always reproducible. A graph
+    that already fits is unchanged. Otherwise every fact of the predicate with the most bytes goes,
+    with its bindings, until the graph fits, and a named non-blocking gap counts what was omitted.
+    """
+    graph = {**complete, "topology_id": "0" * 64}
+    size = len(canonical_json(graph))
+    if size <= GRAPH_BYTE_LIMIT:
+        graph["topology_id"] = topology_identity(graph)
+        return graph
+    retained = {fact_id for relation in graph["relations"] for fact_id in relation["fact_ids"]}
+    predicates = {}
+    fact_groups, group_bytes = Counter(), Counter()
+    for fact in graph["facts"]:
+        if (fact["fact_id"] in retained or fact["predicate"] in _RETAINED_PREDICATES
+                or PurePosixPath(fact["path"]).suffix.lower() in _MANAGED_PROJECT_SUFFIXES):
+            retained.add(fact["fact_id"])
+            continue
+        predicates[fact["fact_id"]] = fact["predicate"]
+        fact_groups[fact["predicate"]] += 1
+        group_bytes[fact["predicate"]] += len(canonical_json(fact))
+    retained_binding_bytes = 0
+    for binding in graph["bindings"]:
+        predicate = predicates.get(binding["fact_id"])
+        if predicate is None:
+            retained_binding_bytes += len(canonical_json(binding))
+        else:
+            group_bytes[predicate] += len(canonical_json(binding))
+
+    def gap(omitted, omitted_bindings, units):
+        counts = ", ".join(f"{name}={fact_groups[name]}" for name in sorted(omitted))
+        return {"code": "graph_evidence_reduced", "build_unit_ids": units, "blocking": False,
+                "reason": f"graph byte bound omitted {sum(fact_groups[name] for name in omitted)} facts and "
+                          f"{omitted_bindings} bindings; the evidence bundle retains their "
+                          f"declarations; omitted facts by predicate: {counts or 'none'}",
+                "evidence": []}
+
+    # The reserved gap names every group and unit, so the emitted one never needs more room.
+    size += len(canonical_json(gap(set(fact_groups), len(graph["bindings"]),
+                                   sorted(node["build_unit_id"] for node in graph["nodes"]))))
+    omitted = set()
+    for predicate, group_size in sorted(group_bytes.items(), key=lambda item: (-item[1], item[0])):
+        if size <= GRAPH_BYTE_LIMIT:
+            break
+        omitted.add(predicate)
+        size -= group_size
+    drop_bindings = size > GRAPH_BYTE_LIMIT and size - retained_binding_bytes <= GRAPH_BYTE_LIMIT
+    facts = [fact for fact in graph["facts"] if predicates.get(fact["fact_id"]) not in omitted]
+    kept, affected = [], set()
+    for binding in graph["bindings"]:
+        if drop_bindings or predicates.get(binding["fact_id"]) in omitted:
+            affected.add(binding["build_unit_id"])
+        else:
+            kept.append(binding)
+    graph.update(facts=facts, bindings=kept, coverage_gaps=[
+        *graph["coverage_gaps"], gap(omitted, len(graph["bindings"]) - len(kept), sorted(affected))])
+    graph["topology_id"] = topology_identity(graph)
+    return graph
+
+
+def _compile_complete_graph(bundle, *, source_fingerprint, environment=None):
     sources = bundle_units(bundle)
     legacy_inputs = [{**unit, "recipe": None} for unit in sources]
     windows, refusals = windows_selections(sources, parse_windows_msvc((environment or {}).get("windows_msvc")))
@@ -1463,8 +1541,6 @@ def _compile_build_topology_from_bundle(bundle, *, source_fingerprint, environme
              "coverage_gaps": legacy["coverage_gaps"], "facts": _ordered(facts),
              "bindings": _ordered(bindings), "declarations": _ordered(declarations),
              "relations": _ordered(relations)}
-    graph["topology_id"] = topology_identity(graph)
-    validate_build_topology(graph)
     return graph
 
 
@@ -1487,7 +1563,7 @@ def topology_identity(graph):
 def validate_build_topology(graph):
     if graph.get("schema") == "appsec-review/build-topology/1":
         return _validate_graph1(graph)
-    if len(canonical_json(graph)) > 16 * 1024 * 1024:
+    if len(canonical_json(graph)) > GRAPH_BYTE_LIMIT:
         raise ValueError("graph/2 exceeds its 16 MiB byte bound")
     keys = {"schema", "source_fingerprint", "bundle_identity", "rules", "topology_id", "nodes",
             "edges", "external_requirements", "coverage_gaps", "facts", "bindings",
@@ -1515,7 +1591,7 @@ def validate_build_topology(graph):
                 or binding["binding_id"] != _digest({
                     key: value for key, value in binding.items() if key != "binding_id"})):
             raise ValueError("unresolved source fact binding")
-    if len(canonical_json(graph)) > 16 * 1024 * 1024:
+    if len(canonical_json(graph)) > GRAPH_BYTE_LIMIT:
         raise ValueError("graph exceeds its byte budget")
 
 
@@ -1685,7 +1761,19 @@ def _node_requested_operations(unit, commands, facts):
     return native, sorted(reasons)
 
 
-def _selected_operations(unit, graph, recipe, selected, *, unit_bindings=None, unit_facts=None):
+def _published_fact_ids(identities, published):
+    """Split sorted fact identities into those the bounded graph retains and a record of the rest."""
+    if published is None:
+        return identities, None
+    omitted = [identity for identity in identities if identity not in published]
+    if not omitted:
+        return identities, None
+    return ([identity for identity in identities if identity in published],
+            {"count": len(omitted), "sha256": _digest(omitted)})
+
+
+def _selected_operations(unit, graph, recipe, selected, *, unit_bindings=None, unit_facts=None,
+                         published=None):
     uid = unit["build_unit_id"]
     if unit_bindings is None:
         unit_bindings = [binding for binding in graph["bindings"] if binding["build_unit_id"] == uid]
@@ -1888,9 +1976,17 @@ def _selected_operations(unit, graph, recipe, selected, *, unit_bindings=None, u
     if unit["family"] == "go" and recipe and recipe["environment"].get("CGO_ENABLED") == "1":
         kinds.add("native_link")
     operations = []
+    basis, basis_omitted = _published_fact_ids(sorted(fact_ids), published)
+    published_members = []
+    for member in selected_members:
+        member_ids, member_omitted = _published_fact_ids(member["fact_ids"], published)
+        published_members.append(member if member_omitted is None else {
+            **member, "fact_ids": member_ids, "fact_ids_omitted": member_omitted})
+    selected_members = published_members
     for kind in sorted(kinds):
         operation = {"build_unit_id": uid, "kind": kind, "requested": bool(commands),
-                     "basis": sorted(fact_ids), "selected_members": selected_members,
+                     "basis": basis, **({"basis_omitted": basis_omitted} if basis_omitted else {}),
+                     "selected_members": selected_members,
                      "property_overrides": property_overrides,
                      "selected_modules": sorted(gradle_modules),
                      "reasons": sorted(set(reasons))}
@@ -1930,7 +2026,7 @@ def _compiler_axes(target):
 
 
 def _native_enforcement(unit, graph, recipe, selection, operation, facts, profiles, policy, windows=None,
-                        *, facts_by_path=None, fact_order=None):
+                        *, facts_by_path=None, fact_order=None, published=None):
     facts = [fact for fact in facts if not fact["predicate"].startswith(("container:", "unity:"))
              and not (fact["predicate"] == "coverage_gap"
                       and fact["value"] == "unity_platform_plugin_semantics_partial")]
@@ -2011,7 +2107,10 @@ def _native_enforcement(unit, graph, recipe, selection, operation, facts, profil
                     continue
                 unresolved.append("unsupported_effective_compiler_option")
                 index += 1
-    closure["fact_ids"] = sorted(fact["fact_id"] for fact in facts)
+    closure["fact_ids"], closure_omitted = _published_fact_ids(
+        sorted(fact["fact_id"] for fact in facts), published)
+    if closure_omitted is not None:
+        closure["fact_ids_omitted"] = closure_omitted
     for fact in facts:
         if fact["path"] not in effective_paths:
             continue
@@ -2173,7 +2272,7 @@ def _native_enforcement(unit, graph, recipe, selection, operation, facts, profil
              "proof_kind": kind, "status": "incompatible" if incompatible else
              "unknown" if unresolved else "proven", "proven_axes": axes,
              "unresolved_inputs": sorted(set(unresolved)), "scope_rule": RULES,
-             "source_evidence_refs": sorted(fact["fact_id"] for fact in facts),
+             "source_evidence_refs": list(closure["fact_ids"]),
              "closure_manifest": closure, "source_fingerprint": graph["source_fingerprint"],
              "catalog_bundle_identity": graph["bundle_identity"],
              "selection_id": selection["selection_id"], "recipe_digest": _digest(recipe) if recipe else None,
@@ -2493,19 +2592,22 @@ def _unsatisfied_external_requirements(
 
 def _refine_verified_topology(
     graph, units, *, policy=None, profiles=None, environment=None, releases=None,
-    topology: BuildTopologyIndex | None = None,
+    topology: BuildTopologyIndex | None = None, complete=None,
 ):
+    """Refine ``graph``; ``complete`` supplies every compiled fact when the graph omits some."""
     from appsec_review.config.build_selection import parse_build_selection
     resolved = _resolve_topology(graph, topology)
+    evidence = graph if complete is None else complete
+    published = None if len(evidence["facts"]) == len(graph["facts"]) else resolved.fact_ids
     policy = parse_build_selection(policy)
     values = []
     windows, refusals = windows_selections(units, parse_windows_msvc((environment or {}).get("windows_msvc")))
     bindings_by_unit: dict[str, list[Mapping[str, Any]]] = {}
-    for item in graph["bindings"]:
+    for item in evidence["bindings"]:
         bindings_by_unit.setdefault(item["build_unit_id"], []).append(item)
     facts_by_path: dict[str, list[Mapping[str, Any]]] = {}
     fact_order: dict[str, int] = {}
-    for idx, fact in enumerate(graph["facts"]):
+    for idx, fact in enumerate(evidence["facts"]):
         fact_order[fact["fact_id"]] = idx
         facts_by_path.setdefault(fact["path"], []).append(fact)
     required_relations_by_consumer: dict[str, list[Mapping[str, Any]]] = {}
@@ -2533,7 +2635,7 @@ def _refine_verified_topology(
         unit_bindings = bindings_by_unit.get(uid, ())
         fact_ids = {item["fact_id"] for item in unit_bindings}
         unit_facts = [
-            graph["facts"][fact_order[fid]]
+            evidence["facts"][fact_order[fid]]
             for fid in sorted(fact_ids, key=fact_order.__getitem__)
         ]
         declarations = [fact for fact in unit_facts if fact["condition"] is None]
@@ -2554,12 +2656,13 @@ def _refine_verified_topology(
         recipe = unit.get("recipe")
         binding = windows.get(uid)
         operations, facts = _selected_operations(
-            unit, graph, recipe, selection, unit_bindings=unit_bindings, unit_facts=unit_facts
+            unit, graph, recipe, selection, unit_bindings=unit_bindings, unit_facts=unit_facts,
+            published=published,
         )
         enforcement = [
             _native_enforcement(
                 unit, graph, recipe, selection, operation, facts, profiles, policy, binding,
-                facts_by_path=facts_by_path, fact_order=fact_order,
+                facts_by_path=facts_by_path, fact_order=fact_order, published=published,
             )
             for operation in operations
             if operation["kind"] in {"native_compile", "native_link", "native_aot"}
@@ -2670,12 +2773,15 @@ def refine_build_topology(graph, units, *, policy=None, profiles=None, environme
         raise ValueError("graph/1 is inspectable but requires replanning for graph/2 execution")
     if bundle_profiles is _SAME_PROFILES:
         bundle_profiles = profiles
-    if compile_build_topology(units, source_fingerprint=graph["source_fingerprint"],
-                              environment=environment, profiles=bundle_profiles) != graph:
+    bundle = topology_evidence_bundle(units, source_fingerprint=graph["source_fingerprint"],
+                                      environment=environment, profiles=bundle_profiles)
+    complete = _compile_complete_graph(bundle, source_fingerprint=graph["source_fingerprint"],
+                                       environment=environment)
+    if _bound_graph_evidence(complete) != graph:
         raise ValueError("refinement inputs differ from the complete accepted source bundle")
     return _refine_verified_topology(
         graph, units, policy=policy, profiles=profiles, environment=environment,
-        releases=releases, topology=topology,
+        releases=releases, topology=topology, complete=complete,
     )
 
 
@@ -2685,12 +2791,13 @@ def compile_planning_topology(units, *, source_fingerprint, component_relationsh
     bundle = topology_evidence_bundle(
         units, source_fingerprint=source_fingerprint, environment=environment, profiles=profiles
     )
-    graph = _compile_build_topology_from_bundle(
+    complete = _compile_complete_graph(
         bundle, source_fingerprint=source_fingerprint, environment=environment
     )
+    graph = _bound_graph_evidence(complete)
     topology = index_build_topology(graph)
     refinement = _refine_verified_topology(
-        graph, units, profiles=profiles, environment=environment, topology=topology
+        graph, units, profiles=profiles, environment=environment, topology=topology, complete=complete
     )
     return graph, bundle, refinement
 

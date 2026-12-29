@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 import threading
@@ -10,6 +11,7 @@ import pytest
 
 dagster = pytest.importorskip("dagster")
 
+from appsec_review.config import load_config
 from appsec_review.interchange import ProducerStatus
 from appsec_review.orchestration.dagster.adapter import (
     _metadata_for_outcome,
@@ -24,6 +26,7 @@ from appsec_review.runtime.artifacts import (
     unit_step_dir,
     write_instance_status,
 )
+from appsec_review.runtime.launch import configured_target
 from appsec_review.runtime.registry import JobRegistry
 from appsec_review.storage import shared
 from tests.capture_fakes import build_capture_toml
@@ -71,6 +74,30 @@ def _registry() -> JobRegistry:
 
     registry.register("job_fixture", build)
     return registry
+
+
+@pytest.mark.parametrize("commit", ["0123456789" * 4, None], ids=["git", "no-git"])
+def test_new_run_records_the_commit_of_its_submission(tmp_path: Path, commit: str | None) -> None:
+    config_path = _config(tmp_path)
+    config = load_config(config_path)
+    dagster_run_id = "11111111-2222-4333-8444-555555555555"
+    target = configured_target(config.runtime.repository_root, config.target_acquisition.targets_dir)
+    identity = {"target": str(target), "target_commit": commit}
+    digest = hashlib.sha256(json.dumps(identity, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    record = config.runtime.repository_root / "runs/metadata/dagster-submission/active.json"
+    record.parent.mkdir(parents=True)
+    record.write_text(json.dumps({
+        "schema": "appsec-review/dagster-submission/1",
+        "dagster_run_id": dagster_run_id,
+        "identity": identity,
+        "identity_sha256": digest,
+    }), encoding="utf-8")
+
+    job = build_definitions(config_path, registry=_registry()).get_job_def("fixture")
+    assert job.execute_in_process(run_id=dagster_run_id, tags={"appsec/submission_identity": digest}).success
+
+    run_json, = (tmp_path / "runs").glob("????-??-??-????/run.json")
+    assert json.loads(run_json.read_text(encoding="utf-8"))["target_git_sha"] == commit
 
 
 def test_real_dagster_lifecycle_publishes_and_reuses_shared_artifacts(tmp_path: Path) -> None:

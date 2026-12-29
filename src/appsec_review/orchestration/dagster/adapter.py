@@ -59,6 +59,7 @@ from appsec_review.runtime.runner import JobRunner
 from appsec_review.storage import FileLock, RunStore, atomic_json
 from .error_state import build_error_state_definitions
 from .fail_fast import execution_definition, guarded_op
+from .submission_commit import IDENTITY_TAG, submitted_target_commit
 
 RunnerFactory = Callable[[AppConfig], JobRunner]
 
@@ -532,15 +533,23 @@ def _build_dagster_graph(
                     except Exception:  # noqa: BLE001
                         pass
 
-                launch_in = launch_inputs(
-                    selected,
-                    target=configured_target(
-                        run_cfg.runtime.repository_root,
-                        run_cfg.target_acquisition.targets_dir,
-                    ),
+                target = configured_target(
+                    run_cfg.runtime.repository_root,
+                    run_cfg.target_acquisition.targets_dir,
                 )
+                launch_in = launch_inputs(selected, target=target)
+                runner = runner_factory(run_cfg)
+                if not run_id or not (run_root / "run.json").exists():
+                    target_commit = submitted_target_commit(
+                        run_cfg.runtime.repository_root,
+                        dagster_run_id=context.run_id,
+                        identity_sha256=tags.get(IDENTITY_TAG),
+                        target=target,
+                    )
+                    if target_commit is not None:
+                        runner.target_git_sha = target_commit
                 claim = launch_begin(
-                    runner_factory(run_cfg),
+                    runner,
                     selected,
                     launch_in,
                     run_id=run_id,
@@ -663,6 +672,7 @@ def _build_dagster_graph(
                                 unit_id=selected_unit.unit_id,
                                 trigger=str(correlated.get("trigger", "manual")),
                                 orchestrator="dagster",
+                                stop_on_fault=selected_job.stop_on_fault,
                                 cleanup_dirs=(unit_root,),
                                 scratch_root=unit_root / ".oom_guard",
                             )
@@ -756,6 +766,7 @@ def _build_dagster_graph(
                             unit_id="finalize",
                             trigger=str(correlated.get("trigger", "manual")),
                             orchestrator="dagster",
+                            stop_on_fault=selected.stop_on_fault,
                             cleanup_dirs=(attempt_root,),
                         )
                         if not guarded.degraded:

@@ -347,13 +347,11 @@ def test_checked_in_wsollers1_capacity_overlay_and_copilot_carbon_prod_profile()
         for part in entry["setting"].split("."):
             model_cfg = model_cfg[part]
         assert entry["provider"] == model_cfg["provider"] == "copilot-sdk"
-        # The statement checker must not be the model that wrote the statements.
-        assert entry["model"] == model_cfg["model"]
         # The first check of the leads left out stays on a cheap model in every profile.
         if entry["setting"] == "settings.models.first_check":
             assert (entry["model"], model_cfg["reasoning"]) == ("claude-haiku-5.5", "medium")
             continue
-        assert (entry["model"] == "gemini-4-carbon") is (entry["job_id"] != "job_lean_statement_check")
+        assert entry["model"] == model_cfg["model"] == "gemini-4-carbon"
         assert model_cfg["reasoning"] == "high"
         assert model_cfg["max_output_tokens"] <= 256000
 
@@ -457,18 +455,12 @@ def test_source_dispositions_and_stylistic_classes_load_from_the_repository_defa
     assert dispositions.classify("proto/api_pb2.py") == "generated"
     assert dispositions.classify("svc/tests/test_api.py") == "test"
     assert dispositions.classify("svc/api/handler.py") == "first_party" and dispositions.classify(None) == "first_party"
-    cppcheck = settings.lead_filters.stylistic[0]
+    [cppcheck] = settings.lead_filters.stylistic
     assert cppcheck.scanner == "tool-cppcheck"
     assert cppcheck.native_severities == ("style", "performance", "portability", "information")
     assert settings.lead_filters.stylistic_class("tool-cppcheck:2.14", "style", "unusedStructMember") is cppcheck
     assert settings.lead_filters.stylistic_class("tool-cppcheck", "error", "nullPointer") is None
     assert settings.lead_filters.stylistic_class("tool-semgrep", "INFO", "appsec-review.review-signal.sink.x") is None
-    for scanner, rule, excluded in (
-            ("tool-cppcheck", "unknownMacro", True), ("tool-cppcheck", "uninitvar", False),
-            ("codeql", "cpp/cert/one-definition-rule-not-obeyed", True),
-            ("codeql", "cpp/cert/do-not-read-uninitialized-memory", False), ("codeql", "cpp/path-injection", False),
-            ("infer", "PULSE_UNNECESSARY_COPY_OPTIONAL", True), ("infer", "PULSE_UNINITIALIZED_VALUE", False)):
-        assert (settings.lead_filters.stylistic_class(scanner, "error", rule) is not None) is excluded, rule
     document = settings.as_document()
     assert document["source_dispositions"]["vendored"] == list(dispositions.vendored)
     assert document["lead_filters"]["stylistic"][0]["native_severities"] == ["style", "performance",
@@ -725,9 +717,8 @@ def test_a_distinct_verifier_profile_clears_the_warning_and_changes_the_fingerpr
                                                    'workers = 4\nmodel_profile = "default"')))
     assert base.verifier_distinctness()["distinct"] is False
     assert "ship_blocking_pending_distinct_verification" in base.verifier_distinctness()["warning"]
-    verifier = f'{SECTION}.models.verifier]\nprovider = "claude-cli"\nmodel = '
-    distinct = _settings(_variant(tmp_path / "distinct", (f'{verifier}"claude-sonnet-5-5"',
-                                                         f'{verifier}"claude-verifier-model"')))
+    distinct = _settings(_variant(tmp_path / "distinct", ('model = "claude-sonnet-5-5"\nreasoning = "high"',
+                                                         'model = "claude-verifier-model"\nreasoning = "high"')))
     record = distinct.verifier_distinctness()
     assert record["distinct"] is True and record["warning"] is None
     assert record["verifier"] == {"provider": "claude-cli", "model": "claude-verifier-model"}

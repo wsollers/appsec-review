@@ -1,0 +1,67 @@
+schema = "appsec-review/check-card/1"
+id = "code-loading"
+version = 1
+title = "Loading libraries, plugins, scripts and updates"
+intent = "Only code from the intended source is loaded."
+cwes = ["CWE-426", "CWE-427", "CWE-494", "CWE-829"]
+capecs = ["CAPEC-38", "CAPEC-184", "CAPEC-185", "CAPEC-186", "CAPEC-187"]
+languages = ["any"]
+applies_to = ["interaction:code_load", "tag:func:exec:dynamic-load", "tag:func:ai:model-load"]
+
+[always_ask]
+area = "command execution"
+reason = "Whoever decides one loaded file runs code in the program."
+
+[notes]
+cpp = "On Windows look at the search order of LoadLibrary; on Linux at RPATH, RUNPATH and the environment."
+python = "Look at sys.path, at import by name and at model files that hold code."
+java = "Look at class loaders that take an address."
+
+[[items]]
+id = "full-path"
+owner = "inference"
+question = "Is the library or module found by a full path that only administrators can write to?"
+problem = "A bare name is searched in the current or application directory, or a search path from the environment is used."
+ruled_out = "A full path or a search limited to system directories is used."
+attacker = "Place a file of the same name where the program looks first."
+facts = ["function", "value_source", "configuration"]
+cwes = ["CWE-426", "CWE-427"]
+
+[[items]]
+id = "origin"
+owner = "inference"
+question = "Can outside data choose what is loaded?"
+problem = "A name or address from a message, a file or configuration open to others decides."
+ruled_out = "The name comes from a fixed list."
+facts = ["function", "value_source"]
+cwes = ["CWE-829"]
+[items.partial]
+"V15.2.4" = "Where the build fetches third-party packages and all their dependencies from."
+
+[[items]]
+id = "checked-before-load"
+owner = "inference"
+question = "Is the origin of fetched code verified before it is used?"
+problem = "A download or update is run without a check, or the check can be skipped or answered by the sender."
+ruled_out = "A signature is checked with a built-in key and the checked file is the one that runs."
+facts = ["function", "callees"]
+cwes = ["CWE-494"]
+
+[[items]]
+id = "old-version"
+owner = "inference"
+question = "Is an older signed version refused?"
+problem = "Any validly signed version is accepted."
+ruled_out = "The version is compared with the installed one."
+facts = ["function", "callees"]
+cwes = ["CWE-494"]
+
+[[items]]
+id = "limited"
+owner = "inference"
+question = "Does the loaded code get only the access it needs?"
+problem = "Plugins or scripts run with all rights of the program without need."
+ruled_out = "A separate process, account or restricted interface is used."
+facts = ["function", "configuration"]
+controls = ["V15.2.5"]
+cwes = ["CWE-829", "CWE-653"]

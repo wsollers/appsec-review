@@ -434,11 +434,14 @@ def test_16_obligation_gemini_row_runs_4_parts_concurrently_and_rescues_only_fai
     reviewer_max_concurrent = 0
     reviewer_in_flight = 0
     reviewer_two = threading.Event()
+    reviewed_by: dict[str, set[str]] = {"gpt-6.3-astra": set(), "gemini-4-neon": set()}
 
     def concurrent_reviewer_infer(request: Any, *, timeout_seconds: int) -> ModelResult:
         nonlocal reviewer_in_flight, reviewer_max_concurrent
         assert request.role == "independent_reviewer"
-        assert request.model == "gpt-6.3-astra"
+        reviewed_by[request.model].update(
+            item["obligation_id"] for row in request.task_input["packages"] for item in row["proof_obligations"]
+            if item["supported"])
         with state_lock:
             reviewer_in_flight += 1
             if reviewer_in_flight > reviewer_max_concurrent:
@@ -470,7 +473,10 @@ def test_16_obligation_gemini_row_runs_4_parts_concurrently_and_rescues_only_fai
         attempt_id="attempt_0001",
         unit_id="verification.independent_review",
     )
-    assert len(verified["independent_review"]["parts"]) == 2
+    # Part #2 was answered by Astra, so the assessor's model reviews its four obligations.
+    assert reviewed_by == {"gpt-6.3-astra": {*supported_ids[:8], *supported_ids[12:]},
+                           "gemini-4-neon": set(supported_ids[8:12])}
+    assert len(verified["independent_review"]["parts"]) == 3
     assert reviewer_max_concurrent >= 2
     assert verified["terminal_state"] == "succeeded"
     verified_row = verified["results"][0]
@@ -535,6 +541,7 @@ def test_polarity_dissent_independent_confirmation_and_cannot_verify_unresolved_
     boundary, typed, worker_profile, reviewer_profile, batch, packages, applicability = _build_sql_package(
         monkeypatch, tmp_path, function_count=4, safe_functions={2, 3}
     )
+    typed = replace(typed, cannot_verify_review_share=1.0)
     supported_ids = [ob["obligation_id"] for ob in packages[0]["proof_obligations"] if ob.get("supported")]
     assert len(supported_ids) == 4
     single_pkg = deepcopy(packages[0])

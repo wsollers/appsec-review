@@ -13,8 +13,9 @@ import pytest
 from appsec_review.jobs.job_tree_sitter_ast.cfg import flatten_syntax_tree
 from appsec_review.jobs.job_tree_sitter_ast.model import GrammarLock, Scope
 from appsec_review.jobs.job_tree_sitter_ast.normalize import normalize_scope
-from appsec_review.retrieval import RetrievalCore, cpg_index
+from appsec_review.retrieval import RetrievalCore, cfg_index, cpg_index
 from appsec_review.retrieval.index import write_manifest
+from appsec_review.storage import validation
 
 
 def _core(tmp_path, *, count=12, paths=("page.js",), unguarded=0, statements=1):
@@ -322,3 +323,42 @@ def test_a_syntax_shard_without_a_cfg_is_indexed_as_empty(tmp_path):
     page = core.query_cfg_function(path="empty.js")
     assert page["status"] == "ok" and page["results"] == [] and not page["truncated"]
     assert not any("lookup index" in gap for gap in page["coverage_gaps"])
+
+
+def test_the_cfg_index_is_filled_in_batches_and_lookups_never_scan_or_sort_its_node_table(monkeypatch, tmp_path):
+    whole = _core(tmp_path / "whole", count=7, statements=2)
+    monkeypatch.setattr(cfg_index, "_FUNCTION_BATCH", 2)
+    batched = _core(tmp_path / "batched", count=7, statements=2)
+    contents = []
+    for core in (whole, batched):
+        with closing(sqlite3.connect(_index_files(core)[0])) as database:
+            contents.append([database.execute(f"SELECT * FROM {table} ORDER BY 1, 2").fetchall()
+                             for table in ("functions", "nodes")])
+            node_plan = [row[3] for row in database.execute(
+                "EXPLAIN QUERY PLAN SELECT f.identity FROM functions f "
+                "WHERE f.id IN (SELECT n.function FROM nodes n WHERE n.node_id=?)", ("x",))]
+            path_plan = [row[3] for row in database.execute(
+                f"EXPLAIN QUERY PLAN SELECT min(f.identity), {cfg_index.ORDER} FROM functions f WHERE f.path=? "
+                f"GROUP BY {cfg_index.ORDER} ORDER BY {cfg_index.ORDER} LIMIT 2", ("x",))]
+        assert not [step for step in node_plan + path_plan if "SCAN" in step or "TEMP B-TREE" in step]
+    assert contents[0] == contents[1] and len(contents[0][0]) == 7 and contents[0][1]
+    with closing(sqlite3.connect(whole.run_root / whole.indexes["analysis"][0]["relative_path"])) as database:
+        fill_plan = [row[3] for row in database.execute("EXPLAIN QUERY PLAN " + cfg_index._FUNCTIONS, ("x",))]
+    assert any("SEARCH e USING INDEX entities_kind_identity" in step for step in fill_plan), fill_plan
+    assert not any("ORDER BY" in step for step in fill_plan)
+
+
+def test_a_lookup_does_not_hash_the_syntax_shard_again(monkeypatch, tmp_path):
+    core = _core(tmp_path)
+    core.close()
+    core = RetrievalCore(tmp_path, core.run_id, manifest_path=core.run_root / "manifest.json")
+    core.prepare_graph_lookup()
+    shard = core.run_root / core.indexes["analysis"][0]["relative_path"]
+    hashed, original = [], validation.file_sha256
+    monkeypatch.setattr(validation, "file_sha256", lambda path: hashed.append(path) or original(path))
+    assert core.query_cfg_function(path="page.js")["results"]
+    assert core.query_guard_dominators(path="page.js")["results"]
+    assert shard not in hashed
+    core.lookup_shard_stamps.clear()
+    assert core.query_cfg_function(path="page.js")["results"]
+    assert shard in hashed

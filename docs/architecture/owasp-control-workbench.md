@@ -4,7 +4,7 @@ kind: "architecture"
 subsystem: "scanners and evidence collection"
 status: "current"
 jobs: []
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # OWASP control-assessment workbench
 
@@ -150,11 +150,13 @@ the lookup needs only the shipped release and ASVS catalog, never the MITRE feed
 
 ## Proof obligations and actual supported scope
 
-`owasp-proof-obligations/3` implements reviewed static subject procedures for two source languages.
+`owasp-proof-obligations/4` implements reviewed static subject procedures for two source languages.
 Each procedure names one control, one recogniser and the language it reads (`Procedure.language`);
 `procedure_for(control, languages=...)` admits only the procedures whose language is among the
 component's accepted source languages (`source_support.languages`), so a Python component is never
-dispatched a C/C++ control and vice versa. Runtime procedures are language-independent.
+dispatched a C/C++ control and vice versa. Runtime procedures are language-independent. `V1.2.4` has one
+procedure per language: in a component with both, each source file is read by the procedure of its own
+language.
 
 Python (`subject_selection.py`, AST sites):
 
@@ -166,7 +168,7 @@ Python (`subject_selection.py`, AST sites):
 | `V8.3.1` | Trusted-service authorization enforcement over a literal implemented HTTP route |
 
 C and C++ (`c_subjects.py` recogniser families, `c_procedures.py` procedures; T-5013). The subject is
-one complete function definition (or one named `*session*`/`*token*`/`*cookie*` type) with the
+one complete function definition (or one type that holds an authenticated session) with the
 recognised call lines and the input-entry lines inside it (`subject.sites`), so the worker sees the
 entry and the sink of the same function. The scanner blanks comments, literals and preprocessor
 lines, matches brace blocks and takes a block whose head ends in a parameter list as a function; it
@@ -177,15 +179,59 @@ parenthesis); macro bodies, K&R definitions and unbalanced braces are named scan
 | Family | Recognised in a function | Controls |
 |---|---|---|
 | `c_input_entry/1` | `recv`/`read`/`fgets`/`fread`/`getenv`/`argv[...]` and the other input calls | `V1.3.3`, `V2.2.1` |
-| `c_command_sink/1` | `popen`/`system`/`exec*`/`posix_spawn` | `V1.2.5` |
+| `c_command_sink/1` | `popen`/`system`/`exec*`/`posix_spawn` and the Windows launches (`CreateProcess`, `ShellExecute`, `WinExec`, ...) | `V1.2.5` |
+| `c_sql_execution/1` | SQL client calls (`sqlite3_exec`, `PQexec`, `mysql_query`, `SQLExecDirect`, ...), `executeQuery`/`executeUpdate`/`prepareStatement` on an object, `execute` on a statement object, and execution calls whose object or namespace names a database, unless the SQL text is constant | `V1.2.4` |
 | `c_format_sink/1` | printf-family call whose format argument is not a literal | `V1.3.10` |
 | `c_copy_sink/1` | `strcpy`/`strcat`/`sprintf`/`memcpy`/`memmove`-family copies | `V1.4.1` |
 | `c_allocation_size/1` | `malloc`/`calloc`/`realloc`/`alloca`/`new[]` with a computed size | `V1.4.2` |
 | `c_memory_release/1` | `free`/`delete` | `V1.4.3` |
-| `c_file_path/1` | `fopen`/`open`/`realpath`/`stat`/`unlink`-family and `fstream` on a non-literal path | `V5.3.2` |
-| `c_session_state/1` | functions and types named `*session*`/`*token*`/`*cookie*`, their callers and users | `V7.2.2`, `V7.2.3`, `V7.3.1`, `V7.3.2`, `V7.4.1` |
-| `c_log_sink/1` | `syslog`, `fprintf(stderr, ...)`, `std::cerr`, output calls in `log*`/`audit*` functions and calls to them | `V16.2.1`, `V16.2.5`, `V16.4.1` |
+| `c_file_path/1` | `fopen`/`open`/`realpath`/`stat`/`unlink`-family, their Microsoft forms (`_wfopen`, `_access`, `fopen_s`, ...) and `fstream` on a non-literal path. A name that is also an everyday word (`remove`, `access`, `open`, `rename`, ...) counts only when its scope and number of arguments fit the file function: the `std::remove` algorithm, a member call, a declaration, a variable and the project's own function of that name do not. What the text cannot settle stays a question | `V5.3.2` |
+| `c_session_state/1` | functions that create, refresh, validate, expire or destroy an authenticated session, by their own name, a call they make or the session state they write or test; types that hold a session's lifetime or tie it to a user (`session_code.py`) | `V7.2.2`, `V7.2.3`, `V7.3.1`, `V7.3.2`, `V7.4.1` |
+| `c_sign_in/1` | functions that sign a user in, take over the session token of a sign-in answer, or check a token, ticket, password or the credential of a new connection (`session_code.py`) | `V7.2.1`, `V7.2.4`, `V16.3.1` |
+| `c_remote_request/1` | functions that act on a request or message of a remote sender (`request_code.py`) | `V8.2.1`, `V8.2.2`, `V8.3.1` |
+| `c_login_check/1` | functions that decide who somebody is: a password or code check, a built-in account, a way around the sign-in, a user named by an identity provider, a ticket or token that is read or checked (`login_code.py`) | `V6.3.1`, `V6.3.2`, `V6.3.4`, `V6.8.1`, `V6.8.2` |
+| `c_cryptography/1` | functions that protect something with cryptography, or turn a certificate check off (`crypto_code.py`) | `V11.2.1`, `V11.2.4`, `V11.3.1`, `V11.3.2`, `V11.3.3`, `V11.4.1`, `V11.4.2`, `V11.4.4`, `V11.5.1`, `V11.6.1`, `V12.3.2` |
+| `c_log_sink/1` | `syslog`, `fprintf(stderr, ...)`, `std::cerr`, output calls in `log*`/`audit*` functions and calls to them (not `login`, `logout`, `logical` or `log2`) | `V16.2.1`, `V16.2.5`, `V16.4.1` |
 | `c_error_path/1` | error returns (`-1`, `NULL`, `false`, `EXIT_FAILURE`), `exit`/`abort`, `throw`, `errno`/`perror` | `V16.3.4`, `V16.5.1`, `V16.5.3` |
+
+The word session, token, ticket or cookie alone does not make a function a session subject. An id
+getter, a telemetry or TLS session, a text tokenizer, an issue tracker's ticket and a function that only
+takes a session parameter are not asked about; the record of a subject still lists such mentions under
+`recognisers`, and they select nothing. A token, ticket or cookie needs an action such as issue, validate
+or revoke, or sign-in evidence in the function. When a component has no session subject, the session
+controls are `unsupported_missing_evidence`: nothing is dispatched, and the gap says that the control is not
+assessed and that nothing is concluded about it. Recognition is lexical, so session code under names that
+say nothing about sessions is missed.
+
+Each session control asks only about the subjects that do what it is about: `V7.2.2` and `V7.2.3` about code
+that creates a session or gives it a new identifier or token, `V7.3.1` and `V7.3.2` about code that renews,
+looks up, validates or expires one, `V7.4.1` about code that ends one. A subject that does several is asked
+about by each. An expiring function counts as both keeping and ending, and a type that ties a session to a
+user as both creating and keeping, because such a type without a lifetime is what the timeout controls look
+for. A control whose own kind is missing is not assessed, and its gap names the kind. Which functions are
+selected as evidence does not depend on this split, so the counts of subjects left out by the evidence
+limit are for session code as a whole.
+
+Sign-in code has its own kind, so it does not have to look like session code to be asked about. `V7.2.4` is asked
+about code that signs a user in, `V7.2.1` about code that checks a credential, `V16.3.1` about both. Code that only
+uses a token it was given is neither: handing it on, putting it in a request header, or joining another service with
+an existing session token. The session object of an HTTP client library is a connection, so a client of some web API
+is not session code because it holds one, and neither are the sessions of telemetry, networking, lobbies or jobs.
+For a service without an HTTP interface the chapters on authentication (V6) and self-contained tokens (V9) are not
+admitted, so these three controls are the ones that cover its sign-in code.
+
+The shared rule in `sql_execution.py` decides which C/C++ calls are SQL executions. A `V1.2.4` subject
+also carries `subject.sites.query_lines`: the lines of the same function that declare, assign, extend or
+format a variable of the query argument. A call with a visibly constant text and the argument-less
+execution of a prepared statement are not listed as sites; that is a recognition limit, not an assessment.
+
+Each question says whether its answer depends on the callers of the named code (`caller_dependence`, set per
+control in `obligations.py`). `local` controls (injection sinks, copies, allocations, releases and logging) can be
+decided from the named code when the answer is the same whatever the callers pass; a missing caller is then no
+reason for `cannot_verify`. `callers` controls (trusted input, file paths, sessions, access checks, error handling)
+need the callers, unless the named code itself makes the deciding check. An unresolved fact forces `cannot_verify`
+only if it could change the answer. The request carries the rule text (`CALLER_RULES`) for the kinds it asks about,
+and the reviewer reads the same text.
 
 An admitted control with no procedure for the component's languages is
 `unsupported_missing_evidence` with the reason "no reviewed versioned proof procedure for this
@@ -201,15 +247,49 @@ Unsupported languages, unrecognized constructs and other controls stay named
 T-146 selects complete original Python subjects rather than the first 120 lines of each file.
 Supported sources precede unsupported files; accepted syntax/graph locations prioritize bounded
 discovery. `max_discovery_files = 100000` and `max_discovery_bytes = 8388608` bound discovery per
-component, while `copilot-prod-neon` and `copilot-prod-hybrid` raise `max_source_lines = 800`,
-`max_queries = 24`, `max_evidence_per_component = 400`, and `max_subjects_per_control = 32` over
+component (files that a recorded build compiled are read past the byte bound), while the `copilot-prod-neon*`, `copilot-prod-hybrid` and `copilot-prod-opus-5.6` profiles raise
+`max_source_lines = 800`, `max_queries = 24`, `max_evidence_per_component = 400`, and `max_subjects_per_control = 32` over
 slimmed package context and right-sized Gemini slices, execute split request parts in parallel,
 rescue timed-out Gemini batches onto `gpt-6.3-astra`, dispatch `validation` cells over a dynamic
-work-stealing `deque`, run `verification.independent_review` across `6` parallel blinded reviewer
-workers, and record assessor/reviewer dissent only when the two roles hold opposing polarities.
+work-stealing `deque`, review each batch as soon as its own first pass is done, and record
+assessor/reviewer dissent only when the two roles hold opposing polarities. A Copilot request that the
+model refuses goes to the [refusal fallback models](review-inference-and-guidance.md), not to the rescue model.
 The existing source-line, evidence and subject limits still bound dispatched work.
+
+`max_evidence_per_component` is shared between the kinds of place the recognisers look for, rarest kind first, and
+within a kind between the files that were read, built code first and then in review-priority order: one subject per
+file, then a second per file, until the cap is used. A control with at least one matching function in the component
+therefore gets code before a common kind (error or logging calls, for example) gets more. Files that no
+recorded build compiled get only what the others leave. The omitted count is reported per control. Each source record carries `build_membership`
+(`compiled`, `not_compiled` or `unknown`), read from the build plan and trace summary that
+`job_codeql_analysis` published. `not_compiled` needs a complete compiler list from every build; anything
+else is `unknown` and keeps the earlier order. The label states what was built, never that code is safe or
+that a control does not apply.
+
+Nobody is asked about code that no reviewed build contains. Where the CodeQL database of every build that could
+contain a file also has complete compiler records (command lines, and the text of every file the compiler read),
+the evidence leaves out files that no build compiled or included, and functions the preprocessor switched off in
+every build. Each is a counted gap that says "not in the reviewed builds": the code is unassessed, and a build that
+was not recorded may contain it. In a function that is only partly switched off, the record lists its
+`switched_off_lines`, the request marks those lines, and nothing recognised only there becomes a question. The
+stored excerpt stays the original source. A condition the records do not settle counts as compiled, and without
+usable records nothing is left out (`owasp_workbench/preprocessor.py`,
+`jobs/job_owasp_control_assessment/recorded_builds.py`).
+
+`max_subjects_per_control` is filled file by file in the
+same way, so one large file cannot take the whole quota of a component. A source file belongs to every
+Visual Studio project that lists it (`jobs/project_sources.py`); other files belong to the
+components with the closest folder. A file that several components share is assessed under each of them, and
+a file with neither is counted in a limitation. The
+[job page](../operations/job_owasp_control_assessment.md) has the exact rules and says which of these limits a
+host can raise in its local exclusions file.
 Omitted files, subjects and outside lines remain explicit coverage limits, separate from a
 clipped or redacted subject that cannot establish an obligation.
+
+Within a file, functions that hold a sink, an entry point, a data-flow step or a scanner finding come first. Only
+those records count as hints: a symbol covers its whole function, so symbols and syntax nodes would mark nearly
+every function. The scan limit for these records is shared between all index parts, and a gap names the kinds and
+the number of parts with unread records when the limit cuts something.
 
 Complete short HTTP modules retain their policy context; a route function extracted from an
 oversized module cannot establish external middleware/authorization prerequisites. Evidence
@@ -219,7 +299,7 @@ above the former hard-coded 100-reference cut. The binding and acceptance identi
 `owasp-complete-source-subjects/2` carries the subject `language`); no runtime adapter is implied. See the [design and unit record](../tasks/2026-11-13-behavior-oriented-review.md).
 
 At the transport seam, Python-local `WireCodec` (`src/appsec_review/inference/wire_codec.py`)
-strips `retrieval_manifest` and component routing bloat, exposes obligation eligibility metadata,
+strips `retrieval_manifest` and component routing bloat (it keeps short `code_facts` lines), exposes obligation eligibility metadata,
 compacts rows (`R*`), obligations (`O*`), shared/transcript evidence (`E*`), and expansion
 identities (`X*`) across both `staged` and `direct` (`copilot-prod-hybrid`) flows, and
 reconstitutes canonical IDs and typed citation envelopes before validator checks. The staged
@@ -232,6 +312,50 @@ The `MASVS-NETWORK-1` obligation records what runtime evidence would require, bu
 runtime adapter**. It remains unsupported even with `dynamic_authorized = true`. Static TLS/HTTPS
 strings and MASTG mappings are not runtime transport proof.
 
+### Reads must fit the next request
+
+One turn may ask for many long excerpts. `owasp_workbench/read_budget.py` measures each turn's answers with the
+same estimator and limit as the request check, for the assessor, the rescue model and the reviewer, in both flows:
+
+- Answers that fit are added unchanged. When the model may still read again, a quarter of the free room is kept
+  for later turns.
+- A whole-file read that `max_source_lines` would cut is replaced by the lines the questions are about
+  (`owasp_workbench/read_focus.py`): the asked function, the functions it calls, its callers, the types,
+  declarations and macros it uses, then names seen in earlier reads. The start of the file is given only when the
+  file names none of these. If the turn still does not fit, every whole-file read over 120 lines gets the same
+  treatment. Lines that a cited record or an earlier turn already gave are not given again.
+- For each such file the model gets a note with the file's length, the chosen lines and an outline of the other
+  definitions near them. When it may read again, the note also says how to ask for a range: the same
+  `source_identity` and `"locator": {"lines": [first, last]}`. The application fills in the path, hash and custody
+  from the accepted record.
+- If there is still too little room, the smaller answers stay whole and the others share the room that is left as shorter excerpts: whole
+  lines, correct line numbers, marked truncated. An answer without room for a useful excerpt is not added.
+- A notice in the same evidence list names every shortened and every missing read, and says whether the model can
+  ask again (next turn, or for a narrower range) or whether no further read is possible. Reads that were not
+  returned do not count against the model's remaining queries.
+- Older evidence stays in the request, because later citations are checked against it.
+- What the model asked for and never saw for lack of room is a limitation on each obligation of that request part,
+  and the part records the number as `unread_sources`. A long file of which only chosen lines were given is named in
+  a separate limitation that says so; it does not count as unread, because room was not the reason.
+- One long file gives at most twice `max_source_lines` in chosen lines, no piece longer than one read. Of a longer
+  function the beginning is given, of a longer caller the lines around the call.
+
+A request part that is still too large is run again on the rescue model or, when there is none, in halves. If obligations
+stay unanswered, the `input_budget` gap names the component, the control and those obligations, for the reviewer too.
+
+Records are read once per process: `materialize_each` shares its answers between request parts and cells under a
+64 MiB bound. The key holds everything that changes an answer. Custody checks, query counts and read receipts
+still happen for every read.
+
+### The reviewer is another model than the author
+
+The assessor's rescue model is normally the reviewer's model. The review therefore looks at which model answered
+each obligation: an answer from the reviewer's model is reviewed by the assessor's model, all others by the
+reviewer's. The refusal fallback tries models that did not write the answer first. If the same model served both
+sides anyway, the obligation is never `independently_assessed`: it stays `unresolved`, and a gap names the
+component, the control and the model. A profile that configures one model for both roles can therefore not confirm
+anything independently.
+
 ## Evidence custody, routing and worker trust
 
 Input discovery walks bounded **accepted indices**, not the target tree during inference.
@@ -241,18 +365,78 @@ class and facet tags from the accepted `tags` index ([collation pass](collation-
 the workbench has no classifier of its own. It retains confidence, citations (tag identities and
 assignment ids) and coverage limitations. Tag discovery reads `tag_assignment` rows of the `tags`
 index alone under `max_tag_records` (`routing_context`); priority and graph rows are a second,
-separately capped context list (`graph_context`), so a large graph shard cannot hide the class
-(run `2026-11-16-0005` lost `target:cli` that way). A component-level target or facet record the
+separately capped context list (`graph_context`, see
+[the shared context limits](#shared-limits-of-the-priority-and-graph-context)), so a large graph shard
+cannot hide the class (run `2026-11-16-0005` lost `target:cli` that way). A component-level target or facet record the
 cap drops is a **gap** ("target class not read: routing cap omitted tag records"), never a
 limitation. A control family applies only to a component whose class admits it
 (`applicability-rules/4`): ASVS fully for `target:web-api`, and for `target:network-service` (a
-non-HTTP listener) only the transport-agnostic ASVS 5.0 chapters V1, V2, V5, V7 and V16 (V1.4 holds
-the memory-safety controls); the web-only chapters stay `not_applicable` citing the class, and the
+non-HTTP listener) only the transport-agnostic ASVS 5.0 chapters V1, V2, V5 to V8, V11, V12 and V16 (V1.4
+holds the memory-safety controls, V6 authentication, V8 access control, V11 cryptography). The web-only chapters (V3, V4, V10 and V17) stay
+`not_applicable` citing the class. The others (V9 and V13 to V15) can apply to such a program but have no
+question for it, so they are `unsupported_missing_evidence`: missing coverage, not "not applicable". The
 ledger verdict is `partially_applicable` with `admitted_chapters`. MASVS needs `target:mobile`; any
 other class is a not-applicable ledger line, not a gap. A component whose accepted sources no
 recogniser reads (Python and C/C++ are read; T-5013) gets `unsupported_missing_evidence` with the
 reason "no supported source language for this component" on every admitted row. A component with
-no class is `cannot_determine`, not N/A, and is not dispatched.
+no class is `cannot_determine`, not N/A, and is not dispatched, unless its accepted records show that it
+receives data over a network (a listener tag, or an entry point that the reviewed builds compile and that takes
+remote input). Such a component is asked what a network service is asked, and keeps the gap that its class is
+unresolved.
+
+The C/C++ access control questions (V8.2.1, V8.2.2 and V8.3.1) are about functions that act on what another
+machine sent (`request_code.py`, `c_remote_request/1`). Such a function has the sender in its hands, as a
+parameter whose type or name says connection, session, client, peer or caller, or is the handler of a message or
+request; and it changes something itself or hands the work to a function that does. No transport or framework is
+named. Left out are answers and notices that a client receives, requests the program sends itself, and code that
+only moves bytes. V8.2.1 asks about the operation, V8.2.2 about the object that the sender names, V8.3.1 about
+values the sender claims (an owner, a price, a role). These records serve only the access control questions; the
+evidence, batches and request text of other controls do not depend on them. They have bounds of their own: up to
+256 functions per component beside `max_evidence_per_component`, and up to four times `max_subjects_per_control`
+questions per control. A handler over these bounds or over the subject line limit is a counted gap.
+
+The C/C++ questions on authentication (V6), cryptography (V11) and certificate checks (V12.3.2) work the same way,
+each family with 256 functions of its own per component. A function is asked about a control only when it shows
+the thing the control is about, so a control for which no function was found is not assessed, and says so:
+
+- `login_code.py` looks for the decision about an identity. Signing in, session tokens and the logging of a sign-in
+  are asked elsewhere (V7.2.1, V7.2.4, V16.3.1). V6.3.4 asks about a sign-in that names a way around the normal check.
+- `crypto_code.py` knows the calls of widely used libraries and system interfaces. A checksum, a file hash, a random
+  delay and a parser's token are left out. A random source counts only when a secret gets its value from it
+  (V11.5.1), a comparison only when a secret is compared (V11.2.4, a level 3 control).
+- A key written into the source is usually hidden by the secret redaction, and redacted source is no proof. Such a
+  function gives no question here; the scanners for secrets report it.
+
+Collation derives a class from what a component's own files do, so a library that only offers functions gets
+none. `owasp_workbench/linked_classes.py` gives such a first-party library the classes of the programs that contain
+it, from CMake, Make, Automake and Visual Studio build files and recorded build links, following library-to-library
+links. Every inherited class is cited with its program and the build facts, under the basis `inherited`. Tools and
+tests hand down only their own class, and nothing is inherited without a build fact.
+
+### Shared limits of the priority and graph context
+
+`graph_context` holds at most `max_evidence_per_component` records of a component, and all components together
+read at most `max(4 ? components, 33)` times that many rows. Both limits are shared
+(`_component_context` in `owasp_workbench/evidence.py`), so one large build or one frequent kind cannot use them up:
+
+- **Kinds**, in this order: `entry_point`, `sink_site`, `dataflow_path`, `flow_summary` and `priority_item` with
+  weight 4; then guard, range, review-flow, points-to, memory, tool and IR facts, every other kind together,
+  `call_site` and `symbol` with weight 1. A kind gets its weighted part of the rows still to read, and what it
+  leaves goes to the next. Each kind is read by its own index, never by passing over call sites.
+- **Index parts**: the rows of a kind are taken from every graph and priority shard in turn.
+- **Build scopes**: a component's records are taken in rounds. A round holds up to `weight` rows of each kind from
+  each build scope. When the accepted compiler lists show which builds read the component's files, the rounds of
+  the other listed builds come after theirs. A scope without a list of its own is not treated as another build.
+
+Within a kind and scope the order is that of the stable record identities, so the result is deterministic, and any
+prefix of the list keeps the mix. Limitations name what is left out: one line per component with the number of
+records omitted ("at least" when unread rows remain), and one line with the kinds that have unread rows and in how
+many index parts.
+
+A package keeps the records near its evidence. When none is near, it keeps 32 records in the same mix. For
+`copilot-sdk` profiles the wire request holds at most 24 of them per component, as `code_facts` lines
+(`kind | path:line | label`) with a note that they are orientation and never evidence to cite; the
+rest of the routing records stay off the wire. Other providers receive the records themselves.
 
 Control roles are derived, not ingested: the upstream ASVS 5.0 JSON and MASVS Markdown carry no
 component-role metadata, so the normalizer stores `component_roles: []` and the pinned
@@ -268,7 +452,11 @@ Each package carries the evidence its obligations cite first, then other accepte
 component until a per-request byte budget (half the worker's `max_input_tokens`, four bytes per
 token, shared by the batch's packages); every accepted record of the component stays reachable
 through bounded expansion by identity (`expansion_identities`), and the omitted count is a package
-limitation. Before this a package repeated the whole component evidence set, so a 12-row C/C++ batch
+limitation. For C/C++ questions the list also has the header that goes with an asked source file (or the source file
+of an asked header) and the files of callers and called functions that were found but not sent, at most 8 files per
+question. A file of the same name in another folder counts only if there are at most two. A row lists its files in
+reading order: those of its questions, those around them, those of its other evidence, the rest. `expansion_paths`
+names the first 24 of each row, also in the compact wire form, where a file is otherwise only an alias. Before this a package repeated the whole component evidence set, so a 12-row C/C++ batch
 never fitted the input budget. The pinned guidance task names the obligation rule version while
 the bounded request carries the actual rows and subjects, keeping the composed prompt under its
 48 KiB bound. Packages pin both role bundles once; investigation verifies and loads those exact
@@ -286,11 +474,22 @@ job refuses to start otherwise.
 actual guidance, contracts and limits. It hoists shared evidence/component context per request
 and common procedure fields across each row's obligations, not all procedure text across rows.
 Oversized multi-row batches bisect recursively. An oversized singleton trims graph context,
-nonclassifying routing context, shared limitations, uncited evidence and excerpts, in that order.
+nonclassifying routing context, shared limitations, source the assessor looked up (in a review) and uncited
+evidence, in that order. Of the uncited evidence, callers and called checks that the code graph linked go last.
+A list of more than 12 coverage gaps enters a request as a count per reason, plus the few gaps on the lines of an
+asked function (`gap_counts.py`). The finding package and the row's published limitations keep every line. For
+Copilot requests this changes nothing: their wire form never carried the gap lists.
 Typed subjects/references remain; every trim or undispatched row records estimates, its limit
 and a gap. Recovery of omitted evidence uses only that part's admitted bounded expansion.
 Each part has its own turn/query budget and receipt; row completion and attempt counts do not
 inherit an oversized sibling's result.
+
+A supported question is never sent without its own cited source. The per-package byte bound of
+`build_finding_packages` limits only linked caller/callee context, after the cited records, and no trim
+tier removes a cited excerpt. A row with too much source is split by question, and each part carries
+the records its own questions cite. If one question's source does not fit even alone, that question is
+not sent and its siblings are. The row gets a gap that counts and names the questions left out and says
+nothing is concluded about them; it reaches the job's gaps, and the row's completion stays `input_budget`.
 
 Typed references bind run, target, component, build/environment, accepted producer/index membership,
 content/file hashes, span and custody. The application re-resolves citations and binds them to the
@@ -306,14 +505,103 @@ or comments, and the original re-resolved qualified subject name cannot be repla
 obtained by rescanning an inline excerpt outside its class.
 Assumed semantics and requested prerequisites still prevent a decisive
 outcome; Python authorization retains its complete-module prerequisite gate.
+
+The error-handling controls whose procedure asks what the callers do (`V16.3.4`, `V16.5.1`, `V16.5.3`) also
+get direct callers from the accepted code graph (`call_context.py`). Two parts of it are searched. The call-site
+facts of the builds hold the calls a compiler resolved, but in a large build only for the neighbourhood of the
+findings. The merged graph (`alternate-cpg`) also holds the functions and calls read from the source text; its
+lookups (`retrieval/cpg_callers.py`) go through the shard's own indexes and never scan it. The asked function is
+matched by file hash, place and name, so methods, overloads and functions in unnamed namespaces are found. One
+that the graph holds without a name, such as an operator, is matched by its exact place.
+
+At most 3 calling functions and 16,000 bytes go with each question, established calls first; calls matched by
+name only and indirect calls with more than 4 possible targets come last. Each has its own cited record, and `call_context.links` in the package ties it to its question as
+`exact` or `possible`. A link is `exact` only if a compiler established the call and its one target. It is
+`possible`, with the reason, when the call was read from the source text, when the graph matched it by name, when
+an indirect call has several targets, when the call's place is approximate, or when the asked function was matched
+by place only. An `exact` link can support a prerequisite; a `possible` one is only something to read, and neither
+is ever the assessed subject.
+
+`call_context.unknown` lists the questions without any linked caller, with the reason: the graph does not have the
+function, has no call to it, or the callers are over the bound, in another component or without readable source.
+This is missing information, not evidence that nothing calls the function. The graph leaves out a call from the
+source text that more than 4 functions could be meant by, links a call through a base class only to that class, and
+does not follow every pointer or macro. The same causes are counted in the job's gaps. The question is still asked.
+
+Questions of every other control get near functions within smaller bounds, to spare a round of asking for them. Up
+to 3 functions that the asked one calls and 6,000 bytes, checks first, then functions that change something, then the
+rest, but logging functions before all others for questions about logging. A function that many questions share is in
+a request once; each question links to it. When `caller_dependence` is `callers`, up to 2 callers and 6,000 bytes go
+with the question too. A caller that is not sent is counted and named as above. A called function that is not sent is not a gap, because the asked function shows the call.
+
+Functions of the same component that the discovery itself matched by name join the package within its byte bound in
+the same order: called checks, callers, called functions that change something, the rest. One that does not fit is
+passed over and the next is tried.
+
+The access control questions (V8.2.1, V8.2.2 and V8.3.1) get the same callers and also what the asked function
+calls (`relation: callee`), because the check is often one call away. Up to 4 called functions go with a question,
+in turns: one that by its name checks or decides something, then one that changes something. Calls matched by name
+only are not sent. The caller bounds, labels and gap causes apply; the gaps are counted apart as `callee context`.
+V6.3.1, V6.3.4 and V6.8.2 get callers and called functions in the same way, V11.3.2 and V11.5.1 callers only.
+
+### The same question in several components
+
+A file can belong to several components, so the same function can meet the same control several times.
+`owasp_workbench/repeats.py` asks such a question once and records the answer with every component. Two questions
+are the same only when all of these are equal: the control and its profile, the component roles, the obligation
+(function, procedure, scope), the source records it is sent with, and its callers. Only identifiers that name the
+component itself are left out of the comparison. Routing and graph context, which the request labels as not
+evidence, and the package's limitations are not compared.
+
+- The component with the most readable sources asks. The other obligations carry `not_asked` with the row they
+  repeat, and leave the requests together with source that only they needed.
+- At the join each copy gets the assessor's and the reviewer's answer. Its citations are read again for its own
+  component and pass the same acceptance checks. One that this component cannot read is rejected, so the copy is
+  `cannot_verify`.
+- A row decided only by such answers has `execution_completion: reused` and no attempts of its own.
+- When the question got no answer, the copies stay unresolved and name the row that was asked.
+- The published row names the origin of each shared answer in `shared_answers` (its own obligation, the asked row and
+  the asked obligation). A lead whose failed obligations all come from such answers is a duplicate of the lead of
+  the asked row (`duplicate_of`): it is still reviewed for its own component, and it is one finding, not several.
+  This is written after the last model call and changes no request.
+
 An authentic but unrelated reference fails binding. Semantic predicate
 entailment remains **analyst-assessed**, not an extractor-proven fact. Documents, declarations and
 tags are context, not proof; downstream/self publications cannot serve as original upstream proof.
-Secret literals are redacted without erasing security-relevant identifiers. Redaction, clipping,
+Secret literals are redacted without erasing security-relevant identifiers, by the shared
+`review/secret_redaction.py` with short literals beside a credential name also hidden; only the text an excerpt can
+show is read. Redaction, clipping,
 ambiguity and omissions remain metadata and coverage gaps.
 
+An optional first pass (`owasp_workbench/first_pass.py`, off by default) lets a cheaper model say, before the worker
+is asked, which questions have nothing the control applies to in the source shown. It sends every function and
+control once per call. Only one plain, reasoned `no` sets a question aside. Everything else goes to the worker:
+`yes`, `unsure`, a missing, repeated or malformed answer, a failed call, and a question whose source is incomplete or
+redacted. A question set aside is not an answer: it stays `cannot_verify` with the reason, its row stays partial, and
+it is counted. How often the first pass misses a real problem has not been measured, so nothing enables it.
+
+Controls can also be assessed by group (`owasp_workbench/control_groups.py`, every group in full by default). The
+configuration lists the controls whose failure can realistically have only a low or medium result, judged from the
+text of the control and not from the results of any target; every other control is high. A group may be asked in full,
+by a fixed share, by a cheaper model or not at all. The share is drawn from the control and the function, so it does
+not depend on the batch, the order or the component. Questions are left out when the packages are built, before
+repeated questions are joined. They are recorded as not assessed and counted by control.
+
 Assessment dispatches actual configured `Infer` requests over bounded packages. A separate fresh
-**blinded reviewer** receives the original evidence, never the worker's answer or transcript.
+**blinded reviewer** receives the original evidence and the source the worker looked up, never the worker's
+answer or transcript. Looked-up source is read again from the accepted files and sent as ordinary evidence, in the
+order of the lookups, up to a quarter of the reviewer's input limit (`looked_up.py`). The reviewer is not told what
+the worker concluded from it, asked for in vain or cited.
+It answers every obligation the worker judged `satisfied` or `not_satisfied`. Of those without a verdict it
+answers the share set by `cannot_verify_review_share` (none by default); the others stay `cannot_verify` and
+are counted as not reviewed. `max_assessor_rounds` limits the worker's rounds in the direct flow;
+the last round of either role, and the last stage of the staged flow, accepts only verdicts.
+A `cannot_verify` answer of either role is not taken at once when it names a function, a file or the callers of
+the asked function, and that source is in the files the request may read but was not sent (`missing_source.py`). The
+application then reads it, at most six places, and asks for all verdicts again. This happens once per request and
+only while lookups are left. After the last round it adds one round, which accepts only verdicts. In the staged flow
+the check follows the assess stage: the source is gathered and assessed again before the conclusion. If the second
+request fails, the first answer or assessment stands.
 Models propose; application validation and deterministic joins derive states. Assumptions,
 evidence requests, dissent, counterevidence, hypotheses and limitations remain in the publication.
 Malformed scalar identifiers, outcomes, hypothesis fields, citations and retrieval locators are
@@ -326,7 +614,34 @@ enforced against the model. Exhausted retries preserve the original
 validation reason as a row gap rather than throwing away earlier batches in the cell.
 
 - `not_satisfied` is a scoped adverse assessment, **not an exploitable vulnerability**.
+- Every obligation judged `not_satisfied` gives a lead. When the worker wrote no hypothesis for that code, the
+  obligation's rationale is the mechanism and its contradicting citations are the locations; a hypothesis for the
+  same place is not doubled. A lead without an independent confirmation keeps the state
+  `awaiting_independent_verification`.
+- When the worker judged an obligation `satisfied` and the independent reviewer judged it `not_satisfied`, the row
+  stays `cannot_verify` and also gives a lead in the state `disputed`. Its text says who passed and who failed it,
+  and its locations are the reviewer's citations. A disputed lead is not a verified control gap.
+- When the worker answered `cannot_verify` and the independent reviewer judged the obligation `not_satisfied`, the
+  row also stays `cannot_verify` and gives a lead in the state `reviewer_only`, with `dispute.reason`
+  `reviewer_only`. Its text says that only the reviewer found it and the assessor could not verify it. The
+  reviewer's citations pass the same checks, and the row is neither a disagreement nor a verified control gap.
+  It has no special priority: it is scored like any other lead. It can only occur for an obligation that
+  `cannot_verify_review_share` selects for review.
+  The index makes the same lead from the saved obligations of an attempt that did not record the observation, so
+  such an attempt needs a rerun from `job_review_data_indexing`, not a new assessment.
+- A failed row in the control-gap projection takes its spans from its failing obligations, the confirmed ones when
+  there are any: contradicting citations first, then what else was cited for them. Code cited only for a satisfied
+  obligation is left out. `mechanisms` holds the
+  failing rationale; `cwe_ids` stays empty unless the evidence or the control names one.
 - `satisfied` is scoped counterevidence, **not component safety**.
+- `not_applicable` as a control status says that every question of the row names code that the question does not fit,
+  for example a file-path question about a function that only removes an item from a list. It needs a cited reason on
+  the named code and the same answer from the independent reviewer; without either it is `cannot_verify`. A failed
+  answer of the reviewer gives a `disputed` lead with `dispute.reason` `assessor_not_applicable`. It is not a pass, not
+  a failure and no evidence of a defect: a row where some questions do not apply and the others are satisfied stays
+  `cannot_verify` with a gap that says so. `coverage.not_applicable_rows` and `coverage.questions_that_do_not_apply`
+  count it apart from `assessed_rows`. The index does not project such a row as control evidence. This status is
+  about the code; the row's `applicability` is about the component.
 - Unsupported/`not_assessed`, failed work and `cannot_verify` are unresolved coverage, not control
   failures or clean results.
 - Even High/Critical or ship-blocking hypotheses remain provisional or awaiting independent
@@ -341,7 +656,16 @@ result with zero assessed target controls and an empty production control-gap pr
 ## Publication, downstream use and resumability
 
 Four configured worker cells receive deterministic batch partitions across the `owasp_validator` pool, followed
-by independent review, exactly-once join and immutable publication. Every selected control ×
+by independent review, exactly-once join and immutable publication. Under Dagster the first validation cell to
+start leads the work of all four. It keeps up to `24` batches open (`MAX_OPEN_BATCHES`; their threads only plan
+request parts and wait), and the number of parts sent at once follows the
+[shared model-call capacity](../operations/job-tuning.md#how-many-calls-and-workers-run-at-once): it grows while
+calls succeed and drops when a provider refuses, and a refused part is sent again by the dispatcher, not lost.
+The leader also starts the independent review of a batch when that batch's first pass is done, behind the first
+passes still waiting for the same model. The reviewer reads the original evidence and never the first answer, so
+the order changes nothing in its request. The verification cells pick up these reviews from the attempt's
+verification spool, accept one only for exactly the first pass they have, and do what is missing themselves.
+Results are ordered by row, never by completion. Every selected control ×
 component row must occur exactly once; a missing, duplicate or unexpected row blocks the join.
 A failed cell retains named gaps without erasing successful siblings.
 After request splitting, each model attempt records its part and row membership. Row dispatch and
@@ -396,13 +720,13 @@ reuse reopens every searched shard through the current grant/receipt/custody che
 and named receipt identities may be retained, but filesystem state and read permissions are not.
 Unsupported, undispatched batches do not construct an unused resolver. Supported work still
 requires accepted evidence resolution before inference; independent reviews share only the
-unit's accepted-source resolver, never an assessor's conclusions or transcript.
+unit's accepted-source resolver and the locations the assessor read, never its conclusions or transcript.
 
 Attempted or reused, subject-bound results become PRECOMPUTED `control_evidence`, then provisional `owasp_control` leads and
 lead/hunt packages. Deep custody and obligations stay lossless in the hash-pinned workbench
 authority rather than being corrupted by depth-limited index summaries. Consumers re-open that
 authority and re-resolve original refs, preserving proof scope, counterevidence, dissent and gaps.
-Component-level leads do not invent an exact source line. Every PRECOMPUTED interpretation is
+A failure without a function has a component-level lead, which does not invent a source line. Every PRECOMPUTED interpretation is
 **indirect for every final predicate**; a naked source-file identity alone is also not a direct
 predicate fact. Red/blue/verifier claims must retrieve underlying evidence and establish their own
 predicates. Duplicate underlying sources do not multiply rank or corroboration.
@@ -411,6 +735,26 @@ unresolved rows are counted as coverage gaps, never promoted to context evidence
 context matches both component and the resolved primary subject's source file. Worker references
 use `query_precomputed query_set=control_evidence`; `query_owasp_workbench` remains
 application-side and its finding-package filters read nested component/project/control identities.
+
+### One lead per failing function
+
+A row covers one control for a whole component, so its failures can lie in several functions. Each failing function is
+a lead with its own file, line, rationale, evidence, score and `untrusted_input` label. The row is the summary: its
+`failures` name the leads, and it is no lead itself.
+
+- The same function under several components is one lead that names all of them.
+- Two controls that fail on one function are two leads, each with the other in `linked`.
+- A failure that names no function stays one lead per row. So does a row from an index that was written before
+  this rule.
+- The lead's identity comes from the snapshot, control, place, function and question. The place includes the columns
+  of the site, or its text where it has no columns, so two calls on one line are two leads. The identity does not
+  change with the attempt, batch, component or wording.
+- Nothing is dropped without a count. The product's `failed_answers` is the sum of `failure_leads`,
+  `failed_answers_merged`, `failures_without_usable_evidence` and `failures_beyond_fact_bound`. The last two also
+  have a gap. In the row's `failures` both have `lead: null` and count in `failures_without_lead`; a row with
+  `failures_beyond_fact_bound` stays a lead.
+- The gap list for the threat model also names a failure without a function, so a gap stays when only that one is
+  confirmed.
 
 Model receipts live at `data/indexes/owasp/receipts/<semantic-key>.json` in the registered shared
 namespace. Their key binds assessment mode, local evidence/routing, catalogs/proof/rules, guidance,
@@ -435,9 +779,9 @@ membership, binding and duplicate-row ambiguity checks remain enforced.
 ### Control-area persona, role and runtime-skill assignment
 
 `owasp_workbench.guidance.assign` selects the registered persona from each applicability row's
-control domain. `partition_work` batches only compatible domains, personas, evidence modes and
-tool requirements, within the configured limits. It does not send every control to a generic
-reviewer or create a separate framework per control.
+control domain. `partition_work` batches only compatible domains, admitted chapter sets, personas,
+evidence modes and tool requirements, within the configured limits. It does not send every control
+to a generic reviewer or create a separate framework per control.
 
 | Control domain | Assigned persona | Loaded specialist fragment |
 |---|---|---|
@@ -456,7 +800,7 @@ hand-offs; they do not replace the concrete proof procedure or expand authority.
 | Inference role | Registered runtime skill | Responsibility |
 |---|---|---|
 | `control_assessor` | `effective-control-verification` | Investigate named obligations against accepted evidence and propose scoped outcomes |
-| `independent_reviewer` | `predicate-verification` | Independently assess the same original obligations/evidence in a fresh blinded context, without the worker answer or transcript |
+| `independent_reviewer` | `predicate-verification` | Independently assess the same original obligations/evidence in a fresh blinded context, with the source the worker looked up but without its answer or transcript |
 
 Both calls retain the batch's domain persona. Skills are shared role-specific procedures, not
 bespoke skills for every catalog entry. They are loaded only through

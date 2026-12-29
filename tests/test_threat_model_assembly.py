@@ -5,20 +5,30 @@ stateless and are reused by the threat, document and validation tests.
 """
 from __future__ import annotations
 
+from dataclasses import replace
 from functools import lru_cache
 from pathlib import Path
 import random
 from typing import Any
 
+import pytest
+
 from appsec_review.interchange import GapCode
-from appsec_review.threat_model.assemble import Assembly, assemble
+from appsec_review.threat_model.assemble import (
+    NOT_COMPILED_SCOPE, PARTLY_HELD_SCOPE, PARTLY_SETTLED_SCOPE, SHARED_BUILD_SCOPE, UNOWNED_SCOPE, UNSETTLED_SCOPE, Assembly,
+    assemble, evidence_files,
+)
 from appsec_review.threat_model.contract import (
-    AssetKind, AssetSensitivity, AssumptionCategory, AssumptionState, Basis, BoundaryKind, ElementKind, Fact, FactKind,
-    Interaction, LaneResult, Limits, NameBasis, RoleKind, SecurityProperty, TrustLevel, UnknownKind, canonical, cite,
+    AssetKind, AssetSensitivity, AssumptionCategory, AssumptionState, Basis, BoundaryKind, ElementKind, EntryPoint, Fact,
+    FactKind, Interaction, LaneResult, Limits, NameBasis, RoleKind, SecurityProperty, TrustLevel, UnknownKind, canonical, cite,
     element_id,
 )
 from appsec_review.threat_model.reference import Reference, load_reference
-from tests.threat_model_support import record, span
+from appsec_review.threat_model.lanes.declarations import extract_declarations
+from appsec_review.threat_model.lanes.interactions import interactions
+from appsec_review.threat_model.lanes.structure import structure
+from appsec_review.threat_model.view import BuildPresence, CapturedBuild
+from tests.threat_model_support import FakeEvidenceView, record, span
 
 ROOT = Path(__file__).resolve().parents[1]
 LIMITS = Limits()
@@ -213,7 +223,7 @@ def test_build_unit_match_is_narrowed_by_source_path_when_one_candidate_lists_it
     assert UnknownKind.BOUNDARY_NOT_ESTABLISHED in kinds_about(assembly, pid(tool))
 
 
-def test_build_unit_match_without_any_listing_candidate_reaches_all_and_says_so() -> None:
+def test_a_site_several_programs_could_contain_belongs_to_none_and_is_counted_once() -> None:
     server, client, tool, *rest = _one_unit()
     unlisted = site(Interaction.NETWORK_RECEIVE, "src/shared.c", 5, unit="unit-a")
     listed = site(Interaction.NETWORK_RECEIVE, "src/net.c", 10, unit="unit-a")
@@ -221,13 +231,24 @@ def test_build_unit_match_without_any_listing_candidate_reaches_all_and_says_so(
     assembly = built(server, client, tool, *rest, unlisted, listed, by_root)
 
     candidates = [server, client, tool]
-    assert _owners(assembly, unlisted, candidates) == ["server", "client", "tool"]
+    assert _owners(assembly, unlisted, candidates) == []
     assert _owners(assembly, listed, candidates) == ["server"]
-    # A flow says the weakest rule among its sites: the server's receive flow rests on the unit too.
-    assert sorted(_flows_of(assembly, server)) == [(1, "source_root"), (2, "build_unit")]
-    assert sorted(_flows_of(assembly, client)) == [(1, "build_unit"), (1, "source_root")]
-    assert sorted(_flows_of(assembly, tool)) == [(1, "build_unit"), (1, "source_root")]
-    assert _flows_of(built(server, listed), server) == [(1, "source_path")]
+    assert _flows_of(assembly, server) == [(1, "source_path")]
+    assert _flows_of(assembly, client) == _flows_of(assembly, tool) == []
+    (gap,) = [item for item in assembly.gaps if item["scope_id"] == "assembly.build_wide_interactions"]
+    assert gap["reason"].startswith("2 of 3 interaction sites are known only by the build")
+    # With one program there is nothing to decide. A flow says the weakest rule among its sites.
+    assert _flows_of(built(server, unlisted, listed), server) == [(2, "build_unit")]
+
+
+def test_a_program_without_known_sources_is_no_candidate_for_the_files_of_its_build() -> None:
+    server, stray = process("server", paths=("src/net.c",)), process("stray")
+    unlisted = site(Interaction.NETWORK_RECEIVE, "src/shared.c", 5, unit="unit-a")
+    assert _owners(built(server, stray, unlisted), unlisted, [server, stray]) == []
+    stray = replace(stray, attributes={**stray.attributes, "sources_unknown": True})
+    assembly = built(server, stray, unlisted)
+    assert _owners(assembly, unlisted, [server, stray]) == ["server"]
+    assert _flows_of(assembly, stray) == []
 
 
 def test_unowned_interactions_aggregate_into_unknowns() -> None:
@@ -329,6 +350,166 @@ def test_multi_module_binary_decomposes_into_high_level_subsystems_under_enclosi
     ]
     assert len(peer_ext) == 1, "decomposed subsystems share one network peer instead of duplicating actors"
 
+
+
+SHARED = "net/messages.cpp"  # a file both builds compile
+UNREADABLE = "the build's records do not settle a preprocessor condition around the code"
+
+
+def _two_builds() -> tuple[Fact, Fact]:
+    """A client, and a server that splits into subsystems, whose captured builds both compiled ``SHARED``."""
+    def program(name: str, scope: str, paths: tuple[str, ...]) -> Fact:
+        fact = process(name, unit=f"u-{name}", paths=paths, roots=())
+        return replace(fact, attributes={**fact.attributes, "codeql_scope_ids": (scope,),
+                                         "unit_source_paths": (*paths, SHARED, "other/shared.cpp")})
+    return program("client", "scope-c", ("client/main.cpp",)), program("server", "scope-s", (
+        "server/listener.cpp", "server/authenticate.cpp", "server/receiver.cpp", "server/generator.cpp"))
+
+
+def _split_sites() -> tuple[Fact, ...]:
+    return (site(Interaction.NETWORK_LISTEN, "server/listener.cpp", 1),
+            site(Interaction.AUTH_VERIFY, "server/authenticate.cpp", 2))
+
+
+def _handler(line: int, *, contained: tuple[str, ...] = (), excluded: tuple[str, ...] = (),
+             unknown: tuple[str, ...] = (), sender: str = "logged_in_user", path: str = SHARED) -> Fact:
+    fact = site(Interaction.NETWORK_RECEIVE, path, line, source_class=sender)
+    return replace(fact, attributes={**fact.attributes, "build_presence": {
+        "contained": contained, "excluded": excluded, "unknown": {scope: UNREADABLE for scope in unknown},
+        "proven": ()}})
+
+
+def _line(entry: EntryPoint) -> int:
+    return int(entry.evidence[0].entity_id.rsplit(":", 1)[1])
+
+
+def _names_with(assembly: Assembly, line: int, interaction: Interaction = Interaction.NETWORK_RECEIVE) -> list[str]:
+    names = {item.id: item.name for item in assembly.elements}
+    return sorted(names[item.process] for item in assembly.entry_points
+                  if item.interaction is interaction and _line(item) == line)
+
+
+def test_a_split_program_keeps_the_files_its_build_compiled() -> None:
+    # Without presence facts nothing says which of the two programs has a file both builds compiled.
+    assembly = built(*_two_builds(), *_split_sites(), site(Interaction.NETWORK_RECEIVE, "other/shared.cpp", 7))
+    assert sum("server" in item.name for item in assembly.elements if item.kind is ElementKind.PROCESS) == 2
+    assert _names_with(assembly, 7) == []
+
+
+def test_a_handler_in_a_shared_file_goes_to_each_program_whose_build_has_its_lines() -> None:
+    assembly = built(*_two_builds(), *_split_sites(),
+                     _handler(10, contained=("scope-s",), excluded=("scope-c",)),
+                     _handler(20, contained=("scope-c",), excluded=("scope-s",)),
+                     _handler(30, contained=("scope-c", "scope-s")),
+                     _handler(40, excluded=("scope-c", "scope-s")),
+                     _handler(50, excluded=("scope-c",), unknown=("scope-s",)),
+                     _handler(60, contained=("scope-c",), unknown=("scope-s",)))
+    (on_server,) = _names_with(assembly, 10)
+    assert "server" in on_server and "Network Ingress" in on_server, "the part its kind of module belongs to"
+    assert _names_with(assembly, 20) == ["client"]
+    assert _names_with(assembly, 30) == ["client", on_server]
+    assert _names_with(assembly, 40) == _names_with(assembly, 50) == []
+    assert _names_with(assembly, 60) == ["client"]
+
+    assert len({item.id for item in assembly.entry_points}) == len(assembly.entry_points)
+    counts = {item.name: item.attributes.get("shared_entry_point_count") for item in assembly.elements
+              if item.kind is ElementKind.PROCESS}
+    assert counts["client"] == counts[on_server] == 1 and sum(filter(None, counts.values())) == 2
+    flows = {(item.target, item.attributes["ownership"]): item.attributes["site_count"] for item in assembly.flows
+             if item.interaction is Interaction.NETWORK_RECEIVE}
+    assert sorted(flows.values()) == [2, 3] and {rule for _, rule in flows} == {"build_presence"}
+
+    gaps = {item["scope_id"]: item["reason"] for item in assembly.gaps}
+    assert gaps[NOT_COMPILED_SCOPE].startswith("1 of 8 interaction sites") and f"{SHARED} (1)" in gaps[NOT_COMPILED_SCOPE]
+    assert gaps[UNSETTLED_SCOPE].startswith("for 1 of 8 interaction sites") and f"1: {UNREADABLE}" in gaps[UNSETTLED_SCOPE]
+    assert gaps[PARTLY_SETTLED_SCOPE].startswith("1 of 8 interaction sites")
+
+
+def test_unusable_records_do_not_take_a_site_from_the_only_program_that_can_have_it() -> None:
+    client, _server = _two_builds()
+    assembly = built(client, _handler(5, unknown=("scope-c",)))
+    assert _names_with(assembly, 5) == ["client"]
+    assert PARTLY_SETTLED_SCOPE in {item["scope_id"] for item in assembly.gaps}
+
+
+def _tools_of_one_build(*names: str) -> tuple[Fact, ...]:
+    """Programs one captured build made, none of which lists ``SHARED``."""
+    return tuple(replace(fact, attributes={**fact.attributes, "codeql_scope_ids": ("scope-t",)}) for fact in (
+        process(name, unit="u-tools", paths=(f"{name}/main.cpp",), roots=()) for name in names))
+
+
+def test_a_build_with_several_possible_programs_does_not_take_a_site_from_a_certain_one() -> None:
+    client, server = _two_builds()
+    assembly = built(client, server, *_tools_of_one_build("tool-a", "tool-b"),
+                     _handler(10, contained=("scope-c", "scope-t"), excluded=("scope-s",)),
+                     _handler(20, contained=("scope-c",), excluded=("scope-s", "scope-t")),
+                     _handler(30, contained=("scope-t",), excluded=("scope-c", "scope-s")))
+    assert _names_with(assembly, 10) == _names_with(assembly, 20) == ["client"]
+    assert _names_with(assembly, 30) == []
+    gaps = {item["scope_id"]: item["reason"] for item in assembly.gaps}
+    assert gaps[PARTLY_SETTLED_SCOPE].startswith("1 of 3 interaction sites") and f"{SHARED} (1)" in gaps[PARTLY_SETTLED_SCOPE]
+    assert gaps[SHARED_BUILD_SCOPE].startswith("1 of 3 interaction sites")
+
+
+def test_a_build_of_no_known_program_does_not_settle_that_an_open_build_lacks_the_site() -> None:
+    assembly = built(*_two_builds(), _handler(10, contained=("scope-x",), unknown=("scope-s",)))
+    assert _names_with(assembly, 10) == []
+    assert {UNSETTLED_SCOPE} == {item["scope_id"] for item in assembly.gaps
+                                 if item["scope_id"] in {UNSETTLED_SCOPE, UNOWNED_SCOPE}}
+
+
+def test_a_sender_is_not_doubted_because_of_a_site_that_may_be_in_another_program_too() -> None:
+    client, server = _two_builds()
+    assembly = built(client, server, *_tools_of_one_build("tool-a", "tool-b"),
+                     _handler(10, contained=("scope-c", "scope-t"), sender="server_only"),
+                     _handler(20, contained=("scope-c",)), _handler(30, contained=("scope-s",)))
+    assert {item.source_class for item in assembly.entry_points} == {"server_only", "logged_in_user"}
+    assert not any("declared for a logged-in user" in item.statement for item in assembly.unknowns)
+
+
+def test_the_declared_sender_is_qualified_only_in_the_program_a_server_feeds() -> None:
+    client, server = _two_builds()
+    user, only_client, only_server, both = "logged_in_user", _handler(20, contained=("scope-c",)), _handler(
+        10, contained=("scope-s",)), _handler(30, contained=("scope-c", "scope-s"))
+    fed = _handler(70, contained=("scope-c",), sender="server_only")
+
+    def senders(assembly: Assembly) -> dict[tuple[str, int], str | None]:
+        names = {item.id: item.name.split(" ")[0] for item in assembly.elements}
+        return {(names[item.process], _line(item)): item.source_class
+                for item in assembly.entry_points}
+
+    assembly = built(client, server, only_client, only_server, both, fed)
+    found = senders(assembly)
+    qualified = "logged_in_user (declared); in this program more likely the server it connects to"
+    assert found == {("client", 20): qualified, ("client", 30): qualified, ("client", 70): "server_only",
+                     ("server", 10): user, ("server", 30): user}
+    (said,) = [item for item in assembly.unknowns if "declared for a logged-in user" in item.statement]
+    assert "2 entry points of client" in said.statement and said.subject_ids == (pid(client),)
+
+    # Without a program that is shown to be the server, the declared value stays and only the doubt is stated.
+    alone = built(client, server, only_client, both, fed)
+    assert senders(alone)["client", 20] == user
+    assert any("the declared sender is kept" in item.statement for item in alone.unknowns)
+    # Nothing shows that a server feeds the client: nothing is changed or doubted.
+    silent = built(client, server, only_client, only_server, both)
+    assert set(senders(silent).values()) == {user}
+    assert not any("declared for a logged-in user" in item.statement for item in silent.unknowns)
+
+
+def test_a_package_peer_stands_only_for_code_of_its_own_language_and_manifest() -> None:
+    server, tool = process("server", roots=("server/",)), process("tool", unit="u-tool", roots=("tools/",))
+    other = process("other", unit="u-other", roots=("elsewhere/",))
+    package = replace(hint_fact(FactKind.EXTERNAL_ENTITY, "http-library", entity_type="http_peer",
+                                package="pkg:pypi/http-library@1"), attributes={
+        "name": "http-library", "entity_type": "http_peer", "package": "pkg:pypi/http-library@1",
+        "ecosystems": ("pypi",), "manifests": ("tools/upload/requirements.txt",)})
+    assembly = built(server, tool, other, package,
+                     site(Interaction.NETWORK_RECEIVE, "server/net.cpp", 1),
+                     site(Interaction.NETWORK_CONNECT, "tools/upload/send.py", 2),
+                     site(Interaction.NETWORK_CONNECT, "elsewhere/fetch.py", 3))
+    names = {item.id: item.name for item in assembly.elements}
+    peers = {(names[item.source], names[item.target]) for item in assembly.flows}
+    assert peers == {("Remote network peer", "server"), ("tool", "http-library"), ("other", "Unidentified remote service")}
 
 
 def _rich_facts() -> list[Fact]:
@@ -572,6 +753,183 @@ def test_assets_preserve_declared_basis_and_synthesize_baseline_assets() -> None
     assert all(set(a.held_by) <= element_ids and a.held_by for a in assembly.assets)
 
 
+def _asset_holders(assembly: Assembly) -> dict[str, tuple[str, ...]]:
+    return {asset.name: asset.held_by for asset in assembly.assets}
+
+
+def test_an_asset_nothing_places_has_no_holder_and_raises_no_priority() -> None:
+    from appsec_review.threat_model.threats import enumerate_threats
+
+    model = (
+        process("api", paths=("api/main.cpp",), roots=("api/",)),
+        process("tool", unit="u-tool", paths=("tool/main.cpp",), roots=("tool/",)),
+        hint_fact(FactKind.DATA_STORE, "crash-secrets", store_type="secret_store"),
+        site(Interaction.NETWORK_RECEIVE, "api/main.cpp", 10),
+        site(Interaction.SECRET_READ, "tool/main.cpp", 4, unit="u-tool"),
+    )
+    lost = hint_fact(FactKind.ASSET_HINT, "Session Key", path="elsewhere/session.h",
+                     asset_kind="cryptographic_material", sensitivity="restricted_secret")
+    plain = hint_fact(FactKind.ASSET_HINT, "Widget", path="elsewhere/widget.h", asset_kind="application_data",
+                      sensitivity="internal")
+    before, after = built(*model), built(*model, lost, plain)
+
+    assert _asset_holders(after)["Session Key"] == () and _asset_holders(after)["Widget"] == ()
+    (gap,) = [gap for gap in after.gaps if gap["scope_id"] == "assembly.assets_without_holder"]
+    assert gap["code"] == GapCode.LOCATION_UNRESOLVED.value
+    assert "2 of 2 assets (1 sensitive)" in str(gap)
+
+    def priorities(assembly: Assembly) -> dict[str, Any]:
+        return {threat.id: threat.priority for threat in enumerate_threats(assembly, reference(), LIMITS)[0]}
+    assert priorities(before) == priorities(after)
+
+
+def test_an_asset_is_held_by_the_program_its_file_or_component_shows() -> None:
+    api = process("api", paths=("api/login.cpp",), roots=("api/",))
+    tool = process("tool", unit="u-tool", paths=("tool/main.cpp",), roots=("tool/",))
+    core = library("core", unit="u-core", paths=("core/keys.cpp",), roots=("core/",))
+    core = Fact(core.kind, core.native_identity, core.name, core.basis, core.evidence,
+                {**dict(core.attributes), "component_ids": ("component:core",)})
+    assembly = built(
+        api, tool, core, link(core, tool),
+        hint_fact(FactKind.ASSET_HINT, "listed", path="api/login.cpp"),
+        hint_fact(FactKind.ASSET_HINT, "header", path="api/login.h"),
+        hint_fact(FactKind.ASSET_HINT, "linked", component_id="component:core"),
+        hint_fact(FactKind.ASSET_HINT, "document", path="api/README.md"),
+    )
+
+    holders = _asset_holders(assembly)
+    assert holders["listed"] == holders["header"] == (pid(api),)
+    assert holders["linked"] == (pid(tool),)
+    assert holders["document"] == ()
+
+
+def test_an_asset_in_a_shared_file_is_held_by_each_program_whose_build_has_a_place_it_cites() -> None:
+    def asset(name: str, *places: tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]) -> Fact:
+        return hint_fact(FactKind.ASSET_HINT, name, path=SHARED, build_presence=tuple(
+            {"path": SHARED, "contained": contained, "excluded": excluded,
+             "unknown": {scope: UNREADABLE for scope in unknown}, "proven": ()}
+            for contained, excluded, unknown in places))
+
+    assembly = built(*_two_builds(), *_split_sites(),
+                     asset("server's", (("scope-s",), ("scope-c",), ())),
+                     asset("either's", (("scope-s",), ("scope-c",), ()), (("scope-c",), ("scope-s",), ())),
+                     asset("nobody's", ((), ("scope-c", "scope-s"), ())),
+                     asset("open", ((), ("scope-c",), ("scope-s",))))
+    names = {item.id: item.name for item in assembly.elements}
+    holders = {name: sorted(names[key] for key in held) for name, held in _asset_holders(assembly).items()}
+    (server,) = holders["server's"]
+    assert "server" in server and "Network Ingress" in server
+    assert holders["either's"] == ["client", server]
+    assert holders["nobody's"] == holders["open"] == []
+    (reason,) = [gap["reason"] for gap in assembly.gaps if gap["scope_id"] == "assembly.assets_without_holder"]
+    assert reason.startswith("2 of 4 assets")
+    assert "For 1 of them no captured build compiled" in reason and "For 1 of them the builds' records" in reason
+
+
+def test_an_asset_that_another_build_may_hold_too_keeps_its_holder_and_is_counted() -> None:
+    def asset(name: str, *places: tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]], path: str = SHARED) -> Fact:
+        return hint_fact(FactKind.ASSET_HINT, name, path=path, build_presence=tuple(
+            {"path": SHARED, "contained": contained, "excluded": excluded,
+             "unknown": {scope: UNREADABLE for scope in unknown}, "proven": ()}
+            for contained, excluded, unknown in places))
+
+    client, server = _two_builds()
+    assembly = built(client, server, *_tools_of_one_build("tool-a", "tool-b"),
+                     asset("settled", (("scope-c",), ("scope-s", "scope-t"), ())),
+                     asset("open", (("scope-c",), (), ("scope-s",))),
+                     asset("open elsewhere", (("scope-c",), ("scope-s",), ()), ((), ("scope-c",), ("scope-s",))),
+                     asset("ambiguous", (("scope-c", "scope-t"), ("scope-s",), ())),
+                     # What no build recorded about another cited file is not "no build compiled it".
+                     asset("half known", ((), ("scope-c", "scope-s", "scope-t"), ()), path="unknown/other.cpp"))
+    names = {item.id: item.name for item in assembly.elements}
+    holders = {name: [names[key] for key in held] for name, held in _asset_holders(assembly).items()}
+    assert holders == {"half known": []} | dict.fromkeys(("settled", "open", "open elsewhere", "ambiguous"), ["client"])
+    gaps = {item["scope_id"]: item["reason"] for item in assembly.gaps}
+    assert gaps[PARTLY_HELD_SCOPE].startswith("3 of 5 assets") and f"{SHARED} (3)" in gaps[PARTLY_HELD_SCOPE]
+    assert "no captured build compiled" not in gaps["assembly.assets_without_holder"]
+
+
+@pytest.mark.parametrize("odd_recorded, others_recorded", ((True, True), (True, False), (False, False)))
+def test_a_program_with_a_place_beyond_the_evidence_limit_holds_the_asset_too(
+        odd_recorded: bool, others_recorded: bool) -> None:
+    """One build made both tools. Which places are left out depends on their ids, so the odd one is tried in turn."""
+    left_out = 0
+    for odd in range(8):
+        view = FakeEvidenceView()
+        for number in range(8):
+            path = "tool-b/main.cpp" if number == odd else "tool-a/main.cpp"
+            view.add(record("job_target_catalog", "declaration_symbols", "symbol", f"sym:{number}",
+                            {"symbol": "UserPiiRepository", "component_id": "component:tools"}, at=span(path, number + 1)))
+            if odd_recorded if number == odd else others_recorded:
+                view.add_build_presence((path, number + 1, number + 1), BuildPresence(contained=("scope-t",)))
+        lane = extract_declarations(view, reference(), Limits(max_evidence_refs_per_element=5))
+        assembly = assemble((LaneResult(_tools_of_one_build("tool-a", "tool-b")), lane), reference(), LIMITS)
+        names = {item.id: item.name for item in assembly.elements}
+        ((asset, held),) = _asset_holders(assembly).items()
+        assert sorted(names[key] for key in held) == ["tool-a", "tool-b"], (odd, asset)
+        assert PARTLY_HELD_SCOPE not in {item["scope_id"] for item in assembly.gaps}
+        left_out += len(evidence_files(next(item for item in assembly.assets if item.name == asset).evidence)) == 1
+    assert left_out, "no case had its odd place left out of the evidence"
+
+
+def test_an_open_place_beyond_the_evidence_limit_is_counted_with_its_file() -> None:
+    def asset(name: str, *uncited: str) -> Fact:
+        return replace(hint_fact(FactKind.ASSET_HINT, name, path=SHARED, uncited_paths=uncited, build_presence=(
+            {"path": SHARED, "contained": ("scope-c",) if name == "held" else (), "excluded": ("scope-s",),
+             "unknown": {}, "proven": ()},
+            *({"path": path, "contained": (), "excluded": ("scope-c",), "unknown": {"scope-s": UNREADABLE}, "proven": ()}
+              for path in uncited))), name=name.split()[0])
+
+    assembly = built(*_two_builds(), asset("held", "other/open.cpp"),
+                     asset("key 1", "other/one.cpp"), asset("key 2", "other/two.cpp"))
+    gaps = {item["scope_id"]: item["reason"] for item in assembly.gaps}
+    assert gaps[PARTLY_HELD_SCOPE].startswith("1 of 3 assets") and "other/open.cpp (1)" in gaps[PARTLY_HELD_SCOPE]
+    # Same name and same cited file, but not the same files: two assets.
+    assert sum(item.name == "key" for item in assembly.assets) == 2
+
+
+def test_merged_assets_keep_the_doubt_of_each_of_them() -> None:
+    def asset(number: int, contained: tuple[str, ...], excluded: tuple[str, ...], unknown: tuple[str, ...]) -> Fact:
+        return replace(hint_fact(FactKind.ASSET_HINT, f"key-{number}", path=SHARED, build_presence=(
+            {"path": SHARED, "contained": contained, "excluded": excluded,
+             "unknown": {scope: UNREADABLE for scope in unknown}, "proven": ()},)), name="key")
+
+    for order in ((1, 2), (2, 1)):
+        for held in ((), ("scope-c",)):
+            assembly = built(*_two_builds(), asset(order[0], held, ("scope-s",), ()),
+                             asset(order[1], held, (), ("scope-s",)))
+            said = " ".join(item["reason"] for item in assembly.gaps)
+            assert sum(item.name == "key" for item in assembly.assets) == 1
+            assert "1 of 1 assets have a holder" in said if held else "For 1 of them the builds' records" in said
+
+
+def test_the_asset_limit_leaves_out_generic_application_data_first_and_says_so() -> None:
+    api = process("api", paths=("api/main.cpp",))
+    generic = [hint_fact(FactKind.ASSET_HINT, f"class-{number}", asset_kind="application_data",
+                         sensitivity="internal") for number in range(12)]
+    secrets = [hint_fact(FactKind.ASSET_HINT, f"key-{number}", asset_kind="cryptographic_material",
+                         sensitivity="restricted_secret") for number in range(3)]
+    assembly = built(
+        api, *generic, *secrets, site(Interaction.AUTH_VERIFY, "api/main.cpp", 10),
+        site(Interaction.PROCESS_SPAWN, "api/main.cpp", 20), limits=Limits(max_assets=6))
+
+    names = [asset.name for asset in assembly.assets]
+    assert {"key-0", "key-1", "key-2"} <= set(names) and len(names) == 6
+    assert {AssetKind.CREDENTIAL_SECRET, AssetKind.CODE_EXECUTION_INTEGRITY} <= {
+        asset.asset_kind for asset in assembly.assets if asset.basis is Basis.DERIVED}
+    (gap,) = [gap for gap in assembly.gaps if gap["scope_id"] == "assembly.max_assets"]
+    dropped = 12 - sum(name.startswith("class-") for name in names)
+    assert f"{dropped} application_data (internal)" in str(gap) and "secret" not in str(gap)
+
+
+def test_an_assumption_about_nothing_known_names_no_subject() -> None:
+    assembly = built(process("api"), hint_fact(
+        FactKind.ASSUMPTION_HINT, "clock", statement="Clocks agree.", component_id="component:absent"))
+    (found,) = [item for item in assembly.assumptions if item.statement == "Clocks agree."]
+    assert found.subject_ids == ()
+    assert "assembly.assumptions_without_subject" in {gap["scope_id"] for gap in assembly.gaps}
+
+
 def test_roles_and_role_privilege_ambiguous_unknowns() -> None:
     api = process("api")
     declared_role = hint_fact(
@@ -757,3 +1115,98 @@ def test_multilang_unowned_script_and_web_sites_bind_to_scoped_processes_without
     js_refs = {ref.ref for ref in js_web.evidence}
     js_threats = [t for t in threats if any(item.ref in js_refs for item in t.evidence)]
     assert js_threats and len({t.template_id for t in js_threats}) == len(js_threats)
+
+
+def _graph_receive(path: str, line: int, *, scope_id: str) -> Any:
+    return record("job_code_graph_index", "code_graph_facts", "entry_point", f"ent:{path}:{line}", {
+        "family": "entry_point", "exact": True, "producer": {"name": "codeql-export"}, "coverage_status": "complete",
+        "cross_check": {"state": "not_covered"}, "admissibility": {"direct_eligible": True},
+        "scope": {"scope_id": scope_id, "language": "cpp", "build_unit_id": None, "component_id": None},
+        "result": {"source_class": "remote", "api_or_parameter": {"api": "recv"},
+                   "enclosing_function": {"display": "net::serve"}}}, at=span(path, line))
+
+
+def test_a_script_build_without_a_compile_graph_owns_the_native_network_reads_it_compiled() -> None:
+    """Nothing but the build's capture says what a script compiled: no compile graph, no root."""
+    view = FakeEvidenceView()
+    for name in ("server", "client"):
+        view.add(record("job_artifact_indexing", "artifact_catalog", "executable", f"ent:{name}", {
+            "workspace_path": f"out/{name}.exe", "sha256": "e" * 64, "size_bytes": 1, "kind": "executable",
+            "build_unit_id": f"script_{name}", "mapping": "exact-workspace-path", "scope_role": "deliverable",
+            "delivery_status": "delivered", "artifact_origin": "build-output"}, name=f"{name}.exe"))
+        plan = record("job_codeql_analysis", "codeql_plan_and_summary", "plan.json", "plan.json")
+        view.add_captured_build(CapturedBuild(
+            f"script_{name}", f"scope-{name}", (f"src/{name}/net.cpp", "src/shared/log.cpp"), (plan,)))
+    # The graph names the CodeQL scope; a tree-sitter call names only its file.
+    view.add(_graph_receive("src/server/net.cpp", 10, scope_id="scope-server"))
+    view.add(_graph_receive("src/shared/log.cpp", 20, scope_id="scope-client"))
+    view.add_call("recv", record("job_tree_sitter_ast", "tree_sitter_ast", "ast_node", "ent:ast", {
+        "language": "C/C++", "build_unit_id": None, "scope_id": "scope-ts",
+        "syntax": {"category": "call_expression", "written_name": "recv"}}, at=span("src/client/net.cpp", 30)))
+    limits = Limits()
+    assembly = assemble([structure(view, limits), interactions(view, reference(), limits)], reference(), limits)
+    names = {process.id: process.name for process in assembly.elements if process.kind is ElementKind.PROCESS}
+    inbound = {names[flow.target]: (flow.attributes["site_count"], flow.attributes["ownership"])
+               for flow in assembly.flows if flow.target in names}
+    assert inbound == {"server": (1, "build_unit"), "client": (2, "build_unit")}
+    assert not [gap for gap in assembly.gaps if gap["scope_id"] == "assembly.unowned_interactions"]
+
+
+def test_sites_known_only_by_a_build_of_several_programs_are_a_counted_gap() -> None:
+    assembly = built(process("server", unit="unit-a"), process("client", unit="unit-a"), process("tool", unit="unit-b"),
+                     site(Interaction.NETWORK_RECEIVE, "app/net.cpp", unit="unit-a"),
+                     site(Interaction.FILE_READ, "app/run.cpp", unit="unit-b"))
+    (gap,) = [item for item in assembly.gaps if item["scope_id"] == "assembly.build_wide_interactions"]
+    assert gap["reason"].startswith("1 of 2 interaction sites are known only by the build that compiled them")
+
+
+def test_sites_without_an_owner_are_one_named_gap_with_their_count_and_kind() -> None:
+    assembly = built(process("server", unit="unit-a", roots=("app/",)),
+                     site(Interaction.NETWORK_RECEIVE, "app/net.cpp"),
+                     site(Interaction.NETWORK_RECEIVE, "lib/one.cpp"), site(Interaction.NETWORK_RECEIVE, "lib/two.cpp"),
+                     site(Interaction.FILE_READ, "tools/run.cpp"))
+    (gap,) = [item for item in assembly.gaps if item["scope_id"] == "assembly.unowned_interactions"]
+    assert gap["code"] == GapCode.LOCATION_UNRESOLVED.value
+    assert gap["reason"].startswith("3 of 4 interaction sites belong to no known process")
+    assert "network_receive" in gap["reason"] and "file_read" in gap["reason"]
+
+
+def test_the_same_asset_seen_twice_is_one_asset_unless_its_owner_is_unknown() -> None:
+    def seen(number: int, path: str, sensitivity: str = "internal"):
+        fact = hint_fact(FactKind.ASSET_HINT, f"hint{number}", path=path, asset_kind="application_data",
+                         sensitivity=sensitivity)
+        return replace(fact, name="PlayerRecord")
+
+    assembly = built(
+        process("server", unit="u1", paths=("server/a.cpp", "server/b.cpp"), roots=("server/",)),
+        process("tool", unit="u2", roots=("tool/",)),
+        seen(1, "server/a.cpp"), seen(2, "server/b.cpp", "confidential"),
+        seen(3, "other/x.h"), seen(4, "other/x.h"), seen(5, "other/y.h"),
+    )
+
+    records = [asset for asset in assembly.assets if asset.name == "PlayerRecord"]
+    assert sorted((len(asset.held_by), len(asset.evidence)) for asset in records) == [(0, 1), (0, 2), (1, 2)]
+    (held,) = [asset for asset in records if asset.held_by]
+    assert held.sensitivity is AssetSensitivity.CONFIDENTIAL
+
+
+def test_a_shared_key_check_is_not_taken_for_a_check_of_the_user() -> None:
+    server = process("server")
+    receive = site(Interaction.NETWORK_RECEIVE, "server/net.c", 40, source_class="remote")
+    login = site(Interaction.AUTH_VERIFY, "server/login.c", 7)
+    shared_key = site(Interaction.AUTH_VERIFY, "server/tls.c", 9)
+    shared_key = replace(shared_key, attributes={**shared_key.attributes, "proves": "shared_key"})
+
+    def outcome(*sites: Fact) -> tuple[Any, list[str], list[str]]:
+        assembly = built(server, receive, *sites)
+        flow = next(item for item in assembly.flows if item.interaction is Interaction.AUTH_VERIFY)
+        return (flow, [item.statement for item in assembly.unknowns
+                       if item.kind is UnknownKind.AUTHENTICATION_NOT_LOCATED],
+                [role.name for role in assembly.roles if role.name.startswith("Authenticated caller")])
+
+    flow, open_questions, authenticated = outcome(shared_key)
+    assert flow.attributes["proves"] == ("shared_key",) and "not who the user is" in flow.data
+    assert len(open_questions) == 1 and "tied to a user account is not located" in open_questions[0]
+    assert not authenticated
+    flow, open_questions, authenticated = outcome(shared_key, login)
+    assert flow.attributes["proves"] == ("identity", "shared_key") and not open_questions and authenticated

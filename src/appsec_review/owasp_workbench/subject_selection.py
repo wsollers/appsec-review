@@ -55,15 +55,22 @@ class SourceSubject:
     ast_sha256: str
     recognized: bool
     language: str = PYTHON
-    # C/C++ only: recogniser family -> lines of the recognised calls, and the input-entry lines.
+    # Recogniser family -> lines of the recognised code; ``entries`` (C/C++ only) are the input-entry lines.
     families: Mapping[str, tuple[int, ...]] = field(default_factory=dict)
     entries: tuple[int, ...] = ()
+    # C/C++ only: lines that merely resemble a family; recorded with it, never a reason to select the subject.
+    mentions: Mapping[str, tuple[int, ...]] = field(default_factory=dict)
+    # C/C++ only: the lines of the families of ``c_subjects.APART``. They have places of their own in the evidence
+    # (``evidence.component_evidence``), so they neither select the subject nor change its record.
+    apart: Mapping[str, tuple[int, ...]] = field(default_factory=dict)
 
     def record(self) -> dict[str, Any]:
         value = {"rule": SELECTION_RULE, "kind": self.kind, "name": self.name,
                  "lines": [self.first, self.last], "ast_sha256": self.ast_sha256, "language": self.language}
         if self.language == C_CPP:
-            value["recognisers"] = {family: list(lines) for family, lines in sorted(self.families.items())}
+            value["recognisers"] = {
+                family: sorted({*self.families.get(family, ()), *self.mentions.get(family, ())})
+                for family in sorted({*self.families, *self.mentions})}
             value["entries"] = list(self.entries)
             value["recogniser_version"] = c_subjects.RECOGNISER_VERSION
         return value
@@ -87,24 +94,33 @@ def _parse_c(text: str) -> tuple[SourceSubject, ...]:
     scan = c_subjects.scan(text)
     result = []
     for item in scan.functions:
+        families = {family: lines for family, lines in item.families.items() if family not in c_subjects.APART}
         result.append(SourceSubject(item.kind, item.name, item.first, item.last,
-                                    digest({"c": c_subjects.normalized(text, item)}), item.recognized,
-                                    C_CPP, dict(item.families), item.entries))
+                                    digest({"c": c_subjects.normalized(text, item)}), bool(families),
+                                    C_CPP, families, item.entries, dict(item.mentions),
+                                    {family: lines for family, lines in item.families.items()
+                                     if family in c_subjects.APART}))
     return tuple(sorted(result, key=lambda item: (item.first, item.last, item.kind, item.name)))
 
 
 def _parse_python(text: str) -> tuple[SourceSubject, ...]:
     tree = ast.parse(text)
     parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
-    recognized: set[ast.AST] = set()
+    recognized: dict[ast.AST, dict[str, list[int]]] = {}
+    in_file: dict[str, list[int]] = {}
     for node in ast.walk(tree):
         if isinstance(node, _FUNCTIONS) and any(_route(item) for item in node.decorator_list):
-            recognized.update((node, tree))
-        if _sql_call(node, parents) or _password_comparison(node, parents):
+            for owner in (node, tree):
+                recognized.setdefault(owner, {}).setdefault("python_http_operation/1", []).append(node.lineno)
+        for family, found in (("python_sql_call/1", _sql_call(node, parents)),
+                              ("python_password_comparison/1", _password_comparison(node, parents))):
+            if not found:
+                continue
             owner = node
             while owner is not tree and not isinstance(owner, _FUNCTIONS):
                 owner = parents[owner]
-            recognized.add(owner)
+            recognized.setdefault(owner, {}).setdefault(family, []).append(node.lineno)
+            in_file.setdefault(family, []).append(node.lineno)
 
     result = []
     for node in ast.walk(tree):
@@ -125,12 +141,17 @@ def _parse_python(text: str) -> tuple[SourceSubject, ...]:
             last = node.end_lineno
         result.append(SourceSubject(kind, name, first, last,
                                     digest({"ast": ast.dump(node, include_attributes=False)}),
-                                    node in recognized))
+                                    node in recognized,
+                                    families={family: tuple(sorted(lines)) for family, lines in (
+                                        {**recognized[node], **in_file} if node is tree else recognized[node]
+                                    ).items()} if node in recognized else {}))
     return tuple(sorted(result, key=lambda item: (item.first, item.last, item.kind, item.name)))
 
 
 def _c_direct_call(caller_excerpt: str, callee_name: str) -> bool:
-    caller_text = c_subjects.blank(caller_excerpt)
+    if callee_name not in caller_excerpt:
+        return False
+    caller_text = c_subjects.blank_excerpt(caller_excerpt)
     brace = caller_text.find("{")
     if brace < 0:
         return False

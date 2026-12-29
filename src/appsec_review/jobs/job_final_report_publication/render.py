@@ -12,7 +12,7 @@ from collections import Counter
 import re
 from typing import Any, Iterable, Mapping, Sequence
 
-from appsec_review.jobs import source_only_view
+from appsec_review.jobs import library_reachability_view, source_only_view
 from appsec_review.observability.funnel import (
     COST_BASIS,
     FUNNEL_STAGE_ORDER,
@@ -23,19 +23,6 @@ from appsec_review.observability.funnel import (
 )
 from appsec_review.reporting.dimensions import build_radar_tracker
 from appsec_review.reporting.dossier_receipts import FORMAT_LEGACY, FORMAT_UNLOADED
-from appsec_review.reporting.lean_marks import (
-    NONE_LEFT,
-    NOTICE,
-    NOTICE_TITLE,
-    PAGE_HTML,
-    PAGE_MARKDOWN,
-    SECTION,
-    SEE_PAGE,
-    main_list,
-    mark_fields,
-    notice_lines,
-    set_apart,
-)
 from appsec_review.reporting.review_scope import issue_markdown, owasp_markdown, summary_line
 from appsec_review.reporting.text import metric_text
 from appsec_review.reporting.executive_posture import (
@@ -120,7 +107,6 @@ def _finding(index: int, item: Mapping[str, Any], settings: Mapping[str, int], *
              f"- ship-block status {code(block['status'])} under {code(block['policy'])}; reasons: "
              f"{', '.join(code(reason) for reason in block['reasons']) or 'none'}",
              f"- technical severity used by the policy: {'unrated' if block['technical_severity'] is None else code(block['technical_severity'])}",
-             *(f"- {label}: {plain(text)}" for label, text in mark_fields(item)),
              *_pending_lines(block),
              f"- independence: independent verifier {'yes' if independence['independent'] else 'no'}, provider distinct "
              f"{'yes' if independence['provider_distinct'] else 'no'}, verifier model distinct "
@@ -160,22 +146,6 @@ def _section(title: str, items: Iterable[Mapping[str, Any]], settings: Mapping[s
         return lines + [empty, ""]
     for index, item in enumerate(items, 1):
         lines.extend(_finding(index, item, settings, unconfirmed=unconfirmed))
-    return lines
-
-
-def _marked_section(title: str, items: Sequence[Mapping[str, Any]], settings: Mapping[str, int], empty: str,
-                    *, unconfirmed: bool = False) -> list[str]:
-    """A main list without the findings that have a section of their own."""
-    return _section(title, main_list(items), settings, NONE_LEFT if items else empty, unconfirmed=unconfirmed)
-
-
-def _set_apart_lines(report: Mapping[str, Any], settings: Mapping[str, int]) -> list[str]:
-    findings, backlog = set_apart(report["findings"]), set_apart(report["verification_backlog"])
-    if not findings and not backlog:
-        return []
-    lines = [f"## {SECTION}", "", SEE_PAGE, ""]
-    for index, item in enumerate([*findings, *backlog], 1):
-        lines += _finding(index, item, settings, unconfirmed=index > len(findings))
     return lines
 
 
@@ -321,7 +291,7 @@ def _truncation_banner_lines(funnel: Mapping[str, Any]) -> list[str]:
         f"adjudication judge mode {code(jmode_str)}{judge_suffix}.",
         f"> - Skipped & capped counts: skipped medium leads {code(_fmt_funnel_int(trunc.get('skipped_medium_leads')))}, "
         f"skipped low leads {code(_fmt_funnel_int(trunc.get('skipped_low_leads')))}, "
-        f"severity-policy skips {code(_fmt_funnel_int(trunc.get('skipped_severity_policy_total')))}, "
+        f"left out by severity policy or first check {code(_fmt_funnel_int(trunc.get('skipped_severity_policy_total')))}, "
         f"excluded out-of-scope observations {code(_fmt_funnel_int(trunc.get('excluded_observations_total')))}, "
         f"budget-truncated packages {code(_fmt_funnel_int(trunc.get('truncated_packages_count')))}, "
         f"capped remediation candidates {code(_fmt_funnel_int(trunc.get('capped_remediation_candidates')))}.",
@@ -509,6 +479,20 @@ def _source_only_lines(document: Mapping[str, Any] | None) -> list[str]:
     return [*lines, ""]
 
 
+def _library_lines(document: Mapping[str, Any] | None) -> list[str]:
+    """Known vulnerabilities of bundled libraries, the reachable ones first."""
+    if document is None:
+        return []
+    lines = [f"## {library_reachability_view.TITLE}", "", library_reachability_view.NOTE, ""]
+    lines += [f"- {label.lower()}: {plain(text)}" for label, text in library_reachability_view.summary_lines(document)]
+    lines += [f"- {plain(note)}" for note in library_reachability_view.notes(document)]
+    rows, _left_out = library_reachability_view.table_rows(document)
+    if rows:
+        lines += ["", "| " + " | ".join(library_reachability_view.HEADINGS) + " |", "|" + "---|" * len(library_reachability_view.HEADINGS)]
+        lines += ["| " + " | ".join(plain(value) for value in row) + " |" for row in rows]
+    return [*lines, ""]
+
+
 def _lean_verification_lines(lean_context: Any) -> list[str]:
     if lean_context is None:
         return []
@@ -623,7 +607,8 @@ def _lean_verification_lines(lean_context: Any) -> list[str]:
 def render_markdown(report: Mapping[str, Any], *, evidence_ids: int, gap_ids: int,
                     dossier_formats: Mapping[str, Mapping[str, Mapping[str, str]] | None] | None = None,
                     lean_context: Any | None = None,
-                    source_only: Mapping[str, Any] | None = None) -> str:
+                    source_only: Mapping[str, Any] | None = None,
+                    libraries: Mapping[str, Any] | None = None) -> str:
     settings = {"evidence": evidence_ids, "gaps": gap_ids}
     status, summary = report["status"], report["summary"]
     counts, accounting = summary["package_counts"], summary["accounting"]
@@ -652,9 +637,6 @@ def render_markdown(report: Mapping[str, Any], *, evidence_ids: int, gap_ids: in
     if radar.get("schema") == "appsec-review/security-radar-tracker/1":
         lines += ["> Legacy radar /1 estimates are retained as recorded, not certified exposure or inspection measurements.", ""]
     lines += _effectiveness_funnel_lines(funnel)
-    if NOTICE in report:
-        lines += [f"## {NOTICE_TITLE}", "", *(f"- {plain(text)}" for text in notice_lines(report)),
-                  f"- Details of the Lean run: [{PAGE_MARKDOWN}]({PAGE_MARKDOWN}), [{PAGE_HTML}]({PAGE_HTML})", ""]
     lines += ["## Summary", "",
               f"- executive risk posture: confirmed critical {sev['critical']}, high {sev['high']}, "
               f"medium {sev['medium']}, low {sev['low']}, unrated {sev['unrated']}; "
@@ -680,7 +662,7 @@ def render_markdown(report: Mapping[str, Any], *, evidence_ids: int, gap_ids: in
               f"gaps by class: {_counts({k: v for k, v in accounting['gaps_by_class'].items() if v})}", ""]
     lines += _dimensions(radar)
     lines += _roadmap(report)
-    lines += _marked_section("Findings (confirmed)", report["findings"], settings, "No confirmed finding packages are publishable.")
+    lines += _section("Findings (confirmed)", report["findings"], settings, "No confirmed finding packages are publishable.")
     lines += ["## Attack chains", "", f"Status {code(report['attack_chains']['status'])}: {plain(report['attack_chains']['reason'])}"]
     chain_cards = report.get("attack_chain_cards")
     if chain_cards is None:
@@ -718,6 +700,7 @@ def render_markdown(report: Mapping[str, Any], *, evidence_ids: int, gap_ids: in
     lines += _lean_verification_lines(lean_context)
     lines += _source_only_lines(source_only)
     lines += issue_markdown(report, plain)
+    lines += _library_lines(libraries)
     for key, title, artifact_key in (("remediation_planning", "Remediation proposals", "plan"),
                                      ("remediation_validation", "Remediation validation", "validation")):
         section = report[key]
@@ -743,17 +726,15 @@ def render_markdown(report: Mapping[str, Any], *, evidence_ids: int, gap_ids: in
     lines += [f"- {code(name)}: {code(record['disposition'])}; outcomes {record['item_count']}, "
               f"omitted {record['omitted_count']}, gaps {record['gap_count']}"
               for name, record in sorted(report["capabilities"].items())] + [""]
-    lines += _marked_section("Verification backlog (unconfirmed)", report["verification_backlog"], settings,
-                             "The verification backlog is empty.", unconfirmed=True)
-    lines += _set_apart_lines(report, settings)
+    lines += _section("Verification backlog (unconfirmed)", report["verification_backlog"], settings,
+                      "The verification backlog is empty.", unconfirmed=True)
     lines += ["## Withheld packages", ""]
     if not report["withheld"]:
         lines += ["No finding package is withheld.", ""]
     for item in report["withheld"]:
         lines += [f"- {code(item['finding_package_id'])}, claim {code(item['claim_id'])}, lane {code(item['lane'])}, "
                   f"state {code(item['state'])}, ship-block status {code(item['ship_block']['status'])}; withheld because: "
-                  + ", ".join(code(reason) for reason in item["withheld_reasons"])
-                  + "".join(f"; {label}: {plain(text)}" for label, text in mark_fields(item))]
+                  + ", ".join(code(reason) for reason in item["withheld_reasons"])]
     if report["withheld"]:
         lines += [""]
     lines += owasp_markdown(report, plain)

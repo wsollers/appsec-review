@@ -16,11 +16,14 @@ carries ``supplied_document`` in ``attributes``, and never emits ``MITIGATION_HI
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from collections import Counter
+from dataclasses import dataclass, replace
 import re
-from typing import Any, Mapping, Sequence
+from typing import Any, Callable, Iterable, Mapping, Sequence
 
+from appsec_review.generic_key_hits import GENERIC_KEY_RULE, ORDINARY_CODE_REASON, KeyHit, key_hit
 from appsec_review.interchange import GapCode, producer_gap
+from appsec_review.tag_subjects import subject_components
 from appsec_review.threat_model import view as views
 from appsec_review.threat_model.contract import (
     BASIS_PRECEDENCE,
@@ -43,6 +46,7 @@ from appsec_review.threat_model.contract import (
     SecurityProperty,
     Stride,
     TrustLevel,
+    canonical,
     canonical_sha256,
     cite,
     cite_artifact,
@@ -50,7 +54,7 @@ from appsec_review.threat_model.contract import (
     strongest,
 )
 from appsec_review.threat_model.reference import Reference
-from appsec_review.threat_model.view import EvidenceView
+from appsec_review.threat_model.view import EvidenceView, LineRange
 
 SYMBOLS_INPUT = ("job_target_catalog", "declaration_symbols")
 DOCUMENTS_INPUT = ("job_target_catalog", "target_documents")
@@ -66,6 +70,7 @@ INFER_OBS_INPUT = ("job_cpp_compiled_analysis", "infer_observations")
 OWASP_WORKBENCH_INPUT = ("job_owasp_control_assessment", "owasp_workbench")
 OWASP_GAPS_INPUT = ("job_owasp_control_assessment", "owasp_control_gaps")
 
+_LOCATOR = re.compile(r"([^:]+):(\d+)-(\d+)(?=[#@])")  # ``SourceSpan.locator``
 DECLARATION_BOUND = "declarations.max_declaration_records"
 OWASP_FAMILIES = ("control-result", "finding-package", "component-classification")
 
@@ -466,13 +471,59 @@ def _open_optional_input(view: EvidenceView, producer: str, output_kind: str, *,
     return True, row, ()
 
 
-def _merge_pending(items: Sequence[_PendingFact], limits: Limits) -> list[Fact]:
+class _AssetPlaces:
+    """Every place each asset was seen at, however few of them its evidence cites."""
+
+    def __init__(self) -> None:
+        self._lines: dict[str, set[LineRange]] = {}  # identity digest of the asset -> lines
+        self._files: dict[str, set[str]] = {}
+
+    def add(self, identity: str, items: Iterable[_PendingFact]) -> None:
+        for item in items:
+            locator = item.reference.locator
+            if item.kind is not FactKind.ASSET_HINT or item.reference.kind != "index_entity" or not locator:
+                continue
+            self._files.setdefault(identity, set()).add(locator.split(":", 1)[0])
+            if (found := _LOCATOR.match(locator)) is not None:
+                self._lines.setdefault(identity, set()).add((found[1], int(found[2]), int(found[3])))
+
+    def of(self, fact: Fact) -> tuple[frozenset[LineRange], frozenset[str]]:
+        identity = canonical_sha256(fact.native_identity)
+        return frozenset(self._lines.get(identity, ())), frozenset(self._files.get(identity, ()))
+
+
+def _compact(items: Sequence[_PendingFact], limits: Limits, places: _AssetPlaces) -> list[_PendingFact]:
+    """The subset of ``items`` that ``_merge_pending`` turns into the same facts.
+
+    Symbols and tags roll up to a few facts per module, each citing at most
+    ``max_evidence_refs_per_element`` records. Dropping what the merge would drop keeps memory
+    bounded by the modules, not by the number of symbols read; of an asset, ``places`` keeps the
+    lines of what is dropped.
+    """
+    grouped: dict[tuple[str, str], list[_PendingFact]] = {}
+    for item in items:
+        grouped.setdefault((item.kind.value, canonical_sha256(item.native_identity)), []).append(item)
+    kept: list[_PendingFact] = []
+    for (_, identity), group in grouped.items():
+        places.add(identity, group)
+        cited = {ref.ref for ref in merge_evidence(tuple(item.reference for item in group),
+                                                   limit=limits.max_evidence_refs_per_element)}
+        first: dict[str, _PendingFact] = {}
+        for item in sorted(group, key=lambda cand: cand.rank):
+            if not first or item.reference.ref in cited:
+                first.setdefault(item.reference.ref, item)
+        kept.extend(first.values())
+    return kept
+
+
+def _merge_pending(items: Sequence[_PendingFact], limits: Limits, places: _AssetPlaces) -> list[Fact]:
     grouped: dict[tuple[str, str], list[_PendingFact]] = {}
     for item in items:
         key = (item.kind.value, canonical_sha256(item.native_identity))
         grouped.setdefault(key, []).append(item)
     merged: list[Fact] = []
-    for group in grouped.values():
+    for (_, identity), group in grouped.items():
+        places.add(identity, group)
         lead = min(group, key=lambda cand: cand.rank)
         evidence = merge_evidence(tuple(cand.reference for cand in group), limit=limits.max_evidence_refs_per_element)
         merged.append(Fact(
@@ -481,13 +532,50 @@ def _merge_pending(items: Sequence[_PendingFact], limits: Limits) -> list[Fact]:
             name=lead.name,
             basis=strongest(*(cand.basis for cand in group)),
             evidence=evidence,
-            attributes=lead.attributes,
+            attributes={**lead.attributes, **{
+                key: tuple(sorted({value for cand in group for value in cand.attributes.get(key, ())}))
+                for key in ("ecosystems", "manifests") if key in lead.attributes}},
         ))
     return merged
 
 
+def _with_places(view: EvidenceView, facts: list[Fact], places: _AssetPlaces) -> list[Fact]:
+    """The facts, each asset with all its files and what the captured builds' own records say of its places."""
+    seen = {number: places.of(fact) for number, fact in enumerate(facts) if fact.kind is FactKind.ASSET_HINT}
+    known = view.build_presence(tuple(sorted(set().union(*(lines for lines, _ in seen.values())))))
+    found_facts = list(facts)
+    for number, (lines, files) in seen.items():
+        said = {canonical(entry): entry for at in lines if at in known
+                for entry in ({"path": at[0], **known[at].attributes()},)}
+        cited = {ref.locator.split(":", 1)[0] for ref in facts[number].evidence
+                 if ref.kind == "index_entity" and ref.locator}
+        more: dict[str, Any] = {}
+        if said:
+            more["build_presence"] = tuple(said[key] for key in sorted(said))
+        if files - cited:
+            more["uncited_paths"] = tuple(sorted(files - cited))
+        if more:
+            found_facts[number] = replace(facts[number], attributes={**facts[number].attributes, **more})
+    return found_facts
+
+
+def _ecosystem(purl: str | None, declared: str | None = None) -> str | None:
+    """The package ecosystem: the type of the package URL, else the declared one."""
+    if purl is not None and purl.startswith("pkg:"):
+        return purl[4:].split("/", 1)[0].lower() or None
+    return declared.lower() if declared is not None else None
+
+
+def _manifest_paths(source_info: str | None) -> tuple[str, ...]:
+    """The manifests an SPDX ``sourceInfo`` names after its introduction, relative to the target."""
+    listed = (source_info or "").partition(": ")[2].split(", ")
+    return tuple(sorted({path.strip().lstrip("/") for path in listed if path.strip().startswith("/")}))
+
+
 def _extract_package_facts(pkg_name: str, component_id: str | None, ref: EvidenceRef,
-                           risk_text: str | None, out: list[_PendingFact]) -> None:
+                           risk_text: str | None, out: list[_PendingFact], *, ecosystem: str | None = None,
+                           manifests: tuple[str, ...] = ()) -> None:
+    origin = {"ecosystems": () if ecosystem is None else (ecosystem,), "manifests": manifests}
     store_type = _classify_datastore_pkg(pkg_name)
     if store_type is not None:
         norm = _normalize_pkg(pkg_name)
@@ -502,6 +590,7 @@ def _extract_package_facts(pkg_name: str, component_id: str | None, ref: Evidenc
                 "store_type": store_type,
                 "package": pkg_name,
                 "component_id": component_id,
+                **origin,
             },
         ))
         out.append(_PendingFact(
@@ -531,6 +620,7 @@ def _extract_package_facts(pkg_name: str, component_id: str | None, ref: Evidenc
                 "entity_type": ext_type,
                 "package": pkg_name,
                 "component_id": component_id,
+                **origin,
             },
         ))
         out.append(_PendingFact(
@@ -610,7 +700,9 @@ def _extract_dependency_records(records: Sequence[EvidenceRecord], out: list[_Pe
         score = scorecard.get("score")
         if isinstance(score, (int, float)) and score < 4.0:
             risk_parts.append(f"Low OpenSSF Scorecard score ({score}) for {pkg_name}")
-        _extract_package_facts(pkg_name, component_id, ref, "; ".join(risk_parts) if risk_parts else None, out)
+        _extract_package_facts(pkg_name, component_id, ref, "; ".join(risk_parts) if risk_parts else None, out,
+                               ecosystem=_ecosystem(_text(payload.get("purl")) or pkg_name,
+                                                    _text(payload.get("ecosystem"))))
 
 
 def _extract_spdx_artifacts(records: Sequence[EvidenceRecord], out: list[_PendingFact]) -> None:
@@ -625,7 +717,8 @@ def _extract_spdx_artifacts(records: Sequence[EvidenceRecord], out: list[_Pendin
             purl = next((_text(er.get("referenceLocator")) for er in external_refs
                          if _text(er.get("referenceType")) == "purl"), None)
             ref = cite_artifact(rec, Basis.DECLARED, "declarations.native_spdx.package", locator=pkg_id)
-            _extract_package_facts(purl or pkg_name, _text(pkg.get("component_id")), ref, None, out)
+            _extract_package_facts(purl or pkg_name, _text(pkg.get("component_id")), ref, None, out,
+                                   ecosystem=_ecosystem(purl), manifests=_manifest_paths(_text(pkg.get("sourceInfo"))))
 
 
 def _extract_target_documents(records: Sequence[EvidenceRecord], out: list[_PendingFact]) -> None:
@@ -860,7 +953,9 @@ def _extract_symbols_and_tags(records: Sequence[EvidenceRecord], source_label: s
         path = _record_path(rec)
         if _is_third_party_path(path):
             continue
-        component_id = _text(payload.get("component_id")) or _text(_mapping(payload, "scope").get("component_id"))
+        owner = _text(payload.get("component_id")) or _text(_mapping(payload, "scope").get("component_id"))
+        # A tag names its component on its subject; a file several projects list counts for each of them.
+        components = (owner,) if owner else subject_components(_mapping(payload, "subject"))
         symbol = (_non_redacted(payload.get("symbol")) or _non_redacted(payload.get("qualified_name"))
                   or _non_redacted(payload.get("target_name")) or _non_redacted(rec.name) or rec.entity_id)
         if symbol.startswith("gap:"):
@@ -871,103 +966,108 @@ def _extract_symbols_and_tags(records: Sequence[EvidenceRecord], source_label: s
         combined = f"{symbol} {rec_name} {tag} {' '.join(_seq_strs(payload.get('tags')))}"
         toks = _tokens(combined)
         ref = cite(rec, Basis.DECLARED, f"declarations.{source_label}.{rec.entity_kind}")
-        scope_key = component_id or _module_scope(path) or rec.entity_id
+        for component_id in components or (None,):
+            _role_and_asset_hints(out, ref, toks, symbol=symbol, path=path, component_id=component_id,
+                                  scope_key=component_id or _module_scope(path) or rec.entity_id)
 
-        # Role hints from auth/RBAC/admin/session symbols & tags (rolled up to module/component scope)
-        if toks & {"admin", "administrator", "superuser", "rbac", "authorize", "require_role", "is_admin"}:
-            role_kind = RoleKind.PRIVILEGED_ADMINISTRATOR.value
-            role_name = "Administrator"
-        elif toks & {"service_account", "workload_identity", "daemon", "worker_auth", "mtls"}:
-            role_kind = RoleKind.SERVICE_IDENTITY.value
-            role_name = "Service Identity"
-        elif toks & {"auth", "authenticate", "login", "jwt", "oauth", "oidc", "session", "bearer", "middleware"}:
-            role_kind = RoleKind.AUTHENTICATED_USER.value
-            role_name = "Authenticated User"
-        elif toks & {"public", "anonymous", "webhook"}:
-            role_kind = (RoleKind.THIRD_PARTY_SYSTEM.value if "webhook" in toks
-                         else RoleKind.UNAUTHENTICATED_EXTERNAL.value)
-            role_name = "Webhook Sender" if "webhook" in toks else "External Caller"
+
+def _role_and_asset_hints(out: list[_PendingFact], ref: EvidenceRef, toks: set[str], *, symbol: str,
+                          path: str | None, component_id: str | None, scope_key: str) -> None:
+    # Role hints from auth/RBAC/admin/session symbols & tags (rolled up to module/component scope)
+    if toks & {"admin", "administrator", "superuser", "rbac", "authorize", "require_role", "is_admin"}:
+        role_kind = RoleKind.PRIVILEGED_ADMINISTRATOR.value
+        role_name = "Administrator"
+    elif toks & {"service_account", "workload_identity", "daemon", "worker_auth", "mtls"}:
+        role_kind = RoleKind.SERVICE_IDENTITY.value
+        role_name = "Service Identity"
+    elif toks & {"auth", "authenticate", "login", "jwt", "oauth", "oidc", "session", "bearer", "middleware"}:
+        role_kind = RoleKind.AUTHENTICATED_USER.value
+        role_name = "Authenticated User"
+    elif toks & {"public", "anonymous", "webhook"}:
+        role_kind = (RoleKind.THIRD_PARTY_SYSTEM.value if "webhook" in toks
+                     else RoleKind.UNAUTHENTICATED_EXTERNAL.value)
+        role_name = "Webhook Sender" if "webhook" in toks else "External Caller"
+    else:
+        role_kind = ""
+        role_name = ""
+
+    if role_kind:
+        out.append(_PendingFact(
+            kind=FactKind.ROLE_HINT,
+            native_identity=["code_role", scope_key, role_kind],
+            name=f"{role_name} ({scope_key})",
+            basis=Basis.DECLARED,
+            reference=ref,
+            attributes={
+                "role_name": role_name,
+                "role_kind": role_kind,
+                "trust_level": _default_trust_for_role(role_kind),
+                "path": path,
+                "component_id": component_id,
+                "symbol": symbol,
+                "description": f"{role_name} surface indicated in {scope_key}.",
+            },
+        ))
+
+    # Asset hints from credential/token/key/PII/audit symbols & tags (high-level asset view, no C-symbol stores)
+    if toks & {"password", "secret", "credential", "apikey", "api_key", "private_key", "signing_key",
+               "crypto", "x509", "hmac", "kms", "keyvault", "jwt", "session_token", "access_token",
+               "refresh_token", "cookie"}:
+        if toks & {"private_key", "signing_key", "kms", "crypto", "keyvault", "x509", "hmac"}:
+            asset_kind = AssetKind.CRYPTOGRAPHIC_MATERIAL.value
+            sensitivity = AssetSensitivity.RESTRICTED_SECRET.value
+        elif toks & {"jwt", "session_token", "access_token", "refresh_token", "cookie", "session"}:
+            asset_kind = AssetKind.SESSION_TOKEN.value
+            sensitivity = AssetSensitivity.CONFIDENTIAL.value
         else:
-            role_kind = ""
-            role_name = ""
+            asset_kind = AssetKind.CREDENTIAL_SECRET.value
+            sensitivity = AssetSensitivity.RESTRICTED_SECRET.value
+        asset_label = f"{_ASSET_KIND_TITLES[asset_kind]} ({scope_key})"
+        out.append(_PendingFact(
+            kind=FactKind.ASSET_HINT,
+            native_identity=["code_asset", scope_key, asset_kind],
+            name=asset_label,
+            basis=Basis.DECLARED,
+            reference=ref,
+            attributes={
+                "name": asset_label,
+                "asset_kind": asset_kind,
+                "sensitivity": sensitivity,
+                "cia_concerns": (SecurityProperty.CONFIDENTIALITY.value, SecurityProperty.INTEGRITY.value),
+                "path": path,
+                "component_id": component_id,
+                "symbol": symbol,
+            },
+        ))
 
-        if role_kind:
-            out.append(_PendingFact(
-                kind=FactKind.ROLE_HINT,
-                native_identity=["code_role", scope_key, role_kind],
-                name=f"{role_name} ({scope_key})",
-                basis=Basis.DECLARED,
-                reference=ref,
-                attributes={
-                    "role_name": role_name,
-                    "role_kind": role_kind,
-                    "trust_level": _default_trust_for_role(role_kind),
-                    "path": path,
-                    "component_id": component_id,
-                    "symbol": symbol,
-                    "description": f"{role_name} surface indicated in {scope_key}.",
-                },
-            ))
-
-        # Asset hints from credential/token/key/PII/audit symbols & tags (high-level asset view, no C-symbol stores)
-        if toks & {"password", "secret", "credential", "apikey", "api_key", "private_key", "signing_key",
-                   "crypto", "x509", "hmac", "kms", "keyvault", "jwt", "session_token", "access_token",
-                   "refresh_token", "cookie"}:
-            if toks & {"private_key", "signing_key", "kms", "crypto", "keyvault", "x509", "hmac"}:
-                asset_kind = AssetKind.CRYPTOGRAPHIC_MATERIAL.value
-                sensitivity = AssetSensitivity.RESTRICTED_SECRET.value
-            elif toks & {"jwt", "session_token", "access_token", "refresh_token", "cookie", "session"}:
-                asset_kind = AssetKind.SESSION_TOKEN.value
-                sensitivity = AssetSensitivity.CONFIDENTIAL.value
-            else:
-                asset_kind = AssetKind.CREDENTIAL_SECRET.value
-                sensitivity = AssetSensitivity.RESTRICTED_SECRET.value
-            asset_label = f"{_ASSET_KIND_TITLES[asset_kind]} ({scope_key})"
-            out.append(_PendingFact(
-                kind=FactKind.ASSET_HINT,
-                native_identity=["code_asset", scope_key, asset_kind],
-                name=asset_label,
-                basis=Basis.DECLARED,
-                reference=ref,
-                attributes={
-                    "name": asset_label,
-                    "asset_kind": asset_kind,
-                    "sensitivity": sensitivity,
-                    "cia_concerns": (SecurityProperty.CONFIDENTIALITY.value, SecurityProperty.INTEGRITY.value),
-                    "path": path,
-                    "component_id": component_id,
-                    "symbol": symbol,
-                },
-            ))
-
-        # Domain persistence / model / audit symbols emit high-level ASSET_HINTs (never symbol-level DATA_STORE nodes)
-        if toks & {"repository", "dao", "entity", "model", "schema", "migration", "persistence",
-                   "datastore", "database", "pii", "audit_log", "audit"}:
-            if toks & {"audit", "audit_log"}:
-                asset_kind = AssetKind.AUDIT_TELEMETRY.value
-                sensitivity = AssetSensitivity.INTERNAL.value
-            else:
-                asset_kind = AssetKind.APPLICATION_DATA.value
-                sensitivity = (AssetSensitivity.CONFIDENTIAL.value
-                               if toks & {"pii", "personal", "ssn", "email", "billing", "payment", "user"}
-                               else AssetSensitivity.INTERNAL.value)
-            asset_label = f"{_ASSET_KIND_TITLES[asset_kind]} ({scope_key})"
-            out.append(_PendingFact(
-                kind=FactKind.ASSET_HINT,
-                native_identity=["code_asset", scope_key, asset_kind, sensitivity],
-                name=asset_label,
-                basis=Basis.DECLARED,
-                reference=ref,
-                attributes={
-                    "name": asset_label,
-                    "asset_kind": asset_kind,
-                    "sensitivity": sensitivity,
-                    "cia_concerns": _map_cia(None, asset_kind),
-                    "path": path,
-                    "component_id": component_id,
-                    "symbol": symbol,
-                },
-            ))
+    # Domain persistence / model / audit symbols emit high-level ASSET_HINTs (never symbol-level DATA_STORE nodes)
+    if toks & {"repository", "dao", "entity", "model", "schema", "migration", "persistence",
+               "datastore", "database", "pii", "audit_log", "audit"}:
+        if toks & {"audit", "audit_log"}:
+            asset_kind = AssetKind.AUDIT_TELEMETRY.value
+            sensitivity = AssetSensitivity.INTERNAL.value
+        else:
+            asset_kind = AssetKind.APPLICATION_DATA.value
+            sensitivity = (AssetSensitivity.CONFIDENTIAL.value
+                           if toks & {"pii", "personal", "ssn", "email", "billing", "payment", "user"}
+                           else AssetSensitivity.INTERNAL.value)
+        asset_label = f"{_ASSET_KIND_TITLES[asset_kind]} ({scope_key})"
+        out.append(_PendingFact(
+            kind=FactKind.ASSET_HINT,
+            native_identity=["code_asset", scope_key, asset_kind, sensitivity],
+            name=asset_label,
+            basis=Basis.DECLARED,
+            reference=ref,
+            attributes={
+                "name": asset_label,
+                "asset_kind": asset_kind,
+                "sensitivity": sensitivity,
+                "cia_concerns": _map_cia(None, asset_kind),
+                "path": path,
+                "component_id": component_id,
+                "symbol": symbol,
+            },
+        ))
 
 
 def _extract_ci_records(observations: Sequence[EvidenceRecord], findings: Sequence[EvidenceRecord],
@@ -1070,7 +1170,12 @@ def _extract_static_observations(
     *,
     source_name: str = "static_tool_observations",
     basis: Basis = Basis.OBSERVED_SYNTAX,
+    key_hits: Callable[[EvidenceRecord, str | None], KeyHit] = lambda _record, _path: KeyHit.LITERAL,
 ) -> None:
+    """Secret material and control gaps from scanner results.
+
+    ``key_hits`` says what a ``generic-api-key`` hit shows; one that shows an ordinary code name is no secret material.
+    """
     for rec in records:
         if _is_gap_entity(rec):
             continue
@@ -1096,7 +1201,7 @@ def _extract_static_observations(
         is_secret = any(w in combined for w in ("secret", "credential", "api_key", "apikey", "private_key",
                                                 "hardcoded_password", "token_leak", "gitleaks", "trufflehog",
                                                 "cwe-798"))
-        if is_secret:
+        if is_secret and (rule_id != GENERIC_KEY_RULE or key_hits(rec, path) is not KeyHit.ORDINARY_CODE):
             out.append(_PendingFact(
                 kind=FactKind.ASSET_HINT,
                 native_identity=["static_secret_asset", *id_prefix, owner_key, rule_id, locator_key],
@@ -1114,9 +1219,8 @@ def _extract_static_observations(
                     "rule_id": rule_id,
                 },
             ))
-            stride_hints: tuple[str, ...] = (Stride.INFORMATION_DISCLOSURE.value, Stride.SPOOFING.value)
-        else:
-            stride_hints = _normalize_strides(payload.get("stride_hints"), combined)
+        stride_hints = ((Stride.INFORMATION_DISCLOSURE.value, Stride.SPOOFING.value) if is_secret
+                        else _normalize_strides(payload.get("stride_hints"), combined))
 
         out.append(_PendingFact(
             kind=FactKind.MITIGATION_HINT,
@@ -1198,7 +1302,48 @@ def _http_permission_sites(rec: EvidenceRecord, out: list[_PendingFact]) -> None
             }))
 
 
-def _extract_owasp_records(family: str, records: Sequence[EvidenceRecord], out: list[_PendingFact]) -> None:
+_SATISFIED = frozenset({"pass", "passed", "satisfied", "verified", "compliant", "met"})
+
+
+def _count_results(records: Sequence[EvidenceRecord], results: dict[str, Counter[str]]) -> None:
+    """Count each component's control results by status, leaving out controls that do not apply.
+
+    A result nobody assessed is ``not_assessed``. An assessed control whose questions did not fit the code stays
+    counted, so that it never makes the component look verified.
+    """
+    for rec in records:
+        payload = rec.payload
+        component = _text(payload.get("component_id")) or _text(_mapping(payload, "component").get("component_id"))
+        if component is None:
+            continue
+        keys = (("control_status",) if "assessment_mode" in payload
+                else ("outcome", "status", "verdict", "result", "control_status"))
+        status = next((found for key in keys if (found := _text(payload.get(key)))), "not_assessed")
+        left_out = payload.get("applicability") == "not_applicable" or (
+            status.lower() == "not_applicable" and "assessment_mode" not in payload)
+        if not left_out:
+            results.setdefault(component, Counter())[status.lower()] += 1
+
+
+def _component_claim(component: str, profile: str, results: Mapping[str, int]) -> tuple[AssumptionState, str, str]:
+    """What the control results allow saying about one classified component."""
+    total = sum(results.values())
+    assessed = total - results.get("not_assessed", 0)
+    if not assessed:
+        return (AssumptionState.UNVERIFIED_STATIC_SCOPE, "unverified",
+                f"Whether component {component} satisfies the applicable controls for profile {profile} was not "
+                f"assessed ({total} control results may apply, none was assessed).")
+    if all(status in _SATISFIED for status in results):
+        return (AssumptionState.EVIDENCE_SUPPORTED, "verified",
+                f"Component {component} satisfies applicable controls for profile: {profile}.")
+    counted = ", ".join(f"{count} {status}" for status, count in sorted(results.items()))
+    return (AssumptionState.UNVERIFIED_STATIC_SCOPE, "unverified",
+            f"{assessed} of {total} control results of component {component} for profile {profile} were assessed "
+            f"({counted}); the component is not shown to satisfy its applicable controls.")
+
+
+def _extract_owasp_records(family: str, records: Sequence[EvidenceRecord], out: list[_PendingFact],
+                           results: Mapping[str, Counter[str]]) -> None:
     for rec in records:
         payload = rec.payload
         ctrl_obj = _mapping(payload, "control")
@@ -1255,6 +1400,8 @@ def _extract_owasp_records(family: str, records: Sequence[EvidenceRecord], out: 
                         "description": summary,
                     },
                 ))
+            state, declared_state, statement = _component_claim(
+                comp_key, ", ".join(classes) or "classified", results.get(comp_key, {}))
             out.append(_PendingFact(
                 kind=FactKind.ASSUMPTION_HINT,
                 native_identity=["owasp_component_assumption", comp_key],
@@ -1263,10 +1410,10 @@ def _extract_owasp_records(family: str, records: Sequence[EvidenceRecord], out: 
                 reference=ref,
                 attributes={
                     "category": _map_assumption_category(joined),
-                    "state": AssumptionState.EVIDENCE_SUPPORTED.value,
-                    "declared_state": "verified",
+                    "state": state.value,
+                    "declared_state": declared_state,
                     "component_id": component_id or comp_key,
-                    "statement": f"Component {comp_key} satisfies applicable controls for profile: {', '.join(classes) or 'classified'}.",
+                    "statement": statement,
                     "rationale": summary,
                     "impact_if_false": f"Misclassified security profile on {comp_key} omits required security controls.",
                     "validation_guidance": f"Review OWASP applicability and control results for {comp_key}.",
@@ -1290,7 +1437,7 @@ def _extract_owasp_records(family: str, records: Sequence[EvidenceRecord], out: 
                        or _text(payload.get("verdict")) or _text(payload.get("result"))
                        or _text(payload.get("control_status")) or "").lower()
             stride_hints = _normalize_strides(payload.get("stride_hints"), f"{control_id} {summary}")
-            if verdict in {"pass", "passed", "satisfied", "verified", "compliant", "met"}:
+            if verdict in _SATISFIED:
                 out.append(_PendingFact(
                     kind=FactKind.MITIGATION_HINT,
                     native_identity=["owasp_control", control_id, component_id or "global", rec.name],
@@ -1454,6 +1601,7 @@ def extract_declarations(
     """Extract deterministic declaration, dependency, tagging, CI, static-tool and OWASP facts."""
     _ = reference  # Reserved for deterministic catalog lookups without changing caller signature.
     pending: list[_PendingFact] = []
+    places = _AssetPlaces()
     gaps: list[Mapping[str, Any]] = []
     ledger: list[InputLedgerRow] = []
 
@@ -1465,23 +1613,24 @@ def extract_declarations(
             scope_id="deployment_inventory_unavailable",
         ))
 
-    def query_entities(producer: str, output_kind: str, kinds: Sequence[str]) -> list[EvidenceRecord]:
-        readable, row, in_gaps = _open_optional_input(view, producer, output_kind, unit_id=unit_id)
+    def read_entities(source: tuple[str, str], kinds: Sequence[str],
+                      extract: Callable[[Sequence[EvidenceRecord], list[_PendingFact]], None], *,
+                      rolled_up: bool = False) -> None:
+        """Extract from every record, ``max_query_rows`` at a time; the setting cuts nothing here."""
+        readable, row, in_gaps = _open_optional_input(view, *source, unit_id=unit_id)
         gaps.extend(in_gaps)
-        collected: list[EvidenceRecord] = []
         seen_ids: set[str] = set()
-        if readable:
-            for kind in kinds:
-                page = view.entities(producer, output_kind, kind, limit=limits.max_query_rows)
-                if page.truncated:
-                    gaps.append(views.truncated_gap(
-                        f"declarations.{output_kind}.{kind}", limits.max_query_rows, unit_id=unit_id))
-                for item in page.records:
-                    if item.entity_id not in seen_ids:
-                        seen_ids.add(item.entity_id)
-                        collected.append(item)
-        ledger.append(views.with_count(row, len(collected)))
-        return collected
+        found: list[_PendingFact] = []
+        for kind in kinds if readable else ():
+            for batch in view.entity_batches(*source, kind, batch=limits.max_query_rows):
+                fresh = [item for item in batch if item.entity_id not in seen_ids]
+                seen_ids.update(item.entity_id for item in fresh)
+                extract(fresh, found)
+                if rolled_up:
+                    found = _compact(found, limits, places)
+        pending.extend(found)
+        ledger.append(views.with_count(row, len(seen_ids)))
+        gaps.extend(views.no_records_gap(ledger[-1], unit_id=unit_id))
 
     def query_artifacts(producer: str, output_kind: str) -> list[EvidenceRecord]:
         readable, row, in_gaps = _open_optional_input(view, producer, output_kind, unit_id=unit_id)
@@ -1494,42 +1643,61 @@ def extract_declarations(
             gaps.append(views.truncated_gap(
                 f"declarations.artifacts.{output_kind}", limits.max_query_rows, unit_id=unit_id))
         ledger.append(views.with_count(row, len(page.records)))
+        gaps.extend(views.no_records_gap(ledger[-1], unit_id=unit_id))
         return list(page.records)
 
     # 1. Declaration symbols & security tagging
-    symbol_records = query_entities(*SYMBOLS_INPUT, ("symbol", "declaration_symbol"))
-    _extract_symbols_and_tags(symbol_records, "declaration_symbols", pending)
+    read_entities(SYMBOLS_INPUT, ("symbol", "declaration_symbol"),
+                  lambda records, out: _extract_symbols_and_tags(records, "declaration_symbols", out), rolled_up=True)
 
     # 2. Target documents (STRICT: Basis.DECLARED + supplied_document only)
-    doc_records = query_entities(*DOCUMENTS_INPUT, ("document_record", "document", "api_operation", "section", "api_spec"))
-    _extract_target_documents(doc_records, pending)
+    read_entities(DOCUMENTS_INPUT, ("document_record", "document", "api_operation", "section", "api_spec"),
+                  _extract_target_documents)
 
     # 3. Dependency intelligence & SPDX fallback/enrichment
-    dep_records = query_entities(*DEPENDENCY_INPUT, ("dependency_package", "package", "tool_observation", "review_signal"))
-    _extract_dependency_records(dep_records, pending)
+    read_entities(DEPENDENCY_INPUT, ("dependency_package", "package", "tool_observation", "review_signal"),
+                  _extract_dependency_records)
     spdx_records = query_artifacts(*SPDX_INPUT)
     _extract_spdx_artifacts(spdx_records, pending)
 
     # 4. Security tagging
-    tag_records = query_entities(*TAGS_INPUT, ("tag_assignment", "security_tag", "tag"))
-    _extract_symbols_and_tags(tag_records, "tag_assignments", pending)
+    read_entities(TAGS_INPUT, ("tag_assignment", "security_tag", "tag"),
+                  lambda records, out: _extract_symbols_and_tags(records, "tag_assignments", out), rolled_up=True)
 
     # 5. CI configuration analysis
-    ci_obs = query_entities(*CI_OBSERVATIONS_INPUT, ("tool_observation", "ci_observation", "workflow", "observation"))
-    ci_find = query_entities(*CI_FINDINGS_INPUT, ("finding_package", "ci_finding", "finding", "observation"))
-    _extract_ci_records(ci_obs, ci_find, pending)
+    read_entities(CI_OBSERVATIONS_INPUT, ("tool_observation", "ci_observation", "workflow", "observation"),
+                  lambda records, out: _extract_ci_records(records, (), out))
+    read_entities(CI_FINDINGS_INPUT, ("finding_package", "ci_finding", "finding", "observation"),
+                  lambda records, out: _extract_ci_records((), records, out))
 
     # 6. Static & semantic SAST tool observations
-    static_obs = query_entities(*STATIC_OBS_INPUT, ("tool_observation", "observation", "static_observation", "finding"))
-    _extract_static_observations(static_obs, pending, source_name="static_tool_observations", basis=Basis.OBSERVED_SYNTAX)
-    codeql_obs = query_entities(*CODEQL_OBS_INPUT, ("tool_observation",))
-    _extract_static_observations(codeql_obs, pending, source_name="codeql_observations", basis=Basis.VERIFIED_SEMANTIC)
-    clang_static_obs = query_entities(*CLANG_STATIC_OBS_INPUT, ("tool_observation",))
-    _extract_static_observations(
-        clang_static_obs, pending, source_name="clang_static_observations", basis=Basis.VERIFIED_SEMANTIC
-    )
-    infer_obs = query_entities(*INFER_OBS_INPUT, ("tool_observation",))
-    _extract_static_observations(infer_obs, pending, source_name="infer_observations", basis=Basis.VERIFIED_SEMANTIC)
+    key_counts: Counter[KeyHit] = Counter()
+
+    def key_hits(record: EvidenceRecord, path: str | None) -> KeyHit:
+        found = key_hit(path, view.native_results(record))
+        key_counts[found] += 1
+        return found
+
+    for source, kinds, name, basis in (
+            (STATIC_OBS_INPUT, ("tool_observation", "observation", "static_observation", "finding"),
+             "static_tool_observations", Basis.OBSERVED_SYNTAX),
+            (CODEQL_OBS_INPUT, ("tool_observation",), "codeql_observations", Basis.VERIFIED_SEMANTIC),
+            (CLANG_STATIC_OBS_INPUT, ("tool_observation",), "clang_static_observations", Basis.VERIFIED_SEMANTIC),
+            (INFER_OBS_INPUT, ("tool_observation",), "infer_observations", Basis.VERIFIED_SEMANTIC)):
+        read_entities(source, kinds, lambda records, out, name=name, basis=basis: _extract_static_observations(
+            records, out, source_name=name, basis=basis, key_hits=key_hits))
+    if key_counts[KeyHit.ORDINARY_CODE]:
+        gaps.append(producer_gap(
+            GapCode.PRODUCER_REPORTED_GAP,
+            f"{key_counts[KeyHit.ORDINARY_CODE]} of {key_counts.total()} {GENERIC_KEY_RULE} hits are not counted as "
+            f"secret material: {ORDINARY_CODE_REASON}; the scanner findings themselves are kept",
+            unit_id=unit_id, scope_id="declarations.generic_key.ordinary_code"))
+    if key_counts[KeyHit.UNCHECKED]:
+        gaps.append(producer_gap(
+            GapCode.INPUT_UNAVAILABLE,
+            f"{key_counts[KeyHit.UNCHECKED]} {GENERIC_KEY_RULE} hits in program source are counted as secret material "
+            "without a check for ordinary code, because the scanner's own result could not be read",
+            unit_id=unit_id, scope_id="declarations.generic_key.unchecked"))
 
     # 7. OWASP workbench shards & control gaps (when declared on the view; omitted in midstream pre-OWASP DFD runs)
     declared_view_inputs = getattr(view, "_inputs", None)
@@ -1538,27 +1706,35 @@ def extract_declarations(
         gaps.extend(owasp_gaps)
         owasp_read = 0
         if readable_owasp:
-            for family in OWASP_FAMILIES:
-                page = view.owasp_records(family, limit=limits.max_owasp_records)
-                if page.truncated:
-                    gaps.append(views.truncated_gap(
-                        f"declarations.owasp.{family}", limits.max_owasp_records, unit_id=unit_id))
-                owasp_read += len(page.records)
-                _extract_owasp_records(family, page.records, pending)
+            results: dict[str, Counter[str]] = {}
+            for family in OWASP_FAMILIES:  # control results first: they decide what a classification may claim
+                for records in view.owasp_batches(family, batch=limits.max_owasp_records):
+                    owasp_read += len(records)
+                    if family == "control-result":
+                        _count_results(records, results)
+                    _extract_owasp_records(family, records, pending, results)
         ledger.append(views.with_count(owasp_row, owasp_read))
+        gaps.extend(views.no_records_gap(ledger[-1], unit_id=unit_id))
 
     if declared_view_inputs is None or OWASP_GAPS_INPUT in declared_view_inputs:
         owasp_gap_artifacts = query_artifacts(*OWASP_GAPS_INPUT)
         _extract_owasp_gap_artifacts(owasp_gap_artifacts, pending)
+        if unconfirmed := sum(int(item.payload.get("unconfirmed_gap_count") or 0) for item in owasp_gap_artifacts):
+            gaps.append(producer_gap(
+                GapCode.PRODUCER_REPORTED_GAP,
+                f"{unconfirmed} OWASP control failure(s) are not in this model: two models agree on them, but no accepted "
+                "fact shows that outside input reaches the failing code; they stay leads of the review",
+                unit_id=unit_id, scope_id="declarations.owasp_control_gaps.unconfirmed"))
 
-    facts = _merge_pending(pending, limits)
+    facts = _merge_pending(pending, limits, places)
     facts.sort(key=lambda fact: (
         BASIS_PRECEDENCE.index(fact.basis),
         fact.kind.value,
         canonical_sha256(fact.native_identity),
     ))
     if len(facts) > limits.max_declaration_records:
+        gaps.append(views.truncated_gap(DECLARATION_BOUND, limits.max_declaration_records, unit_id=unit_id,
+                                        dropped=len(facts) - limits.max_declaration_records))
         facts = facts[:limits.max_declaration_records]
-        gaps.append(views.truncated_gap(DECLARATION_BOUND, limits.max_declaration_records, unit_id=unit_id))
     facts.sort(key=lambda fact: (fact.kind.value, canonical_sha256(fact.native_identity)))
-    return LaneResult(tuple(facts), tuple(gaps), tuple(ledger))
+    return LaneResult(tuple(_with_places(view, facts, places)), tuple(gaps), tuple(ledger))

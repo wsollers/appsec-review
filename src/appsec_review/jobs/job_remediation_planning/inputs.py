@@ -7,6 +7,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Mapping
 
 from appsec_review.config.remediation import RemediationBounds
+from appsec_review.graph.bounds import compiled_function_has_no_guard
 from appsec_review.jobs.bound_artifacts import read_bound_json, source_context_core
 from appsec_review.jobs.completion_contracts import FindingBinding
 from appsec_review.jobs.job_inference_security_review.schemas import SCHEMA_DIRECTORY, SchemaSet
@@ -569,7 +570,7 @@ def _compiled_binary_facts(reader: SourceReader, *, core: Any = None) -> list[di
                     "stack_frame_bytes": frame_bytes,
                     "has_stack_canary": has_canary,
                     "local_buffers": buffers,
-                    "dominating_guards": guards,
+                    "dominating_guards": guards if guards or compiled_function_has_no_guard(payload) else None,
                 }
                 if ident:
                     entry["ref"] = ident

@@ -50,6 +50,7 @@ from appsec_review.debug_symbols.inlining import (
     MAX_COMPILED_DEBUG_RECORDS,
     build_compiled_debug_layouts,
 )
+from appsec_review.graph.bounds import compiled_function_has_no_guard
 from appsec_review.retrieval.short_rows import CONTEXT, line_bytes
 from appsec_review.review.context_rows import OwnLines, list_context
 from appsec_review.review.identity import sha256_hex
@@ -65,11 +66,14 @@ from appsec_review.review.packages import (
     CALLER_PRODUCER, GRAPH_MISSES, MAX_CONTROL_ASSESSMENT_TIER, MAX_INLINE_GAP, compact_control_assessment,
 )
 from appsec_review.review.schemas import VIEW_SCHEMA_FILE, validate as validate_schema
+from appsec_review.review.scope import ScopeGap
 from appsec_review.review.secret_redaction import redact_source_line, redact_source_text
-from appsec_review.review.slicing.spans import function_extents
+from appsec_review.review.slicing.contract import GAP_PATH_UNAVAILABLE, SLICE_PRODUCER
+from appsec_review.review.slicing.spans import function_extents, macro_extent
 from appsec_review.review.source_windows import (
     EVALUATOR_ROOTS, TARGET_GUIDANCE_RE, SourceWindow, merge_ranges, shown_bytes, shown_line, windows_of,
 )
+from appsec_review.review.tool_paths import GAP_PREFIX as TOOL_PATH_GAP_PREFIX, MAX_PATHS, MAX_STEPS, reduce_tool_path
 
 VIEW_SCHEMA = "appsec-review/review-package-view/1"
 VIEW_RULE = "appsec-review/package-view/8"
@@ -77,6 +81,13 @@ GAP_VIEW_RULE = "appsec-review/package-gap-view/1"
 PROTOCOL = "review-protocol/2"
 MAX_INLINE_GAPS = 12
 MAX_INLINE_CORROBORATION = 5
+# Byte-budget tiers of a tool path: (lines around a step, or None for no code; paths; steps per path).
+TOOL_PATH_TIERS: tuple[tuple[int | None, int, int], ...] = (
+    (1, MAX_PATHS, MAX_STEPS), (0, MAX_PATHS, MAX_STEPS), (None, MAX_PATHS, MAX_STEPS), (None, MAX_PATHS, 6),
+    (None, MAX_PATHS, 2), (None, 1, 2))
+TOOL_PATH_NOTE = (
+    "The analysis tool's own reported source-to-sink path. It is not matched to the code graph and is not a verified "
+    "dataflow_path: check each step in the source. A step has no label; cite the lead label in cite_as.")
 WINDOW_LINES = 12
 MAX_MEMBER_WINDOWS = 4
 MAX_TYPE_LINES = 30
@@ -458,16 +469,20 @@ class _Builder:
             around = [item for item in function_extents(lines, path) if item[0] <= line <= item[1]]
             if around:
                 start, _end, name = min(around, key=lambda item: item[1] - item[0])
+                macro = macro_extent(lines, line, path)
+                if macro is not None:
+                    start, name = macro.first, macro.name
                 function = {"symbol": lead["ref"], "name": name, "path": path, "start_line": start}
-                gaps.append("no graph symbol places the lead in a known function; the function found around the lead "
-                            "line in the source text is shown")
+                gaps.append("no graph symbol places the lead in a known function; " + (
+                    "the function found around the lead line in the source text is shown" if macro is None else
+                    f"the macro-style definition {name} is shown, found by text and therefore less certain"))
         if function and function.get("path") == path:
             first, last, truncated = self._extent(lines, function, path)
-            ref = str(function["symbol"])
+            ref, extent = str(function["symbol"]), f"{first}-{last}"
             if not first <= line <= last:
-                gaps.append(f"the lead's line {line} lies outside the {function['name']} extent {first}-{last}; "
-                            "a window around the line is shown")
-                first, last, truncated, ref = max(1, line - WINDOW_LINES), min(len(lines), line + WINDOW_LINES), False, lead["ref"]
+                first, last, truncated, shown = self._outside_function(lines, line, path)
+                gaps.append(f"the lead's line {line} lies outside the {function['name']} extent {extent}; {shown}")
+                ref = lead["ref"]
             else:
                 if truncated:
                     gaps.append(f"the end of {function['name']} was not found in its file; lines {first}-{last} are "
@@ -477,8 +492,9 @@ class _Builder:
                 truncated = truncated or whole != (first, last)
                 self._continue(function, path, location["file_sha256"], lines, *whole, range(first, last + 1), gaps)
         else:
-            first, last, truncated, ref = max(1, line - WINDOW_LINES), min(len(lines), line + WINDOW_LINES), False, lead["ref"]
-            gaps.append("no graph symbol places the lead in a known function; a window around the lead line is shown")
+            first, last, truncated, shown = self._outside_function(lines, line, path)
+            gaps.append(f"no graph symbol places the lead in a known function; {shown}")
+            ref = lead["ref"]
         rows = [self._span(ref, path, location["file_sha256"], lines, first, last, "function", truncated)]
         self.locator_paths.add(path)
         rows.extend(self._type_rows(path, lines, first, last, ref, gaps))
@@ -570,6 +586,16 @@ class _Builder:
                                    False))
             self.locator_paths.add(path)
         return rows, gaps
+
+    def _outside_function(self, lines: Sequence[str], line: int, path: str) -> tuple[int, int, bool, str]:
+        """What to show of a line that no graph function holds, and the words that say so."""
+        macro = macro_extent(lines, line, path, max_lines=self.limits.max_source_lines)
+        if macro is None:
+            return (max(1, line - WINDOW_LINES), min(len(lines), line + WINDOW_LINES), False,
+                    "a window around the lead line is shown")
+        cut = f", cut at {self.limits.max_source_lines} lines" if macro.truncated else ""
+        return (macro.first, macro.last, macro.truncated,
+                f"the macro-style definition {macro.name} is shown, found by text and therefore less certain{cut}")
 
     def member_rows(self, members: Sequence[Mapping[str, Any]], anchor_path: str, shown: Sequence[int],
                     gaps: list[str]) -> list[dict[str, Any]]:
@@ -738,6 +764,44 @@ class _Builder:
             if start <= number <= end:
                 return redact_source_line(text, whole_line=end > start)
         return text
+
+    def tool_path(self, record: Mapping[str, Any], context: int | None, by_ref: Mapping[str, str]
+                  ) -> tuple[dict[str, Any], int, int]:
+        """The view of a ``package-tool-path/1`` record, the code lines shown and the steps whose code is unreadable.
+
+        Code is shown only from the very file version the tool reported the step for, each line once.
+        """
+        shown: set[tuple[str, int]] = set()
+        count = unread = 0
+        paths = []
+        for item in record["paths"]:
+            steps = []
+            for raw in item["steps"]:
+                path, number = raw["path"], raw["line"]
+                step = {"step": raw["step"], "role": raw["role"],
+                        "at": f"{path}:{number}" if path is not None else None, "message": raw["message"]}
+                if raw.get("unconfirmed_file"):
+                    step["unconfirmed_file"] = raw["unconfirmed_file"]
+                if path is not None and context is not None:
+                    accepted = record["files"].get(path)
+                    found = self.source(accepted["ref"])[0] if accepted else None
+                    if (found is None or (found["location"] or {}).get("file_sha256") != accepted["sha256"]
+                            or number > len(found["lines"])):
+                        unread += 1
+                    else:
+                        lines = found["lines"]
+                        code = [shown_line(at, self._line(path, at, lines[at - 1].rstrip()))
+                                for at in range(max(1, number - context), min(len(lines), number + context) + 1)
+                                if (path, at) not in shown]
+                        shown.update((path, at) for at in range(number - context, number + context + 1))
+                        count += len(code)
+                        if code:
+                            step["code"] = code
+                steps.append(step)
+            paths.append({"cite_as": by_ref.get(item["ref"]), "tool": item["tool"], "step_count": item["step_count"],
+                          "omitted_steps": item["omitted_steps"], "steps": steps})
+        return ({"basis": record["basis"], "note": TOOL_PATH_NOTE, "paths": paths,
+                 "omitted_paths": record["omitted_paths"]}, count, unread)
 
     def _span(self, ref: str, path: str, file_sha: str, lines: Sequence[str], first: int, last: int, role: str,
               truncated: bool) -> dict[str, Any]:
@@ -1269,7 +1333,8 @@ class _Builder:
                     (
                         r for r in sca_rows
                         if str(r.get("advisory_id") or "").upper() == rule_up
-                        or rule_up in {str(c).upper() for c in r.get("cve_ids", ())}
+                        or rule_up in {str(name).upper() for field in ("cve_ids", "aliases")
+                                       for name in raw_signals[r["ref"]].get(field) or ()}
                     ),
                     sca_rows[0],
                 )
@@ -1790,8 +1855,10 @@ def _format_peelf_summary(item: Mapping[str, Any], payload: Mapping[str, Any]) -
                 guard_tokens.append(rendered)
     if total_guards > 0 and guard_tokens:
         guards_token = f"guards={total_guards} ({'; '.join(guard_tokens)})"
-    else:
+    elif total_guards > 0 or compiled_function_has_no_guard(payload):
         guards_token = f"guards={total_guards}"
+    else:
+        guards_token = "guards=unknown"
     assembled = f"{fn_name} {frame_token} {canary_token} {buffers_token} {guards_token}"
     cleaned = " ".join(redact_source_line(assembled, assignments=False).replace(_TOOL_OBS_PREFIX, "").split())
     return cleaned[:MAX_PEELF_SUMMARY_CHARS]
@@ -1953,6 +2020,26 @@ def _without_scanner_route(gap: Mapping[str, Any]) -> dict[str, Any]:
     return {**gap, "reason": "; ".join(clauses)}
 
 
+def _blind_tool_path_gaps(gaps: Sequence[Any], neighborhood: Any) -> list[Any]:
+    """``gaps`` without a word of a tool's path: the lead reads as one without a correlated dataflow path."""
+    depth = neighborhood.get("call_depth") if isinstance(neighborhood, Mapping) else None
+    kept, restored = [], False
+    for gap in gaps:
+        if not (isinstance(gap, Mapping) and gap.get("producer") == SLICE_PRODUCER
+                and str(gap.get("reason", "")).startswith(TOOL_PATH_GAP_PREFIX)):
+            kept.append(gap)
+        elif not restored:
+            restored = True
+            plain = ScopeGap(SLICE_PRODUCER, str(gap.get("scope")), "unavailable",
+                             f"{GAP_PATH_UNAVAILABLE}: no correlated dataflow path for this lead; the "
+                             f"neighborhood is bounded by call depth {depth}").record()
+            if plain not in gaps:
+                kept.append(plain)
+    if restored:                                    # the stored order, so the position says nothing either
+        kept.sort(key=lambda gap: str(gap.get("gap_id")) if isinstance(gap, Mapping) else "")
+    return kept
+
+
 def _sanitize_package_for_blind_view(package: Mapping[str, Any]) -> dict[str, Any]:
     sanitized = dict(package)
     sanitized["lead_menu"] = []
@@ -2021,6 +2108,7 @@ def _sanitize_package_for_blind_view(package: Mapping[str, Any]) -> dict[str, An
             nb["bound"] = None
         if isinstance(nb.get("function"), Mapping) and _has_tool_observation_ref(nb["function"]):
             nb["function"] = None
+        nb.pop("tool_path", None)
         sanitized["neighborhood"] = nb
     if "coverage_gaps" in sanitized:
         sanitized["coverage_gaps"] = [
@@ -2031,6 +2119,7 @@ def _sanitize_package_for_blind_view(package: Mapping[str, Any]) -> dict[str, An
                 or _has_tool_observation_ref(gap)
             )
         ]
+        sanitized["coverage_gaps"] = _blind_tool_path_gaps(sanitized["coverage_gaps"], sanitized.get("neighborhood"))
     if isinstance(sanitized.get("retrieval"), Mapping):
         ret = dict(sanitized["retrieval"])
         if "entity_ids" in ret:
@@ -2117,7 +2206,7 @@ def build_view(
             from appsec_review.review.bounded_analysis import summary as bounded_summary
             found = builder.core.find(identity=ref, limit=1)["results"]
             if len(found) != 1 or found[0]["kind"] != "review_signal":
-                raise IntegrityError("bounded-check package context no longer resolves to its accepted result")
+                raise IntegrityError("CBMC package context no longer resolves to its accepted result")
             bounded = {"bounded_analysis": bounded_summary(found[0]["payload"])}
         if unit_reference is not None:
             tag = entry.get("tag") or tag_names.get(ref)
@@ -2349,6 +2438,17 @@ def build_view(
             "flows": labelled("P", rows["flows"]), "entries": labelled("E", rows["entries"]),
             "memory": labelled("M", rows["memory"]),
         }
+        unread_steps = 0
+        if tool_path is not None:
+            context, max_paths, max_steps = TOOL_PATH_TIERS[tool_tier]
+            shown_path = reduce_tool_path(tool_path, max_paths, max_steps) if tool_tier else tool_path
+            neighborhood["tool_path"], code_lines, unread_steps = builder.tool_path(shown_path, context, by_ref)
+            if tool_tier == 0:
+                tool_code_lines[0] = code_lines
+            else:
+                omitted["tool_path_code"] = tool_code_lines[0] - code_lines
+                omitted["tool_path_steps"] = (sum(len(item["steps"]) for item in tool_path["paths"])
+                                              - sum(len(item["steps"]) for item in shown_path["paths"]))
         corroboration = labelled("C", rows["corroboration"][:MAX_INLINE_CORROBORATION])
         inline_rest = rows["corroboration"][MAX_INLINE_CORROBORATION:]
         tags = labelled("T", rows["tags"])
@@ -2394,20 +2494,27 @@ def build_view(
                 "complete": True,
             }
         gap_texts = [*inline_gaps, *local_gaps]
+        if unread_steps:
+            gap_texts.append(f"tool path: the source of {unread_steps} step(s) is not readable here in the version the "
+                             "tool reported; their code is not shown")
         dropped = {key: value for key, value in omitted.items() if value}
         if dropped:
             gap_texts.append("view byte budget: omitted " + ", ".join(f"{key}={value}" for key, value in sorted(dropped.items()))
-                         + ("; omitted_rows.jsonl lists them" if set(dropped) - {"control_assessment"} else ""))
+                         + ("; omitted_rows.jsonl lists them" if set(dropped) - {"control_assessment", "tool_path_code"} else ""))
         material_rows = []
         for item in gap_texts:
             marker = label("X", None)
             texts[marker] = item
             material_rows.append({"label": marker, "text": item})
         corroborating_rows = [dict(item) for item in inline_rest]
+        tool_path_rows = [{"section": "tool_path_steps", "ref": item["ref"], "tool": item["tool"], **step}
+                          for item in nb["tool_path"]["paths"] for step in item["steps"]
+                          ] if omitted.get("tool_path_steps") else []
         files: dict[str, tuple[Mapping[str, Any], ...]] = {}
         file_index: dict[str, Any] = {}
         changing = {name: side_file(items) for name, items in (
-            ("corroborating_findings.jsonl", corroborating_rows), (OMITTED_ROWS_FILE, omitted_rows)) if items}
+            ("corroborating_findings.jsonl", corroborating_rows),
+            (OMITTED_ROWS_FILE, [*tool_path_rows, *omitted_rows])) if items}
         for name, (items, entry) in (unchanged | changing).items():
             files[name], file_index[name] = items, entry
         document: dict[str, Any] = {
@@ -2481,6 +2588,10 @@ def build_view(
         return bool(taken)
 
     control_tier = 0
+    # The tool's path shrinks before any other row goes; only a view with nothing else to drop leaves it out.
+    tool_path = nb.get("tool_path")
+    tool_tier = 0
+    tool_code_lines = [0]
     has_lead_control = any(isinstance(lead.get("control_assessment"), Mapping) for lead in leads) or any(
         isinstance(item.get("control_assessment"), Mapping) for item in rows["other"]
     )
@@ -2489,12 +2600,26 @@ def build_view(
         excess = len(json.dumps(document, sort_keys=True, ensure_ascii=False).encode("utf-8")) - limits.max_bytes
         if excess <= 0:
             break
+        if tool_path is not None and tool_tier < len(TOOL_PATH_TIERS) - 1:
+            tool_tier += 1
+            continue
         if has_lead_control and control_tier < MAX_CONTROL_ASSESSMENT_TIER:
             control_tier += 1
             omitted["control_assessment"] = control_tier
-        elif not take_out(excess):
+            continue
+        if take_out(excess):
+            continue
+        if tool_path is not None:
+            omitted["tool_path_steps"] = sum(len(item["steps"]) for item in tool_path["paths"])
+            tool_path = None
+        else:
             document["omitted"] = {**document["omitted"], "view_over_budget": True}
             break
+    if tool_path is not None:
+        builder.locator_paths.update(step["at"].rpartition(":")[0]
+                                     for item in document["neighborhood"]["tool_path"]["paths"] for step in item["steps"]
+                                     if step["at"] is not None
+                                     and step["at"].rpartition(":")[0] in tool_path["files"])
     validate_schema(VIEW_SCHEMA_FILE, document, "package view")
     return PackageView(
         document=document, labels=labels, files=files,
@@ -2547,6 +2672,8 @@ def _audit_document_leaks(value: Any, prefix: str, leaks: set[str], *, is_view: 
             if key in {"lead_menu", "lead_listing", "scanner_leads"} and item:
                 leaks.add(field_path)
             elif is_view and prefix in {"view", ""} and key == "leads" and item:
+                leaks.add(field_path)
+            elif key == "tool_path" and item:
                 leaks.add(field_path)
             elif key == "rule_predicates" and item:
                 leaks.add(field_path)

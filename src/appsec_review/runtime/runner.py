@@ -16,7 +16,6 @@ import traceback
 from types import MappingProxyType
 from typing import Any, Callable, TypeVar
 
-from appsec_review import private_index
 from appsec_review.config import AppConfig
 from appsec_review.inference.recording import unit_scope
 from appsec_review.interchange import GapCode, ProducerStatus, TASK_RECEIPT_SCHEMA, producer_gap
@@ -28,9 +27,11 @@ from appsec_review.runtime import execution_safety as safety
 from appsec_review.runtime import oom_guard as oom_guard_mod
 from appsec_review.runtime.artifacts import (
     ATTEMPT_DIR_RE,
+    FINISH_STARTED,
     Artifact,
     flip_current_symlink,
     iter_instance_gaps,
+    mark_finish_started,
     read_instance_status,
     resolve_artifact_inputs,
     resolve_current_attempt,
@@ -51,8 +52,10 @@ from appsec_review.runtime.resume import (
     current_instance_attempts,
     job_config_sha256,
 )
+from appsec_review.runtime.unit_results import reference_internal_outputs, unit_result_reference
 from appsec_review.runtime.units import UnitContext, UnitExecutor
 from appsec_review.storage import FileLock, LockUnavailable, RunStore, atomic_bytes, atomic_json, file_sha256
+from appsec_review.storage.shard_receipts import may_have_receipt
 from appsec_review.storage.shared import publication_scope
 
 _T = TypeVar("_T")
@@ -227,7 +230,6 @@ def _materialize_retrieval_manifest(
     consumes: Sequence[Artifact],
     *,
     snapshot: Any = None,
-    index_optional: bool = False,
 ) -> tuple[Path | None, str | None, str]:
     from appsec_review.retrieval.index import MANIFEST_SCHEMA, IndexIdentity, write_manifest
     from appsec_review.runtime.artifacts import completed_instances
@@ -265,8 +267,6 @@ def _materialize_retrieval_manifest(
 
         for artifact in consumes:
             if artifact.job == "job_review_data_indexing" and artifact.name == "index_manifest":
-                if index_optional and not completed_instances(resolved_run_root, artifact.job):
-                    return None, None, source_fingerprint
                 resolved = resolve_artifact_inputs(run_root, artifact)
                 if resolved:
                     manifest_path = resolved[0].path.resolve()
@@ -564,6 +564,8 @@ class JobRunner:
         _ensure_nofile_soft_limit()
         self.config = config
         self._oom_guard = oom_guard
+        # Descriptive only: recorded in a new run's run.json, never part of a resume identity.
+        self.target_git_sha: str | None = None
         self.runs = RunStore(config.runtime.runs_dir)
         configure_operation_sampling(
             progress_interval_seconds=getattr(
@@ -613,6 +615,7 @@ class JobRunner:
                 run_root,
                 run_id=run_root.name,
                 target_sha=source_fingerprint,
+                target_git_sha=self.target_git_sha,
                 resolved_config_sha256=self.config.resolved_sha256,
                 profile=self.config.profile,
                 target_root=str(target_root.resolve()) if target_root is not None else None,
@@ -648,6 +651,7 @@ class JobRunner:
         for name, source_path, expected in (
             ("profile", self.config.profile_path, self.config.profile_sha256),
             ("overlay", self.config.overlay_path, self.config.overlay_sha256),
+            ("exclusions", self.config.exclusions_path, self.config.exclusions_sha256),
         ):
             if source_path is None:
                 continue
@@ -670,12 +674,13 @@ class JobRunner:
                 "selection": {
                     "profile": self.config.profile,
                     "overlay": str(self.config.overlay_path) if self.config.overlay_path else None,
+                    **({"exclusions": str(self.config.exclusions_path)} if self.config.exclusions_path else {}),
+                    **({"product": self.config.product} if self.config.product else {}),
                     "compiler_target": self.config.compiler_target.value,
                     "source": self.config.selection_source,
                     **({"collection_only": True} if self.config.collection_only else {}),
                     **({"no_build": True} if self.config.no_build else {}),
                     **({"cbmc": self.config.cbmc_override} if self.config.cbmc_override is not None else {}),
-                    **({"esbmc": self.config.esbmc_override} if self.config.esbmc_override is not None else {}),
                 },
             },
         )
@@ -766,7 +771,6 @@ class JobRunner:
         target = claim.get("target_root")
         manifest_rel = claim.get("input_manifest_path")
         val_snap_rel = claim.get("validation_snapshot_path")
-        private_index.register_job(str(claim["run_id"]), run_root, job.job_id, str(claim["attempt_id"]))
         return JobContext(
             run_id=str(claim["run_id"]),
             attempt_id=str(claim["attempt_id"]),
@@ -880,7 +884,6 @@ class JobRunner:
             target_root=effective_target_root,
             consumes=job.consumes,
             snapshot=snap_copy,
-            index_optional=job.index_optional,
         )
         if effective_snapshot == "none" and manifest_snapshot != "none":
             effective_snapshot = manifest_snapshot
@@ -1433,6 +1436,7 @@ class JobRunner:
             unit_id=unit.unit_id,
             trigger=context.trigger,
             orchestrator=str(orchestration.get("system") or "dagster"),
+            stop_on_fault=job.stop_on_fault,
             cleanup_dirs=(unit_root,),
             scratch_root=unit_root / ".oom_guard",
             on_worker_death=self._dead_worker_settler(context),
@@ -1474,6 +1478,7 @@ class JobRunner:
         degraded_units: Sequence[str],
         extra_gaps: Sequence[Mapping[str, Any]] = (),
         traceback_text: str = "",
+        keep_sealed_shards: bool = False,
     ) -> Mapping[str, Any]:
         if traceback_text:
             trace = context.attempt_root / "logs" / "traceback.txt"
@@ -1489,7 +1494,7 @@ class JobRunner:
         context.close_gap_streams()
         oom_guard_mod.repair_truncated_gaps_stream(context.attempt_root)
         if (context.attempt_root / "out").exists():
-            unseal_tree(context.attempt_root / "out")
+            unseal_tree(context.attempt_root / "out", keep=may_have_receipt if keep_sealed_shards else None)
         recorded_gaps = [g.as_dict() for g in iter_instance_gaps(context.attempt_root)]
         if not recorded_gaps:
             fallback_gap = producer_gap(
@@ -1634,6 +1639,8 @@ class JobRunner:
                         context.record_gap(gap, unit_id="job.handler")
                 for validator in job.output_validators:
                     validator(context, result)
+                result = reference_internal_outputs(
+                    context.run_root, context.attempt_root, job.internal_units, result)
                 atomic_json(context.attempt_root / "result.json", result)
                 return self._seal_and_publish_attempt(job, context, claim, result)
         except BaseException as exc:
@@ -1669,28 +1676,35 @@ class JobRunner:
         }
 
     def _reset_failed_attempt_status_for_retry(self, attempt_root: Path) -> None:
+        """Make the outputs of an unfinished attempt writable again before a finish.
+
+        The first finish leaves large sealed shards alone: a chmod changes their ctime, and with it every
+        validation receipt of this run is lost. A repeat makes everything writable, because the finish
+        before it may have died while it sealed files that must now be rewritten.
+        """
         oom_guard_mod.repair_truncated_gaps_stream(attempt_root)
         status_path = attempt_root / "status.json"
-        already_completed = False
-        if status_path.is_file():
+        repeat = status_path.is_file()
+        failed = False
+        if repeat:
             try:
                 doc = json.loads(status_path.read_text(encoding="utf-8"))
             except (OSError, ValueError):
                 doc = {}
-            if isinstance(doc, Mapping) and doc.get("terminal_status") in {
-                "SUCCEEDED",
-                "COMPLETED_WITH_GAPS",
-                "NOT_APPLICABLE",
-            }:
-                already_completed = True
-            elif isinstance(doc, Mapping) and doc.get("terminal_status") == "FAILED":
-                try:
-                    os.chmod(status_path, 0o600)
-                except OSError:
-                    pass
-                status_path.unlink(missing_ok=True)
-        if not already_completed and (attempt_root / "out").exists():
-            unseal_tree(attempt_root / "out")
+            terminal = doc.get("terminal_status") if isinstance(doc, Mapping) else None
+            if terminal in {"SUCCEEDED", "COMPLETED_WITH_GAPS", "NOT_APPLICABLE"}:
+                return
+            failed = terminal == "FAILED"
+        # Recorded before the failed status goes, so that a kill in between still counts as a repeat.
+        repeat = mark_finish_started(attempt_root) or repeat
+        if failed:
+            try:
+                os.chmod(status_path, 0o600)
+            except OSError:
+                pass
+            status_path.unlink(missing_ok=True)
+        if (attempt_root / "out").exists():
+            unseal_tree(attempt_root / "out", keep=None if repeat else may_have_receipt)
 
     def execute_handler_attempt(
         self,
@@ -1719,6 +1733,7 @@ class JobRunner:
             unit_id="job.handler",
             trigger=context.trigger,
             orchestrator=str(orchestration.get("system") or "dagster"),
+            stop_on_fault=job.stop_on_fault,
             cleanup_dirs=(context.attempt_root,),
             on_worker_death=self._dead_worker_settler(context),
         )
@@ -1824,13 +1839,17 @@ class JobRunner:
                 receipt = json.loads(status_path.read_text(encoding="utf-8"))
                 expected_sha = receipt.get("result_sha256")
                 raw = result_path.read_bytes()
+                raw_sha, raw_size = hashlib.sha256(raw).hexdigest(), len(raw)
                 if receipt.get("status") != "SUCCEEDED" or (
-                    isinstance(expected_sha, str)
-                    and hashlib.sha256(raw).hexdigest() != expected_sha
+                    isinstance(expected_sha, str) and raw_sha != expected_sha
                 ):
                     raise ValueError(f"unit result integrity failed: {unit.unit_id}")
                 decoded_out = json.loads(raw.decode("utf-8"))
+                del raw
                 receipts[unit.unit_id] = receipt
+                if unit.unit_id in job.internal_units:
+                    decoded_out = unit_result_reference(
+                        context.run_root, result_path, decoded_out, sha256=raw_sha, size_bytes=raw_size)
                 outputs[unit.unit_id] = decoded_out
                 if (
                     receipt.get("degraded_after_retry_fault") is True
@@ -1846,6 +1865,8 @@ class JobRunner:
                     claim,
                     summarized,
                     degraded_units=degraded_units,
+                    # A guarded finish has already unsealed what this finish may have to rewrite.
+                    keep_sealed_shards=(context.attempt_root / FINISH_STARTED).exists(),
                 )
 
             with publication_scope(context):
@@ -1911,6 +1932,7 @@ class JobRunner:
             unit_id="finalize",
             trigger=context.trigger,
             orchestrator=str(orchestration.get("system") or "dagster"),
+            stop_on_fault=job.stop_on_fault,
             cleanup_dirs=(context.attempt_root,),
             on_worker_death=self._dead_worker_settler(context),
         )

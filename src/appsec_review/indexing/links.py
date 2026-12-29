@@ -9,12 +9,12 @@ target files, raw scanner output, IR or a CPG.
 
 from __future__ import annotations
 
-from collections import defaultdict
-from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from collections import defaultdict, deque
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from dataclasses import dataclass, field
 from typing import Any
 
-from appsec_review.indexing.derive import Derived
+from appsec_review.indexing.derive import Derived, bounded_gaps
 from appsec_review.indexing.store import ShardSet
 from appsec_review.retrieval.model import EntityKind, EntityRecord, LogicalIdentity, RelationKind
 
@@ -31,6 +31,7 @@ class LinkContext:
     snapshot: str
     shards: ShardSet
     max_links: int
+    syntax: SyntaxPass = field(default_factory=lambda: SyntaxPass(), compare=False, repr=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -206,7 +207,7 @@ def _build_representation(context: LinkContext, selected: tuple[Mapping[str, Any
                     "file-access inventories are protected and not normalized")
     status = "unavailable" if not catalog_shards and not derived.relations else ("partial" if derived.gaps else "complete")
     derived.coverage.append(("representation-links", status,
-                             "; ".join(derived.gaps[:5]) or None))
+                             "; ".join(bounded_gaps(derived.gaps, limit=5)) or None))
     return derived.finish()
 
 
@@ -266,7 +267,7 @@ def _build_findings(context: LinkContext, selected: tuple[Mapping[str, Any], ...
         derived.coverage.append(("finding-source-links", "unavailable", "no accepted observation shards"))
     else:
         derived.coverage.append(("finding-source-links", "partial" if derived.gaps else "complete",
-                                 "; ".join(derived.gaps[:5]) or None))
+                                 "; ".join(bounded_gaps(derived.gaps, limit=5)) or None))
     return derived.finish()
 
 
@@ -309,7 +310,8 @@ def advisory_pairs(row: Mapping[str, Any]) -> list[dict[str, Any]]:
 def _select_advisories(shards: ShardSet) -> tuple[Mapping[str, Any], ...]:
     return (*shards.select(index="observations", job="job_evidence_collection"),
             *shards.select(index="observations", job="job_artifact_security_analysis"),
-            *shards.select(index="observations", job="job_dependency_intelligence"))
+            *shards.select(index="observations", job="job_dependency_intelligence"),
+            *shards.select(index="observations", job="job_library_reachability"))
 
 
 def _build_advisories(context: LinkContext, selected: tuple[Mapping[str, Any], ...]) -> Derived:
@@ -346,7 +348,8 @@ def _build_advisories(context: LinkContext, selected: tuple[Mapping[str, Any], .
         derived.gap(f"uncertain_package_identity: {derived.counts['name_only_pairs']} match(es) carry a package "
                     "name without a version or purl")
     scanners = [shard for shard in selected if shard.get("shard_id") in {"osv_scanner", "grype", "syft",
-                                                                           "artifact-security", "native-advisory"}]
+                                                                           "artifact-security", "native-advisory",
+                                                                           "library-reachability"}]
     if not scanners:
         derived.coverage.append(("package-advisory-links", "unavailable",
                                  "no accepted dependency scanner observation shards"))
@@ -356,7 +359,7 @@ def _build_advisories(context: LinkContext, selected: tuple[Mapping[str, Any], .
         for text in incomplete[:10]:
             derived.gap(f"scanner coverage: {text[:240]}")
         derived.coverage.append(("package-advisory-links", "partial" if derived.gaps else "complete",
-                                 "; ".join(derived.gaps[:5]) or None))
+                                 "; ".join(bounded_gaps(derived.gaps, limit=5)) or None))
     return derived.finish()
 
 
@@ -367,27 +370,92 @@ def _syntax_shards(shards: ShardSet) -> tuple[Mapping[str, Any], ...]:
                  if not str(shard.get("shard_id")).startswith("tree-sitter-coverage-"))
 
 
+def _shard_nodes(shards: ShardSet, shard: Mapping[str, Any], lines: Mapping[str, set[int]],
+                 spans: Mapping[str, set[tuple[int, int]]]) -> tuple[dict, dict]:
+    by_line: dict[tuple[str, int], list[dict[str, Any]]] = defaultdict(list)
+    by_span: dict[tuple[str, int, int], list[dict[str, Any]]] = defaultdict(list)
+    # Many nodes share one type and one file hash: keep a single copy of each.
+    texts: dict[str, str] = {}
+    for identity, kind, named, path, file_sha256, *position in shards.syntax_nodes(shard, lines, spans):
+        path = texts.setdefault(path, path)
+        node = {"identity": identity, "type": texts.setdefault(kind, kind), "named": bool(named),
+                "file_sha256": texts.setdefault(file_sha256, file_sha256), **dict(zip((
+                    "start_byte", "end_byte", "start_line", "end_line", "start_column", "end_column"), position))}
+        line, span = node["start_line"], (node["start_byte"], node["end_byte"])
+        if named and line in lines.get(path, ()):
+            by_line[(path, line)].append(node)
+        if span in spans.get(path, ()):
+            by_span[(path, *span)].append(node)
+    return by_line, by_span
+
+
 def syntax_nodes(shards: ShardSet, wanted_lines: set[tuple[str, int]],
                  wanted_spans: set[tuple[str, int, int]]) -> tuple[dict, dict]:
-    """One bounded pass over accepted Tree-sitter nodes, keeping only requested lines and spans."""
+    """One pass over accepted Tree-sitter shards, several at once, keeping only requested lines and spans."""
+    from appsec_review.observability.inventory import inventory_active
+    from appsec_review.retrieval._query_work import query_active
+    from appsec_review.runtime import host_sizing
+    from appsec_review.runtime.capacity import CapacityExecutor
+
     by_line: dict[tuple[str, int], list[dict[str, Any]]] = defaultdict(list)
     by_span: dict[tuple[str, int, int], list[dict[str, Any]]] = defaultdict(list)
     if not wanted_lines and not wanted_spans:
         return by_line, by_span
-    for row in shards.entities(_syntax_shards(shards), kinds=("ast_node",)):
-        location = row["location"]
-        if location is None:
-            continue
-        node = {"identity": row["identity"], "type": row["name"], "named": bool(row["payload"].get("named")),
-                "file_sha256": location["file_sha256"], **{key: location[key] for key in (
-                    "start_byte", "end_byte", "start_line", "end_line", "start_column", "end_column")}}
-        line_key = (location["path"], int(location["start_line"]))
-        if line_key in wanted_lines and node["named"]:
-            by_line[line_key].append(node)
-        span_key = (location["path"], int(location["start_byte"]), int(location["end_byte"]))
-        if span_key in wanted_spans:
-            by_span[span_key].append(node)
+    lines: dict[str, set[int]] = defaultdict(set)
+    for path, line in wanted_lines:
+        lines[path].add(line)
+    spans: dict[str, set[tuple[int, int]]] = defaultdict(set)
+    for path, start, end in wanted_spans:
+        spans[path].add((start, end))
+
+    def merge(found: tuple[dict, dict]) -> None:
+        for total, part in zip((by_line, by_span), found):
+            for key, nodes in part.items():
+                total[key].extend(nodes)
+
+    selected = _syntax_shards(shards)
+    # The per-query recorders belong to the calling thread.
+    if len(selected) < 2 or inventory_active() or query_active():
+        for shard in selected:
+            merge(_shard_nodes(shards, shard, lines, spans))
+        return by_line, by_span
+    size = host_sizing.slots("syntax-shards", host_sizing.SQLITE_THREADS, fixed=4)
+    with CapacityExecutor(size, thread_name_prefix="syntax-shards") as pool:
+        futures = deque(pool.submit(_shard_nodes, shards, shard, lines, spans) for shard in selected)
+        try:
+            # In shard order, so that the nodes of a file held by several shards keep their order.
+            while futures:
+                merge(futures.popleft().result())
+        finally:
+            for future in futures:
+                future.cancel()
     return by_line, by_span
+
+
+class SyntaxPass:
+    """Lets the symbol rule and the history rule share one read of the syntax shards.
+
+    The rule that reads them first also collects what the other needs. A rule whose links are reused
+    never builds, so each one still reads the shards itself when nothing was collected for it.
+    """
+
+    def __init__(self) -> None:
+        self._spans: tuple[Any, dict] | None = None
+
+    @staticmethod
+    def _key(shards: ShardSet, spans: set[tuple[str, int, int]]) -> Any:
+        return ShardSet.identities(_syntax_shards(shards)), spans
+
+    def lines(self, shards: ShardSet, lines: set[tuple[str, int]], spans: set[tuple[str, int, int]]) -> dict:
+        by_line, by_span = syntax_nodes(shards, lines, spans)
+        self._spans = (self._key(shards, spans), by_span)
+        return by_line
+
+    def spans(self, shards: ShardSet, spans: set[tuple[str, int, int]]) -> dict:
+        collected, self._spans = self._spans, None
+        if collected is not None and collected[0] == self._key(shards, spans):
+            return collected[1]
+        return syntax_nodes(shards, set(), spans)[1]
 
 
 def _select_symbols(shards: ShardSet) -> tuple[Mapping[str, Any], ...]:
@@ -402,8 +470,8 @@ def _build_symbols(context: LinkContext, selected: tuple[Mapping[str, Any], ...]
                      *shards.select(index="analysis", job="job_cpp_symbol_index", prefix="clangd-"))
     symbols = [row for row in shards.entities(symbol_shards, kinds=("symbol",))
                if row["location"] is not None]
-    by_line, _ = syntax_nodes(shards, {(row["location"]["path"], int(row["location"]["start_line"]))
-                                       for row in symbols}, set())
+    by_line = context.syntax.lines(shards, {(row["location"]["path"], int(row["location"]["start_line"]))
+                                            for row in symbols}, _symbol_spans(_history_rows(context.shards)))
     unresolved: dict[str, int] = defaultdict(int)
     stale = 0
     for row in symbols:
@@ -447,7 +515,7 @@ def _build_symbols(context: LinkContext, selected: tuple[Mapping[str, Any], ...]
         derived.coverage.append(("symbol-syntax-links", "unavailable", "no accepted Tree-sitter syntax shards"))
     else:
         derived.coverage.append(("symbol-syntax-links", "partial" if derived.gaps else "complete",
-                                 "; ".join(derived.gaps[:5]) or None))
+                                 "; ".join(bounded_gaps(derived.gaps, limit=5)) or None))
     return derived.finish()
 
 
@@ -462,16 +530,22 @@ _SYMBOL_SCOPED = {"history_signal": "symbol:", "hotspot": "hotspot:symbol:", "ch
                   "priority_item": "function:"}
 
 
+def _history_rows(shards: ShardSet) -> Iterator[dict[str, Any]]:
+    signal_shards = (*shards.select(index="history"), *shards.select(index="priority"))
+    return (row for row in shards.entities(signal_shards, kinds=tuple(_FILE_SCOPED)) if row["location"] is not None)
+
+
+def _symbol_spans(rows: Iterable[Mapping[str, Any]]) -> set[tuple[str, int, int]]:
+    return {(row["location"]["path"], int(row["location"]["start_byte"]), int(row["location"]["end_byte"]))
+            for row in rows if row["native_id"].startswith(_SYMBOL_SCOPED[row["kind"]])}
+
+
 def _build_history(context: LinkContext, selected: tuple[Mapping[str, Any], ...]) -> Derived:
     derived = _Links(context.max_links)
     shards = ShardSet(context.shards.run_root, selected)
     sources, source_paths = catalog_sources(context)
-    signal_shards = (*shards.select(index="history"), *shards.select(index="priority"))
-    rows = [row for row in shards.entities(signal_shards, kinds=tuple(_FILE_SCOPED))
-            if row["location"] is not None]
-    spans = {(row["location"]["path"], int(row["location"]["start_byte"]), int(row["location"]["end_byte"]))
-             for row in rows if row["native_id"].startswith(_SYMBOL_SCOPED[row["kind"]])}
-    _, by_span = syntax_nodes(shards, set(), spans)
+    rows = list(_history_rows(shards))
+    by_span = context.syntax.spans(shards, _symbol_spans(rows))
     stale = missing_syntax = 0
     for row in rows:
         location = row["location"]
@@ -509,7 +583,7 @@ def _build_history(context: LinkContext, selected: tuple[Mapping[str, Any], ...]
         derived.coverage.append(("history-code-links", "unavailable", "no accepted history or priority records"))
     else:
         derived.coverage.append(("history-code-links", "partial" if derived.gaps else "complete",
-                                 "; ".join(derived.gaps[:5]) or None))
+                                 "; ".join(bounded_gaps(derived.gaps, limit=5)) or None))
     return derived.finish()
 
 

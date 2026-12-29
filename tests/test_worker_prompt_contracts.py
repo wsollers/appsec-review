@@ -95,8 +95,10 @@ def test_actual_build_repair_loader_and_lean_triage_use_the_common_verifier(tmp_
 
 @pytest.mark.parametrize("role", sorted(WORKBENCH_DISPATCHED))
 def test_actual_workbench_dispatch_loader_preserves_rich_migrations(tmp_path, role):
+    from appsec_review.config.owasp import ReviewFlow
     from appsec_review.owasp_workbench.assessment import _guidance
-    pinned, text = _guidance(ROOT, tmp_path, {"batch_id": "batch-1", "assignment": {"persona": "api_web"}}, role)
+    pinned, text = _guidance(ROOT, tmp_path, {"batch_id": "batch-1", "assignment": {"persona": "api_web"}}, role,
+                              ReviewFlow.DIRECT)
     assert text.count("# Review-worker governing rules") == 1
     assert "## Effective controls" in text
     assert "owasp_typed_reference" in text

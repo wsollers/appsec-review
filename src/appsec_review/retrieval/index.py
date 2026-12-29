@@ -14,21 +14,23 @@ from contextvars import ContextVar
 from dataclasses import asdict, dataclass, field
 from functools import cached_property, lru_cache
 import hashlib
+from io import BufferedRandom
 from itertools import islice
 import json
 import os
 from pathlib import Path
+import pickle
 import re
 import sqlite3
 from tempfile import TemporaryDirectory
-from typing import Any, Iterable, Mapping, Sequence
+from typing import Any, Iterable, Iterator, Mapping, Sequence
 
 from appsec_review.retrieval import model as _model
 from appsec_review.retrieval.model import (
     EntityRecord, RelationRecord, SourceLocation, canonical_json, sanitize_producer_data,
 )
 from appsec_review.retrieval import dfd_controls
-from appsec_review.storage import atomic_json, file_sha256
+from appsec_review.storage import atomic_json, file_sha256, platform_file_sha256
 from appsec_review.swift_policy import (
     is_swift_path, reject_swift_derived, swift_coverage_cell_is_gap, swift_enabled_from_run,
 )
@@ -132,6 +134,7 @@ def index_fingerprint(
 
 
 DEFAULT_WRITE_BATCH_SIZE = 1_000
+MAX_INDEXED_TEXT_CHARS = 131_072
 
 _SORTED_JSON_ENCODER = json.JSONEncoder(sort_keys=True)
 _COMPACT_SORTED_JSON_ENCODER = json.JSONEncoder(
@@ -183,7 +186,7 @@ def _fast_str_has_no_secret(value: str) -> bool:
 def _make_fast_sanitizer(*, cache_containers: bool = False):
     str_memo: dict[str, str] = {}
     obj_memo: dict[tuple[int, int], tuple[Any, Any]] = {}
-    search_secret = _model._SECRET_VALUE_RE.search
+    has_secret = _model.has_secret_value
     match_flag = _model._CLI_SECRET_FLAG.match
     match_assign = _model._CLI_SECRET_ASSIGN.match
     is_desc = _model._is_run_artifact_descriptor
@@ -197,7 +200,7 @@ def _make_fast_sanitizer(*, cache_containers: bool = False):
         else:
             out = (
                 "<redacted>"
-                if search_secret(value) is not None
+                if has_secret(value)
                 else (value if len(value) <= 8192 else value[:8192])
             )
         if len(str_memo) < 16384:
@@ -289,7 +292,7 @@ def _make_fast_sanitizer(*, cache_containers: bool = False):
                 obj_memo[(depth, id(value))] = (value, result_list)
             return result_list
         if isinstance(value, str):
-            return "<redacted>" if search_secret(value) is not None else value[:8192]
+            return "<redacted>" if has_secret(value) else value[:8192]
         if isinstance(value, (bool, int, float)):
             return value
         return str(value)[:8192]
@@ -386,13 +389,10 @@ def _entity_equality_digest(record: EntityRecord, raw_payload: Mapping[str, Any]
 class IndexBuilder:
     """Build one deterministic read-only shard and atomically place it in the run."""
 
-    #: The index names this class may write. A subclass has its own when no shared schema may list them.
-    names: tuple[str, ...] = INDEX_NAMES
-
     def __init__(self, path: Path, *, name: str, fingerprint: str, target_snapshot: str,
                  shard_id: str = "default", batch_size: int = DEFAULT_WRITE_BATCH_SIZE,
                  control_rows: Iterable[dfd_controls.ControlRow] | None = None):
-        if name not in self.names:
+        if name not in INDEX_NAMES:
             raise ValueError(f"unknown physical index name: {name}")
         if isinstance(batch_size, bool) or not isinstance(batch_size, int) or batch_size < 1:
             raise ValueError("index batch size must be a positive integer")
@@ -409,6 +409,7 @@ class IndexBuilder:
         self.relations: list[RelationRecord] = []
         self._entity_streams: list[Iterable[EntityRecord]] = []
         self._relation_streams: list[Iterable[RelationRecord]] = []
+        self._sorted_records: tuple[Iterable[EntityRecord], Iterable[RelationRecord]] | None = None
         self.coverage: list[tuple[str, str, str | None]] = []
         # Set by build(): identical records a producer emitted more than once, and the entities written.
         self.collapsed_identical_records = 0
@@ -428,6 +429,15 @@ class IndexBuilder:
 
     def add_relations(self, values: Iterable[RelationRecord]) -> None:
         self._relation_streams.append(values)
+
+    def add_sorted_records(self, entities: Iterable[EntityRecord], relations: Iterable[RelationRecord]) -> None:
+        """Every record of a shard, each stream in strictly rising identity or relation id order.
+
+        Such records need no staging copy to sort and deduplicate them. ``build`` refuses any other order.
+        """
+        if self._sorted_records is not None or self._control_rows is not None or self.name == "debug_symbols":
+            raise ValueError(f"index shard {self.name}/{self.shard_id} cannot be written from sorted streams")
+        self._sorted_records = entities, relations
 
     def add_coverage(self, area: str, status: str, gap: str | None = None) -> None:
         if status not in {"complete", "partial", "unavailable", "stale"}:
@@ -484,18 +494,24 @@ class IndexBuilder:
         self.max_live_relation_batch = 0
         self._prepared_relations = {}
         has_streams = bool(self._entity_streams or self._relation_streams)
+        if self._sorted_records is not None and (has_streams or self.entities or self.relations):
+            raise ValueError(f"index shard {self.name}/{self.shard_id} mixes sorted streams with other records")
         entities: list[EntityRecord] = []
         relations: list[RelationRecord] = []
         merged_relations = 0
         try:
-            if not has_streams:
+            if not has_streams and self._sorted_records is None:
                 with operation_phase("index.prepare"):
                     entities = self._unique_entities()
                     relations, merged_relations = self._unique_relations()
             self.path.parent.mkdir(parents=True, exist_ok=True)
             with TemporaryDirectory(prefix=".building-", dir=self.path.parent) as directory:
                 temporary = Path(directory) / "shard.sqlite"
-                if has_streams:
+                if self._sorted_records is not None:
+                    entities_written, relations_written = self._write_sorted_database(
+                        Path(directory) / "rows.spool", temporary
+                    )
+                elif has_streams:
                     entities_written, relations_written = self._write_streaming_database(
                         Path(directory) / "stage.sqlite", temporary
                     )
@@ -595,7 +611,7 @@ class IndexBuilder:
                     "INSERT INTO entities VALUES (?, ?, ?, ?, ?, ?)",
                     [(
                         record.identity.value, record.identity.kind.value,
-                        record.native_id[:4096], record.name[:4096], record.text[:131072],
+                        record.native_id[:4096], record.name[:4096], record.text[:MAX_INDEXED_TEXT_CHARS],
                         encode_sorted(sanitize(record.payload)) if record.payload else "{}",
                     ) for record in chunk],
                 )
@@ -660,7 +676,6 @@ class IndexBuilder:
             if self.name == "debug_symbols":
                 from appsec_review.retrieval.debug_symbol_index import build_lookup
                 build_lookup(database, entities)
-            self._write_lookup(database)
             for statement in _SHARD_INDEXES:
                 database.execute(statement)
             if self.name == "analysis":
@@ -670,8 +685,113 @@ class IndexBuilder:
             writing.__exit__(None, None, None)
             database.close()
 
-    def _write_lookup(self, database: sqlite3.Connection) -> None:
-        """Add the tables a subclass keeps besides the standard ones."""
+    def _write_sorted_database(self, spool_path: Path, temporary: Path) -> tuple[int, int]:
+        """Write ``add_sorted_records`` streams in one pass, giving the bytes the staged writer gives.
+
+        Tables are filled one after another, so location and search rows wait in a private spool while
+        the entities are written. The counts are known last; their page was allocated with its table.
+        """
+        from appsec_review.observability.spans import operation_phase
+
+        assert self._sorted_records is not None
+        entity_stream, relation_stream = self._sorted_records
+        self._sorted_records = None
+        step = self.batch_size
+        encode_sorted = _SORTED_JSON_ENCODER.encode
+        loc_header_memo: dict[tuple[Any, ...], tuple[str, str, str]] = {}
+        entity_kind_counts: Counter[str] = Counter()
+        relation_kind_counts: Counter[str] = Counter()
+
+        def in_order(previous: str, key: str) -> str:
+            if key <= previous:
+                raise ValueError(f"index shard {self.name}/{self.shard_id} records are not in unique key order: {key}")
+            return key
+
+        def spooled(spool: BufferedRandom) -> Iterable[tuple[list[tuple[Any, ...]], list[tuple[Any, ...]]]]:
+            spool.seek(0)
+            while spool.peek(1):
+                yield pickle.load(spool)
+
+        with (operation_phase("index.sqlite_write"), closing(sqlite3.connect(temporary)) as database,
+              open(spool_path, "w+b") as spool):
+            database.isolation_level = None
+            for pragma in _SQLITE_WRITE_PRAGMAS:
+                database.execute(pragma)
+            # See _write_streaming_database: index sorts go to disk.
+            database.execute("PRAGMA temp_store=FILE")
+            database.execute("BEGIN")
+            for statement in _SHARD_TABLES:
+                database.execute(statement)
+
+            last = ""
+            entities = iter(entity_stream)
+            while batch := list(islice(entities, step)):
+                self.max_live_entity_batch = max(self.max_live_entity_batch, len(batch))
+                sanitize = _make_fast_sanitizer(cache_containers=True)
+                rows: list[tuple[Any, ...]] = []
+                location_rows: list[tuple[Any, ...]] = []
+                search_rows: list[tuple[Any, ...]] = []
+                for record in batch:
+                    last = in_order(last, record.identity.value)
+                    kind = record.identity.kind.value
+                    entity_kind_counts[kind] += 1
+                    # ``items`` once: a compressed payload is decoded again for every single key.
+                    payload = record.payload if type(record.payload) is dict else dict(record.payload.items())
+                    rows.append((last, kind, record.native_id[:4096], record.name[:4096],
+                                 record.text[:MAX_INDEXED_TEXT_CHARS],
+                                 encode_sorted(sanitize(payload)) if payload else "{}"))
+                    location = record.location
+                    if location is not None:
+                        if not isinstance(location.producer_location, ABCMapping):
+                            raise ValueError("producer_location must be a mapping")
+                        location_rows.append((
+                            _fast_location_id(location, loc_header_memo), last, location.target_snapshot,
+                            location.path, location.file_sha256, location.start_byte, location.end_byte,
+                            location.start_line, location.end_line, location.start_column, location.end_column,
+                            encode_sorted(sanitize(location.producer_location))
+                            if location.producer_location else "{}",
+                            location.mapping_method, location.confidence, int(location.ambiguous)))
+                    search_rows.append((last, record.name, "" if location is None else location.path, record.text))
+                database.executemany("INSERT INTO entities VALUES (?, ?, ?, ?, ?, ?)", rows)
+                pickle.dump((location_rows, search_rows), spool, pickle.HIGHEST_PROTOCOL)
+            for location_rows, _search_rows in spooled(spool):
+                database.executemany(
+                    "INSERT INTO locations VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", location_rows)
+            for _location_rows, search_rows in spooled(spool):
+                database.executemany(
+                    "INSERT INTO search_fts(identity, name, path, text) VALUES (?, ?, ?, ?)", search_rows)
+
+            last = ""
+            relations = iter(relation_stream)
+            while rel_batch := list(islice(relations, step)):
+                self.max_live_relation_batch = max(self.max_live_relation_batch, len(rel_batch))
+                sanitize = _make_fast_sanitizer(cache_containers=True)
+                rows = []
+                for rel in rel_batch:
+                    last = in_order(last, _fast_relation_id(rel))
+                    relation_kind_counts[rel.kind.value] += 1
+                    payload = rel.payload if type(rel.payload) is dict else dict(rel.payload.items())
+                    rows.append((last, rel.kind.value, rel.source_id, rel.target_id, int(rel.exact), rel.confidence,
+                                 rel.ambiguity, encode_sorted(sanitize(payload)) if payload else "{}"))
+                database.executemany("INSERT INTO relations VALUES (?, ?, ?, ?, ?, ?, ?, ?)", rows)
+
+            metadata = {
+                "schema": INDEX_SCHEMA, "name": self.name, "fingerprint": self.fingerprint,
+                "target_snapshot": self.target_snapshot, "shard_id": self.shard_id,
+                "entity_kind_counts": json.dumps(dict(sorted(entity_kind_counts.items()))),
+                "relation_kind_counts": json.dumps(dict(sorted(relation_kind_counts.items()))),
+                "relation_duplicates_merged": "0",
+            }
+            database.executemany("INSERT INTO metadata VALUES (?, ?)", sorted(metadata.items()))
+            database.executemany("INSERT INTO coverage VALUES (?, ?, ?)", sorted(set(self.coverage)))
+            for statement in _SHARD_INDEXES:
+                database.execute(statement)
+            if self.name == "analysis":
+                database.execute(_SYNTAX_LOOKUP)
+            database.execute("COMMIT")
+        self.collapsed_identical_records = 0
+        self.entity_count = sum(entity_kind_counts.values())
+        return self.entity_count, sum(relation_kind_counts.values())
 
     def _write_streaming_database(self, stage_path: Path, temporary: Path) -> tuple[int, int]:
         from appsec_review.observability.spans import operation_phase
@@ -867,6 +987,9 @@ class IndexBuilder:
                 database.isolation_level = None
                 for pragma in _SQLITE_WRITE_PRAGMAS:
                     database.execute(pragma)
+                # An index sort needs memory in proportion to the shard; sort on disk instead. Do not
+                # set temp_store_directory: it is process-wide and other threads may be building.
+                database.execute("PRAGMA temp_store=FILE")
                 database.execute("BEGIN")
                 for statement in _SHARD_TABLES:
                     database.execute(statement)
@@ -889,7 +1012,7 @@ class IndexBuilder:
                         break
                     database.executemany(
                         "INSERT INTO entities VALUES (?, ?, ?, ?, ?, ?)",
-                        [(r[0], r[1], r[2], r[3][:4096], r[4][:131072], r[5]) for r in rows],
+                        [(r[0], r[1], r[2], r[3][:4096], r[4][:MAX_INDEXED_TEXT_CHARS], r[5]) for r in rows],
                     )
 
                 cur = stage.execute(
@@ -1000,13 +1123,16 @@ _SHARD_TABLES = (
 ENTITIES_IDENTITY_INDEX_SQL = (
     "CREATE INDEX IF NOT EXISTS entities_identity ON entities(identity)"
 )
+_RELATION_ENDPOINT_INDEXES = {
+    "relations_source": "CREATE INDEX IF NOT EXISTS relations_source ON relations(source_id, kind)",
+    "relations_target": "CREATE INDEX IF NOT EXISTS relations_target ON relations(target_id, kind)",
+}
 _SHARD_INDEXES = (
     ENTITIES_IDENTITY_INDEX_SQL,
     "CREATE INDEX IF NOT EXISTS entities_kind_identity ON entities(kind, identity)",
     "CREATE INDEX IF NOT EXISTS entities_name_identity ON entities(name, identity)",
     "CREATE INDEX IF NOT EXISTS locations_path_entity ON locations(path, entity_id)",
-    "CREATE INDEX IF NOT EXISTS relations_source ON relations(source_id, kind)",
-    "CREATE INDEX IF NOT EXISTS relations_target ON relations(target_id, kind)",
+    *_RELATION_ENDPOINT_INDEXES.values(),
 )
 _SYNTAX_LOOKUP = """CREATE INDEX syntax_lookup ON entities(
     json_extract(payload_json, '$.syntax.source_identity'),
@@ -1219,9 +1345,10 @@ def _load_verified_manifest(run_root: Path, path: Path, expected_sha256: str | N
                 run_root, parent, verified, ancestor_shard_paths, seen_manifests | {upstream_path}
             )
     seen: set[tuple[str, str]] = set()
-    sel_identity: str | None = None
+    selected: list[Mapping[str, Any]] = []
     admitted_shard_paths: dict[tuple[str, str], Path] = dict(ancestor_shard_paths)
     external_relations: list[tuple[str, tuple[str, ...], str]] = []
+    pending: list[Mapping[str, Any]] = []
     for raw in document.get("indexes", []):
         count_work("shard_references")
         if selection is not None and (not isinstance(raw, Mapping)
@@ -1238,34 +1365,23 @@ def _load_verified_manifest(run_root: Path, path: Path, expected_sha256: str | N
                 raise ValueError("selected manifest descriptor has no producer identity")
             if not _payloads or not selection.includes(raw):
                 continue
-            if sel_identity is None:
-                sel_identity = _selection_identity(selection, document)
-            database = open_selected_shard(
-                run_root, raw, selection=selection, manifest=document,
-                capture=selected_capture, selection_identity=sel_identity,
-            )
-            database.close()
+            selected.append(raw)
             continue
-        candidate = _verify_payload_publication(run_root, identity)
-        summary_shard_key = (identity.relative_path, identity.sha256)
-        summary_key = ("shard", canonical_json({
-            "identity": raw, "target_snapshot": document.get("target_snapshot"),
-            "swift_enabled": swift_enabled,
-        }).decode("utf-8"), identity.sha256)
-        if validation is not None and summary_key in validation.records:
-            cached_relations = validation.records[summary_key]
-            admitted_shard_paths[summary_shard_key] = candidate
-            external_relations.extend(cached_relations)
-            continue
-        count_work("shard_validations")
-        uri = f"file:{candidate.as_posix()}?mode=ro&immutable=1"
-        with closing(connect_shard(uri)) as database:
-            shard_relations = _validate_payload_database(
-                run_root, database, identity, document, swift_enabled=swift_enabled)
-            admitted_shard_paths[summary_shard_key] = candidate
-            external_relations.extend(shard_relations)
-            if validation is not None:
-                validation.records[summary_key] = shard_relations
+        pending.append(raw)
+    if selection is not None and selected:
+        # The validation snapshot already holds the outcome of these checks.
+        if validation is not None and validation.snapshot is None:
+            for _ in _verified_shard_payloads(run_root, selected, document, swift_enabled=swift_enabled,
+                                              selected=True):
+                pass
+        selection_identity = _selection_identity(selection, document)
+        for raw in selected:
+            open_selected_shard(run_root, raw, selection=selection, manifest=document, capture=selected_capture,
+                                selection_identity=selection_identity).close()
+    for shard_path_key, candidate, shard_relations in _verified_shard_payloads(
+            run_root, pending, document, swift_enabled=swift_enabled):
+        admitted_shard_paths[shard_path_key] = candidate
+        external_relations.extend(shard_relations)
     if selection is None and external_relations:
         unresolved_endpoints = _resolve_external_endpoints(admitted_shard_paths.values(), external_relations)
         if unresolved_endpoints:
@@ -1311,7 +1427,6 @@ def open_selected_shard(run_root: Path, shard: Mapping[str, Any], *, selection: 
                         precomputed_facts_key: bytes | None = None,
                         ) -> sqlite3.Connection:
     """Open selected shard in read-only immutable SQLite mode after verifying publication and source custody."""
-    from appsec_review.observability.spans import count_work
     from appsec_review.storage.validation import current_validation
     identity = _check_selected_shard(run_root, shard, selection, manifest)
     path = _verify_payload_publication(run_root, identity)
@@ -1346,30 +1461,22 @@ def open_selected_shard(run_root: Path, shard: Mapping[str, Any], *, selection: 
                 _verify_selected_custody(run_root, manifest, pre.custody_rows, selection)
                 cached_facts = SelectedShardFacts(swift_enabled, pre.custody_rows)
                 validation.records[record_key] = cached_facts
+    facts = cached_facts
+    if facts is None:
+        (_, _, custody), _ = _verified_shard_payload(run_root, shard, manifest, swift_enabled=swift_enabled,
+                                                     selected=True)
+        facts = SelectedShardFacts(swift_enabled, custody)
     with activity("sqlite.open", path=path):
         database = connect_shard(f"{path.as_uri()}?mode=ro&immutable=1", timeout=0.1)
     try:
         database.row_factory = sqlite3.Row
         database.execute("PRAGMA query_only=ON")
-        if cached_facts is not None:
-            metadata = dict(database.execute("SELECT key, value FROM metadata"))
-            if (metadata.get("schema"), metadata.get("name"), metadata.get("fingerprint"),
-                    metadata.get("shard_id", "default")) != (
-                    identity.schema, identity.name, identity.fingerprint, identity.shard_id):
-                raise ValueError(f"index metadata mismatch: {identity.name}/{identity.shard_id}")
-            if metadata.get("target_snapshot") != manifest.get("target_snapshot"):
-                raise ValueError(f"index target snapshot mismatch: {identity.name}/{identity.shard_id}")
-            _verify_selected_custody(run_root, manifest, cached_facts.custody, selection)
-            facts = cached_facts
-        else:
-            count_work("shard_validations")
-            rows = tuple(dict.fromkeys(_selected_custody_rows(database)))
-            _validate_payload_database(
-                run_root, database, identity, manifest, swift_enabled=swift_enabled,
-                selection=selection, custody_rows=rows)
-            facts = SelectedShardFacts(swift_enabled, rows)
-            if validation is not None:
-                validation.records[record_key] = facts
+        _verify_shard_metadata(database, identity, manifest)
+        # What the shard check returned holds for every selection. Which custody a selection allows, and
+        # the source bytes behind it, are checked for each one.
+        _verify_selected_custody(run_root, manifest, facts.custody, selection)
+        if validation is not None:
+            validation.records[record_key] = facts
         if capture is not None:
             capture[facts_key] = facts
         return database
@@ -1403,9 +1510,152 @@ def _verify_payload_publication(run_root: Path, identity: IndexIdentity) -> Path
     return candidate
 
 
-def _validate_payload_database(run_root: Path, database: sqlite3.Connection, identity: IndexIdentity,
-                               manifest: Mapping[str, Any], *, swift_enabled: bool,
-                               selection: IndexSelection | None = None, custody_rows=None):
+_SHARD_VALIDATION_WORKERS = 4
+_SHARD_MMAP_BYTES = 2 * 1024 ** 3
+
+_ExternalRelations = tuple[tuple[str, tuple[str, ...], str], ...]
+_CustodyRows = tuple[tuple[str, str, bytes], ...]
+# A whole shard yields its external relations; a shard of a selected view yields its custody rows.
+_ShardPayload = tuple[tuple[str, str], Path, Any]
+_ShardVerification = tuple[_ShardPayload, "ValidationContext | None"]
+
+
+@lru_cache(maxsize=1)
+def _payload_validator() -> str | None:
+    """The version of the payload check: a change to the code that decides it asks for a new check."""
+    from appsec_review import swift_policy
+    from appsec_review.retrieval import source_resolution
+    try:
+        return "/".join(("payload", "1", *(platform_file_sha256(Path(str(source))) for source in (
+            __file__, swift_policy.__file__, source_resolution.__file__))))
+    except (OSError, ValueError):
+        return None
+
+
+def _restored_relations(_sha256: str, result: Any) -> _ExternalRelations:
+    relations = tuple((relation_id, tuple(missing), shard_id) for relation_id, missing, shard_id in result)
+    if not all(isinstance(text, str) for relation_id, missing, shard_id in relations
+               for text in (relation_id, *missing, shard_id)):
+        raise ValueError("shard validation result is malformed")
+    return relations
+
+
+def _restored_custody(_sha256: str, result: Any) -> _CustodyRows:
+    rows = tuple((path, sha256, native) for path, sha256, native in result)
+    if not all(isinstance(text, str) for row in rows for text in row):
+        raise ValueError("shard validation result is malformed")
+    return tuple((path, sha256, native.encode("utf-8")) for path, sha256, native in rows)
+
+
+def _verified_shard_payload(run_root: Path, raw: Mapping[str, Any], manifest: Mapping[str, Any], *,
+                            swift_enabled: bool, selected: bool = False) -> _ShardVerification:
+    from appsec_review.observability.spans import count_work
+    from appsec_review.storage.shard_receipts import PAYLOAD, ShardCheck, checked_once
+    from appsec_review.storage.validation import current_validation
+    identity = IndexIdentity(**{**raw, "gaps": tuple(raw.get("gaps", ()))})
+    candidate = _verify_payload_publication(run_root, identity)
+    path_key = (identity.relative_path, identity.sha256)
+    # Keyed on what the check reads: merged manifests describe the same bytes with other producer
+    # details and gaps, and that must not repeat a whole-shard check.
+    summary_key = ("shard", canonical_json({
+        "schema": identity.schema, "name": identity.name, "fingerprint": identity.fingerprint,
+        "shard_id": identity.shard_id, "producer_job": identity.producer.get("job"),
+        "target_snapshot": manifest.get("target_snapshot"), "swift_enabled": swift_enabled,
+        **({"view": "selected"} if selected else {}),
+    }).decode("utf-8"), identity.sha256)
+    validation = current_validation(run_root)
+    if validation is not None and summary_key in validation.records:
+        return (path_key, candidate, validation.records[summary_key]), validation
+
+    def validate() -> Any:
+        count_work("shard_validations")
+        with closing(connect_shard(f"file:{candidate.as_posix()}?mode=ro&immutable=1")) as database:
+            found = _validate_payload_database(run_root, database, identity, manifest, swift_enabled=swift_enabled,
+                                               selected=selected)
+            return tuple(dict.fromkeys(_selected_custody_rows(database))) if selected else found
+
+    def describe(found: Any) -> tuple[str, Any]:
+        return identity.sha256, ([(path, sha256, native.decode("utf-8")) for path, sha256, native in found]
+                                 if selected else found)
+
+    found = checked_once(
+        ShardCheck(run_root, candidate, PAYLOAD, _payload_validator(), identity.sha256, {
+            "sha256": identity.sha256, "check": summary_key[1]},
+            None if validation is None else validation.verified_stamp(candidate, identity.sha256)),
+        validate, describe=describe, restore=_restored_custody if selected else _restored_relations)
+    if validation is not None:
+        validation.records[summary_key] = found
+    return (path_key, candidate, found), validation
+
+
+def _verified_shard_payloads(run_root: Path, shards: Sequence[Mapping[str, Any]], manifest: Mapping[str, Any], *,
+                             swift_enabled: bool, selected: bool = False) -> Iterable[_ShardPayload]:
+    """Verify whole shards, several at once, and yield the results in manifest order."""
+    from appsec_review.observability.inventory import inventory_active
+    from appsec_review.retrieval._query_work import query_active
+    from appsec_review.runtime import host_sizing
+    from appsec_review.runtime.capacity import CapacityExecutor
+    from appsec_review.storage.validation import current_validation
+    # The per-query recorders belong to the calling thread.
+    if len(shards) < 2 or inventory_active() or query_active():
+        for raw in shards:
+            yield _verified_shard_payload(run_root, raw, manifest, swift_enabled=swift_enabled, selected=selected)[0]
+        return
+    validation = current_validation(run_root)
+    size = host_sizing.slots("shard-validation", host_sizing.SQLITE_THREADS, fixed=_SHARD_VALIDATION_WORKERS)
+    with CapacityExecutor(size, thread_name_prefix="shard-validation") as pool:
+        futures = [pool.submit(_verified_shard_payload, run_root, raw, manifest, swift_enabled=swift_enabled,
+                               selected=selected) for raw in shards]
+        try:
+            for future in futures:
+                payload, worker_validation = future.result()
+                if validation is not None and worker_validation is not None:
+                    validation.adopt(worker_validation)
+                yield payload
+        finally:
+            for future in futures:
+                future.cancel()
+
+
+def _entity_lookup(database: sqlite3.Connection) -> str:
+    """The FROM term for looking entities up by identity, through the narrow index where the shard has it.
+
+    ``entities`` is keyed by identity and holds whole rows, so SQLite's own choice, the primary key, reads
+    row pages. ``INDEXED BY`` fails without its index, and older shards have none.
+    """
+    if _has_index(database, "entities_identity", ENTITIES_IDENTITY_INDEX_SQL):
+        return "entities INDEXED BY entities_identity"
+    return "entities"
+
+
+def _has_index(database: sqlite3.Connection, name: str, statement: str) -> bool:
+    row = database.execute("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ?", (name,)).fetchone()
+    return row is not None and str(row[0]) == statement.replace("IF NOT EXISTS ", "")
+
+
+def _open_relations(database: sqlite3.Connection) -> Iterator[tuple[Any, ...]]:
+    """Every relation with an endpoint outside this shard, by relation id, and which endpoints are inside.
+
+    ``relations`` holds whole rows too. The two endpoint indexes hold each endpoint with its relation id, in
+    the order of the identity index, so the payloads of a large shard aren't read for this.
+    """
+    entities = _entity_lookup(database)
+    rows = "relations"
+    if all(_has_index(database, name, sql) for name, sql in _RELATION_ENDPOINT_INDEXES.items()):
+        absent = " UNION ".join(
+            f"SELECT relation_id FROM relations INDEXED BY {index} "
+            f"WHERE NOT EXISTS (SELECT 1 FROM {entities} WHERE identity = {endpoint})"
+            for index, endpoint in (("relations_source", "source_id"), ("relations_target", "target_id")))
+        rows = f"({absent}) CROSS JOIN relations USING (relation_id)"
+    yield from database.execute(
+        "SELECT relation_id, source_id, target_id, "
+        f"EXISTS (SELECT 1 FROM {entities} WHERE identity = relations.source_id) AS source_known, "
+        f"EXISTS (SELECT 1 FROM {entities} WHERE identity = relations.target_id) AS target_known "
+        f"FROM {rows} WHERE NOT (source_known AND target_known) ORDER BY relation_id")
+
+
+def _verify_shard_metadata(database: sqlite3.Connection, identity: IndexIdentity,
+                           manifest: Mapping[str, Any]) -> dict[str, Any]:
     metadata = dict(database.execute("SELECT key, value FROM metadata"))
     if (metadata.get("schema"), metadata.get("name"), metadata.get("fingerprint"),
             metadata.get("shard_id", "default")) != (
@@ -1413,9 +1663,15 @@ def _validate_payload_database(run_root: Path, database: sqlite3.Connection, ide
         raise ValueError(f"index metadata mismatch: {identity.name}/{identity.shard_id}")
     if metadata.get("target_snapshot") != manifest.get("target_snapshot"):
         raise ValueError(f"index target snapshot mismatch: {identity.name}/{identity.shard_id}")
-    if selection is not None:
-        _verify_selected_custody(run_root, manifest,
-                                 _selected_custody_rows(database) if custody_rows is None else custody_rows, selection)
+    return metadata
+
+
+def _validate_payload_database(run_root: Path, database: sqlite3.Connection, identity: IndexIdentity,
+                               manifest: Mapping[str, Any], *, swift_enabled: bool,
+                               selected: bool = False) -> _ExternalRelations:
+    # Mapped pages stay in the reclaimable file cache; the default page cache rereads large shards.
+    database.execute(f"PRAGMA mmap_size={_SHARD_MMAP_BYTES}")
+    metadata = _verify_shard_metadata(database, identity, manifest)
     if not swift_enabled and identity.producer.get("job") != "job_target_catalog":
         if any(is_swift_path(str(row[0])) for row in database.execute(
                 "SELECT path FROM locations WHERE typeof(path) != 'text' OR instr(lower(path), '.swift') > 0")):
@@ -1435,31 +1691,23 @@ def _validate_payload_database(run_root: Path, database: sqlite3.Connection, ide
                 "OR instr(lower(payload_json), 'swift') > 0 OR instr(payload_json, '\\u') > 0"):
             reject_swift_derived(json.loads(str(payload_json)), enabled=False,
                                  context=f"index {identity.name}/{identity.shard_id}")
-    local_entities = {str(row[0]) for row in database.execute("SELECT identity FROM entities")}
-    entity_count = len(local_entities)
-    relation_count = 0
-    external_relations: list[tuple[str, tuple[str, ...], str]] = []
-    for row in database.execute("SELECT relation_id, source_id, target_id FROM relations"):
-        relation_count += 1
-        source_id = str(row[1])
-        target_id = str(row[2])
-        source_missing = source_id not in local_entities
-        target_missing = target_id not in local_entities
-        if source_missing or target_missing:
-            if source_missing and target_missing and source_id != target_id:
-                missing: tuple[str, ...] = (source_id, target_id)
-            elif source_missing:
-                missing = (source_id,)
-            else:
-                missing = (target_id,)
-            external_relations.append((str(row[0]), missing, identity.shard_id))
-    local_entities.clear()
-    del local_entities
-    if selection is not None and (entity_count, relation_count) != (
-            sum(json.loads(metadata.get("entity_kind_counts", "{}")).values()),
-            sum(json.loads(metadata.get("relation_kind_counts", "{}")).values())):
-        raise ValueError(f"selected index row counts contradict metadata: {identity.name}/{identity.shard_id}")
-    return tuple(external_relations)
+    if selected:
+        # A selected view doesn't close relations over other shards, so it needs no list of open ones.
+        if (
+                database.execute("SELECT COUNT(DISTINCT identity) FROM entities").fetchone()[0],
+                database.execute("SELECT COUNT(*) FROM relations").fetchone()[0]) != (
+                sum(json.loads(metadata.get("entity_kind_counts", "{}")).values()),
+                sum(json.loads(metadata.get("relation_kind_counts", "{}")).values())):
+            raise ValueError(f"selected index row counts contradict metadata: {identity.name}/{identity.shard_id}")
+        return ()
+    # The database resolves the endpoints; a set of every identity grows with the shard.
+    # One relation per set of missing endpoints is enough: every debug record points at its artifact.
+    external_relations: dict[tuple[str, ...], str] = {}
+    for relation_id, source_id, target_id, source_known, target_known in _open_relations(database):
+        missing = tuple(dict.fromkeys(
+            str(endpoint) for endpoint, known in ((source_id, source_known), (target_id, target_known)) if not known))
+        external_relations.setdefault(missing, str(relation_id))
+    return tuple((relation_id, missing, identity.shard_id) for missing, relation_id in external_relations.items())
 
 
 _SQLITE_IN_CHUNK = 900
@@ -1483,11 +1731,12 @@ def _resolve_external_endpoints(
             database.execute("PRAGMA trusted_schema=OFF")
             database.execute("PRAGMA cell_size_check=ON")
             database.execute("PRAGMA query_only=ON")
+            entities = _entity_lookup(database)
             for start in range(0, len(ordered), _SQLITE_IN_CHUNK):
                 chunk = ordered[start:start + _SQLITE_IN_CHUNK]
                 placeholders = ",".join("?" * len(chunk))
                 rows = database.execute(
-                    f"SELECT identity FROM entities WHERE identity IN ({placeholders})",
+                    f"SELECT identity FROM {entities} WHERE identity IN ({placeholders})",
                     chunk,
                 )
                 unresolved.difference_update(str(row[0]) for row in rows)
@@ -1506,6 +1755,8 @@ def _selected_custody_rows(database: sqlite3.Connection):
         native = source_native(json.loads(raw))
         if native:
             yield path, sha256, canonical_json(native)
+
+
 def _verify_selected_custody(run_root: Path, manifest: Mapping[str, Any],
                              rows: Iterable[tuple[str, str, bytes]], selection: IndexSelection) -> None:
     from appsec_review.retrieval.source_resolution import verify_source_custody_fast

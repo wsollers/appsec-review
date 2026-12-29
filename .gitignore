@@ -23,9 +23,12 @@
 /data/target-acquisitions/
 # Tool-output cache and per-item memo (brief N): pointers into run trees, never committed.
 /data/caches/
+# Official library releases for patch comparison, put there by the operator.
+/data/library-releases/
 # Operator-edited development input-override copies (config/development.py); host-local.
 /data/development/
 *.jsonl
+!/src/appsec_review/library_reachability/fix_commits.jsonl
 !schemas/**/*.jsonl
 # licensed inputs (MSVC headers/libs) are mounted, never committed
 /msvc/
@@ -122,9 +125,8 @@ images/audit-buildenv-java/jdtls.tar.gz
 # Dagster's generated local secret; the tracked example documents its shape.
 /deploy/dagster/.env
 /deploy/dagster/host-pins.toml
-
-# Per-snapshot configuration written by tools/ddnet/ddnet.py; it names host-local images.
-/ddnet-*.local.toml
+/deploy/dagster/local-exclusions.toml
+/data/local-exclusions.toml
 # Module envelope signed on the host by lifecycle.py start/reload over the mounted checkout; per launch.
 /deploy/dagster/signing/
 # Stepwise acceptance seed bytes (content-addressed blobs); the manifests are committed under

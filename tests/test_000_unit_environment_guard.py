@@ -16,7 +16,9 @@ from typing import Any, Mapping
 from appsec_review.config.assurance import parse_review_policy
 from appsec_review.config.loader import (
     DEFAULT_PROFILE,
+    EXCLUSIONS_ENVIRONMENT,
     OVERLAY_ENVIRONMENT,
+    PRODUCT_ENVIRONMENT,
     PROFILE_DIRECTORY,
     PROFILE_ENVIRONMENT,
     PROFILES,
@@ -53,6 +55,12 @@ def offending_environment(environ: Mapping[str, str], *, root: Path = ROOT) -> l
     if overlay:
         offences.append(f"{OVERLAY_ENVIRONMENT}={overlay!r} applies a capacity overlay "
                         "(teams, Dagster pools, review_policy.resources)")
+    exclusions = environ.get(EXCLUSIONS_ENVIRONMENT)
+    if exclusions:
+        offences.append(f"{EXCLUSIONS_ENVIRONMENT}={exclusions!r} applies a host-local exclusions layer")
+    product = environ.get(PRODUCT_ENVIRONMENT)
+    if product:
+        offences.append(f"{PRODUCT_ENVIRONMENT}={product!r} routes runs_dir under runs/{product.strip()}")
     configured = environ.get(CONFIG_ENVIRONMENT)
     if configured and Path(configured).resolve() != (root / "appsec-review.toml").resolve():
         offences.append(f"{CONFIG_ENVIRONMENT}={configured!r} selects a configuration other than "
@@ -108,7 +116,7 @@ def test_unit_session_does_not_inherit_production_sizing() -> None:
 
     # The two forms unit tests use: the explicit checkout path and the cwd-relative default.
     ambient = load_config(DEV_CONFIG)
-    explicit_dev = load_config(DEV_CONFIG, profile=DEFAULT_PROFILE, overlay="")
+    explicit_dev = load_config(DEV_CONFIG, profile=DEFAULT_PROFILE, overlay="", product="")
     for label, config in (("load_config(ROOT / 'appsec-review.toml')", ambient),
                           ("load_config()", load_config() if Path.cwd().resolve() == ROOT else None)):
         if config is None:
@@ -119,6 +127,8 @@ def test_unit_session_does_not_inherit_production_sizing() -> None:
             offences.append(f"{label} resolves profile {config.profile!r} from {config.profile_path}")
         if config.overlay_path is not None:
             offences.append(f"{label} applies overlay {config.overlay_path}")
+        if config.product is not None:
+            offences.append(f"{label} selects product {config.product!r}")
 
     base = tomllib.loads(DEV_CONFIG.read_text(encoding="utf-8"))
     resolved = json.loads(ambient.resolved_json)
@@ -171,12 +181,14 @@ def test_unit_session_does_not_inherit_production_sizing() -> None:
 def test_guard_names_each_production_variable() -> None:
     """The detector flags every production selector and leaves a clean dev environment alone."""
     clean = {"PATH": "/usr/bin", PROFILE_ENVIRONMENT: DEFAULT_PROFILE, OVERLAY_ENVIRONMENT: "",
+             PRODUCT_ENVIRONMENT: "",
              CONFIG_ENVIRONMENT: str(DEV_CONFIG)}
     assert offending_environment(clean) == []
 
     production = {
         PROFILE_ENVIRONMENT: "prod",
         OVERLAY_ENVIRONMENT: "/opt/app/test/acceptance/prod-capacity-overlay.toml",
+        PRODUCT_ENVIRONMENT: "sample-product",
         CONFIG_ENVIRONMENT: "/opt/app/appsec-review.toml",
         NATIVE_DEPLOYMENT_CONFIG_ENV: "/var/lib/appsec-review-native/deployment.toml",
         "APPSEC_NATIVE_DEPLOYMENT_ID": "prod",

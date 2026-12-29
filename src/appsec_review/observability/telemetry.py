@@ -17,6 +17,7 @@ from appsec_review.storage import atomic_json, canonical_json
 from appsec_review.storage import file_sha256
 from appsec_review.observability.debug_symbols import debug_symbol_metrics
 from appsec_review.observability.issue_gate import issue_gate_metrics
+from appsec_review.observability.library_reachability import library_reachability_metrics
 from appsec_review.observability.source_only_judgment import source_only_judgment_metrics
 from appsec_review.observability.triage_reduction import triage_reduction_metrics
 
@@ -2154,6 +2155,7 @@ def _aggregate_run_metrics(run_root: Path) -> Mapping[str, Any]:
             "triage_reduction": triage_reduction_metrics(Path(run_root)),
             "issue_gate": issue_gate_metrics(Path(run_root)),
             "source_only_judgment": source_only_judgment_metrics(Path(run_root)),
+            "library_reachability": library_reachability_metrics(Path(run_root)),
             "openvex": openvex,
             "tree_sitter": tree_sitter,
             "native_sbom": native_sbom,

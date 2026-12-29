@@ -1,11 +1,11 @@
-"""Source evidence for the first check of left-out leads (``review.lead_first_check``).
+"""Source evidence for the first check of leads (``review.lead_first_check``).
 
 The first look at a lead shows the whole function around its line when the language's text
 rule knows it and it is short enough, and otherwise a window around the line. The second look, for
 leads the model could not judge from that, is a larger packet that the application assembles: the function in full,
 the definitions of the functions it calls near the line, its callers and the types it names, as far as the accepted
 indexes hold them, and a note of what is left out. The model gets no retrieval tool: a review cell's bounded queries
-are authorized by the review package they belong to, and a lead that admission left out has no package.
+are authorized by the review package they belong to, and a lead that is only checked has no package.
 
 A lead without source text, and every dependency advisory, comes with its producer's record instead
 (``review.lead_evidence_record``); an advisory in a manifest or lock file shows the entries that name the package. A
@@ -533,7 +533,9 @@ class AcceptedLookSources:
         inside = sorted((int(row["location"]["start_line"]), row["identity"]) for row in rows
                         if str((row.get("payload") or {}).get("kind")).lower() in FUNCTION_KINDS and row.get("location")
                         and extent.begins <= int(row["location"]["start_line"]) <= extent.last
-                        and (not extent.name or _tail(row.get("name")) == _tail(extent.name)))
+                        and (not extent.name or _tail(row.get("name")) == _tail(extent.name)
+                             # ``MACRO(Name)``: the graph names what the macro expands to, on the header's line.
+                             or (extent.name.endswith(")") and int(row["location"]["start_line"]) == extent.begins)))
         return tuple(dict.fromkeys(identity for line, identity in inside if line == inside[0][0])), cut
 
     def _calls(self, mode: str, subjects: Sequence[str], pages: int, cut: str | None

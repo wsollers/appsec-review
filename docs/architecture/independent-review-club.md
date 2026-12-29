@@ -4,7 +4,7 @@ kind: "architecture"
 subsystem: "review inference and guidance"
 status: "current"
 jobs: ["job_independent_review_club", "job_inference_security_review"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # Independent Review Club architecture
 
@@ -34,7 +34,7 @@ The review pipeline separates scanner/nomination evaluation from blind structura
 neither contaminates the other's attribution or recall:
 
 - **Fixed-question and SAST lanes (`job_inference_security_review`):** scanner alerts, CodeQL SARIF
-  findings, Clang, CBMC and ESBMC static-analyzer alerts, derived cross-source nominations, and owner-approved
+  findings, Clang/CBMC static-analyzer alerts, derived cross-source nominations, and owner-approved
   fixed questions route to Lane A (`lead` review) and post-seal
   [Bounded Hunt Club](../reviews/bounded-hunt-club/operating-model.md) inside
   [`job_inference_security_review`](inference-security-review.md).
@@ -52,8 +52,29 @@ issues worker capabilities (`appsec-review/cell-capability/1`) with `scanner_bli
 | --- | --- | --- |
 | Admitted structural, compiler, and binary dissection | Source & Tree-sitter AST/CFG (`job_tree_sitter_ast`), Joern CPG (`job_cpg_analysis`), SVF alias/indirect-call slices (`job_svf_alias_analysis`), CodeQL structural graph facts (`job_code_graph_index`), clangd C/C++ symbols (`job_cpp_symbol_index`), build-bound PDB/DWARF symbols (`job_debug_symbol_indexing`), Clang AST & LLVM IR (`job_cpp_compiled_analysis`), build/link receipts & `peelf_viewer` `peelf_dissection/1` `BINARY_FUNCTION` entities (`job_project_build`, `job_language_build`, `job_build_iteration`, `job_post_build_security_assessment`), produced binary/archive catalogs (`job_artifact_indexing`), Ghidra pseudo-C (`job_binary_evidence_indexing`), DFD flows (`job_threat_model_generation`), ASVS -> `FM-*` -> MITRE crosswalk (`asvs-5.0.0-r2`), non-SAST behavior/PII metadata tags (`job_security_tagging`), coverage/profile/history (`job_test_coverage`, `job_profile_data`, `job_source_history_analysis`, `job_change_context_analysis`, `job_target_catalog`) | Bound to the run's accepted manifest and non-SAST `IndexSelection`; `cell_retrieval.filter_graph_rows` strips any `asr:tool_observation:` entity or reference from `graph` shards; `query_artifacts` queries only non-SAST `artifacts` catalog shards |
 | Neutral component board (including untagged first-party) | `ComponentBoardItem` records (`appsec-review/independent-club-board/1`) with `SelectionProvenance` in `blind_inventory`, `behavior_tag`, `untagged_first_party`, `shared_boundary`, `sast_tainted_withheld`, `unknown_withheld`; `:m01..` slice coalescing, `128`-symbol callable-first area view (`MAX_AREA_SYMBOLS = 128`, `MAX_AREA_NON_CALLABLE_SYMBOLS = 16`, `_ClubAreaView.files` parity), `A1..Am` pinned selection labels, SAST-blind contract chunks, full config excerpts, `24KB`/`48KB` inline windows, and DFD `/api/...` route peer snippets | First-party components without security tags remain eligible (`untagged_first_party = true`), while zero-code scaffolding areas are deterministically excluded and SAST-tainted or unknown-provenance entries are withheld (`withheld_non_blind_components`) |
-| Withheld SAST, scanner, and advisory inputs | `job_evidence_collection`, `job_codeql_analysis` SARIF alert shards, `job_clang_static_analysis`, `job_cbmc_analysis`, `job_esbmc_analysis`, `job_artifact_security_analysis`, `job_dependency_intelligence` advisory leads, `lead_hints`, answer keys | Excluded from `IndexSelection`; `CellCapability` forbids `observations`, `query_observations`, `query_codeql`, and `asr:tool_observation:` parameters |
+| Withheld SAST, scanner, and advisory inputs | `job_evidence_collection`, `job_codeql_analysis` SARIF alert shards, `job_clang_static_analysis`, `job_cbmc_analysis`, `job_artifact_security_analysis`, `job_dependency_intelligence` advisory leads, `lead_hints`, answer keys | Excluded from `IndexSelection`; `CellCapability` forbids `observations`, `query_observations`, `query_codeql`, and `asr:tool_observation:` parameters |
 | PII metadata-only anchor (`PiiMetadataRef`) | `job_security_tagging` privacy/data-classification metadata (`entity_id`, `classification_kind`, `category`, `resolving_source_id`) | Carries structural classification, read, and movement metadata only—never personal values, sample payloads, or value hashes; privacy-tag `read_excerpt` calls return metadata-only gaps |
+
+### Files without a single owner
+
+The folder of a first-party file can belong to several components alike, for example to two solutions in one folder. The
+club reviews such a file once, in an area of its own. It is not withheld.
+
+| Case | Component ID of the area |
+| --- | --- |
+| Exactly one readable project file lists the file | `partition:listed-by:<project component id>` |
+| Several projects list it, or none does | `partition:ownership-unresolved:<closest shared folder>` |
+
+- Large areas are split into `:m01`, `:m02` and so on, like all others. A file that is already part of another first-party
+  area, such as a manifest, is not repeated.
+- `shared_boundaries` of the area names the candidate owners as `ownership-unresolved:<id> (<name>)`, and the single
+  listing project as `listed-by:<id> (<name>)`. It names up to 16 and counts the rest. These names do not affect the
+  review order.
+- The club reads the accepted project files as target source. It does not open the tagging documents, because they also
+  hold classes derived from scanner results. A project file that cannot be read is an `input_unavailable` gap.
+- The areas of all other files, with their IDs and evidence, are the same as without these files. The lead's selection
+  prompt lists all open areas, so it does change.
+- `max_areas` limits the whole board. The areas are ranked first, and a `truncated` gap states how many were left out.
 
 ## Roles and information boundaries
 
@@ -92,7 +113,8 @@ next available board area. When `coordination.max_reanalysis_bounces > 0` (`2` i
 non-empty `unresolved` critiques) push priority-0 SAST-blind `ReanalysisTicket`s back for 1-hop
 caller expansion and targeted Lead refinement, short-circuiting on unchanged proposition digests or
 withdrawn claims while recording all bounce actors and critiques in `origin_actor_records` and
-`forbidden_markers`. Any evidence or clarification surfaced through post-seal `team_inbox` or
+`forbidden_markers`. A file that is too large for one turn is cut, between functions where possible, and each part is a
+board item of its own ([`area_slices.py`](../../src/appsec_review/jobs/job_independent_review_club/area_slices.py)). Any evidence or clarification surfaced through post-seal `team_inbox` or
 `cross_team_inbox` turns carries `fact_origin = "collaborative"` (`FactOrigin.COLLABORATIVE`) and
 never overwrites a `SealedObservation`.
 
@@ -177,7 +199,7 @@ state that persisted audit receipts always normalize timestamps to UTC:
 
 | Output / artifact | Schema | Producer step | Consumers | Authority & disposition |
 | --- | --- | --- | --- | --- |
-| Job handoff summary (`handoff.json` payload) | `appsec-review/independent-review-club-handoff/1` | `publication` | `job_inference_security_review`, `job_final_publication_gate`, `smoke_score`, `observability.findings` | Control summary binding all artifact `{path, sha256, size_bytes}` refs and `semantic_settings_sha256` |
+| Job summary (`independent-review-club-handoff.json` in the `club_accounting_and_metrics` output) | `appsec-review/independent-review-club-handoff/1` | `publication` | `job_inference_security_review`, `job_final_publication_gate`, `smoke_score`, `observability.findings` | Control summary binding all artifact `{path, sha256, size_bytes}` refs and `semantic_settings_sha256` |
 | `club_board_and_coverage` | `appsec-review/independent-club-board/1` | `publication` | `job_inference_security_review`, `smoke_score`, `observability.findings` | `PRODUCER_EVIDENCE`, `artifact_only` |
 | `sealed_observations` | `appsec-review/independent-club-observation/1` | `publication` | `observability.findings` operator audit | `PROVISIONAL`, `protected` (`seal_sha256` verified) |
 | Reconciliation records | `appsec-review/independent-club-reconciliation/1` | `publication` | `observability.findings` operator audit | `PROVISIONAL`, `protected` |

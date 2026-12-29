@@ -17,6 +17,7 @@ import tempfile
 import time
 from typing import Any
 
+from appsec_review.config.cbmc import CbmcSettings
 from appsec_review.container_runtime import ContainerExecutor, ExecutionRequest, load_catalog
 from appsec_review.container_runtime.executor import ImageUnavailableError, Mount
 from appsec_review.jobs.artifacts import CBMC_RAW
@@ -447,7 +448,7 @@ def _stage_readonly_file(
 def stage_source(
     scope: IndexScope,
     destination: Path,
-    settings: Any,
+    settings: CbmcSettings,
     *,
     run_root: Path | None = None,
     support_dirs_cache: dict[tuple[Path, str], Path | None] | None = None,
@@ -554,7 +555,7 @@ def _verified_line_count(
     return count
 
 
-def resolve_native_locations(
+def map_native_locations(
     result: dict[str, Any],
     scope: IndexScope,
     target: Path,
@@ -562,7 +563,6 @@ def resolve_native_locations(
     run_root: Path | None = None,
     line_counts_cache: dict[tuple[Path, str], int] | None = None,
 ) -> None:
-    """Replace each native position with its accepted target source location, or None."""
     sources = {str(item["scratch_path"]).removeprefix("source/"): item for item in scope.files
                if _is_stageable_source(PurePosixPath(str(item["scratch_path"])))}
     local_counts: dict[str, int] = {}
@@ -588,17 +588,6 @@ def resolve_native_locations(
         prop["source"] = resolve(prop["source"])
         for step in prop["trace"]:
             step["source"] = resolve(step["source"])
-
-
-def map_native_locations(
-    result: dict[str, Any],
-    scope: IndexScope,
-    target: Path,
-    *,
-    run_root: Path | None = None,
-    line_counts_cache: dict[tuple[Path, str], int] | None = None,
-) -> None:
-    resolve_native_locations(result, scope, target, run_root=run_root, line_counts_cache=line_counts_cache)
     unmapped = [prop for prop in result["properties"]
                 if prop["status"] == "FAILURE" and prop["kind"] == "safety" and prop["source"] is None]
     if unmapped:
@@ -777,22 +766,12 @@ def _job_record_gap(job_ctx: Any, gap: Mapping[str, Any], *, unit_id: str | None
 
 
 class Analysis:
-    """Budgeted executions and records for one run; ``job_esbmc_analysis`` replaces the engine steps."""
-
-    label = "CBMC"
-    raw_artifact = CBMC_RAW
-    assumptions = ASSUMPTIONS
-    #: Exit codes after which the engine's partial output is discarded.
-    deadline_exit_codes = frozenset({124})
-    #: A ``(gap, reason)`` that stops every later check, such as an engine image this host lacks.
-    refusal: tuple[str, str] | None = None
-
-    def __init__(self, unit: Any, settings: Any, *,
+    def __init__(self, unit: Any, settings: CbmcSettings, *,
                  executor_factory: Callable[..., Any] | None = None,
                  clock: Callable[[], float] = time.monotonic):
         self.unit, self.settings, self.factory, self.clock = unit, settings, executor_factory, clock
         self.deadline = clock() + settings.total_timeout_seconds
-        self.root = _job_output_dir(unit.job, self.raw_artifact)
+        self.root = _job_output_dir(unit.job, CBMC_RAW)
         self.calls: list[dict[str, Any]] = []
         self.function_count = 0
         self.counter = 0
@@ -800,37 +779,6 @@ class Analysis:
         self._line_counts: dict[tuple[Path, str], int] = {}
         self._build_header_fps: dict[Path, tuple[tuple[str, str], ...]] = {}
         self._tu_cache: dict[str, _CachedTuOutcome] = {}
-
-    @property
-    def image_id(self) -> str | None:
-        return self.settings.image_id
-
-    def _confirm_image(self, image_id: str) -> None:
-        if image_id != self.settings.image_id:
-            raise ValueError("CBMC execution did not use the admitted image ID")
-
-    def _admitted_tool(self, catalog: Any) -> Any:
-        tool = replace(catalog.tool(TOOL_ID), expected_image_id=self.settings.image_id)
-        if tool.tag != self.settings.tag:
-            raise ValueError("CBMC job tag does not match the catalog recipe")
-        return tool
-
-    def _executor(self, timeout: int) -> Any:
-        if self.factory is not None:
-            return self.factory(self.unit, timeout)
-        catalog = load_catalog(self.unit.job.repository_root)
-        tool = replace(self._admitted_tool(catalog), timeout_seconds=timeout,
-                       output_bytes=self.settings.max_output_bytes)
-        return ContainerExecutor(replace(catalog, tools={**catalog.tools, tool.tool_id: tool}),
-                                 self.unit.job.run_root)
-
-    def _request_options(self, argv: tuple[str, ...], expected_counterexample: bool) -> dict[str, Any]:
-        expected = {0, 124}
-        if expected_counterexample:
-            expected.add(10)
-        elif argv[0] == "/usr/bin/goto-cc":
-            expected.update({1, 6, 64})
-        return {"tool_id": TOOL_ID, "accepted_exit_codes": frozenset(expected)}
 
     def _verify_scope_support_dirs(self, scope: IndexScope) -> dict[str, Path | None]:
         verified: dict[str, Path | None] = {}
@@ -1061,7 +1009,19 @@ class Analysis:
                 reason=ov_reason,
                 gaps=[*record["gaps"], *ov_extra_gaps],
             )
-        self._finish_record(record, cached_fn.unwind_limits_attempted, copy.deepcopy(list(cached_fn.rounds)))
+        record["unwind_limits_attempted"] = list(cached_fn.unwind_limits_attempted)
+        record["rounds"] = copy.deepcopy(list(cached_fn.rounds))
+        record.pop("retry_unwind", None)
+        properties = sorted(
+            record["properties"],
+            key=lambda prop: (
+                prop["status"] != "FAILURE",
+                prop["kind"] != "safety" or prop["source"] is None,
+                prop["property_id"],
+            ),
+        )
+        record["omitted_properties"] = max(0, len(properties) - self.settings.max_property_summaries)
+        record["properties"] = properties[:self.settings.max_property_summaries]
         return record
 
     def execute(self, target: Path, argv: tuple[str, ...], *, goto: Mapping[str, Any] | None = None,
@@ -1069,7 +1029,7 @@ class Analysis:
                 working_directory: str = "/target/source", extra_mounts: Sequence[Mount] = ()):
         remaining = math.floor(self.deadline - self.clock())
         if remaining <= 3:
-            raise BudgetExhausted(f"total {self.label} analysis budget exhausted")
+            raise BudgetExhausted("total CBMC analysis budget exhausted")
         timeout = min(self.settings.command_timeout_seconds, remaining)
         if timeout <= 3:
             raise BudgetExhausted("insufficient command budget for bounded process cleanup")
@@ -1081,13 +1041,30 @@ class Analysis:
         if goto is not None:
             source = _verify_artifact_identity(self.unit.job.run_root, goto)
             mounts.insert(0, Mount(source, "/inputs/unit.goto"))
-        result = self._executor(timeout).execute(ExecutionRequest(
-            argv=invocation, target_root=target, scratch_root=scratch, working_directory=working_directory,
+        if self.factory is not None:
+            executor = self.factory(self.unit, timeout)
+        else:
+            catalog = load_catalog(self.unit.job.repository_root)
+            tool = replace(catalog.tool(TOOL_ID), timeout_seconds=timeout,
+                           output_bytes=self.settings.max_output_bytes,
+                           expected_image_id=self.settings.image_id)
+            if tool.tag != self.settings.tag:
+                raise ValueError("CBMC job tag does not match the catalog recipe")
+            executor = ContainerExecutor(replace(catalog, tools={**catalog.tools, TOOL_ID: tool}),
+                                         self.unit.job.run_root)
+        expected = {0, 124}
+        if expected_counterexample:
+            expected.add(10)
+        elif argv[0] == "/usr/bin/goto-cc":
+            expected.update({1, 6, 64})
+        result = executor.execute(ExecutionRequest(
+            TOOL_ID, invocation, target, scratch, working_directory=working_directory,
             extra_mounts=tuple(mounts),
             file_size_limit_bytes=file_bound or self.settings.max_output_bytes,
-            **self._request_options(argv, expected_counterexample),
+            accepted_exit_codes=frozenset(expected),
         ))
-        self._confirm_image(result.image_id)
+        if result.image_id != self.settings.image_id:
+            raise ValueError("CBMC execution did not use the admitted image ID")
         run_root = self.unit.job.run_root
         receipt = _artifact_identity(run_root, run_root / result.receipt_path)
         output_path = run_root / result.stdout_path
@@ -1098,7 +1075,7 @@ class Analysis:
         if (result.timed_out or result.oom_killed or result.file_size_limit_reached
                 or result.stdout_truncated or result.stderr_truncated):
             raise ExecutionIncomplete("tool execution timed out, was killed, or exceeded an output/resource bound")
-        if result.exit_code in self.deadline_exit_codes:
+        if result.exit_code == 124:
             raise ExecutionIncomplete("tool reached its bounded command deadline")
         verified_out = _verify_artifact_identity(run_root, output)
         data = verified_out.read_bytes()
@@ -1114,20 +1091,9 @@ class Analysis:
             "seed_observation_ids": sorted({identity for seed in seeds for identity in seed["observation_ids"]}),
             "function": None, "properties": [], "property_count": 0, "candidate_count": 0,
             "omitted_properties": 0,
-            "unwind_limits_attempted": [], "assumptions": list(self.assumptions),
-            "image_id": self.image_id, "gaps": [], **extra,
+            "unwind_limits_attempted": [], "assumptions": list(ASSUMPTIONS),
+            "image_id": self.settings.image_id, "gaps": [], **extra,
         }
-
-    def _finish_record(self, record: dict[str, Any], unwind_limits: Sequence[int],
-                       rounds: list[dict[str, Any]]) -> None:
-        record["unwind_limits_attempted"] = list(unwind_limits)
-        record["rounds"] = rounds
-        record.pop("retry_unwind", None)
-        properties = sorted(record["properties"], key=lambda prop: (
-            prop["status"] != "FAILURE", prop["kind"] != "safety" or prop["source"] is None,
-            prop["property_id"]))
-        record["omitted_properties"] = max(0, len(properties) - self.settings.max_property_summaries)
-        record["properties"] = properties[:self.settings.max_property_summaries]
 
     def translation_unit(
         self,
@@ -1314,7 +1280,14 @@ class Analysis:
                     if calls:
                         round_.update(output=calls[-1]["stdout"], execution=calls[-1]["receipt"])
                     rounds.append(round_)
-            self._finish_record(record, [round_["unwind"] for round_ in rounds if "execution" in round_], rounds)
+            record["unwind_limits_attempted"] = [round_["unwind"] for round_ in rounds if "execution" in round_]
+            record["rounds"] = rounds
+            record.pop("retry_unwind", None)
+            properties = sorted(record["properties"], key=lambda prop: (
+                prop["status"] != "FAILURE", prop["kind"] != "safety" or prop["source"] is None,
+                prop["property_id"]))
+            record["omitted_properties"] = max(0, len(properties) - self.settings.max_property_summaries)
+            record["properties"] = properties[:self.settings.max_property_summaries]
             if cached_tu is not None and cacheable_fn:
                 cached_tu.function_outcomes[entry["function"]] = _CachedFunctionOutcome(
                     validated_target_parsed=validated_target_parsed,

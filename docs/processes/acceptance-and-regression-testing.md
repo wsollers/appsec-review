@@ -4,12 +4,16 @@ kind: "process"
 subsystem: "testing and operations"
 status: "current"
 jobs: ["job_artifact_indexing", "job_codeql_analysis", "job_evidence_collection", "job_language_build", "job_project_build", "job_target_catalog", "job_third_party_data_sync", "job_tree_sitter_ast"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # Per-job output correctness, acceptance, and anti-regression
 
 Test tiers, the unit harness and the standards shared by every tier are in
 [`../architecture/testing.md`](../architecture/testing.md).
+
+`deploy/dagster/bin/stepwise.py`, which this page uses to accept, seed, compare and score runs, does not
+start at present ([T-5305](../TODO.md)). The funnel and the detector score work without it
+([reading the per-defect funnel](../operations/acceptance-funnel.md)).
 
 ## The requirement
 

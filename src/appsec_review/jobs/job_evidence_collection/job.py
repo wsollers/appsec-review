@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping
 import copy
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import hashlib
 import json
 import os
@@ -47,7 +47,9 @@ from appsec_review.jobs.job_evidence_collection.adapters import (
     adapter_registry,
     checkov_unreported_inputs,
     partition_cppcheck_sources,
+    semgrep_language_gaps,
     semgrep_rule_languages,
+    semgrep_scanned_inputs,
     semgrep_unscanned_inputs,
 )
 from appsec_review.jobs.job_evidence_collection.evidence import (
@@ -112,6 +114,13 @@ SCHEDULE_AFTER = (
     "job_target_analysis_plan",
 )
 DEFAULT_SCANNER_BATCH_SIZE = 500
+# Extra launches one tool scan may spend halving OOM-killed file batches.
+MAX_OOM_SPLITS = 64
+# Cppcheck source-mode timeouts tolerated with the whole tree visible before every remaining chunk
+# is scanned header-isolated from the start.
+MAX_HEADER_CONTEXT_TIMEOUTS = 3
+# Header-isolated Cppcheck timeouts tolerated before the unscanned remainder becomes a named gap.
+MAX_ISOLATED_TIMEOUTS = 12
 _ARGV_BATCHED_TOOLS = frozenset({
     "tool-semgrep",
     "tool-opengrep",
@@ -607,6 +616,7 @@ def _checkpoint_identity(unit: UnitContext, adapter: ToolAdapter, catalog: ScanC
         "releases": {key: policy.releases.values.get(key) for key in
                      ("platform", "validation", adapter.tool_id, f"rules_{adapter.tool_id}")},
         **_rule_pack_identity(unit, adapter),
+        **({"language_rule_coverage": 3} if adapter.tool_id in SEI_CERT_TOOLS else {}),
         "job_settings": dict(unit.job.config.settings),
         "task_settings": dict(unit.job.config.step(unit.step_id).task(unit.task_id).settings),
     }
@@ -693,6 +703,8 @@ class _Invocation:
     chunk_index: int | None = None
     # Names the launch in gaps, e.g. "project web (2 lockfile(s))"; empty for whole-selection runs.
     subject: str = ""
+    # Mount only the selected files, so includes that reach outside the selection stay unresolved.
+    isolated: bool = False
 
     @property
     def partitioned(self) -> bool:
@@ -708,9 +720,17 @@ class _InvocationOutcome:
     gaps: list[str] = field(default_factory=list)
     not_applicable: list[InputDecision] = field(default_factory=list)
     error_class: str | None = None
+    oom_killed: bool = False
+    timed_out: bool = False
+    # Replaced by one header-isolated launch over the same files.
+    rescanned: bool = False
+    # Replaced by two smaller launches after an OOM kill; its files are accounted for by those.
+    split: bool = False
     attempt: int = 0
     native_outputs: list[dict[str, Any]] = field(default_factory=list)
     observation_source: dict[str, Any] | None = None
+    # Inputs the engine reported as read (Semgrep/OpenGrep only).
+    read_files: frozenset[str] = frozenset()
 
 
 def osv_project_groups(paths: Iterable[str],
@@ -852,12 +872,56 @@ def _plan_invocations(adapter: ToolAdapter, catalog: ScanCatalog, selection: App
     return invocations
 
 
+def _oom_splittable(adapter: ToolAdapter, invocation: _Invocation) -> bool:
+    """Whether the launch takes a plain file list that can be halved without changing its meaning."""
+    selection = invocation.selection
+    return len(selection.files) > 1 and (
+        adapter.tool_id in _ARGV_BATCHED_TOOLS
+        or (adapter.tool_id == "tool-cppcheck" and not selection.families.get("compile_database")))
+
+
+def _isolatable(adapter: ToolAdapter, invocation: _Invocation) -> bool:
+    """Whether a Cppcheck source-mode launch can be repeated without the rest of the tree.
+
+    Cppcheck follows relative includes even without include paths, so one precompiled header can
+    pull a large header tree into every file and configuration.
+    """
+    return (adapter.tool_id == "tool-cppcheck" and bool(invocation.selection.files)
+            and not invocation.selection.families.get("compile_database"))
+
+
+def _isolated_invocation(invocation: _Invocation, next_index: int) -> _Invocation:
+    origin = f"chunk {invocation.chunk_index}" if invocation.chunk_index is not None else "the full input"
+    count = len(invocation.selection.files)
+    contents = invocation.selection.files[0] if count == 1 else f"{count} file(s)"
+    return replace(invocation, chunk_index=next_index, isolated=True,
+                   subject=f" for source batch {next_index} ({contents}; {origin} without repository headers)")
+
+
+def _split_invocation(invocation: _Invocation, next_index: int) -> tuple[_Invocation, _Invocation]:
+    files = invocation.selection.files
+    middle = (len(files) + 1) // 2
+    origin = f"split from {invocation.chunk_index}" if invocation.chunk_index is not None else "split from the full input"
+
+    def part(chunk: tuple[str, ...], index: int) -> _Invocation:
+        contents = chunk[0] if len(chunk) == 1 else f"{len(chunk)} file(s)"
+        return replace(invocation, selection=replace(invocation.selection, files=chunk),
+                       chunk_index=index, subject=f" for source batch {index} ({contents}; {origin})")
+
+    return part(files[:middle], next_index), part(files[middle:], next_index + 1)
+
+
 def _run_invocation(unit: UnitContext, adapter: ToolAdapter, catalog: ScanCatalog,
                     invocation: _Invocation, index: int, *, executor: ContainerExecutor, tool: Any,
                     image_id: str, fail_tool: str | None, retries: int, swift_present: bool,
                     environment: Mapping[str, str], memory: str | None,
-                    input_identities: Mapping[str, str]) -> _InvocationOutcome:
-    """Launch one invocation with bounded retries; failures become gaps naming the invocation."""
+                    input_identities: Mapping[str, str],
+                    split_on_oom: bool = False, retry_timeouts: bool = True) -> _InvocationOutcome:
+    """Launch one invocation with bounded retries; failures become gaps naming the invocation.
+
+    With ``split_on_oom`` an OOM kill is not retried: the same files would need the same memory,
+    so the caller splits them instead. Without ``retry_timeouts`` a timeout is not retried either.
+    """
     selection, mounts, subject = invocation.selection, invocation.mounts, invocation.subject
     outcome = _InvocationOutcome()
     if invocation.project_root is not None:
@@ -875,6 +939,7 @@ def _run_invocation(unit: UnitContext, adapter: ToolAdapter, catalog: ScanCatalo
         outcome.attempt = attempt
         outcome.observations = []
         outcome.observation_source = None
+        outcome.oom_killed = outcome.timed_out = False
         io_root = unit.job.output_dir(STATIC_TOOL_IO) / adapter.tool_id
         if not invocation.partitioned:
             scratch = io_root / "scratch" / f"attempt_{attempt + 1:02d}"
@@ -896,7 +961,7 @@ def _run_invocation(unit: UnitContext, adapter: ToolAdapter, catalog: ScanCatalo
                 destination = staged / relative
                 _stage_tool_file(source, destination)
         execution_target = unit.job.target_root or Path()
-        if adapter.tool_id in {"tool-gitleaks", "tool-syft"} or (
+        if invocation.isolated or adapter.tool_id in {"tool-gitleaks", "tool-syft"} or (
                 swift_present and not unit.job.tools.enable_swift and adapter.tool_id not in {
                     "tool-spotbugs", "tool-blint", "tool-grype"}):
             stage_id = hashlib.sha256(canonical_json({
@@ -981,6 +1046,7 @@ def _run_invocation(unit: UnitContext, adapter: ToolAdapter, catalog: ScanCatalo
                 gaps.append(f"stdout was truncated at the configured byte bound{subject}")
             if result.stderr_truncated:
                 gaps.append(f"stderr was truncated at the configured byte bound{subject}")
+            outcome.oom_killed, outcome.timed_out = result.oom_killed, result.timed_out
             if result.timed_out:
                 raise RuntimeError(f"{adapter.tool_id} timed out{subject}")
             if result.oom_killed:
@@ -1041,8 +1107,8 @@ def _run_invocation(unit: UnitContext, adapter: ToolAdapter, catalog: ScanCatalo
                     events=unit.job.events, unit_id=unit.unit_id)
                 outcome.native_outputs.append(retained.as_dict())
                 raise RuntimeError(f"{adapter.tool_id} parser incompatibility{subject}") from None
-            assembled_truncated = (adapter.tool_id == "tool-blint"
-                                   and bool(json.loads(payload).get("truncated")))
+            assembled = json.loads(payload) if adapter.tool_id == "tool-blint" else {}
+            assembled_truncated = bool(assembled.get("truncated") or assembled.get("skipped_metadata"))
             retained = retain_native_output(
                 unit.job.run_root, output, parser_identity=adapter.parser_identity,
                 complete=not assembled_truncated and not (
@@ -1099,6 +1165,7 @@ def _run_invocation(unit: UnitContext, adapter: ToolAdapter, catalog: ScanCatalo
                                                                    tool_id=adapter.tool_id)),
                         _container_relative)
                     gaps.extend(dropped_gaps)
+                    outcome.read_files = semgrep_scanned_inputs(output.read_bytes(), _container_relative)
                     known = {item.path for item in reported_not_applicable}
                     reported_not_applicable.extend(
                         InputDecision(path, adapter.tool_id, ReasonCode.TOOL_REPORTED_UNSUPPORTED_INPUT, reason)
@@ -1137,6 +1204,8 @@ def _run_invocation(unit: UnitContext, adapter: ToolAdapter, catalog: ScanCatalo
                                   duration_ms=max(0, int((time.monotonic() - invoked) * 1000)),
                                   **project_fields)
             safety.fail(f"{adapter.tool_id} failed: {exc}", action=f"scanner.{adapter.tool_id}")
+            if (outcome.oom_killed and split_on_oom) or (outcome.timed_out and not retry_timeouts):
+                break
     return outcome
 
 
@@ -1314,21 +1383,65 @@ def _execute_tool(unit: UnitContext, adapter: ToolAdapter, catalog: ScanCatalog,
         batch_size=int(getattr(settings, "batch_size", DEFAULT_SCANNER_BATCH_SIZE)),
     )
     input_identities = _extra_identity(mounts)
-    memory = settings.osv_memory if adapter.tool_id == "tool-osv-scanner" else None
-    outcomes = [
-        _run_invocation(unit, adapter, catalog, invocation, index, executor=executor, tool=tool,
-                        image_id=image_id, fail_tool=fail_tool, retries=configured_retries,
-                        swift_present=swift_present, environment=environment, memory=memory,
-                        input_identities={target: value for target, value in input_identities.items()
-                                          if target in {mount.target for mount in invocation.mounts}})
-        for index, invocation in enumerate(invocations)]
+    memory = {"tool-osv-scanner": settings.osv_memory,
+              "tool-cppcheck": settings.cppcheck_memory,
+              "tool-semgrep": settings.sast_memory,
+              "tool-opengrep": settings.sast_memory}.get(adapter.tool_id)
+    outcomes: list[_InvocationOutcome] = []
+    oom_splits = header_timeouts = isolated_timeouts = 0
+    # Replacements for a killed or timed-out batch are appended, so the list grows while it is walked.
+    for index, invocation in enumerate(invocations):
+        isolatable = _isolatable(adapter, invocation)
+        if isolatable and not invocation.isolated and header_timeouts >= MAX_HEADER_CONTEXT_TIMEOUTS:
+            invocation = invocations[index] = replace(invocation, isolated=True)
+        if invocation.isolated and isolated_timeouts >= MAX_ISOLATED_TIMEOUTS:
+            outcomes.append(_InvocationOutcome(error_class="RuntimeError", gaps=[
+                f"{adapter.tool_id} was not run{invocation.subject}: "
+                f"{isolated_timeouts} header-isolated launches had already timed out"]))
+            continue
+        splittable = oom_splits < MAX_OOM_SPLITS and _oom_splittable(adapter, invocation)
+        outcome = _run_invocation(
+            unit, adapter, catalog, invocation, index, executor=executor, tool=tool,
+            image_id=image_id, fail_tool=fail_tool, retries=configured_retries,
+            swift_present=swift_present, environment=environment, memory=memory,
+            input_identities={target: value for target, value in input_identities.items()
+                              if target in {mount.target for mount in invocation.mounts}},
+            split_on_oom=splittable or (isolatable and not invocation.isolated), retry_timeouts=not isolatable)
+        timed_out = isolatable and outcome.timed_out
+        if timed_out and invocation.isolated:
+            isolated_timeouts += 1
+        elif timed_out:
+            header_timeouts += 1
+        if isolatable and not invocation.isolated and (timed_out or (outcome.oom_killed and not splittable)):
+            outcome.rescanned, outcome.error_class, outcome.gaps = True, None, []
+            invocations.append(_isolated_invocation(invocation, len(invocations) + 1))
+        elif (splittable and outcome.oom_killed) or (timed_out and _oom_splittable(adapter, invocation)):
+            oom_splits += outcome.oom_killed
+            outcome.split, outcome.error_class, outcome.gaps = True, None, []
+            invocations.extend(_split_invocation(invocation, len(invocations) + 1))
+        outcomes.append(outcome)
     raw_paths = tuple(path for outcome in outcomes for path in outcome.raw_paths)
     observations = [record for outcome in outcomes for record in outcome.observations]
     gaps = [gap for outcome in outcomes for gap in outcome.gaps]
+    isolated_files = sum(len(invocation.selection.files) for invocation, outcome in zip(invocations, outcomes)
+                         if invocation.isolated and outcome.output is not None)
+    if isolated_files:
+        gaps.append(f"{adapter.tool_id} scanned {isolated_files} file(s) without repository headers because the "
+                    "full header context exceeded its time or memory bound; findings that depend on "
+                    "macros, types or functions declared in other files may be missing")
+    if adapter.tool_id in SEI_CERT_TOOLS and any(outcome.output is not None for outcome in outcomes):
+        languages = {str(item["path"]): item.get("language") for item in catalog.files}
+        gaps.extend(semgrep_language_gaps(
+            adapter.tool_id, {path: languages.get(path) for path in selection.files},
+            {path for outcome in outcomes for path in outcome.read_files},
+            _semgrep_rule_files(repository_root=unit.job.repository_root, tool_id=adapter.tool_id)))
     reported_not_applicable = [item for outcome in outcomes for item in outcome.not_applicable]
     failed = [outcome for outcome in outcomes if outcome.error_class is not None]
     # One failed project is a named gap beside the others' evidence; FAILED only when none ran.
-    error_class = failed[-1].error_class if len(failed) == len(outcomes) else None
+    split_count = sum(outcome.split for outcome in outcomes)
+    rescan_count = sum(outcome.rescanned for outcome in outcomes)
+    error_class = (failed[-1].error_class
+                   if failed and len(failed) == len(outcomes) - split_count - rescan_count else None)
     terminal = "FAILED" if error_class is not None else (
         "PARTIAL" if failed or gaps or (
             adapter.tool_id == "tool-cppcheck" and selection.families.get("compile_database") and selection.gaps)
@@ -1353,8 +1466,9 @@ def _execute_tool(unit: UnitContext, adapter: ToolAdapter, catalog: ScanCatalog,
         "attempt_count": sum(outcome.attempt + 1 for outcome in outcomes),
         "error_class": error_class}
     if partitioned:
-        tool_identity.update({"invocation_count": len(outcomes), "failed_invocation_count": len(failed)})
-        if osv_partitioned:
+        tool_identity.update({"invocation_count": len(outcomes), "failed_invocation_count": len(failed),
+                              "split_count": split_count, "isolated_rescan_count": rescan_count})
+        if memory is not None:
             tool_identity["memory"] = memory
     envelope, evidence_path = _write_evidence(
         unit, adapter, catalog, selection, tool_identity=tool_identity,
@@ -1386,7 +1500,9 @@ def _execute_tool(unit: UnitContext, adapter: ToolAdapter, catalog: ScanCatalog,
                 if invocation.project_root is not None else
                 {"chunk_index": invocation.chunk_index,
                  "file_count": len(invocation.selection.files)}),
-             "terminal_status": "FAILED" if outcome.error_class else "SUCCEEDED",
+             "terminal_status": ("SPLIT" if outcome.split else
+                                 "RESCANNED" if outcome.rescanned else
+                                 "FAILED" if outcome.error_class else "SUCCEEDED"),
              "retry_count": outcome.attempt,
              "scanner_output": (_rel(unit.job.run_root, outcome.output)
                                 if outcome.output is not None else None),

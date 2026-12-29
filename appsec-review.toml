@@ -96,7 +96,7 @@ approved_first_party_projects = []
 codeql = "codeql-2.27.0-cert-v2.62.0"
 codeql_runner = "appsec-codeql-runner-89568569"
 job_openvex_export = "openvex-export-2"
-job_debug_symbol_indexing = "debug-symbol-readers-4"
+job_debug_symbol_indexing = "debug-symbol-readers-3"
 # Build iterations dispatch and reuse nothing unless platform, build_toolchain and validation
 # resolve (jobs/build_iterations.py). platform and validation are declared only (deployment
 # owner, 2026-11-11): bump them when the application implementation or the validation contracts
@@ -237,8 +237,8 @@ command_timeout_seconds = 3600
 http_timeout_seconds = 60
 max_http_response_bytes = 33554432
 max_review_commits = 10000
-max_files = 500000
-max_total_bytes = 8589934592
+max_files = 1000000
+max_total_bytes = 274877906944
 max_file_bytes = 536870912
 max_path_bytes = 4096
 max_submodule_depth = 8              # deeper gitlinks are named gaps
@@ -663,7 +663,7 @@ name = "target_catalog"
 workers = 1
 
 [jobs.job_target_catalog.settings]
-max_document_files = 50000
+max_document_files = 250000
 max_document_file_bytes = 4194304
 max_document_records = 1000000
 max_document_chunk_lines = 80
@@ -717,7 +717,7 @@ minor_author_share = 0.05
 young_line_days = 30
 co_change_top_k = 10
 co_change_min_support = 3
-blame_max_files = 50000
+blame_max_files = 250000
 blame_max_file_bytes = 1048576
 # Length of the SII file ranking copied into the accepted document for the analysis plan.
 ranking_top_n = 200
@@ -730,13 +730,13 @@ interval_days = 30
 
 [jobs.job_source_history_analysis.settings.line_history]
 # Per-file zero-context patches for line regions; files beyond the bound are named gaps.
-max_files = 50000
+max_files = 250000
 max_file_bytes = 1048576
 
 [jobs.job_source_history_analysis.settings.symbols]
 # Tree-sitter function spans and complexity for the highest-churn rank-eligible files.
 enabled = true
-max_files = 50000
+max_files = 250000
 max_file_bytes = 1048576
 max_nodes_per_file = 200000
 
@@ -1155,34 +1155,34 @@ workers = 2
 
 [jobs.job_threat_model_generation.settings]
 enabled = true
-max_processes = 1000
+max_processes = 400
 max_entry_points = 16000
 max_flows = 32000
-max_threats = 32000
+max_threats = 16000
 max_query_rows = 50000
 max_evidence_refs_per_element = 16
 max_render_nodes = 240
-max_data_stores = 1000
-max_external_entities = 1000
-max_boundaries = 4000
-max_assets = 1000
-max_roles = 1000
-max_assumptions = 4000
+max_data_stores = 400
+max_external_entities = 400
+max_boundaries = 400
+max_assets = 5000
+max_roles = 200
+max_assumptions = 600
 max_pieces = 64
 min_piece_elements = 1
-max_threats_per_piece = 32000
+max_threats_per_piece = 2000
 max_evidence_refs_per_threat = 12
 max_mitigation_refs_per_threat = 12
 max_link_depth = 32
 max_callee_queries = 1024
 max_owasp_records = 16000
-max_declaration_records = 60000
+max_declaration_records = 20000
 max_svg_nodes = 240
 max_svg_edges = 600
 svg_canvas_max_width = 6400
 svg_canvas_max_height = 4800
-max_tm7_threats = 32000
-max_core_bundle_kb = 262144
+max_tm7_threats = 16000
+max_core_bundle_kb = 32768
 emit_element_stride_threats = true
 emit_piece_models = true
 emit_tm7 = true
@@ -1269,10 +1269,10 @@ workers = 1
 # parses raw scanner output, IR or a CPG. See docs/architecture/indexing-and-query-reuse.md.
 [jobs.job_review_data_indexing.settings]
 # Run-tree enumeration bound for the publication audit. Reaching it fails acceptance.
-max_run_files = 500000
+max_run_files = 1000000
 # Every handoff artifact is rehashed; an unaccounted output or audit violation blocks acceptance.
 max_facts_per_product = 500000
-max_links_per_rule = 200000
+max_links_per_rule = 500000
 # High/Critical and unknown-severity lead menus are partitioned at this size and never truncated.
 menu_partition_size = 20
 max_build_exec_events = 20000
@@ -1292,8 +1292,8 @@ osv_version_matching = "index"
 # "disabled", "optional" (record a named gap when the image is unavailable) or "required" (fail).
 # The image output is a validation receipt only; MCP reads only accepted in-process shards.
 fts_image_validation = "optional"
-fts_max_records = 200000
-fts_max_input_bytes = 67108864
+fts_max_records = 250000
+fts_max_input_bytes = 16777216
 fts_max_text_bytes = 131072
 
 [jobs.job_review_data_indexing.steps.load]
@@ -1343,9 +1343,9 @@ max_page_size = 20
 max_scopes = 5000
 max_units_per_scope = 500
 max_entry_points_per_package = 200
-max_sinks_per_package = 400
+max_sinks_per_package = 200
 max_guards_per_package = 500
-max_findings_per_package = 500
+max_findings_per_package = 200
 max_dependencies_per_package = 500
 
 [jobs.job_review_package_assembly.steps.publication]
@@ -1357,13 +1357,13 @@ name = "document_issue_analysis"
 workers = 1
 
 [jobs.job_document_issue_analysis.settings]
-max_source_files = 200000
+max_source_files = 500000
 max_source_file_bytes = 1048576
 max_comments_per_file = 4000
 max_comment_bytes = 32768
-max_prose_records = 200000
+max_prose_records = 500000
 max_prose_bytes = 32768
-max_issue_records = 200000
+max_issue_records = 500000
 
 [jobs.job_document_issue_analysis.steps.analysis]
 workers = 1
@@ -1381,9 +1381,6 @@ output_bytes = 33554432
 # Deprecated compatibility spelling: only false is accepted; production never runs extra probes.
 force_buildability_probe = false
 repair_attempts = 6
-# "planner" keeps an admitted planner CMake recipe as written; "full_build" always builds every
-# default target offline. A refused planner recipe falls back to the full build either way.
-cmake_recipe_preference = "planner"
 
 [jobs.job_project_build.settings.build_selection]
 schema = "appsec-review/build-selection-policy/1"
@@ -1695,7 +1692,7 @@ relationship_parser_identity = "appsec-review/produced-artifact-relations/2"
 normalizer_identity = "appsec-review/produced-artifact-normalizer/1"
 mapping_identity = "appsec-review/receipt-workspace-mapping/1"
 max_artifacts = 100000
-max_artifact_bytes = 536870912
+max_artifact_bytes = 4294967296
 max_strings_per_artifact = 8000
 max_symbols_per_artifact = 20000
 
@@ -1722,15 +1719,13 @@ enabled = true
 max_artifacts = 50000
 
 [jobs.job_debug_symbol_indexing.settings.reader]
-max_input_bytes = 536870912
-# Parsed records of one program, and the raw reader dump they come from, are bounded separately.
+max_input_bytes = 4294967296
 max_output_bytes = 268435456
-max_dump_bytes = 2147483648
-max_records = 750000
-# Records kept for the whole job, after system and third-party records are dropped.
-max_records_total = 1500000
+max_records = 1000000
 max_depth = 128
 timeout_seconds = 900
+# Container memory for one reader: the direct PDB reader peaked near 0.6 GB on a 630 MB PDB.
+memory = "4g"
 # Readers run in the accepted compiler image, with the pinned native analysis image
 # as the offline compatibility environment. Host executable paths are not settings.
 
@@ -1817,9 +1812,7 @@ name = "artifact_security_analysis"
 workers = 8
 
 [jobs.job_artifact_security_analysis.settings]
-# Each scanner also keeps the limit of its own tool.toml; only cve-bin-tool allows itself this long,
-# in its [execution] section.
-timeout_seconds = 1800
+timeout_seconds = 600
 stream_limit_bytes = 8388608
 diagnostic_tail_bytes = 32768
 parser_input_limit_bytes = 67108864
@@ -1830,6 +1823,8 @@ archive_ratio_limit = 1000
 archive_depth_limit = 4
 # Container memory for osv-scanner on produced lockfiles (see job_evidence_collection osv_memory).
 osv_memory = "3g"
+# Container memory for blint: about 2.4 GB for a 212 MB DLL.
+blint_memory = "4g"
 
 [jobs.job_artifact_security_analysis.settings.scanner_identities]
 blint = "tool-blint:3.4.0:adapter-2"
@@ -1990,51 +1985,6 @@ workers = 1
 workers = 1
 [jobs.job_cbmc_analysis.steps.acceptance.tasks.publish_handoff]
 
-# ESBMC reads modern C++ through Clang, which CBMC cannot. It starts from scanner findings, runs no
-# target code and creates no findings of its own. Turn it off with enabled = false (base or profile
-# TOML), APPSEC_REVIEW_ESBMC=false (or stack-restart --no-esbmc), or --no-esbmc on CLI / review-start.
-[jobs.job_esbmc_analysis]
-name = "esbmc_analysis"
-workers = 1
-
-[jobs.job_esbmc_analysis.settings]
-enabled = true
-# Names the catalog tool rather than an image tag: a host without the image records a gap and goes on.
-tool_id = "tool-esbmc"
-max_scopes = 512
-max_seeds_per_scope = 512
-max_translation_units = 512
-max_functions = 1024
-max_output_bytes = 16777216
-max_source_bytes = 134217728
-max_source_files = 200000
-max_instructions = 2000000
-max_properties = 5000
-max_property_summaries = 16
-max_trace_steps = 24
-max_trace_value_chars = 200
-max_dependencies = 64
-memory_mib = 4096
-command_timeout_seconds = 60
-function_timeout_seconds = 240
-total_timeout_seconds = 1200
-# One round per position: inputs of up to 4 elements with 6 loop iterations, then 16 with 20, then 80 with 84.
-input_limits = [4, 16, 80]
-unwind_limits = [6, 20, 84]
-max_proof_runs = 4096
-
-[jobs.job_esbmc_analysis.steps.load]
-workers = 1
-[jobs.job_esbmc_analysis.steps.load.tasks.accepted_inputs]
-
-[jobs.job_esbmc_analysis.steps.analyze]
-workers = 1
-[jobs.job_esbmc_analysis.steps.analyze.tasks.bounded_checks]
-
-[jobs.job_esbmc_analysis.steps.acceptance]
-workers = 1
-[jobs.job_esbmc_analysis.steps.acceptance.tasks.publish_handoff]
-
 # Baseline Lean 4 formalization verification and .olean cache producer. When no formalization/
 # Lake package exists in the target snapshot, publishes NOT_APPLICABLE with zero container calls.
 # Any runtime, image, or Lean fault degrades cleanly to COMPLETED_WITH_GAPS without halting the run.
@@ -2075,122 +2025,6 @@ workers = 1
 workers = 1
 [jobs.job_lean_formalization.steps.acceptance.tasks.publish_handoff]
 
-# Authored metadata only. See docs/operations/job_lean_history.md for the submission format.
-[jobs.job_lean_history]
-name = "lean_history"
-description = "Compare authored external assumptions and Lean declaration dependencies with baseline metadata."
-workers = 1
-
-[jobs.job_lean_history.settings]
-enabled = false
-assumptions = []
-declarations = []
-
-[jobs.job_lean_history.steps.compare]
-workers = 1
-[jobs.job_lean_history.steps.compare.tasks.declaration_history]
-
-# Lean models of the components a contract in contracts_dir names for this target. Opt-in; see
-# docs/operations/job_lean_model_generation.md. previous_rounds names the saved round of an earlier
-# run for each contract: contract_id, path and the SHA-256 of its bundle.json. previous_run names the
-# record of that run: path and the SHA-256 of its run.json. It is needed when the rounds do not have
-# every claim. previous_models names what that run compiled: path and the SHA-256 of its
-# compiled-models.json. It only saves time. boundary_functions is for experiments: the contract's
-# external:<symbol> assumptions already say what gets no model. other_projects_tool_id names the
-# image that configures and compiles the other C++ projects of the target for the comparison, if
-# they need packages that tool-native-cpp lacks. The image has to be built on tool-native-cpp. If
-# it is empty, tool-native-cpp itself is used.
-[jobs.job_lean_model_generation]
-name = "lean_model_generation"
-description = "Generate Lean models from compiled C and C++ for contracted components and keep what did not change."
-workers = 1
-
-[jobs.job_lean_model_generation.settings]
-enabled = false
-contracts_dir = "data/lean/components"
-target = ""
-previous_rounds = []
-boundary_functions = []
-other_projects_tool_id = ""
-# Limits for following the pointers of one program, in processor time and in memory on top of what is loaded.
-program_seconds = 1800
-program_memory_mb = 4096
-tool_id = "tool-lean"
-memory = "4g"
-memory_swap = "4g"
-lean_num_threads = 2
-lean_memory_mb = 3072
-lean_max_heartbeats = 200000
-
-[jobs.job_lean_model_generation.steps.generate]
-workers = 1
-[jobs.job_lean_model_generation.steps.generate.tasks.component_models]
-
-[jobs.job_lean_statement_check]
-name = "lean_statement_check"
-description = "Ask an independent model whether each frozen Lean statement matches its finding and whether the source supports each assumption."
-workers = 1
-
-[jobs.job_lean_statement_check.settings]
-enabled = false
-# Source characters shown with one question. What does not fit is listed in the request as left out.
-max_source_characters = 60000
-parallel_questions = 4
-
-# Must differ from the model that writes the statements, here and in every profile.
-[jobs.job_lean_statement_check.settings.models.default]
-provider = "claude-cli"
-model = "claude-sonnet-5-5"
-reasoning = "high"
-max_input_tokens = 128000
-max_output_tokens = 16384
-max_queries = 0
-max_turns = 2
-timeout_seconds = 360
-
-[jobs.job_lean_statement_check.settings.retry]
-max_attempts = 3
-retry_on_timeout = true
-retry_on_provider_error = true
-retry_on_invalid_output = true
-
-[jobs.job_lean_statement_check.steps.check]
-workers = 1
-[jobs.job_lean_statement_check.steps.check.tasks.statement_questions]
-
-# Compares each generated model with its native code. Opt-in; see docs/operations/job_lean_correspondence.md.
-# Changing cases, seed or controls makes every earlier record out of date.
-[jobs.job_lean_correspondence]
-name = "lean_correspondence"
-description = "Compare generated Lean models with their native code and keep the records that still hold."
-workers = 1
-
-[jobs.job_lean_correspondence.settings]
-enabled = false
-total_seconds = 7200
-group_size = 18
-cases = 500
-seed = 1
-controls = 12
-
-[jobs.job_lean_correspondence.steps.compare]
-workers = 1
-[jobs.job_lean_correspondence.steps.compare.tasks.function_correspondence]
-
-# Indexes what Lean covers, for the final reports and the operator only. Opt-in; see
-# docs/operations/job_lean_coverage_indexing.md.
-[jobs.job_lean_coverage_indexing]
-name = "lean_coverage_indexing"
-description = "Index which functions and findings Lean covers, and what the build really contains of them."
-workers = 1
-
-[jobs.job_lean_coverage_indexing.settings]
-enabled = false
-
-[jobs.job_lean_coverage_indexing.steps.index]
-workers = 1
-[jobs.job_lean_coverage_indexing.steps.index.tasks.lean_coverage]
-
 # SVF points-to cross-check producer (docs/architecture/svf-alias-producer.md). Opt-in: its records
 # only add doubt to graph facts, and large C++ modules may exceed the central 1 GiB/600 s tool policy,
 # which is then reported as a module gap.
@@ -2229,6 +2063,34 @@ workers = 2
 [jobs.job_svf_alias_analysis.steps.acceptance]
 workers = 1
 [jobs.job_svf_alias_analysis.steps.acceptance.tasks.publish_handoff]
+
+# Known vulnerabilities of bundled libraries, and whether the product's own code reaches them
+# (docs/operations/job_library_reachability.md). Off by default: a run frozen without this job can be
+# restarted only while it stays off. Reads finished evidence; builds and runs nothing.
+[jobs.job_library_reachability]
+name = "library_reachability"
+workers = 1
+
+[jobs.job_library_reachability.settings]
+enabled = false
+# The measured free memory and cores decide how many readers run; this is the most.
+processes = 8
+memory_mib = 4096
+# Example paths kept per vulnerable function and binary. All paths count towards the answer.
+max_paths = 5
+cache_root = "data/caches/library-reachability"
+# Official releases as <library>/<version>/, for the comparison with the captured source. Optional.
+releases_root = "data/library-releases"
+# CVSS 3 environmental metrics of the product, such as ["CR:H", "AR:L"].
+environment = []
+
+[jobs.job_library_reachability.steps.analyse]
+workers = 1
+[jobs.job_library_reachability.steps.analyse.tasks.libraries]
+
+[jobs.job_library_reachability.steps.acceptance]
+workers = 1
+[jobs.job_library_reachability.steps.acceptance.tasks.publish_handoff]
 
 # AddressSanitizer/UndefinedBehaviorSanitizer rebuild of the accepted native build units
 # (docs/operations/sanitizer-build.md). It runs build tools only; no produced binary is ever
@@ -2279,13 +2141,13 @@ version = "2.27.0"
 commit = "b47b3e59262c95aff4eeb84ac72d09e25a9c37e9"
 cli_sha256 = "5c905275695b4efcaa02ea380f6e60b01310fa3dff0fa8c442bf0638bb46055a"
 license_sha256 = "d0d6cfdc857c1e0153bbd2b6f0d4ab42dfc38acec9b97b2f7f55c1f51ffe9fbf"
-asset_lock_sha256 = "da91dd5c15dc4312d503c93f005aebbe84ccecb3ea92788e1c48931dc34fe20f"
+asset_lock_sha256 = "1ebd5fed77e92a2ba453f0784a85ee2ee0fa8a87507963a7a97944ef3c3e90c8"
 runtime_user = "10001:10001"
 retention = "run-owned"
 concurrency = 4
 inventory_timeout_seconds = 300
 database_timeout_seconds = 7200
-query_timeout_seconds = 3600
+query_timeout_seconds = 14400
 output_bytes = 8388608
 sarif_bytes_limit = 268435456
 result_limit = 100000
@@ -2315,7 +2177,7 @@ preinstalled_undeclared = "derive"
 enabled = true
 row_limit = 200000
 max_bytes = 268435456
-timeout_seconds = 1800
+timeout_seconds = 7200
 # Seeded mode exports only the call-graph neighborhood (seed_depth steps) of finding locations;
 # "whole_program" keeps the full export. See docs/architecture/seeded-codeql-neighborhoods.md.
 mode = "seeded"
@@ -2536,7 +2398,7 @@ query_pack_version = "1.0.0"
 query_suite = "graph-export.qls"
 query_suite_sha256 = "2fd390012848e76aaa07c8e1baf152f5ef8353063b5f29843d71dcd7aab0080b"
 query_pack_sha256 = "7d0808d772fe1feeb5ed03f996d7793aa2884cdf2404a898fcac770ffce33fa7"
-tree_sha256 = "dbf2a9684fed4468aa771e0fcc4619e35178d6824b8a7b00c090d4b984e03cfb"
+tree_sha256 = "762e51267a4dfccd8dda60f29a3c625d5c265f685a3d8e3a6b89b564005a5e1d"
 file_count = 12
 columns_path = "rules/codeql-graph-export/columns.json"
 columns_sha256 = "0d348a16effd03131810589626065274e86175883084631b29478bb6a462c2a3"
@@ -3047,7 +2909,7 @@ dependency_limit = 100000
 repository_limit = 100000
 osv_version_matching = "index"
 reachability_enabled = true
-max_source_files = 200000
+max_source_files = 500000
 max_bytes_per_file = 524288
 max_call_sites_per_advisory = 32
 max_advisories = 5000
@@ -3059,8 +2921,8 @@ metadata_bytes_per_file = 1048576
 inference_candidate_bytes = 32768
 inference_failure_limit = 8
 native_source_bytes_limit = 67108864
-native_root_limit = 50000
-native_evidence_limit = 50000
+native_root_limit = 200000
+native_evidence_limit = 200000
 native_evidence_per_candidate = 32
 native_field_bytes = 4096
 native_path_chars = 512
@@ -3158,6 +3020,14 @@ max_tag_records = 500000
 max_subjects_per_control = 8
 max_batches = 10000
 max_turns = 4
+# Direct flow only: the assessor's rounds (requests answered with a read or a verdict). The last one must give verdicts.
+max_assessor_rounds = 2
+# Share (0-1) of the assessor's cannot_verify answers that the independent reviewer also answers.
+cannot_verify_review_share = 0.0
+# Name of a models profile that first says which questions have nothing to look at in their function; those are
+# recorded as not assessed and are not sent to the assessor. Empty = off. Its miss rate has not been measured.
+# To use it, add settings.models.quick with the same keys as models.reviewer (the preflight then requires that model).
+first_pass_profile = ""
 max_queries = 12
 asvs_level = 2
 masvs_profile = "L2"
@@ -3184,6 +3054,26 @@ max_input_tokens = 24000
 max_output_tokens = 6000
 timeout_seconds = 120
 retries = 1
+
+# Controls by the worst result a failure could realistically have, judged from the text of each control. A control in
+# neither list is in the high group, so a new or unknown one is always asked in full.
+[jobs.job_owasp_control_assessment.settings.control_groups]
+# A trace is missing, incomplete, unreadable or forged: an attack is harder to notice or investigate, but no easier.
+low = [
+    "V16.1.1", "V16.2.1", "V16.2.2", "V16.2.3", "V16.2.4", "V16.3.1", "V16.3.2", "V16.3.3", "V16.3.4", "V16.4.1",
+    "V16.4.3",
+]
+# Internal details or logs are exposed (V16.4.2, V16.5.1), the process stops (V16.5.4), or a stolen session lives longer
+# (V7.3.1, V7.3.2). Not here on purpose: V16.2.5 (secrets written to logs), V16.5.2 and V16.5.3 (failing open).
+medium = ["V16.4.2", "V16.5.1", "V16.5.4", "V7.3.1", "V7.3.2"]
+# How a group is assessed: "full"; "sample" (asks sample_share of its questions, always the same ones); "model" (asks
+# model_profile instead of the assessor); "off". What is not asked is recorded and counted as not assessed.
+low_effort = "full"
+medium_effort = "full"
+high_effort = "full"
+sample_share = 0.1
+# A models profile, for example settings.models.quick (see first_pass_profile). Needed when an effort is "model".
+model_profile = ""
 
 [jobs.job_owasp_control_assessment.settings.models.reviewer]
 enabled = true
@@ -3298,14 +3188,14 @@ name = "security_tagging"
 workers = 4
 
 [jobs.job_security_tagging.settings]
-max_entities_per_shard = 200000
-max_assignments = 2000000
+max_entities_per_shard = 500000
+max_assignments = 5000000
 
 [jobs.job_security_tagging.settings.taxonomy]
 vocabulary_path = "data/reference/taxonomy/vocabulary.json"
 vocabulary_sha256 = "1773a99e7913dfbb0b58dd86e53db44a08ef70932d552e382c271ea01378706d"
 capability_rules_path = "data/reference/taxonomy/capability-rules.json"
-capability_rules_sha256 = "3954f1a96b6a69f80634b1fb95bce15b7d8b38c9fcaf0148cc94764f28fb5a7a"
+capability_rules_sha256 = "0b292db93cd12745654d6ee9a159498017f6cb25c3dfcf394666b11e5e1bdcee"
 crosswalk_path = "data/reference/taxonomy/crosswalk.json"
 crosswalk_sha256 = "714688499831def69533d98d798845fdee5a07899cc1c500a18d1e111c952879"
 
@@ -3315,7 +3205,7 @@ crosswalk_sha256 = "714688499831def69533d98d798845fdee5a07899cc1c500a18d1e111c95
 # off in every shipped profile and needs an enabled model profile to turn on.
 [jobs.job_security_tagging.settings.collation]
 max_source_bytes_per_file = 262144    # 1..16777216; a larger first-party file is skipped with a named gap
-max_files_per_component = 100000        # 1..1000000; further first-party files of a component are skipped with a named gap
+max_files_per_component = 500000        # 1..1000000; further first-party files of a component are skipped with a named gap
 [jobs.job_security_tagging.settings.collation.model_pass]
 enabled = false
 max_components = 64
@@ -3597,28 +3487,11 @@ test = ["**/test/**", "**/tests/**", "**/spec/**", "**/__tests__/**", "**/testda
 # style, readability or maintainability check, not a security lead: it stays in the observations index and in
 # scanner coverage, and lead collection records it as not_admitted with reason "stylistic". Each entry names
 # native_severities or rule_ids (or both). Semgrep and OpenGrep rule metadata (category) is not indexed, so a
-# Semgrep class names rule ids. The rows after cppcheck's own severities name two more kinds that a scanner reports
-# as errors although no reviewer can act on them as a security lead: the scanner's own parse failures and
-# coding-standard rules whose "error" is a compliance level. Semantic.
+# Semgrep class names rule ids. Semantic.
 [[jobs.job_inference_security_review.settings.lead_filters.stylistic]]
 scanner = "tool-cppcheck"
 native_severities = ["style", "performance", "portability", "information"]
 reason = "cppcheck style, performance, portability and information checks (unusedStructMember, variableScope, constVariablePointer, constParameterPointer, unreadVariable, ...) are readability and maintainability findings"
-[[jobs.job_inference_security_review.settings.lead_filters.stylistic]]
-scanner = "tool-cppcheck"
-rule_ids = ["unknownMacro", "internalAstError", "syntaxError", "internalError", "cppcheckError"]
-reason = "cppcheck could not parse the file: a coverage limit of the scanner, not a finding about the code"
-[[jobs.job_inference_security_review.settings.lead_filters.stylistic]]
-scanner = "codeql"
-rule_ids = ["cpp/cert/one-definition-rule-not-obeyed", "cpp/cert/guarantee-exception-safety",
-            "cpp/cert/explicit-abrupt-termination-cert", "cpp/cert/predicate-function-objects-should-not-be-mutable",
-            "cpp/cert/do-not-define-ac-style-variadic-function",
-            "cpp/cert/do-not-use-rand-for-generating-pseudorandom-numbers"]
-reason = "CERT C++ coding-standard rules whose error level is a compliance level without a security severity: programs that share one database each define main, plain new expressions, abort and exit calls, mutable predicates, variadic declarations; weak random numbers stay leads through the semgrep and opengrep rules"
-[[jobs.job_inference_security_review.settings.lead_filters.stylistic]]
-scanner = "infer"
-rule_ids = ["PULSE_UNNECESSARY_COPY*"]
-reason = "Infer unnecessary-copy checks are performance findings"
 
 [jobs.job_inference_security_review.settings.budgets]
 budget_team_packages = 200
@@ -3668,7 +3541,7 @@ max_turns = 1
 timeout_seconds = "quick_model"
 thinking_min_output_tokens = 4096
 
-# First check (settings.first_check): one short, tool-free turn per batch of leads admission leaves out. Its own
+# First check (settings.first_check): one short, tool-free turn per batch of leads before the full review. Its own
 # profile, so the model can change without touching the severity turns; it stays cheap in every tier.
 # max_queries must stay 0: the first check grants no retrieval.
 [jobs.job_inference_security_review.settings.models.first_check]
@@ -3844,6 +3717,10 @@ max_leads = 60
 # source, or with only a part of it, are always admitted. admit_not_real = true treats the does_not_look_real leads
 # like the others, with the reason first_check_does_not_look_real. enabled = false: no look and no rating, so
 # lead_admission alone decides, and reachability is only checked later, for the claims that come out of the packages.
+# check_admitted names the leads that admission takes and whose answer decides as for the left-out ones: "assessed" =
+# those admitted only by their assessed severity (a rule table or CWE class) although their scanner reported a known,
+# lower one; "all" = every admitted lead that is not KEV-listed; "none" = none of them, their rating alone can keep them
+# out. would_admit in their row keeps the reasons for which admission would have taken them.
 # outage_fallback_model answers the remaining leads when the profile's model cannot be reached any more; a refusal or
 # a rate limit is no outage. "" = none: the job stops, and a restart asks only for the leads without an answer.
 [jobs.job_inference_security_review.settings.first_check]
@@ -3852,6 +3729,7 @@ admit_true_but_harmless = false
 admit_undecided = true
 admit_not_real = false
 outage_fallback_model = ""
+check_admitted = "assessed"
 batch_size = 10
 model_profile = "first_check"
 max_function_lines = 160
@@ -3962,6 +3840,7 @@ stack_rule = "stack-routing/1"
 enabled_providers = ["cvss_v4", "application_risk_matrix", "ssvc_decision"]
 priority_policy = "organization_default/1"
 override_policy = "review_lead_only/1"
+assume_real = true
 
 [jobs.job_inference_security_review.settings.scoring.providers.cvss_v4]
 implementation = "first-reference-compatible/1"
@@ -4428,131 +4307,6 @@ workers = 2
 workers = 1
 [jobs.job_lean_finding_verification.steps.acceptance.tasks.publish_handoff]
 
-# Collects findings as claims for Lean to decide. Supplied files are named by their path in this
-# repository and their SHA-256. See docs/operations/job_lean_claim_intake.md for the formats.
-[jobs.job_lean_claim_intake]
-name = "lean_claim_intake"
-description = "Turn supplied, scanned, reviewed and earlier findings into one set of claims about this source."
-workers = 1
-
-[jobs.job_lean_claim_intake.settings]
-enabled = false
-run_findings = true
-run_states = []
-lists = []
-sarif = []
-
-[jobs.job_lean_claim_intake.steps.collect]
-workers = 1
-[jobs.job_lean_claim_intake.steps.collect.tasks.claims]
-
-# Gives every claim a Lean statement and freezes it before anything looks for a proof. A model chooses
-# what to state and code writes the Lean text. See docs/operations/job_lean_proposition_freeze.md.
-[jobs.job_lean_proposition_freeze]
-name = "lean_proposition_freeze"
-description = "Freeze one Lean statement for each claim, or record why there is none, before any proof search."
-workers = 1
-
-[jobs.job_lean_proposition_freeze.settings]
-enabled = false
-tool_id = "tool-lean"
-workers = 2
-max_statement_tries = 3
-max_excerpt_lines = 400
-memory = "4g"
-memory_swap = "4g"
-lean_num_threads = 2
-lean_memory_mb = 3072
-lean_max_heartbeats = 200000
-
-[jobs.job_lean_proposition_freeze.settings.models.default]
-provider = "claude-cli"
-model = "claude-sonnet-4-6"
-reasoning = "high"
-max_input_tokens = 128000
-max_output_tokens = 16384
-max_queries = 0
-max_turns = 2
-timeout_seconds = 900
-thinking_min_output_tokens = 2048
-
-[jobs.job_lean_proposition_freeze.settings.retry]
-max_attempts = 3
-retry_on_timeout = true
-retry_on_provider_error = true
-retry_on_invalid_output = true
-
-[jobs.job_lean_proposition_freeze.steps.publish]
-workers = 1
-[jobs.job_lean_proposition_freeze.steps.publish.tasks.statements]
-
-# Searches with the settings and the model of job_lean_determination.
-[jobs.job_lean_fact_proof]
-name = "lean_fact_proof"
-description = "Prove what the code keeps true about its objects, once for all the claims that rest on it."
-workers = 1
-
-[jobs.job_lean_fact_proof.settings]
-enabled = false
-workers = 2
-total_seconds = 14400
-
-[jobs.job_lean_fact_proof.steps.publish]
-workers = 1
-[jobs.job_lean_fact_proof.steps.publish.tasks.facts]
-
-# Lean image, limits and earlier rounds are settings of job_lean_model_generation.
-[jobs.job_lean_determination]
-name = "lean_determination"
-description = "Decide each claim by an accepted proof or a reproduced failing input, or record why neither exists."
-workers = 1
-
-[jobs.job_lean_determination.settings]
-enabled = false
-workers = 2
-tries_per_function = 8
-proof_seconds = 7200
-rounds = 3
-cases = 300
-seed = 1
-edits = 12
-total_seconds = 14400
-
-[jobs.job_lean_determination.settings.models.default]
-provider = "claude-cli"
-model = "claude-sonnet-5-5"
-reasoning = "high"
-max_input_tokens = 128000
-max_output_tokens = 32768
-max_queries = 0
-max_turns = 2
-timeout_seconds = 600
-thinking_min_output_tokens = 4096
-
-[jobs.job_lean_determination.settings.retry]
-max_attempts = 3
-retry_on_timeout = true
-retry_on_provider_error = true
-retry_on_invalid_output = true
-
-[jobs.job_lean_determination.steps.publish]
-workers = 1
-[jobs.job_lean_determination.steps.publish.tasks.decisions]
-
-# Saves the finished round of every contract for a later run. The next run is told where to continue in
-# the settings of job_lean_model_generation. See docs/operations/job_lean_round_record.md.
-[jobs.job_lean_round_record]
-name = "lean_round_record"
-description = "Save the round of each component contract, and the claims no contract covers, so that a later run can continue from them."
-workers = 1
-
-[jobs.job_lean_round_record.settings]
-enabled = false
-
-[jobs.job_lean_round_record.steps.publish]
-workers = 1
-[jobs.job_lean_round_record.steps.publish.tasks.round_record]
-
 # Confirmed-only remediation proposes inert exact-byte patches and never changes the target. Validation
 # replays only the bounded native syntax adapter; build_checked never means runtime-fixed.
 [jobs.job_remediation_planning]
@@ -4695,11 +4449,6 @@ workers = 1
 # rendering failure retains the LaTeX and a named gap, never an invented PDF. Protected dossier PDFs are
 # certified by the gate; the executive PDF reads their JSON only through the gate's hashes and never
 # includes a source excerpt.
-#
-# If the Lean determination jobs ran, this job and the detailed finding report also mark each finding in
-# the Markdown, HTML and PDF with its Lean decision, and this job writes lean-decisions.md and .html.
-# Refuted findings stay in the main lists. The optional setting move_refuted_findings = true, in either
-# job, lists them in a section of their own instead. The JSON never has a decision.
 [jobs.job_final_report_publication]
 name = "final_report_publication"
 workers = 1
@@ -4758,6 +4507,27 @@ workers = 1
 [jobs.job_detailed_finding_report.steps.acceptance]
 workers = 1
 [jobs.job_detailed_finding_report.steps.acceptance.tasks.publish_handoff]
+
+# Results repository push: optional terminal export of sealed publication artifacts to an
+# operator-authorized private repository under william-sollers_xbox/. Disabled by default.
+[jobs.job_results_repository_push]
+name = "results_repository_push"
+workers = 1
+
+[jobs.job_results_repository_push.settings]
+enabled = false
+repository = ""
+branch = "main"
+destination_prefix = "runs"
+token_env = "APPSEC_XBOX_PUSH_TOKEN"
+max_files = 10000
+max_total_bytes = 536870912
+max_single_file_bytes = 99614720
+timeout_seconds = 600
+
+[jobs.job_results_repository_push.steps.publish]
+workers = 1
+[jobs.job_results_repository_push.steps.publish.tasks.push_results]
 
 # End-of-review telemetry report: one LaTeX/PDF rollup of a run's telemetry, runtimes and metrics, written
 # under runs/<id>/data/telemetry/report/ through the pinned tool-report-latex image (the dossier pin).

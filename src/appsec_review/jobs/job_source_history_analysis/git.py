@@ -26,6 +26,7 @@ from typing import Any, BinaryIO, TypeVar
 
 from appsec_review.container_runtime import ContainerExecutor, ExecutionRequest, Mount
 from appsec_review.container_runtime.executor import FILE_SIZE_SIGNAL_EXIT, _default_runner
+from appsec_review.runtime import host_sizing
 from appsec_review.runtime.resources import reserve_execution
 from appsec_review.storage.shared import PublicationThreadPoolExecutor
 
@@ -272,7 +273,8 @@ def _parallel_worker_budget(git_runner: GitRunner, item_count: int, max_workers:
     cpu_slots = budget.cpu // req_cpu
     mem_slots = budget.memory_mb // max(1, req_mem)
     io_slots = budget.io_slots if budget.io_slots > 0 else max_workers
-    return max(1, min(max_workers, item_count, cpu_slots, mem_slots, io_slots))
+    allowed = max(1, min(max_workers, item_count, cpu_slots, mem_slots, io_slots))
+    return host_sizing.workers("git-readers", host_sizing.TOOL_CONTAINERS, item_count, fixed=allowed, ceiling=allowed)
 
 
 def run_git_indexed(
@@ -289,7 +291,7 @@ def run_git_indexed(
         return [fn(git_runner, index, item) for index, item in enumerate(items)]
     workers = _parallel_worker_budget(git_runner, len(items), max_workers)
     if workers <= 1:
-        with git_runner.batch_scope():
+        with host_sizing.held(workers), git_runner.batch_scope():
             return [fn(git_runner, index, item) for index, item in enumerate(items)]
     work_queue: queue.Queue[tuple[int, _T]] = queue.Queue()
     for index, item in enumerate(items):
@@ -312,7 +314,8 @@ def run_git_indexed(
                     stop.set()
                     raise
 
-    with PublicationThreadPoolExecutor(max_workers=workers, thread_name_prefix="git-batch") as pool:
+    with (host_sizing.held(workers),
+          PublicationThreadPoolExecutor(max_workers=workers, thread_name_prefix="git-batch") as pool):
         futures = [pool.submit(_worker) for _ in range(workers)]
         for future in futures:
             future.result()

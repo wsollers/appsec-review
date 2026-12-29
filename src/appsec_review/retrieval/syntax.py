@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any, Callable, Iterator, Mapping
 
 from ._query_work import _QUERY, CursorError, RequestError, read_packed
 from .cfg_index import ORDER, find_functions, syntax_shards
-from .cpg_index import GraphLookupUnavailable
+from .cpg_index import GraphLookupUnavailable, reuse_verified_digest
 from .model import EntityKind, LogicalIdentity, canonical_json, normalize_relative_path
 from .syntax_contract import (
     CFG_SCHEMA,
@@ -272,6 +272,16 @@ def _cfg_page_state(core: "RetrievalCore", cursor: str | None, request_hash: str
     return state["offset"], position
 
 
+@contextmanager
+def _verified(core: "RetrievalCore", shard: Mapping[str, Any]) -> Iterator[None]:
+    """Read a shard without hashing all of it again; see ``reuse_verified_digest``."""
+    from appsec_review.storage.validation import validation_scope
+
+    with validation_scope(core.run_root):
+        reuse_verified_digest(core, shard)
+        yield
+
+
 def _cfg_candidates(core: "RetrievalCore", deadline: float, filters, position, bound: int, *,
                     read_rows: bool = False):
     """Merge a bounded metadata page from the shards' CFG lookup indexes, without reading a CFG.
@@ -280,7 +290,7 @@ def _cfg_candidates(core: "RetrievalCore", deadline: float, filters, position, b
     """
     found = {}
     for shard in syntax_shards(core):
-        with core._routed_read(shard, deadline, read_rows=read_rows) as (_, database):
+        with _verified(core, shard), core._routed_read(shard, deadline, read_rows=read_rows) as (_, database):
             selected = filters(database)
             if selected is None:
                 continue
@@ -312,6 +322,7 @@ def _page_reader(core: "RetrievalCore", deadline: float) -> Iterator[Callable[..
             core._check_deadline(deadline)
             place = str(shard["relative_path"])
             if place not in opened:
+                stack.enter_context(_verified(core, shard))
                 opened[place] = stack.enter_context(closing(core._database(shard, deadline)))
             return _load_cfg(opened[place], shard, identity, compact=compact)
         yield load

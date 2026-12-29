@@ -13,7 +13,7 @@ from appsec_review.threat_model.contract import Basis, LaneResult, Limits, Sourc
 from appsec_review.threat_model.lanes.interactions import interactions
 from appsec_review.threat_model.reference import load_reference
 from tests.test_threat_model_assembly import process
-from tests.test_threat_model_index_view import Run, SNAPSHOT, SYNTAX, admitted, call
+from tests.test_threat_model_index_view import Run, SNAPSHOT, SYNTAX, admitted, call, written_call
 from tests.test_threat_model_lane_interactions import GRAPH, call_site, entry_point
 from tests.threat_model_support import FakeEvidenceView, record
 
@@ -110,10 +110,10 @@ def test_language_filter_precedes_real_index_query_bound(tmp_path: Path, monkeyp
     import os
     monkeypatch.setattr(os, "fsync", lambda _: None)
     run = Run(tmp_path)
-    valid = call("valid", "bind", 1)
+    (valid, *parts), relations = written_call("valid", "bind", 1, "fd", "address", "size")
     invalid = [replace(call(f"foreign-{i}", "bind", i + 2),
                        payload={**valid.payload, "language": "javascript"}) for i in range(5)]
-    run.accept(SYNTAX[0], [run.shard(SYNTAX[0], "analysis", "ts-c", [*invalid, valid])])
+    run.accept(SYNTAX[0], [run.shard(SYNTAX[0], "analysis", "ts-c", [*invalid, valid, *parts], relations)])
     with admitted(run) as reads:
         result = interactions(run.view(), load_reference(ROOT), Limits(max_query_rows=1))
     fact, = result.facts

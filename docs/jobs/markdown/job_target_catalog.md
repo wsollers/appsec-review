@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "target acquisition and build"
 status: "current"
 jobs: ["job_target_catalog"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 
 # job_target_catalog — Visual Architecture & Dataflow Dossier
@@ -21,7 +21,7 @@ last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 | **Steps / Tasks** | 5 steps / 14 tasks (max workers: `1`) |
 | **Accepted Inputs** | 3 artifacts (2 required, 1 optional) from 1 upstream producer(s) |
 | **Published Datasets** | 7 datasets (5 indexed, 2 artifact-only) |
-| **Downstream Consumers** | 40 job(s) consume sealed `current/out/` artifacts |
+| **Downstream Consumers** | 41 job(s) consume sealed `current/out/` artifacts |
 | **Retrieval Indexes / MCP** | `analysis`, `build`, `components`, `documents`, `source` / `coverage`, `find`, `query_dataset_inventory`, `read_excerpt`, `search`, `trace` |
 | **Bound Tools** | Container: None · Internal: None |
 | **Model / Guidance** | None (deterministic / non-LLM) |
@@ -73,7 +73,7 @@ flowchart LR
     DN9["job_code_graph_index<br/>7 artifact(s)"]:::down
     DN10["job_codeql_analysis<br/>7 artifact(s)"]:::down
     DN11["job_cpg_analysis<br/>7 artifact(s)"]:::down
-    DN_MORE["+28 more downstream jobs"]:::down
+    DN_MORE["+29 more downstream jobs"]:::down
   end
   UP0 --> ENGINE
   SEAL --> DN0
@@ -216,7 +216,9 @@ flowchart LR
 1. Inventory the entire checkout at unbounded AAA scale (10,000+ C++ files, 100+ projects, and
    hundreds of external libraries) under configured path/asset exclusions and per-file byte limits
    (`Bounds(max_file_bytes=inventory_max_file_bytes)`) **without** `max_files` truncation. Do not
-   follow symlinks.
+   follow symlinks. Leave out Perforce client files (`.p4config`, tickets, trust and similar), which
+   can name a server and account or hold a ticket, and record only their number as
+   `scm_client_files_excluded`.
 2. Partition every cataloged file with an explicit disposition (`FIRST_PARTY`, `THIRD_PARTY`,
    `GENERATED`, or `TEST`) alongside delivery/scope classifications so downstream analyzers can
    prioritize first-party code while retaining complete third-party, generated, and test coverage.
@@ -231,9 +233,9 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W0 | `repository_discovery.partition_repository` | **DET** | `1` / `application` | _none (entry)_ | In-process / undeclared (`T-147`) · [`job.py#L286`](../../../src/appsec_review/jobs/job_target_catalog/job.py#L286) |
-| W1 | `repository_discovery.census_languages` | **DET** | `1` / `application` | `repository_discovery.partition_repository` | In-process / undeclared (`T-147`) · [`job.py#L359`](../../../src/appsec_review/jobs/job_target_catalog/job.py#L359) |
-| W2 | `repository_discovery.discover_projects` | **DET** | `1` / `application` | `repository_discovery.partition_repository`, `build_discovery.discover_build_systems` | In-process / undeclared (`T-147`) · [`job.py#L366`](../../../src/appsec_review/jobs/job_target_catalog/job.py#L366) |
+| W0 | `repository_discovery.partition_repository` | **DET** | `1` / `application` | _none (entry)_ | In-process / undeclared (`T-147`) · [`job.py#L305`](../../../src/appsec_review/jobs/job_target_catalog/job.py#L305) |
+| W1 | `repository_discovery.census_languages` | **DET** | `1` / `application` | `repository_discovery.partition_repository` | In-process / undeclared (`T-147`) · [`job.py#L379`](../../../src/appsec_review/jobs/job_target_catalog/job.py#L379) |
+| W2 | `repository_discovery.discover_projects` | **DET** | `1` / `application` | `repository_discovery.partition_repository`, `build_discovery.discover_build_systems` | In-process / undeclared (`T-147`) · [`job.py#L386`](../../../src/appsec_review/jobs/job_target_catalog/job.py#L386) |
 
 ### Step 2: `build_discovery` (3 tasks)
 
@@ -250,9 +252,9 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W1 | `build_discovery.discover_build_systems` | **DET** | `1` / `application` | `repository_discovery.partition_repository` | In-process / undeclared (`T-147`) · [`job.py#L400`](../../../src/appsec_review/jobs/job_target_catalog/job.py#L400) |
-| W1 | `build_discovery.discover_compile_commands` | **CONTAINER** | `1` / `application` | `repository_discovery.partition_repository` | In-process / undeclared (`T-147`) · [`job.py#L464`](../../../src/appsec_review/jobs/job_target_catalog/job.py#L464) |
-| W2 | `build_discovery.catalog_build_targets` | **DET** | `1` / `application` | `build_discovery.discover_build_systems`, `build_discovery.discover_compile_commands`, `repository_discovery.partition_repository` | In-process / undeclared (`T-147`) · [`job.py#L476`](../../../src/appsec_review/jobs/job_target_catalog/job.py#L476) |
+| W1 | `build_discovery.discover_build_systems` | **DET** | `1` / `application` | `repository_discovery.partition_repository` | In-process / undeclared (`T-147`) · [`job.py#L420`](../../../src/appsec_review/jobs/job_target_catalog/job.py#L420) |
+| W1 | `build_discovery.discover_compile_commands` | **CONTAINER** | `1` / `application` | `repository_discovery.partition_repository` | In-process / undeclared (`T-147`) · [`job.py#L484`](../../../src/appsec_review/jobs/job_target_catalog/job.py#L484) |
+| W2 | `build_discovery.catalog_build_targets` | **DET** | `1` / `application` | `build_discovery.discover_build_systems`, `build_discovery.discover_compile_commands`, `repository_discovery.partition_repository` | In-process / undeclared (`T-147`) · [`job.py#L496`](../../../src/appsec_review/jobs/job_target_catalog/job.py#L496) |
 
 ### Step 3: `retrieval_indexes` (4 tasks)
 
@@ -262,14 +264,17 @@ flowchart LR
    Preserve decode failures and inventory gaps.
 2. Write `DECLARATION_SYMBOLS` (`out/declaration_symbols/<fingerprint>.sqlite`,
    `appsec-review/retrieval-index/2`) from the declaration scanner and dedicated C/C++ entity
-   extractor (`c_symbols.py`, `catalog-parser` version `3`), carrying each file's `disposition`
+   extractor (`c_symbols.py`, `catalog-parser` version `4`), carrying each file's `disposition`
    (`FIRST_PARTY`, `THIRD_PARTY`, `GENERATED`, `TEST`) up to the AAA-scale ceiling of `5,000,000`
    symbols (`MAX_CPP_SYMBOLS = 5_000_000`). Name oversize or undecodable symbol sources and derive
-   exact byte spans from hash-verified raw UTF-8, preserving CRLF.
+   exact byte spans from the hash-verified original bytes, preserving CRLF. Text is read as strict
+   UTF-8, then UTF-16 with a byte order mark, then Windows-1252, and the file entity records the
+   `encoding`. Data with a NUL character is not indexed as text, and neither is a file of unknown
+   type that only reads as Windows-1252 and holds control characters.
 3. Write `COMPONENTS` (`out/components/<fingerprint>.sqlite`, `appsec-review/retrieval-index/2`)
    from catalog component identities.
 4. Select target documents from the cataloged inventory under AAA-scale bounds
-   (`max_document_files = 50000`, `max_document_file_bytes = 4194304`,
+   (`max_document_files = 250000`, `max_document_file_bytes = 4194304`,
    `max_document_records = 1000000`, `max_document_parse_nodes = 1000000`) and write
    `TARGET_DOCUMENTS` (`out/target_documents/<fingerprint>.sqlite`,
    `appsec-review/retrieval-index/2`). Verify source hashes and line/byte ranges before adding
@@ -280,10 +285,10 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W1 | `retrieval_indexes.build_path_index` | **INDEX** | `1` / `index` | `repository_discovery.partition_repository` | In-process / undeclared (`T-147`) · [`job.py#L593`](../../../src/appsec_review/jobs/job_target_catalog/job.py#L593) |
-| W1 | `retrieval_indexes.build_symbol_index` | **INDEX** | `1` / `index` | `repository_discovery.partition_repository` | In-process / undeclared (`T-147`) · [`job.py#L659`](../../../src/appsec_review/jobs/job_target_catalog/job.py#L659) |
-| W1 | `retrieval_indexes.build_target_documents` | **DET** | `1` / `application` | `repository_discovery.partition_repository` | In-process / undeclared (`T-147`) · [`job.py#L813`](../../../src/appsec_review/jobs/job_target_catalog/job.py#L813) |
-| W4 | `retrieval_indexes.build_component_index` | **INDEX** | `1` / `index` | `component_discovery.catalog_components` | In-process / undeclared (`T-147`) · [`job.py#L791`](../../../src/appsec_review/jobs/job_target_catalog/job.py#L791) |
+| W1 | `retrieval_indexes.build_path_index` | **INDEX** | `1` / `index` | `repository_discovery.partition_repository` | In-process / undeclared (`T-147`) · [`job.py#L613`](../../../src/appsec_review/jobs/job_target_catalog/job.py#L613) |
+| W1 | `retrieval_indexes.build_symbol_index` | **INDEX** | `1` / `index` | `repository_discovery.partition_repository` | In-process / undeclared (`T-147`) · [`job.py#L679`](../../../src/appsec_review/jobs/job_target_catalog/job.py#L679) |
+| W1 | `retrieval_indexes.build_target_documents` | **DET** | `1` / `application` | `repository_discovery.partition_repository` | In-process / undeclared (`T-147`) · [`job.py#L835`](../../../src/appsec_review/jobs/job_target_catalog/job.py#L835) |
+| W4 | `retrieval_indexes.build_component_index` | **INDEX** | `1` / `index` | `component_discovery.catalog_components` | In-process / undeclared (`T-147`) · [`job.py#L813`](../../../src/appsec_review/jobs/job_target_catalog/job.py#L813) |
 
 ### Step 4: `component_discovery` (2 tasks)
 
@@ -299,8 +304,8 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W3 | `component_discovery.catalog_components` | **DET** | `1` / `application` | `repository_discovery.discover_projects` | In-process / undeclared (`T-147`) · [`job.py#L509`](../../../src/appsec_review/jobs/job_target_catalog/job.py#L509) |
-| W4 | `component_discovery.catalog_dependencies` | **DET** | `1` / `application` | `component_discovery.catalog_components` | In-process / undeclared (`T-147`) · [`job.py#L521`](../../../src/appsec_review/jobs/job_target_catalog/job.py#L521) |
+| W3 | `component_discovery.catalog_components` | **DET** | `1` / `application` | `repository_discovery.discover_projects` | In-process / undeclared (`T-147`) · [`job.py#L529`](../../../src/appsec_review/jobs/job_target_catalog/job.py#L529) |
+| W4 | `component_discovery.catalog_dependencies` | **DET** | `1` / `application` | `component_discovery.catalog_components` | In-process / undeclared (`T-147`) · [`job.py#L541`](../../../src/appsec_review/jobs/job_target_catalog/job.py#L541) |
 
 ### Step 5: `publish_catalog` (2 tasks)
 
@@ -319,8 +324,8 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W5 | `publish_catalog.validate_catalog` | **DET** | `1` / `application` | `retrieval_indexes.build_path_index`, `retrieval_indexes.build_symbol_index`, `retrieval_indexes.build_component_index`, `retrieval_indexes.build_target_documents` | In-process / undeclared (`T-147`) · [`job.py#L977`](../../../src/appsec_review/jobs/job_target_catalog/job.py#L977) |
-| W6 | `publish_catalog.publish_handoff` | **SEAL** | `1` / `application` | `publish_catalog.validate_catalog`, `build_discovery.catalog_build_targets`, `component_discovery.catalog_dependencies`, `repository_discovery.census_languages` | In-process / undeclared (`T-147`) · [`job.py#L1010`](../../../src/appsec_review/jobs/job_target_catalog/job.py#L1010) |
+| W5 | `publish_catalog.validate_catalog` | **DET** | `1` / `application` | `retrieval_indexes.build_path_index`, `retrieval_indexes.build_symbol_index`, `retrieval_indexes.build_component_index`, `retrieval_indexes.build_target_documents` | In-process / undeclared (`T-147`) · [`job.py#L999`](../../../src/appsec_review/jobs/job_target_catalog/job.py#L999) |
+| W6 | `publish_catalog.publish_handoff` | **SEAL** | `1` / `application` | `publish_catalog.validate_catalog`, `build_discovery.catalog_build_targets`, `component_discovery.catalog_dependencies`, `repository_discovery.census_languages` | In-process / undeclared (`T-147`) · [`job.py#L1032`](../../../src/appsec_review/jobs/job_target_catalog/job.py#L1032) |
 
 ---
 
@@ -357,7 +362,7 @@ flowchart LR
 | `max_document_chunk_bytes` | `4096` |
 | `max_document_chunk_lines` | `80` |
 | `max_document_file_bytes` | `4194304` |
-| `max_document_files` | `50000` |
+| `max_document_files` | `250000` |
 | `max_document_parse_depth` | `64` |
 | `max_document_parse_nodes` | `1000000` |
 | `max_document_records` | `1000000` |
@@ -411,7 +416,7 @@ Instances write to `jobs/job_target_catalog/default/attempt_<NNNN>/out/` and ato
 `--restart-from-job job_target_catalog` (or `job_review_intake`) topologically unlinks `current` on
 `job_target_catalog` and all downstream consumers while preserving historical `attempt_<NNNN>`
 directories and upstream `*/current` outputs. Content-addressed SQLite shard fingerprints bind
-producer artifact hashes, `catalog-parser` version `3` (`MAX_CPP_SYMBOLS = 5_000_000` and
+producer artifact hashes, `catalog-parser` version `4` (`MAX_CPP_SYMBOLS = 5_000_000` and
 disposition tagging), retrieval normalizer, delivery policy, and `target-documents/5` JSON-aware
 interface parsing. See [jobs and runtime](../../architecture/jobs-and-runtime.md),
 [recovery and repair](../../operations/recovery-repair.md), [job-local operational tuning](../../operations/job-tuning.md), and

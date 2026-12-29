@@ -18,15 +18,23 @@ entity re-resolved from the accepted manifest is a ``graph-fact/1`` record of th
 ``admissibility.direct_eligible`` is ``true`` and whose ``graph-fact-admissibility/1`` conditions
 re-check clean. ``flow_summary`` and every ineligible fact are ``INDIRECT``. The payload is read from
 the ``find`` result inside :func:`resolve_relation`; nothing a model writes can set it.
+
+A cited sink, or a symbol, span or AST node containing sinks, supports ``missing_or_ineffective_guard``
+directly only when each sink's own guard and range facts were published, none of them bounds it, and none
+could have been lost unnoticed (:func:`sinks_shown_unguarded`). A missing fact is a gap, never support.
+
+A refuter's cited call, or function making it, contradicts a claim about the callee directly only when every
+caller of the callee, in any file, bounds the argument (:func:`_caller_edge_bounds_callee_sink`). A caller list
+that is unreadable, cut off or known to be incomplete never shows that.
 """
 from __future__ import annotations
 
 from pathlib import PurePosixPath
 import re
-from typing import Any, Collection, Iterable, Mapping
+from typing import Any, Callable, Collection, Iterable, Mapping
 
 from appsec_review.graph.contract import (
-    ADMISSIBILITY_RULE as GRAPH_FACT_ADMISSIBILITY_RULE, FAMILY_KINDS, GRAPH_FACT_SCHEMA, Family,
+    ADMISSIBILITY_RULE as GRAPH_FACT_ADMISSIBILITY_RULE, FAMILY_KINDS, GRAPH_FACT_SCHEMA, Coverage, Family,
     ineligibility_reasons, mapped_predicates,
 )
 from appsec_review.graph.bounds import (
@@ -35,6 +43,7 @@ from appsec_review.graph.bounds import (
     guard_bounds_destination,
     sink_destination_bytes,
 )
+from appsec_review.graph.normalize import RANGE_ANALYSIS_METHODS
 from appsec_review.retrieval.core import RetrievalCore, RetrievalGap, RetrievalIntegrityError
 from appsec_review.retrieval.model import EntityKind, LogicalIdentity
 from appsec_review.review.identity import make_id, sha256_hex
@@ -128,7 +137,7 @@ _VENDORED_PATH_SEGMENTS: frozenset[str] = frozenset({
     "bundled", "node_modules",
 })
 _SUPPLY_CHAIN_ADVISORY_SCANNERS: frozenset[str] = frozenset({
-    "native-advisory-lookup", "cve-bin-tool", "tool-cve-bin-tool",
+    "native-advisory-lookup", "library-reachability", "cve-bin-tool", "tool-cve-bin-tool",
     "tool-osv-scanner", "osv-scanner", "osv", "tool-grype", "grype",
     "tool-trivy", "trivy",
 })
@@ -220,8 +229,17 @@ def _is_target_sca_reachability_signal(entity: Mapping[str, Any]) -> bool:
 
 _BENIGN_PARTIAL_GUARD_GAP_PREFIXES: tuple[str, ...] = (
     "truncated_guards:",
+    "guards_left_out:",
     "constrains_sink_operand_unknown:",
     "post_dominating_only:",
+)
+_LEFT_OUT_FACT_GAP_PREFIXES: tuple[str, ...] = ("truncated_guards:", "guards_left_out:", "ranges_left_out:")
+_UNNAMED_FACT_LOSS_GAP_PREFIXES: tuple[str, ...] = (
+    "export_truncated: guards ",
+    "export_truncated: ranges ",
+    "export_unavailable: guards",
+    "export_unavailable: ranges",
+    "max_facts_per_family_per_scope:",
 )
 _MASK_ASSIGN_RE = re.compile(
     r"\b(?P<var>[A-Za-z_]\w*)\s*=\s*[^;=]+?&\s*(?P<mask>0x[0-9a-fA-F]+|\d+)[uUlL]*\s*;"
@@ -268,66 +286,160 @@ def _is_truncated_only_guard_payload(payload: Mapping[str, Any] | None) -> bool:
     return all(isinstance(g, str) and g.startswith(_BENIGN_PARTIAL_GUARD_GAP_PREFIXES) for g in gaps)
 
 
-def _sink_has_any_bounding_fact(core: RetrievalCore, sink_id: str | None) -> bool:
-    if not isinstance(sink_id, str) or not sink_id.startswith("asr:sink_site:"):
-        return False
+def read_all_pages(query: Callable[..., Mapping[str, Any]], /, *, max_pages: int | None = None,
+                   last_page_may_be_truncated: bool = False, **parameters: Any) -> list[Mapping[str, Any]] | None:
+    """Every result of a cursor-paged query, or ``None`` when some of them could not be read.
+
+    ``last_page_may_be_truncated`` is for a query that also reports results it was not asked for as truncated.
+    """
+    results: list[Mapping[str, Any]] = []
+    cursor: str | None = None
+    pages = 0
+    while True:
+        if pages == max_pages:
+            return None
+        pages += 1
+        response = query(cursor=cursor, **parameters)
+        page = response.get("results") or ()
+        results.extend(page)
+        cursor = (response.get("pagination") or {}).get("next_cursor")
+        if response.get("status") != "ok" or (
+                cursor is None and response.get("truncated") and not last_page_may_be_truncated):
+            return None
+        if cursor is None:
+            return results
+        if not page:  # the response byte budget withheld every result, so the cursor cannot advance
+            return None
+
+
+_MAX_LOOKUP_PAGES = 200
+
+
+def _read_rows(core: RetrievalCore, query: Callable[..., Mapping[str, Any]], /,
+               **parameters: Any) -> list[Mapping[str, Any]] | None:
+    """Every result of ``query``, or ``None`` when it failed, was cut off or has over ``_MAX_LOOKUP_PAGES`` pages."""
     try:
-        limit = min(100, core.limits.max_results)
-        related = core.trace(identity=sink_id, relations=("GUARDS", "DERIVED_FROM"), depth=1, limit=limit)
+        return read_all_pages(query, max_pages=_MAX_LOOKUP_PAGES, limit=min(100, core.limits.max_results), **parameters)
     except RetrievalIntegrityError:
         raise
-    except (RetrievalGap, LookupError, ValueError, PermissionError, OSError):
+    except (RetrievalGap, LookupError, ValueError, PermissionError, TypeError, OSError):
+        return None
+
+
+def read_sinks(core: RetrievalCore, path: str) -> list[Mapping[str, Any]] | None:
+    """Every published ``sink_site`` in ``path``, or ``None`` when some of them could not be read."""
+    try:
+        return read_all_pages(core.find, kind=EntityKind.SINK_SITE.value, path=path, indexes=("graph",),
+                               limit=min(100, core.limits.max_results))
+    except RetrievalIntegrityError:
+        raise
+    except (RetrievalGap, LookupError, ValueError, PermissionError, TypeError, OSError):
+        return None
+
+
+def _performs_range_analysis(sink: Mapping[str, Any]) -> bool:
+    language = ((sink.get("payload") or {}).get("scope") or {}).get("language")
+    return RANGE_ANALYSIS_METHODS.get(str(language)) != "not-performed"
+
+
+# ``n != 0`` before a sink leaves its operand unbounded. Any other check of the operand may bound it.
+_ONLY_EXCLUDES_ONE_VALUE = frozenset({("!=", "true_branch"), ("==", "false_branch")})
+
+
+def _sink_facts_show_no_bound(core: RetrievalCore, sink: Mapping[str, Any]) -> bool:
+    """True only when the sink's own guard and range facts were read, none is missing and none bounds it.
+
+    The export records at least one ``none`` or ``dominating`` guard row for every sink it analysed and,
+    where the language has range analysis, one range row per sink operand. A sink without them was not
+    analysed: that is a gap, not an unguarded sink.
+    """
+    sink_id = str(sink["identity"])
+    related = core.trace(identity=sink_id, relations=("GUARDS", "DERIVED_FROM"), depth=1,
+                         limit=min(100, core.limits.max_results))
+    if related.get("status") != "ok" or related.get("truncated"):
         return False
     guard_results: list[Mapping[str, Any]] = []
     range_results: list[Mapping[str, Any]] = []
     for row in related.get("results", ()):
         if row.get("target_id") != sink_id or not isinstance(row.get("source_id"), str):
             continue
-        try:
-            found = core.find(identity=row["source_id"], limit=1).get("results", ())
-        except RetrievalIntegrityError:
-            raise
-        except (RetrievalGap, LookupError, ValueError, PermissionError, OSError):
-            continue
+        found = core.find(identity=row["source_id"], limit=1).get("results", ())
         if not found:
-            continue
+            return False
         f_ent = found[0]
         f_pl = f_ent.get("payload") if isinstance(f_ent.get("payload"), Mapping) else {}
         f_res = f_pl.get("result") if isinstance(f_pl.get("result"), Mapping) else None
-        if f_res is None:
+        if f_ent.get("kind") not in {EntityKind.GUARD_FACT.value, EntityKind.RANGE_FACT.value}:
             continue
-        if f_ent.get("kind") == EntityKind.GUARD_FACT.value:
-            guard_results.append(f_res)
-        elif f_ent.get("kind") == EntityKind.RANGE_FACT.value:
-            range_results.append(f_res)
+        if f_res is None or any(str(gap).startswith(_LEFT_OUT_FACT_GAP_PREFIXES) for gap in f_pl.get("gaps") or ()):
+            return False
+        (guard_results if f_ent["kind"] == EntityKind.GUARD_FACT.value else range_results).append(f_res)
+    if not any(g.get("guard_state") in {"none", "dominating"} for g in guard_results):
+        return False
+    if not range_results and _performs_range_analysis(sink):
+        return False
     for g_res in guard_results:
         if guard_bounds_destination(g_res).bounds:
-            return True
-        if g_res.get("guard_state") == "dominating" and g_res.get("constrains_sink_operand") is True:
+            return False
+        if g_res.get("guard_state") == "dominating":
+            constrains = g_res.get("constrains_sink_operand")
             comp = g_res.get("comparison")
-            if isinstance(comp, Mapping) and comp.get("operator") in {"<", "<=", ">", ">="}:
-                return True
+            if not isinstance(constrains, bool):
+                return False
+            operator = comp.get("operator") if isinstance(comp, Mapping) else None
+            if constrains and (operator, g_res.get("polarity")) not in _ONLY_EXCLUDES_ONE_VALUE:
+                return False
     dest = sink_destination_bytes(guard_results)
-    for r_res in range_results:
-        if fact_bounds_destination("range_fact", r_res, dest).bounds:
-            return True
-    return False
+    return not any(fact_bounds_destination("range_fact", r_res, dest).bounds for r_res in range_results)
 
 
-def _is_verified_non_bounding_partial_guard_fact(core: RetrievalCore, entity: Mapping[str, Any]) -> bool:
-    if entity.get("kind") != EntityKind.GUARD_FACT.value:
+def _scope_loses_no_unnamed_facts(core: RetrievalCore, sinks: Collection[Mapping[str, Any]]) -> bool:
+    """True when no guard or range fact of ``sinks`` can be missing without its own facts saying so.
+
+    Seeded scopes are always ``partial``, so the status alone decides nothing. Only a missing export, or a
+    gap that drops facts without naming their sink, hides a guard. The normalizer lists those gaps first,
+    where a shortened gap list keeps them.
+    """
+    shards = read_all_pages(core.coverage, indexes=("graph",), limit=min(100, core.limits.max_results))
+    if shards is None:
         return False
-    payload = entity.get("payload") if isinstance(entity.get("payload"), Mapping) else None
-    if not _is_truncated_only_guard_payload(payload):
+    rows: dict[str, list[tuple[Any, str]]] = {}
+    for shard in shards:
+        for row in shard.get("coverage") or ():
+            rows.setdefault(str(row.get("area")), []).append((row.get("status"), str(row.get("gap") or "")))
+    for sink in sinks:
+        families = [Family.GUARD_FACT] + ([Family.RANGE_FACT] if _performs_range_analysis(sink) else [])
+        for family in families:
+            published = rows.get(f"graph:{sink['payload']['scope']['scope_id']}:{family.value}")
+            if not published:
+                return False
+            for status, text in published:
+                if status not in {Coverage.COMPLETE.value, Coverage.PARTIAL.value} or str(sink["identity"]) in text:
+                    return False
+                if any(gap.startswith(_UNNAMED_FACT_LOSS_GAP_PREFIXES) for gap in text.split("; ")):
+                    return False
+    return True
+
+
+def sinks_shown_unguarded(core: RetrievalCore, sinks: Collection[Mapping[str, Any]]) -> bool:
+    """True only when each sink's own guard and range facts show that nothing bounds it.
+
+    A fact that is missing, unreadable or could have been lost never shows that a guard is absent.
+    """
+    for sink in sinks:
+        scope = (sink.get("payload") or {}).get("scope")
+        if not isinstance(scope, Mapping) or not isinstance(scope.get("scope_id"), str) or not scope["scope_id"]:
+            return False
+    try:
+        return (
+            bool(sinks)
+            and all(_sink_facts_show_no_bound(core, sink) for sink in sinks)
+            and _scope_loses_no_unnamed_facts(core, sinks)
+        )
+    except RetrievalIntegrityError:
+        raise
+    except (RetrievalGap, LookupError, ValueError, PermissionError, TypeError, OSError):
         return False
-    assert isinstance(payload, Mapping)
-    result = payload.get("result") if isinstance(payload.get("result"), Mapping) else None
-    if not isinstance(result, Mapping) or guard_bounds_destination(result).bounds:
-        return False
-    sink_id = (result.get("sink") or {}).get("sink_site") if isinstance(result.get("sink"), Mapping) else None
-    if not isinstance(sink_id, str) or not sink_id.startswith("asr:sink_site:"):
-        return False
-    return not _sink_has_any_bounding_fact(core, sink_id)
 
 
 def _read_accepted_file_lines(core: RetrievalCore, path: str) -> tuple[str, ...] | None:
@@ -353,33 +465,23 @@ def _read_accepted_file_lines(core: RetrievalCore, path: str) -> tuple[str, ...]
     return None
 
 
-def _infer_callee_capacity(core: RetrievalCore, path: str, lines: tuple[str, ...], callee_sym: str | None) -> int | None:
-    try:
-        limit = min(64, core.limits.max_results)
-        guards = core.find(kind=EntityKind.GUARD_FACT.value, path=path, indexes=("graph",), limit=limit).get("results", ())
-    except RetrievalIntegrityError:
-        raise
-    except (RetrievalGap, LookupError, ValueError, PermissionError, TypeError, OSError):
-        guards = ()
-    callee_line: int | None = None
-    if isinstance(callee_sym, str) and callee_sym.startswith("asr:symbol:"):
-        try:
-            s_rows = core.find(identity=callee_sym, limit=1).get("results", ())
-            if s_rows and isinstance(s_rows[0].get("location"), Mapping):
-                sl = s_rows[0]["location"].get("start_line")
-                if isinstance(sl, int) and not isinstance(sl, bool) and sl > 0:
-                    callee_line = sl
-        except RetrievalIntegrityError:
-            raise
-        except (RetrievalGap, LookupError, ValueError, PermissionError, OSError):
-            pass
+def _infer_callee_capacity(core: RetrievalCore, callee: Mapping[str, Any]) -> int | None:
+    """The destination size ``callee`` states, or ``None`` when it states none or could not be read."""
+    location = callee.get("location") if isinstance(callee.get("location"), Mapping) else {}
+    path, callee_line = location.get("path"), location.get("start_line")
+    if not isinstance(path, str) or not isinstance(callee_line, int) or callee_line < 1:
+        return None
+    lines = _read_accepted_file_lines(core, path)
+    guards = _read_rows(core, core.find, kind=EntityKind.GUARD_FACT.value, path=path, indexes=("graph",))
+    if not lines or guards is None:
+        return None
     caps: set[int] = set()
     for g in guards:
         if not isinstance(g, Mapping):
             continue
         gloc = g.get("location") if isinstance(g.get("location"), Mapping) else {}
         gln = gloc.get("start_line")
-        if callee_line is not None and isinstance(gln, int) and not (callee_line <= gln <= callee_line + 30):
+        if isinstance(gln, int) and not (callee_line <= gln <= callee_line + 30):
             continue
         res = (g.get("payload") or {}).get("result")
         if isinstance(res, Mapping):
@@ -388,7 +490,7 @@ def _infer_callee_capacity(core: RetrievalCore, path: str, lines: tuple[str, ...
                 caps.add(cap)
     if len(caps) == 1:
         return next(iter(caps))
-    scan_end = min(len(lines), (callee_line + 25) if callee_line is not None else len(lines))
+    scan_end = min(len(lines), callee_line + 25)
     array_caps = {int(m.group("cap"), 0) for ln in lines[:scan_end] for m in _FIXED_CHAR_ARRAY_RE.finditer(ln) if int(m.group("cap"), 0) > 0}
     return min(array_caps) if len(array_caps) == 1 else None
 
@@ -397,7 +499,8 @@ def _single_call_site_masks_or_bounds_arg(
     core: RetrievalCore,
     call_entity: Mapping[str, Any],
     *,
-    callee_capacity: int | None = None,
+    callee_capacity: int,
+    files: dict[str, tuple[str, ...] | None],
 ) -> bool:
     loc = call_entity.get("location")
     if not isinstance(loc, Mapping) or not isinstance(loc.get("path"), str):
@@ -406,14 +509,15 @@ def _single_call_site_masks_or_bounds_arg(
     call_line = loc.get("start_line")
     if not isinstance(call_line, int) or isinstance(call_line, bool) or call_line < 1:
         return False
-    lines = _read_accepted_file_lines(core, call_path)
+    if call_path not in files:
+        files[call_path] = _read_accepted_file_lines(core, call_path)
+    lines = files[call_path]
     if not lines or call_line > len(lines):
         return False
     payload = call_entity.get("payload") if isinstance(call_entity.get("payload"), Mapping) else {}
     res = payload.get("result") if isinstance(payload.get("result"), Mapping) else {}
     caller_sym = (res.get("caller") or {}).get("symbol") if isinstance(res.get("caller"), Mapping) else None
-    callee_sym = (res.get("callee") or {}).get("symbol") if isinstance(res.get("callee"), Mapping) else None
-    caller_start = max(1, call_line - 20)
+    caller_start: int | None = None
     if isinstance(caller_sym, str) and caller_sym.startswith("asr:symbol:"):
         try:
             c_rows = core.find(identity=caller_sym, limit=1).get("results", ())
@@ -425,9 +529,8 @@ def _single_call_site_masks_or_bounds_arg(
             raise
         except (RetrievalGap, LookupError, ValueError, PermissionError, OSError):
             pass
-
-    if callee_capacity is None:
-        callee_capacity = _infer_callee_capacity(core, call_path, lines, callee_sym)
+    if caller_start is None:
+        return False
 
     call_stmt = " ".join(lines[call_line - 1 : min(len(lines), call_line + 2)])
     open_paren = call_stmt.find("(")
@@ -437,9 +540,7 @@ def _single_call_site_masks_or_bounds_arg(
     def _within_cap(val: int, *, inclusive: bool = False) -> bool:
         if val < 0:
             return False
-        if callee_capacity is not None:
-            return val <= callee_capacity if inclusive else val < callee_capacity
-        return val <= 4096
+        return val <= callee_capacity if inclusive else val < callee_capacity
 
     for im in _INLINE_MASK_RE.finditer(args_text):
         # Ignore ring-slot indexing masks like &g_ring[seq & 0x0fu] by checking comma-level argument outside [...]
@@ -478,6 +579,80 @@ def _single_call_site_masks_or_bounds_arg(
     return any(vname in arg_tokens and _within_cap(bound_val) for vname, bound_val in masked_vars.items())
 
 
+_MAX_CALLEE_SYMBOLS = 32
+
+
+def _graph_knows_every_call(core: RetrievalCore) -> bool:
+    """True only when no scope of the code graph may be missing a call or the target of one.
+
+    Any scope can hold a caller. A ``call_site`` coverage row that is not ``complete`` stands for calls through
+    pointers without a named target, calls over a per-function limit and calls that were not exported or not
+    mapped. Its text is shortened, so it cannot tell which functions are affected. Calls in third-party files
+    are left out of the row and counted on the database card of the scope alone.
+    """
+    shards = _read_rows(core, core.coverage, indexes=("graph",))
+    cards = _read_rows(core, core.find, kind=EntityKind.CODEQL_DATABASE.value, indexes=("graph",))
+    if not shards or not cards:
+        return False
+    suffix = f":{Family.CALL_SITE.value}"
+    scopes: set[str] = set()
+    for shard in shards:
+        rows = [row for row in shard.get("coverage") or () if str(row.get("area")).endswith(suffix)]
+        if not rows and (shard.get("producer") or {}).get("family") == Family.CALL_SITE.value:
+            return False
+        if any(row.get("status") != Coverage.COMPLETE.value for row in rows):
+            return False
+        scopes.update(str(row["area"]).removeprefix("graph:").removesuffix(suffix) for row in rows)
+    carded: set[str] = set()
+    for card in cards:
+        payload = card.get("payload") if isinstance(card.get("payload"), Mapping) else {}
+        calls = (payload.get("families") or {}).get(Family.CALL_SITE.value)
+        if not isinstance(calls, Mapping) or not isinstance(calls.get("counts"), Mapping):
+            return False
+        if any(str(name).startswith("excluded_") and count for name, count in calls["counts"].items()):
+            return False
+        carded.add(str(payload.get("scope_id")))
+    return bool(scopes) and scopes == carded
+
+
+def _every_caller(core: RetrievalCore, callee: Mapping[str, Any]) -> list[Mapping[str, Any]] | None:
+    """Every call of ``callee`` in any file, or ``None`` when one may be missing.
+
+    Each scope has its own symbol for a function, and each template instantiation its own name. So the calls of
+    every symbol with the callee's name or definition line are returned. Calls of an overload, or of an unrelated
+    function with the same name, are therefore among them; the graph cannot always tell those apart.
+    """
+    name, location = str(callee.get("name") or ""), callee.get("location")
+    if not name or not isinstance(location, Mapping) or not isinstance(location.get("path"), str):
+        return None
+    symbol, graph = EntityKind.SYMBOL.value, ("graph",)
+    named = _read_rows(core, core.find, kind=symbol, name=name, indexes=graph)
+    in_file = _read_rows(core, core.find, kind=symbol, path=location["path"], indexes=graph)
+    # A callee declared outside the source tree has no symbol. Only the name of the call shows such a caller.
+    mentions = _read_rows(core, core.search, query=name, kinds=(EntityKind.CALL_SITE.value,), indexes=graph)
+    if named is None or in_file is None or mentions is None:
+        return None
+    symbols = {str(row["identity"]) for row in named} | {
+        str(row["identity"]) for row in in_file
+        if (row.get("location") or {}).get("start_line") == location.get("start_line")}
+    if str(callee["identity"]) not in symbols or len(symbols) > _MAX_CALLEE_SYMBOLS:
+        return None
+    for call in mentions:
+        target = ((call.get("payload") or {}).get("result") or {}).get("callee") or {}
+        if target.get("display") == name and target.get("symbol") not in symbols:
+            return None
+    calls: dict[str, Mapping[str, Any]] = {}
+    for item in sorted(symbols):
+        # Callers of the callers are reported as truncated at depth 1. A cut of the callers has a cursor.
+        rows = _read_rows(core, core.query_code_graph, mode="callers", subject=item, depth=1,
+                          last_page_may_be_truncated=True)
+        if rows is None or any("closure_role" in row or not (row.get("matched_symbol") or {}).get("exact", True)
+                               for row in rows):
+            return None
+        calls.update((str(row["identity"]), row) for row in rows)
+    return list(calls.values())
+
+
 def _caller_edge_bounds_callee_sink(
     core: RetrievalCore,
     *,
@@ -485,6 +660,11 @@ def _caller_edge_bounds_callee_sink(
     entity: Mapping[str, Any],
     claim: Claim | None = None,
 ) -> bool:
+    """True only when the cited call and every other call of the same callee bound the argument.
+
+    False when the callee's callers or its capacity are not fully known: a caller nobody looked at may be the
+    one that passes an unbounded value.
+    """
     if parsed_kind not in {EntityKind.CALL_SITE, EntityKind.SYMBOL, EntityKind.SOURCE_SPAN, EntityKind.AST_NODE}:
         return False
     loc = entity.get("location") if isinstance(entity.get("location"), Mapping) else {}
@@ -496,13 +676,7 @@ def _caller_edge_bounds_callee_sink(
             return False
         call_candidates.append(entity)
     elif ent_path:
-        try:
-            limit = min(64, core.limits.max_results)
-            cs_rows = core.find(kind=EntityKind.CALL_SITE.value, path=ent_path, indexes=("graph",), limit=limit).get("results", ())
-        except RetrievalIntegrityError:
-            raise
-        except (RetrievalGap, LookupError, ValueError, PermissionError, TypeError, OSError):
-            cs_rows = ()
+        cs_rows = _read_rows(core, core.find, kind=EntityKind.CALL_SITE.value, path=ent_path, indexes=("graph",)) or ()
         ent_id = str(entity.get("identity") or "")
         ent_name = str(entity.get("name") or "").strip().split("::")[-1]
         ent_line = loc.get("start_line") if isinstance(loc.get("start_line"), int) else None
@@ -542,6 +716,9 @@ def _caller_edge_bounds_callee_sink(
         except (RetrievalGap, LookupError, ValueError, PermissionError, OSError):
             continue
 
+    files: dict[str, tuple[str, ...] | None] = {}
+    callees: dict[str, tuple[Mapping[str, Any], int] | None] = {}
+    bounded_calls: dict[str, frozenset[str]] = {}
     for cs in call_candidates:
         cs_pl = cs.get("payload") if isinstance(cs.get("payload"), Mapping) else {}
         cs_res = cs_pl.get("result") if isinstance(cs_pl.get("result"), Mapping) else {}
@@ -550,24 +727,26 @@ def _caller_edge_bounds_callee_sink(
         cs_path = str((cs.get("location") or {}).get("path") or "")
         if affected_set and callee_sym not in affected_set and cs_path not in affected_paths:
             continue
-        peer_calls = [cs]
-        if callee_sym:
-            try:
-                limit = min(64, core.limits.max_results)
-                same_file_calls = core.find(kind=EntityKind.CALL_SITE.value, path=cs_path, indexes=("graph",), limit=limit).get("results", ())
-            except RetrievalIntegrityError:
-                raise
-            except (RetrievalGap, LookupError, ValueError, PermissionError, TypeError, OSError):
-                same_file_calls = ()
-            matched_peers = [
-                other_cs for other_cs in same_file_calls
-                if isinstance(other_cs, Mapping)
-                and _is_direct_eligible_graph_payload(EntityKind.CALL_SITE, other_cs.get("payload"))
-                and (((other_cs.get("payload") or {}).get("result") or {}).get("callee") or {}).get("symbol") == callee_sym
-            ]
-            if matched_peers:
-                peer_calls = matched_peers
-        if all(_single_call_site_masks_or_bounds_arg(core, peer) for peer in peer_calls):
+        if not callee_sym:
+            continue
+        if callee_sym not in callees:
+            found = _read_rows(core, core.find, identity=callee_sym, indexes=("graph",))
+            capacity = _infer_callee_capacity(core, found[0]) if found else None
+            callees[callee_sym] = (found[0], capacity) if found and capacity is not None else None
+        known = callees[callee_sym]
+        if known is None or not _single_call_site_masks_or_bounds_arg(core, cs, callee_capacity=known[1], files=files):
+            continue
+        if not bounded_calls and not _graph_knows_every_call(core):
+            return False
+        if callee_sym not in bounded_calls:
+            callers = _every_caller(core, known[0]) or ()
+            bounded = all(
+                _is_direct_eligible_graph_payload(EntityKind.CALL_SITE, peer.get("payload"))
+                and _single_call_site_masks_or_bounds_arg(core, peer, callee_capacity=known[1], files=files)
+                for peer in callers
+            )
+            bounded_calls[callee_sym] = frozenset(str(peer["identity"]) for peer in callers) if bounded else frozenset()
+        if str(cs.get("identity")) in bounded_calls[callee_sym]:
             return True
     return False
 
@@ -625,13 +804,7 @@ def resolve_handoff_target_entities(
 
     if admitted_paths:
         for apath in sorted(admitted_paths):
-            try:
-                limit = min(64, core.limits.max_results)
-                g_rows = core.find(path=apath, indexes=("graph",), limit=limit).get("results", ())
-            except RetrievalIntegrityError:
-                raise
-            except (RetrievalGap, LookupError, ValueError, PermissionError, TypeError, OSError):
-                g_rows = ()
+            g_rows = _read_rows(core, core.find, path=apath, indexes=("graph",)) or ()
             callee_syms: set[str] = set()
             for grow in g_rows:
                 if not isinstance(grow, Mapping):
@@ -677,8 +850,7 @@ def _verifier_target_has_no_effective_guard(core: RetrievalCore, entity: Mapping
         payload = entity.get("payload") if isinstance(entity.get("payload"), Mapping) else None
         if not _is_direct_eligible_graph_payload(EntityKind.SINK_SITE, payload):
             return False
-        sink_id = str(entity.get("identity") or "")
-        return bool(sink_id) and not _sink_has_any_bounding_fact(core, sink_id)
+        return sinks_shown_unguarded(core, (entity,))
     if ekind not in {EntityKind.SYMBOL.value, EntityKind.SOURCE_SPAN.value, EntityKind.AST_NODE.value} or not path:
         return False
     start_ln = loc.get("start_line") if isinstance(loc.get("start_line"), int) else None
@@ -700,27 +872,23 @@ def _verifier_target_has_no_effective_guard(core: RetrievalCore, entity: Mapping
             if opened and depth <= 0:
                 end_ln = idx + 1
                 break
-    try:
-        limit = min(64, core.limits.max_results)
-        sinks = core.find(kind=EntityKind.SINK_SITE.value, path=path, indexes=("graph",), limit=limit).get("results", ())
-    except RetrievalIntegrityError:
-        raise
-    except (RetrievalGap, LookupError, ValueError, PermissionError, TypeError, OSError):
-        sinks = ()
-    matched_sinks: list[str] = []
+    sinks = read_sinks(core, path)
+    if sinks is None:
+        return False
+    matched_sinks: list[Mapping[str, Any]] = []
     ent_id = str(entity.get("identity") or "")
     for s in sinks:
-        if not isinstance(s, Mapping) or not _is_direct_eligible_graph_payload(EntityKind.SINK_SITE, s.get("payload")):
-            continue
+        if not isinstance(s, Mapping):
+            return False
         s_loc = s.get("location") if isinstance(s.get("location"), Mapping) else {}
         s_ln = s_loc.get("start_line") if isinstance(s_loc.get("start_line"), int) else None
         s_res = ((s.get("payload") or {}).get("result") or {})
         enc_sym = (s_res.get("enclosing_function") or {}).get("symbol") if isinstance(s_res.get("enclosing_function"), Mapping) else None
         if enc_sym == ent_id or (s_ln is not None and end_ln is not None and start_ln <= s_ln <= end_ln):
-            matched_sinks.append(str(s["identity"]))
-    if not matched_sinks:
-        return False
-    return all(not _sink_has_any_bounding_fact(core, sid) for sid in matched_sinks)
+            if not _is_direct_eligible_graph_payload(EntityKind.SINK_SITE, s.get("payload")):
+                return False  # the function holds a sink whose guards are not known
+            matched_sinks.append(s)
+    return sinks_shown_unguarded(core, matched_sinks)
 
 
 def _infer_supply_chain_tool_predicates(entity: Mapping[str, Any]) -> tuple[Predicate, ...]:
@@ -1046,13 +1214,6 @@ def _qualify_contextual_admissibility(
         return kind, admissibility, None
 
     if kind is RelationKind.SUPPORTS and admissibility not in SATISFYING_ADMISSIBILITY:
-        if (
-            predicate is Predicate.MISSING_OR_INEFFECTIVE_GUARD
-            and parsed.kind is EntityKind.GUARD_FACT
-            and _is_verified_non_bounding_partial_guard_fact(core, entity)
-        ):
-            return kind, Admissibility.DIRECT_FOR_MAPPED_PREDICATE, None
-
         has_handoff = bool(evidence_set or admitted_references)
         is_verifier_context = (
             role == "independent_verifier"

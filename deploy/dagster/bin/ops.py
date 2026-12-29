@@ -12,6 +12,7 @@ Exit codes: 0 success, 1 failed, 2 usage error, 3 refused by a safety rule, 4 no
 from __future__ import annotations
 
 import argparse
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 import hashlib
@@ -28,14 +29,15 @@ from urllib.error import URLError
 from urllib.request import Request, urlopen
 from uuid import uuid4
 
-from host import (CBMC_VARIABLE, COPILOT_PROFILES, EFFECTIVE_MEMORY_MAX_VARIABLE, ESBMC_VARIABLE, IMAGE_VARIABLE, RUNTIME_PROFILES,
-                  actual_platform, dagster_url, deployment_profile, image_tag as host_image_tag, parse_switch_setting,
+from host import (CBMC_VARIABLE, COPILOT_PROFILES, EFFECTIVE_MEMORY_MAX_VARIABLE, IMAGE_VARIABLE, RUNTIME_PROFILES,
+                  actual_platform, dagster_url, deployment_profile, image_tag as host_image_tag, parse_cbmc_setting,
                   project_name, provider_overlay, read_environment, reject_native_environment,
                   resolve_effective_memory_max_bytes)
 from image_signing import IMAGE_ID
 
 
-DEPLOYMENT = Path(__file__).resolve().parents[1]
+_DEFAULT_DEPLOYMENT = Path(__file__).resolve().parents[1]
+DEPLOYMENT = _DEFAULT_DEPLOYMENT
 ROOT = DEPLOYMENT.parents[1]
 BIN = Path(__file__).resolve().parent
 URL_VARIABLE = "APPSEC_DAGSTER_URL"
@@ -47,10 +49,14 @@ TERMINAL = frozenset({"SUCCESS", "FAILURE", "CANCELED"})
 FAILED_FINAL = frozenset({"FAILURE", "CANCELED"})
 JOB_NAME = "wave1_review"
 COLLECTION_GRAPH = "wave1_collection"
+CONTAINER_ROOT = "/opt/app"
+STOP_SETTLE_SECONDS = 60  # a canceled step process may take a moment to exit
 CONTAINER_TARGETS = "/opt/app/targets"
 CONTAINER_ACCEPTANCE = "/opt/app/test/acceptance"
 TARGET_VARIABLE = "APPSEC_REVIEW_TARGET"
+PRODUCT_VARIABLE = "APPSEC_REVIEW_PRODUCT"
 OVERLAY_VARIABLE = "APPSEC_REVIEW_CONFIG_OVERLAY"
+EXCLUSIONS_VARIABLE = "APPSEC_REVIEW_EXCLUSIONS_FILE"
 RECORDING_VARIABLE = "APPSEC_REVIEW_MODEL_RECORDING"
 PROFILE_VARIABLE = "APPSEC_REVIEW_PROFILE"
 DEFAULT_PROFILE = "dev"
@@ -63,12 +69,10 @@ OVERLAY_TAG = "appsec/overlay"
 COMPILER_TARGET_TAG = "appsec/compiler_target"
 NO_BUILD_TAG = "appsec/no_build"
 CBMC_TAG = "appsec/cbmc"
-ESBMC_TAG = "appsec/esbmc"
 NO_OVERLAY = "none"
-DEPLOY_VARIABLES = (TARGET_VARIABLE, OVERLAY_VARIABLE, RECORDING_VARIABLE, PROFILE_VARIABLE, CBMC_VARIABLE,
-                    ESBMC_VARIABLE)
-#: The bounded model checkers a launch can switch on or off: option, then its container setting and run tag.
-CHECKERS = {"cbmc": (CBMC_VARIABLE, CBMC_TAG), "esbmc": (ESBMC_VARIABLE, ESBMC_TAG)}
+DEPLOY_VARIABLES = (TARGET_VARIABLE, PRODUCT_VARIABLE, OVERLAY_VARIABLE, EXCLUSIONS_VARIABLE, RECORDING_VARIABLE, PROFILE_VARIABLE, CBMC_VARIABLE)
+RESERVED_RUN_SUBDIRS = frozenset({"metadata", "run-readiness"})
+PRODUCT_SLUG = re.compile(r"^[a-z0-9][a-z0-9._-]{0,62}$")
 PROFILE_NOTICE = ("profile {profile} uses the more capable models ({models}) and larger token limits; "
                   "see docs/operations/model-profiles.md")
 PROFILE_NOTICE_MODELS = {
@@ -172,6 +176,7 @@ class Container:
     config_files: tuple[str, ...]
     settings: dict[str, str] = field(default_factory=dict)
     image_id: str = ""
+    memory_limit: int | None = None  # HostConfig.Memory in bytes; 0 is unlimited, None was not reported
 
     @property
     def healthy(self) -> bool:
@@ -209,7 +214,7 @@ def stack_containers(project: str) -> list[Container]:
             config_files=tuple(part for part in labels.get("com.docker.compose.project.config_files", "").split(",") if part),
             # Only the three non-secret deployment settings are kept; the rest of the environment is never read.
             settings={key: environment[key] for key in DEPLOY_VARIABLES if key in environment},
-            image_id=item.get("Image", "")))
+            image_id=item.get("Image", ""), memory_limit=(item.get("HostConfig") or {}).get("Memory")))
     return sorted(containers, key=lambda item: (ALL_SERVICES.index(item.service) if item.service in ALL_SERVICES
                                                 else 99))
 
@@ -326,8 +331,8 @@ def lifecycle(action: str, settings: dict[str, str], dry_run: bool) -> int:
         return OK
     returncode = subprocess.run(argv, cwd=ROOT, env={**os.environ, **settings}, check=False).returncode
     if returncode == REFUSED and action in {"start", "reload"}:
-        raise OpsError(f"lifecycle {action} refused: the image signature did not verify on this host "
-                       "(scripts/stack-rebuild signs a fresh build with the operator key)", REFUSED)
+        raise OpsError(f"lifecycle {action} refused; the reason is printed above. If the image signature did not verify "
+                       "on this host, scripts/stack-rebuild signs a fresh build with the operator key", REFUSED)
     return returncode
 
 
@@ -374,9 +379,8 @@ def requested_settings(args: argparse.Namespace) -> dict[str, str]:
         requested[RECORDING_VARIABLE] = resolve_recording(args.recording)
     if getattr(args, "profile", None) is not None:
         requested[PROFILE_VARIABLE] = args.profile
-    for name, (variable, _tag) in CHECKERS.items():
-        if getattr(args, name, None) is not None:
-            requested[variable] = "true" if getattr(args, name) else "false"
+    if getattr(args, "cbmc", None) is not None:
+        requested[CBMC_VARIABLE] = "true" if args.cbmc else "false"
     return requested
 
 
@@ -401,18 +405,18 @@ def effective_settings(containers: list[Container], requested: dict[str, str]) -
     return {**carried, **requested}, changes
 
 
-def add_checker_options(parser: argparse.ArgumentParser, *, per_run: bool = False) -> None:
-    for name, (variable, tag) in CHECKERS.items():
-        job = f"job_{name}_analysis"
-        group = parser.add_mutually_exclusive_group()
-        if per_run:
-            enable = f"enable {job} for this run (sets {tag}=true; the stack's graph must include the job)"
-            disable = f"disable {job} for this run (sets {tag}=false; SKIPPED_POLICY)"
-        else:
-            enable = f"enable {job} in the code-location graph (sets {variable}=true)"
-            disable = f"disable {job} in the code-location graph (sets {variable}=false)"
-        group.add_argument(f"--{name}", dest=name, action="store_true", default=None, help=enable)
-        group.add_argument(f"--no-{name}", dest=name, action="store_false", default=None, help=disable)
+def add_cbmc_options(parser: argparse.ArgumentParser, *, per_run: bool = False) -> None:
+    group = parser.add_mutually_exclusive_group()
+    if per_run:
+        group.add_argument("--cbmc", dest="cbmc", action="store_true", default=None,
+                           help="enable job_cbmc_analysis for this run (sets appsec/cbmc=true; requires a stack started with --cbmc)")
+        group.add_argument("--no-cbmc", dest="cbmc", action="store_false", default=None,
+                           help="disable job_cbmc_analysis for this run (sets appsec/cbmc=false; SKIPPED_POLICY)")
+    else:
+        group.add_argument("--cbmc", dest="cbmc", action="store_true", default=None,
+                           help="enable job_cbmc_analysis in the code-location graph (sets APPSEC_REVIEW_CBMC=true)")
+        group.add_argument("--no-cbmc", dest="cbmc", action="store_false", default=None,
+                           help="disable job_cbmc_analysis in the code-location graph (sets APPSEC_REVIEW_CBMC=false)")
 
 
 def add_deploy_options(parser: argparse.ArgumentParser) -> None:
@@ -421,7 +425,7 @@ def add_deploy_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--recording", choices=RECORDING_MODES, help=RECORDING_HELP)
     parser.add_argument("--profile", choices=PROFILES,
                         help="runtime profile (Copilot profiles use a separate login; prod profiles use production limits)")
-    add_checker_options(parser, per_run=False)
+    add_cbmc_options(parser, per_run=False)
 
 
 def add_review_options(parser: argparse.ArgumentParser) -> None:
@@ -613,6 +617,7 @@ def bring_up(args: argparse.Namespace, project: str, containers: list[Container]
     eff_mem_bytes, mem_warning = resolve_effective_memory_max_bytes(
         compose_path=DEPLOYMENT / "compose.yaml",
         environ=os.environ,
+        environment_file=DEPLOYMENT / ".env",
     )
     if mem_warning is not None:
         say(mem_warning)
@@ -676,6 +681,7 @@ def cmd_stack_restart(args: argparse.Namespace) -> int:
         eff_mem_bytes, mem_warning = resolve_effective_memory_max_bytes(
             compose_path=DEPLOYMENT / "compose.yaml",
             environ=os.environ,
+            environment_file=DEPLOYMENT / ".env",
         )
         if mem_warning is not None:
             say(mem_warning)
@@ -800,6 +806,7 @@ def cmd_stack_status(args: argparse.Namespace) -> int:
     eff_mem_bytes, mem_warning = resolve_effective_memory_max_bytes(
         compose_path=DEPLOYMENT / "compose.yaml",
         environ=os.environ,
+        environment_file=DEPLOYMENT / ".env",
     )
     if eff_mem_bytes is not None:
         say(f"memory: {EFFECTIVE_MEMORY_MAX_VARIABLE}={eff_mem_bytes} ({eff_mem_bytes / 2**30:.2f} GiB)")
@@ -844,9 +851,63 @@ def provider_family(profile: str) -> str:
     return "copilot" if profile.startswith("copilot-") else "claude"
 
 
+def _configured_product(environ: Mapping[str, str] | None = None) -> str | None:
+    values = os.environ if environ is None else environ
+    raw = values.get(PRODUCT_VARIABLE)
+    if not (raw and raw.strip()):
+        env_file = DEPLOYMENT / ".env" if DEPLOYMENT != _DEFAULT_DEPLOYMENT else ROOT / "deploy" / "dagster" / ".env"
+        if PRODUCT_VARIABLE not in values and env_file.is_file():
+            raw = read_environment(env_file).get(PRODUCT_VARIABLE)
+    text = (raw or "").strip()
+    if not text:
+        return None
+    if text in RESERVED_RUN_SUBDIRS or not PRODUCT_SLUG.fullmatch(text):
+        raise OpsError(
+            f"{PRODUCT_VARIABLE}={raw!r} is invalid; expected [a-z0-9][a-z0-9._-]{{0,62}} "
+            f"(excluding {', '.join(sorted(RESERVED_RUN_SUBDIRS))})",
+            USAGE,
+        )
+    return text
+
+
+def run_directory(run_id: str, environ: Mapping[str, str] | None = None) -> Path:
+    """Resolve ``runs/<product>/<run_id>`` or ``runs/<run_id>`` without touching ``runs/metadata``."""
+    runs_base = ROOT / "runs"
+    product = _configured_product(environ)
+    primary = (runs_base / product / run_id) if product else (runs_base / run_id)
+    if primary.is_dir():
+        return primary
+    candidates: list[Path] = []
+    if product and (runs_base / run_id).is_dir():
+        candidates.append(runs_base / run_id)
+    if runs_base.is_dir():
+        for child in sorted(runs_base.iterdir()):
+            if (
+                not child.is_dir()
+                or child.name.startswith(".")
+                or child.name in RESERVED_RUN_SUBDIRS
+                or child.name == product
+                or APP_RUN_ID.fullmatch(child.name)
+            ):
+                continue
+            cand = child / run_id
+            if cand.is_dir():
+                candidates.append(cand)
+    if len(candidates) > 1:
+        shown = ", ".join(p.relative_to(ROOT).as_posix() for p in candidates)
+        raise OpsError(
+            f"application run {run_id} is ambiguous across run directories: {shown}; "
+            f"set {PRODUCT_VARIABLE} to disambiguate",
+            REFUSED,
+        )
+    if len(candidates) == 1:
+        return candidates[0]
+    return primary
+
+
 def recorded_selection(run_id: str) -> tuple[str | None, str | None]:
     """The profile and overlay a resumed application run was bound to (its configuration manifest)."""
-    manifest = ROOT / "runs" / run_id / "data" / "configuration" / "manifest.json"
+    manifest = run_directory(run_id) / "data" / "configuration" / "manifest.json"
     try:
         selection = json.loads(manifest.read_text(encoding="utf-8")).get("selection") or {}
     except (OSError, ValueError):
@@ -888,7 +949,7 @@ def run_selection(args: argparse.Namespace, code: Container) -> tuple[tuple[str,
 def run_compiler_target(args: argparse.Namespace) -> str:
     requested = getattr(args, "compiler_target", None)
     if requested is None and args.run_id:
-        manifest = ROOT / "runs" / args.run_id / "data" / "configuration" / "manifest.json"
+        manifest = run_directory(args.run_id) / "data" / "configuration" / "manifest.json"
         if manifest.is_file():
             try:
                 requested = json.loads(manifest.read_text(encoding="utf-8")).get(
@@ -908,7 +969,7 @@ def run_compiler_target(args: argparse.Namespace) -> str:
 def run_no_build(args: argparse.Namespace, profile: str) -> bool:
     requested = bool(getattr(args, "no_build", False))
     if args.run_id:
-        manifest = ROOT / "runs" / args.run_id / "data" / "configuration" / "manifest.json"
+        manifest = run_directory(args.run_id) / "data" / "configuration" / "manifest.json"
         if manifest.is_file():
             try:
                 recorded = bool(json.loads(manifest.read_text(encoding="utf-8")).get(
@@ -922,71 +983,68 @@ def run_no_build(args: argparse.Namespace, profile: str) -> bool:
     return requested or profile == "copilot-prod-neon-no-build"
 
 
-def _checker_configured(name: str, profile: str) -> bool:
-    """Whether the profile, or else the base configuration, enables the checker."""
+def _profile_or_base_cbmc_enabled(profile: str) -> bool:
     configuration = ROOT / "appsec-review.toml"
     if not configuration.is_file():
         return False
     import tomllib
-
-    def enabled(path: Path) -> object:
-        document = tomllib.loads(path.read_text(encoding="utf-8"))
-        job = document.get("jobs", {}).get(f"job_{name}_analysis")
-        return None if job is None else job.get("settings", {}).get("enabled")
     if profile and profile != DEFAULT_PROFILE:
         prof_path = ROOT / "profiles" / f"{profile}.toml"
-        if prof_path.is_file() and isinstance(choice := enabled(prof_path), bool):
-            return choice
-    return bool(enabled(configuration))
+        if prof_path.is_file():
+            prof_doc = tomllib.loads(prof_path.read_text(encoding="utf-8"))
+            prof_enabled = prof_doc.get("jobs", {}).get("job_cbmc_analysis", {}).get("settings", {}).get("enabled")
+            if isinstance(prof_enabled, bool):
+                return prof_enabled
+    base_doc = tomllib.loads(configuration.read_text(encoding="utf-8"))
+    return bool(base_doc.get("jobs", {}).get("job_cbmc_analysis", {}).get("settings", {}).get("enabled", False))
 
 
-def _checker_setting(name: str, code: Container) -> bool | None:
-    variable = CHECKERS[name][0]
+def code_location_has_cbmc(code: Container) -> bool:
+    """Whether the running code-location compiled wave1_review with job_cbmc_analysis."""
     try:
-        return parse_switch_setting(variable, code.settings.get(variable))
+        env_cbmc = parse_cbmc_setting(code.settings.get(CBMC_VARIABLE))
     except ValueError as error:
         raise OpsError(str(error), REFUSED) from error
+    if env_cbmc is not None:
+        return env_cbmc
+    return _profile_or_base_cbmc_enabled(running_value(code, PROFILE_VARIABLE))
 
 
-def code_location_has_checker(name: str, code: Container) -> bool:
-    """Whether the running code-location compiled wave1_review with the checker's job."""
-    setting = _checker_setting(name, code)
-    return setting if setting is not None else _checker_configured(name, running_value(code, PROFILE_VARIABLE))
-
-
-def run_checker(name: str, args: argparse.Namespace, code: Container, profile: str) -> tuple[bool | None, bool]:
-    """The run's explicit choice for a checker, if any, and whether the checker ends up enabled."""
-    label = name.upper()
-    requested = getattr(args, name, None)
+def run_cbmc(args: argparse.Namespace, code: Container, profile: str) -> tuple[bool | None, bool]:
+    requested = getattr(args, "cbmc", None)
     if args.run_id:
-        manifest = ROOT / "runs" / args.run_id / "data" / "configuration" / "manifest.json"
+        manifest = run_directory(args.run_id) / "data" / "configuration" / "manifest.json"
         if manifest.is_file():
             try:
                 sel = json.loads(manifest.read_text(encoding="utf-8")).get("selection", {})
-                recorded = sel.get(name)
+                recorded = sel.get("cbmc")
                 resolved_path = manifest.parent / "resolved.json"
                 resolved_enabled = (
                     bool(json.loads(resolved_path.read_text(encoding="utf-8")).get(
-                        "jobs", {}).get(f"job_{name}_analysis", {}).get("settings", {}).get("enabled", False))
-                    if resolved_path.is_file() else (bool(recorded) if type(recorded) is bool else _checker_configured(name, profile))
+                        "jobs", {}).get("job_cbmc_analysis", {}).get("settings", {}).get("enabled", False))
+                    if resolved_path.is_file() else (bool(recorded) if type(recorded) is bool else _profile_or_base_cbmc_enabled(profile))
                 )
             except (OSError, ValueError, AttributeError) as error:
-                raise OpsError(f"cannot read the resumed run's {label} selection", REFUSED) from error
+                raise OpsError("cannot read the resumed run's CBMC selection", REFUSED) from error
             if type(recorded) is bool:
                 if requested is not None and requested != recorded:
-                    raise OpsError(f"a resumed run cannot change its {label} selection; start a fresh run", REFUSED)
+                    raise OpsError("a resumed run cannot change its CBMC selection; start a fresh run", REFUSED)
                 return recorded, resolved_enabled
             if requested is not None:
-                raise OpsError(f"a resumed run cannot change its {label} selection; start a fresh run", REFUSED)
+                raise OpsError("a resumed run cannot change its CBMC selection; start a fresh run", REFUSED)
             return None, resolved_enabled
-    override = requested if requested is not None else _checker_setting(name, code)
-    effective = override if override is not None else _checker_configured(name, profile)
+    try:
+        container_cbmc = parse_cbmc_setting(code.settings.get(CBMC_VARIABLE))
+    except ValueError as error:
+        raise OpsError(str(error), REFUSED) from error
+    override = requested if requested is not None else container_cbmc
+    effective = override if override is not None else _profile_or_base_cbmc_enabled(profile)
     return override, effective
 
 
 def host_budget(profile: str, overlay: str, *, collection_only: bool = False,
                 compiler_target: str | None = None, no_build: bool = False,
-                cbmc: bool | None = None, esbmc: bool | None = None):
+                cbmc: bool | None = None):
     """Resolve the run's configuration on the host (container overlay path mapped to test/acceptance)."""
     from appsec_review.config import load_config
 
@@ -995,7 +1053,7 @@ def host_budget(profile: str, overlay: str, *, collection_only: bool = False,
     try:
         return load_config(ROOT / "appsec-review.toml", profile=profile, overlay=host_overlay,
                            collection_only=collection_only, compiler_target=compiler_target,
-                           no_build=no_build, cbmc=cbmc, esbmc=esbmc, _use_cbmc_env=False)
+                           no_build=no_build, cbmc=cbmc, _use_cbmc_env=False)
     except (OSError, ValueError, KeyError, TypeError) as error:
         if collection_only:
             raise OpsError(f"collection refused for profile {profile}, overlay {overlay or 'none'}: {error}",
@@ -1004,11 +1062,84 @@ def host_budget(profile: str, overlay: str, *, collection_only: bool = False,
                        f"to check it against active work: {error}", REFUSED) from error
 
 
-def guard_resource_budget(active: list[dict], code: Container, profile: str, overlay: str) -> None:
+def finished_lease_owners(metadata_root: Path) -> list[list]:
+    """Owners of recorded leases whose process is gone from this host.
+
+    The host sees every container's processes, so matching boot id and start time here is safe for owners
+    in any process namespace. Without ``/proc`` nothing is reported as finished.
+    """
+    if not (metadata_root / "resource-admission").is_dir():
+        return []
+    from appsec_review.runtime import lease_cleanup
+    from appsec_review.runtime.resources import process_identity
+
+    owners = {found for entry in lease_cleanup.recorded_leases(metadata_root).values()
+              if (found := lease_cleanup.owner(entry)) is not None}
+    if not owners or not Path("/proc/self/stat").is_file():
+        return []
+    alive = {process_identity(int(item.name)) for item in Path("/proc").iterdir() if item.name.isdigit()}
+    return [list(item) for item in sorted(owners, key=str) if item[1] not in alive]
+
+
+def release_finished_leases(code: Container, *, dry_run: bool = False) -> tuple[str, ...]:
+    """Remove the containers, then the resource leases, that ended reviews left; return the lease ids."""
+    metadata = Path("runs/metadata")
+    try:
+        owners = finished_lease_owners(ROOT / metadata)
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        say(f"warning: cannot read the resource leases: {error}")
+        return ()
+    if not owners:
+        return ()
+    request = json.dumps({"metadata_root": f"{CONTAINER_ROOT}/{metadata.as_posix()}", "owners": owners,
+                          "dry_run": dry_run})
+    result = docker("exec", code.id, "python", "-m", "appsec_review.runtime.lease_cleanup", request, timeout=900)
+    try:
+        if result.returncode != 0:
+            raise ValueError(redact(result.stderr or result.stdout, 600))
+        report = json.loads(result.stdout)
+        released, unconfirmed = report["released"], report["unconfirmed"]
+    except (ValueError, KeyError, TypeError) as error:
+        say(f"warning: leftover resource leases were not released: {error}")
+        return ()
+    if released:
+        say(f"{'would release' if dry_run else 'released'} {len(released)} resource lease(s) of ended work and "
+            "removed their containers")
+    if unconfirmed:
+        say("warning: could not confirm these leftover containers are gone, so their leases stay: "
+            + ", ".join(unconfirmed))
+    return tuple(released)
+
+
+def guard_windows_codeql(code: Container, profile: str, overlay: str) -> None:
+    """Refuse a run whose Windows CodeQL engine, image, network, memory or disk is not ready."""
+    result = docker("exec", code.id, "python", "-m", "appsec_review.codeql.windows_preflight", profile, overlay,
+                    timeout=300)
+    try:
+        if result.returncode != 0:
+            raise ValueError(redact(result.stderr or result.stdout, 600))
+        report = json.loads(result.stdout)
+    except ValueError as error:
+        raise OpsError(f"refusing to start a review: Windows CodeQL is not ready: {error}", REFUSED) from error
+    if not report["enabled"]:
+        return
+    drive = re.match(r"([A-Za-z]):", report["docker_root"])
+    mounted = Path("/mnt") / drive.group(1).lower() if drive else None
+    if mounted is not None and os.path.ismount(mounted):
+        free = shutil.disk_usage(mounted).free // 2**30
+        if free < report["disk_gb"]:
+            raise OpsError(f"refusing to start a review: {report['docker_root']} has {free} GiB free; Windows CodeQL "
+                           f"needs {report['disk_gb']} GiB", REFUSED)
+    say(f"windows codeql: {report['image']} ok")
+
+
+def guard_resource_budget(active: list[dict], code: Container, profile: str, overlay: str, *,
+                          released: tuple[str, ...] = ()) -> None:
     """Refuse (even with --force) a run whose resource budget differs from active runs or recorded leases.
 
     The host lease ledger admits every action against the smallest budget any recorded lease carries, so
-    two budgets cannot coexist without one silently clamping the other.
+    two budgets cannot coexist without one silently clamping the other. ``released`` names leases a dry run
+    would have released first.
     """
     ledger = ROOT / "runs" / "metadata" / "resource-admission" / "leases.json"
     leases: dict = {}
@@ -1031,7 +1162,8 @@ def guard_resource_budget(active: list[dict], code: Container, profile: str, ove
 
     mine = host_budget(profile, overlay)
     budget = mine.review_policy.resources
-    conflicts = budget_conflicts(mine.runtime.metadata_dir, budget)
+    conflicts = [line for line in budget_conflicts(mine.runtime.metadata_dir, budget)
+                 if not any(f" lease {lease_id} " in line for lease_id in released)]
     for run, theirs in others:
         other = host_budget(*theirs).review_policy.resources
         if other != budget:
@@ -1043,6 +1175,48 @@ def guard_resource_budget(active: list[dict], code: Container, profile: str, ove
                        "smallest recorded budget, so one review would be silently clamped. --force does not override "
                        "this: wait for that work to finish, or launch with a profile/overlay that has the same "
                        "budget. Conflicts: " + "; ".join(conflicts), REFUSED)
+
+
+def guard_host_capacity(code: Container, profile: str, overlay: str) -> None:
+    """Refuse a run whose overlay, or this host's ``.env``, requires memory limits the host does not have.
+
+    Without a required capacity this only warns when the actions slice cannot hold the run's memory budget.
+    """
+    import ops_readiness
+
+    warning = ops_readiness.windows_drive_warning(ops_readiness.windows_drive_free_bytes())
+    if warning is not None:
+        say(warning)
+    environment = DEPLOYMENT / ".env"
+    values = read_environment(environment) if environment.is_file() else {}
+    try:
+        capacities = ops_readiness.required_capacities(ROOT, values, overlay=overlay)
+    except ops_readiness.ReadinessError as error:
+        raise OpsError(str(error), REFUSED) from error
+    if not capacities:
+        limits = ops_readiness.slice_limits(ops_readiness.ACTIONS_SLICE_NAME)
+        if any(item.limit_bytes is not None for item in limits) and (ROOT / "appsec-review.toml").is_file():
+            try:
+                budget_mb = host_budget(profile, overlay).review_policy.resources.memory_mb
+            except OpsError:
+                return  # an unusable selection is reported by the checks that need it
+            for line in ops_readiness.actions_budget_errors(limits, budget_mb):
+                say(f"warning: {line}")
+        return
+    budget_mb = host_budget(profile, overlay).review_policy.resources.memory_mb
+    for capacity in capacities:
+        errors = list(ops_readiness.check_host_capacity(capacity, values, platform=actual_platform(),
+                                                        budget_mb=budget_mb))
+        need = capacity.required["code_location_memory"]
+        if code.memory_limit is None:
+            errors.append(f"docker does not report the memory limit of the running container {code.name}")
+        elif 0 < code.memory_limit < need:
+            errors.append(f"the running container {code.name} is limited to {code.memory_limit / 2**30:.2f} GiB; it must "
+                          f"have at least {need / 2**30:.2f} GiB ({ops_readiness.CODE_LOCATION_MEMORY_VARIABLE})")
+        if errors:
+            raise OpsError("refusing to start a review: " + ops_readiness.capacity_refusal(capacity.name, errors),
+                           REFUSED)
+        say(f"host capacity {capacity.name}: ok")
 
 
 def cmd_review_start(args: argparse.Namespace) -> int:
@@ -1083,7 +1257,7 @@ def _review_start(args: argparse.Namespace) -> int:
     require_own_stack(containers)
     requested = requested_settings(args)
     for key, wanted in requested.items():
-        if key in (PROFILE_VARIABLE, OVERLAY_VARIABLE, CBMC_VARIABLE, ESBMC_VARIABLE):
+        if key in (PROFILE_VARIABLE, OVERLAY_VARIABLE, CBMC_VARIABLE):
             continue  # chosen per run below
         actual = running_value(code, key)
         if actual != wanted:
@@ -1093,48 +1267,49 @@ def _review_start(args: argparse.Namespace) -> int:
     if args.run_id:
         if not APP_RUN_ID.fullmatch(args.run_id):
             raise OpsError(f"--run-id {args.run_id!r} is not an application run id like 2026-10-21-0007", USAGE)
-        if not (ROOT / "runs" / args.run_id).is_dir():
-            raise OpsError(f"no application run runs/{args.run_id} to resume", NOT_FOUND)
-        manifest = ROOT / "runs" / args.run_id / "data/configuration/manifest.json"
+        resumed_dir = run_directory(args.run_id)
+        if not resumed_dir.is_dir():
+            raise OpsError(
+                f"no application run {resumed_dir.relative_to(ROOT).as_posix()} to resume",
+                NOT_FOUND,
+            )
+        manifest = resumed_dir / "data/configuration/manifest.json"
         if manifest.is_file() and json.loads(manifest.read_bytes()).get("selection", {}).get("collection_only"):
             raise OpsError("a collection-only run cannot be resumed as a review; start a fresh run", REFUSED)
     (profile, profile_source), (overlay, overlay_source) = run_selection(args, code)
     compiler_target = run_compiler_target(args)
     no_build = run_no_build(args, profile)
-    selections = {name: run_checker(name, args, code, profile) for name in CHECKERS}
-    if no_build and selections["cbmc"][1]:
+    cbmc_choice, cbmc_enabled = run_cbmc(args, code, profile)
+    if no_build and cbmc_enabled:
         raise OpsError("cannot combine --no-build with --cbmc: CBMC requires captured compile commands", REFUSED)
-    for name, (_choice, enabled) in selections.items():
-        if enabled and not collection_only and not code_location_has_checker(name, code):
-            label = name.upper()
-            raise OpsError(
-                f"refusing to start a review with {label} enabled: the running code-location compiled "
-                f"wave1_review without job_{name}_analysis. Restart the stack with {label} enabled first: "
-                f"scripts/stack-restart.sh --{name} (or .\\scripts\\stack-restart.ps1 -Wsl -{name.capitalize()}).",
-                REFUSED,
-            )
-    if collection_only and getattr(args, "esbmc", None) is None:
-        # Collection leaves ESBMC out whatever the stack's setting; only asking for it here is refused.
-        selections["esbmc"] = (None, False)
-    choices = {name: choice for name, (choice, _enabled) in selections.items()}
+    if cbmc_enabled and not collection_only and not code_location_has_cbmc(code):
+        raise OpsError(
+            "refusing to start a review with CBMC enabled: the running code-location compiled "
+            "wave1_review without job_cbmc_analysis. Restart the stack with CBMC enabled first: "
+            "scripts/stack-restart.sh --cbmc (or .\\scripts\\stack-restart.ps1 -Wsl -Cbmc).",
+            REFUSED,
+        )
     if collection_only:
         config = host_budget(profile, overlay, collection_only=True,
-                             compiler_target=compiler_target, no_build=no_build, **choices)
+                             compiler_target=compiler_target, no_build=no_build, cbmc=cbmc_choice)
         selected = config.collection_graph
         deployed = running_value(code, PROFILE_VARIABLE), code.settings.get(OVERLAY_VARIABLE, "")
-        deployed_cbmc = _checker_setting("cbmc", code)
-        if (deployed, deployed_cbmc) != ((profile, overlay), choices["cbmc"]) and (
+        deployed_cbmc = parse_cbmc_setting(code.settings.get(CBMC_VARIABLE))
+        if (deployed, deployed_cbmc) != ((profile, overlay), cbmc_choice) and (
             host_budget(*deployed, collection_only=True, cbmc=deployed_cbmc).collection_graph != selected
         ):
             raise OpsError("profile changes the deployed collection graph's jobs or dependencies", REFUSED)
         say(f"{graph_name}: {len(selected)} jobs; review not performed. " + ", ".join(selected))
     active = guard_active_runs(args.url, containers, args.force, "start another review")
-    guard_resource_budget(active, code, profile, overlay)
+    released = release_finished_leases(code, dry_run=args.dry_run)
+    guard_resource_budget(active, code, profile, overlay, released=released)
+    guard_host_capacity(code, profile, overlay)
+    guard_windows_codeql(code, profile, overlay)
     configuration = ROOT / "appsec-review.toml"
     if configuration.is_file():
         import review_run  # the documented helper: the image pin preflight stepwise.py also runs
         try:
-            document = review_run.effective_configuration(configuration, profile=profile, no_build=no_build, **choices)
+            document = review_run.effective_configuration(configuration, profile=profile, no_build=no_build, cbmc=cbmc_choice)
             if document.get("build_capture", {}).get("mode") == "disabled":
                 no_build = True
             if not no_build:
@@ -1157,9 +1332,7 @@ def _review_start(args: argparse.Namespace) -> int:
         recording=code.settings.get(RECORDING_VARIABLE, ""), image_id=code.image_id,
         project=project, url=args.url, application_run_id=args.run_id,
         compiler_target=compiler_target, collection_only=collection_only, no_build=no_build,
-        **choices)
-    checker_tags = {CHECKERS[name][1]: "true" if choice else "false"
-                    for name, choice in choices.items() if choice is not None}
+        cbmc=cbmc_choice)
     reexecution = None
     if parent_run_id:
         import reexecute_run
@@ -1170,7 +1343,7 @@ def _review_start(args: argparse.Namespace) -> int:
             "tags": {PROFILE_TAG: profile, OVERLAY_TAG: overlay or NO_OVERLAY,
                      COMPILER_TARGET_TAG: compiler_target,
                      **({NO_BUILD_TAG: "true"} if no_build else {}),
-                     **checker_tags},
+                     **({CBMC_TAG: "true" if cbmc_choice else "false"} if cbmc_choice is not None else {})},
         }
         if len(restart_jobs) > 1:
             request["additional_jobs"] = restart_jobs[1:]
@@ -1217,7 +1390,8 @@ def _review_start(args: argparse.Namespace) -> int:
     tags[COMPILER_TARGET_TAG] = compiler_target
     if no_build:
         tags[NO_BUILD_TAG] = "true"
-    tags.update(checker_tags)
+    if cbmc_choice is not None:
+        tags[CBMC_TAG] = "true" if cbmc_choice else "false"
     if reexecution is not None:
         tags["appsec/parent_reexecution_plan"] = reexecution["sha256"]
     if safety_policy is not None:
@@ -1240,9 +1414,10 @@ def _review_start(args: argparse.Namespace) -> int:
     say(f"compiler:  {compiler_target}")
     if no_build:
         say("build:     disabled (--no-build; source-only)")
-    for name, choice in choices.items():
-        if choice is not None:
-            say(f"{name + ':':<11}" + ("enabled" if choice else f"disabled (--no-{name}; SKIPPED_POLICY)"))
+    if cbmc_choice is True:
+        say("cbmc:      enabled")
+    elif cbmc_choice is False:
+        say("cbmc:      disabled (--no-cbmc; SKIPPED_POLICY)")
     say(f"recording: {code.settings.get(RECORDING_VARIABLE) or 'off'}")
     if reexecution is not None:
         say(f"parent:    {parent_run_id}; restart from {', '.join(restart_jobs)}")
@@ -1271,7 +1446,7 @@ def _review_start(args: argparse.Namespace) -> int:
     if reexecution is not None:
         from appsec_review.storage import canonical_json
         from appsec_review.storage.shared import immutable_bytes
-        immutable_bytes(ROOT / "runs" / args.run_id,
+        immutable_bytes(run_directory(args.run_id),
                         f"data/recovery/reexecutions/{reexecution['sha256']}.json",
                         canonical_json(reexecution))
     record = review_run.begin_submission(ROOT, identity, dagster_run_id)
@@ -1416,7 +1591,7 @@ def resolve_runs(url: str, identifier: str) -> list[dict]:
         if matches:
             return matches
         hint = (" (runs/ has it, but no Dagster run carries that tag; a local-CLI run cannot be stopped here)"
-                if (ROOT / "runs" / identifier).is_dir() else "")
+                if run_directory(identifier).is_dir() else "")
         raise OpsError(f"no Dagster run belongs to application run {identifier}{hint}", NOT_FOUND)
     raise OpsError(f"{identifier!r} is neither a Dagster run id (uuid) nor an application run id like 2026-10-21-0007", USAGE)
 
@@ -1432,7 +1607,24 @@ def terminate(args: argparse.Namespace, runs: list[dict], reason: str) -> int:
     if args.dry_run:
         say("dry run: nothing terminated")
         return OK
-    return subprocess.run(command, cwd=ROOT, check=False).returncode
+    returncode = subprocess.run(command, cwd=ROOT, check=False).returncode
+    if returncode == OK:
+        release_after_stop(args.url)
+    return returncode
+
+
+def release_after_stop(url: str) -> None:
+    """Clean up what the stopped run left; the next ``review-start`` does the same if this cannot."""
+    code = by_service(stack_containers(deployment_project())).get("code-location")
+    if code is None or code.state != "running":
+        return
+    leases = ROOT / "runs" / "metadata" / "resource-admission" / "leases"
+    deadline = time.monotonic() + STOP_SETTLE_SECONDS
+    while True:
+        release_finished_leases(code)
+        if not any(leases.glob("*.json")) or active_only(list_runs(url)) or time.monotonic() >= deadline:
+            return
+        time.sleep(5)
 
 
 def describe(run: dict) -> str:
@@ -1485,7 +1677,7 @@ def recorded_dispatches(url: str, run_id: str) -> list[dict]:
     except OpsError as error:
         raise OpsError(f"refusing to recover {run_id}: its dispatches cannot be read from Dagster ({error})",
                        REFUSED) from error
-    for path in sorted((ROOT / "runs" / run_id / "data" / "jobs").glob("*/attempts/*/claim.json")):
+    for path in sorted((run_directory(run_id) / "data" / "jobs").glob("*/attempts/*/claim.json")):
         shown = path.relative_to(ROOT).as_posix()
         try:
             orchestration = json.loads(path.read_text(encoding="utf-8")).get("orchestration") or {}
@@ -1544,7 +1736,7 @@ def verify_dispatch_stops(code: Container, run_id: str, dispatch_ids: list[str])
     import stepwise_rewind
     from appsec_review.storage import FileLock, LockUnavailable
 
-    run_root = ROOT / "runs" / run_id
+    run_root = run_directory(run_id)
     try:
         # The gates admission and worker registration use: no attempt may change while stops are verified.
         with FileLock(run_root / "data/resume.lock"), FileLock(run_root / "data/recovery/admission.lock"):
@@ -1599,19 +1791,18 @@ def confirmed(question: str) -> bool:
     return answer.strip().lower() in {"y", "yes"}
 
 
-def checker_arguments(**choices: bool | None) -> list[str]:
-    return [f"--{name}" if choice else f"--no-{name}" for name, choice in choices.items() if choice is not None]
-
-
 def fresh_start_command(selection: tuple[str | None, str | None], *, no_build: bool = False,
-                        cbmc: bool | None = None, esbmc: bool | None = None) -> str:
+                        cbmc: bool | None = None) -> str:
     profile, overlay = selection
     command = ["scripts/review-start.sh", *(["--profile", profile] if profile else [])]
     if overlay is not None:
         command += ["--overlay", overlay.removeprefix(CONTAINER_ACCEPTANCE + "/") or NO_OVERLAY]
     if no_build and profile != "copilot-prod-neon-no-build":
         command.append("--no-build")
-    command += checker_arguments(cbmc=cbmc, esbmc=esbmc)
+    if cbmc is True:
+        command.append("--cbmc")
+    elif cbmc is False:
+        command.append("--no-cbmc")
     return shlex.join(command)
 
 
@@ -1619,9 +1810,12 @@ def cmd_review_recover(args: argparse.Namespace) -> int:
     run_id = args.run_id
     if not APP_RUN_ID.fullmatch(run_id):
         raise OpsError(f"{run_id!r} is not an application run id like 2026-10-21-0007", USAGE)
-    run_root = ROOT / "runs" / run_id
+    run_root = run_directory(run_id)
     if not run_root.is_dir():
-        raise OpsError(f"no application run runs/{run_id} to recover", NOT_FOUND)
+        raise OpsError(
+            f"no application run {run_root.relative_to(ROOT).as_posix()} to recover",
+            NOT_FOUND,
+        )
     if (ROOT / "runs" / "metadata" / "stepwise" / run_id / "state.json").is_file():
         raise OpsError(f"{run_id} is a stepwise walk: recover it serially with "
                        f"deploy/dagster/bin/stepwise.py recover --app-run {run_id} "
@@ -1663,21 +1857,25 @@ def cmd_review_recover(args: argparse.Namespace) -> int:
     plan_command = [*repair, "plan-repair", "--run-id", run_id, "--target", target]
     plan_directory = ROOT / "runs" / "metadata" / "review-recover" / run_id
     dispatch_no_build = any(tag_map(run).get(NO_BUILD_TAG) in {"true", "1"} for run in dispatches)
-    dispatch_choices: dict[str, bool | None] = {}
-    for name, (_variable, tag) in CHECKERS.items():
-        recorded = [tag_map(run).get(tag, "").strip().lower() for run in dispatches]
-        dispatch_choices[name] = next(
-            (value in {"true", "1"} for value in recorded if value in {"true", "1", "false", "0"}), None)
+    dispatch_cbmc: bool | None = None
+    for run in dispatches:
+        raw_cbmc = tag_map(run).get(CBMC_TAG, "").strip().lower()
+        if raw_cbmc in {"true", "1"}:
+            dispatch_cbmc = True
+            break
+        if raw_cbmc in {"false", "0"}:
+            dispatch_cbmc = False
+            break
     resume = ["review-start", "--url", args.url, "--run-id", run_id, "--id-wait", str(args.id_wait),
               *(["--no-build"] if dispatch_no_build else []),
-              *checker_arguments(**dispatch_choices),
+              *(["--cbmc"] if dispatch_cbmc is True else ["--no-cbmc"] if dispatch_cbmc is False else []),
               *(["--force"] if args.force else []), *(["--no-probe"] if args.no_probe else [])]
     resume_shown = "scripts/review-start.sh " + shlex.join(resume[1:])
 
     def nothing_accepted() -> int:
         say(f"no job of {run_id} has an accepted handoff: a repair would reuse nothing, so none is planned.")
         say("start a fresh review instead (not launched here; it runs every launch guard):")
-        say(f"  {fresh_start_command(selection, no_build=dispatch_no_build, **dispatch_choices)}")
+        say(f"  {fresh_start_command(selection, no_build=dispatch_no_build, cbmc=dispatch_cbmc)}")
         return OK
 
     if args.dry_run:
@@ -1750,6 +1948,16 @@ def cmd_review_recover(args: argparse.Namespace) -> int:
     return cmd_review_start(build_parser().parse_args(resume))
 
 
+def cmd_host_limits(args) -> int:
+    import ops_host_limits
+
+    memory = os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")
+    physical = args.physical_memory_gb
+    say(ops_host_limits.report(ROOT, cpus=len(os.sched_getaffinity(0)), memory_bytes=memory,
+                               physical_bytes=physical * 1024 ** 3 if physical else None))
+    return 0
+
+
 # -- command line ---------------------------------------------------------------------------------
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="ops.py", description=__doc__.split("\n\n")[0])
@@ -1787,6 +1995,10 @@ def build_parser() -> argparse.ArgumentParser:
     stop.add_argument("--purge-volumes", action="store_true", help="also remove the containers and the Postgres/Dagster volumes")
     stop.add_argument("--yes", action="store_true", help="confirm --purge-volumes")
     add("stack-status", cmd_stack_status, "One-screen status of the stack, its runs and disk.")
+    limits = add("host-limits", cmd_host_limits, "Print the memory limits and CodeQL settings that fit this machine, "
+                 "next to the current ones; changes nothing.", url=False)
+    limits.add_argument("--physical-memory-gb", type=int, metavar="GB",
+                        help="memory of the whole computer, which Windows containers share with WSL")
     logs = add("stack-logs", cmd_stack_logs, "Show container logs.", url=False)
     logs.add_argument("service", nargs="?", choices=ALL_SERVICES, help="one service (default: all)")
     logs.add_argument("--tail", type=int, default=100, help="lines per service (default %(default)s)")
@@ -1804,7 +2016,7 @@ def build_parser() -> argparse.ArgumentParser:
                         help="finish normally at catalog publication instead of running the downstream review")
     review.add_argument("--no-build", action="store_true",
                         help="run a source-only review without executing target builds (sets appsec/no_build=true)")
-    add_checker_options(review, per_run=True)
+    add_cbmc_options(review, per_run=True)
     review.add_argument("--run-id", help="resume this existing application run (adds the appsec/application_run_id tag)")
     review.add_argument("--parent-run-id", help="terminal Dagster parent whose successful outputs are retained")
     review.add_argument("--restart-from-job", action="append",
@@ -1849,9 +2061,11 @@ def build_parser() -> argparse.ArgumentParser:
                          help="seconds the resume waits for the application run id (default %(default)s)")
     import ops_clean
     import ops_readiness
+    import ops_restart
     import ops_tests
     ops_clean.register(commands, add, ROOT)
     ops_readiness.register(commands, add, ROOT)
+    ops_restart.register(commands, add, ROOT)
     ops_tests.register(commands, add, ROOT)
     return parser
 

@@ -72,7 +72,6 @@ from appsec_review.jobs.job_independent_review_club.manager import (
     lookup_sast_blind_dfd_peer_entities,
 )
 from appsec_review.jobs.job_owasp_control_assessment.job import (
-    DEFAULT_VERIFY_MAX_WORKERS,
     REDUCED_VERIFY_MAX_WORKERS,
 )
 from appsec_review.jobs.job_post_build_security_assessment.assessment import (
@@ -415,7 +414,6 @@ def test_owasp_independent_reviewer_output_cap_bounds_and_verify_workers_concurr
     }
     assert _effective_max_obligations_per_part(gemini_high_32k, typed, role="independent_reviewer", persona="api_web") == 1
 
-    assert DEFAULT_VERIFY_MAX_WORKERS == 10
     assert REDUCED_VERIFY_MAX_WORKERS == 4
 
     barrier_lock = threading.Lock()

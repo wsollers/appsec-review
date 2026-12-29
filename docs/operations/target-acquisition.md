@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "target acquisition and build"
 status: "current"
 jobs: ["job_image_pin_verification", "job_model_connectivity", "job_review_intake", "job_target_acquisition", "job_target_catalog"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # Target acquisition
 
@@ -207,7 +207,11 @@ Materialization goes through these checks:
   failing never removes or edits another.
 - Perforce runs with these settings:
   - No `P4CONFIG` or `P4ENVIRO` file, a temporary trust and ticket file, and no client.
-  - Reads only: `info`, `describe`, `changes`, `fstat`, and `print`.
+  - Reads only: `info`, `describe`, `changes`, `fstat`, and `print`, plus `trust -i` into the
+    temporary trust file. The argument list of every call is checked against this list before a
+    process starts, and command aliases are disabled.
+  - The client must be 2016.1 or newer and support JSON output (`-Mj`). Older clients accept `-Mj`
+    but ignore it; acquisition then fails with a message that says to install a newer client.
 - Review-API requests use https only. Redirects are refused. Responses are size-bounded
   (`max_http_response_bytes`). Normalized records from every provider, including Gerrit and
   hash-pinned bundles, are capped by `max_review_commits`. Normalization retains the requested
@@ -329,11 +333,11 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 | `[global] target_acquisition.http_timeout_seconds` | `60` | execution | 1..3600; cross-field checks apply |
 | `[global] target_acquisition.max_diff_bytes` | `67108864` | coverage | positive integer; exact parser/cross-field bounds† |
 | `[global] target_acquisition.max_file_bytes` | `536870912` | coverage | positive integer; exact parser/cross-field bounds† |
-| `[global] target_acquisition.max_files` | `500000` | coverage | 1..50000000; cross-field checks apply |
+| `[global] target_acquisition.max_files` | `1000000` | coverage | 1..50000000; cross-field checks apply |
 | `[global] target_acquisition.max_http_response_bytes` | `33554432` | coverage | positive integer; exact parser/cross-field bounds† |
 | `[global] target_acquisition.max_parallel_components` | `4` | execution | 1..64; cross-field checks apply |
 | `[global] target_acquisition.max_review_commits` | `10000` | coverage | 1..1000000; cross-field checks apply |
-| `[global] target_acquisition.max_total_bytes` | `8589934592` | coverage | positive integer; exact parser/cross-field bounds† |
+| `[global] target_acquisition.max_total_bytes` | `274877906944` | coverage | positive integer; exact parser/cross-field bounds† |
 
 † The [executing job/parser](../../src/appsec_review/config/target_acquisition.py) remains the bounds authority, including hard maxima, numeric types and cross-field checks; compatibility never widens it. A type-only range in this table is not permission to bypass stricter parser limits.
 

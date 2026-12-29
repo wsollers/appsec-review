@@ -4,7 +4,7 @@ kind: "review"
 subsystem: "images and deployment"
 status: "historical"
 jobs: ["job_cpg_analysis", "job_evidence_collection"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # Container migration acceptance record
 
@@ -127,7 +127,7 @@ decision would weaken the recorded acceptance contract.
 
 ## Status update (2026-10-14)
 
-The counts above describe the 2026-10-08 acceptance. The catalog has since grown to 39 enabled tool
+The counts above describe the 2026-10-08 acceptance. The catalog has since grown to 36 enabled tool
 images plus 4 bases and eleven build environments (shared native toolchain, C/C++, Go, Python, PHP,
 Rust/WebAssembly, Node/TypeScript, Android, Java/Kotlin, .NET and private Windows MSVC), adding tools not derived from the legacy archive (see
 `containers/README.md`). Not every enabled tool has an asset lock: `tool-sqlite-fts` packages a

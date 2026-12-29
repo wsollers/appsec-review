@@ -183,6 +183,13 @@ class AssetSensitivity(StrEnum):
     UNCLASSIFIED = "unclassified"
 
 
+class AuthProof(StrEnum):
+    """What a place that checks the other side shows about it. Only ``IDENTITY`` says who the user is."""
+    IDENTITY = "identity"
+    SHARED_KEY = "shared_key"
+    PEER_CERTIFICATE = "peer_certificate"
+
+
 class SecurityProperty(StrEnum):
     CONFIDENTIALITY = "confidentiality"
     INTEGRITY = "integrity"
@@ -409,12 +416,27 @@ class Fact:
       artifact), ``artifact_path``, ``test_only`` (present and ``True`` only when the producer says
       so), ``component_ids`` (tuple),
       ``source_paths`` (tuple, target-relative, may be empty), ``source_roots`` (tuple of directory
-      prefixes ending in ``/`` or ``""`` for the target root), ``built`` (bool).
+      prefixes ending in ``/`` or ``""`` for the target root), ``built`` (bool). Present only for a
+      program of a build CodeQL captured: ``codeql_scope_ids`` (tuple) and, when nothing else lists
+      its sources, ``unit_source_paths`` (tuple, every target file its whole build compiled: files it
+      may contain). ``symbol_source_paths`` (tuple, part of ``source_paths``) are the files only the
+      debug symbols of the built binary show it to hold. ``aliases`` (tuple of names) lists other files of the build that are the same
+      program. ``sources_unknown`` (present and ``True`` only then) says that nothing ties the thing
+      to source files, not even its build.
     - link: ``input`` and ``output`` (native identities of a library and of the process or library
       it links into); the link's own ``native_identity`` is ``{"input": ..., "output": ...}``.
+      ``link_basis`` is present when neither the build nor a project declares the link:
+      ``import_table``, or the weaker ``named_at_run_time``.
     - interaction: ``interaction`` (an ``Interaction`` value), ``path``, ``source_class``,
       ``sink_class``, ``callee``, ``enclosing_symbol``, ``build_unit_id``, ``component_id`` (each
-      ``None`` when the evidence does not say).
+      ``None`` when the evidence does not say). ``build_presence`` is present when a captured build
+      compiled the file: the CodeQL scope ids of the builds whose code has these lines
+      (``contained``), does not have them (``excluded``) or may have them (``unknown``, scope id to
+      reason). ``proven`` is the part of ``contained`` a CodeQL fact shows.
+      ``proves`` (an ``AuthProof``) is present on an ``auth_verify`` that does not check who the user is.
+    - asset hint: ``build_presence`` is a tuple of the same records, one per distinct answer for
+      every place the asset was seen at, cited or not, each with its ``path``. ``uncited_paths``
+      (tuple, present only then) are the files it was seen in that its evidence has no room to cite.
     """
     kind: FactKind
     native_identity: Any
@@ -821,7 +843,7 @@ LIMIT_RANGES: Mapping[str, tuple[int, int]] = MappingProxyType({
     "max_entry_points": (1, 100_000),
     "max_flows": (1, 100_000),
     "max_threats": (1, 100_000),
-    "max_query_rows": (1, 100_000),
+    "max_query_rows": (1, 1_000_000),
     "max_evidence_refs_per_element": (1, 100_000),
     "max_render_nodes": (1, 100_000),
     "max_data_stores": (1, 100_000),
@@ -837,8 +859,8 @@ LIMIT_RANGES: Mapping[str, tuple[int, int]] = MappingProxyType({
     "max_mitigation_refs_per_threat": (1, 64),
     "max_link_depth": (1, 256),
     "max_callee_queries": (1, 10_000),
-    "max_owasp_records": (1, 100_000),
-    "max_declaration_records": (1, 100_000),
+    "max_owasp_records": (1, 1_000_000),
+    "max_declaration_records": (1, 1_000_000),
     "max_svg_nodes": (1, 2_000),
     "max_svg_edges": (1, 10_000),
     "svg_canvas_max_width": (400, 16_000),
@@ -860,7 +882,7 @@ class Limits:
     max_data_stores: int = 400
     max_external_entities: int = 400
     max_boundaries: int = 400
-    max_assets: int = 1000
+    max_assets: int = 5000
     max_roles: int = 200
     max_assumptions: int = 600
     max_pieces: int = 64

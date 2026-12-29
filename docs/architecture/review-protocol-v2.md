@@ -4,7 +4,7 @@ kind: "architecture"
 subsystem: "review inference and guidance"
 status: "current"
 jobs: ["job_inference_security_review"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # Review protocol v2: the model-facing layer
 
@@ -144,7 +144,11 @@ The slice consists of the path's lines, the lines that share identifiers with th
 a backward slice over both. It is built by pluggable strategies of decreasing precision: LLVM IR,
 SVF, tree-sitter and lexical. The record states `bound.kind`.
 
-**Call-depth bound.** A lead without a path gets a `dataflow_path_unavailable` gap, and its embedding
+**The tool's own path.** A lead without a correlated path whose tool reported source-to-sink steps shows them
+under `neighborhood.tool_path`: file, line, message and nearby source per step. They are the tool's report, not a
+`dataflow_path`. The steps have no labels; `cite_as` gives the lead label to cite. The gap is `tool_path_unmatched`.
+
+**Call-depth bound.** Any other lead without a path gets a `dataflow_path_unavailable` gap. In both cases the embedding
 is keyed by **location and function scope**, as described below. See
 [`dataflow-bounded-slices.md`](dataflow-bounded-slices.md).
 

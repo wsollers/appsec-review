@@ -86,11 +86,55 @@ limits are code location 12/14 GiB/3072, PostgreSQL 1/1 GiB/1024, result cache 0
 (whole container) default to `auto`: the number of Copilot worker processes follows free memory and the
 provider, see `[capacity]` in [job tuning](../../docs/operations/job-tuning.md#how-many-calls-and-workers-run-at-once).
 A number there sets a fixed upper limit.
-`APPSEC_REVIEW_LEAN_CONTAINERS` (default 8) limits the Lean containers that this stack has on the fleet at once.
-They use no CPU or memory of this host.
 Verify kernel limits and actual process membership, not merely the configuration files.
 
-The unchanged review-action ledger allows 8 CPUs, 10240 MiB, one I/O slot and 512 MiB staging
+These RAM ceilings are defaults. A host with more memory, or one reviewing a large native target, sets
+`APPSEC_REVIEW_SLICE_MEMORY`, `APPSEC_REVIEW_SERVICES_SLICE_MEMORY` and `APPSEC_REVIEW_ACTIONS_SLICE_MEMORY`
+in `deploy/dagster/.env` and runs `scripts/configure-wsl-slices.sh`, which writes them to the systemd units so
+they survive a WSL restart. `APPSEC_REVIEW_CODE_LOCATION_MEMORY` in the same file sets the code-location
+container limit at every `lifecycle.py start` or `reload`. Keep the container below the services slice, and
+the services slice within the root slice; do not change limits with `docker update` or
+`systemctl set-property`, because the next reload or WSL restart discards them.
+
+### WSL disk cache limit
+
+On a host that also runs Windows containers, the WSL disk cache can take most of the memory. Set
+`APPSEC_REVIEW_WSL_CACHE_LIMIT` (whole gibibytes, for example `12G`) in `deploy/dagster/.env` and run
+`scripts/configure-wsl-cache-limit.sh`. It installs a service that trims the cache to the limit, also after a WSL
+restart. Remove the value and run the script again to remove the service. `--check` reports whether the service
+matches the setting. Run the script again after an update that changes it.
+
+The service trims only while Windows needs the memory: less than an eighth of the Windows memory is free, or less
+than a quarter while a process-isolated Windows container runs. It asks Windows through `powershell.exe`, and only when the cache is over the
+limit. Without an answer it keeps the cache below the limit. It asks the kernel to reclaim only the excess, through
+`/sys/fs/cgroup/memory.reclaim`; where that is missing or fails, it drops the whole cache.
+
+### Host capacity files
+
+A lost `.env` value falls back to its default, and a long run is then killed when memory runs out. A host
+capacity file prevents this. `deploy/dagster/capacity/<name>.toml` lists the least memory a host must have
+for the code location and the three slices. The overlay `<name>-capacity-overlay.toml` requires the file with
+the same `<name>`. An overlay without such a file requires nothing of the host.
+
+- `review-start` checks the capacity of the selected overlay, also for `--dry-run` and restarts.
+- `run-readiness --capacity <name>` checks it in the `host` step.
+- `APPSEC_REVIEW_CAPACITY=<name>` in `deploy/dagster/.env` makes it apply to every `lifecycle.py start`,
+  `reload` and `status`, to `run-readiness` and to `review-start`, whatever the overlay. The key is read only
+  from that file, not from the shell. A name without a file is refused.
+
+The check compares the `.env` values and the live slice limits with the file. It also refuses when the actions
+slice is smaller than the overlay's `review_policy.resources.memory_mb`. When a slice is idle and does not exist
+yet, the check reads its unit in `/etc/systemd/system`. `review-start` also checks the memory limit of the running
+code-location container. To fix a refusal, edit `deploy/dagster/.env`, run `scripts/configure-wsl-slices.sh`,
+then run `lifecycle.py reload` while no review is running. A native Windows stack has no slices, so only the
+code-location limit is checked there.
+
+Without a required capacity, `review-start` only warns when the actions slice is smaller than the budget. In WSL,
+`review-start` and `run-readiness` also warn when the Windows system drive has less than 10 GiB free.
+
+### Review budget and capacity overlays
+
+The checked-in review-action budget allows 12 CPUs, 16384 MiB, six I/O slots and 512 MiB staging
 per reservation. The largest configured CodeQL compile reserves 8 CPUs and 9728 MiB
 (8192 MiB tool RAM, 1024 MiB container overhead and 512 MiB staging), within that budget.
 Application/model workers are charged to the separate services slice. SDK peak memory is
@@ -112,7 +156,8 @@ runtime profile (`profiles/copilot-carbon-prod.toml`), select
 [`test/acceptance/WSOLLERS1-capacity-overlay.toml`](../../test/acceptance/WSOLLERS1-capacity-overlay.toml),
 which sets `review_teams = 6`, `io_slots = 4` (retaining `cpu = 8` and `memory_mb = 10240` for
 CodeQL reservations) and cgroup-matched Dagster step pools (`scanner = 4`, `cpp_build = 2`,
-`cpp_analysis = 4`, `inference_teams = 3`):
+`cpp_analysis = 4`, `inference_teams = 2`, which the adapter raises to 3; see
+[Executor and pools](#executor-and-pools)):
 
 ```bash
 scripts/stack-restart.sh --profile copilot-carbon-prod --target appsec-review-smoke-cpp \
@@ -120,6 +165,23 @@ scripts/stack-restart.sh --profile copilot-carbon-prod --target appsec-review-sm
 scripts/review-start.sh --profile copilot-carbon-prod --target appsec-review-smoke-cpp \
   --overlay WSOLLERS1-capacity-overlay.toml
 ```
+
+For a large native target on a host with 16 CPUs and at least 47 GiB, select
+[`test/acceptance/large-native-capacity-overlay.toml`](../../test/acceptance/large-native-capacity-overlay.toml).
+It sets `cpu = 16` and `memory_mb = 19456`, so two CodeQL containers can run at once. It requires the limits in
+[`capacity/large-native.toml`](capacity/large-native.toml): code location 26 GiB, root slice 42 GiB, services slice
+32 GiB and actions slice 21 GiB. The services and actions limits add up to more than the root limit, so they cannot
+both be full at once. The actions slice also keeps its limit of 8 CPUs, which the two containers share.
+
+```bash
+scripts/run-readiness.sh --only host --capacity large-native
+scripts/stack-restart.sh --target <name> --overlay large-native-capacity-overlay.toml
+scripts/review-start.sh --target <name> --overlay large-native-capacity-overlay.toml
+```
+
+A same-run restart must keep the overlay its parent run recorded, so this overlay applies to new reviews only.
+`scripts/review-restart.sh` reads the recorded overlay, reloads the stack with it and refuses a different one. CodeQL in
+Windows containers does not need this overlay, because those containers do not use this budget for their memory.
 
 The start command alone does not establish authentication or launch safety. Complete the separate
 non-inference authentication checks before submission. The overlay is mounted read-only under
@@ -142,13 +204,14 @@ version; credentials are never part of the image. Only the code location mounts 
 worker login. Set
 `APPSEC_REVIEW_PROFILE=copilot-dev-astra-6.2`, `copilot-dev-gemini` or `copilot-dev-opus-5.5` for development comparisons,
 or explicitly select `copilot-prod`, `copilot-carbon-prod`, `copilot-prod-astra-6.2` or
-`copilot-prod-opus-5.5`, `copilot-prod-opus-5.6`, `copilot-prod-hybrid`, `copilot-prod-neon`, `copilot-prod-neon-hydrogen` or `copilot-prod-neon-no-build` for production (or pass `--no-build` on `review-start` for a one-off source-only run; CBMC bounded model checking is disabled by default?set `APPSEC_REVIEW_CBMC=true` or pass `--cbmc` on `stack-start`/`stack-restart` and `review-start` to include `job_cbmc_analysis`, or `--no-cbmc` on `review-start` to skip it per run; ESBMC is enabled by default and takes the same switches as `--esbmc`, `--no-esbmc` and `APPSEC_REVIEW_ESBMC`); the operator scripts accept the same names with `--profile`.
-`copilot-prod` uses Sonnet 5.5 with an Opus 5.5 `strong` verifier/judge, but inherits the base
-Claude CLI hunt-planner profile. `copilot-dev` also inherits the Claude CLI verifier.
-The all-Copilot catalog guard refuses these mixed-provider configurations. The new comparison
-profiles explicitly bind all slots to `gpt-6.2-astra`, `gemini-4-carbon` or `claude-opus-5.5`, respectively, at `high`.
-They and legacy `copilot-dev` have 4× aggregate development AI budgets with unchanged 8h timeout,
-per-call limits and host capacity; legacy model bindings and production profiles are unchanged.
+`copilot-prod-opus-5.5`, `copilot-prod-opus-5.6`, `copilot-prod-hybrid`, `copilot-prod-neon`, `copilot-prod-neon-hydrogen` or `copilot-prod-neon-no-build` for production (or pass `--no-build` on `review-start` for a one-off source-only run; CBMC bounded model checking is disabled by default; set `APPSEC_REVIEW_CBMC=true` or pass `--cbmc` on `stack-start`/`stack-restart` and `review-start` to include `job_cbmc_analysis`, or `--no-cbmc` on `review-start` to skip it per run); the operator scripts accept the same names with `--profile`.
+For a bounded first look, select `fast-triage` (Claude CLI) or `copilot-fast-triage`.
+`copilot-prod` uses Sonnet 5.5 with an Opus 5.5 `strong` verifier/judge. Both `copilot-prod` and
+`copilot-dev` inherit the `planner` and `verifier` models of the base file, which use the Claude CLI.
+The all-Copilot catalog guard refuses these mixed-provider configurations. The three `copilot-dev-*` comparison
+profiles bind all slots to `gpt-6.2-astra`, `gemini-4-carbon` or `claude-opus-5.5`, respectively, at `high`.
+The full-scale Copilot profiles have much larger token budgets than `dev`. The total review time has no limit in
+any of them, nor in `dev` and `prod`.
 The Carbon profile explicitly selects Gemini 4 Carbon/high for every model profile and does
 not establish distinct-model verification, as is also true of the uniform development comparisons.
 See the profile guide for exact inherited limits and
@@ -326,7 +389,7 @@ The shared runtime image also loads the container runtime catalog during its bui
 profile-specific stages. Every enabled tool manifest must survive `.dockerignore`, including
 manual tools such as `containers/report/latex/tool.toml`; manual selection does not make a
 manifest optional. The report renderer's downloads and build assets remain excluded. This check
-applies to all five runtime profiles without changing image-pin requirements.
+applies to every runtime profile without changing image-pin requirements.
 Run the offline packaging regression tests with
 `python -m pytest tests/test_runtime_catalog_packaging.py --basetemp=test/tmp/catalog-packaging`.
 These tests stage catalog assets through the build-context exclusion rules and exercise the same
@@ -424,50 +487,46 @@ With the current registry and shipped configuration, the cross-job dependencies 
 
 ```text
 model_connectivity -> image_pin_verification -> target_acquisition -> review_intake -> target_catalog
-  -> ci_configuration_analysis
-  -> target_analysis_plan
-target_catalog -> source_history_analysis -> target_analysis_plan
-target_catalog -> binary_evidence_indexing
-target_analysis_plan -> project_build -> language_build -> artifact_indexing
-language_build -> tree_sitter_ast -> change_context_analysis
-language_build -> sanitizer_build
-artifact_indexing -> test_coverage
-artifact_indexing -> profile_data
-artifact_indexing -> artifact_security_analysis
+target_catalog -> source_history_analysis, build_environment_analysis, ci_configuration_analysis,
+                  lean_formalization, binary_evidence_indexing
+source_history_analysis + build_environment_analysis -> target_analysis_plan
+target_analysis_plan -> project_build -> language_build
 target_analysis_plan -> evidence_collection
-language_build + evidence_collection -> cpp_compiled_analysis -> clang_static_analysis
-cpp_compiled_analysis -> post_build_security_assessment
-cpp_compiled_analysis -> cpp_symbol_index
-cpp_compiled_analysis -> cpg_analysis            # only when jobs.job_cpg_analysis.settings.enabled = true
-cpp_compiled_analysis -> svf_alias_analysis      # only when jobs.job_svf_alias_analysis.settings.enabled = true
-target_catalog + language_build + artifact_indexing + evidence_collection + cpp_compiled_analysis
-  -> dependency_intelligence
-language_build + artifact_indexing + artifact_security_analysis + cpp_compiled_analysis
-  + clang_static_analysis + cpp_symbol_index + cpg_analysis + svf_alias_analysis
-  + post_build_security_assessment + evidence_collection
-  + tree_sitter_ast + change_context_analysis -> codeql_analysis
-codeql_analysis -> review_prioritization
-codeql_analysis + cpp_compiled_analysis + clang_static_analysis + cpp_symbol_index
-  + svf_alias_analysis + tree_sitter_ast + review_prioritization -> code_graph_index
-codeql_analysis + review_prioritization + code_graph_index
-  -> security_tagging
-post_build_security_assessment + evidence_collection + artifact_security_analysis
-  + tree_sitter_ast + codeql_analysis + review_prioritization + code_graph_index
-  + security_tagging -> owasp_control_assessment (enabled by default)
-test_coverage + profile_data + sanitizer_build + binary_evidence_indexing
-  + dependency_intelligence + security_tagging + owasp_control_assessment
-  -> review_data_indexing -> review_package_assembly -> document_issue_analysis
-  -> inference_security_review -> final_publication_gate
-  -> [poc_generation]                            # only when jobs.job_poc_generation.settings.enabled = true
-  -> final_report_publication
+language_build -> tree_sitter_ast -> change_context_analysis
+language_build -> artifact_indexing, sanitizer_build
+artifact_indexing -> debug_symbol_indexing, test_coverage, profile_data, artifact_security_analysis
+language_build + evidence_collection -> cpp_compiled_analysis
+cpp_compiled_analysis -> clang_static_analysis, cpp_symbol_index, post_build_security_assessment
+artifact_indexing + cpp_compiled_analysis -> dependency_intelligence
+artifact_indexing + cpp_symbol_index + tree_sitter_ast -> codeql_analysis
+codeql_analysis + artifact_security_analysis + change_context_analysis + ci_configuration_analysis
+  + dependency_intelligence + profile_data + test_coverage -> review_prioritization
+clang_static_analysis + review_prioritization -> code_graph_index
+code_graph_index + binary_evidence_indexing + debug_symbol_indexing
+  + post_build_security_assessment -> security_tagging
+security_tagging -> owasp_control_assessment -> threat_model_generation -> threat_model_report
+sanitizer_build + threat_model_generation -> review_data_indexing -> review_package_assembly
+  -> document_issue_analysis -> independent_review_club -> inference_security_review
+inference_security_review -> source_only_judgment
+inference_security_review -> remediation_planning
+lean_formalization + inference_security_review -> lean_finding_verification -> poc_generation
+remediation_planning + poc_generation -> remediation_validation -> dossier_publication
+dossier_publication + source_only_judgment -> final_publication_gate
+final_publication_gate -> openvex_export, final_report_publication, detailed_finding_report
 ```
 
-Disabled jobs are transparent: their edges disappear and dependents keep their remaining inputs.
-`review_data_indexing` depends on every remaining leaf, derived rather than named.
-`wave1_review` contains every registered, enabled job except the standalone
-`third_party_data_sync` job, and `final_report_publication` is its single terminal job.
+The list leaves out an edge when a longer path already implies it: `codeql_analysis`, for example, also reads
+`language_build`. The edges come from the `Artifact` objects that each job consumes and from
+`schedule_after`, not from a list kept by hand. Five jobs are off as shipped and are not shown:
+`cbmc_analysis`, `cpg_analysis`, `svf_alias_analysis`, `results_repository_push` and `library_reachability`, which
+runs between `threat_model_generation` and `review_data_indexing` when it is on.
 
-This is the Dagster-only composed topology. The direct CLI has a smaller linear graph documented in
+Disabled jobs are transparent: their edges disappear and dependents keep their remaining inputs.
+`wave1_review` contains every registered, enabled job except the standalone
+`third_party_data_sync` and the internal `build_iteration`. Its last jobs are `threat_model_report`,
+`openvex_export`, `final_report_publication` and `detailed_finding_report`.
+
+The direct CLI runs the same graph; see
 [`docs/operations/wave1-review.md`](../../docs/operations/wave1-review.md).
 
 The code location also defines:
@@ -475,14 +534,15 @@ The code location also defines:
 - one Dagster job per registered semantic job, named from that job's `name` in
   `appsec-review.toml` (for example `target_catalog` or `codeql_analysis`), with its nodes
   namespaced `standalone__`; a standalone launch joins the application run named by its
-  `appsec/application_run_id` tag, and its input validators require that run's accepted upstream
-  handoffs;
+  `appsec/application_run_id` tag, and reads that run's published upstream outputs
+  (`jobs/<job_id>/<instance>/current/`);
 - `ci_configuration_review`: `model_connectivity -> image_pin_verification -> target_acquisition -> review_intake ->
   target_catalog ->
   ci_configuration_analysis`;
 - `project_build_review`: `model_connectivity -> image_pin_verification -> target_acquisition -> review_intake ->
-  target_catalog ->
-  target_analysis_plan -> project_build -> language_build -> artifact_indexing -> artifact_security_analysis`.
+  target_catalog -> build_environment_analysis ->
+  target_analysis_plan -> project_build -> language_build -> artifact_indexing -> debug_symbol_indexing ->
+  artifact_security_analysis`.
 
 The configured schedule and a manual launch enter the same generated semantic DAG. Schedule cron,
 time zone, and enabled state come only from
@@ -500,37 +560,33 @@ gaps, and receipt paths. The application `status.json` contains the reverse
 command validates both directions rather than inferring success from one system alone.
 
 `wave1_review` shows intake and catalog units followed by the configured analysis jobs. Static evidence
-collection and project-build processing both start from the accepted target-analysis plan. Generic
+collection and project-build processing both start from the target-analysis plan. Generic
 language-build execution waits for accepted project-build probes while its source and WebAssembly
 lanes remain independent. Coverage and profile ingestion branch from accepted artifact indexing;
-C++ analysis waits for native receipts, Clang static analysis waits for accepted compiled scopes,
-and dependency intelligence joins accepted catalog, build, artifact, and evidence handoffs while
-also waiting for the compiled C/C++ branch when present. Cross-language CodeQL consumes its
-declared catalog, language-build, artifact, C++,
-post-build, static-evidence, tree-sitter, and change-context publications. The code-graph job then
-normalizes accepted CodeQL exports and cross-check inputs. Review prioritization and code-graph
-indexing precede security tagging; the default-enabled OWASP assessment consumes their bounded accepted
-classification/tag-cloud context, never treating it as control proof. `review_data_indexing` waits for every enabled leaf
-and audits the composed accepted view. Each evidence
+C++ analysis waits for native receipts, Clang static analysis waits for the compiled scopes,
+and dependency intelligence joins catalog, build, artifact, and evidence outputs while
+also waiting for the compiled C/C++ branch when present. The code-graph job
+normalizes the CodeQL exports and cross-check inputs. Review prioritization and code-graph
+indexing precede security tagging; the default-enabled OWASP assessment consumes their bounded
+classification/tag-cloud context, never treating it as control proof. `review_data_indexing` waits for the
+jobs that produce its evidence and audits the composed view. Each evidence
 branch has scan, normalize, and producer-owned index nodes. Its cheap manifest barrier waits for a
-truthful terminal disposition from every static branch, verifies every immutable shard, and then
-publication moves the accepted pointer. OWASP assessment waits for the static-evidence,
+truthful terminal disposition from every static branch and verifies every immutable shard; then
+publication moves the `current` link. OWASP assessment waits for the static-evidence,
 post-build, prioritization, graph and tagging branches, then precedes package assembly, hunting and
 red/blue/independent verification. It is enabled by default in assessment mode across shipped profiles; worker
 and fresh blinded reviewer inference are implemented, but live-model efficacy is not established.
 Only four narrow Python static procedures are supported despite complete pinned catalogs.
-See [OWASP operations](../../docs/operations/owasp-control-assessment.md). The direct CLI
-also selects the enabled prioritization → code graph → tagging → OWASP → indexing chain.
-Its `start`/`resume`/`plan-resume` and `--force-from` paths retain disabled-job filtering; OWASP
+See [OWASP operations](../../docs/operations/owasp-control-assessment.md). The direct CLI's
+`start`, `resume`, `plan-resume` and `--restart-from-job` also leave out disabled jobs; OWASP
 can be explicitly disabled with `jobs.job_owasp_control_assessment.settings.enabled = false`
-before freezing a run. CI/post-build branches remain Dagster additions, and third-party sync
-remains standalone; the full topologies are not identical.
+before freezing a run.
 The configured multiprocess executor allows unrelated branches to overlap;
 Grype alone waits for Syft.
 
 A producer failure is not a clean scan and not a framework failure. It becomes a durable `FAILED`,
 `BLOCKED`, `PARTIAL`, or `NOT_APPLICABLE` disposition, with bounded receipts and gaps, and can yield
-`COMPLETED_WITH_GAPS`. Hash, path, configuration, receipt, handoff, manifest, and index-integrity
+`COMPLETED_WITH_GAPS`. Hash, path, configuration, receipt, manifest, and index-integrity
 failures still fail the Dagster run.
 
 ### Inspect published review packages
@@ -538,28 +594,28 @@ failures still fail the Dagster run.
 After `wave1_review` succeeds, use the **application run id** in its Dagster tags (or the
 verification receipt). The package node `review_package_assembly__publication__publish_packages`
 records `package_directory`, `accepted_manifest_sha256`, counts, and `coverage_gap_count` in its
-application result under `runs/<application-run-id>/data/jobs/job_review_package_assembly/attempts/`.
-The directory is `runs/<application-run-id>/data/review-packages/<content-sha256>/`. Open its
+application result. The directory is `out/review_packages/<content-sha256>/` below
+`runs/<application-run-id>/jobs/job_review_package_assembly/default/current/`. Open its
 `manifest.json` for package IDs, hashes, counts, and run-wide gaps; open a listed package JSON for
 safe build command facts, function and build-action binding, source-local tags, Clang references,
 evidence provenance, and lead-specific gaps. These are review leads, not adjudicated findings.
-The terminal `document_issue_analysis__analysis__map_and_adjudicate` node records a private
-candidate ledger under `data/document-issues/<content-sha256>/ledger.json`. A source mapping is
+The `document_issue_analysis__analysis__map_and_adjudicate` node records a private
+candidate ledger, `out/document_issue_ledger/ledger.json` of `job_document_issue_analysis`. A source mapping is
 a navigation result; its empty finding and scoring lists do not mean the target is clean.
 
 To validate a package directory against the current accepted manifest before use, run from the
 repository root in the same environment as the run:
 
 ```bash
-python -c "from pathlib import Path; from appsec_review.retrieval import RetrievalCore; from appsec_review.review_packages import verify_review_packages; run='APPLICATION_RUN_ID'; core=RetrievalCore(Path('runs'),run); print(verify_review_packages(core,Path('runs')/run/'data'/'review-packages'/'CONTENT_SHA256')['counts'])"
+python -c "from pathlib import Path; from appsec_review.retrieval import RetrievalCore; from appsec_review.review_packages import verify_review_packages; run='APPLICATION_RUN_ID'; core=RetrievalCore(Path('runs'),run); print(verify_review_packages(core,(Path('runs')/run/'jobs/job_review_package_assembly/default/current/out/review_packages/CONTENT_SHA256').resolve())['counts'])"
 ```
 
 Use `appsec-review plan-resume --run-id <application-run-id> --target targets/appsec-multi-vuln`
 before a direct resume. For Dagster, launch `wave1_review` with
 `--tags '{"appsec/application_run_id":"<application-run-id>"}'` as described above. The package
-job reruns when its configuration, implementation, accepted indexing handoff, or source snapshot
-changes. Old content-addressed directories remain immutable. A new accepted manifest invalidates
-their current-use validation; inspect the newest accepted package attempt. An absent package
+job reruns when its configuration, implementation, indexing input, or source snapshot
+changes. Old attempt directories stay unchanged. A new index manifest invalidates
+their current-use validation; inspect the attempt that `current` names. An absent package
 directory or a failed package node is incomplete coverage, while the manifest's `coverage_gaps`
 enumerate producer and lead-context limits in an accepted package set.
 
@@ -578,6 +634,13 @@ python deploy/dagster/bin/lifecycle.py config
 ```
 
 ## Stepwise acceptance of wave1_review
+
+**`stepwise.py` does not start at present.** It imports `tagged_upstream_handoffs`, which the code no longer
+has, and every command, even `--help`, ends with an `ImportError`. Its commands also look for each job's
+output through `data/jobs/<job>/latest.json` and `handoff.json`, as does `verify.py --run-id`; jobs no
+longer write those files ([T-5305](../../docs/TODO.md)). The section describes the tool as it worked for the
+older run layout. To check one job of a current run, read
+`runs/<run-id>/jobs/<job>/<instance>/current/status.json` and `gaps.jsonl`.
 
 `stepwise.py` runs every `wave1_review` job as its own single-job Dagster job, one at a time,
 against one application run. Each launch goes through the webserver into the mounted code location,
@@ -740,25 +803,46 @@ limit on `appsec/pool`. The adapter assigns each node a pool from its unit id:
 | `index` | `*_index` tasks. |
 | `application` | Everything else. |
 
-Two jobs route by job before these step-name heuristics (`_JOB_STEP_POOLS` and
-`_JOB_DEFAULT_POOLS` in `orchestration/dagster/adapter.py`): every non-lifecycle unit of
-`job_code_graph_index` runs in `index`, and `job_inference_security_review` runs `lead_review`,
-`hunt_review`, and `club_verification` in `inference_teams` (effective Dagster pool limit 3 so
-`club_verification.verify_propositions` never starves `lead_review.teams`, while
-`CrossLaneTeamSemaphore` bounds actual LLM concurrency), `scoring` in `inference_score` (limit 4),
-`publication` in `lifecycle` and everything else in `application`. `job_final_publication_gate`, `job_final_report_publication`, and `job_detailed_finding_report`
-have no routing of their own and use the default `application` pool. The optional
-`job_poc_generation` (shipped disabled) has none either; by the step-name heuristics its `compile` step runs in
-`cpp_build` and every other step in `application`.
+Nine jobs route by job before these step-name heuristics (`_JOB_STEP_POOLS` and
+`_JOB_DEFAULT_POOLS` in `orchestration/dagster/adapter.py`):
 
-The checked-in configuration limits every pool except `application`, which has no configured
+| Job | Steps with their own pool | Other steps |
+| --- | --- | --- |
+| `job_inference_security_review` | `lead_review`, `hunt_review`, `club_verification`, `attack_chains`: `inference_teams`; `scoring`: `inference_score`; `publication`: `lifecycle`, but its task `compare_approved_questions`: `inference_teams` | `application` |
+| `job_independent_review_club` | `club`: `inference_teams`; `publication`: `lifecycle` | `application` |
+| `job_remediation_planning`, `job_remediation_validation` | `assess`: `inference_teams`; `acceptance`: `lifecycle` | `application` |
+| `job_dossier_publication`, `job_threat_model_report` | `acceptance`: `lifecycle` | `application` |
+| `job_threat_model_generation` | `publication`: `lifecycle` | `application` |
+| `job_review_data_indexing` | `publish`: `lifecycle` | `index` |
+| `job_code_graph_index` | none | `index` |
+
+All other jobs follow the step names. For `job_poc_generation` that puts `compile` in `cpp_build` and
+every other step in `application`.
+
+Shipped limits: `lifecycle` 1, `scanner` 6, `ci_linter` 8, `index` 4, `cpp_build` 4, `cpp_analysis` 6,
+`owasp_validator` 4, `owasp_verification` 4, `inference_teams` 2 and `inference_score` 4. The adapter raises
+`inference_teams` to 3 so that `club_verification.verify_propositions` never starves `lead_review.teams`;
+`CrossLaneTeamSemaphore` bounds the actual model calls. `application` has no configured
 limit and is bounded only by `max_concurrent`.
 
 ## Environment variables
 
 `deploy/dagster/.env` (from bootstrap; see `.env.example`) supplies Compose interpolation:
-`DAGSTER_POSTGRES_PASSWORD`, `APPSEC_RESULT_CACHE_PASSWORD`, `APPSEC_UID`/`APPSEC_GID`, `APPSEC_REVIEW_TARGET`, optionally `APPSEC_REVIEW_PROFILE` (`dev`|`prod`, default `dev`), the three
-`APPSEC_CLAUDE_*` bind paths for Linux/WSL, and optionally `ANTHROPIC_API_KEY`. `lifecycle.py start` records
+`DAGSTER_POSTGRES_PASSWORD`, `APPSEC_RESULT_CACHE_PASSWORD`, `APPSEC_UID`/`APPSEC_GID`, `APPSEC_REVIEW_TARGET`, optionally `APPSEC_REVIEW_PROFILE` (any [profile name](../../docs/operations/model-profiles.md#what-the-profiles-are), default `dev`), the three
+`APPSEC_CLAUDE_*` bind paths for Linux/WSL, and optionally `ANTHROPIC_API_KEY`. More optional keys:
+
+| Key | Effect |
+| --- | --- |
+| `APPSEC_REVIEW_SYSTEM`, `APPSEC_REVIEW_PRODUCT` | The declared system to review and the product name of its runs. |
+| `APPSEC_REVIEW_EXCLUSIONS_FILE` | Host limits and exclusions, a file under `data/`; see [job tuning](../../docs/operations/job-tuning.md#shared-timeouts). `start` and `reload` stop with exit code 3 when it is missing or lies elsewhere. |
+| `APPSEC_REVIEW_CBMC` | `true` adds `job_cbmc_analysis`. |
+| `APPSEC_REVIEW_*MEMORY`, `APPSEC_REVIEW_WSL_CACHE_LIMIT`, `APPSEC_REVIEW_CAPACITY` | Host limits; see [Native WSL review-host limits](#native-wsl-review-host-limits). |
+| `APPSEC_DAGSTER_WEB_PORT` | Port of the web page on this host (default 3000). |
+| `APPSEC_COPILOT_CONFIG_DIR` | Copilot sign-in directory of the code location. |
+| `APPSEC_MSVC_CONTEXTS_DIR` | Adds `compose.msvc.yaml`, which mounts the Docker context of the Windows engine; see [Windows scripts](../../scripts/README.md#preparing-a-windows-host). |
+| `APPSEC_XBOX_PUSH_TOKEN` | Token for the results push. Only the code location gets it. |
+
+`lifecycle.py start` records
 `APPSEC_REVIEW_DAGSTER_IMAGE`, the verified image ID, there; the optional `APPSEC_SIGNING_*` settings
 are described under [Signed image](#signed-image). Compose passes
 `ANTHROPIC_API_KEY` (empty by default) only to the code location; it is used only by models

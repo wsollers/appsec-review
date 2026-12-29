@@ -15,6 +15,7 @@ import uuid
 from typing import Any
 import xml.etree.ElementTree as ET
 
+from appsec_review import blint_report
 from appsec_review.indexing.store import accepted_handoff
 from appsec_review.jobs.artifacts import (
     ARCHIVE_MEMBERS,
@@ -633,11 +634,18 @@ def _scan_one(unit: UnitContext, artifact: Mapping[str, Any], capability: str,
                         f"{capability} scanner exited {exit_code} without producing {output_file}"
                         + (f": {detail}" if detail else "")
                     )
-            elif capability == "blint" and observation and not observation.get("analyzed"):
+            elif (capability == "blint" and observation and not observation.get("analyzed")
+                    and not observation.get("skipped_metadata")):
                 stop("blint omitted its required analysis output", action="artifact.parse")
                 # blint writes a per-binary metadata report for every binary it analyzes; none
                 # means this supported artifact was not analyzed, which is not a clean result.
                 gaps.append("blint produced no per-binary analysis report for this artifact")
+            if capability == "blint" and observation:
+                gaps.extend(
+                    f"blint hardening properties were not read for "
+                    f"{item['report'].removesuffix(blint_report.METADATA_SUFFIX)}: its "
+                    f"{item['size_bytes']}-byte report exceeds the {blint_report.MAX_METADATA_BYTES}-byte limit"
+                    for item in observation.get("skipped_metadata") or ())
             if raw.get("truncated"):
                 stop(f"{capability} scanner output bound exceeded", action="artifact.scan", expected=True)
                 gaps.append(f"{capability} scanner output was truncated")
@@ -791,6 +799,8 @@ def _validate_config(context, _result) -> None:
         raise ValueError("artifact-security scanner identities must be a table")
     memory_limit(context.config.settings.get("osv_memory"),
                  "jobs.job_artifact_security_analysis.settings.osv_memory")
+    memory_limit(context.config.settings.get("blint_memory", "4g"),
+                 "jobs.job_artifact_security_analysis.settings.blint_memory")
 
 
 def load_accepted_artifact_security_analysis(run_root: Path) -> Mapping[str, Any]:
@@ -943,6 +953,7 @@ def build_job(*, scanner_runner: ScannerRunner | None = None) -> Job:
                     effective_runner = ContainerScannerRunner(
                         unit.job.repository_root, unit.job.run_root, unit.unit_root,
                         osv_memory=str(unit.job.config.settings["osv_memory"]),
+                        blint_memory=str(unit.job.config.settings.get("blint_memory", "4g")),
                         parser_input_limit_bytes=int(unit.job.config.settings["parser_input_limit_bytes"]))
                 result = _scan_one(unit, artifact, capability, effective_runner)
                 record_gaps: list[str] = []

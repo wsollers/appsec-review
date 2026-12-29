@@ -7,7 +7,8 @@ The neighborhood is the part of a review package that is selected around the lea
   the paths' own; and ``slice`` holds the composed program slice (``review.slicing``) the view renders.
 * ``call_depth``: no correlated path. The neighborhood is selected by *location and function scope*: the
   lead's function, every sink, range and guard fact in it, the callers and callees of the function to the
-  configured call depth, and the flow and entry facts that touch those sinks. ``slice`` is null.
+  configured call depth, and the flow and entry facts that touch those sinks. ``slice`` is null. When the
+  lead's own observation reported path steps, ``tool_path`` (``review.tool_paths``) carries them, bounded.
 
 Either way the record holds the build command summary of the compilation that owns the file and the other
 observations at the same line. This module holds the pure pieces: the neighborhood record, the build summary,
@@ -27,15 +28,17 @@ from dataclasses import dataclass, field
 import re
 from typing import Any
 
+from appsec_review.indexing.compile_facts import (
+    BUILD_FACT_TYPES, NOT_RECORDED, commands_for, flag_facts, sources_of)
 from appsec_review.review.scope import AcceptedScope
 from appsec_review.review.slicing.spans import MAX_FUNCTION_LINES, text_extent
 
 NEIGHBORHOOD_RULE = "appsec-review/package-neighborhood/3"
 BUILD_RULE = "appsec-review/package-build-summary/1"
 SECTIONS = ("sinks", "ranges", "guards", "callers", "callees", "flows", "entries", "corroboration")
-# Token kinds of an ordered build command (``indexing.build_facts.classify_command``) shown as flags.
-_FLAG_KINDS = frozenset({"optimization", "debug", "language_standard", "define", "undefine", "warning",
-                         "security_flag", "flag"})
+# Token kinds of an ordered build command (``indexing.build_facts.classify_command``) shown as flags, the kinds
+# that say most about the program first: these are kept when a command has more than the bound.
+_FLAG_KINDS = ("security_flag", "language_standard", "optimization", "debug", "flag", "define", "undefine", "warning")
 MAX_BUILD_FLAGS = 48
 
 
@@ -65,41 +68,45 @@ class BuildContext:
     """Accepted ``build_provenance`` command facts indexed by the source files they compile."""
 
     def __init__(self, scope: AcceptedScope):
-        self.by_path: dict[str, list[tuple[str, Mapping[str, Any]]]] = defaultdict(list)
+        self.by_path: dict[str, list[tuple[str, str, Mapping[str, Any]]]] = defaultdict(list)
         shards = scope.select(lambda shard: shard["name"] == "precomputed" and
                               (shard.get("producer") or {}).get("query_set") == "build_provenance")
         self.available = bool(shards)
         for row in scope.store.entities(shards, kinds=("precomputed_fact",)):
             payload = row["payload"] if isinstance(row["payload"], Mapping) else {}
-            if payload.get("fact_type") != "build_action":
+            if payload.get("fact_type") not in BUILD_FACT_TYPES:
                 continue
             result = payload.get("result") if isinstance(payload.get("result"), Mapping) else {}
-            for source_input in result.get("source_inputs", ()):
-                for prefix in ("relative:", "target:"):
-                    if isinstance(source_input, str) and source_input.startswith(prefix):
-                        self.by_path[source_input[len(prefix):]].append((str(row["identity"]), result))
+            for path in sources_of(result):
+                self.by_path[path].append((str(row["identity"]), str(payload["fact_type"]), result))
 
     def summary(self, path: str | None) -> dict[str, Any] | None:
-        """The compiler, ordered flags and hardening flags of the first (by identity) action compiling ``path``."""
-        actions = sorted(self.by_path.get(str(path), ()), key=lambda item: item[0]) if path else []
+        """The compiler, ordered flags and hardening flags of the first (by identity) build fact for ``path``."""
+        found = flag_facts(self.by_path.get(str(path), ()), lambda item: item[1]) if path else []
+        actions = sorted(found, key=lambda item: item[0])
         if not actions:
             return None
-        identity, result = actions[0]
-        commands = result.get("command_facts") if isinstance(result.get("command_facts"), list) else []
-        tokens = [token for command in commands if isinstance(command, Mapping)
-                  for token in command.get("ordered_tokens", ()) if isinstance(token, Mapping)]
-        flags: list[str] = []
+        identity, fact_type, result = actions[0]
+        # An action that names no command for this file still says what the whole action used.
+        commands = commands_for(fact_type, result, (str(path),)) or commands_for(fact_type, result, sources_of(result))
+        tokens = [token for command in commands for token in command.get("ordered_tokens", ())
+                  if isinstance(token, Mapping)]
+        flags: dict[str, int] = {}
         for token in tokens:
             value = token.get("safe_value")
-            if token.get("kind") in _FLAG_KINDS and isinstance(value, str) and value not in flags:
-                flags.append(value)
+            if token.get("kind") in _FLAG_KINDS and isinstance(value, str):
+                flags.setdefault(value, _FLAG_KINDS.index(token["kind"]))
+        kept = set(sorted(flags, key=flags.__getitem__)[:MAX_BUILD_FLAGS])
+        shortened = any(command.get("omitted_tokens") for command in commands)
+        native = result.get("native_options_recorded", True)
         compiler = next((str(token["safe_value"]) for token in tokens
                          if token.get("kind") == "tool" and token.get("safe_value")), None) or result.get("tool")
         security = sorted({str(item) for item in result.get("security_flags", ()) if isinstance(item, str)})
         return {"rule": BUILD_RULE, "ref": identity, "compiler": compiler if isinstance(compiler, str) else None,
-                "flags": flags[:MAX_BUILD_FLAGS], "flags_omitted": max(0, len(flags) - MAX_BUILD_FLAGS),
+                "flags": [flag for flag in flags if flag in kept], "flags_omitted": len(flags) - len(kept),
                 "hardening": security,
-                "actions": len(actions), "complete": not result.get("gaps")}
+                "actions": len(actions), "complete": not result.get("gaps") and not shortened and bool(native),
+                **({} if native else {"native_options": NOT_RECORDED})}
 
 
 # ------------------------------------------------------------------------------------------------

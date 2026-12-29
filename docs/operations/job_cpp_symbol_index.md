@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "code intelligence"
 status: "current"
 jobs: ["job_cpp_symbol_index"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 
 # cpp_symbol_index
@@ -29,9 +29,9 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `acceptance` | `acceptance.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_cpp_symbol_index/job.py#L965) |
-| `index` | `index.scopes` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_cpp_symbol_index/job.py#L949) |
-| `load` | `load.accepted_cpp` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_cpp_symbol_index/job.py#L940) |
+| `acceptance` | `acceptance.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_cpp_symbol_index/job.py#L966) |
+| `index` | `index.scopes` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_cpp_symbol_index/job.py#L950) |
+| `load` | `load.accepted_cpp` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_cpp_symbol_index/job.py#L941) |
 
 ### Accepted input declarations
 
@@ -245,7 +245,8 @@ the executed tool is resolved in the handler, not inferred from that table.
    definition. Map zero-based UTF-16 positions to half-open byte spans in the same bytes whose
    accepted hash was verified, preserving CRLF and non-ASCII text. Reject out-of-range, reversed,
    mid-surrogate and clangd packed-position overflow coordinates with a source-location gap;
-   they are not external symbols. An absent end remains a point, not a whole-file span.
+   they are not external symbols. On a line with invalid UTF-8, positions resolve only up to the first
+   invalid byte; later ones are gaps. An absent end remains a point, not a whole-file span.
    Count external-only
    symbols separately; admit symbols `first_party` first under `max_symbols_per_scope` using the
    frozen disposition table (`config/first_party.py`), recording `symbols_by_disposition` and

@@ -29,7 +29,7 @@ from appsec_review.review.claims import normalize_cwe
 from appsec_review.review.identity import sha256_hex
 from appsec_review.review.models import ClaimState
 from appsec_review.review.scoring.cwe_impact import ImpactCatalog
-from appsec_review.review.scoring.factors import FACTORS_VERSION, FactorId, ImpactClassExtractor
+from appsec_review.review.scoring.factors import FACTORS_VERSION, SCALES, FactorId, FactorSet, ImpactClassExtractor
 from appsec_review.review.scoring.interface import (
     INTERFACE_VERSION, SCOREABLE_STATES, DimensionScore, ScoreProviderResult, ScoreRequest, SeverityAssessment,
     ValidationResult, input_fingerprint, score_identity,
@@ -50,17 +50,43 @@ class ApplicationRiskMatrixV3Provider:
     implementation_version = IMPLEMENTATION_VERSION
 
     def __init__(self, cwe_impact_overrides: Mapping[str, Any] | None = None,
-                 model: RiskModel = DEFAULT_RISK_MODEL, catalog: ImpactCatalog | None = None) -> None:
+                 model: RiskModel = DEFAULT_RISK_MODEL, catalog: ImpactCatalog | None = None, *,
+                 assume_real: bool = False) -> None:
         if not isinstance(model, RiskModel):
             raise TypeError("application_risk_matrix/3 needs a RiskModel")
+        if not isinstance(assume_real, bool):
+            raise TypeError("assume_real must be a bool")
         self._impact = ImpactClassExtractor(cwe_impact_overrides, catalog)
         self.model = model
+        self.assume_real = assume_real
         self.consumed_factors: frozenset[FactorId] = model.consumed_factors
         # The derivation rule, the overrides and the pinned catalog's snapshot identity enter the
         # configuration hash, so a new catalog, rule or override gives new score ids.
-        self.provider_config_sha256 = sha256_hex({
+        cfg_doc: dict[str, Any] = {
             "factors": FACTORS_VERSION, "impact_class": self._impact.identity(), "model": model.document(),
-        })
+        }
+        if assume_real:
+            cfg_doc["assume_real"] = True
+        self.provider_config_sha256 = sha256_hex(cfg_doc)
+
+    def _assumed_real_exploitability(self, factors: FactorSet, *, kev_raised: bool) -> tuple[str, int]:
+        """Evaluate exploitability assuming the claimed vulnerability holds (confirmation separated)."""
+        total = 0
+        for factor in sorted(self.model.exploitability.factors, key=lambda item: item.value):
+            table = self.model.exploitability.points[factor.value]
+            present = factors.get(factor)
+            if factor is FactorId.VERIFICATION:
+                total += table["confirmed"]
+            elif present is not None:
+                total += table[present.value]
+            elif factor is FactorId.ATTACKER_CONTROL and "direct_unclassified" in table:
+                total += table["direct_unclassified"]
+            else:
+                total += table[SCALES[factor][0]]
+        classified = self.model.exploitability.classify(total)
+        if kev_raised and classified != RATINGS[-1]:
+            classified = RATINGS[RATINGS.index(classified) + 1]
+        return classified, total
 
     @property
     def cwe_impact_overrides(self) -> Mapping[str, Any]:
@@ -137,10 +163,28 @@ class ApplicationRiskMatrixV3Provider:
         severity_floor = matrix[impact.value][floor_rating] if impact is not None else None
         severity_ceiling = matrix[impact.value][ceiling_rating] if impact is not None else None
         band = severity_floor if severity_floor == severity_ceiling else None
+        effective_exploitability = rating
+        if self.assume_real and impact is not None:
+            assumed_rating, _ = self._assumed_real_exploitability(factors, kev_raised=kev_raised)
+            effective_exploitability = assumed_rating
+            band = matrix[impact.value][assumed_rating]
+            severity_floor = band if severity_floor is None else (
+                band if BANDS.index(severity_floor) > BANDS.index(band) else severity_floor
+            )
+            severity_ceiling = band if severity_ceiling is None else (
+                band if BANDS.index(severity_ceiling) < BANDS.index(band) else severity_ceiling
+            )
+            if rating is None or request.claim_state is not ClaimState.CONFIRMED:
+                assumptions.append(
+                    "assume_real: technical_severity rates the claimed vulnerability assuming its required "
+                    "predicates hold; confirmation/refutation is tracked separately"
+                )
         if impact is None:
             assessment = SeverityAssessment("unrated", None, None, tuple(sorted({"impact_class", *interval.unresolved})))
         elif band is None:
             assessment = SeverityAssessment("unrated", severity_floor, severity_ceiling, interval.unresolved)
+        elif self.assume_real:
+            assessment = SeverityAssessment("complete" if interval.complete else "bounded", band, severity_ceiling, ())
         else:
             assessment = SeverityAssessment("complete" if interval.complete else "bounded", severity_floor,
                                             severity_ceiling)
@@ -165,8 +209,10 @@ class ApplicationRiskMatrixV3Provider:
         reasons["remediation_priority"] = NO_PRIORITY_POLICY
         native: dict[str, Any] = {
             "matrix": IMPLEMENTATION_VERSION, "factors": FACTORS_VERSION,
-            "axes": {"impact_class": impact.value if impact is not None else None, "exploitability": rating},
-            "cell": [impact.value, rating] if impact is not None and rating is not None else None,
+            "axes": {"impact_class": impact.value if impact is not None else None,
+                     "exploitability": effective_exploitability},
+            "cell": ([impact.value, effective_exploitability]
+                     if impact is not None and effective_exploitability is not None else None),
             "band": band,
             "severity_interval": assessment.record(),
             "exploitability": {"rating": rating, "points": interval.known_points if interval.complete else None,

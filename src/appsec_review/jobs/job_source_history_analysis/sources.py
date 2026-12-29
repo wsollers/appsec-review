@@ -130,8 +130,7 @@ def _resolve_ref(git_dir: Path, ref: str, object_format: str) -> str | None:
 def resolve_git_source(target_root: Path) -> GitSource:
     git_dir, how = locate_git_dir(target_root)
     if git_dir is None:
-        decision = "SKIPPED_NA" if how == "no_git_metadata" else "GAP"
-        return GitSource(decision, how)
+        return GitSource("GAP", how)
     root = target_root.resolve(strict=True)
     relative = git_dir.relative_to(root).as_posix()
     observations: list[str] = []

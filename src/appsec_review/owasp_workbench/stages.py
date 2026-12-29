@@ -7,6 +7,7 @@ from enum import StrEnum
 from typing import Any
 
 from appsec_review.config.owasp import OwaspSettings
+from .observations import NOT_APPLICABLE, NOT_APPLICABLE_RULE
 from .standards import digest
 
 
@@ -14,7 +15,7 @@ STAGE_SCHEMA = "appsec-review/owasp-review-stage/1"
 REBINDABLE_FIELDS = frozenset({
     "publication", "retrieval_manifest", "package_id", "evidence_id", "evidence_ids", "guidance", "guidance_by_role",
 })
-_REQUIRED_CITATIONS = {"satisfied": "supporting", "not_satisfied": "contradictory"}
+_REQUIRED_CITATIONS = {"satisfied": "supporting", "not_satisfied": "contradictory", NOT_APPLICABLE: "supporting"}
 CONCLUSION_CITATION_RULE = (
     "Copy complete typed references only from the evidence assessed for this obligation. "
     + " ".join(f"{outcome} requires a non-empty {field} array." for outcome, field in _REQUIRED_CITATIONS.items())
@@ -42,7 +43,7 @@ _PRODUCTS = {
         "requests": [{"source_identity": "an allowed expansion identity", "locator": None}],
     },
     Stage.ASSESS: {"assessments": {"<row_id>": {"<supported obligation_id>": {
-        "outcome": "satisfied|not_satisfied|cannot_verify", "basis": "One observable fact or specific evidence gap.",
+        "outcome": "satisfied|not_satisfied|not_applicable|cannot_verify", "basis": "One observable fact or specific evidence gap.",
         "evidence_ids": ["ID of a supplied or gathered record for this row"]}}}},
 }
 
@@ -75,6 +76,9 @@ def stage_contract(stage: Stage, expected: Mapping[str, list[str]], settings: Ow
     if stage is Stage.ASSESS:
         contract["citation_rule"] = ("Use only evidence_ids for this row in the gather_evidence work product. "
                                      "A decisive assessment needs evidence. Missing evidence is cannot_verify.")
+        contract["last_round"] = ("No more source can be asked for. Judge every obligation from the evidence gathered, "
+                                  "and use cannot_verify only where that evidence does not decide the question.")
+        contract["not_applicable"] = NOT_APPLICABLE_RULE
     return contract
 
 
@@ -100,6 +104,32 @@ class StagedReview:
     products: list[dict[str, Any]] = field(default_factory=list)
     references: dict[str, dict[str, Any]] = field(default_factory=dict)
     assessments: dict[str, Any] = field(default_factory=dict)
+    held: dict[str, Any] | None = None  # The assessment that named readable source as missing.
+
+    @property
+    def rereading(self) -> bool:
+        """Whether the assessment after the second reading is still to come."""
+        return self.held is not None and self.stage is not Stage.CONCLUDE
+
+    def assessed(self) -> dict[str, Any]:
+        """The accepted assessment in the shape of a final answer."""
+        return {"results": [{"row_id": rid, "obligations": [
+            {"obligation_id": oid, "outcome": item["outcome"], "rationale": item["basis"],
+             "evidence_requests": [], "limitations": []} for oid, item in row.items()]}
+            for rid, row in self.assessments.items()]}
+
+    def read_again(self) -> None:
+        """Hold the accepted assessment back for one more batch of reads and one more assessment."""
+        if self.stage is not Stage.CONCLUDE or self.held is not None:
+            raise ValueError("OWASP evidence can be gathered again only once, after an accepted assessment")
+        self.held = self.assessments
+        self.stage = Stage.GATHER
+
+    def keep_held(self) -> None:
+        if not self.rereading:
+            raise ValueError("OWASP review holds no assessment back")
+        self.assessments = self.held
+        self.stage = Stage.CONCLUDE
 
     def validate(self, proposal: Mapping[str, Any], settings: OwaspSettings) -> None:
         fields = _PRODUCTS[self.stage]
@@ -129,7 +159,7 @@ class StagedReview:
                         or any(not isinstance(i, str) or i not in self.references[rid] for i in ids)
                         or len(set(ids)) != len(ids)):
                     raise ValueError("OWASP assessment must name gathered evidence IDs for this row")
-                if item["outcome"] not in ("satisfied", "not_satisfied", "cannot_verify") or (
+                if item["outcome"] not in (*_REQUIRED_CITATIONS, "cannot_verify") or (
                         item["outcome"] != "cannot_verify" and not ids):
                     raise ValueError("OWASP decisive assessment requires gathered evidence")
 
@@ -168,7 +198,8 @@ class StagedReview:
                 ref = answer.get("reference")
                 if ref and ref["component_id"] == row["component"]["component_id"] and ref["source_identity"] in allowed:
                     refs[answer["evidence_id"]] = ref
-            self.references[row["row_id"]] = refs
+            # A second reading adds to what the row already had.
+            self.references[row["row_id"]] = {**self.references.get(row["row_id"], {}), **refs}
         self.products.append({"schema": STAGE_SCHEMA, "action": self.stage.value,
                               "evidence_ids": {rid: list(refs) for rid, refs in self.references.items()},
                               "reads": reads})

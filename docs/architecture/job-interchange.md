@@ -4,7 +4,7 @@ kind: "architecture"
 subsystem: "runtime interchange"
 status: "current"
 jobs: []
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # Job interchange and native-result provenance
 
@@ -34,6 +34,7 @@ runs/<run_id>/
       <task>/<step>/                # Internal step execution scratch/logs/forensics
       out/<artifact_name>/          # Published files, shards, SQLite DBs, or directory clumps
       status.json                   # <16 KB summary (appsec-review/instance-status/1): terminal_status, timings, counts, gaps_file
+      .finish-started               # Empty; present once a finish began, so a repeat can rewrite sealed leftovers
       gaps.jsonl                    # Streaming appsec-review/producer-gap/1 records (O(1) memory, unbounded count)
     current -> attempt_<NNNN>       # Atomic symlink flipped ONLY when the instance completes cleanly
 ```
@@ -56,14 +57,16 @@ runs/<run_id>/
 | `status.json` (`appsec-review/instance-status/1`) field | Meaning |
 | --- | --- |
 | `schema` | Always `appsec-review/instance-status/1` |
-| `run_id`, `job_id`, `instance`, `attempt` | Exact attempt identity (`attempt_<NNNN>`) |
+| `run_id`, `job_id`, `instance`, `attempt_id` | Exact attempt identity (`attempt_<NNNN>`) |
 | `terminal_status` | Closed `interchange.ProducerStatus` value (`SUCCEEDED`, `COMPLETED_WITH_GAPS`, `NOT_APPLICABLE`, `FAILED`, etc.) |
 | `started_at`, `completed_at`, `duration_ms` | Attempt wall-clock window and measured milliseconds |
-| `counts` | Bounded scalar summary counts (`dict[str, int]`, <= 64 keys) |
-| `artifact_counts` | Published item count per declared `Artifact.name` under `out/<artifact_name>/` (`1` for a non-empty `kind="dir"` clump) |
+| `counts` | Scalar summary counts (`dict[str, int]`), shortened only when the document would pass 16 KB |
+| `published_artifacts` | Kind and item count per published `Artifact.name` under `out/<artifact_name>/` |
 | `gap_count`, `retryable_gap_count`, `retry_required` | Exact counts accumulated while streaming `gaps.jsonl`; `retry_required` drives retry/resume policy |
-| `gaps_file` | `"gaps.jsonl"` when `gap_count > 0`, else `null` |
-| `source_fingerprint`, `development_tainted` | Target source fingerprint and `-dev` override taint marker |
+| `gaps_file` | Always `"gaps.jsonl"` |
+| `source_fingerprint` | Target source fingerprint, or `none` for a job that does not read the checkout |
+| `job_config_sha256`, `resolved_config_sha256` | Hash of the job's own settings and of the whole resolved configuration |
+| `error` | Present only when the attempt recorded one |
 
 ## The control layer beneath the envelope
 
@@ -74,13 +77,23 @@ producer gap accounting ([`interchange.py`](../../src/appsec_review/interchange.
 
 | Record | Schema id | Where | Contract |
 | --- | --- | --- | --- |
-| Run metadata | `appsec-review/run-metadata/1` | `runs/<run_id>/run.json` | Target snapshot/git SHA, `resolved_config_sha256`, `config_manifest_sha256`, pinned image digests |
+| Run metadata | `appsec-review/run-metadata/1` | `runs/<run_id>/run.json` | Target root, source fingerprint and git SHA (`null` without a commit), `resolved_config_sha256`, profile, pinned image digests |
 | Attempt claim | `appsec-review/attempt-claim/2` | `attempt_<NNNN>/claim.json` | Binds `resolved_config_sha256`, `job_config_sha256`, `source_fingerprint`, `input_identity`, and `upstream_attempts` (`{job_id: {instance: attempt_<NNNN>}}`) |
-| Task receipt | `appsec-review/task-receipt/1` | `attempt_<NNNN>/steps/<step>/tasks/<task>/status.json` | Closed keys; `status` in `RUNNING`/`SUCCEEDED`/`FAILED`/`SKIPPED`; binds `result_sha256` and `duration_ms` |
-| Attempt result | `appsec-review/job-result/1` | `attempt_<NNNN>/result.json` | Aggregated unit execution receipts (`units`) and bounded control outputs |
+| Task receipt | `appsec-review/task-receipt/1` | `attempt_<NNNN>/<task>/<step>/status.json` | Closed keys; `status` in `RUNNING`/`SUCCEEDED`/`FAILED`/`SKIPPED`; binds `result_sha256` and `duration_ms` |
+| Attempt result | `appsec-review/job-result/1` | `attempt_<NNNN>/result.json` | Aggregated unit execution receipts (`units`) and bounded control outputs; for units the job names in `internal_units`, a reference to their own `result.json` instead of the rows |
 | Instance status | `appsec-review/instance-status/1` | `attempt_<NNNN>/status.json` | Hard-bounded `<16 KB` summary written and `fsync`ed before flipping `current` |
 | Producer status | `interchange.ProducerStatus` | `status.json` `terminal_status` and unit control outputs | **Closed** vocabulary (`SUCCEEDED`, `COMPLETED_WITH_GAPS`, `NOT_APPLICABLE`, `SKIPPED_NA`, `SKIPPED_POLICY`, `FAILED`, `GAP`, `BLOCKED_BY_COMPILE`, `INVALID_COMPILE_DATABASE`, etc.) |
 | Producer gap | `appsec-review/producer-gap/1` | `attempt_<NNNN>/gaps.jsonl` | One JSON line per gap (`GapStreamWriter`), `O(1)` memory, unbounded record count |
+
+A job whose units exchange large rows names those units in `Job.internal_units` (today only
+`job_owasp_control_assessment`). In the attempt result such a unit keeps its `terminal_status` and
+top-level counts, `unit_result` (`appsec-review/unit-result-reference/1`: `path`, `sha256`,
+`size_bytes` of the unit's `result.json`) and `references`, the run's files that its rows name.
+[`runtime/unit_results.py`](../../src/appsec_review/runtime/unit_results.py) writes and resolves these:
+a reader that needs the rows calls `unit_output`, which checks the digest and also accepts an older
+attempt with the rows inline. Building the accepted handoff refuses a missing or changed unit file.
+The acceptance audits check the path-and-hash references in those rows too, and report a missing or
+changed unit file.
 
 Consumers read upstream outputs exclusively through [`JobContext`](../../src/appsec_review/runtime/job.py)
 helpers (`inputs`, `require_inputs`, `read_json_inputs`, `read_first_json`, `iter_jsonl_inputs`,
@@ -124,8 +137,9 @@ The immutable directory runtime retires `runtime/{handoff,equivalence,datasets,c
   `upstream_attempts`) records the exact `attempt_<NNNN>` target of every consumed producer's
   `current` symlink at dispatch. Any upstream rerun that flips `current` to `attempt_0002`
   deterministically invalidates downstream reuse without re-hashing gigabytes of directory clumps.
-- **Contract serialization** uses `Job.contract_dict()` (`appsec-review/job-contract/2`), derived
-  directly from Python `Artifact` objects in [`jobs/artifacts.py`](../../src/appsec_review/jobs/artifacts.py).
+- **Contract serialization** (`appsec-review/job-contract/2`) is written by
+  [`scripts/documentation.py`](../../scripts/documentation.py) directly from the registered `Job`
+  objects and the Python `Artifact` objects in [`jobs/artifacts.py`](../../src/appsec_review/jobs/artifacts.py).
   See [job input contracts](job-input-contracts.md).
 
 ## Native result and common observation

@@ -2766,7 +2766,7 @@
      "hop_count": 3,
      "rank": 0,
      "sanitizers": [],
-     "selection": "shortest-k",
+     "selection": "distinct-routes-shortest-k",
      "sink": {
       "cwe_family": "CWE-502",
       "sink_class": "deserialization",
@@ -2986,7 +2986,7 @@
        }
       }
      ],
-     "selection": "shortest-k",
+     "selection": "distinct-routes-shortest-k",
      "sink": {
       "cwe_family": "CWE-22",
       "sink_class": "path_access",
@@ -3208,7 +3208,7 @@
      "hop_count": 3,
      "rank": 0,
      "sanitizers": [],
-     "selection": "shortest-k",
+     "selection": "distinct-routes-shortest-k",
      "sink": {
       "cwe_family": "CWE-78",
       "sink_class": "command_execution",
@@ -3408,7 +3408,7 @@
      "hop_count": 3,
      "rank": 0,
      "sanitizers": [],
-     "selection": "shortest-k",
+     "selection": "distinct-routes-shortest-k",
      "sink": {
       "cwe_family": "CWE-470",
       "sink_class": "unsafe_reflection",
@@ -3608,7 +3608,7 @@
      "hop_count": 2,
      "rank": 0,
      "sanitizers": [],
-     "selection": "shortest-k",
+     "selection": "distinct-routes-shortest-k",
      "sink": {
       "cwe_family": "CWE-78",
       "sink_class": "command_execution",
@@ -3786,7 +3786,7 @@
      "hop_count": 3,
      "rank": 0,
      "sanitizers": [],
-     "selection": "shortest-k",
+     "selection": "distinct-routes-shortest-k",
      "sink": {
       "cwe_family": "CWE-22",
       "sink_class": "path_access",
@@ -3987,7 +3987,7 @@
      "hop_count": 3,
      "rank": 0,
      "sanitizers": [],
-     "selection": "shortest-k",
+     "selection": "distinct-routes-shortest-k",
      "sink": {
       "cwe_family": "CWE-78",
       "sink_class": "command_execution",
@@ -4187,7 +4187,7 @@
      "hop_count": 3,
      "rank": 0,
      "sanitizers": [],
-     "selection": "shortest-k",
+     "selection": "distinct-routes-shortest-k",
      "sink": {
       "cwe_family": "CWE-918",
       "sink_class": "server_side_request",
@@ -4387,7 +4387,7 @@
      "hop_count": 5,
      "rank": 0,
      "sanitizers": [],
-     "selection": "shortest-k",
+     "selection": "distinct-routes-shortest-k",
      "sink": {
       "cwe_family": "CWE-89",
       "sink_class": "sql_query",
@@ -4631,7 +4631,7 @@
      "hop_count": 5,
      "rank": 0,
      "sanitizers": [],
-     "selection": "shortest-k",
+     "selection": "distinct-routes-shortest-k",
      "sink": {
       "cwe_family": "CWE-89",
       "sink_class": "sql_query",

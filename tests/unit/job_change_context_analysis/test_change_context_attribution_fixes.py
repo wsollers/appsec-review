@@ -62,9 +62,9 @@ def test_toml_history_and_change_context_bounds_and_cpp_test_patterns() -> None:
     history_cfg = cfg.job("job_source_history_analysis").settings
     change_cfg = cfg.job("job_change_context_analysis").settings
 
-    assert history_cfg["blame_max_files"] == 50_000
+    assert history_cfg["blame_max_files"] == 250_000
     assert history_cfg["ranking_top_n"] == 200
-    assert history_cfg["line_history"]["max_files"] == 50_000
+    assert history_cfg["line_history"]["max_files"] == 250_000
     assert change_cfg["ownership"]["line_attribution_max_files"] == 20_000
 
     settings = default_settings()

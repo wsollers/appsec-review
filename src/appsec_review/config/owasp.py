@@ -1,7 +1,7 @@
 """Closed execution and budget settings for the OWASP lane."""
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from enum import StrEnum
 from typing import Any, Mapping
 
@@ -17,6 +17,56 @@ class AssessmentMode(StrEnum):
 class ReviewFlow(StrEnum):
     STAGED = "staged"
     DIRECT = "direct"
+
+
+class GroupEffort(StrEnum):
+    FULL = "full"
+    SAMPLE = "sample"
+    MODEL = "model"
+    OFF = "off"
+
+
+@dataclass(frozen=True, slots=True)
+class ControlGroups:
+    """Controls by the worst result a failure could have, and how each group is assessed; unlisted ones are high."""
+
+    low: tuple[str, ...] = ()
+    medium: tuple[str, ...] = ()
+    low_effort: GroupEffort = GroupEffort.FULL
+    medium_effort: GroupEffort = GroupEffort.FULL
+    high_effort: GroupEffort = GroupEffort.FULL
+    sample_share: float = 0.1
+    model_profile: str = ""
+
+    def group(self, control: str) -> str:
+        return "low" if control in self.low else "medium" if control in self.medium else "high"
+
+    def effort(self, control: str) -> GroupEffort:
+        return getattr(self, f"{self.group(control)}_effort")
+
+    @classmethod
+    def parse(cls, value: object, models: Mapping[str, Any]) -> "ControlGroups":
+        names = {item.name for item in fields(cls)}
+        if not isinstance(value, Mapping) or set(value) - names:
+            raise ValueError(f"OWASP control_groups must be a table with only {sorted(names)}")
+        value = {item.name: item.default for item in fields(cls)} | dict(value)
+        for name in ("low", "medium"):
+            if (not isinstance(value[name], (list, tuple))
+                    or not all(isinstance(item, str) and item.strip() for item in value[name])):
+                raise ValueError(f"OWASP control_groups.{name} must be a list of control ids")
+            value[name] = tuple(value[name])
+        if len({*value["low"], *value["medium"]}) != len(value["low"]) + len(value["medium"]):
+            raise ValueError("OWASP control_groups must name each control once")
+        for name in ("low_effort", "medium_effort", "high_effort"):
+            value[name] = GroupEffort(value[name])
+        share, profile = value["sample_share"], value["model_profile"]
+        if type(share) not in (int, float) or not 0 <= share <= 1:
+            raise ValueError("OWASP control_groups.sample_share must be a number between 0 and 1")
+        if not isinstance(profile, str) or profile and profile not in models:
+            raise ValueError("OWASP control_groups.model_profile must be empty or name a configured models profile")
+        if not profile and GroupEffort.MODEL in {value["low_effort"], value["medium_effort"], value["high_effort"]}:
+            raise ValueError("OWASP control_groups.model_profile is required when a group's effort is model")
+        return cls(**{**value, "sample_share": float(share)})
 
 
 @dataclass(frozen=True, slots=True)
@@ -48,6 +98,13 @@ class OwaspSettings:
     # workbench selects subjects only from first_party sources. Empty (the default) keeps every file first-party.
     source_dispositions: SourceDispositions = field(default_factory=SourceDispositions)
     review_flow: ReviewFlow = ReviewFlow.STAGED
+    # Rounds of the direct flow's assessor. Its requests name this limit, and the last one accepts only verdicts.
+    max_assessor_rounds: int = 2
+    # Verdicts are always reviewed; this is the share of the assessor's cannot_verify answers reviewed too.
+    cannot_verify_review_share: float = 0.0
+    # The models profile that first says which questions have nothing to look at; empty asks the assessor everything.
+    first_pass_profile: str = ""
+    control_groups: ControlGroups = field(default_factory=ControlGroups)
 
 
 def parse_settings(value: Mapping[str, Any], *, turn_limits: TurnLimitSettings | None = None) -> OwaspSettings:
@@ -74,6 +131,10 @@ def parse_settings(value: Mapping[str, Any], *, turn_limits: TurnLimitSettings |
         "max_discovery_bytes": 8_388_608,
         "max_tag_records": 20_000,
         "source_dispositions": None,
+        "max_assessor_rounds": 2,
+        "cannot_verify_review_share": 0.0,
+        "first_pass_profile": "",
+        "control_groups": {},
     }
     if not required <= set(value) or set(value) - required - optional.keys():
         raise ValueError(f"OWASP settings missing={sorted(required - set(value))}, "
@@ -90,11 +151,15 @@ def parse_settings(value: Mapping[str, Any], *, turn_limits: TurnLimitSettings |
     profile = value["reviewer_profile"]
     if not isinstance(models, Mapping) or not isinstance(profile, str) or profile not in models:
         raise ValueError("OWASP reviewer_profile must name a configured models profile")
+    first_pass = value["first_pass_profile"]
+    if not isinstance(first_pass, str) or first_pass and first_pass not in models:
+        raise ValueError("OWASP first_pass_profile must be empty or name a configured models profile")
+    groups = ControlGroups.parse(value["control_groups"], models)
     # Unselected profiles remain visible to the repository's model preflight.
-    for model in (value["model"], models[profile]):
-        fields = {"enabled", "provider", "model", "reasoning", "max_input_tokens", "max_output_tokens",
+    for model in (value["model"], *(models[name] for name in (profile, first_pass, groups.model_profile) if name)):
+        expected = {"enabled", "provider", "model", "reasoning", "max_input_tokens", "max_output_tokens",
                   "timeout_seconds", "retries"}
-        if not isinstance(model, Mapping) or set(model) != fields:
+        if not isinstance(model, Mapping) or set(model) != expected:
             raise ValueError("OWASP selected model profile is incomplete or has unknown settings")
         if type(model["enabled"]) is not bool:
             raise ValueError("OWASP model enabled must be Boolean")
@@ -110,6 +175,7 @@ def parse_settings(value: Mapping[str, Any], *, turn_limits: TurnLimitSettings |
     bounds = {
         "max_evidence_per_component": 1000, "max_source_lines": 2000,
         "max_subjects_per_control": 256, "max_batches": 100000, "max_turns": 16, "max_queries": 100,
+        "max_assessor_rounds": 16,
         "min_requests_per_turn": 100, "max_requests_per_turn": 100,
         "max_text_chars": 65_536, "max_list_items": 256, "max_citations": 128, "max_hypotheses": 64,
         "max_obligations_per_batch": 512,
@@ -121,6 +187,9 @@ def parse_settings(value: Mapping[str, Any], *, turn_limits: TurnLimitSettings |
     for key, maximum in bounds.items():
         if type(value[key]) is not int or not 1 <= value[key] <= maximum:
             raise ValueError(f"OWASP {key} must be between 1 and {maximum}")
+    share = value["cannot_verify_review_share"]
+    if type(share) not in (int, float) or not 0 <= share <= 1:
+        raise ValueError("OWASP cannot_verify_review_share must be a number between 0 and 1")
     if value["min_requests_per_turn"] > value["max_requests_per_turn"]:
         raise ValueError("OWASP min_requests_per_turn cannot exceed max_requests_per_turn")
     if value["enabled"] and mode is AssessmentMode.ASSESSMENT and flow is ReviewFlow.STAGED and value["max_turns"] < 4:
@@ -134,10 +203,12 @@ def parse_settings(value: Mapping[str, Any], *, turn_limits: TurnLimitSettings |
         "max_batches", "max_turns", "max_queries", "min_requests_per_turn", "max_requests_per_turn",
         "max_text_chars", "max_list_items", "max_citations", "max_hypotheses",
         "max_obligations_per_batch", "max_obligations_per_part", "high_reasoning_tokens_per_subject", "standard_tokens_per_subject",
-        "max_discovery_files", "max_discovery_bytes", "max_tag_records")}, source_dispositions=dispositions,
-        review_flow=flow)
+        "max_discovery_files", "max_discovery_bytes", "max_tag_records", "max_assessor_rounds")},
+        source_dispositions=dispositions, review_flow=flow, cannot_verify_review_share=float(share),
+        first_pass_profile=first_pass, control_groups=groups)
 
 
 def parse_resolved_settings(value: Mapping[str, Any], *, turn_limits: TurnLimitSettings | None = None) -> OwaspSettings:
-    """New runs pin the flow during loading. Only an older resolved job lacks it."""
-    return parse_settings({"review_flow": ReviewFlow.DIRECT.value, **value}, turn_limits=turn_limits)
+    """New runs pin these during loading. Only an older resolved job lacks them, and it ran as said here."""
+    return parse_settings({"review_flow": ReviewFlow.DIRECT.value, "max_assessor_rounds": 16,
+                           "cannot_verify_review_share": 1.0, **value}, turn_limits=turn_limits)

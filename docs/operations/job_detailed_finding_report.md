@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "reporting and metrics"
 status: "current"
 jobs: ["job_detailed_finding_report"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 
 # detailed_finding_report
@@ -22,10 +22,6 @@ live target tree or upgrading assurance.
 After the defects, Markdown, HTML and PDF list the issues that weren't examined further, from the certified
 [`review_scope`](../architecture/filtered-issue-stream.md#what-the-reports-show). The JSON doesn't have them.
 
-With the [Lean coverage index](job_lean_coverage_indexing.md) switched on, the job also writes
-`lean-coverage.json` with what the index has on the functions of each reported defect. This file is
-not part of the report or of any export.
-
 <!-- generated:begin job=job_detailed_finding_report -->
 <!-- generated from: appsec-review.toml, containers/catalog.toml, pipeline/guidance/registry.json, tests/job-test-map.json, src/appsec_review/runtime/registry.py, src/appsec_review/runtime/contracts.py, src/appsec_review/runtime/artifacts.py, src/appsec_review/jobs/artifacts.py, src/appsec_review/guidance/workers.py, src/appsec_review/mcp/schema.py, src/appsec_review/orchestration/topology.py, src/appsec_review/orchestration/dagster/adapter.py by scripts/generate-docs.py; do not edit -->
 ## Declared job contract
@@ -39,11 +35,11 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `acceptance` | `acceptance.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_detailed_finding_report/job.py#L1414) |
-| `load` | `load.accepted_inputs` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_detailed_finding_report/job.py#L1123) |
-| `report` | `report.assemble` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_detailed_finding_report/job.py#L1184) |
-| `report` | `report.render` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_detailed_finding_report/job.py#L1284) |
-| `report` | `report.render_pdf` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_detailed_finding_report/job.py#L1346) |
+| `acceptance` | `acceptance.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_detailed_finding_report/job.py#L1403) |
+| `load` | `load.accepted_inputs` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_detailed_finding_report/job.py#L1112) |
+| `report` | `report.assemble` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_detailed_finding_report/job.py#L1173) |
+| `report` | `report.render` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_detailed_finding_report/job.py#L1272) |
+| `report` | `report.render_pdf` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_detailed_finding_report/job.py#L1335) |
 
 ### Accepted input declarations
 
@@ -53,18 +49,12 @@ Declarations describe possible work, not successful execution or consumed eviden
 | `job_code_graph_index` | `code_graph_summary` | `appsec-review/code-graph-index/1` | current_out | required | reject |
 | `job_code_graph_index` | `alternate_cpg` | `appsec-review/alternate-cpg/1` | current_out | optional | gap |
 | `job_language_build` | `language_build_receipts` | `appsec-review/language-build-handoff/2` | current_out | required | reject |
-| `job_lean_round_record` | `lean_run_record` | `appsec-review/lean-run-record/1` | current_out | optional | gap |
-| `job_lean_round_record` | `lean_round_bundle` | `appsec-review/lean-round-bundle/1` | current_out | optional | gap |
-| `job_lean_claim_intake` | `lean_claim_intake` | `appsec-review/lean-claim-intake/1` | current_out | required | reject |
-| `job_lean_coverage_indexing` | `lean_coverage_index` | `appsec-review/artifact-file/1` | current_out | optional | gap |
-| `job_lean_coverage_indexing` | `lean_coverage_manifest` | `appsec-review/lean-coverage-index/1` | current_out | optional | gap |
 
 ### Published dataset declarations
 
 | Dataset | Step | Schema | Stage | Indexes | MCP route |
 | --- | --- | --- | --- | --- | --- |
 | `detailed_finding_reports` | `acceptance` | `appsec-review/detailed-finding-report/1` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
-| `lean_coverage` | `acceptance` | `appsec-review/lean-coverage-report/1` | artifact_only | Not indexed | Undeclared ([T-147](../TODO.md)) |
 
 Protected and artifact-only routes expose sanitized metadata, not payload access.
 
@@ -79,13 +69,13 @@ No job-level model declaration; absence of a task binding remains [T-147](../TOD
 | acceptance | None declared |
 | integration | None declared |
 | live | None declared |
-| unit | `tests/unit/job_detailed_finding_report/test_contract_and_settings.py`<br>`tests/unit/job_detailed_finding_report/test_detailed_finding_report.py`<br>`tests/unit/job_detailed_finding_report/test_lean_decisions.py`<br>`tests/unit/lean_determination/test_decision_report.py`<br>`tests/unit/lean_determination/test_determination_times.py`<br>`tests/unit/lean_determination/test_library_advisories.py`<br>`tests/unit/lean_determination/test_nothing_judged.py` |
+| unit | `tests/unit/job_detailed_finding_report/test_contract_and_settings.py`<br>`tests/unit/job_detailed_finding_report/test_detailed_finding_report.py` |
 
 ### Dagster placement
 
 Dispatch: `review_graph`. Review graph member: **true**. Enabled graph member: **true**.
 
-Declared predecessors: `job_final_publication_gate`, `job_lean_coverage_indexing`.
+Declared predecessors: `job_final_publication_gate`.
 
 ### Declared dataflow
 
@@ -112,39 +102,10 @@ flowchart LR
   input_schema3["appsec-review/language-build-handoff/2"]
   producer3 --> input3 --> job
   input3 -. schema .-> input_schema3
-  producer4["job_lean_round_record"]
-  input4["lean_run_record"]
-  input_schema4["appsec-review/lean-run-record/1"]
-  producer4 --> input4 --> job
-  input4 -. schema .-> input_schema4
-  producer5["job_lean_round_record"]
-  input5["lean_round_bundle"]
-  input_schema5["appsec-review/lean-round-bundle/1"]
-  producer5 --> input5 --> job
-  input5 -. schema .-> input_schema5
-  producer6["job_lean_claim_intake"]
-  input6["lean_claim_intake"]
-  input_schema6["appsec-review/lean-claim-intake/1"]
-  producer6 --> input6 --> job
-  input6 -. schema .-> input_schema6
-  producer7["job_lean_coverage_indexing"]
-  input7["lean_coverage_index"]
-  input_schema7["appsec-review/artifact-file/1"]
-  producer7 --> input7 --> job
-  input7 -. schema .-> input_schema7
-  producer8["job_lean_coverage_indexing"]
-  input8["lean_coverage_manifest"]
-  input_schema8["appsec-review/lean-coverage-index/1"]
-  producer8 --> input8 --> job
-  input8 -. schema .-> input_schema8
   output0["detailed_finding_reports"]
   output_schema0["appsec-review/detailed-finding-report/1"]
   job --> output0
   output0 -. schema .-> output_schema0
-  output1["lean_coverage"]
-  output_schema1["appsec-review/lean-coverage-report/1"]
-  job --> output1
-  output1 -. schema .-> output_schema1
 ```
 
 <!-- generated:end -->
@@ -167,6 +128,7 @@ and [`reporting/code_flow.py`](../../src/appsec_review/reporting/code_flow.py).
 2. Optionally read the consumed `job_code_graph_index` `alternate_cpg` artifact via
    `Job.consumes`; when absent or degraded, stream a bounded `appsec-review/producer-gap/1`
    qualification rather than inventing call-graph edges or reading unverified files.
+3. Read the Lean results that the gate bound, only to show their status and count.
 
 ### `report`
 
@@ -178,6 +140,8 @@ and [`reporting/code_flow.py`](../../src/appsec_review/reporting/code_flow.py).
    materialize deterministic `3a`, `3b` (up to `max_fanout_nodes`), and `3c` (up to `max_cfg_nodes`)
    diagram bundles (`.svg`, `.mmd`, `.dot`) under `out/detailed_finding_reports/diagrams/<defect_slug>/`
    plus `detailed-finding-report.json`.
+   Findings hidden by a [risk exception](risk-exceptions.md) are left out. Without control-flow
+   blocks, a diagram says that the guard state isn't shown.
 2. In `report.render`, render `detailed-finding-report.md` and self-contained
    `detailed-finding-report.html` embedding the inline SVG slices and explicit gap notices when a
    slice has no accepted graph backing.
@@ -194,14 +158,6 @@ and [`reporting/code_flow.py`](../../src/appsec_review/reporting/code_flow.py).
    (`appsec-review/instance-status/1`), seal
    `jobs/job_detailed_finding_report/default/attempt_<NNNN>/` read-only (`chmod a-w`), and
    atomically flip `current -> attempt_<NNNN>`.
-
-## Lean decisions
-
-If the [Lean determination jobs](job_lean_determination.md) saved a run, the Markdown, HTML and PDF mark
-each finding with its decision, and first name the findings on which the review and Lean contradict each
-other. The JSON never has a decision. Refuted findings stay in their lists unless
-`move_refuted_findings = true` is set for this job. The full page with every decision, and the rules for
-both reports, are in [the final report job](job_final_report_publication.md#lean-decisions).
 
 ## Dataflow
 
@@ -236,7 +192,7 @@ sibling defect diagrams and the JSON, Markdown and HTML publications.
    `job_final_publication_gate`, `job_code_graph_index`, and `job_language_build` `current` attempt
    bindings and artifact hashes and never mounts or reads the live target checkout.
 2. **B. Independent comparison:** Compare the published defect count and IDs against the gate's
-   `publishable_findings` bucket and verify that each defect owns deterministic `3a`, `3b`, and
+   `publishable` bucket and verify that each defect owns deterministic `3a`, `3b`, and
    `3c` diagram records matching the bound dossier evidence, `alternate_cpg`, or headless
    `tool-exe-viewer` binary graph slice.
 3. **C. Gaps:** Reconcile streamed `gaps.jsonl` (`appsec-review/producer-gap/1`) records with
@@ -257,6 +213,3 @@ unlinks `current` on `job_detailed_finding_report` while keeping valid upstream 
 symlinks and historical `attempt_<NNNN>` directories intact, executing any rerun inside a fresh
 `jobs/job_detailed_finding_report/default/attempt_<NNNN>/` directory, sealing `out/` read-only
 (`chmod a-w`), and atomically flipping `current -> attempt_<NNNN>`.
-
-In a run with Lean results, `input_identity` covers the code that shows Lean decisions, so the job repeats after a
-change there ([recovery](recovery-repair.md#lean-jobs-repeat-when-their-code-changes)). Without them it is empty.

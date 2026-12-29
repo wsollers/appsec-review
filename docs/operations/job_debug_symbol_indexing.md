@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "code intelligence"
 status: "current"
 jobs: ["job_debug_symbol_indexing"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 
 # Debug-symbol indexing job
@@ -31,10 +31,10 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `acceptance` | `acceptance.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_debug_symbol_indexing/job.py#L2308) |
-| `decide` | `decide.target` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_debug_symbol_indexing/job.py#L2301) |
-| `extract` | `extract.clang_dwarf` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_debug_symbol_indexing/job.py#L2302) |
-| `extract` | `extract.msvc_pdb` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_debug_symbol_indexing/job.py#L2305) |
+| `acceptance` | `acceptance.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_debug_symbol_indexing/job.py#L2438) |
+| `decide` | `decide.target` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_debug_symbol_indexing/job.py#L2431) |
+| `extract` | `extract.clang_dwarf` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_debug_symbol_indexing/job.py#L2432) |
+| `extract` | `extract.msvc_pdb` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_debug_symbol_indexing/job.py#L2435) |
 
 ### Accepted input declarations
 
@@ -176,15 +176,14 @@ owns the symbol/query contract. This job has no model dispatch.
 ### `decide`
 
 1. `target`: resolve `artifact_catalog` (`job_artifact_indexing`) and optional
-   `language_build_receipts` / `windows_msvc_receipt` via `Job.consumes` (`ctx.inputs(...)`,
+   `language_build_receipts` via `Job.consumes` (`ctx.inputs(...)`,
    `ctx.sqlite_inputs(...)`, `ctx.read_json_inputs(...)`) from `jobs/<upstream>/*/current/out/`,
    verifying run, snapshot, and artifact identities. Bind each accepted `build_outcome="built"`
    artifact to its recorded build image, including provenance-gapped receipts; never recover
    `rejected_artifacts`.
 2. Enumerate bounded native candidates, counting debug companions against the AAA-scale
-   `max_artifacts` budget (`50,000` default, configurable up to `100,000`, with
-   `reader.max_records = 750000` for one artifact and `reader.max_records_total = 1500000`
-   for the job under [T-5275](../TODO.md)). Programs come before object files, largest first. Record `max_artifacts` or
+   `max_artifacts` budget (`50,000` default, configurable up to `1,000,000`, with
+   `reader.max_records = 1000000` under [T-5275](../TODO.md)). Record `max_artifacts` or
    `accepted_artifacts_unavailable` as needed; a corrupt identity fails execution.
 3. Freeze `compiler_target`, the single selected lane, settings, reader identity, input hashes
    and production execution plan in `decision.json` under `out/target_decision/`. Both the
@@ -201,16 +200,21 @@ establishes the match.
    lane returns domain status `SKIPPED` and terminal status `SKIPPED_NA`, with no index.
 2. The selected lane probes bounded accepted inputs, verifies their hashes and pairs binary/debug
    content by the appropriate ELF or PE/PDB identity. No basename-only association is accepted.
+   Deliverables come before object files and larger files before smaller ones. An object file already
+   linked into an indexed deliverable is not read again.
 3. Run the offline reader through the receipt-bound container exporter. The accepted build
    image is tried first when compatible. For MSVC the job records the Windows producer
    separately and selects the pinned Linux reader directly. An unavailable/incompatible image or missing reader
    permits the declared compatibility fallback. Parser, timeout, bound and identity failures
-   do not select another lane.
+   do not select another lane. For PDBs, `reader.max_records_total` is shared between the matching
+   image and PDB pairs, and a PDB whose share exceeds `max_records` is indexed in batches
+   ([large PDB](debug-symbol-indexing.md#reading-a-pdb)).
 4. Normalize approved records. Bind source locations only to checksum-verified accepted source
    bytes from the declared `job_target_catalog/source_files` SQLite `Artifact`
    (`jobs/job_target_catalog/*/current/out/source_files/`), including verified generated-source
    backing when present. Retain unresolved mappings as coverage reasons rather than trusting
-   recorded paths. A capped source inventory cannot establish checksum uniqueness. Check
+   recorded paths. Compiler path rewrites recorded in the accepted native compile database are undone
+   first. A capped source inventory cannot establish checksum uniqueness. Check
    per-record address-range/prefix and aggregate lookup-row bounds before accepting an artifact;
    publish scoped unavailable coverage instead of aborting unrelated artifacts.
 5. Write the `debug_symbols` SQLite shard (`out/normalized_symbols/`), per-artifact coverage
@@ -282,12 +286,12 @@ and unit scopes, not just a total count.
 | `array_element_type_unavailable`, `array_dimensions_unavailable` | Missing element reference, dynamic/absent DWARF dimensions or unavailable PDB dimension counts. Retained size/element facts do not imply a complete layout. |
 | `debug_symbol_indexing_disabled`, `debug_symbol_reader_unavailable`, `debug_symbols_unavailable`, `missing_debug_artifact`, `ambiguous_debug_artifact`, `reader_failed: <exception type>` | Disabled/missing infrastructure, no unique companion, no records or a caught reader failure. Compare the selected lane, artifact identities and retained execution evidence before authorizing repair. |
 | `source_mapping_unverified: checksum unavailable`, `source_checksum_invalid`, `source_checksum_algorithm_unsupported`, `source_line_offset_bound`, `source_checksum_ambiguous`, `source_checksum_unverified`, `source_path_ambiguous`, `source_path_maps_unavailable: <reason>`, `native_parent_unavailable` | A source binding or parent relationship was not proved. Unmapped records may remain useful, but cannot supply a verified source span or missing relation. |
-| Reader input/execution reasons | `input_limit`, `input_unavailable`, `input_identity_changed`, `output_limit`, `record_limit`, `depth_limit`, `tool_unavailable`, `tool_identity_unpinned`, `tool_identity_mismatch`, `tool_timeout`, `tool_failed`, `tool_oom`, `image_unavailable`, `image_incompatible`, `export_configuration_invalid`, `malformed_tool_output`. Inspect the actual production exporter receipt; host-path tool reasons also exist in the isolated reader seam, not as production PATH discovery. |
+| Reader input/execution reasons | `input_limit`, `input_unavailable`, `input_identity_changed`, `output_limit`, `record_limit`, `time_limit`, `depth_limit`, `tool_unavailable`, `tool_identity_unpinned`, `tool_identity_mismatch`, `tool_timeout`, `tool_failed`, `tool_oom`, `image_unavailable`, `image_incompatible`, `export_configuration_invalid`, `malformed_tool_output`. A container failure repeats its reason with the first lines of the tool's error output. Inspect the actual production exporter receipt; host-path tool reasons also exist in the isolated reader seam, not as production PATH discovery. |
 | Binary/pairing reasons | `ambiguous_build_id`, `ambiguous_codeview_identity`, `ambiguous_elf_sections`, `dwarf_missing`, `dwarf_supplementary_unavailable`, `elf_build_id_mismatch`, `elf_debuglink_mismatch`, `elf_pairing_unavailable`, `malformed_input`, `pdb_missing`, `pdb_identity_mismatch`, `pdb_invalid_address`, `pdb_invalid_section`, `pe_codeview_missing`, `split_dwarf_unavailable`, `unsupported_binary_format`, `unsupported_codeview_identity`, `unsupported_elf_extended_sections`, `unsupported_elf_format`, `unsupported_pdb_directory`, `unsupported_pdb_format`, `unsupported_pe_format`. Compare actual bytes and format identity; do not change the lane to hide an unsupported input. |
 | Common record limitations | `source_paths_unverified`, `variable_locations_not_indexed`, `location_expressions_not_evaluated`, `optimized_debug_information`, `source_checksums_unavailable`, `source_ranges_unavailable`, `functions_without_address_ranges`, `types_recursive_reference`, `types_reference_unavailable`, `type_member_location_unavailable`, `type_layouts_unavailable`, `inline_frames_not_emitted`. These describe unavailable families or incomplete normalization, not an absence of vulnerable behavior. |
 | Additional DWARF limitations | `address_ranges_unavailable`, `dwarf_compilation_units_unavailable`, `dwarf_reference_cycle`, `dwarf_reference_unavailable`, `dwarf_type_units_unavailable`, `functions_unavailable`, `inline_ranges_unavailable`, `source_ranges_file_unavailable`, `source_ranges_unterminated_sequence`, `type_size_unavailable`, `unsupported_dwarf_version`. Compare the bounded export and the native debug sections. |
-| Additional PDB limitations | `compilation_units_unavailable`, `function_parameters_unavailable`, `function_ranges_unavailable`, `function_record_unsupported`, `function_signature_unavailable`, `pdb_export_identity_mismatch`, `pdb_export_identity_unavailable`, `pdb_subsection_unsupported`, `pdb_type_cycle`, `pdb_yaml_alias_refused`, `public_symbol_record_unsupported`, `public_symbols_have_no_lengths_or_signatures`, `signature_parameter_names_unavailable`, `source_checksum_unsupported`, `type_fields_unavailable`, `type_layout_member_unsupported`, `type_name_unavailable`, `type_primitive_unavailable`, `type_record_unsupported`, `unsupported_pdb_yaml_tag`. Public-only symbols do not establish lengths, signatures or source mappings. |
-| Native inline-data limitations | `inline_annotation_address_invalid`, `inline_annotation_opcode_unsupported`, `inline_annotation_parent_range_mismatch`, `inline_annotation_ranges_ambiguous`, `inline_annotations_malformed`, `inline_native_data_malformed`, `inline_native_data_unavailable`, `inline_native_export_mismatch`, `inline_native_format_unsupported`, `inline_native_parent_invalid`, `inline_separated_code_unavailable`. Compare native CodeView data and its export rather than inventing inline frames. |
+| Additional PDB limitations | `compilation_units_unavailable`, `function_parameters_truncated`, `function_parameters_unavailable`, `function_ranges_unavailable`, `function_record_unsupported`, `function_signature_unavailable`, `functions_without_image_address`, `id_stream_malformed`, `module_source_names_truncated`, `module_source_names_unavailable`, `module_table_malformed`, `pdb_count_incomplete`, `pdb_export_identity_mismatch`, `pdb_export_identity_unavailable`, `pdb_module_malformed`, `pdb_private_symbols_stripped`, `pdb_records_partial`, `pdb_subsection_unsupported`, `pdb_type_cycle`, `public_symbol_stream_malformed`, `public_symbols_have_no_lengths_or_signatures`, `signature_parameter_names_unavailable`, `source_checksum_reference_unavailable`, `source_checksum_unsupported`, `source_line_address_invalid`, `source_line_table_too_large`, `source_name_table_unavailable`, `source_name_unavailable`, `type_fields_unavailable`, `type_layout_member_unsupported`, `type_members_truncated`, `type_name_unavailable`, `type_primitive_unavailable`, `type_record_malformed`, `type_record_unsupported`, `type_stream_malformed`. Public-only symbols do not establish lengths, signatures or source mappings. `pdb_records_partial` carries the indexed and available counts of a read stopped by a limit. |
+| Native inline-data limitations | `inline_annotation_address_invalid`, `inline_annotation_opcode_unsupported`, `inline_annotation_parent_range_mismatch`, `inline_annotation_ranges_ambiguous`, `inline_annotations_malformed`, `inline_frames_without_function`, `inline_native_parent_invalid`, `inline_separated_code_unavailable`. Compare native CodeView data rather than inventing inline frames. |
 | Decision, accepted input, image, isolation, launcher, output receipt or publication mismatch | Fail execution/publication and preserve the integrity evidence. A generic runtime retry flag does not authorize accepting changed evidence. |
 
 The reader reason families come from

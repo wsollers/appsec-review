@@ -9,6 +9,7 @@ from typing import Any, Mapping
 
 import pytest
 
+from appsec_review.graph.bounds import compiled_function_has_no_guard
 from appsec_review.config.inference_review import parse_inference_review_settings
 from appsec_review.inference import ModelResult, ReviewModelRequest
 from appsec_review.jobs.artifacts import INDEPENDENT_CLUB_VERIFICATION
@@ -27,6 +28,8 @@ from appsec_review.retrieval import (
     IndexBuilder,
     IndexIdentity,
     LogicalIdentity,
+    RelationKind as IndexRelation,
+    RelationRecord,
     RetrievalCore,
     SourceLocation,
     write_manifest,
@@ -129,6 +132,8 @@ def _build_multi_file_fixture(
     files: Mapping[str, str],
     source_extra_entities: list[EntityRecord] | None = None,
     graph_entities: list[EntityRecord] | None = None,
+    graph_relations: tuple[RelationRecord, ...] = (),
+    graph_coverage: Mapping[str, tuple[str, str]] | None = None,
     binary_entities: list[EntityRecord] | None = None,
     observation_entities: list[EntityRecord] | None = None,
     board_items: list[dict[str, Any]],
@@ -203,6 +208,10 @@ def _build_multi_file_fixture(
         )
         for ent in sorted(graph_entities, key=lambda item: item.identity.value):
             graph_builder.add_entity(ent)
+        for relation in graph_relations:
+            graph_builder.add_relation(relation)
+        for area, (status, gap) in (graph_coverage or {}).items():
+            graph_builder.add_coverage(area, status, gap)
         graph_shard_sha = graph_builder.build()
         indexes.append(
             IndexIdentity(
@@ -611,7 +620,9 @@ def test_cwe843_memory_corruption_type_confusion_upgrades_construct_to_r5_confir
     assert all(r["admissibility"] == "direct_for_mapped_predicate" for r in guard_rels)
 
 
-def test_numeric_cwe120_unguarded_confirms_while_guarded_function_stays_supported(tmp_path: Path) -> None:
+@pytest.mark.parametrize("facts", ["no-guard", "unrelated-guard", "nonzero-check", "opaque-check", "not-analysed"])
+def test_numeric_cwe120_confirms_only_an_analysed_unguarded_sink(tmp_path: Path, facts: str) -> None:
+    unguarded = facts in ("no-guard", "unrelated-guard", "nonzero-check")
     copy_rel = "app/src/copy_handler.cpp"
     copy_text = (
         "void safe_prefix_copy(char* dst, const char* src, unsigned n) {\n"
@@ -641,6 +652,9 @@ def test_numeric_cwe120_unguarded_confirms_while_guarded_function_stays_supporte
     copy_sym = LogicalIdentity.derive(EntityKind.SYMBOL, SNAPSHOT, {"fn": "CopyHandler_handle"})
     copy_sink = LogicalIdentity.derive(EntityKind.SINK_SITE, SNAPSHOT, {"fn": "CopyHandler_strcpy"})
 
+    copy_guard = LogicalIdentity.derive(EntityKind.GUARD_FACT, SNAPSHOT, {"fn": "CopyHandler_no_guard"})
+    copy_range = LogicalIdentity.derive(EntityKind.RANGE_FACT, SNAPSHOT, {"fn": "CopyHandler_no_range"})
+
     frame_entry = LogicalIdentity.derive(EntityKind.ENTRY_POINT, SNAPSHOT, {"fn": "frame_entry"})
     frame_call = LogicalIdentity.derive(EntityKind.CALL_SITE, SNAPSHOT, {"fn": "frame_call"})
     frame_sym = LogicalIdentity.derive(EntityKind.SYMBOL, SNAPSHOT, {"fn": "frame_fill"})
@@ -665,7 +679,8 @@ def test_numeric_cwe120_unguarded_confirms_while_guarded_function_stays_supporte
             "sink:copy",
             "strcpy",
             "sink",
-            {"scope": {"scope_id": "dataflow"}, "result": {"enclosing_function": {"symbol": copy_sym.value, "display": "CopyHandler_handle"}}},
+            {"scope": {"scope_id": "dataflow", "language": "cpp"},
+             "result": {"enclosing_function": {"symbol": copy_sym.value, "display": "CopyHandler_handle"}}},
             _loc(copy_rel, copy_sha, 5, 5),
         ),
         EntityRecord(frame_entry, "entry:frame", "frame_fill", "entry", {"scope": {"scope_id": "call_graph"}}, _loc(frame_rel, frame_sha, 1, 1)),
@@ -695,6 +710,39 @@ def test_numeric_cwe120_unguarded_confirms_while_guarded_function_stays_supporte
             _loc(frame_rel, frame_sha, 2, 2),
         ),
     ]
+    graph_relations: tuple[RelationRecord, ...] = ()
+    guard_result, range_result = {
+        "no-guard": (
+            {"guard_state": "none", "condition": None, "constrains_sink_operand": False},
+            {"applicability": "not_applicable", "interval": None},
+        ),
+        "unrelated-guard": (
+            {"guard_state": "dominating", "condition": {"text": "ready"}, "constrains_sink_operand": False},
+            {"applicability": "integral", "interval": {"lower": 0, "upper": 18446744073709551615}},
+        ),
+        "nonzero-check": (
+            {"guard_state": "dominating", "condition": {"text": "src != 0"}, "polarity": "true_branch",
+             "comparison": {"operator": "!=", "operands": []}, "constrains_sink_operand": True},
+            {"applicability": "not_applicable", "interval": None},
+        ),
+        "opaque-check": (
+            {"guard_state": "dominating", "condition": {"text": "fits(src)"}, "polarity": "true_branch",
+             "comparison": None, "constrains_sink_operand": True},
+            {"applicability": "not_applicable", "interval": None},
+        ),
+        "not-analysed": (None, None),
+    }[facts]
+    if guard_result is not None and range_result is not None:
+        for identity, name, relation, result in (
+            (copy_guard, "guard", IndexRelation.GUARDS, guard_result),
+            (copy_range, "range", IndexRelation.DERIVED_FROM, range_result),
+        ):
+            graph_entities.append(EntityRecord(
+                identity, name, name, "fact",
+                {"scope": {"scope_id": "dataflow", "language": "cpp"}, "gaps": [],
+                 "result": {"sink": {"sink_site": copy_sink.value}, **result}},
+                _loc(copy_rel, copy_sha, 5, 5)))
+            graph_relations += (RelationRecord(relation, identity.value, copy_sink.value, True, 1.0),)
 
     prop_unguarded = _make_prop(
         "prop-copy-unguarded",
@@ -721,6 +769,9 @@ def test_numeric_cwe120_unguarded_confirms_while_guarded_function_stays_supporte
         tmp_path,
         files={copy_rel: copy_text, frame_rel: frame_text},
         graph_entities=graph_entities,
+        graph_relations=graph_relations,
+        graph_coverage={f"graph:dataflow:{family}": ("partial", "seeded_neighborhood: facts cover some functions")
+                        for family in ("guard_fact", "range_fact")},
         board_items=[
             {
                 "area_id": "area:copy",
@@ -766,7 +817,7 @@ def test_numeric_cwe120_unguarded_confirms_while_guarded_function_stays_supporte
             role=Role.INDEPENDENT_VERIFIER.value,
         )
         assert isinstance(rel_copy, EvidenceRelation)
-        assert _tool_confirms_zero_bounds_guard(core, rel_copy, claim_copy) is True
+        assert _tool_confirms_zero_bounds_guard(core, rel_copy, claim_copy) is unguarded
 
         claim_frame = Claim(
             claim_id=prop_guarded.claim_id,
@@ -822,13 +873,12 @@ def test_numeric_cwe120_unguarded_confirms_while_guarded_function_stays_supporte
         projection=fx["projection"],
     )
     assert res is not None
-    assert res.counts["confirmed"] == 1
-    assert res.counts["supported"] == 1
+    assert res.counts["confirmed"] == (1 if unguarded else 0)
+    assert res.counts["supported"] == (1 if unguarded else 2)
     report_doc = read_bound_json(fx["run_root"], res.report_ref)
     by_prop = {r["proposition_id"]: r for r in report_doc["propositions"]}
     assert (by_prop["prop-copy-unguarded"]["state"], by_prop["prop-copy-unguarded"]["deciding_row"]) == (
-        "confirmed",
-        "r5_confirmed",
+        ("confirmed", "r5_confirmed") if unguarded else ("supported", "r6_supported")
     )
     assert (by_prop["prop-frame-guarded"]["state"], by_prop["prop-frame-guarded"]["deciding_row"]) == (
         "supported",
@@ -893,7 +943,8 @@ def test_numeric_cwe120_without_graph_or_cfg_coverage_fails_closed(tmp_path: Pat
                 "bin:0",
                 "raw_bin_copy",
                 "raw_bin_copy",
-                {"producer": "peelf_dissection", "dominating_guards": []},
+                {"producer": "peelf_dissection", "dominating_guards": [],
+                 "cfg_summary": {"block_count": 1, "edge_count": 0, "cyclomatic_complexity": 1}},
                 None,
             ),
             EntityRecord(
@@ -1216,7 +1267,7 @@ def test_dfd_peer_route_lookup_grants_backend_motd_entities_and_confirms_cwe79(t
     assert api_sym.value in cited_eids
 
 
-def _cfg_only_claim() -> tuple[str, Claim, EvidenceRelation]:
+def test_tool_confirms_zero_bounds_guard_checks_cfg_guards_and_range_facts() -> None:
     sym_id = LogicalIdentity.derive(EntityKind.SYMBOL, SNAPSHOT, {"cfg": "fn_sym"}).value
     claim = Claim(
         claim_id=claim_identity((sym_id,), "CWE-787", SecurityPredicate.MEMORY_CORRUPTION),
@@ -1243,11 +1294,6 @@ def _cfg_only_claim() -> tuple[str, Claim, EvidenceRelation]:
         producing_cell_id="cell-" + "9" * 64,
         retrieval_receipt_sha256="a" * 64,
     )
-    return sym_id, claim, rel
-
-
-def test_tool_confirms_zero_bounds_guard_checks_cfg_guards_and_range_facts() -> None:
-    sym_id, claim, rel = _cfg_only_claim()
 
     class _StubCfgCore:
         scanner_blind = True
@@ -1260,16 +1306,17 @@ def test_tool_confirms_zero_bounds_guard_checks_cfg_guards_and_range_facts() -> 
 
         def find(self, *, identity: str | None = None, kind: str | None = None, path: str | None = None, **_kw: Any) -> dict[str, Any]:
             if identity is not None:
-                return {"results": [{"identity": sym_id, "kind": "symbol", "index": "analysis", "location": {"path": "app/src/cfg_only_target.cpp", "start_line": 10, "end_line": 16}}], "truncated": False}
-            if kind == "range_fact" and path == "app/src/cfg_only_target.cpp":
-                return {"results": list(self._range_rows), "truncated": False}
-            return {"results": [], "truncated": False}
+                return {"results": [{"identity": sym_id, "kind": "symbol", "index": "analysis", "location": {"path": "app/src/cfg_only_target.cpp", "start_line": 10, "end_line": 16}}], "truncated": False, "status": "ok"}
+            if kind is None and path == "app/src/cfg_only_target.cpp":
+                return {"results": list(self._range_rows), "truncated": False, "status": "ok"}
+            return {"results": [], "truncated": False, "status": "ok"}
 
         def query_cfg_function(self, *, path: str | None = None, **_kw: Any) -> dict[str, Any]:
             assert path == "app/src/cfg_only_target.cpp"
             return {
                 "results": [
                     {
+                        "function_id": "cfgfn:write_payload",
                         "path": "app/src/cfg_only_target.cpp",
                         "function_name": "write_payload",
                         "start_line": 10,
@@ -1279,10 +1326,11 @@ def test_tool_confirms_zero_bounds_guard_checks_cfg_guards_and_range_facts() -> 
                     }
                 ],
                 "truncated": False,
+                "status": "ok",
             }
 
         def query_guard_dominators(self, **_kw: Any) -> dict[str, Any]:
-            return {"results": list(self._dom_results), "truncated": False}
+            return {"results": list(self._dom_results), "truncated": False, "status": "ok"}
 
     assert _tool_confirms_zero_bounds_guard(_StubCfgCore(guard_count=0, dom_results=[], range_rows=[]), rel, claim) is True
     assert _tool_confirms_zero_bounds_guard(_StubCfgCore(guard_count=1, dom_results=[], range_rows=[]), rel, claim) is False
@@ -1310,70 +1358,40 @@ def test_tool_confirms_zero_bounds_guard_checks_cfg_guards_and_range_facts() -> 
         claim,
     ) is False
 
+    # A lookup that did not answer in full is not an answer of "no guard".
+    def broken(tool: str, **changes: Any) -> _StubCfgCore:
+        core = _StubCfgCore(guard_count=0, dom_results=[], range_rows=[])
+        answer = getattr(core, tool)
 
-class _PagedCore:
-    """Answers each zero-guard lookup with its pages; an exception among them is raised."""
+        def reply(**kwargs: Any) -> dict[str, Any]:
+            if "raises" in changes:
+                raise changes["raises"]
+            return {**answer(**kwargs), **changes}
 
-    def __init__(self, sym_id: str, **pages: list[Any]) -> None:
-        location = {"path": "app/src/cfg_only_target.cpp", "start_line": 10, "end_line": 16}
-        self.indexes = {"analysis": [{}], "graph": [{}]}
-        self.pages: dict[str, list[Any]] = {
-            "cited": [{"results": [{"identity": sym_id, "kind": "symbol", "index": "analysis", "location": location}]}],
-            "query_cfg_function": [{"results": [
-                {**location, "function_name": "write_payload", "guard_count": 0, "nodes": []}]}],
-            "query_guard_dominators": [{"results": []}],
-            "guard_fact": [{"results": []}], "range_fact": [{"results": []}], "graph": [{"results": []}],
-            **pages,
-        }
+        setattr(core, tool, reply)
+        return core
 
-    def _page(self, lookup: str, cursor: str | None) -> dict[str, Any]:
-        number = int(cursor or 0)
-        page = self.pages[lookup][number]
-        if isinstance(page, Exception):
-            raise page
-        more = str(number + 1) if number + 1 < len(self.pages[lookup]) else None
-        return {"status": "ok", "truncated": False, "pagination": {"next_cursor": more}, **page}
-
-    def find(self, *, identity: str | None = None, kind: str | None = None, cursor: str | None = None,
-             **_kw: Any) -> dict[str, Any]:
-        return self._page("cited" if identity else kind or "graph", cursor)
-
-    def query_cfg_function(self, *, cursor: str | None = None, **_kw: Any) -> dict[str, Any]:
-        return self._page("query_cfg_function", cursor)
-
-    def query_guard_dominators(self, *, cursor: str | None = None, **_kw: Any) -> dict[str, Any]:
-        return self._page("query_guard_dominators", cursor)
+    timeout = {"status": "timeout", "results": [], "truncated": True,
+               "coverage_gaps": ["query execution-time budget exceeded"]}
+    for tool in ("find", "query_cfg_function", "query_guard_dominators"):
+        assert _tool_confirms_zero_bounds_guard(broken(tool), rel, claim) is True
+        for failure in (timeout, {"raises": RuntimeError("shard unavailable")}, {"truncated": True}):
+            assert _tool_confirms_zero_bounds_guard(broken(tool, **failure), rel, claim) is False, (tool, failure)
+    for tool in ("query_cfg_function", "query_guard_dominators"):
+        unindexed = {"results": [], "truncated": True, "coverage_gaps": ["CFG lookup index is missing"]}
+        assert _tool_confirms_zero_bounds_guard(broken(tool, **unindexed), rel, claim) is False, tool
+        gap = {"coverage_gaps": ["app/src/cfg_only_target.cpp: cfgfn:write_payload: cfg_node_limit_reached"]}
+        assert _tool_confirms_zero_bounds_guard(broken(tool, **gap), rel, claim) is False, tool
 
 
-_NO_ANSWER = {
-    "error": RuntimeError("shard is unreadable"),
-    "timeout": {"status": "timeout", "truncated": True, "results": []},
-    # What a lookup without its index returns: status ok, and a gap that may have been cut from the list.
-    "no index": {"truncated": True, "results": []},
-}
-
-
-@pytest.mark.parametrize("answer", list(_NO_ANSWER))
-@pytest.mark.parametrize(
-    "lookup", ["cited", "query_cfg_function", "query_guard_dominators", "guard_fact", "range_fact", "graph"])
-def test_a_lookup_without_an_answer_never_confirms_a_missing_guard(lookup: str, answer: str) -> None:
-    sym_id, claim, rel = _cfg_only_claim()
-    assert _tool_confirms_zero_bounds_guard(_PagedCore(sym_id), rel, claim) is True
-    unanswered = _PagedCore(sym_id, **{lookup: [_NO_ANSWER[answer]]})
-    assert _tool_confirms_zero_bounds_guard(unanswered, rel, claim) is False
-
-
-def test_a_guard_on_a_later_page_is_found_behind_a_page_of_scanner_rows() -> None:
-    sym_id, claim, rel = _cfg_only_claim()
-    location = {"path": "app/src/cfg_only_target.cpp", "start_line": 12, "end_line": 12}
-    scanner_row = {"identity": TOOL_OBSERVATION_PREFIX + "c" * 64, "kind": "tool_observation",
-                   "index": "observations", "location": location, "payload": {}}
-    guard = {"identity": LogicalIdentity.derive(EntityKind.GUARD_FACT, SNAPSHOT, {"cfg": "gf"}).value,
-             "kind": "guard_fact", "index": "graph", "location": location,
-             "payload": {"result": {"guard_state": "dominating", "condition": {"text": "n < size"}}}}
-    unguarded = _PagedCore(sym_id, guard_fact=[{"results": [scanner_row]}, {"results": []}])
-    guarded = _PagedCore(sym_id, guard_fact=[{"results": [scanner_row]}, {"results": [guard]}])
-    cut_short = _PagedCore(sym_id, guard_fact=[{"results": []}, {"truncated": True, "results": []}])
-    assert _tool_confirms_zero_bounds_guard(unguarded, rel, claim) is True
-    assert _tool_confirms_zero_bounds_guard(guarded, rel, claim) is False
-    assert _tool_confirms_zero_bounds_guard(cut_short, rel, claim) is False
+@pytest.mark.parametrize("payload,expected", [
+    ({"dominating_guards": [], "cfg_summary": {"block_count": 3, "cyclomatic_complexity": 1}}, True),
+    ({"dominating_guards": [], "cfg_summary": {"block_count": 4, "cyclomatic_complexity": 2}}, False),
+    ({"dominating_guards": [], "cfg_summary": {"block_count": 0, "cyclomatic_complexity": 0}}, False),
+    ({"dominating_guards": [], "cfg_summary": {}}, False),
+    ({"dominating_guards": []}, False),
+    ({"cfg_summary": {"block_count": 3, "cyclomatic_complexity": 1}}, False),
+    ({"dominating_guards": ["cmp"], "cfg_summary": {"block_count": 1, "cyclomatic_complexity": 1}}, False),
+])
+def test_an_empty_compiled_guard_list_needs_a_read_control_flow(payload: dict[str, Any], expected: bool) -> None:
+    assert compiled_function_has_no_guard(payload) is expected

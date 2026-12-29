@@ -489,6 +489,65 @@ def test_excluded_leads_artifact_shows_both_severities_and_the_admission_basis(f
         "medium", "high", "cwe_catalog", "reported")
 
 
+@pytest.mark.parametrize(("lead", "none", "assessed", "every"), [
+    (("medium", "high", None), False, True, True),         # only the assessed severity admits it
+    (("info", "critical", False), False, True, True),
+    (("high", "high", None), False, False, True),
+    (("unknown", "high", None), False, False, True),       # the assessment stands in for a missing severity
+    (("medium", "high", True), False, False, False),       # KEV-listed
+])
+def test_check_admitted_names_the_leads_that_are_checked_before_their_review(lead, none, assessed, every) -> None:
+    from appsec_review.review.packages import first_check_first
+    reported, value, kev = lead
+    admitted = _lead("asr:tool_observation:" + "5" * 64, reported, value)
+    if kev is not None:
+        admitted = replace(admitted, advisory={"summary": {"kev_listed": kev}})
+    settings = PackageSettings(admit_severities=("critical", "high"), admission_basis="either")
+    assert [first_check_first(admitted, settings, value) for value in ("none", "assessed", "all")] == [
+        none, assessed, every]
+
+
+@pytest.mark.parametrize(("state", "reasons", "residual"), [
+    ("looks_real", ["assessed_severity", "first_check_looks_real"], "review_pending"),
+    ("undecided", ["assessed_severity", "first_check_undecided"], "review_pending"),
+    ("no_source", ["assessed_severity", "first_check_no_source"], "review_pending"),
+    ("unchecked", ["assessed_severity", "first_check_unchecked"], "review_pending"),
+    ("does_not_look_real", [], "first_check_does_not_look_real"),
+    ("true_but_harmless_not_admitted", [], "first_check_true_but_harmless"),
+])
+def test_the_first_check_decides_about_a_lead_that_only_its_assessed_severity_admits(
+    fixture, scope, state, reasons, residual,
+) -> None:
+    from appsec_review.review.excluded_leads import excluded_leads_document
+    from appsec_review.review.lead_families import AssessedSeverity, LeadTriage
+    lead_id = fixture.ids["sast_medium"]
+    high = AssessedSeverity("high", "cwe_catalog", "cwe_catalog", "CWE-134: catalog impact critical; ranked high",
+                            "cwe-impact-derivation/1", "triage-" + "4" * 64)
+    states = {lead.observation_id: "admitted_without_check" for lead in collect_leads(scope).leads}
+    checked = collect_leads(scope, {lead_id: LeadTriage("assessed", high)}, first_check={**states, lead_id: state})
+    # The free place of the exploration reserve must not bring a rejected lead back.
+    settings = PackageSettings(admit_severities=("critical", "high"), exploration_enabled=True, exploration_reserve=100)
+
+    assembly = assemble_packages(scope, settings, collection=checked)
+
+    [entry] = [item for item in assembly.manifest["admission"] if item["lead_id"] == lead_id]
+    assert (entry["status"], entry["reasons"], entry["residual_coverage"]) == (
+        "admitted" if reasons else "not_admitted", reasons, residual)
+    packages = [item.document() for item in assembly.packages
+                if item.kind == "finding_lead" and lead_id in item.lead_ids]
+    assert [_menu(document, lead_id)["admission_reasons"] for document in packages] == ([reasons] if reasons else [])
+    if reasons:
+        field = SCHEMA["$defs"]["inference_lead"]["properties"]["admission_reasons"]
+        assert not list(jsonschema.Draft202012Validator(field).iter_errors(reasons))
+    triage = {"first_check": {"leads": [{"lead_id": lead_id, "answered_by": "model-a", "reason": "The caller bounds it.",
+                                         "would_admit": ["assessed_severity"]}]}}
+    document = excluded_leads_document(checked, assembly, run_id=scope.run_id, manifest_sha256=scope.manifest_sha256,
+                                       policy={}, triage=triage)
+    assert [row["first_check"] for row in document["leads"] if row["lead_id"] == lead_id] == ([] if reasons else [
+        {"state": state, "answered_by": "model-a", "reason": "The caller bounds it.",
+         "would_admit": ["assessed_severity"]}])
+
+
 def test_settings_are_typed_and_reject_unknown_keys() -> None:
     assert PackageSettings.from_mapping({"admit_severities": ["unknown", "critical"]}).admit_severities == (
         "critical", "unknown")

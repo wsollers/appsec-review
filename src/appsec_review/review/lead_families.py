@@ -18,8 +18,9 @@ scanner is neither mapped nor listed as a deliberate non-lead is a named ``unmap
 Review scope (T-165, T-167): after normalization, a lead located in a source file whose disposition is not
 ``first_party`` (``review.dispositions``), or whose observation matches a configured stylistic rule class
 (``review.lead_filters``), leaves ``LeadCollection.leads`` and is kept in ``LeadCollection.excluded`` with its
-reason. Exclusion is a scope decision recorded as ``not_admitted``; it is never a coverage gap, and the
-observation stays in the index and in scanner coverage.
+reason. So does a ``generic-api-key`` hit that shows an ordinary code name and no literal value
+(``generic_key_hits``). Exclusion is a scope decision recorded as ``not_admitted``; it is never a coverage gap, and
+the observation stays in the index and in scanner coverage.
 """
 from __future__ import annotations
 
@@ -29,12 +30,14 @@ from dataclasses import dataclass, field, replace
 import math
 from pathlib import PurePosixPath
 import re
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
+from appsec_review.generic_key_hits import GENERIC_KEY_RULE, ORDINARY_CODE_REASON, KeyHit, key_hit, native_results
 from appsec_review.indexing.products_base import AcceptedShards
 from appsec_review.indexing.sast import (
     RULE_VERSION as CORRELATION_RULE, LeadAuditError, build_scanner_correlation,
 )
+from appsec_review.process_launch import PROCESS_LAUNCHES
 from appsec_review.retrieval.model import EntityKind, LogicalIdentity
 from appsec_review.retrieval.observations import (
     RECORD_KIND_FINDING, RECORD_KIND_SUMMARY, SEVERITY_ORDER, SEVERITY_RULE, classify, normalize_reported_severity,
@@ -48,8 +51,14 @@ from appsec_review.review.identity import sha256_hex
 from appsec_review.review.lead_filters import STYLISTIC, LeadFilters, StylisticRuleClass
 from appsec_review.review.lead_rules import rule_tags
 from appsec_review.review.models import IntegrityError
+from appsec_review.review.repeated_patterns import (
+    RepeatedPattern, accepted_source_lines, group_repeated_patterns, grouped_members,
+)
 from appsec_review.review.scope import AcceptedScope, ScopeGap, sorted_gaps
 from appsec_review.review.secret_redaction import redact_message
+
+if TYPE_CHECKING:
+    from appsec_review.review.risk_exceptions import ExceptionPolicy
 
 SECRET_CWE = "CWE-798"       # rule-level mapping of the ``secret`` family: use of hard-coded credentials
 ARTIFACT_FINDING, ARTIFACT_SUMMARY = RECORD_KIND_FINDING, RECORD_KIND_SUMMARY
@@ -64,12 +73,17 @@ FAMILY_RULES.update({family: f"appsec-review/lead-family/{family}/2"
 # source_sast/3: shellcheck and psalm follow from their true categories (``shell_lint``, ``source_sast``) instead of
 # a scanner-id decision, so they also join the accepted ``scanner_correlation/2`` lead facts (suppression and
 # duplicate state); severity unchanged.
-FAMILY_RULES["source_sast"] = "appsec-review/lead-family/source_sast/3"
+# source_sast/4: a lead without a source path leaves review scope when indexing found that its class belongs to a
+# library; one whose origin nothing decides stays in scope as ``undecided``.
+FAMILY_RULES["source_sast"] = "appsec-review/lead-family/source_sast/4"
 # artifact_scanner/3: one lead per artifact FINDING (a blint check result, a SpotBugs bug instance, an OSV
 # vulnerability), at its own native severity; scan-run summaries and inventory rows are deliberate non-leads.
 # (/2 admitted one lead per artifact scan, nested findings collapsed to ``unknown``.)
 FAMILY_RULES["artifact_scanner"] = "appsec-review/lead-family/artifact_scanner/3"
-FAMILY_RULES["owasp_control"] = "appsec-review/lead-family/owasp_control/2"
+# owasp_control/3: a lead that rests only on answers given for another component names that component's lead as the
+# one it duplicates.
+# owasp_control/4: one lead per failing function, at its own place; the row stays a lead only for failures without one.
+FAMILY_RULES["owasp_control"] = "appsec-review/lead-family/owasp_control/4"
 ADVISORY_FAMILIES = frozenset({"artifact_scanner", "dependency_advisory"})
 MANIFEST_CONSOLIDATION_FAMILIES = frozenset({"config_scanner", "ci_rule"})
 DEPENDENCY_MANIFEST_CONSOLIDATION_FAMILIES = frozenset({"dependency_advisory"})
@@ -196,6 +210,9 @@ OBSERVATION_PRODUCERS: tuple[ProducerDecision, ...] = (
     ProducerDecision("job_dependency_intelligence", "*", None,
                      "native dependency evidence rows (header literals, manifest and build fields) are SBOM "
                      "provenance indexed in the inventory shard, not findings"),
+    ProducerDecision("job_library_reachability", "library-reachability", "dependency_advisory",
+                     "known CVE of a bundled library that is reachable, or present with unknown reachability; a match whose "
+                     "vulnerable code is absent or fixed is a diagnostic row"),
 )
 # Observation class -> family for a scanner the table does not name (fail toward review, not toward silence);
 # classes that are never findings.
@@ -268,7 +285,7 @@ class LeadTriage:
 
 
 # The outcome of the first check (review.lead_first_check) for one in-scope lead; every such lead has exactly one.
-FIRST_CHECK_ADMITTED = "admitted_without_check"     # admission took the lead, and every severity is vetted
+FIRST_CHECK_ADMITTED = "admitted_without_check"     # admission took the lead, no check was wanted, all are vetted
 FIRST_CHECK_RATED = "admitted_rated"                # admission took the lead, and its rating does not speak against it
 FIRST_CHECK_UNRATED = "admitted_unrated"            # admission took the lead, and it has no usable rating
 FIRST_CHECK_RATED_BELOW = "rated_below_vetting"     # rated below what job.vetting reviews; not a verdict on its truth
@@ -287,7 +304,8 @@ FIRST_CHECK_STATES = (FIRST_CHECK_ADMITTED, FIRST_CHECK_RATED, FIRST_CHECK_UNRAT
                       FIRST_CHECK_NOT_REACHABLE, FIRST_CHECK_NO_INPUT_PATH, FIRST_CHECK_LOOKS_REAL, FIRST_CHECK_HARMLESS,
                       FIRST_CHECK_HARMLESS_SET_ASIDE, FIRST_CHECK_REJECTED, FIRST_CHECK_REJECTED_ADMITTED,
                       FIRST_CHECK_UNDECIDED, FIRST_CHECK_NO_SOURCE, FIRST_CHECK_SET_ASIDE, FIRST_CHECK_UNCHECKED)
-# Why the first check admits a lead: the report holds, nobody could tell, or the settings want the rejected ones too.
+# Why the first check lets a lead into lane A: the report holds, nobody could tell, or the settings want the rejected
+# ones too.
 FIRST_CHECK_REASONS = {FIRST_CHECK_LOOKS_REAL: "first_check_looks_real",
                        FIRST_CHECK_HARMLESS: "first_check_true_but_harmless",
                        FIRST_CHECK_REJECTED_ADMITTED: "first_check_does_not_look_real",
@@ -344,6 +362,8 @@ class Lead:
     control_assessment: Mapping[str, Any] | None = field(default=None, compare=False, hash=False)
     build_unit_hint: str | None = None
     package_hint: str | None = field(default=None, compare=False, hash=False)
+    # The accepted observation carries the tool's own data-flow steps, whatever the correlation facts kept of them.
+    reported_flow: bool = False
     first_check: str | None = None      # one of FIRST_CHECK_STATES; None when no first check ran
     # The members of ``rule_cwe`` the scanner did not state: the reference map gives them for its CERT rule.
     mapped_cwe: tuple[str, ...] = ()
@@ -353,6 +373,9 @@ class Lead:
     # high, medium or low as the CERT rule's author tagged the rule. It rates the rule, not this finding, so it is
     # never the reported severity and takes no part in admission or ranking.
     rule_author_severity_tag: str | None = None
+    # What data indexing decided for a lead without a source path, and from which evidence (indexing.bytecode_origin).
+    unlocated_disposition: str | None = None
+    unlocated_detail: str | None = field(default=None, compare=False, hash=False)
 
     @property
     def effective_severity(self) -> str:
@@ -409,11 +432,13 @@ class ExcludedLead:
     """A normalized lead the review lanes do not reason over, and why; a scope decision, never a gap."""
 
     lead: Lead
-    reason: str                 # a non-first-party disposition (vendored, sdk, generated, test) or ``stylistic``
-    detail: str                 # the matching disposition glob or stylistic rule class
+    # A non-first-party disposition (vendored, sdk, generated, test), ``stylistic``, ``ordinary_code`` or
+    # ``accepted_risk``.
+    reason: str
+    detail: str                 # the matching disposition glob, stylistic rule class or risk exception
 
     def __post_init__(self) -> None:
-        if self.reason not in EXCLUSION_REASONS:
+        if self.reason not in (*EXCLUSION_REASONS, *_REASONS_IF_FOUND):
             raise ValueError(f"unknown lead exclusion reason: {self.reason}")
 
     def record(self) -> dict[str, Any]:
@@ -421,7 +446,10 @@ class ExcludedLead:
                 "path": self.lead.path, "scanner": self.lead.scanner, "rule_id": self.lead.rule_id}
 
 
+ACCEPTED_RISK = "accepted_risk"           # an active entry of the operator's risk exceptions list
+ORDINARY_CODE = KeyHit.ORDINARY_CODE.value
 EXCLUSION_REASONS = (*EXCLUDED_DISPOSITIONS, STYLISTIC)
+_REASONS_IF_FOUND = (ORDINARY_CODE, ACCEPTED_RISK)      # counted only where one occurs
 
 
 @dataclass(frozen=True, slots=True)
@@ -434,12 +462,15 @@ class LeadCollection:
     non_lead_counts: Mapping[str, int] = field(default_factory=dict)
     # Leads outside the review scope (disposition or stylistic), in lead-identity order.
     excluded: tuple[ExcludedLead, ...] = ()
+    # Large groups of ``leads`` that repeat one code pattern; every member is also in ``leads``.
+    repeated_patterns: tuple[RepeatedPattern, ...] = ()
     # CERT rule -> leads that name it and have no CWE: neither the scanner nor the reference map gives one.
     cert_rules_without_cwe: Mapping[str, int] = field(default_factory=dict)
 
     def exclusion_counts(self) -> dict[str, int]:
         found = Counter(item.reason for item in self.excluded)
-        return {reason: found[reason] for reason in EXCLUSION_REASONS}
+        return {reason: found[reason] for reason in (*EXCLUSION_REASONS, *_REASONS_IF_FOUND)
+                if reason in EXCLUSION_REASONS or found[reason]}
 
     def counts(self) -> dict[str, dict[str, int]]:
         found: dict[str, Counter[str]] = {family: Counter() for family in FAMILIES}
@@ -468,11 +499,7 @@ _FORMAT_SINK_CALLS: frozenset[str] = frozenset({
     "snscanf", "snwscanf", "_sntscanf", "err", "errx", "warn", "warnx", "verr", "verrx",
     "vwarn", "vwarnx",
 })
-_COMMAND_SINK_CALLS: frozenset[str] = frozenset({
-    "system", "_wsystem", "_tsystem", "popen", "_popen", "_wpopen", "_tpopen",
-    "execl", "execlp", "execle", "execv", "execvp", "execvpe",
-    "shellexecute", "shellexecutea", "shellexecutew", "winexec",
-})
+_COMMAND_SINK_CALLS: frozenset[str] = frozenset(name.lower() for name in PROCESS_LAUNCHES)
 _MEMORY_COPY_SINK_CALLS: frozenset[str] = frozenset({
     "memcpy", "memmove", "bcopy", "wmemcpy", "wmemmove", "copymemory", "rtlcopymemory",
     "strcpy", "strcpya", "strcpyw", "wcscpy", "_tcscpy", "_mbscpy", "strcpua",
@@ -999,17 +1026,42 @@ def _bounded_owasp_lead_gaps(scope_key: str, assessment_gaps: Sequence[Any]) -> 
     return tuple(kept)
 
 
+def _shared_control_leads(leads: Iterable[Lead]) -> dict[str, str]:
+    """Which control leads only repeat an answer given for another component, and the lead of the row that was asked.
+
+    One answer about one function is recorded for every component that builds it. It is one finding, however many
+    rows hold it. A row with a failure of its own, or one whose asked row is no lead, stands for itself.
+    """
+    from appsec_review.owasp_workbench.observations import dispute_of
+    failed: dict[str, tuple[str, set[str], dict[str, tuple[str, str]]]] = {}
+    for lead in leads:
+        assessment = lead.control_assessment or {}
+        failed[str((assessment.get("workbench_reference") or {}).get("row_id"))] = (
+            lead.observation_id,
+            {str(item["obligation"]["obligation_id"]) for item in assessment.get("obligations", ())
+             if item.get("final_outcome") == "not_satisfied" or dispute_of(item)},
+            {str(item["obligation_id"]): (str(item["asked_row_id"]), str(item["asked_obligation_id"]))
+             for item in assessment.get("shared_answers", ())})
+    found = {}
+    for identity, questions, shared in failed.values():
+        asked = {shared.get(question) for question in questions}
+        if asked and all(key is not None and key[0] in failed and key[1] in failed[key[0]][1] for key in asked):
+            found[identity] = failed[min(key[0] for key in asked)][0]
+    return found
+
+
 def collect_leads(scope: AcceptedScope, triage: Mapping[str, LeadTriage] | None = None, *,
-                  filters: LeadFilters | None = None,
-                  first_check: Mapping[str, str] | None = None) -> LeadCollection:
+                  filters: LeadFilters | None = None, first_check: Mapping[str, str] | None = None,
+                  exceptions: ExceptionPolicy | None = None) -> LeadCollection:
     """Normalize every accepted lead of every family; absent families are gaps, not empty.
 
     ``triage`` (lead identity -> :class:`LeadTriage`, from ``review.lead_triage``) attaches the audited assessed
     severity of leads the scanner left ``unknown``. Without it every lead is exactly as the scanner reported it.
     ``first_check`` (lead identity -> state, from ``review.lead_first_check``) attaches the first check's outcome; an
-    in-scope lead it does not name is ``unchecked``, never rejected.
+    in-scope lead it does not name is ``unchecked``, never rejected; a repeated pattern's members are not checked.
     ``filters`` (``settings.lead_filters``) names the stylistic rule classes; leads outside the scope's
     first-party disposition or matching a class go to ``LeadCollection.excluded`` (see :func:`scope_leads`).
+    ``exceptions`` moves leads the operator accepted as known risks there too (``review.risk_exceptions``).
     """
     gaps: list[ScopeGap] = []
     available: dict[str, bool] = {}
@@ -1041,10 +1093,16 @@ def collect_leads(scope: AcceptedScope, triage: Mapping[str, LeadTriage] | None 
     observation_shards = scope.select(lambda shard: shard["name"] == "observations")
     relations = _relations(scope, observation_shards)
     advisory_facts = advisory_reference.advisory_facts(scope)
+    from appsec_review.graph.correlate import has_sarif_flows
+
     states, audit, correlation_shards = _correlation_leads(scope, gaps) if (
         available["source_sast"] or available["codeql"]) else ({}, None, ())
     sast_classified: dict[str, str] = {}
+    locations: dict[str, Mapping[str, Any]] = {}
     cert_named: dict[str, tuple[str, ...]] = {}   # leads whose scanner names a CERT rule and no CWE
+    ordinary_code: set[str] = set()
+    native_report: dict[str, Any] = {}
+    traced: set[str] = set()          # leads that carry evidence of their own and so never join a repeated pattern
     for shard in observation_shards:
         for row in scope.store.entities((shard,), kinds=("tool_observation",)):
             if classify(row["payload"]) == "source_sast":
@@ -1065,6 +1123,7 @@ def collect_leads(scope: AcceptedScope, triage: Mapping[str, LeadTriage] | None 
             rule_id, message, rule_cwe = rule_of(payload), _message(payload), _cwes(payload)
             mapped_cwe: tuple[str, ...] = ()
             stands_for: tuple[str, ...] = ()
+            reported_flow = has_sarif_flows(row)
             if family in {"source_sast", "codeql"}:
                 named = cert_rules(payload, rule_id)
                 stands_for = rule_tags(scanner_of(payload), rule_id, named)
@@ -1078,10 +1137,17 @@ def collect_leads(scope: AcceptedScope, triage: Mapping[str, LeadTriage] | None 
                     rule_cwe,
                     native_severity=native,
                 )
+                if exact:
+                    locations[row["identity"]] = row["location"]
+                if reported_flow or payload.get("dataflow_trace"):
+                    traced.add(row["identity"])
             if family == "secret":
                 # The sanitized index blanks rule ids that name a key ("generic-api-key"); the entity name keeps it.
                 if rule_id in {"unknown", "<redacted>"} and row.get("name"):
                     rule_id = str(row["name"])[:128]
+                if rule_id == GENERIC_KEY_RULE and key_hit(
+                        path, native_results(scope.run_root, payload, native_report)) is KeyHit.ORDINARY_CODE:
+                    ordinary_code.add(row["identity"])
                 rule_id, message = redact_message(rule_id, bound=128) or "unknown", redact_message(message)
                 rule_cwe = tuple(sorted({*rule_cwe, SECRET_CWE}, key=lambda item: int(item[4:])))
             state = states.get(row["identity"], {}) if family in {"source_sast", "codeql"} else {}
@@ -1102,8 +1168,10 @@ def collect_leads(scope: AcceptedScope, triage: Mapping[str, LeadTriage] | None 
                 suppression_status=str(state.get("suppression_status") or "unknown"),
                 duplicate_of=state.get("duplicate_of") if isinstance(state.get("duplicate_of"), str) else None,
                 flow_ids=tuple(sorted(str(item) for item in state.get("flow_ids") or ())),
-                related=related, advisory=context, mapped_cwe=mapped_cwe, rule_tags=stands_for,
-                rule_author_severity_tag=cert_severity_tag(payload),
+                related=related, advisory=context, reported_flow=reported_flow, mapped_cwe=mapped_cwe,
+                rule_tags=stands_for, rule_author_severity_tag=cert_severity_tag(payload),
+                unlocated_disposition=str(state["source_disposition"]) if "origin" in state else None,
+                unlocated_detail=str(state["origin"]["detail"]) if "origin" in state else None,
                 coverage_gaps=tuple(ScopeGap(scanner_of(payload), row["identity"], "partial", gap)
                                     for gap in payload.get("gaps", ()) if isinstance(gap, str) and gap),
                 package_hint=(
@@ -1118,6 +1186,10 @@ def collect_leads(scope: AcceptedScope, triage: Mapping[str, LeadTriage] | None 
                     ) is not None
                     else None
                 )))
+
+        for row in scope.store.entities((shard,), kinds=("review_signal",)):
+            if row["payload"].get("judgment") == "counterexample_candidate":
+                traced.update(row["payload"].get("seed_observation_ids") or ())
 
     post_build_shards = scope.producer("post_build_hardening").shards
     post_build_relations = _relations(scope, post_build_shards)
@@ -1193,10 +1265,14 @@ def collect_leads(scope: AcceptedScope, triage: Mapping[str, LeadTriage] | None 
         result = load_control_assessment(scope.run_root, scope.target_snapshot, result, cache=control_cache)
         status = result.get("control_status")
         assessment_gaps = [*result.get("gaps", ()), *result.get("limitations", ())]
-        if status == "cannot_verify" or result.get("unresolved_evidence") or assessment_gaps:
+        failure = result.get("failure") or {}
+        if not failure and (status == "cannot_verify" or result.get("unresolved_evidence") or assessment_gaps):
             gaps.append(ScopeGap("owasp_control", f"{result.get('control_identity')}:{result.get('component_id')}",
                                  "partial", _format_owasp_collection_gap(assessment_gaps)))
-        if (status != "not_satisfied" or result.get("assessment_mode") != "assessment"
+        if result.get("failures") and not result.get("failures_beyond_fact_bound"):
+            continue  # Each failing function is a finding of its own.
+        disputed = status == "cannot_verify" and bool(result.get("dispute"))
+        if ((status != "not_satisfied" and not disputed) or result.get("assessment_mode") != "assessment"
                 or result.get("production_eligible") is not True):
             continue
         reported, native, basis = severity_for("owasp_control", result)
@@ -1216,13 +1292,22 @@ def collect_leads(scope: AcceptedScope, triage: Mapping[str, LeadTriage] | None 
                 for item in references))
         build_units = {item["build_unit_id"] for item in references if item.get("build_unit_id")}
         add(Lead(row["identity"], "owasp_control", "owasp-workbench", str(result.get("control_identity") or "unknown"),
-                 native, reported, basis, _message(result), _cwes(result), None, None, False,
+                 native, reported, basis, _message(result), _cwes(result),
+                 failure.get("path"), failure.get("start_line"), bool(failure.get("path")),
                  shard_name, shard_id, shard_sha,
                  duplicate_of=duplicates[0] if duplicates else None, related=tuple(sorted(set(related))),
                  component_hint=str(result["component_id"]) if result.get("component_id") else None,
                  control_assessment=dict(result),
                  build_unit_hint=next(iter(build_units)) if len(build_units) == 1 else None,
                  coverage_gaps=_bounded_owasp_lead_gaps(f"lead/{row['identity']}", assessment_gaps)))
+
+    for identity, original in _shared_control_leads(
+            lead for lead in leads.values() if lead.family == "owasp_control"
+            and "failure" not in (lead.control_assessment or {})).items():
+        # A scanner finding at the same place stays the first choice: it does not depend on this assessment.
+        if leads[identity].duplicate_of is None:
+            leads[identity] = replace(leads[identity],
+                                      duplicate_of=leads[original].duplicate_of or original)
 
     for (shard_label, scanner), count in sorted(unmapped.items()):
         gaps.append(ScopeGap("unmapped_observations", f"{shard_label}:{scanner}", "partial",
@@ -1236,28 +1321,43 @@ def collect_leads(scope: AcceptedScope, triage: Mapping[str, LeadTriage] | None 
     if audit is not None:
         _compare_correlation_audit(audit, sast_classified)
     ordered, excluded = scope_leads(scope, (leads[key] for key in sorted(leads)), filters or LeadFilters())
+    if ordinary_code:
+        excluded = tuple(sorted((*excluded, *(ExcludedLead(lead, ORDINARY_CODE, ORDINARY_CODE_REASON)
+                                              for lead in ordered if lead.observation_id in ordinary_code)),
+                                key=lambda item: item.lead.observation_id))
+        ordered = tuple(lead for lead in ordered if lead.observation_id not in ordinary_code)
+    if exceptions is not None:
+        from appsec_review.review.risk_exceptions import partition_leads
+        ordered, excluded = partition_leads(scope, ordered, excluded, exceptions)
     if triage is not None:
         ordered = tuple(with_triage(lead, triage.get(lead.observation_id)) for lead in ordered)
+    traced.update(lead.duplicate_of for lead in ordered if lead.duplicate_of is not None)
+    repeated = group_repeated_patterns(
+        (lead for lead in ordered if lead.observation_id in locations and lead.observation_id not in traced
+         and not lead.flow_ids and lead.duplicate_of is None and lead.suppression_status != "suppressed"),
+        accepted_source_lines(scope, locations))
     if first_check is not None:
-        ordered = tuple(replace(lead, first_check=first_check.get(lead.observation_id, FIRST_CHECK_UNCHECKED))
+        grouped = grouped_members(repeated)
+        ordered = tuple(lead if lead.observation_id in grouped else
+                        replace(lead, first_check=first_check.get(lead.observation_id, FIRST_CHECK_UNCHECKED))
                         for lead in ordered)
     without_cwe = Counter(rule for lead in ordered if not lead.rule_cwe
                           for rule in cert_named.get(lead.observation_id, ()))
     return LeadCollection(ordered, sorted_gaps(gaps), available, audit, correlation_shards,
-                          dict(sorted(non_lead.items())), excluded,
-                          cert_rules_without_cwe=dict(sorted(without_cwe.items())))
+                          dict(sorted(non_lead.items())), excluded, repeated, dict(sorted(without_cwe.items())))
 
 
 BUILTIN_STYLISTIC_CLASSES: tuple[StylisticRuleClass, ...] = (
     StylisticRuleClass(
+        "tool-cppcheck",
+        rule_ids=("unknownMacro", "internalAstError", "syntaxError", "internalError", "cppcheckError"),
+        reason="cppcheck could not parse the file: a coverage limit of the scanner, not a finding about the code",
+    ),
+    StylisticRuleClass(
         "infer",
         rule_ids=(
             "PULSE_CONST_REFABLE",
-            "PULSE_UNNECESSARY_COPY",
-            "PULSE_UNNECESSARY_COPY_ASSIGNMENT",
-            "PULSE_UNNECESSARY_COPY_INTERMEDIATE",
-            "PULSE_UNNECESSARY_COPY_MOVABLE",
-            "PULSE_UNNECESSARY_COPY_RETURN",
+            "PULSE_UNNECESSARY_COPY*",
             "PULSE_READONLY_SHARED_PTR_PARAM",
             "DEAD_STORE",
             "INEFFICIENT_KEYSET_ITERATOR",
@@ -1282,6 +1382,19 @@ BUILTIN_STYLISTIC_CLASSES: tuple[StylisticRuleClass, ...] = (
             "cpp/unused-static-function",
         ),
         reason="CodeQL C++ language-lawyer/dead-code style rules carry no security signal",
+    ),
+    # Rules in rules/codeql-triage/excluded-rules.toml run only at level ALL, so they are not repeated here.
+    StylisticRuleClass(
+        "codeql",
+        rule_ids=(
+            "cpp/cert/one-definition-rule-not-obeyed",
+            "cpp/cert/explicit-abrupt-termination-cert",
+            "cpp/cert/predicate-function-objects-should-not-be-mutable",
+            "cpp/cert/do-not-use-rand-for-generating-pseudorandom-numbers",
+        ),
+        reason="CERT C++ rules whose error level is a compliance level: programs that share one database each "
+               "define main; abort and exit calls; mutable predicates; weak random numbers stay leads through "
+               "the semgrep and opengrep rules",
     ),
     StylisticRuleClass(
         "*clang*",
@@ -1312,8 +1425,9 @@ def scope_leads(scope: AcceptedScope, leads: Iterable[Lead], filters: LeadFilter
 
     The disposition decides first: a lead located in a non-first-party file is excluded with that disposition,
     whatever its rule. A first-party lead whose observation matches a stylistic rule class is excluded as
-    ``stylistic``. An unlocated lead has no disposition and stays in scope. Both outcomes are kept in
-    lead-identity order; nothing here is a coverage gap.
+    ``stylistic``. A lead without a source path has the disposition that data indexing found for its class and
+    archive; ``undecided``, and no disposition at all, stay in scope. Both outcomes are kept in lead-identity
+    order; nothing here is a coverage gap.
     """
     kept: list[Lead] = []
     excluded: list[ExcludedLead] = []
@@ -1324,6 +1438,9 @@ def scope_leads(scope: AcceptedScope, leads: Iterable[Lead], filters: LeadFilter
             detail = (f"{lead.path} matches source_dispositions.{matched[0]} pattern {matched[1]}" if matched
                       else f"{lead.path} is catalogued as {disposition}")
             excluded.append(ExcludedLead(lead, disposition, detail))
+            continue
+        if lead.path is None and lead.unlocated_disposition in EXCLUDED_DISPOSITIONS:
+            excluded.append(ExcludedLead(lead, lead.unlocated_disposition, lead.unlocated_detail or "no detail"))
             continue
         rule_class = filters.stylistic_class(lead.scanner, lead.native_severity, lead.rule_id)
         if rule_class is None:

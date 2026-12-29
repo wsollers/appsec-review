@@ -2,10 +2,11 @@ from __future__ import annotations
 
 from appsec_review.interchange import bounded_gap_messages
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from appsec_review.storage.shared import PublicationThreadPoolExecutor as ThreadPoolExecutor
 from dataclasses import asdict, replace
+import functools
 import hashlib
 import json
 from pathlib import Path, PurePosixPath
@@ -13,7 +14,7 @@ import re
 import shutil
 from urllib.parse import unquote, urlparse
 import threading
-from typing import Any
+from typing import Any, NoReturn
 
 import appsec_review.applicability as applicability_contract
 from appsec_review.applicability import (
@@ -24,11 +25,17 @@ from appsec_review.container_runtime.identity import application_runtime_user, g
 from appsec_review.container_runtime.project_images import derived_base_image_id
 import inspect
 import os
-from appsec_review.codeql import CodeQLExecutor, CodeQLImageResolver, load_sarif
-from appsec_review.codeql import execution_metrics
+import stat
+import time
+from appsec_review.codeql import (
+    CodeQLExecutor, CodeQLImageResolver, SarifBoundsError, SarifFormatError, load_sarif, reduce_sarif, reduction_gap)
+from appsec_review.application_paths import application_asset
+from appsec_review.codeql import execution_metrics, query_policy, query_runner, source_only_runner
+from appsec_review.codeql.windows_runtime import windows_image
 from appsec_review.codeql.runtime import (
     CodeQLExecutor as _RuntimeCodeQLExecutor,
-    CodeQLImage, EXPORT_MANIFEST_NAME, EXPORT_MANIFEST_SCHEMA, GraphExportIntegrityError,
+    CodeQLImage, EXPORT_MANIFEST_NAME, EXPORT_MANIFEST_SCHEMA, GraphExportFormatError,
+    GraphExportIntegrityError,
     RUNNER_CONTAINER_PATH,
     action_resources, action_timeout, batch_export_timeout_seconds, compile_cache_volume,
     graph_compile_arguments, graph_export_arguments, load_asset_lock,
@@ -47,7 +54,7 @@ from appsec_review.provenance import (
     artifact_reference, common_metadata, retain_native_output, select_native,
     validate_observation_provenance,
 )
-from appsec_review.jobs.cataloging import source_fingerprint
+from appsec_review.jobs.cataloging import SCM_DIRECTORIES, is_perforce_client_path, source_fingerprint
 from appsec_review.jobs.job_evidence_collection.job import load_target_catalog
 from appsec_review.jobs.job_language_build import load_accepted_language_build
 from appsec_review.retrieval import (
@@ -61,16 +68,19 @@ from appsec_review.storage import atomic_json, canonical_json, file_sha256
 from appsec_review.storage.atomic import copy_file
 from appsec_review.codeql.scheduler import ready_scopes
 from appsec_review.observability.spans import operation_span
-from appsec_review.runtime.resources import Reservation, ResourceAdmission
+from appsec_review.runtime.resources import ImagePreparationUnavailable, Reservation, ResourceAdmission
 from appsec_review.runtime import execution_safety as safety
+from appsec_review.runtime.configuration import configuration_snapshot
 
 from . import batch_export, source_coverage
 from .planning import (
-    CodeQLPlan, CodeQLScope, build_codeql_plan, codeql_language_for_path, export_lock_mismatches,
-    plan_graph_exports, replay_commands,
+    SOURCE_ONLY_LIMITATION, CodeQLPlan, CodeQLScope, build_codeql_plan, codeql_language_for_path,
+    export_lock_mismatches, plan_graph_exports, replay_commands, source_only_csharp_scope,
 )
 from appsec_review import seeding
-from .sarif import NORMALIZER_IDENTITY, normalize_sarif, scope_first_party
+from .sarif import (
+    NORMALIZER_IDENTITY, AcceptedSources, is_outside_target, map_location, normalize_sarif, outside_target_gap,
+    scope_first_party)
 from appsec_review.review.dispositions import FIRST_PARTY, SourceDispositions
 PRODUCES: tuple[Artifact, ...] = (
     CODEQL_DATABASE, CODEQL_PREDECESSOR_IMPORT, CODEQL_GRAPH_EXPORT,
@@ -93,6 +103,7 @@ SCHEDULE_AFTER = (
 SCHEMA = "appsec-review/codeql-analysis-handoff/1"
 DATABASE_CHECKPOINT_SCHEMA = "appsec-review/codeql-database-checkpoint/4"
 QUERY_CHECKPOINT_SCHEMA = "appsec-review/codeql-query-checkpoint/3"
+UNBOUNDED_SARIF_NAME = "results.unbounded.sarif"
 EXPORT_CHECKPOINT_SCHEMA = "appsec-review/codeql-export-checkpoint/2"
 GRAPH_EXPORTS_SCHEMA = "appsec-review/codeql-graph-exports/1"
 _RUNNER = ("containers", "tools", "codeql", "codeql_runner.py")
@@ -153,6 +164,8 @@ def _normalize_codeql_candidate_path(raw_path: str | None) -> tuple[tuple[str, .
     raw = raw.replace("\\", "/")
     trailing_slash = raw.endswith("/")
     for prefix in (
+        "/C:/scratch/workspace/",
+        "C:/scratch/workspace/",
         "/scratch/workspace/",
         "scratch/workspace/",
         "/workspace/",
@@ -232,10 +245,7 @@ def select_codeql_seeds(
     *,
     seed_limit: int = DEFAULT_CODEQL_SEED_LIMIT,
 ) -> tuple[tuple[seeding.Seed, ...], int]:
-    """Select up to ``seed_limit`` seeds, sorting non-test 1P production files strictly ahead of test/3P files.
-
-    Seeds of equal tier and severity are taken one per file in turn (``seeding.spread_over_files``).
-    """
+    """Select up to ``seed_limit`` seeds: non-test 1P production first, then severity, shared across folders."""
     if seed_limit < 1:
         raise ValueError("seed_limit must be a positive integer")
     deduped: dict[tuple[str, int, int], seeding.Seed] = {}
@@ -243,10 +253,10 @@ def select_codeql_seeds(
         existing = deduped.get(seed.key)
         if existing is None or (seed.rank, seed.sources) < (existing.rank, existing.sources):
             deduped[seed.key] = seed
-    ranked = seeding.spread_over_files(
-        sorted(deduped.values(), key=lambda item: (codeql_seed_path_tier(item.path), item.rank, item.key)),
-        group=lambda item: (codeql_seed_path_tier(item.path), item.rank),
-        path=lambda item: item.path,
+    ranked = seeding.selection_order(
+        deduped.values(),
+        span=lambda item: item.key,
+        priority=lambda item: (codeql_seed_path_tier(item.path), item.rank),
     )
     kept = ranked[:seed_limit]
     chosen = tuple(sorted(kept, key=lambda item: item.key))
@@ -466,9 +476,236 @@ def _accepted_index_manifests(run_root: Path, identity: Mapping[str, str], *, jo
     return tuple(values)
 
 
+_EXTERNAL_SCOPE_KEYS = frozenset({
+    "external_database_id",
+    "external_database_path",
+    "external_source_prefix",
+    "external_min_compiled_files",
+})
+_EXTERNAL_YML_MAX_BYTES = 64 * 1024
+
+
 def _scope_from(value: Mapping[str, Any]) -> CodeQLScope:
-    return CodeQLScope(**{**value, "source_languages": tuple(value["source_languages"]),
+    allowed = set(CodeQLScope.__dataclass_fields__)
+    filtered = {key: val for key, val in value.items() if key in allowed}
+    return CodeQLScope(**{**filtered, "source_languages": tuple(value["source_languages"]),
                           "files": tuple(value["files"])})
+
+
+def _yaml_top_scalar(text: str, key: str) -> str | None:
+    pattern = re.compile(rf"^{re.escape(key)}\s*:\s*(.+?)\s*$")
+    for line in text.splitlines():
+        match = pattern.match(line)
+        if not match:
+            continue
+        raw_val = match.group(1).strip()
+        if len(raw_val) >= 2 and raw_val[0] == "'" and raw_val[-1] == "'":
+            return raw_val[1:-1].replace("''", "'")
+        if len(raw_val) >= 2 and raw_val[0] == '"' and raw_val[-1] == '"':
+            return raw_val[1:-1].replace("\\\\", "\\").replace('\\"', '"')
+        return re.sub(r"\s+#.*$", "", raw_val).strip()
+    return None
+
+
+def _inspect_external_database(
+    repository_root: Path,
+    external_path: str | None,
+    *,
+    run_root: Path | None = None,
+    language: str | None = None,
+    file_limit: int = 0,
+    bytes_limit: int = 0,
+) -> tuple[Path, dict[str, Any]]:
+    if (
+        not isinstance(external_path, str)
+        or not external_path.strip()
+        or "\\" in external_path
+        or "\0" in external_path
+    ):
+        raise FrameworkIntegrityError("CodeQL external database path is invalid")
+    if external_path.startswith("run:"):
+        if run_root is None:
+            raise FrameworkIntegrityError("CodeQL run-captured database requires an active run_root")
+        rel = PurePosixPath(external_path.removeprefix("run:"))
+        if rel.is_absolute() or ".." in rel.parts or len(rel.parts) < 3 or rel.parts[0] != "jobs":
+            raise FrameworkIntegrityError(
+                f"CodeQL run-captured database path must stay under jobs/: {external_path!r}"
+            )
+        base_root = Path(run_root)
+        jobs_dir = base_root / "jobs"
+        if jobs_dir.is_symlink() or not jobs_dir.is_dir():
+            raise FrameworkIntegrityError("CodeQL run jobs/ directory is unavailable or symbolic")
+        resolved_bound = jobs_dir.resolve()
+        cursor = base_root
+        for part in rel.parts:
+            cursor = cursor / part
+            if cursor.is_symlink() and part != "current":
+                raise FrameworkIntegrityError(
+                    f"CodeQL run-captured database path traverses an unexpected symlink: {external_path!r}"
+                )
+        if not cursor.exists() or not cursor.is_dir():
+            raise FrameworkIntegrityError(
+                f"CodeQL run-captured database directory is unavailable: {external_path!r}"
+            )
+        resolved_db = cursor.resolve()
+        if resolved_bound not in resolved_db.parents or not resolved_db.is_dir() or resolved_db.is_symlink():
+            raise FrameworkIntegrityError(
+                f"CodeQL run-captured database escaped jobs/: {external_path!r}"
+            )
+    else:
+        rel = PurePosixPath(external_path)
+        if rel.is_absolute() or ".." in rel.parts or len(rel.parts) < 2 or rel.parts[0] != "data":
+            raise FrameworkIntegrityError(
+                f"CodeQL external database path must stay under data/: {external_path!r}"
+            )
+        repo_root = Path(repository_root)
+        data_dir = repo_root / "data"
+        if data_dir.is_symlink() or not data_dir.is_dir():
+            raise FrameworkIntegrityError("CodeQL repository data/ directory is unavailable or symbolic")
+        resolved_data = data_dir.resolve()
+        cursor = repo_root
+        for part in rel.parts:
+            cursor = cursor / part
+            if cursor.is_symlink():
+                raise FrameworkIntegrityError(
+                    f"CodeQL external database path traverses a symlink: {external_path!r}"
+                )
+        if not cursor.exists() or not cursor.is_dir():
+            raise FrameworkIntegrityError(
+                f"CodeQL external database directory is unavailable: {external_path!r}"
+            )
+        resolved_db = cursor.resolve()
+        if resolved_data not in resolved_db.parents or not resolved_db.is_dir() or resolved_db.is_symlink():
+            raise FrameworkIntegrityError(
+                f"CodeQL external database escaped data/: {external_path!r}"
+            )
+
+    file_count = 0
+    total_bytes = 0
+    hashed_files: dict[str, str] = {}
+
+    def _visit(directory: Path, depth: int = 0) -> None:
+        nonlocal file_count, total_bytes
+        if depth > 128:
+            raise FrameworkIntegrityError("CodeQL external database directory nesting exceeds bound")
+        with os.scandir(directory) as entries:
+            for entry in sorted(entries, key=lambda item: item.name):
+                entry_path = Path(entry.path)
+                rel_posix = entry_path.relative_to(resolved_db).as_posix()
+                if entry.is_symlink():
+                    raise FrameworkIntegrityError(
+                        f"CodeQL external database contains an unsupported symlink: {rel_posix!r}"
+                    )
+                st = entry.stat(follow_symlinks=False)
+                if stat.S_ISDIR(st.st_mode):
+                    _visit(entry_path, depth + 1)
+                elif stat.S_ISREG(st.st_mode):
+                    file_count += 1
+                    if file_limit > 0 and file_count > file_limit:
+                        raise FrameworkIntegrityError(
+                            "CodeQL external database exceeds configured database_file_limit"
+                        )
+                    total_bytes += st.st_size
+                    if bytes_limit > 0 and total_bytes > bytes_limit:
+                        raise FrameworkIntegrityError(
+                            "CodeQL external database exceeds configured database_bytes_limit"
+                        )
+                    top_part = PurePosixPath(rel_posix).parts[0]
+                    if (
+                        rel_posix in {"codeql-database.yml", "src.zip", "external-codeql-manifest.json"}
+                        or top_part.startswith("db-")
+                    ):
+                        with entry_path.open("rb") as stream:
+                            hashed_files[rel_posix] = hashlib.file_digest(stream, "sha256").hexdigest()
+                else:
+                    raise FrameworkIntegrityError(
+                        f"CodeQL external database contains a non-regular file: {rel_posix!r}"
+                    )
+
+    _visit(resolved_db)
+    yml_path = resolved_db / "codeql-database.yml"
+    if "codeql-database.yml" not in hashed_files or yml_path.stat().st_size >= _EXTERNAL_YML_MAX_BYTES:
+        raise FrameworkIntegrityError("CodeQL external database is missing a valid codeql-database.yml")
+    try:
+        yml_text = yml_path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise FrameworkIntegrityError("CodeQL external database metadata is unreadable") from exc
+    in_progress = _yaml_top_scalar(yml_text, "inProgress")
+    if in_progress is not None and in_progress.lower() == "true":
+        raise FrameworkIntegrityError("CodeQL external database is incomplete (inProgress: true)")
+    finalised_val = _yaml_top_scalar(yml_text, "finalised")
+    finalized_val = _yaml_top_scalar(yml_text, "finalized")
+    if (
+        finalised_val is not None
+        and finalized_val is not None
+        and finalised_val.lower() != finalized_val.lower()
+    ):
+        raise FrameworkIntegrityError(
+            "CodeQL external database has conflicting finalised/finalized metadata"
+        )
+    effective_final = finalised_val if finalised_val is not None else finalized_val
+    if effective_final is None or effective_final.lower() != "true":
+        raise FrameworkIntegrityError(
+            f"CodeQL external database is not finalized (finalised/finalized={effective_final!r})"
+        )
+    primary_language = _yaml_top_scalar(yml_text, "primaryLanguage")
+    if language is not None and primary_language is not None and primary_language != language:
+        raise FrameworkIntegrityError(
+            f"CodeQL external database primaryLanguage {primary_language!r} does not match {language!r}"
+        )
+    if "src.zip" not in hashed_files:
+        raise FrameworkIntegrityError("CodeQL external database is missing src.zip")
+    manifest = {
+        "schema": "appsec-review/external-codeql-database-tree/1",
+        "file_count": file_count,
+        "size_bytes": total_bytes,
+        "hashed_file_count": len(hashed_files),
+        "tree_sha256": hashlib.sha256(canonical_json(hashed_files)).hexdigest(),
+        "source_location_prefix": source_coverage.database_source_location_prefix(resolved_db),
+    }
+    return resolved_db, manifest
+
+
+def external_input_identity(_target: Path | None, run_root: Path, repository_root: Path) -> str:
+    resolved_cfg = Path(run_root) / "data" / "configuration" / "resolved.json"
+    raw_entries: Sequence[Any] = ()
+    if resolved_cfg.is_file() and not resolved_cfg.is_symlink():
+        try:
+            doc = json.loads(resolved_cfg.read_text(encoding="utf-8"))
+            job_settings = ((doc.get("jobs") or {}).get("job_codeql_analysis") or {}).get("settings") or {}
+            ext_list = job_settings.get("external_databases")
+            if isinstance(ext_list, list):
+                raw_entries = ext_list
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            raw_entries = ()
+    records: list[dict[str, Any]] = []
+    for idx, item in enumerate(raw_entries):
+        if not isinstance(item, Mapping):
+            continue
+        lang = str(item.get("language") or "")
+        path = str(item.get("path") or "")
+        db_id = str(item.get("id") or f"{lang}-{idx + 1}")
+        try:
+            _, manifest = _inspect_external_database(repository_root, path, language=lang or None)
+            records.append({
+                "id": db_id,
+                "language": lang,
+                "path": path,
+                "status": "available",
+                "tree_sha256": manifest["tree_sha256"],
+            })
+        except FrameworkIntegrityError as exc:
+            records.append({
+                "id": db_id,
+                "language": lang,
+                "path": path,
+                "status": "unavailable",
+                "reason": str(exc),
+            })
+    return hashlib.sha256(canonical_json({
+        "schema": "appsec-review/codeql-external-inputs/1",
+        "external_databases": records,
+    })).hexdigest()
 
 
 def _plan_from(unit: UnitContext) -> CodeQLPlan:
@@ -478,7 +715,90 @@ def _plan_from(unit: UnitContext) -> CodeQLPlan:
                       tuple(_scope_from(item) for item in value["scopes"]),
                       tuple(value.get("gaps", ())), tuple(value.get("non_applicable", ())),
                       tuple(value.get("decisions", ())),
-                      tuple(value.get("subsumed_scopes", ())))
+                      tuple(value.get("subsumed_scopes", ())),
+                      tuple(value.get("source_fallbacks", ())))
+
+
+def _source_only_csharp(scope: CodeQLScope) -> bool:
+    return scope.language == "csharp" and scope.mode == "none"
+
+
+# What a source-only C# step may report as a gap besides a non-zero exit or a timeout: results that are
+# malformed or over the configured limits. Any other error, known or not, stops the review.
+_MALFORMED_RESULTS = (json.JSONDecodeError, UnicodeDecodeError, SarifBoundsError, SarifFormatError)
+_MALFORMED_EXPORT = (json.JSONDecodeError, UnicodeDecodeError, GraphExportFormatError)
+
+
+def _stop_for_custody(message: str, action: str) -> NoReturn:
+    safety.fail(message, action=action)
+    raise FrameworkIntegrityError(message)
+
+
+def _refuse_linked(action: str, *paths: Path) -> None:
+    """Stop when a tool left a link where its result belongs; reading on would report it as nothing found."""
+    linked = next((path.name for path in paths if path.is_symlink()), None)
+    if linked is not None:
+        _stop_for_custody(f"CodeQL output {linked} is a link", action)
+
+
+def _refuse_replaced_database(database: Path, action: str) -> None:
+    archive = database / source_coverage.ARCHIVE_NAME
+    _refuse_linked(action, database, archive)
+    if archive.exists() and not archive.is_file():
+        _stop_for_custody(f"CodeQL output {archive.name} is not a regular file", action)
+
+
+def _replay_has_fallback(scope: CodeQLScope, settings: CodeQLAnalysisSettings) -> bool:
+    """Whether a failed build replay of this scope is followed by source-only extraction of its files."""
+    return (scope.language == "csharp" and scope.mode == "manual"
+            and bool(getattr(settings, "csharp_source_fallback", False)))
+
+
+def _captured_nothing(scope: CodeQLScope, settings: CodeQLAnalysisSettings, coverage: Mapping[str, Any]) -> bool:
+    """Whether the database holds none of the files it should.
+
+    A C# receipt may name no compiled file. Its replay is then judged by the scope's own files, because
+    they still have source-only extraction to go to.
+    """
+    return (coverage["status"] == source_coverage.MISSING
+            or _replay_has_fallback(scope, settings) and coverage.get("scope_files_in_database") == 0)
+
+
+def _gap_on_failure(allowed: bool) -> dict[str, bool]:
+    return {"failure_is_gap": True} if allowed else {}
+
+
+def _csharp_source_runtime(unit: UnitContext, settings: CodeQLAnalysisSettings,
+                           files: Iterable[Mapping[str, Any]]) -> Mapping[str, Any] | None:
+    """Name the image for source-only C# extraction, or why there is none; ``None`` when it is off.
+
+    The C# extractor needs the ``dotnet`` command. The Windows analysis image has it; the Linux CodeQL
+    source image does not, so a host without the Windows image uses the run's .NET build image.
+    """
+    if (not getattr(settings, "csharp_source_fallback", False)
+            or not any(PurePosixPath(str(item["path"])).suffix.lower() == ".cs" for item in files)):
+        return None
+    if _windows_enabled(settings):
+        windows = settings.windows_analysis
+        return {"image": {"image_tag": windows.docker_image, "image_id": windows.docker_image_id,
+                          "user": settings.runtime_user}}
+    # A frozen configuration that changed or cannot be read is an error of the run, not a missing image.
+    document = configuration_snapshot(unit.job.run_root, unit.job.resolved_config_sha256).document
+    try:
+        profile = document["jobs"]["job_project_build"]["settings"]["profiles"]["dotnet"]
+        image = {"image_tag": str(profile["tag"]), "image_id": str(profile["image_id"]),
+                 "user": str(profile.get("user") or settings.runtime_user)}
+    except (KeyError, TypeError):
+        return {"unavailable": "this run has no pinned .NET build image"}
+    try:
+        CodeQLImageResolver(
+            repository_root=unit.job.repository_root, metadata_root=unit.job.metadata_root,
+            settings=settings, timeout_seconds=settings.database_timeout_seconds,
+            output_bytes=settings.output_bytes, releases=_policy(unit).releases,
+        ).declared_identity(build_image_id=image["image_id"], runtime_user=image["user"])
+    except ValueError as exc:
+        return {"unavailable": f"the .NET build image has no usable CodeQL runtime ({exc})"}
+    return {"image": image}
 
 
 def _receipt_map(unit: UnitContext) -> Mapping[str, Mapping[str, Any]]:
@@ -544,7 +864,7 @@ def _copy_clean_target(unit: UnitContext, workspace: Path) -> None:
     workspace.mkdir(parents=True)
     for path in sorted(target.rglob("*")):
         relative = path.relative_to(target)
-        if any(part in {".git", ".hg", ".svn"} for part in relative.parts):
+        if any(part in SCM_DIRECTORIES for part in relative.parts) or is_perforce_client_path(target, relative):
             continue
         if path.is_symlink():
             raise FrameworkIntegrityError("CodeQL target contains an unsupported symlink")
@@ -691,6 +1011,13 @@ def _stage_workspace(unit: UnitContext, scope: CodeQLScope,
         except FrameworkIntegrityError as exc:
             raise FrameworkIntegrityError(
                 f"CodeQL scope {scope.scope_id!r} ({scope.root!r}): {exc}") from exc
+    if _source_only_csharp(scope):
+        # The extractor takes every C# file it finds; the others belong to a build scope or were skipped.
+        selected = {item["path"] for item in scope.files}
+        for path in sorted(workspace.rglob("*")):
+            if (path.suffix.lower() == ".cs" and not path.is_dir()
+                    and path.relative_to(workspace).as_posix() not in selected):
+                path.unlink()
     _verify_workspace_scope(workspace, scope)
     _make_workspace_accessible(workspace, _runtime_user(unit))
 
@@ -708,13 +1035,17 @@ def _checkpoint(path: Path, identity: str, schema: str) -> Mapping[str, Any] | N
 
 def _database_identity(unit: UnitContext, scope: CodeQLScope, *, image_identity: str,
                        replay: Mapping[str, Any] | None, settings: CodeQLAnalysisSettings,
-                       asset_lock: Mapping[str, Any]) -> str:
+                       asset_lock: Mapping[str, Any],
+                       external_database_tree_sha256: str | None = None) -> str:
     language = settings.languages[scope.language]
-    material_scope = {key: value for key, value in asdict(scope).items()
-                      if key != "build_receipt_fingerprint"}
+    material_scope = {
+        key: value for key, value in asdict(scope).items()
+        if key != "build_receipt_fingerprint"
+        and (scope.mode == "imported" or key not in _EXTERNAL_SCOPE_KEYS)
+    }
     material_replay = ({key: value for key, value in replay.items() if key != "protected_commands"}
                        if replay is not None else None)
-    return hashlib.sha256(canonical_json({
+    payload: dict[str, Any] = {
         "schema": DATABASE_CHECKPOINT_SCHEMA,
         "scope": material_scope, "mode": scope.mode,
         "configured_execution_mode": language.mode.value,
@@ -725,7 +1056,23 @@ def _database_identity(unit: UnitContext, scope: CodeQLScope, *, image_identity:
         "assurance": _policy(unit).mode.value,
         "runner_schema": "codeql-runner/2", "database_producer": "codeql-database/3",
         "limits": {"threads": settings.threads, "ram_mb": settings.ram_mb},
-    })).hexdigest()
+    }
+    if scope.mode == "imported":
+        tree_sha = external_database_tree_sha256
+        if tree_sha is None and scope.external_database_path:
+            _, ext_manifest = _inspect_external_database(
+                unit.job.repository_root,
+                scope.external_database_path,
+                run_root=unit.job.run_root,
+                language=scope.language,
+                file_limit=settings.database_file_limit,
+                bytes_limit=settings.database_bytes_limit,
+            )
+            tree_sha = ext_manifest["tree_sha256"]
+        payload["external_database_tree_sha256"] = tree_sha
+    if _source_only_csharp(scope):
+        payload["source_only_runner"] = source_only_runner.SCHEMA
+    return hashlib.sha256(canonical_json(payload)).hexdigest()
 
 
 def _query_profiles(language: Any) -> tuple[Mapping[str, Any], ...]:
@@ -743,13 +1090,22 @@ def _query_profiles(language: Any) -> tuple[Mapping[str, Any], ...]:
     return (default, *additional, *custom)
 
 
+def _scope_query_policy(settings: Any, language: str) -> dict[str, Any]:
+    return query_policy.build_policy(
+        settings.minimum_codeql_query_level, language,
+        query_policy.load_rule_list(application_asset(query_policy.RULE_LIST_PATH)),
+        settings.csharp_threat_models if language == "csharp" else ())
+
+
 def _query_identity(database: Mapping[str, Any], query_profile: Mapping[str, Any],
-                    settings: CodeQLAnalysisSettings, *, query_release: str | None = None) -> str:
+                    settings: CodeQLAnalysisSettings, *, query_release: str | None = None,
+                    policy: Mapping[str, Any] | None = None) -> str:
     return hashlib.sha256(canonical_json({
         "schema": QUERY_CHECKPOINT_SCHEMA,
         "database_identity": database["database_identity"],
         "database_tree_sha256": database.get("database_tree_sha256"),
         "query_profile": _query_material(query_profile), "query_release": query_release,
+        "query_policy": policy,
         "limits": {"result_limit": settings.result_limit,
                    "sarif_bytes_limit": settings.sarif_bytes_limit,
                    "max_paths": settings.max_paths, "threads": settings.threads,
@@ -793,21 +1149,41 @@ def _emit_unexecuted(unit: UnitContext, event_type: str, scope: CodeQLScope, *, 
                           reason=reason, **_metrics_scope(scope), **_metrics_pack(profile))
 
 
+def _windows_enabled(settings: Any) -> bool:
+    windows = getattr(settings, "windows_analysis", None)
+    return windows is not None and windows.enabled
+
+
+def _uses_windows(settings: Any, scope: CodeQLScope) -> bool:
+    """A manual scope replays Linux build commands, so it always stays on the Linux image."""
+    return _windows_enabled(settings) and scope.mode != "manual"
+
+
+def _windows_image(unit: UnitContext) -> CodeQLImage:
+    return windows_image(_settings(unit), releases=_policy(unit).releases.values,
+                         repository_root=unit.job.repository_root)
+
+
 def _resolve_image(unit: UnitContext, *, build_image_tag: str, build_image_id: str,
                    runtime_user: str, scope_id: str | None = None,
                    build_image_derived_from: str | None = None,
-                   build_image_metadata: Mapping[str, Any] | None = None) -> tuple[CodeQLImage, bytes, bytes]:
+                   build_image_metadata: Mapping[str, Any] | None = None,
+                   windows: bool = False) -> tuple[CodeQLImage, bytes, bytes]:
     settings = _settings(unit)
     with operation_span(unit.job.events, "codeql.runtime_resolution",
                         unit_id=unit.unit_id, scope_id=scope_id) as span:
-        resolver = CodeQLImageResolver(
-            repository_root=unit.job.repository_root, metadata_root=unit.job.metadata_root,
-            settings=settings, timeout_seconds=settings.database_timeout_seconds,
-            output_bytes=settings.output_bytes, releases=_policy(unit).releases,
-            run_root=getattr(unit.job, "run_root", None))
-        result = resolver.resolve(build_image_tag=build_image_tag, build_image_id=build_image_id,
-                                  runtime_user=runtime_user, build_image_derived_from=build_image_derived_from,
-                                  build_image_metadata=build_image_metadata)
+        if windows:
+            result = (_windows_image(unit), b"", b"")
+        else:
+            resolver = CodeQLImageResolver(
+                repository_root=unit.job.repository_root, metadata_root=unit.job.metadata_root,
+                settings=settings, timeout_seconds=settings.database_timeout_seconds,
+                output_bytes=settings.output_bytes, releases=_policy(unit).releases,
+                run_root=getattr(unit.job, "run_root", None))
+            result = resolver.resolve(build_image_tag=build_image_tag, build_image_id=build_image_id,
+                                      runtime_user=runtime_user,
+                                      build_image_derived_from=build_image_derived_from,
+                                      build_image_metadata=build_image_metadata)
         image = result[0]
         if image.preinstalled:
             span.count("preinstalled_runtimes")
@@ -817,7 +1193,8 @@ def _resolve_image(unit: UnitContext, *, build_image_tag: str, build_image_id: s
             image_id=image.image_id, image_identity=image.identity, build_image_id=image.build_image_id,
             runtime_user=image.runtime_user, requested_runtime_user=runtime_user,
             runner_source=image.runner_source, runner_release_id=image.runner_release_id,
-            preparation_kind="preinstalled" if image.preinstalled else "derived",
+            preparation_kind=("windows" if image.platform == "windows" else
+                              "preinstalled" if image.preinstalled else "derived"),
             image_build_performed=image.image_build_performed, checkpoint_reused=image.reused)
         return result
 
@@ -842,15 +1219,17 @@ def _import_predecessor_databases(unit: UnitContext, scopes: Sequence[CodeQLScop
             "platform", "build_toolchain", "codeql", "codeql_runner", f"extractor_{scope.language}")
         if not allowed:
             raise FrameworkIntegrityError("selected predecessor database lacks required release declarations")
-        receipt = receipts.get(scope.build_unit_id or "")
+        receipt = receipts.get(scope.build_unit_id or scope.scope_id)
         if scope.build_unit_id and receipt is None:
             raise FrameworkIntegrityError("selected predecessor database lacks its accepted build unit")
         image = receipt.get("image") if receipt is not None else {
             "image_id": settings.source_image_id, "user": settings.runtime_user}
         if not isinstance(image, Mapping):
             raise FrameworkIntegrityError("selected predecessor database lacks its environment image")
-        identity = resolver.declared_identity(
-            build_image_id=str(image["image_id"]), runtime_user=str(image.get("user") or settings.runtime_user))
+        identity = (_windows_image(unit).identity if _uses_windows(settings, scope) else
+                    resolver.declared_identity(
+                        build_image_id=str(image["image_id"]),
+                        runtime_user=str(image.get("user") or settings.runtime_user)))
         replay = _accepted_replay(unit, receipt) if scope.mode == "manual" and receipt is not None else None
         expected[scope.scope_id] = _database_identity(
             unit, scope, image_identity=identity, replay=replay, settings=settings, asset_lock={})
@@ -861,7 +1240,13 @@ def _import_predecessor_databases(unit: UnitContext, scopes: Sequence[CodeQLScop
 def _scope_image_value(scope: CodeQLScope, receipts: Mapping[str, Mapping[str, Any]],
                        settings: CodeQLAnalysisSettings) -> Mapping[str, Any]:
     """Return the recorded environment image a scope's database runs in."""
-    receipt = receipts.get(scope.build_unit_id or "")
+    if scope.mode == "imported":
+        return {
+            "image_tag": settings.source_image_tag,
+            "image_id": settings.source_image_id,
+            "user": settings.runtime_user,
+        }
+    receipt = receipts.get(scope.build_unit_id or scope.scope_id)
     if scope.build_unit_id and receipt is None:
         raise FrameworkIntegrityError("CodeQL planned build unit disappeared")
     image_value = (receipt.get("image") if receipt is not None else {
@@ -894,6 +1279,8 @@ def _preflight_runtime_environments(unit: UnitContext, scopes: Sequence[CodeQLSc
         return
     environments: dict[tuple[str, str], list[str]] = {}
     for scope in scopes:
+        if _uses_windows(settings, scope):
+            continue
         _tag, build_image_id, runtime_user = _scope_runtime_environment(scope, receipts, settings)
         environments.setdefault((build_image_id, runtime_user), []).append(scope.scope_id)
     resolver = CodeQLImageResolver(
@@ -975,8 +1362,11 @@ def _later_step_entries(scope_root: Path) -> list[str]:
 
 
 def _source_coverage(unit: UnitContext, scope: CodeQLScope, receipt: Mapping[str, Any] | None,
-                     database: Path) -> tuple[dict[str, Any], list[str]]:
-    """Record which of the scope's expected source files its database holds, and name what is missing."""
+                     database: Path, *, extraction_reported: bool = False) -> tuple[dict[str, Any], list[str]]:
+    """Record which of the scope's expected source files its database holds, and name what is missing.
+
+    ``extraction_reported`` means the accepted build already scanned this database's extractor logs.
+    """
     dispositions = _settings(unit).source_dispositions
 
     def first_party(path: str) -> bool:
@@ -985,9 +1375,236 @@ def _source_coverage(unit: UnitContext, scope: CodeQLScope, receipt: Mapping[str
 
     expected = source_coverage.expected_files(
         scope, receipt, lambda identity: _safe_json(unit.job.run_root, identity))
-    record = source_coverage.database_record(
-        scope, expected, source_coverage.archived_files(database), first_party)
-    return record, source_coverage.database_gaps(scope, record)
+    archived = source_coverage.archived_files(database, source_prefix=scope.external_source_prefix)
+    record = source_coverage.database_record(scope, expected, archived, first_party)
+    gaps = source_coverage.database_gaps(scope, record)
+    if scope.language == "cpp" and not extraction_reported:
+        record["extraction"] = source_coverage.extraction_record(scope, database)
+        gaps += source_coverage.extraction_gaps(scope, record["extraction"])
+    return record, gaps
+
+
+def _build_reported_extraction(scope: CodeQLScope, receipts: Mapping[str, Mapping[str, Any]]) -> bool:
+    return any(
+        isinstance(captured := receipt.get("captured_codeql_database"), Mapping)
+        and bool(receipt.get("codeql_extraction"))
+        and str(captured.get("id") or receipt.get("build_unit_id") or "") == scope.external_database_id
+        for receipt in receipts.values())
+
+
+def _scope_source_prefixes(
+    unit: UnitContext,
+    scope: CodeQLScope,
+    database: Mapping[str, Any] | None = None,
+) -> tuple[str, ...]:
+    prefixes: list[str] = []
+    if scope.external_source_prefix:
+        prefixes.append(scope.external_source_prefix)
+    if scope.mode == "imported":
+        try:
+            db_dir = _resolve_scope_database_dir(unit, scope, database)
+        except FrameworkIntegrityError:
+            db_dir = None
+        if db_dir is not None:
+            detected = source_coverage.database_source_location_prefix(db_dir)
+            if detected and detected not in prefixes:
+                prefixes.append(detected)
+    elif _uses_windows(_settings(unit), scope):
+        prefixes.append("C:/scratch/workspace/")
+    return tuple(prefixes)
+
+
+def _database_imported_one(
+    unit: UnitContext,
+    scope: CodeQLScope,
+    receipts: Mapping[str, Mapping[str, Any]],
+    *,
+    invocation: str,
+    settings: CodeQLAnalysisSettings,
+) -> Mapping[str, Any]:
+    ext_source, ext_manifest = _inspect_external_database(
+        unit.job.repository_root,
+        scope.external_database_path,
+        run_root=unit.job.run_root,
+        language=scope.language,
+        file_limit=settings.database_file_limit,
+        bytes_limit=settings.database_bytes_limit,
+    )
+    _verify_scope_sources(unit, scope)
+    extraction_reported = _build_reported_extraction(scope, receipts)
+    build_image_tag, build_image_id, runtime_user = _scope_runtime_environment(scope, receipts, settings)
+    scope_image = _scope_image_value(scope, receipts, settings)
+    image, _stdout, _stderr = _resolve_image(
+        unit,
+        build_image_tag=build_image_tag,
+        build_image_id=build_image_id,
+        runtime_user=runtime_user,
+        scope_id=scope.scope_id,
+        build_image_derived_from=derived_base_image_id(scope_image),
+        build_image_metadata=scope_image,
+        windows=_uses_windows(settings, scope),
+    )
+    scope_instance = sanitize_instance_slug(scope.scope_id)
+    root = _scope_scratch_root(unit, scope.scope_id)
+    root.mkdir(parents=True, exist_ok=True)
+    db_artifact_root = _job_output_dir(unit.job, CODEQL_DATABASE, instance=scope_instance)
+    db_dir = db_artifact_root / "database"
+    image_artifact = _json_artifact(unit.job.run_root, root / "image.json", asdict(image))
+    asset_lock = load_asset_lock(unit.job.repository_root)
+    identity = _database_identity(
+        unit,
+        scope,
+        image_identity=image.identity,
+        replay=None,
+        settings=settings,
+        asset_lock=asset_lock,
+        external_database_tree_sha256=ext_manifest["tree_sha256"],
+    )
+    checkpoint_path = root / "database-checkpoint.json"
+    if not db_dir.is_dir():
+        _keep_only(root, _KEPT_BEFORE_DATABASE)
+    pred_root = (
+        unit.job.run_root / "data" / "codeql" / "attempts" / unit.job.attempt_id / "scopes" / scope.scope_id
+    )
+    active_cp = (
+        checkpoint_path
+        if checkpoint_path.is_file() or not (pred_root / "database-checkpoint.json").is_file()
+        else (pred_root / "database-checkpoint.json")
+    )
+    existing = _eligible_checkpoint(
+        unit, active_cp, identity, DATABASE_CHECKPOINT_SCHEMA,
+        "platform", "build_toolchain", "codeql", "codeql_runner", f"extractor_{scope.language}",
+    )
+    if existing is not None:
+        source_db = db_dir if db_dir.is_dir() else (pred_root / "database")
+        if not source_db.is_dir() or source_db.is_symlink():
+            raise FrameworkIntegrityError("accepted CodeQL database checkpoint lost its artifacts")
+        coverage, gaps = _source_coverage(
+            unit, scope, None, source_db, extraction_reported=extraction_reported)
+        if coverage["status"] == source_coverage.MISSING:
+            raise FrameworkIntegrityError(
+                f"CodeQL imported database {scope.external_database_id!r} holds none of its expected source files"
+            )
+        unit.job.events.write(
+            "TOOL_INVOCATION_STARTED", unit_id=unit.unit_id, tool_id="codeql",
+            tool_invocation_id=invocation, **_metrics_scope(scope), action="database",
+            database_identity=identity, image_id=image.image_id, checkpoint_reused=True,
+        )
+        if source_db != db_dir:
+            _copy_directory_files(source_db, db_dir, hardlink=True)
+        unit.job.events.write(
+            "TOOL_INVOCATION_COMPLETED", unit_id=unit.unit_id, tool_id="codeql",
+            tool_invocation_id=invocation, **_metrics_scope(scope), action="database",
+            database_identity=identity, image_id=image.image_id, disposition="SUCCEEDED",
+            duration_ms=0, result_count=0, gap_count=len(gaps), gaps=gaps,
+            checkpoint_reused=True, truncated=False,
+            metrics_receipt=_artifact(unit.job.run_root, active_cp),
+        )
+        return {
+            "scope": asdict(scope), "scope_instance": scope_instance,
+            "database_dir": db_dir.relative_to(unit.job.run_root).as_posix(),
+            "terminal_status": "SUCCEEDED", "database_identity": identity,
+            "database_tree_sha256": ext_manifest["tree_sha256"], "database_reused": True,
+            "image": image_artifact, "source_coverage": coverage, "gaps": gaps,
+        }
+
+    _keep_only(root, _KEPT_BEFORE_DATABASE)
+    if db_dir.exists() or db_dir.is_symlink():
+        _discard(db_dir)
+    started_ns = time.monotonic_ns()
+    unit.job.events.write(
+        "TOOL_INVOCATION_STARTED", unit_id=unit.unit_id, tool_id="codeql",
+        tool_invocation_id=invocation, **_metrics_scope(scope), action="database",
+        database_identity=identity, image_id=image.image_id,
+    )
+    db_artifact_root.mkdir(parents=True, exist_ok=True)
+    _copy_directory_files(ext_source, db_dir)
+    coverage, coverage_gaps = _source_coverage(
+        unit, scope, None, db_dir, extraction_reported=extraction_reported)
+    manifest_min = 0
+    ext_meta_path = db_dir / "external-codeql-manifest.json"
+    if ext_meta_path.is_file() and not ext_meta_path.is_symlink():
+        try:
+            ext_meta = json.loads(ext_meta_path.read_text(encoding="utf-8"))
+            cand_min = ext_meta.get("expected_compiled_files") if isinstance(ext_meta, Mapping) else None
+            if type(cand_min) is int and cand_min > 0:
+                manifest_min = cand_min
+        except (OSError, ValueError):
+            pass
+    required_min = max(int(scope.external_min_compiled_files or 0), manifest_min)
+    compiled_in_db = int(coverage.get("scope_files_in_database") or 0)
+    below_min = required_min > 0 and compiled_in_db < required_min
+    if below_min:
+        coverage_gaps = [
+            *coverage_gaps,
+            f"CodeQL imported database {scope.external_database_id!r} holds {compiled_in_db} compiled scope files "
+            f"(< min_compiled_files={required_min}); run a clean full build before importing",
+        ]
+    missing = coverage["status"] == source_coverage.MISSING or below_min
+    status = "FAILED" if missing else "SUCCEEDED"
+    duration_ms = max(0, (time.monotonic_ns() - started_ns) // 1_000_000)
+    exec_dir = root / "executions" / "database"
+    exec_dir.mkdir(parents=True, exist_ok=True)
+    atomic_json(exec_dir / "receipt.json", {
+        "schema": "appsec-review/codeql-external-database-import/1",
+        "external_database_id": scope.external_database_id,
+        "external_database_path": scope.external_database_path,
+        "tree_sha256": ext_manifest["tree_sha256"],
+        "file_count": ext_manifest["file_count"],
+        "size_bytes": ext_manifest["size_bytes"],
+        "source_location_prefix": ext_manifest["source_location_prefix"],
+        "duration_ms": duration_ms, "timed_out": False, "status": status,
+    })
+    execution = _execution_artifact(unit, root, "database")
+    unit.job.events.write(
+        "TOOL_INVOCATION_COMPLETED", unit_id=unit.unit_id, tool_id="codeql",
+        tool_invocation_id=invocation, **_metrics_scope(scope), action="database",
+        database_identity=identity, image_id=image.image_id, disposition=status,
+        duration_ms=duration_ms, result_count=0, gap_count=len(coverage_gaps),
+        gaps=coverage_gaps, timed_out=False, checkpoint_reused=False,
+        truncated=False, metrics_receipt=execution,
+    )
+    if missing:
+        _discard(db_dir)
+        reason = (
+            f"CodeQL imported database {scope.external_database_id!r} holds {compiled_in_db} compiled scope files "
+            f"(< min_compiled_files={required_min}); run a clean full build before importing"
+            if below_min
+            else f"CodeQL imported database {scope.external_database_id!r} holds none of the scope's expected source files"
+        )
+        safety.failed_result(True, reason, action="codeql.database")
+        raise FrameworkIntegrityError(reason)
+    atomic_json(checkpoint_path, {"schema": DATABASE_CHECKPOINT_SCHEMA, "identity": identity,
+                                  "terminal_status": "SUCCEEDED"})
+    return {
+        "scope": asdict(scope), "scope_instance": scope_instance,
+        "database_dir": db_dir.relative_to(unit.job.run_root).as_posix(),
+        "terminal_status": "SUCCEEDED", "database_identity": identity,
+        "database_tree_sha256": ext_manifest["tree_sha256"], "database_reused": False,
+        "database_execution": execution, "image": image_artifact,
+        "source_coverage": coverage, "gaps": coverage_gaps,
+    }
+
+
+def _source_only_gap(scope: CodeQLScope, *, failed: bool = False, detail: str | None = None) -> str:
+    if failed:
+        return (f"csharp: {len(scope.files)} C# file(s) without a usable build were not assessed by CodeQL: "
+                "source-only extraction failed" + (f" ({detail})" if detail else ""))
+    return f"csharp: {len(scope.files)} C# file(s): {SOURCE_ONLY_LIMITATION}"
+
+
+def _source_only_step_gap(scope: CodeQLScope, step: str, outcome: str, effect: str) -> str:
+    return (f"csharp: {step} {outcome} on source-only scope {scope.scope_id}; its {len(scope.files)} C# file(s) "
+            f"{effect}")
+
+
+def _source_only_failure(root: Path) -> str | None:
+    """The one failure cause an operator can fix, when the staged runner named it."""
+    try:
+        logged = (root / "executions" / "database" / "stderr.bin").read_bytes()
+    except OSError:
+        return None
+    return source_only_runner.NO_DOTNET if source_only_runner.NO_DOTNET.encode() in logged else None
 
 
 def _database_one(unit: UnitContext, scope: CodeQLScope,
@@ -995,6 +1612,8 @@ def _database_one(unit: UnitContext, scope: CodeQLScope,
     from uuid import uuid4
     invocation = uuid4().hex
     settings = _settings(unit)
+    if scope.mode == "imported":
+        return _database_imported_one(unit, scope, receipts, invocation=invocation, settings=settings)
     language = settings.languages[scope.language]
     receipt = receipts.get(scope.build_unit_id or "")
     build_image_tag, build_image_id, runtime_user = _scope_runtime_environment(scope, receipts, settings)
@@ -1003,7 +1622,7 @@ def _database_one(unit: UnitContext, scope: CodeQLScope,
         build_image_tag=build_image_tag, build_image_id=build_image_id,
         runtime_user=runtime_user, scope_id=scope.scope_id,
         build_image_derived_from=derived_base_image_id(scope_image),
-        build_image_metadata=scope_image)
+        build_image_metadata=scope_image, windows=_uses_windows(settings, scope))
     del language
     scope_instance = sanitize_instance_slug(scope.scope_id)
     root = _scope_scratch_root(unit, scope.scope_id)
@@ -1030,15 +1649,20 @@ def _database_one(unit: UnitContext, scope: CodeQLScope,
             and (existing is None or not isinstance(existing.get("predecessor_import"), Mapping))):
         raise FrameworkIntegrityError("selected predecessor database has no completed import checkpoint")
     coverage: dict[str, Any] | None = None
+    failure_is_gap = _source_only_csharp(scope) or _replay_has_fallback(scope, settings)
     if existing is not None:
         source_db = db_dir if db_dir.is_dir() else (pred_root / "database")
         if not source_db.is_dir() or source_db.is_symlink():
             raise FrameworkIntegrityError("accepted CodeQL database checkpoint lost its artifacts")
+        if failure_is_gap:
+            _refuse_replaced_database(source_db, "codeql.database")
         coverage, gaps = _source_coverage(unit, scope, receipt, source_db)
-        if coverage["status"] == source_coverage.MISSING:
+        if _captured_nothing(scope, settings, coverage):
             if existing.get("predecessor_import") is not None:
                 raise FrameworkIntegrityError("selected predecessor database holds none of its expected source files")
             existing = None
+        elif _source_only_csharp(scope):
+            gaps = [*gaps, _source_only_gap(scope)]
     if existing is not None:
         unit.job.events.write("TOOL_INVOCATION_STARTED", unit_id=unit.unit_id, tool_id="codeql", tool_invocation_id=invocation,
                               **_metrics_scope(scope), action="database",
@@ -1074,25 +1698,37 @@ def _database_one(unit: UnitContext, scope: CodeQLScope,
         atomic_json(root / "protected-replay.json", replay)
         (root / "protected-replay.json").chmod(0o444)
         argv[4:4] = ["--replay", "protected-replay.json"]
+    if _source_only_csharp(scope):
+        _stage_source_only_runner(root, image.runtime_user)
     executor = CodeQLExecutor(image=image, run_root=unit.job.run_root, settings=settings)
     unit.job.events.write("TOOL_INVOCATION_STARTED", unit_id=unit.unit_id, tool_id="codeql", tool_invocation_id=invocation,
                           **_metrics_scope(scope), action="database",
                           database_identity=identity, image_id=image.image_id)
-    result = executor.execute("database", tuple(argv), scratch_root=root)
+    result = executor.execute("database", tuple(argv), scratch_root=root, **_gap_on_failure(failure_is_gap))
     shutil.rmtree(root / "workspace", ignore_errors=True)
     failed = result.timed_out or result.exit_code != 0
-    left = [] if failed else _later_step_entries(root)
+    # Without this check on a failed step, the gap that replaces the stop would hide the entry.
+    left = _later_step_entries(root) if not failed or failure_is_gap else []
+    if left and failure_is_gap:
+        _stop_for_custody(f"CodeQL database creation left an entry at {left[0]}, which only later steps may write",
+                          "codeql.database")
+    if failure_is_gap:
+        _refuse_replaced_database(root / "database", "codeql.database")
     if not failed and not left:
         _keep_only(root, _KEPT_AFTER_DATABASE)
     coverage, coverage_gaps = (None, []) if failed or left else _source_coverage(
         unit, scope, receipt, root / "database")
-    unusable = failed or bool(left) or coverage is not None and coverage["status"] == source_coverage.MISSING
-    safety.failed_result(unusable, "CodeQL database creation failed", action="codeql.database")
+    unusable = failed or bool(left) or coverage is not None and _captured_nothing(scope, settings, coverage)
+    safety.failed_result(unusable and not failure_is_gap, "CodeQL database creation failed",
+                         action="codeql.database")
     status = "FAILED" if unusable else "SUCCEEDED"
     gaps = (["CodeQL database creation timed out"] if result.timed_out else
             [f"CodeQL database creation exited {result.exit_code}"] if result.exit_code != 0 else
             [f"CodeQL database creation left an entry at {name}, which only later steps may write"
              for name in left] or coverage_gaps)
+    if _source_only_csharp(scope):
+        gaps = [*gaps, _source_only_gap(scope, failed=unusable,
+                                        detail=_source_only_failure(root) if failed else None)]
     execution = _execution_artifact(unit, root, "database")
     unit.job.events.write("TOOL_INVOCATION_COMPLETED", unit_id=unit.unit_id, tool_id="codeql", tool_invocation_id=invocation,
                           **_metrics_scope(scope), action="database",
@@ -1103,7 +1739,11 @@ def _database_one(unit: UnitContext, scope: CodeQLScope,
                           metrics_receipt=execution)
     if status != "SUCCEEDED":
         shutil.rmtree(root / "database", ignore_errors=True)
+        replay_failure = ("build replay timed out" if result.timed_out else
+                          f"build replay exited {result.exit_code}" if result.exit_code != 0 else
+                          "build replay captured no source file")
         return {"scope": asdict(scope), "scope_instance": scope_instance,
+                **({"replay_failure": replay_failure} if _replay_has_fallback(scope, settings) else {}),
                 "terminal_status": status, "database_identity": identity,
                 "database_reused": False, "database_execution": execution,
                 "image": image_artifact, "source_coverage": coverage, "gaps": gaps}
@@ -1121,6 +1761,69 @@ def _database_one(unit: UnitContext, scope: CodeQLScope,
             "source_coverage": coverage, "gaps": gaps}
 
 
+def _replay_fallback(unit: UnitContext, settings: CodeQLAnalysisSettings,
+                     databases: Sequence[Mapping[str, Any]]
+                     ) -> tuple[CodeQLScope | None, Mapping[str, Any] | None, list[str]]:
+    """Plan source-only extraction for the C# files whose build replay gave no database.
+
+    Files that another C# scope holds in a finished database are left out, so no file ends up in two
+    successful scopes. A scope without a named replay failure did not fail in an ordinary way; its files
+    are only counted. Returns the scope, its record and the gaps to report.
+    """
+    failed, unexplained, held = [], [], set()
+    for database in databases:
+        scope = _scope_from(database["scope"])
+        if scope.language != "csharp":
+            continue
+        if database.get("terminal_status") == "SUCCEEDED":
+            held.update(item["path"] for item in scope.files)
+        elif _replay_has_fallback(scope, settings):
+            if database.get("replay_failure"):
+                failed.append((scope, str(database["replay_failure"])))
+            else:
+                unexplained.append(scope)
+    files: dict[str, Mapping[str, Any]] = {}
+    causes: dict[str, str] = {}
+    for scope, cause in failed:
+        for item in scope.files:
+            if item["path"] not in held:
+                files.setdefault(item["path"], item)
+                causes.setdefault(item["path"], cause)
+    lost = {item["path"] for scope in unexplained for item in scope.files} - held - set(files)
+    lost_gaps = [f"csharp: {len(lost)} C# file(s) were not assessed by CodeQL; their build replay did not end in "
+                 "a way that allows source-only extraction"] if lost else []
+    if not files:
+        return None, None, lost_gaps
+    reasons = [{"reason": reason, "files": count} for reason, count in sorted(Counter(causes.values()).items())]
+    summary = "; ".join(f"{item['reason']}: {item['files']}" for item in reasons)
+    runtime = _csharp_source_runtime(unit, settings, files.values()) or {"unavailable": "no C# source file"}
+    if runtime.get("unavailable"):
+        return None, None, [
+            f"csharp: {len(files)} C# file(s) without a usable build ({summary}) were not assessed by CodeQL; "
+            f"source-only extraction is unavailable: {runtime['unavailable']}", *lost_gaps]
+    image = runtime["image"]
+    scope = source_only_csharp_scope(files.values(), image)
+    record = {"language": "csharp", "scope_id": scope.scope_id, "mode": scope.mode, "file_count": len(files),
+              "reasons": reasons, "image": dict(image), "limitation": SOURCE_ONLY_LIMITATION,
+              "replaced_scope_ids": sorted(item.scope_id for item, _cause in failed)}
+    return scope, record, [f"csharp: {len(files)} C# file(s) without a usable build ({summary}) were given to one "
+                           f"source-only scope; {SOURCE_ONLY_LIMITATION}", *lost_gaps]
+
+
+def _drop_other_replay_fallback(unit: UnitContext, scope: CodeQLScope | None) -> None:
+    """Remove what an interrupted run of this attempt published for a replay fallback it no longer needs."""
+    marker = unit.unit_root / "replay-fallback.json"
+    current = None if scope is None else sanitize_instance_slug(scope.scope_id)
+    previous = json.loads(marker.read_bytes()).get("instance") if marker.is_file() else None
+    if previous and previous != current:
+        for stale in (_job_output_dir(unit.job, CODEQL_DATABASE, instance=previous) / "database",
+                      _job_output_dir(unit.job, CODEQL_GRAPH_EXPORT) / previous):
+            if stale.is_dir():
+                shutil.rmtree(stale)
+    if previous or current:
+        atomic_json(marker, {"instance": current})
+
+
 def _database_isolated(unit: UnitContext, scope: CodeQLScope,
                        receipts: Mapping[str, Mapping[str, Any]]) -> Mapping[str, Any]:
     try:
@@ -1132,6 +1835,64 @@ def _database_isolated(unit: UnitContext, scope: CodeQLScope,
                          reason=gap)
         return {"scope": asdict(scope), "terminal_status": "FAILED", "database_reused": False,
                 "database_identity": None, "gaps": [gap]}
+
+
+def _sarif_excluder(unit: UnitContext, scope: CodeQLScope, database: Mapping[str, Any]):
+    """Classify a result's file exactly as normalization would, or return ``None`` to keep the result."""
+    sources = AcceptedSources.of(scope.files)
+    prefixes = _scope_source_prefixes(unit, scope, database)
+    dispositions = getattr(_settings(unit), "source_dispositions", None) or SourceDispositions()
+
+    def catalog() -> AcceptedSources:
+        try:
+            return _accepted_sources(unit.job.run_root, unit.job.source_fingerprint)
+        except FrameworkIntegrityError:
+            raise
+        except (OSError, ValueError) as exc:
+            # Our own record, so an error in it says nothing about the results.
+            raise FrameworkIntegrityError("accepted target catalog is unreadable") from exc
+
+    def exclude(artifact: Mapping[str, Any], uri_bases: Any) -> str | None:
+        location = asdict(map_location(
+            {"artifactLocation": artifact}, files=sources, root=scope.root, uri_bases=uri_bases,
+            source_prefixes=prefixes, catalog=catalog))
+        if is_third_party_codeql_path(location["path"] or artifact.get("uri")):
+            return "vendored"
+        path = (location["producer_location"].get("outside_target_path") if is_outside_target(location)
+                else location["path"])
+        kind = dispositions.classify(path or None)
+        return None if kind == FIRST_PARTY else kind
+
+    return exclude
+
+
+def _load_query_sarif(unit: UnitContext, scope: CodeQLScope, database: Mapping[str, Any],
+                      path: Path) -> tuple[Mapping[str, Any], Mapping[str, Any] | None]:
+    """Load the query results, first reducing a file over the limits instead of losing every finding.
+
+    The file CodeQL wrote stays next to the reduced one. The returned reduction record is ``None`` when
+    the file was within its limits.
+    """
+    settings = _settings(unit)
+    limits = {"bytes_limit": settings.sarif_bytes_limit, "result_limit": settings.result_limit}
+    try:
+        return load_sarif(path, **limits), None
+    except SarifBoundsError:
+        native = path.with_name(UNBOUNDED_SARIF_NAME)
+        os.replace(path, native)
+        try:
+            reduction = reduce_sarif(native, path, exclude=_sarif_excluder(unit, scope, database), **limits)
+            sarif = load_sarif(path, **limits)
+        except BaseException:
+            os.replace(native, path)
+            raise
+    reduction["native"]["path"] = native.relative_to(unit.job.run_root).as_posix()
+    return sarif, reduction
+
+
+def _query_gap(scope: CodeQLScope, profile: Mapping[str, Any], outcome: str) -> str:
+    return _source_only_step_gap(scope, f"query set {profile['query_id']} ({profile['query_suite']})", outcome,
+                                 "were not assessed for that query set")
 
 
 def _query_one(unit: UnitContext, database: Mapping[str, Any],
@@ -1148,12 +1909,18 @@ def _query_one(unit: UnitContext, database: Mapping[str, Any],
     settings = _settings(unit)
     scope = _scope_from(database["scope"])
     query_component = f"query_{scope.language}_{query_profile['query_id']}"
-    identity = _query_identity(database, query_profile, settings,
+    policy = _scope_query_policy(settings, scope.language)
+    identity = _query_identity(database, query_profile, settings, policy=policy,
                               query_release=_policy(unit).releases.values.get(query_component))
     scope_root = _scope_scratch_root(unit, scope.scope_id)
     root = scope_root / "queries" / str(query_profile["query_id"])
     root.mkdir(parents=True, exist_ok=True)
     db_dir = _resolve_scope_database_dir(unit, scope, database)
+    failure_is_gap = _source_only_csharp(scope)
+    if failure_is_gap:
+        # The folder is resolved, so a link in its recorded place only shows in the record.
+        _refuse_linked("codeql.query", unit.job.run_root / str(database.get("database_dir") or "."))
+        _refuse_replaced_database(db_dir, "codeql.query")
     checkpoint_path, sarif_path = root / "query-checkpoint.json", root / "sarif" / "results.sarif"
     database_gaps = list(database.get("gaps", ()))
     existing = _eligible_checkpoint(unit, checkpoint_path, identity, QUERY_CHECKPOINT_SCHEMA,
@@ -1182,10 +1949,21 @@ def _query_one(unit: UnitContext, database: Mapping[str, Any],
             original_execution = artifact_reference(unit.job.run_root, original_execution).as_dict()
         provenance_gaps = ([] if original_execution is not None else
                            ["provenance_unavailable: reused CodeQL query has no verified execution receipt"])
-        coverage = source_coverage.results_record(scope, source_coverage.archived_files(db_dir), sarif)
+        coverage = source_coverage.results_record(
+            scope, source_coverage.archived_files(db_dir, source_prefix=scope.external_source_prefix),
+            sarif, source_prefixes=_scope_source_prefixes(unit, scope, database))
         coverage_gaps = source_coverage.results_gaps(scope, coverage)
+        reduction, unfinished = existing.get("sarif_reduction"), existing.get("unfinished_queries")
+        selection = existing.get("query_selection")
+        if unfinished is not None and (missing := query_runner.unfinished_gap(unfinished)):
+            coverage_gaps.append(missing)
+        if reduction is not None and (reduced := reduction_gap(reduction)):
+            coverage_gaps.append(reduced)
         status = "FAILED" if coverage["status"] == source_coverage.MISSING else "SUCCEEDED"
-        safety.failed_result(status == "FAILED", "CodeQL results cover no source file", action="codeql.query")
+        if status == "FAILED" and _source_only_csharp(scope):
+            coverage_gaps.append(_query_gap(scope, query_profile, "covered no source file"))
+        else:
+            safety.failed_result(status == "FAILED", "CodeQL results cover no source file", action="codeql.query")
         result_count = sum(len(run.get("results", ())) for run in sarif["runs"])
         unit.job.events.write("TOOL_INVOCATION_COMPLETED", unit_id=unit.unit_id, tool_id="codeql", tool_invocation_id=invocation,
                               **_metrics_scope(scope), action="analyze",
@@ -1201,6 +1979,9 @@ def _query_one(unit: UnitContext, database: Mapping[str, Any],
                 "sarif": _artifact(unit.job.run_root, sarif_path),
                 "query_execution": original_execution,
                 "sarif_result_count": result_count,
+                **({"sarif_reduction": reduction} if reduction is not None else {}),
+                **({"unfinished_queries": unfinished} if unfinished is not None else {}),
+                **({"query_selection": selection} if selection is not None else {}),
                 "gaps": [*database_gaps, *provenance_gaps, *coverage_gaps]}
     query_database = root / "query-database"
     if query_database.exists():
@@ -1219,44 +2000,64 @@ def _query_one(unit: UnitContext, database: Mapping[str, Any],
                           query_suite=query_profile["query_suite"],
                           query_pack=query_profile["query_pack"],
                           query_pack_version=query_profile["query_pack_version"])
-    selection = (["--pack", str(query_profile["query_pack"]),
+    query_set = (["--pack", str(query_profile["query_pack"]),
                   "--pack-version", str(query_profile["query_pack_version"]),
                   "--suite", str(query_profile["query_suite"])]
                  if query_profile["kind"] in {"default", "pack"} else
                  ["--suite-path", f"{str(query_profile['root']).rstrip('/')}/{query_profile['query_suite']}"])
     timings_path = root / execution_metrics.QUERY_TIMINGS_NAME
     timings_path.unlink(missing_ok=True)
+    staged_runner = _stage_query_runner(root, _runtime_user(unit), policy)
     result = executor.execute("query", (
         "--database", "query-database", "--output", "sarif/results.sarif",
-        *selection, "--threads", str(settings.threads), "--ram", str(settings.ram_mb),
+        *query_set, "--threads", str(settings.threads), "--ram", str(settings.ram_mb),
         "--max-paths", str(settings.max_paths),
-    ), scratch_root=root, database_source=db_dir)
-    safety.failed_result(result.timed_out or result.exit_code != 0,
+    ), scratch_root=root, database_source=db_dir, **_gap_on_failure(failure_is_gap))
+    safety.failed_result((result.timed_out or result.exit_code != 0) and not failure_is_gap,
                          "CodeQL query execution failed", action="codeql.query")
     shutil.rmtree(query_database, ignore_errors=True)
+    shutil.rmtree(staged_runner, ignore_errors=True)
     status = "FAILED" if result.timed_out or result.exit_code != 0 else "SUCCEEDED"
     gaps = (["CodeQL query execution timed out"] if result.timed_out else
             [f"CodeQL query execution exited {result.exit_code}"] if result.exit_code != 0 else [])
     result_count = 0
-    sarif = coverage = None
+    sarif = coverage = reduction = unfinished = selection = None
+    if failure_is_gap:
+        _refuse_linked("codeql.query", sarif_path.parent, sarif_path, timings_path,
+                       sarif_path.parent / query_policy.SELECTION_NAME,
+                       sarif_path.parent / query_runner.UNFINISHED_NAME)
     if status == "SUCCEEDED":
         try:
-            sarif = load_sarif(sarif_path, bytes_limit=settings.sarif_bytes_limit,
-                               result_limit=settings.result_limit)
+            selection = query_policy.load_selection(sarif_path.parent / query_policy.SELECTION_NAME, policy)
+            unfinished = query_runner.load_unfinished(sarif_path.parent / query_runner.UNFINISHED_NAME)
+            sarif, reduction = _load_query_sarif(unit, scope, database, sarif_path)
             result_count = sum(len(run.get("results", ())) for run in sarif["runs"])
         except (OSError, ValueError, UnicodeError, json.JSONDecodeError) as exc:
             sarif = None
-            safety.fail(f"CodeQL returned invalid SARIF: {type(exc).__name__}", action="codeql.query")
-            status, gaps = "FAILED", [f"CodeQL query produced invalid bounded SARIF ({type(exc).__name__})"]
+            ordinary = failure_is_gap and isinstance(exc, _MALFORMED_RESULTS)
+            safety.failed_result(not ordinary, f"CodeQL returned invalid SARIF: {type(exc).__name__}",
+                                 action="codeql.query")
+            if failure_is_gap and not ordinary:
+                raise
+            detail = str(exc)[:200] if isinstance(exc, ValueError) else type(exc).__name__
+            status, gaps = "FAILED", [f"CodeQL query results were not accepted: {detail}"]
     if sarif is not None:
-        coverage = source_coverage.results_record(scope, source_coverage.archived_files(db_dir), sarif)
+        coverage = source_coverage.results_record(
+            scope, source_coverage.archived_files(db_dir, source_prefix=scope.external_source_prefix),
+            sarif, source_prefixes=_scope_source_prefixes(unit, scope, database))
         gaps = source_coverage.results_gaps(scope, coverage)
+        if unfinished is not None and (missing := query_runner.unfinished_gap(unfinished)):
+            gaps.append(missing)
+        if reduction is not None and (reduced := reduction_gap(reduction)):
+            gaps.append(reduced)
         if coverage["status"] == source_coverage.MISSING:
-            safety.fail("CodeQL results cover no source file", action="codeql.query")
+            safety.failed_result(not failure_is_gap, "CodeQL results cover no source file", action="codeql.query")
             status = "FAILED"
+    if status == "FAILED" and failure_is_gap:
+        gaps = [*gaps, _query_gap(scope, query_profile, "timed out" if result.timed_out else "failed")]
     execution = _execution_artifact(unit, root, "query")
     per_query = _query_metrics(unit.job.run_root, root / "executions" / "query",
-                               execution_metrics.analyze_query_metrics(timings_path, sarif))
+                               execution_metrics.analyze_query_metrics(timings_path, sarif, reduction))
     unit.job.events.write("TOOL_INVOCATION_COMPLETED", unit_id=unit.unit_id, tool_id="codeql", tool_invocation_id=invocation,
                           **_metrics_scope(scope), action="analyze",
                           database_identity=database["database_identity"], query_identity=identity,
@@ -1271,11 +2072,17 @@ def _query_one(unit: UnitContext, database: Mapping[str, Any],
     value = {**database, "terminal_status": status, "query_profile": dict(query_profile),
              "query_identity": identity,
              "query_reused": False, "query_execution": execution, "results_coverage": coverage,
-             "sarif_result_count": result_count, "gaps": [*database_gaps, *gaps]}
+             "sarif_result_count": result_count,
+             **({"sarif_reduction": reduction} if reduction is not None else {}),
+             **({"unfinished_queries": unfinished} if unfinished is not None else {}),
+             **({"query_selection": selection} if selection is not None else {}),
+             "gaps": [*database_gaps, *gaps]}
     if status == "SUCCEEDED":
         atomic_json(checkpoint_path, {"schema": QUERY_CHECKPOINT_SCHEMA, "identity": identity,
                     "terminal_status": "SUCCEEDED", "sarif_sha256": file_sha256(sarif_path),
-                    "query_execution": execution})
+                    "query_execution": execution, "query_selection": selection,
+                    **({"sarif_reduction": reduction} if reduction is not None else {}),
+                    **({"unfinished_queries": unfinished} if unfinished is not None else {})})
         value["sarif"] = _artifact(unit.job.run_root, sarif_path)
     elif sarif_path.is_file():
         if sarif_path.stat().st_size <= settings.sarif_bytes_limit:
@@ -1339,18 +2146,25 @@ def _export_identity(database: Mapping[str, Any], profile: Mapping[str, Any],
 
 EXPORT_MAX_THREADS = 6
 EXPORT_MAX_RAM_MB = 6144
+# A seeded neighborhood above this many functions is exported at a smaller depth. On a large C++
+# program three call steps reach most of the code, which defeats seeding and outlasts any deadline.
+EXPORT_MAX_FUNCTIONS = 25_000
 
 
 class _ExportRuntimeSettings:
-    """Right-sized runtime resource view clamped safely to configured container/slice ceilings."""
+    """Right-sized runtime resource view clamped safely to configured container/slice ceilings.
+
+    The export runs the same program-wide analyses as the query sets, so it may use as much as the
+    configured query ``threads`` and ``ram_mb``; the ceilings only apply below that.
+    """
 
     __slots__ = ("_base", "threads", "ram_mb", "compile_threads", "compile_ram_mb")
 
     def __init__(self, base: Any, *, budget: Any = None) -> None:
         raw_threads, raw_ram = action_resources(base, "export")
         self._base = base
-        threads_ceiling = EXPORT_MAX_THREADS
-        ram_ceiling = EXPORT_MAX_RAM_MB
+        threads_ceiling = max(EXPORT_MAX_THREADS, int(base.threads))
+        ram_ceiling = max(EXPORT_MAX_RAM_MB, int(base.ram_mb))
         for attr in ("max_threads", "container_cpus", "slice_cpus"):
             val = getattr(base, attr, None)
             if isinstance(val, int) and not isinstance(val, bool) and val >= 1:
@@ -1452,6 +2266,32 @@ def _stage_batch_export_runner(staging: Path, runtime_user: str) -> Path:
     return destination
 
 
+def _stage_source_only_runner(root: Path, runtime_user: str) -> None:
+    directory = root / source_only_runner.STAGED_DIRECTORY
+    directory.mkdir()
+    destination = directory / source_only_runner.STAGED_NAME
+    shutil.copyfile(Path(source_only_runner.__file__), destination)
+    destination.chmod(0o444)
+    grant_runtime_user(directory, runtime_user, recursive=True)
+
+
+def _stage_query_runner(root: Path, runtime_user: str, policy: Mapping[str, Any]) -> Path:
+    """Stage the stdlib-only query runner with the rules it may run, and the process control it
+    shares with graph export."""
+    directory = root / query_runner.STAGED_DIRECTORY
+    if directory.exists():
+        shutil.rmtree(directory)
+    directory.mkdir()
+    for module, name in ((query_runner, query_runner.STAGED_NAME), (query_policy, query_policy.STAGED_NAME),
+                         (batch_export, "batch_export.py")):
+        shutil.copyfile(Path(module.__file__), directory / name)
+        (directory / name).chmod(0o444)
+    atomic_json(directory / query_policy.POLICY_NAME, policy)
+    (directory / query_policy.POLICY_NAME).chmod(0o444)
+    grant_runtime_user(directory, runtime_user, recursive=True)
+    return directory
+
+
 def _default_export_executor(
     image: Any, run_root: Path, settings: Any, *, runner: Runner | None = None
 ) -> Any:
@@ -1511,6 +2351,14 @@ def _verify_export_manifest(root: Path, scope: CodeQLScope, profile: Mapping[str
                 (seeded and recorded.get("depth") != export.seed_depth) or
                 recorded.get("seed_count") != (seed_count if seeded else 0)):
             raise GraphExportIntegrityError("graph export manifest scope differs from the configured export scope")
+    reduced = manifest.get("reduced_depth")
+    if reduced is not None:
+        used = reduced.get("used") if isinstance(reduced, Mapping) else None
+        if (not isinstance(used, int) or isinstance(used, bool) or settings.export_queries.mode != "seeded" or
+                not 0 <= used < settings.export_queries.seed_depth or
+                reduced.get("requested") != settings.export_queries.seed_depth or
+                not isinstance(reduced.get("gap"), str) or not reduced["gap"]):
+            raise GraphExportIntegrityError("graph export manifest records an invalid reduced depth")
     return manifest
 
 
@@ -1527,15 +2375,31 @@ def _require_seed_reports(documents: Mapping[str, Mapping[str, Any]], settings: 
 
 
 def _seeded_record(settings: CodeQLAnalysisSettings, scope_seeds: seeding.ScopeSeeds,
-                   plan: seeding.SeedPlan | None, documents: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:
-    """Spec section 6 ``seeded`` object of one exported scope."""
+                   plan: seeding.SeedPlan | None, documents: Mapping[str, Mapping[str, Any]],
+                   manifest: Mapping[str, Any]) -> dict[str, Any]:
+    """Spec section 6 ``seeded`` object of one exported scope; ``depth`` is the depth really used."""
     export = settings.export_queries
     if export.mode != "seeded":
         return seeding.whole_program_section()
-    return seeding.seeded_section(
-        depth=export.seed_depth, seed_limit=_effective_seed_limit(export), scope_seeds=scope_seeds,
+    reduced = manifest.get("reduced_depth")
+    section = seeding.seeded_section(
+        depth=reduced["used"] if reduced else export.seed_depth,
+        seed_limit=_effective_seed_limit(export), scope_seeds=scope_seeds,
         plan=plan or seeding.SeedPlan(), seed_functions=documents.get("seed_functions"),
         neighborhood=documents.get("neighborhood"))
+    if reduced:
+        section["requested_depth"] = export.seed_depth
+        section["gaps"] = [reduced["gap"], *section["gaps"]]
+    return section
+
+
+def _export_gaps(manifest: Mapping[str, Any], documents: Mapping[str, Mapping[str, Any]],
+                 seeded: Mapping[str, Any]) -> list[str]:
+    """Every known gap of an accepted export: truncated, failed or unfinished queries and seeds."""
+    gaps = [f"CodeQL graph export {query_id} truncated at {manifest['row_limit']} rows"
+            for query_id in sorted(documents) if documents[query_id]["truncated"]]
+    gaps.extend(str(gap) for gap in (*manifest.get("gaps", ()), *seeded["gaps"]) if gap)
+    return list(dict.fromkeys(gaps))
 
 
 def _export_success(unit: UnitContext, base: Mapping[str, Any], identity: str, root: Path,
@@ -1543,14 +2407,8 @@ def _export_success(unit: UnitContext, base: Mapping[str, Any], identity: str, r
                     *, reused: bool, execution: Mapping[str, Any] | None,
                     seeded: Mapping[str, Any] | None = None) -> dict[str, Any]:
     truncated = sorted(query_id for query_id, document in documents.items() if document["truncated"])
-    gaps = [f"CodeQL graph export {query_id} truncated at {manifest['row_limit']} rows"
-            for query_id in truncated]
-    for manifest_gap in manifest.get("gaps", ()):
-        gap_str = str(manifest_gap)
-        if gap_str and gap_str not in gaps:
-            gaps.append(gap_str)
     seeded = seeding.whole_program_section() if seeded is None else seeded
-    gaps.extend(gap for gap in seeded["gaps"] if gap not in gaps)
+    gaps = _export_gaps(manifest, documents, seeded)
     value = {**base, "export_status": "SUCCEEDED", "export_identity": identity, "export_reused": reused,
              "export_pack": dict(manifest["pack"]),
              "export_manifest": _artifact(unit.job.run_root, root / EXPORT_MANIFEST_NAME),
@@ -1681,7 +2539,7 @@ def _control_dispositions(
 def _seed_plan(unit: UnitContext, scopes: Sequence[CodeQLScope], *,
                extra_observation_shards: Sequence[Mapping[str, Any]] = (),
                prepared: seeding.PreparedSeeds | None = None) -> seeding.SeedPlan:
-    """Seeds of every scope from accepted upstream shards, CodeQL's own findings, and structural fallbacks."""
+    """Seeds of every scope: accepted upstream shards, CodeQL's own findings and flows, structural fallbacks."""
     manifests = unit.output("plan.inventory").get("upstream_manifests", ())
     seed_limit = _effective_seed_limit(_settings(unit).export_queries)
     scan_limit = max(seed_limit, _SEED_CANDIDATE_SCAN_CEILING)
@@ -1693,6 +2551,7 @@ def _seed_plan(unit: UnitContext, scopes: Sequence[CodeQLScope], *,
             include_structural_fallbacks=True,
             prepared=prepared,
         )
+        flows = seeding.reported_flows(unit.job.run_root, extra_observation_shards, scopes)
     except seeding.SeedIntegrityError as exc:
         raise FrameworkIntegrityError(str(exc)) from exc
 
@@ -1703,8 +2562,21 @@ def _seed_plan(unit: UnitContext, scopes: Sequence[CodeQLScope], *,
             seed for seed in raw_scope.seeds
             if not seed.sources or any(src.origin != "structural" for src in seed.sources)
         ]
-        kept_obs, dropped_obs = select_codeql_seeds(obs_seeds, seed_limit=seed_limit)
-        chosen: dict[tuple[str, int, int], seeding.Seed] = {seed.key: seed for seed in kept_obs}
+        # Reported flows first, in at most half the places; every other finding shares the rest.
+        scope_flows = flows.get(scope_id, ())
+        flow_seeds = {seed.key: seed for seed in seeding.select_flow_seeds(
+            scope_flows, limit=seed_limit // 2, path_tier=codeql_seed_path_tier)}
+        for seed in obs_seeds:
+            if seed.key in flow_seeds:
+                flow_seeds[seed.key] = seeding.merge_sources(seed, flow_seeds[seed.key])
+        kept_obs, _ = select_codeql_seeds((seed for seed in obs_seeds if seed.key not in flow_seeds),
+                                          seed_limit=seed_limit - len(flow_seeds))
+        chosen: dict[tuple[str, int, int], seeding.Seed] = {
+            **flow_seeds, **{seed.key: seed for seed in kept_obs}}
+        candidates = {seed.key for seed in obs_seeds} | {step for flow in scope_flows for step in flow.steps}
+        dropped = len(candidates) - len(chosen)
+        folders = (seeding.folder_counts((key[0] for key in candidates), (key[0] for key in chosen))
+                   if dropped else ())
         if len(chosen) < seed_limit:
             if scope_id in prepared_structural:
                 ordered_fallbacks = sorted(
@@ -1731,10 +2603,15 @@ def _seed_plan(unit: UnitContext, scopes: Sequence[CodeQLScope], *,
         reranked_scopes[scope_id] = seeding.ScopeSeeds(
             scope_id,
             final_seeds,
-            max(len(obs_seeds), len(final_seeds)),
-            dropped_obs,
+            max(len(candidates), len(final_seeds)),
+            dropped,
+            folders,
         )
     return replace(raw_plan, scopes=reranked_scopes)
+
+
+def _export_gap(scope: CodeQLScope) -> str:
+    return _source_only_step_gap(scope, "graph export", "failed", "have no CodeQL facts in the code graph")
 
 
 def _export_one(unit: UnitContext, database: Mapping[str, Any], *,
@@ -1801,7 +2678,7 @@ def _export_one(unit: UnitContext, database: Mapping[str, Any], *,
             raise FrameworkIntegrityError("accepted CodeQL graph export manifest changed after its checkpoint")
         value = _export_success(unit, base, identity, published_exports_root, manifest, documents,
                                 reused=True, execution=None,
-                                seeded=_seeded_record(settings, scope_seeds, plan, documents))
+                                seeded=_seeded_record(settings, scope_seeds, plan, documents, manifest))
         unit.job.events.write("TOOL_INVOCATION_COMPLETED", **event, disposition="SUCCEEDED",
                               duration_ms=0, result_count=value["exported_rows"],
                               gap_count=len(value["gaps"]), checkpoint_reused=True,
@@ -1820,12 +2697,14 @@ def _export_one(unit: UnitContext, database: Mapping[str, Any], *,
     exec_settings = settings if (runtime_settings is None or executor_factory is not None) else runtime_settings
     image = CodeQLImage(**_safe_json(run_root, database["image"]))
     executor = (executor_factory or _default_export_executor)(image, run_root, exec_settings)
+    failure_is_gap = _source_only_csharp(scope)
     compiled = _precompile_export_pack(unit, image, executor, scope_root, profile, exec_settings,
-                                       language=scope.language, event=event)
+                                       language=scope.language, event=event, failure_is_gap=failure_is_gap)
     if compiled is not None:
         shutil.rmtree(staging, ignore_errors=True)
         return {**base, "export_status": "FAILED", "export_identity": identity,
-                "export_execution": compiled["execution"], "gaps": compiled["gaps"]}
+                "export_execution": compiled["execution"],
+                "gaps": [*compiled["gaps"], *([_export_gap(scope)] if failure_is_gap else [])]}
     is_runtime_executor = isinstance(executor, _RuntimeCodeQLExecutor)
     if is_runtime_executor:
         _stage_batch_export_runner(staging, _runtime_user(unit))
@@ -1843,20 +2722,24 @@ def _export_one(unit: UnitContext, database: Mapping[str, Any], *,
         threads=export_threads, ram_mb=export_ram_mb, scope_file=f"export/{SCOPE_FILE}",
         seeds_file=f"export/{SEEDS_FILE}",
         batch_timeout_seconds=inner_batch_timeout,
-        export_timeout_seconds=outer_export_timeout)
+        export_timeout_seconds=outer_export_timeout,
+        max_functions=EXPORT_MAX_FUNCTIONS if is_runtime_executor and seeded_mode else None)
     unit.job.events.write("TOOL_INVOCATION_STARTED", **event, image_id=image.image_id)
     if "database_source" in inspect.signature(executor.execute).parameters:
-        result = executor.execute("export", argv, scratch_root=scope_root, database_source=db_dir)
+        result = executor.execute("export", argv, scratch_root=scope_root, database_source=db_dir,
+                                  **_gap_on_failure(failure_is_gap))
     else:
         _copy_directory_files(db_dir, staging / "database", hardlink=True)
         _make_workspace_accessible(staging / "database", _runtime_user(unit), writable_files=True)
-        result = executor.execute("export", argv, scratch_root=scope_root)
-    safety.failed_result(result.timed_out or result.exit_code != 0,
+        result = executor.execute("export", argv, scratch_root=scope_root, **_gap_on_failure(failure_is_gap))
+    safety.failed_result((result.timed_out or result.exit_code != 0) and not failure_is_gap,
                          "CodeQL graph export failed", action="codeql.export")
     shutil.rmtree(staging, ignore_errors=True)
     status = "FAILED" if result.timed_out or result.exit_code != 0 else "SUCCEEDED"
     gaps = (["CodeQL graph export timed out"] if result.timed_out else
             [f"CodeQL graph export exited {result.exit_code}"] if result.exit_code != 0 else [])
+    if failure_is_gap:
+        _refuse_linked("codeql.export", raw_exports_root)
     documents: Mapping[str, Mapping[str, Any]] = {}
     manifest: Mapping[str, Any] = {}
     if status == "SUCCEEDED":
@@ -1866,8 +2749,18 @@ def _export_one(unit: UnitContext, database: Mapping[str, Any], *,
                                                seed_count=len(seed_rows))
             _require_seed_reports(documents, settings)
         except (OSError, ValueError) as exc:
-            safety.fail(f"CodeQL export output is invalid: {type(exc).__name__}", action="codeql.export")
+            ordinary = failure_is_gap and isinstance(exc, _MALFORMED_EXPORT)
+            safety.failed_result(not ordinary, f"CodeQL export output is invalid: {type(exc).__name__}",
+                                 action="codeql.export")
+            if failure_is_gap and not ordinary:
+                raise
             status, gaps = "FAILED", [f"CodeQL graph export produced an invalid bounded export ({type(exc).__name__})"]
+    if status == "FAILED" and failure_is_gap:
+        gaps = [*gaps, _export_gap(scope)]
+    seeded: Mapping[str, Any] | None = None
+    if status == "SUCCEEDED":
+        seeded = _seeded_record(settings, scope_seeds, plan, documents, manifest)
+        gaps = _export_gaps(manifest, documents, seeded)
     execution = _execution_artifact(unit, scope_root, "export")
     per_query = _query_metrics(run_root, scope_root / "executions" / "export",
                                execution_metrics.export_query_metrics(manifest))
@@ -1875,7 +2768,8 @@ def _export_one(unit: UnitContext, database: Mapping[str, Any], *,
                           disposition=status, duration_ms=result.duration_ms,
                           result_count=sum(len(item["rows"]) for item in documents.values()),
                           gap_count=len(gaps), gaps=gaps, checkpoint_reused=False,
-                          truncated=result.stdout_truncated or result.stderr_truncated,
+                          truncated=(result.stdout_truncated or result.stderr_truncated or
+                                     any(item["truncated"] for item in documents.values())),
                           timed_out=result.timed_out, **per_query,
                           metrics_receipt=execution)
     if status != "SUCCEEDED":
@@ -1891,8 +2785,7 @@ def _export_one(unit: UnitContext, database: Mapping[str, Any], *,
                     "terminal_status": "SUCCEEDED",
                     "manifest_sha256": file_sha256(published_exports_root / EXPORT_MANIFEST_NAME)})
     return _export_success(unit, base, identity, published_exports_root, manifest, documents,
-                           reused=False, execution=execution,
-                           seeded=_seeded_record(settings, scope_seeds, plan, documents))
+                           reused=False, execution=execution, seeded=seeded)
 
 
 _PRECOMPILE_LOCKS: dict[str, threading.Lock] = {}
@@ -1902,7 +2795,8 @@ _PRECOMPILE_GUARD = threading.Lock()
 
 def _precompile_export_pack(unit: UnitContext, image: Any, executor: Any, scope_root: Path,
                             profile: Mapping[str, Any], settings: CodeQLAnalysisSettings, *,
-                            language: str, event: Mapping[str, Any]) -> Mapping[str, Any] | None:
+                            language: str, event: Mapping[str, Any],
+                            failure_is_gap: bool = False) -> Mapping[str, Any] | None:
     """Fill the persistent compile cache before evaluation, under its own timeout and resources.
 
     A cold compile of the export pack costs minutes of CPU and would otherwise be charged to the
@@ -1912,7 +2806,8 @@ def _precompile_export_pack(unit: UnitContext, image: Any, executor: Any, scope_
     """
     release = _policy(unit).releases.values.get(f"export_{language}")
     cacheable = bool(image.component_release_id and image.runner_release_id and release)
-    key = f"{compile_cache_volume(image, unit.job.run_root)}:{language}:{release}"
+    key = (f"{getattr(image, 'platform', 'linux')}:"
+           f"{compile_cache_volume(image, unit.job.run_root)}:{language}:{release}")
     with _PRECOMPILE_GUARD:
         lock = _PRECOMPILE_LOCKS.setdefault(key, threading.Lock())
     with lock:
@@ -1925,8 +2820,8 @@ def _precompile_export_pack(unit: UnitContext, image: Any, executor: Any, scope_
         compile_event = {**event, "tool_id": "codeql-graph-export-compile", "action": "compile",
                          "tool_invocation_id": uuid4().hex}
         unit.job.events.write("TOOL_INVOCATION_STARTED", **compile_event, image_id=image.image_id)
-        result = executor.execute("compile", argv, scratch_root=scope_root)
-        safety.failed_result(result.timed_out or result.exit_code != 0,
+        result = executor.execute("compile", argv, scratch_root=scope_root, **_gap_on_failure(failure_is_gap))
+        safety.failed_result((result.timed_out or result.exit_code != 0) and not failure_is_gap,
                              "CodeQL query compilation failed", action="codeql.compile")
         failed = result.timed_out or result.exit_code != 0
         gaps = (["CodeQL graph export query compile timed out"] if result.timed_out else
@@ -2022,6 +2917,14 @@ def _location(unit: UnitContext, value: Mapping[str, Any]) -> SourceLocation | N
         float(value.get("confidence", 0)), bool(value.get("ambiguous", False)))
 
 
+@functools.lru_cache(maxsize=1)
+def _accepted_sources(run_root: Path, source_identity: str) -> AcceptedSources:
+    catalog = load_target_catalog(run_root)
+    if catalog.source_fingerprint != source_identity:
+        raise FrameworkIntegrityError("CodeQL accepted target snapshot changed")
+    return AcceptedSources.of(catalog.files)
+
+
 def _normalize_one(unit: UnitContext, query: Mapping[str, Any]) -> Mapping[str, Any]:
     scope = _scope_from(query["scope"])
     profile = query.get("query_profile") if isinstance(query.get("query_profile"), Mapping) else {
@@ -2032,6 +2935,7 @@ def _normalize_one(unit: UnitContext, query: Mapping[str, Any]) -> Mapping[str, 
     records: list[dict[str, Any]] = []
     excluded_results: dict[str, int] = {}
     provenance_receipt = None
+    reduction = query.get("sarif_reduction")
     if isinstance(query.get("sarif"), Mapping) and query.get("query_execution") is None:
         gaps.append("provenance_unavailable: CodeQL execution receipt is unavailable")
     if query.get("terminal_status") == "SUCCEEDED":
@@ -2041,12 +2945,15 @@ def _normalize_one(unit: UnitContext, query: Mapping[str, Any]) -> Mapping[str, 
                            result_limit=_settings(unit).result_limit)
         retained = retain_native_output(
             unit.job.run_root, sarif_path, expected=pinned_sarif.as_dict(),
-            parser_identity=NORMALIZER_IDENTITY, complete=True,
+            parser_identity=NORMALIZER_IDENTITY, complete=reduction is None,
             native_result_count=sum(len(run.get("results", ())) for run in sarif["runs"]),
             execution_reference=query.get("query_execution"), events=getattr(unit.job, "events", None),
             unit_id=unit.unit_id)
-        records, normalization_gaps = normalize_sarif(sarif, files=scope.files, root=scope.root,
-            query_identity=str(query["query_identity"]), result_limit=_settings(unit).result_limit)
+        records, normalization_gaps = normalize_sarif(
+            sarif, files=scope.files, root=scope.root,
+            query_identity=str(query["query_identity"]), result_limit=_settings(unit).result_limit,
+            source_prefixes=_scope_source_prefixes(unit, scope, query),
+            catalog=lambda: _accepted_sources(unit.job.run_root, unit.job.source_fingerprint))
         all_native_ids = {str(rec.get("native_id")) for rec in records if rec.get("native_id")}
         records, filtered_third_party = filter_first_party_codeql_observations(records)
         dropped_native_ids = all_native_ids - {
@@ -2059,9 +2966,13 @@ def _normalize_one(unit: UnitContext, query: Mapping[str, Any]) -> Mapping[str, 
             ]
         gaps.extend(normalization_gaps)
         # First-party scoping (T-5016): results located in vendored, SDK, generated or test files are counted,
-        # never published and never a gap; the database itself covered the whole unit.
-        records, excluded_results = scope_first_party(
-            records, getattr(_settings(unit), "source_dispositions", None) or SourceDispositions())
+        # never published and never a gap; the database itself covered the whole unit. A result in a file
+        # the accepted source does not contain is a gap: nothing says that file is not first-party.
+        dispositions = getattr(_settings(unit), "source_dispositions", None) or SourceDispositions()
+        missing = outside_target_gap(records, dispositions)
+        if missing:
+            gaps.append(missing)
+        records, excluded_results = scope_first_party(records, dispositions)
         if filtered_third_party:
             excluded_results = dict(
                 sorted({
@@ -2069,6 +2980,8 @@ def _normalize_one(unit: UnitContext, query: Mapping[str, Any]) -> Mapping[str, 
                     "vendored": excluded_results.get("vendored", 0) + filtered_third_party,
                 }.items())
             )
+        for kind, count in (reduction["excluded_results"] if reduction is not None else {}).items():
+            excluded_results[kind] = excluded_results.get(kind, 0) + count
     elif isinstance(query.get("sarif"), Mapping):
         pinned_sarif = artifact_reference(unit.job.run_root, query["sarif"])
         if pinned_sarif.size_bytes > _settings(unit).sarif_bytes_limit:
@@ -2215,8 +3128,9 @@ def _validate_config(context, _result) -> None:
 def _validate_scope_assets(scope: CodeQLScope, settings: CodeQLAnalysisSettings,
                            lock: Mapping[str, Any]) -> None:
     configured = settings.languages.get(scope.language)
-    if (configured is None or
-            configured.runtime_mode is not None and configured.runtime_mode != scope.mode):
+    source_only = _source_only_csharp(scope) and getattr(settings, "csharp_source_fallback", False)
+    if (configured is None or not configured.enabled or
+            (scope.mode != "imported" and not source_only and configured.runtime_mode is not None and configured.runtime_mode != scope.mode)):
         raise FrameworkIntegrityError(f"CodeQL {scope.language} mode differs from central configuration")
     locked = lock["query_packs"].get(scope.language)
     if not isinstance(locked, Mapping) or any((
@@ -2279,7 +3193,8 @@ def build_job() -> Job:
         runtime_gaps: list[str] = []
         try:
             image, _stdout, _stderr = _resolve_image(unit, build_image_tag=settings.source_image_tag,
-                build_image_id=settings.source_image_id, runtime_user=settings.runtime_user)
+                build_image_id=settings.source_image_id, runtime_user=settings.runtime_user,
+                windows=_windows_enabled(settings))
             executor = CodeQLExecutor(image=image, run_root=unit.job.run_root, settings=settings)
             result = executor.execute("inventory", ("--asset-lock", "assets.lock.json",
                                       "--output", "extractor-inventory.json"), scratch_root=root)
@@ -2288,16 +3203,53 @@ def build_job() -> Job:
             inventory = json.loads(inventory_path.read_text(encoding="utf-8"))
             if inventory.get("schema") != "appsec-review/codeql-extractor-inventory/1":
                 raise FrameworkIntegrityError("pinned CodeQL extractor inventory is invalid")
-        except RuntimeError as exc:
+        except ImagePreparationUnavailable as exc:
+            # Any other runtime failure propagates: an empty inventory would plan no analysis at all.
             safety.fail(f"CodeQL runtime failed: {type(exc).__name__}", action="codeql.inventory")
-            from appsec_review.runtime.resources import ImagePreparationUnavailable
-            runtime_gaps.append(str(exc) if isinstance(exc, ImagePreparationUnavailable) else
-                                f"CodeQL runtime dependency is unavailable ({type(exc).__name__})")
+            runtime_gaps.append(str(exc))
             inventory = {"schema": "appsec-review/codeql-extractor-inventory/1", "languages": [],
                          "roots": {}, "extractors": {}, "query_packs": {}, "prerequisites": {},
                          "gap": runtime_gaps[0]}
             atomic_json(inventory_path, inventory)
         build_capture_cfg = getattr(unit.job.config, "build_capture", None)
+        external_entries: list[dict[str, Any]] = []
+        seen_ext_ids: set[str] = set()
+        for ext in settings.external_databases:
+            _, ext_manifest = _inspect_external_database(
+                unit.job.repository_root, ext.path, run_root=unit.job.run_root, language=ext.language,
+                file_limit=settings.database_file_limit, bytes_limit=settings.database_bytes_limit)
+            external_entries.append({
+                "id": ext.id, "language": ext.language, "path": ext.path,
+                "root": ext.root, "source_prefix": ext.source_prefix,
+                "min_compiled_files": ext.min_compiled_files,
+                "tree_sha256": ext_manifest["tree_sha256"],
+            })
+            seen_ext_ids.add(ext.id)
+        for receipt in accepted.get("receipts", ()):
+            if not isinstance(receipt, Mapping) or receipt.get("terminal_status") not in {"SUCCEEDED", "COMPLETED_WITH_GAPS"}:
+                continue
+            cap = receipt.get("captured_codeql_database")
+            if not isinstance(cap, Mapping):
+                continue
+            cap_id = str(cap.get("id") or receipt.get("build_unit_id") or "")
+            cap_lang = str(cap.get("language") or "")
+            cap_rel = str(cap.get("run_database_path") or "")
+            if not cap_id or not cap_lang or not cap_rel or cap_id in seen_ext_ids:
+                continue
+            run_db_ref = f"run:{cap_rel}"
+            _, cap_manifest = _inspect_external_database(
+                unit.job.repository_root, run_db_ref, run_root=unit.job.run_root, language=cap_lang,
+                file_limit=settings.database_file_limit, bytes_limit=settings.database_bytes_limit)
+            external_entries.append({
+                "id": cap_id,
+                "language": cap_lang,
+                "path": run_db_ref,
+                "root": str(cap.get("root") or receipt.get("root") or "."),
+                "source_prefix": str(cap.get("source_prefix") or ""),
+                "min_compiled_files": int(cap.get("min_compiled_files") or 0),
+                "tree_sha256": cap_manifest["tree_sha256"],
+            })
+            seen_ext_ids.add(cap_id)
         planned = build_codeql_plan(source_fingerprint=unit.job.source_fingerprint,
             files=catalog.files, receipts=accepted.get("receipts", ()),
             supported_extractors=inventory["languages"], source_image_id=settings.source_image_id,
@@ -2307,12 +3259,11 @@ def build_job() -> Job:
             enable_swift=unit.job.tools.enable_swift,
             build_capture_disabled=bool(
                 build_capture_cfg is not None and str(build_capture_cfg.mode.value) == "disabled"
-            ))
+            ),
+            external_databases=external_entries,
+            csharp_source_fallback=_csharp_source_runtime(unit, settings, catalog.files))
         if runtime_gaps:
-            planned = CodeQLPlan(planned.schema, planned.source_fingerprint,
-                planned.extractor_inventory, planned.scopes,
-                tuple(dict.fromkeys([*runtime_gaps, *planned.gaps])), planned.non_applicable,
-                planned.decisions, planned.subsumed_scopes)
+            planned = replace(planned, gaps=tuple(dict.fromkeys([*runtime_gaps, *planned.gaps])))
         for scope in planned.scopes:
             _validate_scope_assets(scope, settings, lock)
         export_mismatches = export_lock_mismatches(
@@ -2355,6 +3306,8 @@ def build_job() -> Job:
 
     def execute_scopes(unit: UnitContext) -> Mapping[str, Any]:
         plan_value, receipts, settings = _plan_from(unit), _receipt_map(unit), _settings(unit)
+        receipts = {**receipts, **{item["scope_id"]: {"image": item["image"]}
+                                   for item in getattr(plan_value, "source_fallbacks", ())}}
         _preflight_runtime_environments(unit, plan_value.scopes, receipts, settings)
         imported = _import_predecessor_databases(unit, plan_value.scopes, receipts, settings)
         budget = unit.job.review_policy.resources
@@ -2372,6 +3325,12 @@ def build_job() -> Job:
                 (1, 1) if action == "normalize" else action_resources(effective_settings, action)
             )
             overhead = 0 if action == "normalize" else 1024
+            if action in {"database", "query", "export"} and _windows_enabled(settings):
+                scope_value = args[1] if action == "database" else _scope_from(
+                    (args[1] if action == "query" else args[0])["scope"])
+                if _uses_windows(settings, scope_value):
+                    # The Windows container holds its own memory; only the transfer runs here.
+                    threads, ram = 1, 0
             request = Reservation(threads, ram + overhead + budget.staging_memory_mb)
             queue_headroom = max(1, int(getattr(settings, "concurrency", 2)))
             reserve_timeout = max(
@@ -2440,6 +3399,7 @@ def build_job() -> Job:
                                     unit.output("plan.inventory").get("upstream_manifests", ()),
                                     plan_value.scopes,
                                     include_structural_fallbacks=True,
+                                    fallback_below=_effective_seed_limit(settings.export_queries),
                                 ),
                                 plan_value,
                                 export_languages=export_languages,
@@ -2471,22 +3431,39 @@ def build_job() -> Job:
                 return export_one(value)
             return admitted("export", export_one, value, scope_id=value["scope"]["scope_id"])
 
-        results = ready_scopes(
-            plan_value.scopes, concurrency=settings.concurrency,
-            database=lambda scope: admitted("database", _database_isolated, unit, scope, receipts,
-                                             scope_id=scope.scope_id),
-            profiles=lambda value: _query_profiles(settings.languages[value["scope"]["language"]]),
-            query=lambda value, profile: admitted("query", _query_one, unit, value, profile,
-                                                  scope_id=value["scope"]["scope_id"],
-                                                  query_profile=profile["query_id"]),
-            normalize=normalize_ready,
-            export=export_ready,
-        )
+        def run_scopes(scopes):
+            return ready_scopes(
+                scopes, concurrency=settings.concurrency,
+                database=lambda scope: admitted("database", _database_isolated, unit, scope, receipts,
+                                                 scope_id=scope.scope_id),
+                profiles=lambda value: _query_profiles(settings.languages[value["scope"]["language"]]),
+                query=lambda value, profile: admitted("query", _query_one, unit, value, profile,
+                                                      scope_id=value["scope"]["scope_id"],
+                                                      query_profile=profile["query_id"]),
+                normalize=normalize_ready,
+                export=export_ready,
+            )
+
+        results = run_scopes(plan_value.scopes)
+        fallback, fallback_record, fallback_gaps = _replay_fallback(unit, settings, results["database"])
+        if any(_replay_has_fallback(scope, settings) for scope in plan_value.scopes):
+            _drop_other_replay_fallback(unit, fallback)
+        if fallback is not None:
+            # Every worker of the first pass has finished, so the plan and the seeds can move to the new scope.
+            replaced = set(fallback_record["replaced_scope_ids"])
+            plan_value = replace(plan_value, scopes=(
+                *(scope for scope in plan_value.scopes if scope.scope_id not in replaced), fallback))
+            receipts = {**receipts, fallback.scope_id: {"image": fallback_record["image"]}}
+            shared_seeds = None
+            seeds_by_language.clear()
+            second = run_scopes((fallback,))
+            results = {kind: [*values, *second[kind]] for kind, values in results.items()}
         normalized, exports = results["normalize"], results["export"]
         artifact = _json_artifact(unit.job.run_root,
             _job_output_file(unit.job, CODEQL_GRAPH_EXPORT, "graph-exports.json"),
             {"schema": GRAPH_EXPORTS_SCHEMA, "source_fingerprint": unit.job.source_fingerprint,
              "settings": asdict(settings.export_queries), "exports": exports,
+             **({"fallback_scopes": [asdict(fallback)]} if fallback is not None else {}),
              **({"seed_accounting": shared_seeds.accounting()} if shared_seeds is not None else {})})
         # The runner projects away normalized scopes. Publish only the bounded binding
         # metadata consumers need, never the full source inventory, commands or tool streams.
@@ -2515,6 +3492,7 @@ def build_job() -> Job:
                         domain_bytes)
         execution_artifact = _artifact(unit.job.run_root, domain_path)
         gaps = list(dict.fromkeys([
+            *fallback_gaps,
             *(gap for item in normalized for gap in item.get("gaps", ())),
             *(gap for item in exports for gap in _export_completeness_gaps(item)),
         ]))
@@ -2522,6 +3500,7 @@ def build_job() -> Job:
                 "artifact": execution_artifact,
                 "databases": results["database"], "queries": results["query"],
                 **({"predecessor_import": imported} if imported is not None else {}),
+                **({"source_fallbacks": [fallback_record]} if fallback_record is not None else {}),
                 "observation_count": sum(int(item.get("observation_count", 0)) for item in normalized),
                 "gaps": gaps, "dispositions": _export_dispositions(exports),
                 "terminal_status": "COMPLETED_WITH_GAPS" if gaps else "SUCCEEDED"}
@@ -2550,14 +3529,20 @@ def build_job() -> Job:
             item["scope_id"]: item for item in normalized["exports"] if "scope_id" in item
         }
         scopes = []
+        query_selections: dict[str, Mapping[str, Any]] = {}
         for item in normalized["scopes"]:
             scope = item["scope"]
+            selection = item.get("query_selection")
+            if selection:
+                query_selections[query_policy.selection_sha256(selection)] = selection
             profile = item.get("query_profile", {"query_id": "default", "kind": "default"})
             export_item = export_by_scope.get(scope["scope_id"], {})
             scope_gaps = list(dict.fromkeys([*item.get("gaps", ()), *_export_completeness_gaps(export_item)]))
             scopes.append({"scope_id": scope["scope_id"], "language": scope["language"],
                 "source_languages": scope["source_languages"], "root": scope["root"],
                 "build_unit_id": scope["build_unit_id"], "mode": scope["mode"],
+                **({"external_database_id": scope["external_database_id"]}
+                   if scope.get("external_database_id") else {}),
                 "query_profile": profile["query_id"], "query_kind": profile["kind"],
                 "terminal_status": item["terminal_status"],
                 "database_identity": item.get("database_identity"),
@@ -2565,6 +3550,9 @@ def build_job() -> Job:
                 "query_identity": item.get("query_identity"), "query_reused": bool(item.get("query_reused")),
                 "query_suite": profile["query_suite"],
                 "sarif_results": item.get("sarif_result_count", 0),
+                **({"sarif_reduction": item["sarif_reduction"]} if item.get("sarif_reduction") else {}),
+                **({"unfinished_queries": item["unfinished_queries"]} if item.get("unfinished_queries") else {}),
+                **({"query_selection": query_policy.scope_summary(selection)} if selection else {}),
                 "normalized_observations": item.get("observation_count", 0),
                 "source_coverage": item.get("source_coverage"), "results_coverage": item.get("results_coverage"),
                 "gaps": scope_gaps})
@@ -2572,6 +3560,8 @@ def build_job() -> Job:
         scopes_by_key: dict[tuple[Any, Any], list[tuple[int, dict[str, Any]]]] = defaultdict(list)
         for idx, item in enumerate(scopes):
             scopes_by_key[(item["language"], item["build_unit_id"])].append((idx, item))
+            if item.get("external_database_id"):
+                scopes_by_key[(item["language"], f"external:{item['external_database_id']}")].append((idx, item))
         hard_failures = {"FAILED", "BLOCKED", "TIMED_OUT", "TIMEOUT", "OOM_KILLED", "UNAVAILABLE"}
         scope_statuses: dict[tuple[Any, Any], str] = {}
         processing_decisions = []
@@ -2625,14 +3615,19 @@ def build_job() -> Job:
                     for item in processing_decisions if item.get("disposition") == "GAP")
         gaps = list(dict.fromkeys(gaps))
         graph_exports = [dict(item) for item in normalized["exports"]]
+        source_fallbacks = [dict(item) for item in (*getattr(plan_value, "source_fallbacks", ()),
+                                                    *normalized.get("source_fallbacks", ()))]
         summary = {"schema": SCHEMA, "source_fingerprint": unit.job.source_fingerprint,
                    "scopes": scopes, "graph_exports": graph_exports,
+                   "minimum_codeql_query_level": _settings(unit).minimum_codeql_query_level,
+                   "query_selections": query_selections,
                    "extractor_inventory": list(plan_value.extractor_inventory),
                    "non_applicable": list(plan_value.non_applicable), "gaps": gaps,
                    "processing_decisions": processing_decisions,
                    "observation_count": normalized["observation_count"], "security_findings": [],
                    **({"subsumed_scopes": [dict(item) for item in getattr(plan_value, "subsumed_scopes", ())]}
-                      if getattr(plan_value, "subsumed_scopes", ()) else {})}
+                      if getattr(plan_value, "subsumed_scopes", ()) else {}),
+                   **({"source_fallbacks": source_fallbacks} if source_fallbacks else {})}
         summary_path = _job_output_file(unit.job, CODEQL_PLAN_AND_SUMMARY, "summary.json")
         artifact = _json_artifact(unit.job.run_root, summary_path, summary)
         unit.job.events.write("CODEQL_SCOPES_RECORDED", unit_id=unit.unit_id,
@@ -2658,4 +3653,5 @@ def build_job() -> Job:
     return Job("job_codeql_analysis", "codeql_analysis", UnitExecutor(units).execute,
                input_validators=(_validate_config,), schema_identity=SCHEMA,
                implementation_identity=implementation, validation_identity=validation, units=units,
+               stop_on_fault=True, external_input_identity=external_input_identity,
                produces=PRODUCES, consumes=CONSUMES, schedule_after=SCHEDULE_AFTER)

@@ -2,15 +2,25 @@
 
 from __future__ import annotations
 
+from contextlib import closing
+from dataclasses import asdict, replace
 import hashlib
+import json
+import os
 from pathlib import Path
 import re
+import shutil
+import sqlite3
+import subprocess
+import sys
+import time
 from types import SimpleNamespace
 
 import pytest
 import yaml
 
 import appsec_review.retrieval.index as index_mod
+from appsec_review.jobs.job_owasp_control_assessment import job as owasp_job
 from appsec_review.retrieval import (
     EntityKind,
     EntityRecord,
@@ -22,11 +32,14 @@ from appsec_review.retrieval import (
     SourceLocation,
     write_manifest,
 )
+from appsec_review.retrieval import shard_counts, syntax_contract
+from appsec_review.retrieval.core import RetrievalCore, RetrievalIntegrityError
 from appsec_review.retrieval.index import IndexSelection, load_verified_manifest
 
-from appsec_review.storage import atomic_json, file_sha256
+from appsec_review.storage import FileLock, atomic_json, canonical_json, file_sha256, shard_receipts
+from appsec_review.storage import validation as validation_mod
 from appsec_review.storage.shared import SharedArtifacts, publication_scope_for_owner, reference
-from appsec_review.storage.validation import validation_scope
+from appsec_review.storage.validation import observed_digest, validation_scope
 from tests.handoff_fixture import write_fixture_handoff
 
 TREE_SITTER = "job_tree_sitter_ast"
@@ -195,6 +208,56 @@ def test_multishard_manifest_resolves_relations_with_bounded_validation_cache(
         with pytest.raises(ValueError, match=r"^relation closure mismatch: scope-a/rel:"):
             load_verified_manifest(root, manifest_only_a, sha_only_a)
         assert validate_calls == 3
+
+
+def test_a_merged_manifest_with_other_producer_details_reuses_the_shard_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "runs" / "2026-12-02-0004"
+    target = tmp_path / "target"
+    target.mkdir()
+    with publication_scope_for_owner(_owner(root)):
+        shard = _build_analysis_shard(root, "scope-a", [_symbol("a-0")], [])
+
+    def publish(name: str, identity: IndexIdentity) -> tuple[Path, str]:
+        path = root / "data/indices/manifests" / f"{name}.json"
+        write_manifest(path, run_id=root.name, target_snapshot=SNAPSHOT, target_root=target,
+                       indexes=[identity])
+        return path, file_sha256(path)
+
+    first = publish("first", shard)
+    merged = publish("merged", replace(
+        shard, producer={**shard.producer, "attempt": "attempt_0002"}, gaps=("a run-wide gap",)))
+    renamed = publish("renamed", replace(shard, shard_id="scope-other"))
+
+    checked: list[str] = []
+    original_validate = index_mod._validate_payload_database
+
+    def recording_validate(run_root, database, identity, *args, **kwargs):
+        checked.append(identity.shard_id)
+        return original_validate(run_root, database, identity, *args, **kwargs)
+
+    monkeypatch.setattr(index_mod, "_validate_payload_database", recording_validate)
+
+    with validation_scope(root):
+        load_verified_manifest(root, *first)
+        load_verified_manifest(root, *merged)
+        assert checked == ["scope-a"]
+        # A manifest that misnames the same bytes is still checked, and refused.
+        with pytest.raises(ValueError, match="index metadata mismatch"):
+            load_verified_manifest(root, *renamed)
+        assert checked == ["scope-a", "scope-other"]
+
+
+def test_relations_to_one_outside_entity_are_kept_once(tmp_path: Path) -> None:
+    root = tmp_path / "runs" / "2026-12-02-0011"
+    artifact, facts = _symbol("artifact"), [_symbol(f"fact-{number}") for number in range(50)]
+    shard = _build_analysis_shard(root, "facts", facts, [
+        RelationRecord(RelationKind.DERIVED_FROM, fact.value, artifact.value, True, 1.0) for fact in facts])
+    manifest = {"target_snapshot": SNAPSHOT}
+    (_, _, outside), _ = index_mod._verified_shard_payload(
+        root, asdict(shard), manifest, swift_enabled=False)
+    assert [missing for _, missing, _ in outside] == [(artifact.value,)]
 
 
 @pytest.mark.parametrize("missing_side", ["target", "source"])
@@ -368,14 +431,6 @@ def test_selected_view_skips_unselected_cross_shard_endpoints_while_full_view_en
     broken_sha = file_sha256(broken_manifest)
     with pytest.raises(ValueError, match=rf"^relation closure mismatch: default/{re.escape(cross_rel.relation_id)}$"):
         load_verified_manifest(root, broken_manifest, broken_sha)
-
-def test_code_location_compose_memory_limit_is_16g() -> None:
-    repo_root = Path(__file__).resolve().parents[3]
-    compose = yaml.safe_load((repo_root / "deploy/dagster/compose.yaml").read_text(encoding="utf-8"))
-    code_location = compose["services"]["code-location"]
-    assert code_location["mem_limit"] == "16g"
-    assert code_location["memswap_limit"] == "16g"
-    assert code_location["pids_limit"] == 4096
 
 
 def _write_diamond_config(root: Path, run_root: Path, job_ids: tuple[str, ...]) -> None:
@@ -991,3 +1046,369 @@ def test_document_navigation_manifest_selected_for_downstream_review_and_operato
     reader = OperatorMcpAdapter(runs_dir, root.name)
     op_path, op_sha, op_gap = reader._resolve_index_manifest()
     assert (op_path, op_sha, op_gap) == (m37_path.resolve(), m37_sha, None)
+
+
+@pytest.mark.parametrize("missing_index", [None, "relations_target", "entities_identity"])
+def test_relation_endpoints_resolve_through_the_narrow_indexes_a_shard_has(
+    tmp_path: Path, missing_index: str | None
+) -> None:
+    root = tmp_path / "runs" / "2026-12-02-0005"
+    entities = [_symbol(f"e-{number}") for number in range(40)]
+    outside = _symbol("outside")
+    beyond = _symbol("beyond")
+    relations = [
+        RelationRecord(RelationKind.CALLS, left.value, right.value, True, 1.0)
+        for left, right in [*zip(entities, [*entities[1:], outside]), (entities[0], outside),
+                            (outside, entities[0]), (outside, beyond), (beyond, outside)]
+    ]
+    with publication_scope_for_owner(_owner(root)):
+        identity = _build_analysis_shard(root, "scope", entities, relations)
+    copy = tmp_path / "copy.sqlite"
+    copy.write_bytes((root / identity.relative_path).read_bytes())
+    statements: list[str] = []
+    with closing(sqlite3.connect(copy)) as database:
+        if missing_index:
+            database.execute(f"DROP INDEX {missing_index}")
+        database.set_trace_callback(statements.append)
+        found = index_mod._validate_payload_database(
+            root, database, identity, {"target_snapshot": SNAPSHOT}, swift_enabled=True
+        )
+        database.set_trace_callback(None)
+        query = next(text for text in statements if "source_known" in text)
+        plan = " | ".join(str(row[-1]) for row in database.execute(f"EXPLAIN QUERY PLAN {query}"))
+    known = {entity.value for entity in entities}
+    first: dict[tuple[str, ...], str] = {}
+    for relation in sorted(relations, key=lambda item: item.relation_id):
+        if absent := tuple(end for end in (relation.source_id, relation.target_id) if end not in known):
+            first.setdefault(absent, relation.relation_id)
+    assert found == tuple((relation_id, absent, "scope") for absent, relation_id in first.items())
+    assert ("COVERING INDEX entities_identity" in plan) == (missing_index != "entities_identity"), plan
+    assert ("SCAN relations USING COVERING INDEX relations_target" in plan) == (
+        missing_index != "relations_target"), plan
+    assert index_mod._resolve_external_endpoints(
+        [copy], [("r", (entities[3].value, outside.value), "scope")]
+    ) == {outside.value}
+
+
+def _receipt_run(tmp_path: Path) -> tuple[Path, Path, Path, str]:
+    """A run with a manifest of one sealed shard: its root, the shard, the manifest and its digest."""
+    root = tmp_path / "runs" / "2026-12-02-0020"
+    (tmp_path / "target").mkdir()
+    entities = [_symbol(f"receipt-{number}") for number in range(20)]
+    shard = _build_analysis_shard(root, "scope-a", entities, [
+        RelationRecord(RelationKind.DERIVED_FROM, left.value, right.value, True, 1.0)
+        for left, right in zip(entities, entities[1:])])
+    manifest = root / "data/indices/manifests/receipts.json"
+    write_manifest(manifest, run_id=root.name, target_snapshot=SNAPSHOT, target_root=tmp_path / "target",
+                   indexes=[shard])
+    return root, root / shard.relative_path, manifest, file_sha256(manifest)
+
+
+def _receipts(root: Path, kind: str) -> list[Path]:
+    return sorted((root / shard_receipts.RECEIPT_DIRECTORY / kind).glob("*.json"))
+
+
+@pytest.fixture
+def full_checks(monkeypatch) -> list[str]:
+    """Every full hash and full payload check of a shard. Each load without a scope is a fresh context."""
+    monkeypatch.setattr(shard_receipts, "RECEIPT_MIN_BYTES", 0)
+    monkeypatch.setattr(shard_receipts, "_SETTLED_NS", 0)
+    done: list[str] = []
+    hash_file, validate = validation_mod.file_sha256, index_mod._validate_payload_database
+
+    def hashing(path):
+        if Path(path).suffix == ".sqlite":
+            done.append("sha256")
+        return hash_file(path)
+
+    def validating(*args, **kwargs):
+        done.append("payload")
+        return validate(*args, **kwargs)
+
+    monkeypatch.setattr(validation_mod, "file_sha256", hashing)
+    monkeypatch.setattr(index_mod, "_validate_payload_database", validating)
+    return done
+
+
+def _rewrite(path: Path, *, resign: bool, **changes) -> None:
+    document = {**json.loads(path.read_bytes()), **changes}
+    if resign:
+        document.pop("content_sha256")
+        document["content_sha256"] = hashlib.sha256(canonical_json(document)).hexdigest()
+    path.write_bytes(canonical_json(document))
+
+
+@pytest.mark.parametrize(("change", "repeated"), [
+    ("nothing", []),
+    ("touched", ["sha256", "payload"]),
+    ("copied", ["sha256", "payload"]),
+    ("writable", ["sha256", "payload"]),
+    ("digest-validator", ["sha256"]),
+    ("payload-validator", ["payload"]),
+    ("hash-receipt-only", ["payload"]),
+    ("hash-receipt-as-payload", ["payload"]),
+    ("truncated", ["sha256", "payload"]),
+    ("edited-result", ["payload"]),
+    ("other-run", ["sha256", "payload"]),
+    ("linked", ["sha256", "payload"]),
+])
+def test_a_shard_check_counts_for_the_run_until_anything_differs(
+    tmp_path: Path, monkeypatch, full_checks: list[str], change: str, repeated: list[str]
+) -> None:
+    root, shard, manifest, sha = _receipt_run(tmp_path)
+    accepted = load_verified_manifest(root, manifest, sha)
+    assert full_checks == ["sha256", "payload"]
+    (hashed,), (checked,) = _receipts(root, "sha256"), _receipts(root, "payload")
+
+    if change == "touched":
+        os.utime(shard)
+    elif change == "copied":
+        shutil.copy2(shard, copy := shard.with_suffix(".copy"))
+        os.replace(copy, shard)
+    elif change == "writable":
+        shard.chmod(0o644)
+    elif change == "digest-validator":
+        monkeypatch.setattr(validation_mod, "DIGEST_VALIDATOR", "sha256/other")
+    elif change == "payload-validator":
+        monkeypatch.setattr(index_mod, "_payload_validator", lambda: "payload/other")
+    elif change == "hash-receipt-only":
+        checked.unlink()
+    elif change == "hash-receipt-as-payload":
+        shutil.copyfile(hashed, checked)
+    elif change == "edited-result":
+        _rewrite(checked, resign=False, result=[["rel", ["missing"], "scope-a"]])
+    for receipt in (hashed, checked):
+        if change == "truncated":
+            receipt.write_bytes(receipt.read_bytes()[:-9])
+        elif change == "other-run":
+            _rewrite(receipt, resign=True, run_id="2026-12-02-0021")
+        elif change == "linked":
+            receipt.rename(moved := receipt.with_suffix(".moved"))
+            receipt.symlink_to(moved)
+
+    full_checks.clear()
+    assert load_verified_manifest(root, manifest, sha) == accepted
+    assert full_checks == repeated
+    # The repeated check left a receipt that holds again, except for a file that can still be written.
+    full_checks.clear()
+    assert load_verified_manifest(root, manifest, sha) == accepted
+    with validation_scope(root):
+        assert observed_digest(root, shard) == accepted[0]["indexes"][0]["sha256"]
+    assert full_checks == ([*repeated, "sha256"] if change == "writable" else [])
+
+
+def test_a_failed_shard_check_leaves_no_receipt(tmp_path: Path, full_checks: list[str]) -> None:
+    root, shard, manifest, sha = _receipt_run(tmp_path)
+    document = json.loads(manifest.read_bytes())
+    good = shard.read_bytes()
+
+    misnamed = manifest.with_name("misnamed.json")
+    write_manifest(misnamed, run_id=root.name, target_snapshot=SNAPSHOT, target_root=tmp_path / "target",
+                   indexes=[IndexIdentity(**{**document["indexes"][0], "gaps": (), "shard_id": "scope-other"})])
+    for _ in range(2):
+        with pytest.raises(ValueError, match="index metadata mismatch"):
+            load_verified_manifest(root, misnamed, file_sha256(misnamed))
+    assert full_checks == ["sha256", "payload", "payload"] and not _receipts(root, "payload")
+
+    load_verified_manifest(root, manifest, sha)
+    status = shard.stat()
+    for receipt in (*_receipts(root, "sha256"), *_receipts(root, "payload")):
+        receipt.unlink()
+    shard.chmod(0o644)
+    shard.write_bytes(good[:-1] + bytes([good[-1] ^ 1]))
+    os.utime(shard, ns=(status.st_atime_ns, status.st_mtime_ns))
+    shard.chmod(0o444)
+    for _ in range(2):
+        with pytest.raises(ValueError, match="mismatch"):
+            load_verified_manifest(root, manifest, sha)
+    assert not _receipts(root, "sha256") and not _receipts(root, "payload")
+
+
+_LOAD_IN_A_PROCESS = """
+import os, sys, time
+from pathlib import Path
+from appsec_review.retrieval import index
+from appsec_review.storage import shard_receipts, validation
+root, manifest, sha, log = sys.argv[1:]
+shard_receipts.RECEIPT_MIN_BYTES = shard_receipts._SETTLED_NS = 0
+out = os.open(log, os.O_WRONLY | os.O_APPEND | os.O_CREAT)
+def slow(name, check):
+    def run(*args, **kwargs):
+        if name == "payload" or Path(args[0]).suffix == ".sqlite":
+            os.write(out, name.encode() + b" ")
+            time.sleep(0.5)
+        return check(*args, **kwargs)
+    return run
+validation.file_sha256 = slow("sha256", validation.file_sha256)
+index._validate_payload_database = slow("payload", index._validate_payload_database)
+print("ready", flush=True)
+sys.stdin.readline()
+index.load_verified_manifest(Path(root), Path(manifest), sha)
+"""
+
+
+def test_processes_that_load_an_index_together_check_it_once(tmp_path: Path) -> None:
+    root, _, manifest, sha = _receipt_run(tmp_path)
+    log = tmp_path / "checks.log"
+    loaders = [subprocess.Popen([sys.executable, "-c", _LOAD_IN_A_PROCESS, str(root), str(manifest), sha, str(log)],
+                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) for _ in range(3)]
+    for loader in loaders:
+        assert loader.stdout.readline() == "ready\n"
+    for loader in loaders:
+        loader.stdin.write("\n")
+        loader.stdin.flush()
+    for loader in loaders:
+        loader.communicate(timeout=8)
+        assert loader.returncode == 0
+    assert log.read_text().split() == ["sha256", "payload"]
+
+
+def test_a_dead_or_hanging_check_does_not_block_the_next_one(
+    tmp_path: Path, monkeypatch, full_checks: list[str]
+) -> None:
+    root, _, manifest, sha = _receipt_run(tmp_path)
+    load_verified_manifest(root, manifest, sha)
+    (hashed,), (checked,) = _receipts(root, "sha256"), _receipts(root, "payload")
+    lock = hashed.with_name(hashed.name + ".lock")
+    hashed.unlink()
+    holder = subprocess.Popen(
+        [sys.executable, "-c", "import sys, time; from pathlib import Path; from appsec_review.storage import FileLock\n"
+         "FileLock(Path(sys.argv[1])).__enter__(); print('held', flush=True); time.sleep(60)", str(lock)],
+        stdout=subprocess.PIPE, text=True)
+    assert holder.stdout.readline() == "held\n"
+    holder.kill()
+    holder.communicate()
+    full_checks.clear()
+    started = time.monotonic()
+    load_verified_manifest(root, manifest, sha)
+    assert full_checks == ["sha256"] and time.monotonic() - started < 2
+
+    # One that lives on without finishing is waited for only for a bounded time.
+    monkeypatch.setattr(shard_receipts, "_WAIT_BASE_SECONDS", 0.3)
+    checked.unlink()
+    full_checks.clear()
+    with FileLock(checked.with_name(checked.name + ".lock")):
+        load_verified_manifest(root, manifest, sha)
+    assert full_checks == ["payload"] and len(_receipts(root, "payload")) == 1
+
+
+@pytest.fixture
+def counted(monkeypatch, full_checks: list[str]) -> list[str]:
+    """Every count of the rows of a shard."""
+    done: list[str] = []
+    count = shard_counts.count_rows
+
+    def counting(database, shard):
+        done.append(shard["name"])
+        return count(database, shard)
+
+    monkeypatch.setattr(shard_counts, "count_rows", counting)
+    return done
+
+
+def _warm(root: Path, manifest: Path, sha: str) -> tuple:
+    """The counts a new step gets when it warms up its indexes."""
+    with validation_scope(root), RetrievalCore(
+            root.parent, root.name, manifest_path=manifest, manifest_sha256=sha) as core:
+        core.warm_shard_digests()
+        (cache,) = core._shard_cache.values()
+        return cache.snapshot.kind_counts, cache.snapshot.projection_counts
+
+
+_COUNTS = ((("symbol", 20),), (("cfg_function", 0), ("syntax", 0)))
+
+_WARM_IN_A_PROCESS = """
+import sys
+from pathlib import Path
+from appsec_review.retrieval import shard_counts
+from appsec_review.retrieval.core import RetrievalCore
+from appsec_review.storage import shard_receipts
+from appsec_review.storage.validation import validation_scope
+shard_receipts.RECEIPT_MIN_BYTES = shard_receipts._SETTLED_NS = 0
+def refuse(*_):
+    raise AssertionError("counted again")
+shard_counts.count_rows = refuse
+root, manifest, sha = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
+with validation_scope(root), RetrievalCore(root.parent, root.name, manifest_path=manifest, manifest_sha256=sha) as core:
+    core.warm_shard_digests()
+    (cache,) = core._shard_cache.values()
+    print((cache.snapshot.kind_counts, cache.snapshot.projection_counts))
+"""
+
+
+def test_another_process_of_the_run_does_not_count_the_rows_again(tmp_path: Path, counted: list[str]) -> None:
+    root, _, manifest, sha = _receipt_run(tmp_path)
+    assert _warm(root, manifest, sha) == _COUNTS and counted == ["analysis"]
+    done = subprocess.run([sys.executable, "-c", _WARM_IN_A_PROCESS, str(root), str(manifest), sha],
+                          capture_output=True, text=True, timeout=9)
+    assert (done.returncode, done.stdout.strip()) == (0, repr(_COUNTS)), done.stderr
+
+
+@pytest.mark.parametrize("change", [
+    "missing", "truncated", "edited", "malformed", "other-run", "other-shard", "other-code", "touched"])
+def test_rows_are_counted_again_when_their_receipt_does_not_fit(
+    tmp_path: Path, monkeypatch, counted: list[str], change: str
+) -> None:
+    root, shard, manifest, sha = _receipt_run(tmp_path)
+    assert _warm(root, manifest, sha) == _COUNTS
+    (receipt,) = _receipts(root, shard_counts.COUNTS)
+    wrong = [[["symbol", 21]], [["cfg_function", 0], ["syntax", 0]]]
+    if change == "missing":
+        receipt.unlink()
+    elif change == "truncated":
+        receipt.write_bytes(receipt.read_bytes()[:-9])
+    elif change == "edited":
+        _rewrite(receipt, resign=False, result=wrong)
+    elif change == "malformed":
+        _rewrite(receipt, resign=True, result=[[["symbol", "20"]], []])
+    elif change == "other-run":
+        _rewrite(receipt, resign=True, result=wrong, run_id="2026-12-02-0021")
+    elif change == "other-shard":
+        _rewrite(receipt, resign=True, result=wrong, sha256="0" * 64, expected_sha256="0" * 64)
+    elif change == "other-code":
+        _rewrite(receipt, resign=True, result=wrong)
+        (other := tmp_path / "syntax_contract.py").write_text("")
+        monkeypatch.setattr(syntax_contract, "__file__", str(other))
+        shard_counts._validator.cache_clear()
+        monkeypatch.setattr(shard_counts, "_validator", shard_counts._validator.__wrapped__)
+    else:
+        os.utime(shard)
+    counted.clear()
+    assert _warm(root, manifest, sha) == _COUNTS and counted == ["analysis"]
+    assert _warm(root, manifest, sha) == _COUNTS and counted == ["analysis"]
+
+
+def test_a_count_receipt_does_not_cover_changed_shard_bytes(tmp_path: Path, counted: list[str]) -> None:
+    root, shard, manifest, sha = _receipt_run(tmp_path)
+    _warm(root, manifest, sha)
+    status, good = shard.stat(), shard.read_bytes()
+    shard.chmod(0o644)
+    shard.write_bytes(good[:-1] + bytes([good[-1] ^ 1]))
+    os.utime(shard, ns=(status.st_atime_ns, status.st_mtime_ns))
+    shard.chmod(0o444)
+    with pytest.raises(RetrievalIntegrityError, match="mismatch"):
+        _warm(root, manifest, sha)
+
+
+def test_a_lookup_counts_for_itself_while_another_process_counts(tmp_path: Path, counted: list[str]) -> None:
+    root, _, manifest, sha = _receipt_run(tmp_path)
+    _warm(root, manifest, sha)
+    (receipt,) = _receipts(root, shard_counts.COUNTS)
+    receipt.unlink()
+    counted.clear()
+    with FileLock(receipt.with_name(receipt.name + ".lock")), validation_scope(root), RetrievalCore(
+            root.parent, root.name, manifest_path=manifest, manifest_sha256=sha) as core:
+        core.dataset_inventory(("analysis",))
+    assert counted == ["analysis"]
+
+
+def test_the_control_assessment_warms_up_without_counting(tmp_path: Path, counted: list[str]) -> None:
+    root, _, manifest, sha = _receipt_run(tmp_path)
+    with validation_scope(root), RetrievalCore(
+            root.parent, root.name, manifest_path=manifest, manifest_sha256=sha) as core:
+        owasp_job._warm_resolver(SimpleNamespace(core=core))
+        (cache,) = core._shard_cache.values()
+        assert cache.snapshot is not None and not counted
+        # Whoever does ask for the inventory still gets the counts.
+        core.dataset_inventory(("analysis",))
+        assert cache.snapshot.kind_counts == _COUNTS[0] and counted == ["analysis"]

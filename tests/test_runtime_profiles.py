@@ -158,9 +158,6 @@ def test_comparison_profiles_bind_every_configured_model_with_prod_like_limits_a
         actual = after["jobs"][item["job_id"]]
         for key in item["setting"].split("."):
             actual = actual[key]
-        if item["job_id"] == "job_lean_statement_check":  # must not be the model that wrote the statements
-            assert actual["provider"] == "copilot-sdk" and actual["model"] != model, item
-            continue
         assert (actual["provider"], actual["model"], actual["reasoning"]) == ("copilot-sdk", model, "high"), item
         expected_tokens = (400000, 128000) if (item["job_id"] == "job_independent_review_club" and profile != "copilot-dev-opus-5.5") else (800000, 256000)
         assert (actual["max_input_tokens"], actual["max_output_tokens"]) == expected_tokens, item
@@ -209,8 +206,7 @@ def test_comparison_profile_bytes_and_resolved_identity_are_frozen(tmp_path, pro
     record = json.loads(frozen)["configuration_profile"]
     assert record["name"] == profile and record["sha256"] == expected
     assert record["document"] == tomllib.loads(layer.read_text(encoding="utf-8"))
-    assert {item["model"] for item in configured_models(json.loads(frozen))
-            if item["job_id"] != "job_lean_statement_check"} == {model}
+    assert {item["model"] for item in configured_models(json.loads(frozen))} == {model}
     run_root = tmp_path / "frozen-run"
     JobRunner(config)._bind_configuration(run_root)
     manifest = json.loads((run_root / "data" / "configuration" / "manifest.json").read_text())
@@ -364,6 +360,7 @@ BAD = [
     (f"[jobs.{JOB}.settings.pre_vetting]\nbatch_size = 0\n", "pre_vetting.*batch_size"),
     (f"[jobs.{JOB}.settings.pre_vetting]\nmodel_profile = 'no_such_profile'\n", "pre_vetting.*model_profile"),
     (f"[jobs.{JOB}.settings.pre_vetting]\nmax_issues = 5\n", "pre_vetting.*max_issues"),
+    (f"[jobs.{JOB}.settings.first_check]\ncheck_admitted = 'most'\n", "first_check.*check_admitted"),
     (f"[jobs.{JOB}.settings.budgets]\n", "non-empty table"),
     ("", "non-empty table"),
 ]
@@ -445,6 +442,12 @@ def test_a_profile_sets_what_the_first_check_admits_and_its_second_model(tmp_pat
     # The defaults leave the hash of the settings as it was before these existed.
     assert not {"admit_not_real", "outage_fallback_model"} & set(semantic_settings_view(dev)["settings"]["first_check"])
     assert semantic_settings_sha256(dev) != semantic_settings_sha256(changed)
+
+    unchecked = replace(dev, first_check=replace(dev.first_check, check_admitted="none"))
+    assert "check_admitted" not in semantic_settings_view(unchecked)["settings"]["first_check"]
+    assert semantic_settings_sha256(dev) != semantic_settings_sha256(unchecked)
+    neon = _review(load_config(ROOT / "appsec-review.toml", profile="copilot-prod-neon")).first_check
+    assert neon == replace(dev.first_check, admit_true_but_harmless=False)
 
     copilot = _review(load_config(ROOT / "appsec-review.toml", profile="copilot-dev"))
     assert (copilot.models["first_check"].model, copilot.first_check.outage_fallback_model,
@@ -676,11 +679,11 @@ def test_all_runtime_profiles_pass_enabled_wave1_job_config_validators(
     deps = enabled_wave1_dependencies(set(active_job_ids(config, config.jobs)), set(registry.job_ids()))
     assert deps is not None
     enabled = sorted(deps)
-    assert len(enabled) == 50
-    assert "job_cbmc_analysis" not in enabled and "job_esbmc_analysis" in enabled
+    assert len(enabled) == 49
+    assert "job_cbmc_analysis" not in enabled
     cbmc_loaded = load_config(ROOT / "appsec-review.toml", profile=profile, cbmc=True)
     cbmc_deps = enabled_wave1_dependencies(set(active_job_ids(cbmc_loaded, cbmc_loaded.jobs)), set(registry.job_ids()))
-    assert cbmc_deps is not None and len(cbmc_deps) == 51 and 'job_cbmc_analysis' in cbmc_deps
+    assert cbmc_deps is not None and len(cbmc_deps) == 50 and 'job_cbmc_analysis' in cbmc_deps
 
     class _ValidatorContextProxy:
         def __init__(self, inner, upstream_handoffs):

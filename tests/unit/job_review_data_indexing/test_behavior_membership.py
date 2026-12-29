@@ -155,6 +155,26 @@ def test_published_two_way_navigation_preserves_sites_membership_and_flow_proven
         "threat_boundary"]
 
 
+def test_long_file_lists_roll_behaviors_up_and_name_shared_files(tmp_path):
+    shards, _, _, _ = _observations(tmp_path)
+
+    def build(*files):
+        return _build(tmp_path, shards, {"status": "accepted", "handoff_sha256": "a" * 64, "dfd": {"elements": [
+            {"id": f"proc-{number}", "kind": "process", "attributes": {"source_files": list(paths)}}
+            for number, paths in enumerate(files)]}})
+
+    result = build(("src/member.c", "src/quiet.c"), ("src/member.c",))
+    facts = {kind: [r.payload["result"] for r in result.entities if r.payload["fact_type"] == kind]
+             for kind in ("modeled_module", "inherited_behavior", "modeled_subsystem")}
+    assert len(facts["modeled_module"]) == 2, "no fact for a listed file without a behavior"
+    assert [r["process_id"] for r in facts["inherited_behavior"]] == ["proc-0", "proc-1"]
+    assert all(r["shared_with_processes"] == ["proc-0", "proc-1"] for r in facts["inherited_behavior"])
+    assert [r["declared_module_count"] for r in facts["modeled_subsystem"]] == [2, 1]
+    assert "behavior observations without an indexed DFD module membership: 1" in result.gaps
+    assert not any("nothing mapped" in gap for gap in result.gaps)
+    assert any(gap.startswith("nothing mapped: 0 of 2 behavior") for gap in build(("src/quiet.c",)).gaps)
+
+
 @pytest.mark.parametrize("model", [
     {"status": "unavailable"},
     {"status": "accepted", "handoff_sha256": "c" * 64, "dfd": {"elements": [], "flows": []}},
@@ -239,6 +259,7 @@ def test_category_queries_separate_declared_uploads_from_paths_and_withhold_exce
 def test_summary_counts_distinct_sites_functions_paths_and_owned_components_not_hits(tmp_path):
     shards, _, pii, _ = _observations(tmp_path)
     copies = []
+    shared = {"component_id": None, "component_ownership": "shared", "component_candidates": ["comp-5", "comp-6"]}
     linked_function = LogicalIdentity.derive(EntityKind.SYMBOL, SNAPSHOT, {"symbol": "linked"}).value
     for i in range(6):
         payload = pii.payload.copy()
@@ -250,14 +271,14 @@ def test_summary_counts_distinct_sites_functions_paths_and_owned_components_not_
                                "selection_origin": "scanner_derived" if i else "scanner_independent"}
         payload["evidence"] = [primary, *payload["evidence"][1:]]
         payload["subject"] = {**payload["subject"], "component_id": f"comp-{i}" if i else None,
-                              "component_candidates": ["candidate-only"]}
+                              "component_candidates": ["candidate-only"], **(shared if i == 5 else {})}
         copies.append(_entity(EntityKind.TAG_ASSIGNMENT, f"assignment-{i}", payload,
                               location=replace(pii.location, end_byte=14 + i % 2)))
     tags = _shard(tmp_path, "tags", "duplicates", TAG_JOB, copies)
     result = _build(tmp_path, [*shards[:2], tags], {})
     summary, = [r.payload["result"] for r in result.entities if r.payload["fact_type"] == "behavior_term"]
     assert (summary["site_count"], summary["function_count"], summary["flow_count"],
-            summary["owned_component_count"]) == (2, 1, 1, 5)
+            summary["owned_component_count"]) == (2, 1, 1, 6)
     assert summary["function_examples"] == [linked_function]
     assert summary["component_examples"] == ["comp-1", "comp-2", "comp-3"]
     assert {(s["evidence_origin"], s["selection_origin"]): s["site_count"] for s in summary["site_provenance"]} == {

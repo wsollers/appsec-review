@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass
 from enum import StrEnum
+from functools import lru_cache
 import hashlib
 import json
 from pathlib import PurePosixPath
@@ -110,6 +111,11 @@ def normalize_relative_path(value: str) -> str:
     """Return a canonical target-relative POSIX path, rejecting traversal and absolutes."""
     if not isinstance(value, str) or not value or "\x00" in value:
         raise ValueError("relative path is required")
+    return _normalized_path(value)
+
+
+@lru_cache(maxsize=32768)
+def _normalized_path(value: str) -> str:
     raw = value.replace("\\", "/")
     if raw.startswith("/") or re.match(r"^[A-Za-z]:", raw):
         raise ValueError("absolute paths are not allowed")
@@ -277,6 +283,28 @@ _SECRET_VALUE_RE = re.compile(
     r"|:\s*['\"][^'\"\r\n]{4,}['\"]))"
 )
 
+# Every match of ``_SECRET_VALUE_RE`` in ASCII text contains one of these, or "://" with "@".
+_SECRET_VALUE_MARKS = (
+    "sk_live_", "sk_test_", "rk_live_", "sk-", "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "glpat-",
+    "AKIA", "ASIA", "xox", "AIza", "npm_", "pypi-", "eyJ",
+)
+_SECRET_VALUE_WORDS = (
+    "private key", "authorization", "bearer", "api-key", "api_key", "apikey", "password", "passwd", "pwd",
+    "secret", "token", "private-key", "private_key", "privatekey", "access-key", "access_key", "accesskey",
+    "connection-string", "connection_string", "connectionstring",
+)
+
+
+def has_secret_value(value: str) -> bool:
+    """Whether ``_SECRET_VALUE_RE`` matches; text without any mark of a secret skips the slow pattern."""
+    if value.isascii() and not (
+        any(mark in value for mark in _SECRET_VALUE_MARKS) or ("://" in value and "@" in value)
+    ):
+        lowered = value.lower()
+        if not any(word in lowered for word in _SECRET_VALUE_WORDS):
+            return False
+    return _SECRET_VALUE_RE.search(value) is not None
+
 
 def _is_secret_key(name: str) -> bool:
     norm = re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_")
@@ -310,13 +338,53 @@ def _is_run_artifact_descriptor(value: Any) -> bool:
     return True
 
 
+# What one stored payload may hold. ``IndexBuilder`` applies the same bounds when it writes a row.
+PRODUCER_LIST_ITEMS = 500
+PRODUCER_OBJECT_KEYS = 200
+PRODUCER_TEXT_CHARACTERS = 8192
+PRODUCER_DEPTH = 6
+
+
+def producer_data_cuts(value: Any) -> dict[tuple[str, str], int]:
+    """What ``sanitize_producer_data`` leaves out of ``value``: an amount by (field, unit).
+
+    A field is named by its keys joined with dots; the elements of a list share the name of the list.
+    """
+    cuts: dict[tuple[str, str], int] = {}
+    pending: list[tuple[Any, str, int]] = [(value, "", 0)]
+    while pending:
+        item, name, depth = pending.pop()
+        if isinstance(item, Mapping):
+            unit, over = "key(s)", len(item) - PRODUCER_OBJECT_KEYS
+        elif isinstance(item, (list, tuple)):
+            unit, over = "item(s)", len(item) - PRODUCER_LIST_ITEMS
+        elif isinstance(item, str):
+            unit, over = "character(s)", len(item) - PRODUCER_TEXT_CHARACTERS
+        else:
+            unit, over = "", 0
+        if depth > PRODUCER_DEPTH:
+            unit, over = "nested value(s)", 1
+        if over > 0:
+            cuts[name, unit] = cuts.get((name, unit), 0) + over
+        if depth > PRODUCER_DEPTH:
+            continue
+        if isinstance(item, Mapping):
+            for key, child in list(item.items())[:PRODUCER_OBJECT_KEYS]:
+                # A number, boolean or null stays at any depth as a field, but not as a list element.
+                if not (child is None or isinstance(child, (bool, int, float)) or (depth == 0 and key == "common")):
+                    pending.append((child, f"{name}.{key}" if name else str(key), depth + 1))
+        elif isinstance(item, (list, tuple)):
+            pending.extend((child, name, depth + 1) for child in item[:PRODUCER_LIST_ITEMS])
+    return cuts
+
+
 def sanitize_producer_data(value: Any, *, depth: int = 0) -> Any:
     """Bound and redact compile/link/tool metadata before indexing or returning it."""
-    if depth > 6:
+    if depth > PRODUCER_DEPTH:
         return "<truncated>"
     if isinstance(value, Mapping):
         result = {}
-        for key, child in list(value.items())[:200]:
+        for key, child in list(value.items())[:PRODUCER_OBJECT_KEYS]:
             name = str(key)[:128]
             if depth == 0 and name == "common":
                 from appsec_review.interchange import observation_metadata_from_mapping
@@ -337,7 +405,7 @@ def sanitize_producer_data(value: Any, *, depth: int = 0) -> Any:
     if isinstance(value, (list, tuple)):
         result = []
         redact_next = False
-        for child in list(value)[:500]:
+        for child in list(value)[:PRODUCER_LIST_ITEMS]:
             if isinstance(child, (Mapping, list, tuple)):
                 # Structured children are sanitized field by field, never blanked by their repr.
                 result.append("<redacted>" if redact_next else sanitize_producer_data(child, depth=depth + 1))
@@ -359,7 +427,7 @@ def sanitize_producer_data(value: Any, *, depth: int = 0) -> Any:
             result.append(sanitize_producer_data(child, depth=depth + 1))
         return result
     if isinstance(value, str):
-        return "<redacted>" if _SECRET_VALUE_RE.search(value) else value[:8192]
+        return "<redacted>" if has_secret_value(value) else value[:PRODUCER_TEXT_CHARACTERS]
     if value is None or isinstance(value, (bool, int, float)):
         return value
-    return str(value)[:8192]
+    return str(value)[:PRODUCER_TEXT_CHARACTERS]

@@ -9,6 +9,7 @@ from types import MappingProxyType
 from typing import Any
 
 from .assurance import ComponentReleases
+from .windows_build_script import FORBIDDEN_DOCKER_NETWORKS
 from appsec_review.review.dispositions import SourceDispositions
 
 
@@ -269,6 +270,132 @@ class CodeQLPreinstalledRuntime:
             raise ValueError("CodeQL preinstalled runner_source must be image or application")
 
 
+_EXTERNAL_DB_ID = re.compile(r"^[a-z0-9][a-z0-9_-]{0,62}$")
+
+
+@dataclass(frozen=True, slots=True)
+class ExternalCodeQLDatabase:
+    id: str
+    language: str
+    path: str
+    root: str = "."
+    source_prefix: str | None = None
+    min_compiled_files: int = 0
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.id, str) or not _EXTERNAL_DB_ID.fullmatch(self.id):
+            raise ValueError("CodeQL external database id is invalid")
+        if not isinstance(self.language, str) or self.language not in _LANGUAGES:
+            raise ValueError("CodeQL external database language is invalid")
+        if not isinstance(self.path, str) or not self.path or "\\" in self.path or "\0" in self.path:
+            raise ValueError("CodeQL external database path must be a relative POSIX path under data/")
+        rel_path = PurePosixPath(self.path)
+        raw_parts = self.path.rstrip("/").split("/")
+        if (
+            rel_path.is_absolute()
+            or ".." in rel_path.parts
+            or len(rel_path.parts) < 2
+            or rel_path.parts[0] != "data"
+            or any(part in {"", "."} for part in raw_parts)
+        ):
+            raise ValueError("CodeQL external database path must be a relative POSIX path under data/")
+        if self.path != rel_path.as_posix():
+            object.__setattr__(self, "path", rel_path.as_posix())
+        if not isinstance(self.root, str) or not self.root or "\\" in self.root or "\0" in self.root:
+            raise ValueError("CodeQL external database root is invalid")
+        if self.root != ".":
+            root_path = PurePosixPath(self.root)
+            root_parts = self.root.rstrip("/").split("/")
+            if (
+                root_path.is_absolute()
+                or ".." in root_path.parts
+                or any(part in {"", "."} for part in root_parts)
+            ):
+                raise ValueError("CodeQL external database root is invalid")
+            if self.root != root_path.as_posix():
+                object.__setattr__(self, "root", root_path.as_posix())
+        if self.source_prefix is not None:
+            if (
+                not isinstance(self.source_prefix, str)
+                or not self.source_prefix.strip()
+                or "\0" in self.source_prefix
+            ):
+                raise ValueError("CodeQL external database source_prefix must be a non-empty string")
+        if type(self.min_compiled_files) is not int or self.min_compiled_files < 0:
+            raise ValueError("CodeQL external database min_compiled_files must be a non-negative integer")
+
+
+WINDOWS_ANALYSIS_KEYS = frozenset({
+    "enabled", "docker_context", "docker_host", "docker_network", "docker_image", "docker_image_id",
+    "isolation", "concurrency", "cpu_count", "memory_overhead_mb", "disk_gb",
+})
+_WINDOWS_ANALYSIS_BOUNDS = MappingProxyType({
+    "concurrency": (1, 16), "cpu_count": (0, 64), "memory_overhead_mb": (1024, 65536), "disk_gb": (20, 1024),
+})
+
+
+@dataclass(frozen=True, slots=True)
+class CodeQLWindowsAnalysisSettings:
+    """Windows container that runs captured and buildless CodeQL scopes in place of the Linux image.
+
+    ``cpu_count`` 0 follows the action's thread count. Container memory is the action's CodeQL RAM
+    plus ``memory_overhead_mb``.
+    """
+
+    enabled: bool
+    docker_image: str
+    docker_image_id: str
+    docker_network: str
+    docker_context: str = ""
+    docker_host: str = ""
+    isolation: str = "process"
+    concurrency: int = 1
+    cpu_count: int = 0
+    memory_overhead_mb: int = 3072
+    disk_gb: int = 120
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.enabled, bool):
+            raise ValueError("CodeQL windows_analysis.enabled must be true or false")
+        for name in ("docker_image", "docker_image_id", "docker_network", "docker_context", "docker_host",
+                     "isolation"):
+            if not isinstance(getattr(self, name), str):
+                raise ValueError(f"CodeQL windows_analysis.{name} must be a string")
+        if not re.fullmatch(r"[a-z0-9][A-Za-z0-9._/:-]{0,254}", self.docker_image):
+            raise ValueError("CodeQL windows_analysis.docker_image must be an image tag")
+        if not _IMAGE.fullmatch(self.docker_image_id):
+            raise ValueError("CodeQL windows_analysis.docker_image_id must be sha256:<64 hex>")
+        if (not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,62}", self.docker_network)
+                or self.docker_network.lower() in FORBIDDEN_DOCKER_NETWORKS):
+            raise ValueError("CodeQL windows_analysis.docker_network must be a private network")
+        if self.docker_context and self.docker_host:
+            raise ValueError("CodeQL windows_analysis takes docker_context or docker_host, not both")
+        if self.docker_context and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,62}", self.docker_context):
+            raise ValueError("CodeQL windows_analysis.docker_context is invalid")
+        if self.docker_host and not re.fullmatch(r"(?:tcp|npipe|ssh)://[!-~]{1,250}", self.docker_host):
+            raise ValueError("CodeQL windows_analysis.docker_host is invalid")
+        if self.isolation not in {"process", "hyperv"}:
+            raise ValueError("CodeQL windows_analysis.isolation must be process or hyperv")
+        for name, (low, high) in _WINDOWS_ANALYSIS_BOUNDS.items():
+            value = getattr(self, name)
+            if type(value) is not int or not low <= value <= high:
+                raise ValueError(f"CodeQL windows_analysis.{name} must be from {low} to {high}")
+
+
+def parse_windows_analysis(value: object) -> CodeQLWindowsAnalysisSettings | None:
+    if value is None:
+        return None
+    if not isinstance(value, Mapping):
+        raise ValueError("CodeQL windows_analysis must be a table")
+    unknown = set(value) - WINDOWS_ANALYSIS_KEYS
+    if unknown:
+        raise ValueError("CodeQL windows_analysis has unknown settings: " + ", ".join(sorted(map(str, unknown))))
+    missing = {"enabled", "docker_image", "docker_image_id", "docker_network"} - set(value)
+    if missing:
+        raise ValueError("CodeQL windows_analysis requires: " + ", ".join(sorted(missing)))
+    return CodeQLWindowsAnalysisSettings(**dict(value))
+
+
 @dataclass(frozen=True, slots=True)
 class CodeQLAnalysisSettings:
     enabled: bool
@@ -303,6 +430,14 @@ class CodeQLAnalysisSettings:
     # "fail": an environment without a declaration is an error once any declaration exists.
     # "derive": a wholly undeclared environment uses the bounded derived-image path.
     preinstalled_undeclared: str = "fail"
+    external_databases: tuple[ExternalCodeQLDatabase, ...] = ()
+    windows_analysis: CodeQLWindowsAnalysisSettings | None = None
+    # Rules rated below this level are not run; the same default as query_policy.DEFAULT_LEVEL.
+    minimum_codeql_query_level: str = "HIGH"
+    # C# files without a usable build get one explicit source-only (build-mode none) scope.
+    csharp_source_fallback: bool = True
+    # Local input that C# queries treat as untrusted besides remote input, by CodeQL's names.
+    csharp_threat_models: tuple[str, ...] = ("file",)
 
     @property
     def export_timeout_seconds(self) -> int:
@@ -380,6 +515,29 @@ class CodeQLAnalysisSettings:
             bindings.add(binding)
         if self.preinstalled_undeclared not in _PREINSTALLED_UNDECLARED:
             raise ValueError("CodeQL preinstalled_undeclared must be fail or derive")
+        if (
+            not isinstance(self.external_databases, tuple)
+            or len(self.external_databases) > 64
+            or any(not isinstance(item, ExternalCodeQLDatabase) for item in self.external_databases)
+        ):
+            raise ValueError("CodeQL external_databases requires at most 64 typed declarations")
+        if (self.windows_analysis is not None
+                and not isinstance(self.windows_analysis, CodeQLWindowsAnalysisSettings)):
+            raise ValueError("CodeQL windows_analysis must be typed")
+        from appsec_review.codeql.query_policy import parse_level, parse_threat_models
+        if parse_level(self.minimum_codeql_query_level) != self.minimum_codeql_query_level:
+            raise ValueError("CodeQL minimum_codeql_query_level must be upper case once parsed")
+        _strict_bool(self.csharp_source_fallback, "CodeQL csharp_source_fallback")
+        if parse_threat_models(self.csharp_threat_models) != self.csharp_threat_models:
+            raise ValueError("CodeQL csharp_threat_models must be a sorted tuple")
+        seen_external_databases: set[tuple[str, str]] = set()
+        for item in self.external_databases:
+            ext_key = (item.language, item.id)
+            if ext_key in seen_external_databases:
+                raise ValueError(
+                    f"CodeQL external_databases has a duplicate (language, id) pair: {item.language}/{item.id}"
+                )
+            seen_external_databases.add(ext_key)
 
 
 def parse_codeql_settings(value: Mapping[str, Any]) -> CodeQLAnalysisSettings:
@@ -390,6 +548,9 @@ def parse_codeql_settings(value: Mapping[str, Any]) -> CodeQLAnalysisSettings:
         "query_timeout_seconds", "output_bytes", "database_file_limit", "database_bytes_limit",
         "sarif_bytes_limit", "result_limit", "threads", "ram_mb", "max_paths", "languages",
         "export_queries", "preinstalled_runtimes", "preinstalled_undeclared", "source_dispositions",
+        "external_databases",
+        "windows_analysis", "minimum_codeql_query_level", "csharp_source_fallback",
+        "csharp_threat_models",
     }
     unknown = set(value) - allowed
     if unknown:
@@ -489,7 +650,23 @@ def parse_codeql_settings(value: Mapping[str, Any]) -> CodeQLAnalysisSettings:
         export_queries=_export_settings(value.get("export_queries")),
         preinstalled_runtimes=_preinstalled_runtimes(value.get("preinstalled_runtimes", [])),
         preinstalled_undeclared=_preinstalled_undeclared(value.get("preinstalled_undeclared", "fail")),
+        external_databases=_external_databases(value.get("external_databases", [])),
+        windows_analysis=parse_windows_analysis(value.get("windows_analysis")),
+        minimum_codeql_query_level=_minimum_query_level(value.get("minimum_codeql_query_level")),
+        csharp_source_fallback=_strict_bool(value.get("csharp_source_fallback", True),
+                                            "CodeQL csharp_source_fallback"),
+        csharp_threat_models=_threat_models(value.get("csharp_threat_models", ["file"])),
     )
+
+
+def _minimum_query_level(value: object) -> str:
+    from appsec_review.codeql.query_policy import DEFAULT_LEVEL, parse_level
+    return DEFAULT_LEVEL if value is None else parse_level(value)
+
+
+def _threat_models(value: object) -> tuple[str, ...]:
+    from appsec_review.codeql.query_policy import parse_threat_models
+    return parse_threat_models(value)
 
 
 def _preinstalled_undeclared(value: object) -> str:
@@ -536,3 +713,57 @@ def _export_settings(value: object) -> CodeQLExportSettings:
         raise ValueError("jobs.job_codeql_analysis.settings.export_queries has unknown settings: " +
                          ", ".join(sorted(unknown)))
     return CodeQLExportSettings(**dict(value))
+
+def _external_databases(value: object) -> tuple[ExternalCodeQLDatabase, ...]:
+    if value is None:
+        return ()
+    if not isinstance(value, list) or len(value) > 64:
+        raise ValueError("CodeQL external_databases must be an array of at most 64 tables")
+    allowed_fields = {"id", "language", "path", "root", "source_prefix", "min_compiled_files"}
+    parsed: list[ExternalCodeQLDatabase] = []
+    seen: set[tuple[str, str]] = set()
+    for idx, item in enumerate(value):
+        if not isinstance(item, Mapping):
+            raise ValueError("CodeQL external_databases entries must be tables")
+        unknown = set(item) - allowed_fields
+        if unknown:
+            raise ValueError(
+                "CodeQL external_databases entry has unknown settings: "
+                + ", ".join(sorted(unknown))
+            )
+        language = item.get("language")
+        path = item.get("path")
+        if not isinstance(language, str) or not isinstance(path, str):
+            raise ValueError("CodeQL external_databases entry requires string language and path")
+        raw_id = item.get("id")
+        if raw_id is None and "id" not in item:
+            db_id = f"{language}-{idx + 1}"
+        elif isinstance(raw_id, str):
+            db_id = raw_id
+        else:
+            raise ValueError("CodeQL external_databases id must be a string")
+        raw_root = item.get("root", ".")
+        if not isinstance(raw_root, str):
+            raise ValueError("CodeQL external_databases root must be a string")
+        raw_prefix = item.get("source_prefix")
+        if raw_prefix is not None and not isinstance(raw_prefix, str):
+            raise ValueError("CodeQL external_databases source_prefix must be a string")
+        raw_min_compiled = item.get("min_compiled_files", 0)
+        if type(raw_min_compiled) is not int or raw_min_compiled < 0:
+            raise ValueError("CodeQL external_databases min_compiled_files must be a non-negative integer")
+        entry = ExternalCodeQLDatabase(
+            id=db_id,
+            language=language,
+            path=path,
+            root=raw_root,
+            source_prefix=raw_prefix,
+            min_compiled_files=raw_min_compiled,
+        )
+        key = (entry.language, entry.id)
+        if key in seen:
+            raise ValueError(
+                f"CodeQL external_databases has a duplicate (language, id) pair: {entry.language}/{entry.id}"
+            )
+        seen.add(key)
+        parsed.append(entry)
+    return tuple(parsed)

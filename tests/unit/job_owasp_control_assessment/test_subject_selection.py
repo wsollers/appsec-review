@@ -92,10 +92,10 @@ def test_smaller_nested_subject_survives_oversized_parent(accepted, settings):
 
 @pytest.mark.parametrize("source,reason", [
     ("def broken(:\n", "parse failure"),
-    (b"# \xff\n", "parse failure"),
+    (b"# \xff\x00\n", "parse failure"),
     ("print('SELECT 1')\n", "no recognized subject"),
     ("def f(cursor):\n    return cursor.execute('SELECT " + "x" * 16000 + "')\n", "character cap"),
-], ids=["invalid-python", "non-utf8", "unrecognized", "character-cap"])
+], ids=["invalid-python", "binary", "unrecognized", "character-cap"])
 def test_unusable_subjects_are_named_omissions(accepted, settings, source, reason):
     values, gaps = select(accepted({"app.py": source}), settings)
     assert not values and any(reason in gap for gap in gaps)
@@ -316,6 +316,40 @@ def test_c_sites_bind_the_procedure_family_to_the_complete_function(accepted, se
     assert subjects(c_rule("V1.2.5"), query) == []
 
 
+@pytest.mark.parametrize(("control_id", "asked_about", "action"), [
+    ("V7.2.2", "enter", "creating"), ("V7.2.3", "enter", "creating"),
+    ("V7.3.1", "stay", "refreshing, validating or expiring"),
+    ("V7.3.2", "stay", "refreshing, validating or expiring"), ("V7.4.1", "leave", "ending"),
+])
+def test_a_session_control_asks_only_about_its_own_phase_and_says_why_it_asks_nothing(
+        accepted, settings, control_id, asked_about, action):
+    getter = "int session_id(Session *session) {\n  if (!session) {\n    return -1;\n  }\n  return session->id;\n}\n"
+    code = {
+        "enter": "int enter(int user) {\n  create_session(user);\n  return -1;\n}\n",
+        "stay": "int stay(Session *session) {\n  session->last_seen = now();\n  return -1;\n}\n",
+        "leave": "int leave(Session *session) {\n  session_close(session);\n  return -1;\n}\n",
+    }
+    rule = c_rule(control_id)
+    control = {"family": rule.family, "version": rule.version, "id": rule.control}
+
+    def asked(source):
+        items, _ = select(accepted({"src/request.c": source}, languages=C_FILES), settings)
+        row = {"row_id": "r", "control_identity": f"{rule.family}:{rule.version}:{rule.control}",
+               "component_id": "api", "run_id": "unit-run",
+               "target_id": items[0]["reference"]["target_snapshot"], "evidence_mode": "static_source"}
+        return items, instantiate(control, row, items, max_subjects=8)
+
+    others = "".join(text for name, text in code.items() if name != asked_about)
+    for source in (getter, getter + others):
+        items, [gap] = asked(source)
+        assert "session_id" in [item["source_subject"]["name"] for item in items]
+        assert not gap["supported"] and gap["required_outcome"] == "cannot_verify"
+        assert f"recognised as {action} an authenticated session" in gap["reason"]
+        assert "the control is not assessed and nothing is concluded about it" in gap["reason"]
+    _, obligations = asked(getter + "".join(code.values()))
+    assert [item["subject"]["name"].rsplit(" ", 1)[-1] for item in obligations if item["supported"]] == [asked_about]
+
+
 def test_c_obligation_names_entry_and_sink_lines_in_file_coordinates(accepted, settings):
     boundary = accepted({"src/request.c": "// banner\n" * 100 + C_SERVER}, languages=C_FILES)
     serve_file, _ = select(boundary, settings)[0]
@@ -376,6 +410,53 @@ def test_c_subject_bounds_and_scanner_gaps_are_named(accepted, settings):
 def test_c_subject_cap_and_index_hints_order_functions(accepted, settings):
     source = C_SERVER + "\nint other(const char *a) {\n  return system(a);\n}\n"
     boundary = accepted({"src/request.c": source}, languages=C_FILES, hints=(("src/request.c", 31, 33),))
-    [item], gaps = select(boundary, replace(settings, max_evidence_per_component=1))
-    assert item["source_subject"]["name"] == "other"
-    assert any("2 complete recognized subjects omitted" in gap for gap in gaps)
+    items, gaps = select(boundary, replace(settings, max_evidence_per_component=2))
+    # The rarest kind has the first place; among the functions that run commands the hinted one is taken.
+    assert {item["source_subject"]["name"] for item in items} == {"serve_file", "other"}
+    assert any("1 complete recognized subjects omitted" in gap for gap in gaps)
+
+
+CPP_SQL = (
+    "int rename_item(Link *link, const std::string &name) {\n"
+    "  std::string query = \"UPDATE items SET name = '\" + name + \"'\";\n"
+    "  return link->executeUpdate(query);\n"
+    "}\n"
+)
+
+
+def sql_control():
+    rule = c_rule("V1.2.4")
+    return {"family": rule.family, "version": rule.version, "id": rule.control, "text": rule.control_text}
+
+
+def sql_row(item):
+    rule = c_rule("V1.2.4")
+    return {"row_id": "r", "control_identity": f"{rule.family}:{rule.version}:{rule.control}",
+            "component_id": "api", "run_id": "unit-run", "target_id": item["reference"]["target_snapshot"],
+            "evidence_mode": "static_source"}
+
+
+def test_cpp_sql_obligation_shows_the_call_and_where_its_text_is_built(accepted, settings):
+    boundary = accepted({"src/items.cpp": "// banner\n" * 10 + CPP_SQL}, languages={"src/items.cpp": "C++"})
+    [item] = select(boundary, settings)[0]
+    obligation, _ = instantiate(sql_control(), sql_row(item), [item], max_subjects=8, languages=["c-cpp"])
+    assert obligation["supported"] and obligation["subject"]["locator"]["lines"] == [11, 14]
+    assert obligation["subject"]["sites"] == {
+        "recognised_lines": [13], "entry_lines": [], "recogniser": "c_sql_execution/1", "query_lines": [12]}
+
+
+def test_one_control_reads_each_source_with_the_procedure_of_its_language(accepted, settings):
+    files = {"app.py": SQL, "src/items.cpp": CPP_SQL}
+    boundary = accepted(files, languages={"app.py": "Python", "src/items.cpp": "C++"})
+    values = select(boundary, settings)[0]
+    obligations = instantiate(sql_control(), sql_row(values[0]), values, max_subjects=8, languages=["c-cpp", "python"])
+    assert sorted(item["procedure"]["language"] for item in obligations if item["supported"]) == ["c-cpp", "python"]
+
+
+def test_a_language_without_a_sql_site_is_a_named_gap_beside_the_other(accepted, settings):
+    boundary = accepted({"app.py": SQL, "src/request.c": C_SERVER},
+                        languages={"app.py": "Python", "src/request.c": "C"})
+    values = select(boundary, settings)[0]
+    obligations = instantiate(sql_control(), sql_row(values[0]), values, max_subjects=8, languages=["c-cpp", "python"])
+    assert [item["procedure"]["language"] for item in obligations if item["supported"]] == ["python"]
+    assert any(not item["supported"] and "no resolving c-cpp subject" in item["reason"] for item in obligations)

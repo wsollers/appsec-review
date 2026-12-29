@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "review inference and guidance"
 status: "current"
 jobs: ["job_review_prioritization"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 
 # job_review_prioritization — Visual Architecture & Dataflow Dossier
@@ -21,7 +21,7 @@ last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 | **Steps / Tasks** | 4 steps / 7 tasks (max workers: `1`) |
 | **Accepted Inputs** | 44 artifacts (30 required, 14 optional) from 12 upstream producer(s) |
 | **Published Datasets** | 3 datasets (1 indexed, 2 artifact-only) |
-| **Downstream Consumers** | 12 job(s) consume sealed `current/out/` artifacts |
+| **Downstream Consumers** | 13 job(s) consume sealed `current/out/` artifacts |
 | **Retrieval Indexes / MCP** | `priority` / `coverage`, `find`, `query_dataset_inventory`, `query_hotspots`, `trace` |
 | **Bound Tools** | Container: None · Internal: None |
 | **Model / Guidance** | None (deterministic / non-LLM) |
@@ -89,7 +89,8 @@ flowchart LR
     DN8["job_review_data_indexing<br/>3 artifact(s)"]:::down
     DN9["job_review_package_assembly<br/>2 artifact(s)"]:::down
     DN10["job_security_tagging<br/>2 artifact(s)"]:::down
-    DN11["job_threat_model_generation<br/>1 artifact(s)"]:::down
+    DN11["job_source_only_judgment<br/>2 artifact(s)"]:::down
+    DN_MORE["+1 more downstream jobs"]:::down
   end
   UP0 --> ENGINE
   UP1 --> ENGINE
@@ -115,6 +116,7 @@ flowchart LR
   SEAL --> DN9
   SEAL --> DN10
   SEAL --> DN11
+  SEAL --> DN_MORE
 ```
 
 ---
@@ -299,7 +301,7 @@ flowchart LR
 | `job_codeql_analysis` | `codeql_database` | `appsec-review/codeql-database-dir/1` | `optional` | `gap` |
 | `job_codeql_analysis` | `codeql_predecessor_import` | `appsec-review/codeql-predecessor-import/1` | `optional` | `gap` |
 | `job_codeql_analysis` | `codeql_graph_export` | `appsec-review/codeql-graph-export/1` | `optional` | `gap` |
-| `job_codeql_analysis` | `codeql_observations` | `appsec-review/codeql-sarif-normalizer/3` | `required` | `reject` |
+| `job_codeql_analysis` | `codeql_observations` | `appsec-review/codeql-sarif-normalizer/4` | `required` | `reject` |
 | `job_codeql_analysis` | `codeql_plan_and_summary` | `appsec-review/codeql-analysis-handoff/1` | `required` | `reject` |
 | `job_dependency_intelligence` | `dependency_context` | `appsec-review/retrieval-index/2` | `required` | `reject` |
 | `job_dependency_intelligence` | `dependency_intelligence_handoff` | `appsec-review/dependency-intelligence-handoff/1` | `required` | `reject` |

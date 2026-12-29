@@ -4,7 +4,7 @@ kind: "generated"
 subsystem: "review inference and guidance"
 status: "current"
 jobs: []
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 <!-- generated from: appsec-review.toml, containers/catalog.toml, pipeline/guidance/registry.json, tests/job-test-map.json, src/appsec_review/runtime/registry.py, src/appsec_review/runtime/contracts.py, src/appsec_review/runtime/artifacts.py, src/appsec_review/jobs/artifacts.py, src/appsec_review/guidance/workers.py, src/appsec_review/mcp/schema.py, src/appsec_review/orchestration/topology.py, src/appsec_review/orchestration/dagster/adapter.py by scripts/generate-docs.py; do not edit -->
 # Model guidance registry
@@ -65,7 +65,7 @@ Jobs: `job_inference_security_review`.
 
 ## roles applicability_router
 
-Jobs: No dispatched job declaration.
+Jobs: `job_owasp_control_assessment`.
 
 ```json
 {
@@ -850,16 +850,6 @@ Jobs: `job_inference_security_review`.
 }
 ```
 
-## roles lean_failure_reader
-
-Jobs: `job_lean_statement_check`.
-
-```json
-{
-  "responsibility": "Name every kind of failure that the text of one finding reports, from a fixed list, without seeing the program or judging whether the finding is right."
-}
-```
-
 ## roles lean_obligation_writer
 
 Jobs: `job_lean_finding_verification`.
@@ -867,36 +857,6 @@ Jobs: `job_lean_finding_verification`.
 ```json
 {
   "responsibility": "Translate one candidate finding intersecting a modeled Lean 4 component into a bounded mathematical specification theorem or counterexample witness obligation without widening model authority."
-}
-```
-
-## roles lean_proof_writer
-
-Jobs: `job_lean_determination`.
-
-```json
-{
-  "responsibility": "Write a Lean proof of one fixed statement about a generated model for the proof checkers to examine, or say what is missing for one, without judging whether the program has a defect."
-}
-```
-
-## roles lean_statement_author
-
-Jobs: `job_lean_proposition_freeze`.
-
-```json
-{
-  "responsibility": "Choose the modeled function, statement template and expressions that say exactly what one finding denies, or report that no template can, without judging whether the finding is real."
-}
-```
-
-## roles lean_statement_checker
-
-Jobs: `job_lean_statement_check`.
-
-```json
-{
-  "responsibility": "Answer whether one frozen Lean statement, harness, assumption or list of input limits matches its finding and the supplied source, without deciding whether the finding is a defect."
 }
 ```
 
@@ -1607,19 +1567,6 @@ Jobs: `job_independent_review_club`.
 }
 ```
 
-## runtime_skills lean-failure-classes
-
-Jobs: `job_lean_statement_check`.
-
-```json
-{
-  "jobs": [
-    "job_lean_statement_check"
-  ],
-  "path": "pipeline/skills/lean-failure-classes/SKILL.md"
-}
-```
-
 ## runtime_skills lean-finding-verification
 
 Jobs: `job_lean_finding_verification`.
@@ -1630,46 +1577,6 @@ Jobs: `job_lean_finding_verification`.
     "job_lean_finding_verification"
   ],
   "path": "pipeline/skills/lean-finding-verification/SKILL.md"
-}
-```
-
-## runtime_skills lean-proof-search
-
-Jobs: `job_lean_determination`, `job_lean_fact_proof`.
-
-```json
-{
-  "jobs": [
-    "job_lean_determination",
-    "job_lean_fact_proof"
-  ],
-  "path": "pipeline/skills/lean-proof-search/SKILL.md"
-}
-```
-
-## runtime_skills lean-statement-check
-
-Jobs: `job_lean_statement_check`.
-
-```json
-{
-  "jobs": [
-    "job_lean_statement_check"
-  ],
-  "path": "pipeline/skills/lean-statement-check/SKILL.md"
-}
-```
-
-## runtime_skills lean-statement-choice
-
-Jobs: `job_lean_proposition_freeze`.
-
-```json
-{
-  "jobs": [
-    "job_lean_proposition_freeze"
-  ],
-  "path": "pipeline/skills/lean-statement-choice/SKILL.md"
 }
 ```
 

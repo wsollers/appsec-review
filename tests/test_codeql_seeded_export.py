@@ -121,18 +121,14 @@ def test_seeds_map_to_database_relative_paths_dedupe_and_keep_bounded_sorted_sou
                                   "scope and cannot seed a neighborhood"]
 
 
-def test_seed_limit_spreads_equal_severity_over_the_files_instead_of_the_alphabet(tmp_path: Path) -> None:
-    paths = ("client/a.cpp", "client/b.cpp", "server/z.cpp")
-    scope = _scope(".", paths)
-    observations = [_observation("client/a.cpp", line) for line in (10, 20, 30, 40)]
-    observations += [_observation("client/b.cpp", line) for line in (10, 20)]
-    observations += [_observation("server/z.cpp", line) for line in (10, 20)]
-    observations += [_observation("server/z.cpp", 99, severity="CRITICAL")]
-    kept = _extract(tmp_path, observations, [scope], limit=5).for_scope(scope.scope_id)
-    assert [seed.key for seed in kept.seeds] == [
-        ("client/a.cpp", 10, 10), ("client/a.cpp", 20, 20), ("client/b.cpp", 10, 10),
-        ("server/z.cpp", 10, 10), ("server/z.cpp", 99, 99)]
-    assert (kept.total, kept.dropped) == (9, 4)
+def test_scanner_parse_failures_yield_to_real_findings_but_keep_their_severity(tmp_path: Path) -> None:
+    scope = _scope(".", ("a.cpp", "b.cpp"))
+    parse_failure = _observation("a.cpp", 1, severity="HIGH", rule="unknownMacro")
+    observations = [parse_failure, _observation("b.cpp", 1, severity="LOW")]
+    limited = _extract(tmp_path, observations, [scope], limit=1).for_scope(scope.scope_id)
+    assert [seed.path for seed in limited.seeds] == ["b.cpp"]
+    both = _extract(tmp_path, observations, [scope], limit=2).for_scope(scope.scope_id)
+    assert [(seed.path, seed.sources[0].severity) for seed in both.seeds] == [("a.cpp", "high"), ("b.cpp", "low")]
 
 
 def test_seed_limit_keeps_the_highest_severity_then_path_and_line_and_names_the_drop(tmp_path: Path) -> None:
@@ -153,6 +149,7 @@ def test_seed_limit_keeps_the_highest_severity_then_path_and_line_and_names_the_
     section = seeding.seeded_section(depth=3, seed_limit=3, scope_seeds=selected, plan=plan)
     assert "seed_limit_exceeded: 3 of 6 seeds dropped" in section["gaps"]
     assert section["status_counts"]["over_limit"] == 3
+    assert section["selection_by_folder"] == [{"folder": ".", "candidates": 6, "selected": 3}]
     # Re-extraction is deterministic.
     assert _extract(tmp_path, observations, [scope], limit=3).for_scope(scope.scope_id) == selected
 
@@ -294,8 +291,9 @@ class SeededExecutor:
 
     def __init__(self, resolved: dict[tuple[str, int, int], list[str]], neighborhood: list[list[Any]],
                  *, manifest_scope: dict[str, Any] | None = None, reports: bool = True,
-                 language: str = "cpp") -> None:
+                 language: str = "cpp", reduced_depth: dict[str, Any] | None = None) -> None:
         self.resolved, self.neighborhood = resolved, neighborhood
+        self.reduced_depth = reduced_depth
         self.manifest_scope, self.reports = manifest_scope, reports
         self.language = language
         self.calls: list[tuple[str, ...]] = []
@@ -341,6 +339,8 @@ class SeededExecutor:
                     "pack": {key: profile[key] for key in ("columns_sha256", "file_count", "query_id", "query_pack",
                                                            "query_pack_version", "tree_sha256")},
                     "row_limit": 200000, "schema": EXPORT_MANIFEST_SCHEMA, "scope": scope}
+        if self.reduced_depth:
+            manifest |= {"reduced_depth": self.reduced_depth, "gaps": [self.reduced_depth["gap"]]}
         atomic_json(output / EXPORT_MANIFEST_NAME, manifest)
         atomic_json(scratch_root / "executions" / action / "receipt.json",
                     {"schema": "appsec-review/codeql-execution/2", "action": action})
@@ -415,6 +415,23 @@ def test_seeded_export_stages_the_seeds_and_publishes_the_ledger_from_the_report
     rerun = _export_scopes(_unit(tmp_path, [database], [other]), executor_factory=executor.factory)
     assert rerun["exports"][0]["export_reused"] is False and len(executor.calls) == 2
     assert rerun["exports"][0]["export_identity"] != record["export_identity"]
+
+
+def test_a_reduced_depth_is_the_recorded_depth_and_a_named_gap(tmp_path: Path) -> None:
+    _, database, manifest = _fixture(tmp_path, [_observation("native/a.cpp", 10, 12)])
+    gap = "seed_depth_reduced: used 1 of 3"
+    executor = SeededExecutor(resolved={("a.cpp", 10, 12): ["f"]}, neighborhood=[["f", "a.cpp", 8, 1, 0]],
+                              reduced_depth={"requested": 3, "used": 1, "gap": gap})
+    output = _export_scopes(_unit(tmp_path, [database], [manifest]), executor_factory=executor.factory)
+    record = output["exports"][0]
+    assert (record["seeded"]["depth"], record["seeded"]["requested_depth"]) == (1, 3)
+    assert record["gaps"].count(gap) == 1 and output["terminal_status"] == "COMPLETED_WITH_GAPS"
+
+    executor.reduced_depth = {"requested": 3, "used": 4, "gap": gap}
+    other = tmp_path / "invalid"
+    _, database, manifest = _fixture(other, [_observation("native/a.cpp", 10, 12)])
+    failed = _export_scopes(_unit(other, [database], [manifest]), executor_factory=executor.factory)["exports"][0]
+    assert failed["export_status"] == "FAILED"
 
 
 def _never(image, run_root, settings):
@@ -654,6 +671,46 @@ def test_mixed_seed_origins_and_nonadditive_counts_survive_compaction_and_card(t
     assert shared[0]["not_in_database"] == shared[0]["unlocated"] == 1
     assert shared[0]["identity"]
     assert all(section["accounting"]["meaning"] == "query_seeds_not_findings" for section in sections)
+
+
+def test_structural_fallbacks_are_read_only_for_scopes_short_of_the_seed_limit(tmp_path, monkeypatch):
+    from appsec_review.seeding import ledger
+
+    run = tmp_path / "run"
+    full, short = _scope("full", ("full/a.cpp",), "a"), _scope("short", ("short/b.cpp",), "b")
+    upstream = _shard(tmp_path, "upstream", "job_evidence_collection", [
+        *(_observation("full/a.cpp", line) for line in (3, 5, 7)), _observation("short/b.cpp", 4)])
+    path = run / "data/indices/analysis/structural.sqlite"
+    builder = IndexBuilder(path, name="analysis", fingerprint="c" * 64, target_snapshot=SNAPSHOT,
+                           shard_id="structural")
+    for name in ("full/a.cpp", "short/b.cpp", "elsewhere.cpp"):
+        for line in (50, 60, 70):
+            builder.add_entity(EntityRecord(
+                LogicalIdentity.derive(EntityKind.AST_NODE, SNAPSHOT, {"path": name, "line": line}), str(line),
+                "fixture", "fixture", {"cfg": {"cyclomatic_complexity": line}},
+                SourceLocation(SNAPSHOT, name, "a" * 64, 0, 10, line, line, 1, 1, {}, "exact", 1.0)))
+    structural = IndexIdentity("analysis", INDEX_SCHEMA, builder.build(), "c" * 64,
+                               path.relative_to(run).as_posix(), {"job": "job_tree_sitter_ast"}, (), "structural")
+    manifests = [_manifest(tmp_path, "observations", upstream), _manifest(tmp_path, "structure", structural)]
+
+    everything = seeding.prepare_seeds(run, manifests, [full, short], include_structural_fallbacks=True)
+    needed = seeding.prepare_seeds(run, manifests, [full, short], include_structural_fallbacks=True,
+                                   fallback_below=3)
+    assert dict(needed.structural) == {short.scope_id: dict(everything.structural)[short.scope_id]}
+    chosen = [seeding.extract_seeds(run, manifests, [full, short], seed_limit=3,
+                                    include_structural_fallbacks=True, prepared=prepared)
+              for prepared in (everything, needed)]
+    for scope, lines in ((full, [3, 5, 7]), (short, [4, 60, 70])):
+        kept = [plan.for_scope(scope.scope_id) for plan in chosen]
+        assert kept[0] == kept[1]
+        assert [seed.start_line for seed in kept[1].seeds] == lines
+
+    def refuse(*_args):
+        raise AssertionError("structural shards were read although no scope needed them")
+
+    monkeypatch.setattr(ledger, "_structural_shards", refuse)
+    assert seeding.prepare_seeds(run, manifests, [full], include_structural_fallbacks=True,
+                                 fallback_below=3).structural == ()
 
 
 @pytest.mark.parametrize("changed", ["manifest", "scope", "run", "structural"])

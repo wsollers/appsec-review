@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "reporting and metrics"
 status: "current"
 jobs: []
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # End-of-review telemetry report (LaTeX/PDF)
 
@@ -72,6 +72,10 @@ hash is labelled *metrics summary sha256* (`unavailable` when the summary was re
   These are triage outcomes, not confirmed false positives; unresolved or unadmitted leads never
   count as reduced. A missing or unavailable section (for example a `/6` summary), incomplete
   accounting or integrity gaps make it a gap box, and unavailable values read `unavailable`, not 0.
+  When the summary has `source_only_judgment`, a **Judgment from the source code alone** box follows:
+  findings judged, findings without a verdict and why, how many verdicts are the same as the review's,
+  which models answered, and tokens. It says so when the job is off, and is a gap box when the run has
+  no accepted verdicts. In the independent review box, a review time limit of 0 reads "no total limit".
 - **Data quality** — summary source (`summary.json`, `recomputed` or `unavailable`), lifecycle
   accounting, event-log presence, torn tail, named gaps, lifecycle gaps and genuinely running work.
 

@@ -1,15 +1,19 @@
 """The interaction lane (T-107): graph facts, call sites and signals become interaction facts."""
 from __future__ import annotations
 
+import json
 import random
 from dataclasses import replace
 from typing import Any
 
+import pytest
+
 from appsec_review.interchange import GAP_SCHEMA, GapCode
 from appsec_review.threat_model.contract import (
-    Basis, EvidenceRecord, FactKind, InputState, Interaction, LaneResult, Limits, canonical,
+    AuthProof, Basis, EvidenceRecord, FactKind, InputState, Interaction, LaneResult, Limits, canonical,
 )
-from appsec_review.threat_model.lanes.interactions import interactions
+from appsec_review.threat_model.lanes.interactions import _callee_interaction, interactions
+from appsec_review.threat_model.view import CallArgument
 from tests.threat_model_support import FakeEvidenceView, record, span
 
 GRAPH = ("job_code_graph_index", "code_graph_facts")
@@ -18,7 +22,8 @@ SIGNALS = ("job_review_prioritization", "priority_items")
 CLANGD = ("job_cpp_symbol_index", "clangd_symbols")
 SVF = ("job_svf_alias_analysis", "svf_alias_sets")
 BINARY = ("job_binary_evidence_indexing", "binary_functions")
-EXTRA_CPP = (CLANGD, SVF, BINARY)
+DECLARED = ("job_code_graph_index", "alternate_cpg_index")
+EXTRA_CPP = (CLANGD, SVF, BINARY, DECLARED)
 UNIT = "facts.interactions"
 
 
@@ -50,6 +55,9 @@ class FakeRules:
 
     def languages_for_callee(self, name: str) -> tuple[str, ...]:
         return ("c", "cpp")
+
+    def proof_for_callee(self, name: str) -> AuthProof:
+        return AuthProof.IDENTITY
 
 
 def _scope(build_unit_id: str | None = "unit-server", component_id: str | None = "component-net") -> dict[str, Any]:
@@ -211,12 +219,25 @@ def test_without_graph_facts_the_lane_reports_the_gap_and_uses_syntax() -> None:
         *((GapCode.INPUT_UNAVAILABLE.value, p) for p, _ in EXTRA_CPP),
     ]
     assert all(gap["schema"] == GAP_SCHEMA and gap["unit_id"] == UNIT for gap in result.gaps)
-    assert [gap["retryable"] for gap in result.gaps] == [False] * 5
+    assert [gap["retryable"] for gap in result.gaps] == [False] * 6
     assert [(row.producer, row.output_kind, row.state, row.records_read) for row in result.ledger] == [
         (*GRAPH, InputState.ABSENT, 0), (*SYNTAX, InputState.READ, 1), (*SIGNALS, InputState.DISABLED, 0),
         *((*pair, InputState.ABSENT, 0) for pair in EXTRA_CPP),
     ]
     assert not [query for query in view.queries if query[0] == "entities"], "an unreadable input is never queried"
+
+
+def test_a_reason_that_repeats_is_one_gap_that_counts_its_sites_and_names_their_files() -> None:
+    weak = [replace(item, payload={**item.payload, "exact": False}) for item in (
+        entry_point("ent:1", "remote", "src/b.c", 4), entry_point("ent:2", "remote", "src/b.c", 9),
+        entry_point("ent:3", "remote", "src/a.c", 2))]
+    other = entry_point("ent:4", "remote", "src/c.c", 2)
+    other = replace(other, payload={**other.payload, "coverage_status": "partial"})
+    result = interactions(FakeEvidenceView().add(*weak, other), FakeRules(), Limits())
+    repeated, single = sorted((item for item in result.gaps if "was not established" in item["reason"]),
+                              key=lambda item: "sites: 1," in item["reason"])
+    assert repeated["reason"].endswith("; sites: 3, files: 2: src/a.c (1), src/b.c (2)")
+    assert single["reason"].endswith("; sites: 1, files: 1: src/c.c (1)") and single["scope_id"] == "ent:4"
 
 
 def test_query_bound_reached_is_a_truncated_gap_naming_the_query() -> None:
@@ -229,15 +250,13 @@ def test_query_bound_reached_is_a_truncated_gap_naming_the_query() -> None:
     view.add_call("accept", call_site("ast:9", "accept", "src/b.c", 2), call_site("ast:8", "accept", None))
     result = run(view, Limits(max_query_rows=2))
     assert codes(result) == [
-        (GapCode.TRUNCATED.value, "graph.entry_point"), (GapCode.TRUNCATED.value, "syntax.call.recv"),
-        (GapCode.LOCATION_UNRESOLVED.value, "syntax.call"), (GapCode.TRUNCATED.value, "signal.review_signal"),
+        (GapCode.TRUNCATED.value, "syntax.call.recv"), (GapCode.LOCATION_UNRESOLVED.value, "syntax.call"),
         *((GapCode.INPUT_UNAVAILABLE.value, p) for p, _ in EXTRA_CPP),
     ]
     assert "bound of 2" in result.gaps[0]["reason"]
-    assert "1 records without a source span" in result.gaps[2]["reason"]
-    assert [row.records_read for row in result.ledger] == [3, 4, 2, 0, 0, 0], "the tree-sitter row totals every name query"
-    assert len(result.facts) == 2 + 1 + 2 + 1 + 2
-    assert all(query[-1] == 2 for query in view.queries)
+    assert "1 records without a source span" in result.gaps[1]["reason"]
+    assert [row.records_read for row in result.ledger] == [4, 4, 3, 0, 0, 0, 0], "the tree-sitter row totals every name query"
+    assert len(result.facts) == 3 + 1 + 2 + 1 + 3
 
 
 def test_entry_point_limit_reached_is_a_truncated_gap() -> None:
@@ -262,9 +281,101 @@ def test_a_callee_name_outside_the_catalog_yields_nothing() -> None:
     view.add_call("recv", call_site("ast:2", "recvfrom", "src/a.c", 4), call_site("ast:3", "RECV", "src/a.c", 5))
     result = run(view)
     assert result.facts == ()
-    assert [query[1] for query in view.queries if query[0] == "search_calls"] == ["accept", "connect", "recv"]
+    assert [query[1] for query in view.queries if query[0] == "search_calls"] == [
+        "accept", "::accept", "connect", "::connect", "recv", "::recv"]
     assert result.ledger[1].records_read == 2
     assert codes(result)[-1] == (GapCode.EMPTY_RESULT.value, "interactions")
+
+
+def cpg_node(entity_id: str, line: int, *declared: tuple[str, str], kind: str = "symbol", located: bool = True,
+             as_text: bool = False) -> EvidenceRecord:
+    path = "src/handlers.cpp"
+    node = {"node_kind": "function", "node_id": entity_id, "declared_entry_points": [
+        {"position": 0, "path": path, "line": line, "sender": sender, "source": source,
+         "certain": source != "declared_possible_entry_point"} for sender, source in declared]}
+    payload = {"cpg_node_json": json.dumps(node)} if as_text else {"cpg_node": node}
+    return record(*DECLARED, kind, entity_id, payload, at=span(path, line) if located else None, name=f"handler{line}")
+
+
+def test_a_handler_named_by_the_operator_is_an_input_with_its_sender() -> None:
+    sure, local, possible = ("declared_entry_point", "declared_local_entry_point", "declared_possible_entry_point")
+    rules = FakeRules()
+    rules.sources = {"remote": Interaction.NETWORK_RECEIVE, "local_user": Interaction.ARGUMENT_READ}
+    view = FakeEvidenceView().add(
+        cpg_node("node:player", 10, ("logged_in_user", sure), ("unauthenticated_remote", possible), as_text=True),
+        cpg_node("node:shell", 20, ("local_user", local)),
+        cpg_node("node:maybe", 30, ("other_user_through_server", possible)),
+        cpg_node("node:twice", 40, ("server_only", sure), kind="entry_point", located=False),
+        cpg_node("node:twice-function", 40, ("server_only", sure)),
+        cpg_node("node:lost", 50, ("unknown", sure), located=False),
+        record(*DECLARED, "symbol", "node:plain", {"cpg_node": {"node_kind": "function"}}, at=span("src/a.cpp", 1)))
+    result = interactions(view, rules, Limits())
+    found = {fact.evidence[0].entity_id: (fact.attributes["interaction"], fact.attributes["source_class"],
+                                          fact.evidence[0].rule) for fact in result.facts}
+    assert found == {
+        "node:player": ("network_receive", "logged_in_user", sure),
+        "node:shell": ("argument_read", "local_user", local),
+        "node:maybe": ("network_receive", "other_user_through_server (possible)", possible),
+        "node:twice-function": ("network_receive", "server_only", sure)}
+    assert {fact.basis for fact in result.facts} == {Basis.DECLARED}
+    assert {gap["scope_id"]: gap["reason"].split()[0] for gap in result.gaps
+            if str(gap["scope_id"]).startswith("graph.")} == {
+        "graph.declared_entry": "graph.declared_entry", "graph.declared_entry.possible": "1"}
+    assert result.ledger[-1].output_kind == DECLARED[1] and result.ledger[-1].records_read == 6
+
+
+def test_no_handler_named_by_the_operator_is_said_plainly() -> None:
+    view = FakeEvidenceView().add(record(*DECLARED, "symbol", "node:plain", {"cpg_node": {}}, at=span("src/a.cpp", 1)))
+    (gap,) = [gap for gap in run(view).gaps if gap["scope_id"] == "graph.declared_entry"]
+    assert gap["reason"].startswith("no function in the code graph is named by the operator")
+
+
+def _hookup(entity_id: str, line: int, *arguments: CallArgument) -> tuple[EvidenceRecord, tuple[CallArgument, ...]]:
+    return call_site(entity_id, "connect", "src/ui/window.cpp", line), arguments
+
+
+def test_only_calls_written_like_the_socket_function_are_network_use() -> None:
+    plain = CallArgument("identifier")
+    others = [
+        _hookup("ast:member", 1, plain, CallArgument("pointer_expression", None, True), plain),
+        _hookup("ast:macro", 2, plain, CallArgument("call_expression", "SIGNAL"), plain),
+        _hookup("ast:lambda", 3, plain, plain, CallArgument("lambda_expression")),
+        _hookup("ast:four", 4, plain, plain, plain, plain),
+        (call_site("ast:dialog", "accept", "src/ui/window.cpp", 5), ()),
+        (call_site("ast:unknown", "accept", "src/ui/window.cpp", 6), None),
+    ]
+    view = FakeEvidenceView()
+    view.add_call("connect", call_site("ast:real", "connect", "src/net/client.cpp", 7))
+    view.add_call("::connect", call_site("ast:global", "::connect", "src/net/client.cpp", 8))
+    for site, arguments in others:
+        view.add_call(site.payload["syntax"]["written_name"], site).set_arguments(site.entity_id, arguments)
+    result = run(view)
+    assert sorted(fact.evidence[0].entity_id for fact in result.facts) == ["ast:global", "ast:real"]
+    assert {fact.attributes["interaction"] for fact in result.facts} == {"network_connect"}
+    (gap,) = [gap for gap in result.gaps if gap["scope_id"] == "syntax.socket_call"]
+    assert gap["reason"].startswith("6 calls ")
+    assert result.ledger[1].records_read == 8
+
+
+def test_an_outbound_signal_on_a_socket_name_needs_the_socket_call_it_points_at() -> None:
+    def outbound(entity_id: str, callee: str, line: int) -> EvidenceRecord:
+        found = signal(entity_id, "sink.outbound.c-family", "semantic_path", "dataflow", "src/net/client.cpp", line)
+        return replace(found, payload={**found.payload, "detail": {"callee": callee, "receiver": ""}})
+
+    view = FakeEvidenceView().add(outbound("sig:real", "connect", 7), outbound("sig:hookup", "connect", 9),
+                                  outbound("sig:curl", "curl_easy_perform", 11))
+    view.add_call("connect", call_site("ast:real", "connect", "src/net/client.cpp", 7))
+    result = run(view)
+    assert {item.entity_id for fact in result.facts for item in fact.evidence} == {"ast:real", "sig:real", "sig:curl"}
+    (gap,) = [gap for gap in result.gaps if gap["scope_id"] == "signal.socket_call"]
+    assert gap["reason"].startswith("1 outbound-request signals ")
+
+
+@pytest.mark.parametrize("name,known", [("connect", True), ("::connect", True), ("QObject::connect", False),
+                                        ("widget.connect", False), ("net::connect", False)],
+                         ids=["bare", "global", "class", "member", "namespace"])
+def test_a_qualified_name_is_not_the_socket_function(name: str, known: bool) -> None:
+    assert (_callee_interaction(name, "cpp", FakeRules()) is not None) is known
 
 
 def _populated(order: random.Random | None) -> FakeEvidenceView:
@@ -312,30 +423,39 @@ def test_nothing_established_is_an_empty_result_gap() -> None:
     result = run(view)
     assert result.facts == ()
     assert codes(result) == [(GapCode.PRODUCER_REPORTED_GAP.value, "/".join(SYNTAX)),
+                             (GapCode.EMPTY_RESULT.value, "/".join(SYNTAX)),
                              (GapCode.INPUT_UNAVAILABLE.value, SIGNALS[0]),
                              *((GapCode.INPUT_UNAVAILABLE.value, p) for p, _ in EXTRA_CPP),
                              (GapCode.EMPTY_RESULT.value, "interactions")]
     assert [row.state for row in result.ledger] == [InputState.READ, InputState.PARTIAL, InputState.ABSENT,
-                                                    InputState.ABSENT, InputState.ABSENT, InputState.ABSENT]
+                                                    InputState.ABSENT, InputState.ABSENT, InputState.ABSENT,
+                                                    InputState.ABSENT]
+    assert "0 records were read from it for " in result.gaps[1]["reason"]
     nothing_read = run(FakeEvidenceView())
-    assert nothing_read.facts == () and [code for code, _ in codes(nothing_read)] == [GapCode.INPUT_UNAVAILABLE.value] * 6
+    assert nothing_read.facts == () and [code for code, _ in codes(nothing_read)] == [GapCode.INPUT_UNAVAILABLE.value] * 7
 
 
 def test_cpp_clangd_svf_and_binary_inputs_yield_verified_and_heuristic_interactions() -> None:
     clangd_rec = record(*CLANGD, "symbol", "sym:1",
-                        {"lang": "cpp", "name": "recv", "scope": "net::", "build_unit_id": "unit-1"},
-                        at=span("src/net.cpp", 44), name="recv")
+                        {"lang": "cpp", "name": "fetch", "scope": "net::", "build_unit_id": "unit-1"},
+                        at=span("src/net.cpp", 44), name="fetch")
     svf_rec = record(*SVF, "indirect_call_targets", "svf:1",
                      {"function_demangled": "net::dispatch", "targets": [{"demangled": "connect"}]},
                      at=span("src/net.cpp", 58))
+    clangd_socket = record(*CLANGD, "symbol", "sym:2",
+                           {"lang": "cpp", "name": "recv", "scope": "net::", "build_unit_id": "unit-1"},
+                           at=span("src/net.cpp", 50), name="recv")
+    exported = record(*BINARY, "binary_function", "bin:2", {"name": "connect"}, at=span("src/net.cpp", 90),
+                      name="connect")
     bin_rec = record(*BINARY, "binary_call_site", "bin:1",
                      {"resolved_name": "accept", "caller_name": "net::listen"},
                      at=span("src/net.cpp", 72), name="accept")
-    view = FakeEvidenceView().add(clangd_rec, svf_rec, bin_rec)
-    result = run(view)
+    rules = FakeRules()
+    rules.callees = {**rules.callees, "fetch": Interaction.NETWORK_RECEIVE}
+    result = interactions(FakeEvidenceView().add(clangd_rec, clangd_socket, svf_rec, bin_rec, exported), rules, Limits())
     by_rule = {fact.evidence[0].rule: fact for fact in result.facts}
-    assert sorted(by_rule) == ["binary.call_site.accept", "clangd.symbol.recv", "svf.indirect_call.connect"]
-    assert by_rule["clangd.symbol.recv"].basis is Basis.VERIFIED_SEMANTIC
+    assert sorted(by_rule) == ["binary.call_site.accept", "clangd.symbol.fetch", "svf.indirect_call.connect"]
+    assert by_rule["clangd.symbol.fetch"].basis is Basis.VERIFIED_SEMANTIC
     assert by_rule["svf.indirect_call.connect"].basis is Basis.VERIFIED_SEMANTIC
     assert by_rule["binary.call_site.accept"].basis is Basis.OBSERVED_SYNTAX
 
@@ -403,3 +523,37 @@ def test_job_dispositions_loads_from_settings_or_resolved_configuration(tmp_path
     direct_disp = _dispositions(direct_ctx)
     assert direct_disp is not None
     assert direct_disp.classify("external_sdk/api.h") == "sdk"
+
+
+def test_calls_are_matched_by_language_family_under_the_names_the_index_stores() -> None:
+    view = FakeEvidenceView()
+    for number, language in enumerate(("C", "C++", "C/C++", "Python")):
+        item = call_site(f"ast:{number}", "recv", f"src/file{number}", 1)
+        view.add_call("recv", replace(item, payload={**item.payload, "language": language}))
+    result = run(view)
+    assert sorted(fact.attributes["path"] for fact in result.facts) == ["src/file0", "src/file1", "src/file2"]
+    assert result.ledger[1].records_read == 3 and not [gap for gap in result.gaps if gap["scope_id"] == "/".join(SYNTAX)]
+
+
+def test_one_call_seen_by_graph_and_syntax_is_one_site_even_when_syntax_knows_no_build() -> None:
+    graph = entry_point("entry:1", "remote", "src/net.cpp", 42, api="accept")
+    graph = replace(graph, span=replace(graph.span, start_byte=100, end_byte=120))
+    same = replace(call_site("ast:1", "accept", "src/net.cpp", 42, enclosing=None, build_unit_id=None), span=graph.span)
+    elsewhere = replace(same, entity_id="ast:2", span=replace(graph.span, start_byte=130, end_byte=150))
+    result = run(FakeEvidenceView().add(graph).add_call("accept", same, elsewhere))
+    assert sorted((fact.basis.value, len(fact.evidence)) for fact in result.facts) == sorted(
+        [(Basis.VERIFIED_SEMANTIC.value, 2), (Basis.OBSERVED_SYNTAX.value, 1)])
+
+
+def test_a_review_signal_at_a_known_call_adds_evidence_not_a_second_site() -> None:
+    def at(item: EvidenceRecord, start: int, end: int) -> EvidenceRecord:
+        return replace(item, span=replace(item.span, start_byte=start, end_byte=end))
+
+    def lead(entity_id: str, start: int, end: int) -> EvidenceRecord:
+        return at(signal(entity_id, "network", "ingress", "route_handler", "src/net.cpp", 42), start, end)
+
+    call = at(call_site("ast:1", "recv", "src/net.cpp", 42), 100, 120)
+    view = FakeEvidenceView().add(lead("sig:same", 100, 120), lead("sig:longer", 100, 140)).add_call("recv", call)
+    sites = {frozenset(ref.entity_id for ref in fact.evidence): fact for fact in run(view).facts}
+    assert set(sites) == {frozenset({"ast:1", "sig:same"}), frozenset({"sig:longer"})}
+    assert sites[frozenset({"ast:1", "sig:same"})].attributes["build_unit_id"] == "unit-server"

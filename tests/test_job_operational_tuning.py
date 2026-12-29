@@ -761,6 +761,8 @@ def test_analyzer_effective_workers_reach_real_pool(tmp_path, shipped, monkeypat
 
 @pytest.mark.parametrize("job,path,before_value,after_value", [
     ("job_evidence_collection", ("settings", "osv_memory"), "512m", "3g"),
+    ("job_artifact_security_analysis", ("settings", "blint_memory"), "2g", "8g"),
+    ("job_debug_symbol_indexing", ("settings", "reader", "memory"), "2g", "8g"),
     ("job_inference_security_review", ("settings", "retry", "backoff_seconds"), [], [0, 2, 10]),
     ("job_poc_generation", ("settings", "retry", "retry_on_timeout"), False, True),
 ])
@@ -777,6 +779,19 @@ def test_reviewed_memory_backoff_and_retry_value_kinds(job, path, before_value, 
     _set(after, ("jobs", job, *path), {"untyped": after_value})
     with pytest.raises(MaterialConfigurationChange):
         operational_changes(before, after)
+
+
+@pytest.mark.parametrize("path", [
+    ("job_artifact_security_analysis", "settings", "blint_memory"),
+    ("job_debug_symbol_indexing", "settings", "reader", "memory"),
+])
+def test_a_run_frozen_before_a_memory_setting_existed_can_still_restart(path):
+    before = {"jobs": {path[0]: {"settings": {"reader": {}}}}}
+    after = deepcopy(before)
+    _set(after, ("jobs", *path), "4g")
+    assert operational_changes(before, after) == []
+    _set(after, ("jobs", *path), "8g")
+    assert [change["after"] for change in operational_changes(before, after)] == ["8g"]
 
 
 def test_source_layer_tuning_records_provenance_but_rejects_model_changes():
@@ -838,6 +853,12 @@ def test_shipped_resolved_config_supports_operational_settings_including_seeded_
             node[leaf] = 7 if current == "auto" else "auto"
         elif setting.value_type in {"identifier", "identifier_or_empty"}:
             node[leaf] = f"{current or 'any'}-other"
+        elif setting.value_type == "control_list":
+            node[leaf] = [*current, "V99.1.1"]
+        elif setting.value_type == "group_effort":
+            node[leaf] = "off" if current != "off" else "full"
+        elif setting.value_type == "first_check_admitted":
+            node[leaf] = "all" if current != "all" else "none"
         elif setting.value_type.endswith("integer"):
             node[leaf] = int(current) + 1
         else:
@@ -945,3 +966,11 @@ def test_codeql_export_query_tree_and_asset_lock_digests_are_operational_coverag
     with pytest.raises(MaterialConfigurationChange, match="export_queries"):
         operational_changes(before, material_pack)
 
+
+
+def test_a_run_frozen_before_a_debug_symbol_reader_setting_existed_can_still_restart() -> None:
+    after = json.loads(load_config("appsec-review.toml").resolved_json)
+    before = deepcopy(after)
+    reader = before["jobs"]["job_debug_symbol_indexing"]["settings"]["reader"]
+    del reader["max_dump_bytes"], reader["max_records_total"]
+    assert operational_changes(before, after) == []

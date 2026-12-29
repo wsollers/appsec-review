@@ -3,8 +3,8 @@ title: "Agent navigation"
 kind: "process"
 subsystem: "testing and operations"
 status: "current"
-jobs: ["job_binary_evidence_indexing", "job_code_graph_index", "job_final_publication_gate", "job_final_report_publication", "job_independent_review_club", "job_lean_claim_intake", "job_lean_coverage_indexing", "job_lean_determination", "job_lean_fact_proof", "job_lean_finding_verification", "job_lean_formalization", "job_lean_proposition_freeze", "job_lean_round_record", "job_lean_statement_check", "job_poc_generation", "job_sanitizer_build", "job_source_only_judgment", "job_svf_alias_analysis", "job_target_acquisition"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+jobs: ["job_binary_evidence_indexing", "job_code_graph_index", "job_final_publication_gate", "job_final_report_publication", "job_independent_review_club", "job_lean_finding_verification", "job_lean_formalization", "job_poc_generation", "job_sanitizer_build", "job_source_only_judgment", "job_svf_alias_analysis", "job_target_acquisition"]
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # Agent navigation
 
@@ -61,7 +61,7 @@ Relevant bounded procedures and design references:
 - [`operations/ssh.md`](operations/ssh.md) — SSH from Windows into the WSL checkout: server, key, named connection, the connectivity check the testing protocol runs first, and the desktop-app registration.
 - [`operations/image-pin-verification.md`](operations/image-pin-verification.md) — mandatory pre-intake verification that local images match their pins, its failure report, and the host rebuild/re-pin/reload procedure.
 - [`operations/signing.md`](operations/signing.md) — Ed25519 container-image and `appsec_review` module signing: threat model, key custody, `[signing]`, enforcement points, operator runbook, tests and named gaps.
-- [`operations/model-profiles.md`](operations/model-profiles.md) — the seventeen shipped runtime profiles (including `copilot-prod-neon`, `copilot-prod-neon-hydrogen`, `copilot-prod-neon-no-build`, `copilot-prod-hybrid`, `fast-triage`, and `copilot-fast-triage`),
+- [`operations/model-profiles.md`](operations/model-profiles.md) — the eighteen shipped runtime profiles (including `copilot-prod-neon`, `copilot-prod-neon-hydrogen`, `copilot-prod-opus-5.6`, `copilot-prod-neon-no-build`, `copilot-prod-hybrid`, `fast-triage`, and `copilot-fast-triage`),
   selection with `APPSEC_REVIEW_PROFILE` or `--profile`, resolved models and limits, verifier
   policy and inherited planner bindings, and profile fingerprints.
 - [`architecture/lean-formalization-verification.md`](architecture/lean-formalization-verification.md) —
@@ -72,31 +72,17 @@ Relevant bounded procedures and design references:
   [`operations/lean-formalization-verification.md`](operations/lean-formalization-verification.md)
   and canonical job contracts in [`operations/job_lean_formalization.md`](operations/job_lean_formalization.md)
   and [`operations/job_lean_finding_verification.md`](operations/job_lean_finding_verification.md).
-- [`operations/job_lean_claim_intake.md`](operations/job_lean_claim_intake.md) — supplying vulnerability lists
-  and SARIF files as claims for Lean to decide, how earlier claims are followed, and what is reported as a gap.
-- [`operations/job_lean_proposition_freeze.md`](operations/job_lean_proposition_freeze.md) — how each claim gets its
-  Lean statement before any proof search, and why some claims get none.
-- [`operations/job_lean_statement_check.md`](operations/job_lean_statement_check.md) ? how an independent model checks
-  that each Lean statement says what its finding claims, and the `appsec-review lean check-statement` command.
-- [`operations/job_lean_fact_proof.md`](operations/job_lean_fact_proof.md) — which facts about objects are proved before
-  any claim is decided, and when an earlier proof counts again.
-- [`operations/job_lean_determination.md`](operations/job_lean_determination.md) — how each claim is refuted,
-  confirmed or left undecided, what the proof writer may see, and where the time and cost of each claim are recorded.
-- [`operations/job_lean_round_record.md`](operations/job_lean_round_record.md) — how a finished round is saved, how the next run
-  continues from it, and what happens to claims that no contract covers.
-- [`operations/job_final_report_publication.md`](operations/job_final_report_publication.md#lean-decisions) — how the
-  reports show those decisions, the setting for refuted findings, and which files never carry a decision.
-- [`operations/job_lean_coverage_indexing.md`](operations/job_lean_coverage_indexing.md) — looking up what Lean
-  covers in a finished run and what the shipped programs contain, and who may not read it.
 - [`operations/job_source_only_judgment.md`](operations/job_source_only_judgment.md) — one blind verdict per finding
   from its text and the source alone: what the agent may see, the switch, the gaps, and where the verdict appears.
+- [`operations/job_library_reachability.md`](operations/job_library_reachability.md) — known vulnerabilities in bundled
+  libraries: how to run it in a review or on a finished run, statuses, gaps and metrics; design in
+  [`architecture/library-reachability.md`](architecture/library-reachability.md).
 - [`operations/independent-review-club.md`](operations/independent-review-club.md) — `job_independent_review_club` configuration, profile parity, read-only CLI inspection and telemetry; design in [`architecture/independent-review-club.md`](architecture/independent-review-club.md).
 - [`operations/inference-security-review.md`](operations/inference-security-review.md) — model selection and upgrade, local capacity overlay, and outcomes for the inference security review; design in [`architecture/inference-security-review.md`](architecture/inference-security-review.md).
 - [`operations/lead-severity-triage.md`](operations/lead-severity-triage.md) — deterministic-first severity ordering for scanner leads that reported no severity, its bounded Haiku fallback, audit artifact, and recovery.
 - [`operations/review-data-indexing.md`](operations/review-data-indexing.md) — dataset inventory and publication audit, lead menus, stage-1 products, and offline FTS validation; design in [`architecture/indexing-and-query-reuse.md`](architecture/indexing-and-query-reuse.md).
 - [`architecture/code-graph-precomputation.md`](architecture/code-graph-precomputation.md) — historical code-graph decisions and revision-specific implementation/verification records; the current subsystem view is linked above.
 - [`architecture/cbmc-bounded-analysis.md`](architecture/cbmc-bounded-analysis.md) — finding-seeded original-source CBMC analysis, conditional judgments and exact-seed review context; [operations](operations/job_cbmc_analysis.md) lists its typed budgets and manual validation boundary.
-- [`architecture/esbmc-bounded-analysis.md`](architecture/esbmc-bounded-analysis.md) — the same finding-seeded checks with ESBMC for C and modern C++, on by default: harness rules, judgments, and when a pass can be wrong; [operations](operations/job_esbmc_analysis.md) lists settings and the switch.
 - [`tasks/seeded-clang-neighborhoods-prompt.md`](tasks/seeded-clang-neighborhoods-prompt.md) — task prompt and acceptance requirements for seeded Clang AST/IR, static-analyzer and CPG producers.
 - [`architecture/seeded-neighborhoods.md`](architecture/seeded-neighborhoods.md) — seeded neighborhoods for the Clang AST/IR, Clang-Tidy/Static Analyzer and CPG producers: shared seeding module, card `producers`, flow, diagnostics and symbol exposure.
 - [`architecture/seeded-codeql-neighborhoods.md`](architecture/seeded-codeql-neighborhoods.md) — seeded, bounded-depth CodeQL neighborhoods around findings, database cards and their MCP tools.
@@ -142,7 +128,7 @@ Relevant bounded procedures and design references:
 - [`reviews/code-graph-precomputation-implementation.md`](reviews/code-graph-precomputation-implementation.md) — code-graph implementation record: decisions, chunks and merges, reconciliations, C9 integration fixes, verification, live-unverified items, and next work.
 - [`../deploy/dagster/README.md`](../deploy/dagster/README.md) — deployment lifecycle and live verification.
 - [`../pipeline/skills/target-analysis-planning/SKILL.md`](../pipeline/skills/target-analysis-planning/SKILL.md) — model-side proposal constraints for target analysis ambiguity.
-- [`../pipeline/skills/build-image-repair/SKILL.md`](../pipeline/skills/build-image-repair/SKILL.md) — registered model-side repair proposal contract; registration does not mean the current project-build dispatcher calls a model.
+- [`../pipeline/skills/build-image-repair/SKILL.md`](../pipeline/skills/build-image-repair/SKILL.md) — model-side repair proposal contract for a build image that lacks something; `job_project_build` loads it when a build attempt fails that way.
 - [`../pipeline/skills/post-build-security-assessment/SKILL.md`](../pipeline/skills/post-build-security-assessment/SKILL.md) — bounded guidance for the post-build security inference task.
 - [`../pipeline/skills/binary-evidence/SKILL.md`](../pipeline/skills/binary-evidence/SKILL.md) — review-cell guidance on how decompiled binary evidence differs from source and how to cite it (binary hash, function address, pseudo-C line).
 - [`../.claude/skills/parallel-implementation/SKILL.md`](../.claude/skills/parallel-implementation/SKILL.md) — development skill (repository agents only) for splitting an approved design into parallel agent chunks and merging them.
@@ -189,6 +175,7 @@ Specialized operator procedures (canonical job contracts are in the entrypoints 
 - [`operations/post-build-security-assessment.md`](operations/post-build-security-assessment.md) — build-hardening assessment.
 - [`operations/static-analysis.md`](operations/static-analysis.md) — deterministic static evidence collection.
 - [`operations/codeql-analysis.md`](operations/codeql-analysis.md) — cross-language CodeQL.
+- [`operations/codeql-rule-triage.md`](operations/codeql-rule-triage.md) — which CodeQL rules run: the minimum level and the rules left out by name.
 - [`operations/owasp-control-assessment.md`](operations/owasp-control-assessment.md) — default-enabled assessment
   versus synthetic qualification, pre-hunt ordering, typed bounds, receipts and unresolved coverage;
   [architecture and flow diagram](architecture/owasp-control-workbench.md).

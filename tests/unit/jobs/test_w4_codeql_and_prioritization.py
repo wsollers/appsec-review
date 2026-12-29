@@ -81,15 +81,6 @@ def test_python_guards_ql_preserves_exact_column_contract_and_anchors_local_flow
     assert "exportedSinkOperand(sinkNode, operand, _)" in guard_state_body
 
 
-def test_codeql_seed_selection_takes_one_seed_per_file_in_turn() -> None:
-    candidates = [seeding.Seed(path, line, line, (), rank=2)
-                  for path in ("src/client/a.cpp", "src/server/z.cpp") for line in (1, 2, 3)]
-    kept, dropped = codeql_job.select_codeql_seeds(candidates, seed_limit=3)
-    assert [seed.key for seed in kept] == [
-        ("src/client/a.cpp", 1, 1), ("src/client/a.cpp", 2, 2), ("src/server/z.cpp", 1, 1)]
-    assert dropped == 3
-
-
 def test_codeql_seed_selection_orders_non_test_1p_ahead_of_tests_and_defaults_to_400(
     tmp_path: Path,
 ) -> None:
@@ -227,6 +218,7 @@ def test_codeql_normalize_one_filters_third_party_primary_paths_even_without_dis
     target_root = run_root / "target"
     file_map = {
         "app/src/api.cpp": b"int main() { return 0; }\n",
+        "app/src/pool.inl": b"inline int take() { return 0; }\n",
         "third_party/studio_compat/httplib.h": b"#pragma once\nclass Server {};\n",
         "third_party/studio_compat/zip.h": b"#pragma once\nstruct zip_t {};\n",
         "vendor/zlib/inflate.c": b"int inflate_stub() { return 0; }\n",
@@ -249,6 +241,9 @@ def test_codeql_normalize_one_filters_third_party_primary_paths_even_without_dis
         supported_extractors=("cpp",), source_image_id=IMAGE,
     )
     (scope,) = planned.scopes
+    assert "app/src/pool.inl" not in {item["path"] for item in scope.files}
+    monkeypatch.setattr(codeql_job, "load_target_catalog", lambda _root: SimpleNamespace(
+        source_fingerprint="f" * 64, files=tuple(catalog_files)))
 
     def _sarif_res(rule_id: str, uri: str, line: int = 1, flows: list[str] | None = None) -> dict[str, Any]:
         entry: dict[str, Any] = {
@@ -290,6 +285,7 @@ def test_codeql_normalize_one_filters_third_party_primary_paths_even_without_dis
                 _sarif_res("cpp/cert/remove-const-or-volatile-qualification-cert", "web/node_modules/pkg/index.js"),
                 _sarif_res("cpp/cert/handle-all-exceptions", "app/src/api.cpp",
                            flows=["third_party/studio_compat/httplib.h", "app/src/api.cpp"]),
+                _sarif_res("cpp/cert/handle-all-exceptions", "app/src/pool.inl"),
             ],
         }],
     }
@@ -321,15 +317,16 @@ def test_codeql_normalize_one_filters_third_party_primary_paths_even_without_dis
 
     normalized = codeql_job._normalize_one(unit, query)
     assert normalized["gaps"] == []
-    assert normalized["observation_count"] == 1
+    assert normalized["observation_count"] == 2
 
     shard_file = run_root / normalized["index_identity"]["relative_path"]
     with sqlite3.connect(shard_file) as con:
         obs_rows = con.execute(
             "SELECT e.name, l.path FROM entities e JOIN locations l ON e.identity = l.entity_id "
-            "WHERE e.kind = 'tool_observation'"
+            "WHERE e.kind = 'tool_observation' ORDER BY l.path"
         ).fetchall()
-    assert obs_rows == [("cpp/cert/handle-all-exceptions", "app/src/api.cpp")]
+    assert obs_rows == [("cpp/cert/handle-all-exceptions", "app/src/api.cpp"),
+                        ("cpp/cert/handle-all-exceptions", "app/src/pool.inl")]
 
 
 def test_review_prioritization_refreshes_corroborating_family_count_and_tools(

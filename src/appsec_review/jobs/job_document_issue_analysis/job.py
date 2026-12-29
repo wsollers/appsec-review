@@ -17,6 +17,7 @@ from typing import Any, Mapping
 
 from jsonschema import Draft202012Validator
 
+from appsec_review.config.timeouts import retrieval_limits
 from appsec_review.application_paths import application_asset
 from appsec_review.config.loader import DocumentIssueSettings
 from appsec_review.document_issues import (
@@ -547,7 +548,8 @@ def _validate_output(unit: UnitContext, result: Mapping[str, Any] | None) -> Non
         manifest_path, manifest_sha = resolve_context_manifest(unit.job)
         _sync_manifest_and_shards_stat_guard(run_root, manifest_path)
         with RetrievalCore(run_root.parent, unit.job.run_id,
-                           manifest_sha256=manifest_sha, manifest_path=manifest_path) as core:
+                           manifest_sha256=manifest_sha, manifest_path=manifest_path,
+                           limits=retrieval_limits(unit.job)) as core:
             _record_manifest_stat_guards(run_root, manifest_path, core.manifest)
             ledger = verify_document_issue_ledger(core, path)
             if ledger["counts"] != result["counts"]:
@@ -578,7 +580,8 @@ def build_job() -> Job:
             manifest_path, manifest_sha = resolve_context_manifest(unit.job)
             _sync_manifest_and_shards_stat_guard(run_root, manifest_path)
             core = RetrievalCore(run_root.parent, unit.job.run_id,
-                                 manifest_sha256=manifest_sha, manifest_path=manifest_path)
+                                 manifest_sha256=manifest_sha, manifest_path=manifest_path,
+                                 limits=retrieval_limits(unit.job))
             return _analyze_with_core(unit, run_root, manifest_path, core)
 
     def _analyze_with_core(

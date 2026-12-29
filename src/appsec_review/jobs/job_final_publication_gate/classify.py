@@ -19,6 +19,7 @@ from appsec_review.review.models import IntegrityError
 
 LIMITATION_ORDER = (
     "review_degraded", "review_empty", "review_incomplete", "lane_degraded", "gaps_recorded", "coverage_incomplete",
+    "repeated_patterns",
     "pending_distinct_verification", "technical_severity_unrated", "decision_pending", "findings_without_scores",
     "withheld_packages", "possible_duplicates", "reference_feed_unavailable", "reference_feed_stale",
     "remediation_planning_not_run", "remediation_validation_not_run",
@@ -122,13 +123,66 @@ def package_counts(packages: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     return {"total": len(packages), **counts, "exact": True}
 
 
+def _limitation(identity: str, kind: str, statement: str, count: int = 0) -> dict[str, Any]:
+    return {"limitation_id": identity, "kind": kind, "statement": statement[:2000], "count": count}
+
+
+def repeated_pattern_limitations(patterns: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """The limitation for sites reviewed only through representatives, if there are any."""
+    if not patterns:
+        return []
+    further = sum(group["further_sites"] for group in patterns)
+    found_real = [group for group in patterns if group["same_pattern_claim_ids"]]
+    statement = (f"{further} further sites of the same pattern, not individually reviewed: {len(patterns)} repeated "
+                 "scanner pattern(s) were reviewed through a few representative sites each. The SAST alert "
+                 "accounting lists every site.")
+    if found_real:
+        detail = "; ".join(f"{group['further_sites']} sites of {group['rule_id']} ({group['group_id']}) with "
+                           + ", ".join(group["same_pattern_claim_ids"][:3]) for group in found_real[:5])
+        statement += (f" {sum(group['further_sites'] for group in found_real)} of them repeat the pattern of a "
+                      f"supported or confirmed claim and need review with it: {detail}.")
+    return [_limitation("repeated_patterns", "gap", statement, further)]
+
+
+def package_limitations(packages: Sequence[Mapping[str, Any]], warning: str | None) -> list[dict[str, Any]]:
+    """The limitations that follow from ``packages`` alone."""
+    found: list[dict[str, Any]] = []
+
+    def add(identity: str, kind: str, statement: str, count: int) -> None:
+        found.append(_limitation(identity, kind, statement, count))
+
+    pending = [item for item in packages if item["ship_block"]["status"] == "ship_blocking_pending_distinct_verification"]
+    if pending:
+        add("pending_distinct_verification", "gap", f"{len(pending)} finding package(s) would block shipment but were "
+            "verified on a red cell's model, so they are published as ship_blocking_pending_distinct_verification."
+            + (f" {warning}" if warning else ""), len(pending))
+    unrated = [item for item in packages if "technical_severity_unrated" in item["ship_block"]["reasons"]]
+    if unrated:
+        add("technical_severity_unrated", "gap", f"{len(unrated)} finding package(s) have no application_risk_matrix/3 "
+            "technical severity. Unrated is a gap to resolve, not a low-risk verdict.", len(unrated))
+    undecided = [item for item in packages if item["ship_block"]["status"] == "decision_pending"]
+    if undecided:
+        add("decision_pending", "gap", f"{len(undecided)} finding package(s) have a ship-block decision pending: "
+            "their technical severity is not yet rated because scoring factors are missing. This is not a release "
+            "decision and not a verdict that the finding is safe to ship.", len(undecided))
+    unscored = [item for item in packages if not item["scores"]]
+    if unscored:
+        add("findings_without_scores", "gap", f"{len(unscored)} finding package(s) have no score package.", len(unscored))
+    withheld = [item for item in packages if item["bucket"] == "withheld"]
+    if withheld:
+        add("withheld_packages", "gap", f"{len(withheld)} finding package(s) are withheld because they reference proof or "
+            "attack-chain artifacts whose manifests do not exist; they are listed with their ship-block status.",
+            len(withheld))
+    return found
+
+
 def limitations(verified: Mapping[str, Any], packages: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
     """Every named limitation, in a fixed order; ``gap`` ones make the publication non-clean."""
     review, accounting = verified["review"], verified["accounting"]
     found: dict[str, dict[str, Any]] = {}
 
     def add(identity: str, kind: str, statement: str, count: int = 0) -> None:
-        found[identity] = {"limitation_id": identity, "kind": kind, "statement": statement[:2000], "count": count}
+        found[identity] = _limitation(identity, kind, statement, count)
 
     gaps = len(verified["gap_ids"])
     by_class = {key: value for key, value in sorted(accounting["gaps_by_class"].items()) if value}
@@ -158,29 +212,9 @@ def limitations(verified: Mapping[str, Any], packages: Sequence[Mapping[str, Any
         add("coverage_incomplete", "gap", f"{uncovered} of {verified['coverage']['rows']} lane B coverage cells are not "
             "reviewed (" + ", ".join(f"{key} {value}" for key, value in sorted(summary.items())) + "). "
             + verified["coverage"]["statement"] + ".", uncovered)
-    pending = [item for item in packages if item["ship_block"]["status"] == "ship_blocking_pending_distinct_verification"]
-    if pending:
-        warning = verified["verification"]["warning"]
-        add("pending_distinct_verification", "gap", f"{len(pending)} finding package(s) would block shipment but were "
-            "verified on a red cell's model, so they are published as ship_blocking_pending_distinct_verification."
-            + (f" {warning}" if warning else ""), len(pending))
-    unrated = [item for item in packages if "technical_severity_unrated" in item["ship_block"]["reasons"]]
-    if unrated:
-        add("technical_severity_unrated", "gap", f"{len(unrated)} finding package(s) have no application_risk_matrix/3 "
-            "technical severity. Unrated is a gap to resolve, not a low-risk verdict.", len(unrated))
-    undecided = [item for item in packages if item["ship_block"]["status"] == "decision_pending"]
-    if undecided:
-        add("decision_pending", "gap", f"{len(undecided)} finding package(s) have a ship-block decision pending: "
-            "their technical severity is not yet rated because scoring factors are missing. This is not a release "
-            "decision and not a verdict that the finding is safe to ship.", len(undecided))
-    unscored = [item for item in packages if not item["scores"]]
-    if unscored:
-        add("findings_without_scores", "gap", f"{len(unscored)} finding package(s) have no score package.", len(unscored))
-    withheld = [item for item in packages if item["bucket"] == "withheld"]
-    if withheld:
-        add("withheld_packages", "gap", f"{len(withheld)} finding package(s) are withheld because they reference proof or "
-            "attack-chain artifacts whose manifests do not exist; they are listed with their ship-block status.",
-            len(withheld))
+    for item in (*repeated_pattern_limitations(verified.get("repeated_patterns", ())),
+                 *package_limitations(packages, verified["verification"]["warning"])):
+        found[item["limitation_id"]] = item
     if verified["possible_duplicate_pairs"]:
         add("possible_duplicates", "gap", f"{verified['possible_duplicate_pairs']} claim pair(s) are nominated as possible "
             "duplicates and were not merged.", verified["possible_duplicate_pairs"])

@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "scanners and evidence collection"
 status: "current"
 jobs: ["job_cpp_compiled_analysis", "job_language_build", "job_post_build_security_assessment"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # Post-build security assessment
 
@@ -17,7 +17,7 @@ post-build handoff.
 ## What it retains
 
 For every accepted native build action, the job consumes the exact protected argv set retained by
-`job_language_build` under `data/build/native/units/<build-unit-id>/protected-commands/`. Legacy
+`job_language_build` in that build unit's `out/build_workspaces/<lane>-<attempt-id>/protected-commands/`. Legacy
 fixtures without that receipt use a local protected fallback. These files are run-owned and
 restricted to the creating account where the host supports file modes. Retrieval and telemetry receive only a
 bounded redacted form. The record binds run, target snapshot, project, build root, configuration,
@@ -51,7 +51,31 @@ skipping compiler/STL boilerplate). Dissected functions are indexed into `build_
 `BINARY_FUNCTION` (`asr:binary_function:<sha256>`) entities and surfaced downstream as `M*` rows in
 `PackageView`, `module_binary_dissection` in Independent Review Club Turn-1 context,
 `compiled_functions` in `PocBrief`, `compiled_binary_facts` in remediation planning, and automatic
-`binary-evidence` skill attachment. The built-in bounded parsers extract
+`binary-evidence` skill attachment. Up to eight binaries per case are dissected, those with symbol
+files beside them first, and a case stops after eight failures. Each viewer run has a 4 GiB memory
+limit, set on the run itself, not in the tool catalog. When the viewer cannot process a symbol file
+it is run again without it, and a symbol file over 170 MiB is not given to the viewer; a failed or
+symbol-less dissection is a named gap on that binary, and binaries left undissected after the
+failure limit are a named gap on the case.
+
+The audit, sink-trace, and function passes can fail separately. A sink-trace or function pass that
+runs out of memory, time, or output space, or crashes, is repeated once without the symbol file, and
+the passes after it also run without it. If there is still no result, the summary is kept and its
+`gaps` field, like the gap on the binary, names the pass whose results are missing. Read an empty
+`functions` or `sink_traces` as a clean result only when `gaps` is absent. A pass that ends with exit
+code 1, as it does when no requested symbol resolves, is a gap too but is not repeated.
+
+The build configuration on actions, binaries, checks, and observations is the one that the accepted
+build receipt records: the admitted Windows MSVC configuration, or the one that the recipe or the
+Windows build-script command line states. It is `unknown` when the receipt states none, for example
+when a Windows build script sets it internally, or when its commands name different ones.
+
+A Linux native build reaches this job through the C/C++ lane with its captured compile flags. That
+lane cannot replay a Windows build, so a successful Windows native build is inspected from its
+produced PE files instead, without requested-versus-actual flag checks. A successful Windows build
+that left no binary to inspect is a named gap.
+
+The built-in bounded parsers extract
 the facts they can prove and name gaps for facts that require unavailable pinned tooling. Rules are
 selected by compiler, platform, artifact kind, configuration, and observed capability. Unknown or
 irrelevant properties are respectively `UNKNOWN` or `NOT_APPLICABLE`, never `PASS`.
@@ -157,9 +181,10 @@ Each dynamically discovered build unit publishes an immutable `build_security` s
 `query_build_security` with one or more exact scopes: `project`, `build_root`, `build_action`,
 `configuration`, `compile_unit`, `linked_artifact`, `producer`, or `shard`. The shard fingerprint
 binds its command/binary closure, verified content hashes of all four stage documents, family
-selection, model settings and target/upstream identities. Unchanged stage content can reuse an
-immutable shard even from another attempt. Changed model responses, deterministic results,
-provenance or inspection facts produce a new shard without changing the prior one. Indexing
+selection, model settings and target/upstream identities. The shard is written to the attempt's own
+`out/build_security/`, so an existing shard is reused only within that attempt. A new attempt builds
+its shards again. Changed model responses, deterministic results, provenance or inspection facts
+produce a new shard without changing the prior one. Indexing
 rejects an in-memory stage result that differs from its referenced document. Oversized binaries
 remain indexable unsupported records with a byte-bound gap.
 
@@ -187,22 +212,23 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 
 | Exact path relative to this job (unless global) | Base default | Category | Bounds |
 | --- | --- | --- | --- |
-| `settings.max_artifacts` | `64` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.max_binary_bytes` | `134217728` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.max_commands` | `5000` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.max_compile_commands_bytes` | `33554432` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.max_findings` | `512` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.max_items_per_field` | `8` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.max_model_findings` | `8` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.max_prompt_commands` | `24` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.max_raw_bytes` | `8388608` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.max_readelf_bytes` | `1048576` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.max_symbol_names` | `64` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.max_text_chars` | `400` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.model.max_input_tokens` | `32000` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.model.max_output_tokens` | `8000` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.model.retries` | `1` | coverage | integer >=0; exact parser/cross-field bounds† |
 | `settings.model.timeout_seconds` | `120` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.model.enabled` | `false` | coverage | `true` or `false` |
+| `settings.bounds.max_observations` | `200` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.bounds.max_evidence_ids` | `32` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.bounds.max_controls` | `32` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.bounds.max_summary_chars` | `16384` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.bounds.max_rationale_chars` | `4000` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.bounds.max_limitation_items` | `64` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.bounds.max_limitation_chars` | `1024` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.bounds.max_prompt_actions` | `400` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.bounds.max_prompt_artifacts` | `400` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.bounds.max_prompt_checks` | `1000` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.bounds.max_prompt_gaps` | `200` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.bounds.max_prompt_notes` | `200` | coverage | positive integer; exact parser/cross-field bounds† |
 
 † The [executing job/parser](../../src/appsec_review/jobs/job_post_build_security_assessment/job.py) remains the bounds authority, including hard maxima, numeric types and cross-field checks; compatibility never widens it. A type-only range in this table is not permission to bypass stricter parser limits.
 
@@ -213,7 +239,6 @@ Execution changes affect only new attempts. Coverage changes preserve accepted r
 | Exact setting | Technical reason it remains material |
 | --- | --- |
 | `workers` | Structural plan metadata, not a job-local pool control; use the listed pool/scheduler settings. |
-| `settings.model.enabled` | Changes dispatch, required evidence, retry policy not explicitly declared, or selected feature behavior; not an execution capacity. |
 | `settings.model.provider` | Model/provider/reasoning or minimum thinking contract changes the reasoning method, not its execution ceiling. |
 | `settings.model.model` | Model/provider/reasoning or minimum thinking contract changes the reasoning method, not its execution ceiling. |
 | `settings.model.reasoning` | Model/provider/reasoning or minimum thinking contract changes the reasoning method, not its execution ceiling. |

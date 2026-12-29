@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "runtime interchange"
 status: "current"
 jobs: ["job_review_data_indexing"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 
 # job_review_data_indexing — Visual Architecture & Dataflow Dossier
@@ -21,7 +21,7 @@ last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 | **Steps / Tasks** | 7 steps / 17 tasks (max workers: `1`) |
 | **Accepted Inputs** | 153 artifacts (79 required, 74 optional) from 35 upstream producer(s) |
 | **Published Datasets** | 10 datasets (3 indexed, 7 artifact-only) |
-| **Downstream Consumers** | 10 job(s) consume sealed `current/out/` artifacts |
+| **Downstream Consumers** | 11 job(s) consume sealed `current/out/` artifacts |
 | **Retrieval Indexes / MCP** | `inventory`, `links`, `precomputed` / `coverage`, `find`, `query_dataset_inventory`, `query_observations`, `query_precomputed`, `trace` |
 | **Bound Tools** | Container: None · Internal: None |
 | **Model / Guidance** | None (deterministic / non-LLM) |
@@ -81,6 +81,7 @@ flowchart LR
     DN7["job_poc_generation<br/>5 artifact(s)"]:::down
     DN8["job_remediation_planning<br/>5 artifact(s)"]:::down
     DN9["job_review_package_assembly<br/>5 artifact(s)"]:::down
+    DN10["job_source_only_judgment<br/>5 artifact(s)"]:::down
   end
   UP0 --> ENGINE
   UP1 --> ENGINE
@@ -105,6 +106,7 @@ flowchart LR
   SEAL --> DN7
   SEAL --> DN8
   SEAL --> DN9
+  SEAL --> DN10
 ```
 
 ---
@@ -292,7 +294,7 @@ flowchart LR
   DS8 --> MCP4
   MCP5["MCP: query_precomputed"]:::mcp
   DS8 --> MCP5
-  DS9["validation_snapshot<br/>appsec-review/validation-snapshot/1<br/>(artifact_only)"]:::art
+  DS9["validation_snapshot<br/>appsec-review/validation-snapshot/2<br/>(artifact_only)"]:::art
   PS7 --> DS9
   DS9 --> MCP0
   DS9 --> MCP1
@@ -314,8 +316,7 @@ flowchart LR
    producers, retaining any conflicting shard identities for `audit.inventory` rather than choosing
    an arbitrary winner.
 3. Write `out/accepted_input_summary/accepted-inputs.json` recording resolved `Artifact`
-   declarations, unit statuses, feed pin/freshness identities, and accepted OWASP status at AAA
-   repository scale (`max_run_files = 500000`).
+   declarations, unit statuses, feed pin/freshness identities, and accepted OWASP status.
 4. Read `SANITIZER_BUILD_SUMMARY` (`sanitizer_build_summary`) from
    `jobs/job_sanitizer_build/*/current/out/sanitizer_build_summary/` when published, verifying
    source/run identities, payload digest, and `job_language_build` lineage. Disabled or absent
@@ -323,19 +324,22 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W0 | `load.accepted_inputs` | **INDEX** | `1` / `index` | _none (entry)_ | In-process / undeclared (`T-147`) · [`job.py#L1157`](../../../src/appsec_review/jobs/job_review_data_indexing/job.py#L1157) |
+| W0 | `load.accepted_inputs` | **INDEX** | `1` / `index` | _none (entry)_ | In-process / undeclared (`T-147`) · [`job.py#L1204`](../../../src/appsec_review/jobs/job_review_data_indexing/job.py#L1204) |
 
 ### Step 2: `links` (1 task)
 
 1. In `links.cross_domain`, select only the read-only upstream SQLite shards each explicit link
    rule declares.
-2. Derive relationships up to `max_links_per_rule = 200000`, retaining exact versus ambiguous joins
+2. Derive relationships up to `max_links_per_rule = 500000`, retaining exact versus ambiguous joins
    and source provenance, and write one immutable fingerprinted SQLite shard per rule into
    `out/cross_domain_links/` with its checkpoint receipt in `out/derived_checkpoints/`.
+3. The symbol rule and the history rule both need Tree-sitter nodes. They share one pass over the
+   syntax shards, which reads several shards at a time and keeps only the requested lines and spans.
+   A rule whose link shard is reused does not build, so the other rule then reads the shards itself.
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W1 | `links.cross_domain` | **INDEX** | `1` / `index` | `load.accepted_inputs` | In-process / undeclared (`T-147`) · [`job.py#L1328`](../../../src/appsec_review/jobs/job_review_data_indexing/job.py#L1328) |
+| W1 | `links.cross_domain` | **INDEX** | `1` / `index` | `load.accepted_inputs` | In-process / undeclared (`T-147`) · [`job.py#L1381`](../../../src/appsec_review/jobs/job_review_data_indexing/job.py#L1381) |
 
 ### Step 3: `precompute` (11 tasks)
 
@@ -345,7 +349,7 @@ flowchart LR
    `precompute.symbol_links`, `precompute.document_context` and `precompute.threat_boundaries`.
 2. For each product, select its declared upstream SQLite shards, `CROSS_DOMAIN_LINKS` shards, feed
    pins and optional OWASP manifest; bind the rule version and AAA-scale fact ceiling
-   (`max_facts_per_product = 200000`). Preserve unavailable/partial source status.
+   (`max_facts_per_product = 500000`). Preserve unavailable/partial source status.
 3. Add source-matched scanner menu accounting, history metric vectors or safe build/capture facts
    only in their respective product handlers. Bind their extra inputs and bounds to reuse.
 4. Write each immutable derived SQLite shard into `out/precomputed_products/` and its checkpoint
@@ -356,6 +360,8 @@ flowchart LR
    neither runtime exposure proof nor adjudicated findings. Build-provenance and history
    composition enforce `max_facts_per_product` after supplemental facts are merged, removing
    relations to omitted facts and retaining composition gaps.
+   A generated threat model whose own publication ended degraded, or whose producer recorded gaps that
+   the model doesn't list, is still projected, but with status `degraded` and those gaps first.
 
 `precompute.threat_boundaries` also indexes the **behavior cloud** from accepted tagging shards.
 Use `find` in `precomputed` with `name:"behavior func:memory:release"` (or
@@ -385,17 +391,17 @@ selectors instead of inferring that the target handles no such data.
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W2 | `precompute.artifact_inventory` | **INDEX** | `1` / `index` | `load.accepted_inputs`, `links.cross_domain` | In-process / undeclared (`T-147`) · [`job.py#L1352`](../../../src/appsec_review/jobs/job_review_data_indexing/job.py#L1352) |
-| W2 | `precompute.build_provenance` | **INDEX** | `1` / `index` | `load.accepted_inputs`, `links.cross_domain` | In-process / undeclared (`T-147`) · [`job.py#L1352`](../../../src/appsec_review/jobs/job_review_data_indexing/job.py#L1352) |
-| W2 | `precompute.ci_trust` | **INDEX** | `1` / `index` | `load.accepted_inputs`, `links.cross_domain` | In-process / undeclared (`T-147`) · [`job.py#L1352`](../../../src/appsec_review/jobs/job_review_data_indexing/job.py#L1352) |
-| W2 | `precompute.control_evidence` | **INDEX** | `1` / `index` | `load.accepted_inputs`, `links.cross_domain` | In-process / undeclared (`T-147`) · [`job.py#L1352`](../../../src/appsec_review/jobs/job_review_data_indexing/job.py#L1352) |
-| W2 | `precompute.dependency_advisories` | **INDEX** | `1` / `index` | `load.accepted_inputs`, `links.cross_domain` | In-process / undeclared (`T-147`) · [`job.py#L1352`](../../../src/appsec_review/jobs/job_review_data_indexing/job.py#L1352) |
-| W2 | `precompute.document_context` | **INDEX** | `1` / `index` | `load.accepted_inputs`, `links.cross_domain` | In-process / undeclared (`T-147`) · [`job.py#L1352`](../../../src/appsec_review/jobs/job_review_data_indexing/job.py#L1352) |
-| W2 | `precompute.history_context` | **INDEX** | `1` / `index` | `load.accepted_inputs`, `links.cross_domain` | In-process / undeclared (`T-147`) · [`job.py#L1352`](../../../src/appsec_review/jobs/job_review_data_indexing/job.py#L1352) |
-| W2 | `precompute.reference_intelligence` | **INDEX** | `1` / `index` | `load.accepted_inputs`, `links.cross_domain` | In-process / undeclared (`T-147`) · [`job.py#L1352`](../../../src/appsec_review/jobs/job_review_data_indexing/job.py#L1352) |
-| W2 | `precompute.scanner_correlation` | **INDEX** | `1` / `index` | `load.accepted_inputs`, `links.cross_domain` | In-process / undeclared (`T-147`) · [`job.py#L1352`](../../../src/appsec_review/jobs/job_review_data_indexing/job.py#L1352) |
-| W2 | `precompute.symbol_links` | **INDEX** | `1` / `index` | `load.accepted_inputs`, `links.cross_domain` | In-process / undeclared (`T-147`) · [`job.py#L1352`](../../../src/appsec_review/jobs/job_review_data_indexing/job.py#L1352) |
-| W2 | `precompute.threat_boundaries` | **INDEX** | `1` / `index` | `load.accepted_inputs`, `links.cross_domain` | In-process / undeclared (`T-147`) · [`job.py#L1352`](../../../src/appsec_review/jobs/job_review_data_indexing/job.py#L1352) |
+| W2 | `precompute.artifact_inventory` | **INDEX** | `1` / `index` | `load.accepted_inputs`, `links.cross_domain` | In-process / undeclared (`T-147`) · [`job.py#L1405`](../../../src/appsec_review/jobs/job_review_data_indexing/job.py#L1405) |
+| W2 | `precompute.build_provenance` | **INDEX** | `1` / `index` | `load.accepted_inputs`, `links.cross_domain` | In-process / undeclared (`T-147`) · [`job.py#L1405`](../../../src/appsec_review/jobs/job_review_data_indexing/job.py#L1405) |
+| W2 | `precompute.ci_trust` | **INDEX** | `1` / `index` | `load.accepted_inputs`, `links.cross_domain` | In-process / undeclared (`T-147`) · [`job.py#L1405`](../../../src/appsec_review/jobs/job_review_data_indexing/job.py#L1405) |
+| W2 | `precompute.control_evidence` | **INDEX** | `1` / `index` | `load.accepted_inputs`, `links.cross_domain` | In-process / undeclared (`T-147`) · [`job.py#L1405`](../../../src/appsec_review/jobs/job_review_data_indexing/job.py#L1405) |
+| W2 | `precompute.dependency_advisories` | **INDEX** | `1` / `index` | `load.accepted_inputs`, `links.cross_domain` | In-process / undeclared (`T-147`) · [`job.py#L1405`](../../../src/appsec_review/jobs/job_review_data_indexing/job.py#L1405) |
+| W2 | `precompute.document_context` | **INDEX** | `1` / `index` | `load.accepted_inputs`, `links.cross_domain` | In-process / undeclared (`T-147`) · [`job.py#L1405`](../../../src/appsec_review/jobs/job_review_data_indexing/job.py#L1405) |
+| W2 | `precompute.history_context` | **INDEX** | `1` / `index` | `load.accepted_inputs`, `links.cross_domain` | In-process / undeclared (`T-147`) · [`job.py#L1405`](../../../src/appsec_review/jobs/job_review_data_indexing/job.py#L1405) |
+| W2 | `precompute.reference_intelligence` | **INDEX** | `1` / `index` | `load.accepted_inputs`, `links.cross_domain` | In-process / undeclared (`T-147`) · [`job.py#L1405`](../../../src/appsec_review/jobs/job_review_data_indexing/job.py#L1405) |
+| W2 | `precompute.scanner_correlation` | **INDEX** | `1` / `index` | `load.accepted_inputs`, `links.cross_domain` | In-process / undeclared (`T-147`) · [`job.py#L1405`](../../../src/appsec_review/jobs/job_review_data_indexing/job.py#L1405) |
+| W2 | `precompute.symbol_links` | **INDEX** | `1` / `index` | `load.accepted_inputs`, `links.cross_domain` | In-process / undeclared (`T-147`) · [`job.py#L1405`](../../../src/appsec_review/jobs/job_review_data_indexing/job.py#L1405) |
+| W2 | `precompute.threat_boundaries` | **INDEX** | `1` / `index` | `load.accepted_inputs`, `links.cross_domain` | In-process / undeclared (`T-147`) · [`job.py#L1405`](../../../src/appsec_review/jobs/job_review_data_indexing/job.py#L1405) |
 
 ### Step 4: `fts` (1 task)
 
@@ -409,22 +415,24 @@ selectors instead of inferring that the target handles no such data.
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W3 | `fts.image_validation` | **INDEX** | `1` / `index` | `links.cross_domain`, `precompute.build_provenance`, `precompute.artifact_inventory`, `precompute.dependency_advisories`, `precompute.scanner_correlation`, `precompute.ci_trust`, `precompute.history_context`, `precompute.control_evidence`, `precompute.reference_intelligence`, `precompute.symbol_links`, `precompute.document_context`, `precompute.threat_boundaries` | In-process / undeclared (`T-147`) · [`job.py#L1501`](../../../src/appsec_review/jobs/job_review_data_indexing/job.py#L1501) |
+| W3 | `fts.image_validation` | **INDEX** | `1` / `index` | `links.cross_domain`, `precompute.build_provenance`, `precompute.artifact_inventory`, `precompute.dependency_advisories`, `precompute.scanner_correlation`, `precompute.ci_trust`, `precompute.history_context`, `precompute.control_evidence`, `precompute.reference_intelligence`, `precompute.symbol_links`, `precompute.document_context`, `precompute.threat_boundaries` | In-process / undeclared (`T-147`) · [`job.py#L1561`](../../../src/appsec_review/jobs/job_review_data_indexing/job.py#L1561) |
 
 ### Step 5: `audit` (1 task)
 
 1. In `audit.inventory`, compare sealed `jobs/<producer>/*/current/out/<artifact>/` files, SQLite
-   shard owners, registered `Artifact` declarations (`ARTIFACTS_BY_JOB`), configured steps and
-   `Job.consumes` relationships across up to `max_run_files = 500000` files.
+   shard owners, registered `Artifact` declarations (`ARTIFACTS_BY_JOB`), registered versus
+   configured jobs and `Job.consumes` relationships. The audit reads declared artifact directories
+   only; it does not walk the whole run tree. The setting `max_run_files` (1000000) limits nothing
+   today, because no code reads it.
 2. Write `out/dataset_audit_report/inventory.json` (`DATASET_AUDIT_REPORT`) before deciding
-   acceptance. Registry/configuration mismatch, undeclared output ownership and other audit
-   violations raise an error and prevent flipping `current`.
+   acceptance. Registry/configuration mismatch, a missing required output, an unregistered shard
+   producer and other audit violations raise an error and prevent flipping `current`.
 3. Return only a passed audit with its warnings as coverage gaps; do not reclassify a failed
    inventory as partial success.
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W4 | `audit.inventory` | **INDEX** | `1` / `index` | `load.accepted_inputs`, `links.cross_domain`, `precompute.build_provenance`, `precompute.artifact_inventory`, `precompute.dependency_advisories`, `precompute.scanner_correlation`, `precompute.ci_trust`, `precompute.history_context`, `precompute.control_evidence`, `precompute.reference_intelligence`, `precompute.symbol_links`, `precompute.document_context`, `precompute.threat_boundaries`, `fts.image_validation` | In-process / undeclared (`T-147`) · [`job.py#L1538`](../../../src/appsec_review/jobs/job_review_data_indexing/job.py#L1538) |
+| W4 | `audit.inventory` | **INDEX** | `1` / `index` | `load.accepted_inputs`, `links.cross_domain`, `precompute.build_provenance`, `precompute.artifact_inventory`, `precompute.dependency_advisories`, `precompute.scanner_correlation`, `precompute.ci_trust`, `precompute.history_context`, `precompute.control_evidence`, `precompute.reference_intelligence`, `precompute.symbol_links`, `precompute.document_context`, `precompute.threat_boundaries`, `fts.image_validation` | In-process / undeclared (`T-147`) · [`job.py#L1598`](../../../src/appsec_review/jobs/job_review_data_indexing/job.py#L1598) |
 
 ### Step 6: `matrix` (1 task)
 
@@ -436,7 +444,7 @@ selectors instead of inferring that the target handles no such data.
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W5 | `matrix.coverage` | **INDEX** | `1` / `index` | `load.accepted_inputs`, `audit.inventory`, `precompute.build_provenance`, `precompute.artifact_inventory`, `precompute.dependency_advisories`, `precompute.scanner_correlation`, `precompute.ci_trust`, `precompute.history_context`, `precompute.control_evidence`, `precompute.reference_intelligence`, `precompute.symbol_links`, `precompute.document_context`, `precompute.threat_boundaries` | In-process / undeclared (`T-147`) · [`job.py#L1594`](../../../src/appsec_review/jobs/job_review_data_indexing/job.py#L1594) |
+| W5 | `matrix.coverage` | **INDEX** | `1` / `index` | `load.accepted_inputs`, `audit.inventory`, `precompute.build_provenance`, `precompute.artifact_inventory`, `precompute.dependency_advisories`, `precompute.scanner_correlation`, `precompute.ci_trust`, `precompute.history_context`, `precompute.control_evidence`, `precompute.reference_intelligence`, `precompute.symbol_links`, `precompute.document_context`, `precompute.threat_boundaries` | In-process / undeclared (`T-147`) · [`job.py#L1654`](../../../src/appsec_review/jobs/job_review_data_indexing/job.py#L1654) |
 
 ### Step 7: `publish` (1 task)
 
@@ -461,7 +469,7 @@ selectors instead of inferring that the target handles no such data.
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W6 | `publish.inventory_index` | **INDEX** | `1` / `lifecycle` | `load.accepted_inputs`, `links.cross_domain`, `precompute.build_provenance`, `precompute.artifact_inventory`, `precompute.dependency_advisories`, `precompute.scanner_correlation`, `precompute.ci_trust`, `precompute.history_context`, `precompute.control_evidence`, `precompute.reference_intelligence`, `precompute.symbol_links`, `precompute.document_context`, `precompute.threat_boundaries`, `fts.image_validation`, `audit.inventory`, `matrix.coverage` | In-process / undeclared (`T-147`) · [`job.py#L1652`](../../../src/appsec_review/jobs/job_review_data_indexing/job.py#L1652) |
+| W6 | `publish.inventory_index` | **INDEX** | `1` / `lifecycle` | `load.accepted_inputs`, `links.cross_domain`, `precompute.build_provenance`, `precompute.artifact_inventory`, `precompute.dependency_advisories`, `precompute.scanner_correlation`, `precompute.ci_trust`, `precompute.history_context`, `precompute.control_evidence`, `precompute.reference_intelligence`, `precompute.symbol_links`, `precompute.document_context`, `precompute.threat_boundaries`, `fts.image_validation`, `audit.inventory`, `matrix.coverage` | In-process / undeclared (`T-147`) · [`job.py#L1712`](../../../src/appsec_review/jobs/job_review_data_indexing/job.py#L1712) |
 
 ---
 
@@ -596,7 +604,7 @@ selectors instead of inferring that the target handles no such data.
 | `job_codeql_analysis` | `codeql_database` | `appsec-review/codeql-database-dir/1` | `optional` | `gap` |
 | `job_codeql_analysis` | `codeql_predecessor_import` | `appsec-review/codeql-predecessor-import/1` | `optional` | `gap` |
 | `job_codeql_analysis` | `codeql_graph_export` | `appsec-review/codeql-graph-export/1` | `optional` | `gap` |
-| `job_codeql_analysis` | `codeql_observations` | `appsec-review/codeql-sarif-normalizer/3` | `required` | `reject` |
+| `job_codeql_analysis` | `codeql_observations` | `appsec-review/codeql-sarif-normalizer/4` | `required` | `reject` |
 | `job_codeql_analysis` | `codeql_plan_and_summary` | `appsec-review/codeql-analysis-handoff/1` | `required` | `reject` |
 | `job_codeql_analysis` | `codeql_cache_initialization` | `appsec-review/codeql-cache-initialization/1` | `optional` | `gap` |
 | `job_code_graph_index` | `code_graph_facts` | `appsec-review/graph-fact/1` | `required` | `reject` |
@@ -638,7 +646,7 @@ selectors instead of inferring that the target handles no such data.
 | `fts_image_validation` | `fts` | `appsec-review/sqlite-fts-validation/1` | `artifact_only` | — | `coverage`, `query_dataset_inventory` |
 | `index_manifest` | `index` | `appsec-review/retrieval-manifest/2` | `artifact_only` | — | `query_dataset_inventory` |
 | `precomputed_products` | `precompute` | `appsec-review/retrieval-index/2` | `indexed` | `precomputed` | `query_observations`, `query_precomputed` |
-| `validation_snapshot` | `publish` | `appsec-review/validation-snapshot/1` | `artifact_only` | — | `coverage`, `query_dataset_inventory` |
+| `validation_snapshot` | `publish` | `appsec-review/validation-snapshot/2` | `artifact_only` | — | `coverage`, `query_dataset_inventory` |
 
 ---
 
@@ -654,13 +662,13 @@ selectors instead of inferring that the target handles no such data.
 | `feed_max_age_days_overrides.mitre` | `365` |
 | `fts_image_validation` | `optional` |
 | `fts_max_input_bytes` | `16777216` |
-| `fts_max_records` | `100000` |
+| `fts_max_records` | `250000` |
 | `fts_max_text_bytes` | `131072` |
 | `max_build_exec_events` | `20000` |
 | `max_commands_per_action` | `64` |
-| `max_facts_per_product` | `200000` |
-| `max_links_per_rule` | `200000` |
-| `max_run_files` | `500000` |
+| `max_facts_per_product` | `500000` |
+| `max_links_per_rule` | `500000` |
+| `max_run_files` | `1000000` |
 | `menu_partition_size` | `20` |
 | `osv_version_matching` | `index` |
 
@@ -678,17 +686,19 @@ product/link/audit/FTS receipt rather than treating strings as standalone gap co
 | `links/<rule>`: `uncertain_package_identity`, `unavailable_language_or_scope`, no accepted Tree-sitter shards, history shards unavailable, source-to-build mapping unavailable outside C/C++ | Limited identity/language/capture support; inspect link basis rather than inferring reachability. |
 | `no <query_set> fact was derivable`, unavailable input statements, inherited index/shard coverage and `truncated` bounds | Empty or bounded products are not complete coverage. |
 | Build/artifact `missing_capture`, `ambiguous_producing_action`, `missing_source_map`, no catalogued produced artifact, exec-event/per-action command bounds and unbound protected capture | Provenance gaps; exact argv/environment remain protected rather than being exposed as safe facts. |
-| Dependency/reference `unresolved_dependency_identity`, `feed_unavailable`, `stale_feed`, `identity_mismatch`, `uncertain_package_identity`, `applicability_unverified`, `no_cve_identity` | Package/advisory matches are qualified; inspect OSV version-decision reasons and feed-specific prefixes. |
+| Dependency/reference `unresolved_dependency_identity`, `feed_unavailable` and `stale_feed` (each says how many advisory facts are affected), `identity_mismatch`, `uncertain_package_identity`, `applicability_unverified`, `no_cve_identity` | Package/advisory matches are qualified; inspect OSV version-decision reasons and feed-specific prefixes. |
 | `nvd_rejected_cve`, CVE alias/pair bounds, missing CAPEC/ATT&CK normalization and discarded weakness identifiers | Pinned reference intelligence has missing or rejected dimensions, not a clean dependency conclusion. |
 | Scanner coverage, unlocated observations, `conflicting_locations` and menu/fact bounds | Lead correlation does not establish a source path or vulnerability by proximity. |
 | CI-to-build mapping unavailable; history signals/change-context unavailable, missing/ambiguous source binding | No inferred deployment or history evidence beyond the accepted mapping. |
+| `history_unavailable:<reason>`, `history_scope_unmatched`, "priority item(s) belong to a source without history" | The first means the item's source has no history at all, for the named reason. The second means the source has history but nothing for that path or span. Neither is zero churn. |
+| "the generated threat model is incomplete: job_threat_model_generation ended degraded" | The degraded model is still used, and this gap comes first on every row it feeds. |
 | OWASP `assessment_unavailable`, `validator_gap` | Qualification-only, empty or nonresolving control evidence cannot become assessed target proof. |
 | Symbol no-linked-syntax/ambiguous/unavailable-link reasons and unresolved overload/template/indirect-dispatch limitation | Symbol context is not a resolved call graph. |
 | No accepted OpenAPI declaration/DFD boundary; document relation/fact bounds | Target-document context is incomplete and is never behavioral proof. |
 | `threat_boundaries`: unavailable documents, unresolved admitted citations or bounded details | Preserve generated-versus-target-document origin and missing context; boundaries are not deployed trust guarantees. |
 | FTS disabled, no published shard, export skipped, capability probe unready, unavailable/invalid/unreadable report | Inspect the FTS receipt. Skipped export includes sensitive key/value text, nonlogical paths, conflicting identity and text/record/stream bounds. |
 | FTS record-count/input-hash mismatch or probe term returning different identities | Image cross-check did not verify; `required` mode fails. |
-| `unreferenced_index_files`, `attempt_provenance_unavailable`, `upstream_not_run` | Actual inventory warning codes in `DATASET_AUDIT_REPORT`; audit violations instead fail the attempt. |
+| `upstream_not_run` | The inventory warning code in `DATASET_AUDIT_REPORT`; audit violations instead fail the attempt. |
 | Input-source matrix discrepancies | Declared/available/consumed dimensions disagree and require investigation. |
 | `<query_set>: partial` or `<query_set>: unavailable` | Summary dispositions of product coverage, not additional independent failures. |
 

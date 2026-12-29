@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "reporting and metrics"
 status: "current"
 jobs: []
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # Model-vs-model comparison report (JSON, Markdown, LaTeX/PDF)
 
@@ -58,8 +58,9 @@ For each run in `<history-dir>/<target-id>/`, `extract_run_model_telemetry` read
    per-role `max_input_tokens`, `max_output_tokens`, `timeout_seconds`, and `max_turns`.
 2. `runs/<id>/data/telemetry/summary.json` (`appsec-review/run-metrics/7`) -- run-level model call
    outcomes, retries, token/cost subtotals, and `wall_time_ms`.
-3. `runs/<id>/data/jobs/<job-id>/latest.json` -> `handoff.json` ? accepted attempt `started_at` /
-   `completed_at` durations for `job_inference_security_review`, `job_owasp_control_assessment`, and
+3. `runs/<id>/jobs/<job-id>/<instance>/current/status.json` -- `started_at` / `completed_at` of the
+   completed attempts, from the earliest start to the latest end (for old runs without that folder,
+   `data/jobs/<job-id>/latest.json` and its handoff), for `job_inference_security_review`, `job_owasp_control_assessment`, and
    engineering qualification jobs (`job_poc_generation`, `job_remediation_planning`,
    `job_remediation_validation`), falling back to event-span wall times while a job is still active.
 4. `runs/<id>/data/logs/pipeline.jsonl` -- bounded single-pass extraction of per-invocation

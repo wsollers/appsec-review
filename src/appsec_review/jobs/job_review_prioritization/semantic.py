@@ -9,7 +9,7 @@ from co-location or import reachability.  An unavailable or failed producer is a
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 import hashlib
 import json
 from pathlib import Path
@@ -20,6 +20,9 @@ from .rules import OBSERVED, SEMANTIC
 
 
 SEMGREP_MARKER = "appsec-review.review-signal."
+# Every ranked file and function repeats its coverage gaps, so one item's copy must stay short.
+MAX_ITEM_GAP_CHARS = 240
+_RUN_LEVEL = "in this run's semantic evidence"
 SEMGREP_CATEGORIES = frozenset({"ingress", "sink", "privilege_shift", "sensitive_wrapper", "state_mutation",
                                 "custom_parsing", "public_api", "validator", "parser", "middleware"})
 # Catalog language -> CodeQL extractor language covering it.
@@ -235,21 +238,39 @@ def _scope_gap(scope: Mapping[str, Any]) -> str:
             + (": " + "; ".join(map(str, scope["gaps"])) if scope.get("gaps") else ""))
 
 
+def _item_scope_gap(scope: Mapping[str, Any]) -> str:
+    """The scope's gap as one ranked item carries it: long reason lists stay in the run-level evidence."""
+    full = _scope_gap(scope)
+    if len(full) <= MAX_ITEM_GAP_CHARS:
+        return full
+    return _scope_gap({**scope, "gaps": ()}) + f": {len(scope['gaps'])} reasons {_RUN_LEVEL}"
+
+
+def _item_run_gaps(gaps: Iterable[Any]) -> list[str]:
+    """Run-wide gaps as one ranked item carries them: one line per kind once they stop being short."""
+    kinds: dict[str, list[str]] = {}
+    for gap in dict.fromkeys(map(str, gaps)):
+        kinds.setdefault(gap.split(":", 1)[0], []).append(gap)
+    return [line for kind, found in kinds.items()
+            for line in (found if sum(map(len, found)) <= MAX_ITEM_GAP_CHARS
+                         else [f"{kind[:MAX_ITEM_GAP_CHARS]}: {len(found)} run-wide reasons {_RUN_LEVEL}"])]
+
+
 def file_coverage(codeql: Mapping[str, Any], path: str, language: str,
                   build_unit_id: str | None = None) -> list[str]:
     """Missing/partial scope or omitted paths cannot establish a measured zero for this file."""
     if codeql.get("status") not in {"SUCCEEDED", "PARTIAL"}:
-        return list(codeql.get("gaps") or ("semantic_paths_unavailable",))
+        return _item_run_gaps(codeql.get("gaps") or ("semantic_paths_unavailable",))
     matching = [scope for scope in codeql.get("scopes", ())
                 if scope.get("language") == _codeql_language(language)
                 and isinstance(scope.get("root"), str)
                 and (scope["root"] in ("", ".") or path == scope["root"]
                      or path.startswith(scope["root"].rstrip("/") + "/"))
                 and (build_unit_id is None or scope.get("build_unit_id") in (None, build_unit_id))]
-    gaps = list(codeql.get("global_gaps", ()))
+    gaps = _item_run_gaps(codeql.get("global_gaps", ()))
     if not matching:
         gaps.append(f"semantic_paths_unavailable: no analyzed CodeQL scope covers {path}")
-    gaps.extend(_scope_gap(scope) for scope in matching
+    gaps.extend(_item_scope_gap(scope) for scope in matching
                 if scope.get("terminal_status") != "SUCCEEDED" or scope.get("gaps"))
     gaps.extend(codeql.get("omitted_paths", {}).get(path, ()))
     return list(dict.fromkeys(gaps))

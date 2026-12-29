@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING, Any, Mapping, Sequence
 
 from ._query_work import read_packed
 from .cpg_index import (
-    PREPARE_SECONDS, GraphLookupUnavailable, LookupKind, _insert, _open_shard, open_lookup, prepare_lookup,
+    GraphLookupUnavailable, LookupKind, _batches, _insert, _open_shard, open_lookup, prepare_lookup,
 )
 from .syntax_contract import CFG_SCHEMA
 
@@ -35,6 +35,9 @@ CREATE TABLE functions(id INTEGER PRIMARY KEY, identity, path, location_start, l
   start_line, end_line, function_id, function_name, qualified_name, source_identity);
 CREATE TABLE nodes(node_id, function INTEGER, PRIMARY KEY(node_id, function)) WITHOUT ROWID;
 """
+_STAGING_SCHEMA = "CREATE TABLE staging.nodes(node_id, function INTEGER);"
+# Functions whose rows and node IDs are in memory together.
+_FUNCTION_BATCH = 200
 _INDEXES = """
 CREATE UNIQUE INDEX functions_identity ON functions(identity);
 CREATE INDEX functions_path ON functions(path, start_line, end_line, function_id);
@@ -60,29 +63,34 @@ def syntax_shards(core: "RetrievalCore") -> list[Mapping[str, Any]]:
 
 def _fill(core: "RetrievalCore", shards: Sequence[Mapping[str, Any]], database: sqlite3.Connection,
           deadline: float) -> dict[str, Any]:
-    functions: list[tuple[Any, ...]] = []
-    nodes: list[tuple[str, int]] = []
+    """Fill the index in one pass over the shard. The node IDs are staged and sorted on disk."""
+    function_count = 0
     for shard in shards:
         with core._routed_read(shard, deadline), _open_shard(core, shard, deadline) as source:
-            for *values, node_ids in source.execute(_FUNCTIONS, (CFG_SCHEMA,)):
-                functions.append((len(functions) + 1, *values))
-                nodes.extend((node_id, len(functions)) for node_id in json.loads(node_ids))
-    _insert(database, f"INSERT INTO functions VALUES({','.join('?' * 11)})", functions)
-    _insert(database, "INSERT INTO nodes VALUES(?,?)", sorted(nodes))
+            for batch in _batches(source.execute(_FUNCTIONS, (CFG_SCHEMA,)), _FUNCTION_BATCH):
+                core._check_deadline(deadline)
+                numbered = list(enumerate(batch, function_count + 1))
+                _insert(database, "functions", 11, ((number, *row[:-1]) for number, row in numbered))
+                _insert(database, "staging.nodes", 2, (
+                    (node_id, number) for number, row in numbered for node_id in json.loads(row[-1])))
+                function_count += len(batch)
+    database.execute("INSERT INTO nodes SELECT node_id, function FROM staging.nodes ORDER BY node_id, function")
     for statement in _INDEXES.split(";"):
         database.execute(statement)
-    return {"function_count": len(functions), "node_count": len(nodes)}
+    return {"function_count": function_count,
+            "node_count": database.execute("SELECT count(*) FROM nodes").fetchone()[0]}
 
 
 CFG_LOOKUP = LookupKind(
     name="CFG lookup index", source="analysis shard of job_tree_sitter_ast", format="appsec-review/cfg-lookup/1",
-    directory="data/indexing/cfg-lookup", event="CFG_LOOKUP_INDEX_BUILT", schema=_SCHEMA, fill=_fill)
+    directory="data/indexing/cfg-lookup", event="CFG_LOOKUP_INDEX_BUILT", schema=_SCHEMA,
+    staging_schema=_STAGING_SCHEMA, fill=_fill)
 
 
 def prepare_cfg_lookup(core: "RetrievalCore") -> None:
     """Make the CFG lookup index of every accepted syntax shard available."""
     for shard in syntax_shards(core):
-        prepare_lookup(core, [shard], CFG_LOOKUP, core.clock() + PREPARE_SECONDS)
+        prepare_lookup(core, [shard], CFG_LOOKUP)
 
 
 def find_functions(core: "RetrievalCore", shard: Mapping[str, Any], deadline: float, clauses: Sequence[str],

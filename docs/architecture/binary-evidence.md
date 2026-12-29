@@ -4,7 +4,7 @@ kind: "architecture"
 subsystem: "scanners and evidence collection"
 status: "current"
 jobs: []
-last reconciled: "f12350cc378f3d2fae4c6aec9b1de5fa48d9febb"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # Binary evidence
 

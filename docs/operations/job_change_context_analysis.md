@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "scanners and evidence collection"
 status: "current"
 jobs: ["job_change_context_analysis"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 
 # change_context_analysis
@@ -264,7 +264,8 @@ and [operations](change-context-analysis.md).
    `DERIVED_FROM` relations; include coverage rows for each unavailable source or attribution area.
 3. Write `change-context.json` under `out/change_context_documents/`, retaining tool I/O
    (`out/change_context_tool_io/`) and operator export copies (`out/operator_exports/`).
-4. Publish no-history coverage as `SKIPPED_NA` with reasons, stream canonical
+4. Publish no-history coverage as `SKIPPED_NA` with reasons when no gap was named; when history is
+   missing because of a gap, the status follows that gap. Stream canonical
    `appsec-review/producer-gap/1` records to `gaps.jsonl`, write `<16 KB` `status.json`
    (`appsec-review/instance-status/1`), seal
    `jobs/job_change_context_analysis/default/attempt_<NNNN>/` read-only (`chmod a-w`), and

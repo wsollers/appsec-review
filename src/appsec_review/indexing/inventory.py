@@ -14,6 +14,7 @@ from pathlib import Path
 import re
 from typing import TYPE_CHECKING, Any
 
+from appsec_review.indexing.derive import says_nothing_mapped
 from appsec_review.indexing.store import AcceptedHandoff, digest, shard_key, shard_summary
 from appsec_review.storage import canonical_json, file_sha256
 from appsec_review.storage.shared import safe_path
@@ -73,12 +74,17 @@ def _status_class(job_ran: bool, statuses: Sequence[str]) -> tuple[str, str]:
     return "not_emitted", "producing job completed without emitting this optional artifact"
 
 
+def truncation_count(gaps: Sequence[str]) -> int:
+    """How many of these gaps say that something was cut at a limit."""
+    return sum(1 for gap in gaps if _TRUNCATION.search(gap))
+
+
 def _shard_coverage(summary: Mapping[str, Any], shard: Mapping[str, Any]) -> dict[str, Any]:
     rows = summary["coverage"]
     state = max((row["status"] for row in rows), key=lambda value: _STATE_ORDER.get(value, 1), default=None)
     gaps = [str(row["gap"])[:300] for row in rows if row["gap"] and row["status"] != "complete"]
     gaps.extend(str(gap)[:300] for gap in shard.get("gaps", ()))
-    gaps = list(dict.fromkeys(gaps))
+    gaps = sorted(dict.fromkeys(gaps), key=lambda gap: not says_nothing_mapped(gap))
     if state is None:
         state, reason = "partial", "shard publishes no coverage row"
     elif state == "complete" and gaps:
@@ -86,7 +92,7 @@ def _shard_coverage(summary: Mapping[str, Any], shard: Mapping[str, Any]) -> dic
     else:
         reason = gaps[0] if gaps and state != "complete" else None
     return {"state": state, "reason": reason, "gaps": gaps[:10], "gap_count": len(gaps),
-            "truncation_count": sum(1 for gap in gaps if _TRUNCATION.search(gap)),
+            "truncation_count": truncation_count(gaps),
             "areas": {name: sum(1 for row in rows if row["status"] == name) for name in _STATE_ORDER}}
 
 

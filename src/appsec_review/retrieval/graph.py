@@ -25,7 +25,8 @@ from appsec_review.graph.contract import (
 )
 from appsec_review.retrieval._query_work import _QUERY, RequestError, read_packed
 from appsec_review.retrieval.cpg_index import (
-    ALTERNATE_CPG_SHARD_ID, DiskCpgView, GraphLookupUnavailable, alternate_cpg_shards, open_graph_lookup,
+    ALTERNATE_CPG_SHARD_ID, DiskCpgView, GraphLookupUnavailable, alternate_cpg_shards, cover_sinks,
+    open_graph_lookup, reuse_verified_digest,
 )
 from appsec_review.retrieval.model import EntityKind, LogicalIdentity, RelationKind, normalize_relative_path
 from appsec_review.retrieval.router import deep_clone_json, summarize_shard_coverage_gaps
@@ -43,6 +44,9 @@ _GUARD_ORDER = "CASE json_extract(e.payload_json, '$.result.guard_state') " + " 
 _LAST = 2_147_483_647
 _LISTED = "IN (SELECT value FROM json_each(?))"
 _BUILT_AT_ONCE = 100
+# More graph symbols than this under one name say nothing about which of them is the subject.
+_MAX_SAME_NAME = 1000
+_CALL_SITES_PER_READ = 5000
 _SORT = {
     Mode.PATHS: f"COALESCE(CAST(json_extract(e.payload_json, '$.result.hop_count') AS INTEGER), {_LAST})",
     Mode.GUARDS: _GUARD_ORDER,
@@ -104,6 +108,16 @@ def _short_name(name: str) -> str:
         elif not depth:
             kept.append(char)
     return "".join(kept).rsplit("::", 1)[-1].strip()
+
+
+def _same_file_in_another_spelling(rows: list[list[Any]], path: str) -> list[list[Any]]:
+    """The rows whose path (last column) is ``path`` apart from case and slashes, unless two files match.
+
+    Windows debug information does not keep the case or the slashes of the source tree.
+    """
+    wanted = path.replace("\\", "/").casefold()
+    found = [row for row in rows if row[3] and row[3].replace("\\", "/").casefold() == wanted]
+    return found if len({row[3] for row in found}) == 1 else []
 
 
 def _inexact(match: Mapping[str, Any] | None) -> bool:
@@ -216,28 +230,34 @@ class _GraphQuery:
         for _, database in databases:
             self.core._check_deadline(deadline)
             if path:
-                in_file += [row for row in read_packed(
+                in_file += read_packed(
                     database, "e.identity, e.name, l.start_line",
-                    "locations l CROSS JOIN entities e ON e.identity=l.entity_id WHERE l.path=? AND e.kind='symbol'",
-                    (path,)) if _short_name(row[1]) == short]
+                    "locations l CROSS JOIN entities e ON e.identity=l.entity_id "
+                    "WHERE l.path=? AND e.kind='symbol' AND instr(e.name, ?)", (path, short))
+        in_file = [row for row in in_file if _short_name(row[1]) == short]
+        # Only names equal to one of these are found: the name index cannot serve "ends with", and a shard
+        # may hold millions of symbols.
+        full = name.split("(", 1)[0].strip()
+        named: list[list[Any]] = []
+        if not in_file:
+            for _, database in databases:
+                self.core._check_deadline(deadline)
+                named += read_packed(
+                    database, "identity, name, start_line, path",
+                    "(SELECT e.identity, e.name, l.start_line, l.path FROM entities e LEFT JOIN locations l "
+                    f"ON l.entity_id=e.identity WHERE e.name {_LISTED} AND +e.kind='symbol' LIMIT ?)",
+                    (json.dumps(sorted({short, full, name})), _MAX_SAME_NAME + 1))
+            if path:
+                in_file = _same_file_in_another_spelling(named, path)
         exact = [row for row in in_file if line is not None and row[2] == line]
         if exact:
             return {row[0]: {"method": "definition-line", "exact": True} for row in exact}
         if in_file:
             return {row[0]: {"method": "name-and-file", "exact": False} for row in in_file}
-        named: list[list[Any]] = []
-        for _, database in databases:
-            self.core._check_deadline(deadline)
-            named += [row for row in read_packed(
-                database, "e.identity, e.name",
-                "entities e WHERE e.kind='symbol' AND (e.name=? OR substr(e.name, -length(?))=?)",
-                (short, f"::{short}", f"::{short}"))]
         if "::" in name:
-            wanted = name.split("(", 1)[0].strip()
-            named = [row for row in named if row[1] == wanted]
-        if len({row[1] for row in named}) > 1:
-            self.gaps.append(f"{len(named)} code graph symbols of different scopes share the subject's name; none "
-                             "was chosen")
+            named = [row for row in named if row[1] in {full, name}]
+        if len({row[1] for row in named}) > 1 or len(named) > _MAX_SAME_NAME:
+            self.gaps.append(f"at least {len(named)} code graph symbols share the subject's name; none was chosen")
             return {}
         return {row[0]: {"method": "name-only", "exact": False} for row in named}
 
@@ -573,7 +593,11 @@ class _GraphQuery:
             self.core._check_deadline(deadline)
             shard, database = databases[position]
             # One more than the page can hold, so that a cut is always noticed.
-            unresolved = indirect_call_sites(self.core, shard, database)[:bound + 1]
+            unresolved, finished = self._unresolved_sites(shard, database, deadline, bound + 1)
+            if not finished:
+                truncated = True
+                self.gaps.append(f"{GRAPH_INDEX}/{shard.get('shard_id', 'default')}: there was no time to look at every "
+                                 "call site for unresolved indirect calls; not every candidate row is listed")
             for site in unresolved:
                 if site not in proven:
                     candidates[site] = min(candidates.get(site, (level, position)), (level, position))
@@ -589,6 +613,35 @@ class _GraphQuery:
                              "call site is listed")
             truncated = True
         return rows, truncated
+
+    def _unresolved_sites(self, shard: Mapping[str, Any], database: sqlite3.Connection, deadline: float,
+                          wanted: int) -> tuple[tuple[str, ...], bool]:
+        """The first ``wanted`` unresolved indirect call sites of a shard, and whether the search was finished.
+
+        No index holds the dispatch of a call site, and a shard may hold millions. The search stops at half of
+        the time left, because the proven callers must still be returned, and the next lookup continues it.
+        """
+        known, key = self.core.unresolved_call_sites, str(shard["sha256"])
+        after, sites, complete = known.get(key, ("", (), False))
+        until = self.core.clock() + (deadline - self.core.clock()) / 2
+        while not complete and len(sites) < wanted:
+            if self.core.clock() > until:
+                return sites, False
+            read = sorted(read_packed(
+                database, "identity, unresolved",
+                "(SELECT identity, json_extract(payload_json, '$.result.callee.dispatch') = ? AS unresolved "
+                "FROM entities WHERE kind='call_site' AND identity > ? ORDER BY identity LIMIT ?)",
+                (Dispatch.UNRESOLVED_INDIRECT.value, after, _CALL_SITES_PER_READ)), key=lambda row: row[0])
+            complete = len(read) < _CALL_SITES_PER_READ
+            for site, unresolved in read:
+                after = site
+                if unresolved:
+                    sites += (site,)
+                    if len(sites) == wanted:
+                        complete = False
+                        break
+            known[key] = (after, sites, complete)
+        return sites[:wanted], True
 
     def _proven_sites(self, databases, deadline: float, bound: int
                       ) -> tuple[list[_Site], bool, dict[int, int]]:
@@ -611,9 +664,17 @@ class _GraphQuery:
             listed = json.dumps(sorted(frontier))
             for position, (_, database) in enumerate(databases):
                 self.core._check_deadline(deadline)
-                for symbol, site in read_packed(database, f"r.{subject_side}, e.identity", site_source, (listed,)):
-                    found = (_inexact(matches[symbol]), position, symbol)
-                    level_sites[site] = min(level_sites.get(site, found), found)
+                for inexact in (False, True):
+                    symbols = sorted(item for item in frontier if _inexact(matches[item]) is inexact)
+                    # A common function has more call sites than a page can hold. Read only those that can be
+                    # on it, and one more, so that a cut is noticed.
+                    for symbol, site in read_packed(
+                            database, "symbol, site",
+                            f"(SELECT min(r.{subject_side}) AS symbol, e.identity AS site FROM {site_source} "
+                            "GROUP BY e.identity ORDER BY e.identity LIMIT ?)",
+                            (json.dumps(symbols), min(bound + len(seen) + 1, sys.maxsize))) if symbols else ():
+                        found = (inexact, position, symbol)
+                        level_sites[site] = min(level_sites.get(site, found), found)
                 if callers and position not in touched and database.execute(touch_sql, (listed, listed)).fetchone():
                     touched[position] = level
             new = sorted((site for site in level_sites if site not in seen),
@@ -691,21 +752,12 @@ def _shard_key(shard: Mapping[str, Any]) -> tuple[str, str, str]:
     return str(shard["name"]), str(shard.get("shard_id", "default")), str(shard["sha256"])
 
 
-def indirect_call_sites(core: "RetrievalCore", shard: Mapping[str, Any], database: sqlite3.Connection
-                        ) -> tuple[str, ...]:
-    """The call sites of a shard with an unknown target, in identity order.
-
-    Finding them reads every call site of the shard, for any subject, so the core keeps them.
-    """
-    def read() -> tuple[str, ...]:
-        return tuple(sorted(site for (site,) in read_packed(
-            database, "identity",
-            "entities WHERE kind='call_site' AND json_extract(payload_json, '$.result.callee.dispatch')=?",
-            (Dispatch.UNRESOLVED_INDIRECT.value,))))
-
-    if not core._can_use_router_cache():
-        return read()
-    return core._router.indirect_call_sites(_shard_key(shard), read)
+def prepare_unresolved_sites(core: "RetrievalCore", shard: Mapping[str, Any], database: sqlite3.Connection) -> None:
+    """Find a shard's unresolved indirect call sites, outside every query deadline, for all later lookups."""
+    core.unresolved_call_sites[str(shard["sha256"])] = ("", tuple(sorted(site for (site,) in read_packed(
+        database, "identity",
+        "entities WHERE kind='call_site' AND json_extract(payload_json, '$.result.callee.dispatch')=?",
+        (Dispatch.UNRESOLVED_INDIRECT.value,)))), True)
 
 
 def _totals(rows: list[_Site]) -> dict[str, Any]:
@@ -768,6 +820,8 @@ QUERY_CALL_PATHS = "query_call_paths"
 @contextmanager
 def _accepted_graph(core: "RetrievalCore", deadline: float) -> Iterator[tuple[DiskCpgView | None, list[str]]]:
     """``(view or None, gaps)``: the accepted graph's lookup view and what its coverage leaves open."""
+    from appsec_review.storage.validation import validation_scope
+
     gaps: list[str] = []
     shards = alternate_cpg_shards(core)
     if not shards:
@@ -775,7 +829,9 @@ def _accepted_graph(core: "RetrievalCore", deadline: float) -> Iterator[tuple[Di
         yield None, gaps
         return
     with ExitStack() as stack:
+        stack.enter_context(validation_scope(core.run_root))
         for shard in shards:
+            reuse_verified_digest(core, shard)
             # Kept open for the whole lookup: this read applies the caller's access rules to the shard.
             facts, _ = stack.enter_context(core._routed_read(shard, deadline))
             shard_id = str(shard.get("shard_id", ALTERNATE_CPG_SHARD_ID))
@@ -915,7 +971,7 @@ def query_call_paths(
 ) -> dict[str, Any]:
     """Find bounded inter-procedural call/dataflow paths in the accepted ``alternate-cpg`` shard."""
     from appsec_review.jobs.job_code_graph_index.alternate_cpg import (
-        interprocedural_path_chains, interprocedural_path_record,
+        MOVED_ENDS, interprocedural_path_chains, interprocedural_path_record,
     )
 
     if isinstance(max_hops, bool) or not isinstance(max_hops, int) or not 1 <= max_hops <= 16:
@@ -943,26 +999,26 @@ def query_call_paths(
                 return [], gaps, False, offset, False
             core._check_deadline(deadline)
             diagnostics: dict[str, Any] = {}
-            chains = interprocedural_path_chains(
-                graph,
-                source=source,
-                sink=sink,
-                sink_class=sink_class,
-                entrypoint_only=bool(entrypoint_only),
-                language=language,
-                max_hops=max_hops,
-                max_paths=max(offset + limit + 1, 50),
-                stats=diagnostics,
-                check_deadline=lambda: core._check_deadline(deadline),
-            )
-            gaps.extend(diagnostics.get("gaps", ()))
-            if not chains:
-                gaps.append(
-                    f"no Alternate CPG inter-procedural path matched within max_hops={max_hops}; "
-                    "absence beyond the hop bound or unresolved dynamic dispatch is not excluded"
-                )
+            search: dict[str, Any] = {
+                "source": source, "sink": sink, "sink_class": sink_class, "entrypoint_only": bool(entrypoint_only),
+                "language": language, "max_hops": max_hops, "check_deadline": lambda: core._check_deadline(deadline),
+            }
+            chains = interprocedural_path_chains(graph, max_paths=max(offset + limit + 1, 50), stats=diagnostics,
+                                                 **search)
+            # That search looks at every path, so common sinks can use up its limits before it comes to the others.
+            last = deadline - core.limits.timeout_ms / 4000
+            chains, found = cover_sinks(graph, chains, diagnostics["cuts"], limit=limit,
+                                        out_of_time=lambda: core.clock() > last, **search)
+            # Readers may cut long lists of gaps, and why there is no path matters most.
+            gaps[:0] = found
+            gaps.extend(diagnostics["gaps"])
             page = chains[offset : offset + limit]
-            edges = iter(graph.full_edges([edge for _, chain, _ in page for edge in chain]))
+            walked = [edge for _, chain, _ in page for edge in chain]
+            # The search goes from function to function, not from node to node, and it knows the direction of a
+            # data-flow step also where an older graph does not record it.
+            searched = ("source_id", "target_id", "flow_direction", *MOVED_ENDS)
+            edges = iter([{**record, **{key: edge[key] for key in searched if key in edge}}
+                          for edge, record in zip(walked, graph.full_edges(walked), strict=True)])
             results = [
                 interprocedural_path_record(graph.nodes, node_ids, [next(edges) for _ in chain], signature)
                 for node_ids, chain, signature in page

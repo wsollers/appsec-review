@@ -5,15 +5,24 @@ Payloads use the keys the producers publish (see the module docstring of the lan
 from __future__ import annotations
 
 from dataclasses import replace
+import hashlib
+from pathlib import Path
 import random
 from typing import Any
 
+import pytest
+
 from appsec_review.interchange import GapCode
+from appsec_review.threat_model.assemble import assemble
 from appsec_review.threat_model.contract import (
-    Basis, EvidenceRecord, Fact, FactKind, InputState, LaneResult, Limits, canonical,
+    Basis, ElementKind, EvidenceRecord, Fact, FactKind, InputState, LaneResult, Limits, canonical, cite,
 )
-from appsec_review.threat_model.lanes.structure import structure
-from appsec_review.threat_model.view import Page
+from appsec_review.threat_model.lanes.structure import (
+    CAPTURE_INPUTS, IMPORT_INPUT, INPUTS, PROJECT_INPUT, SYMBOL_INPUT, structure,
+)
+from appsec_review.threat_model.msbuild_projects import read_build_projects
+from appsec_review.threat_model.reference import load_reference
+from appsec_review.threat_model.view import CapturedBuild, Page
 from tests.threat_model_support import FakeEvidenceView, record
 
 CATALOG, INDEXING = "job_target_catalog", "job_artifact_indexing"
@@ -151,7 +160,8 @@ def test_library_with_no_link_evidence_yields_no_link() -> None:
     view.set_status(INDEXING, "artifact_relationships", InputState.READ)
     result = structure(view, Limits())
     assert [(fact.kind, fact.name) for fact in result.facts] == [(FactKind.LIBRARY, "core"), (FactKind.PROCESS, "server")]
-    assert result.unknowns == () and _gaps(result, GapCode.EMPTY_RESULT) == []
+    assert result.unknowns == ()
+    assert _gaps(result, GapCode.EMPTY_RESULT) == [f"{INDEXING}/artifact_relationships"]
 
 
 def test_absent_build_inputs_are_named_gaps_and_declared_units_still_yield_processes() -> None:
@@ -164,14 +174,17 @@ def test_absent_build_inputs_are_named_gaps_and_declared_units_still_yield_proce
         FactKind.PROCESS, False, ("component:0001",))
     assert sorted(_gaps(result, GapCode.INPUT_UNAVAILABLE)) == [INDEXING, INDEXING, BUILD]
     assert _gaps(result, GapCode.PRODUCER_REPORTED_GAP) == [f"{CPP}/cpp_build_graph"]
-    assert all(gap["unit_id"] == "facts.structure" for gap in result.gaps) and len(result.gaps) == 4
+    assert _gaps(result, GapCode.EMPTY_RESULT) == [f"{CPP}/cpp_build_graph"]
+    assert all(gap["unit_id"] == "facts.structure" for gap in result.gaps) and len(result.gaps) == 5
     states = {(row.producer, row.output_kind): (row.state, row.records_read) for row in result.ledger}
     assert states == {
         (CATALOG, "build_units"): (InputState.READ, 1), (CATALOG, "components"): (InputState.READ, 1),
         (INDEXING, "artifact_catalog"): (InputState.ABSENT, 0),
         (INDEXING, "artifact_relationships"): (InputState.ABSENT, 0),
-        (BUILD, "build_actions"): (InputState.DISABLED, 0), (CPP, "cpp_build_graph"): (InputState.PARTIAL, 0)}
-    assert [(row.producer, row.output_kind) for row in result.ledger] == sorted(states)
+        (BUILD, "build_actions"): (InputState.DISABLED, 0), (CPP, "cpp_build_graph"): (InputState.PARTIAL, 0),
+        **dict.fromkeys((*CAPTURE_INPUTS, IMPORT_INPUT, SYMBOL_INPUT, PROJECT_INPUT), (InputState.ABSENT, 0))}
+    assert [(row.producer, row.output_kind) for row in result.ledger] == [
+        *INPUTS, *CAPTURE_INPUTS, IMPORT_INPUT, SYMBOL_INPUT, PROJECT_INPUT]
     assert not any(query[1] in {INDEXING, BUILD} for query in view.queries), "an unreadable input is never queried"
 
 
@@ -374,3 +387,420 @@ def test_cmake_add_subdirectory_duplicates_dedupe_and_test_executables_are_exclu
     assert procs["studio-udp-server"].attributes["build_unit_id"] == "cmake-game"
     assert procs["studio-udp-server"].attributes["source_roots"] == ("gameserver/",)
     assert libs["intake"].attributes["build_unit_id"] == "cmake-app"
+
+
+def _capture(unit: str, scope: str | None, *paths: str, problem: str | None = None) -> CapturedBuild:
+    plan = record("job_codeql_analysis", "codeql_plan_and_summary", "plan.json", "plan.json")
+    return CapturedBuild(unit, scope, paths, (plan,), problem)
+
+
+def test_program_of_a_captured_build_carries_its_scope_and_the_sources_of_the_whole_build() -> None:
+    view = FakeEvidenceView().add(_artifact("out/server.exe", unit="script_server"),
+                                  _artifact("out/other.exe", unit="script_other"))
+    view.add_captured_build(_capture("script_server", "scope-cpp", "src/net.cpp", "src/net.h"))
+    result = structure(view, Limits())
+    server, other = (next(fact for fact in result.facts if fact.name == name) for name in ("server", "other"))
+    assert server.attributes["codeql_scope_ids"] == ("scope-cpp",)
+    assert server.attributes["unit_source_paths"] == ("src/net.cpp", "src/net.h")
+    assert server.attributes["source_paths"] == (), "a list per build is not a list per program"
+    assert "structure.captured_build_sources" in {ref.rule for ref in server.evidence}
+    assert not {"codeql_scope_ids", "unit_source_paths"} & set(other.attributes)
+
+
+def test_a_capture_adds_only_its_scope_to_a_program_whose_own_sources_are_known() -> None:
+    view = FakeEvidenceView().add(_unit(_point("server", "executable", "src/main.c")))
+    view.add_captured_build(_capture(UNIT, "scope-cpp", "src/main.c", "src/other.c"))
+    (server,) = _facts(structure(view, Limits()), FactKind.PROCESS)
+    assert server.attributes["source_paths"] == ("src/main.c",)
+    assert server.attributes["codeql_scope_ids"] == ("scope-cpp",) and "unit_source_paths" not in server.attributes
+
+
+def test_an_unusable_capture_is_a_named_gap_with_its_reason() -> None:
+    view = FakeEvidenceView().add(_artifact("out/server.exe", unit="script_server"))
+    view.add_captured_build(_capture("script_server", None, problem="no CodeQL scope read the sources"))
+    view.set_status("job_codeql_analysis", "codeql_plan_and_summary", InputState.READ)
+    (gap,) = [item for item in structure(view, Limits()).gaps if item["scope_id"] == "structure.captured_builds"]
+    assert gap["code"] == GapCode.PROVENANCE_UNAVAILABLE.value
+    assert "build script_server" in gap["reason"] and "no CodeQL scope read the sources" in gap["reason"]
+
+
+def _msbuild(unit: str, **projects: tuple[str, ...]) -> EvidenceRecord:
+    made = _unit(*(_point(name, "project", *sources) for name, sources in projects.items()), unit=unit)
+    return replace(made, payload={**made.payload, "build_system": "msbuild"})
+
+
+def _captured_programs(*units: EvidenceRecord) -> dict[str, Fact]:
+    view = FakeEvidenceView().add(*units, *(
+        _artifact(f"out/{name}.exe", unit="script_build") for name in ("Client", "Server")))
+    view.add_captured_build(_capture(
+        "script_build", "scope-cpp", "client/main.cpp", "server/main.cpp", "engine/net.cpp", "other/x.cpp"))
+    return {fact.name: fact for fact in _facts(structure(view, Limits()), FactKind.PROCESS)}
+
+
+def test_built_programs_take_the_sources_of_the_msbuild_project_of_their_name() -> None:
+    programs = _captured_programs(_msbuild(
+        "msbuild-1", client=("client/main.cpp",), server=("server/main.cpp",), engine=("engine/net.cpp",)))
+    client, server = programs["Client"].attributes, programs["Server"].attributes
+    assert client["source_paths"] == ("client/main.cpp",) and server["source_paths"] == ("server/main.cpp",)
+    # Which program links the library is not known, so its file stays with the whole build.
+    assert client["unit_source_paths"] == ("client/main.cpp", "engine/net.cpp", "other/x.cpp")
+    assert server["unit_source_paths"] == ("engine/net.cpp", "other/x.cpp", "server/main.cpp")
+    assert "structure.project_sources" in {ref.rule for ref in programs["Client"].evidence}
+
+
+def test_projects_of_one_name_with_different_files_prove_nothing() -> None:
+    programs = _captured_programs(_msbuild("msbuild-1", Client=("client/main.cpp",)),
+                                  _msbuild("msbuild-2", Client=("server/main.cpp",)))
+    assert programs["Client"].attributes["source_paths"] == ()
+    assert len(programs["Client"].attributes["unit_source_paths"]) == 4
+
+
+def test_a_project_list_cut_by_the_index_does_not_rule_out_other_files() -> None:
+    many = tuple(f"client/f{index:03}.cpp" for index in range(500))
+    programs = _captured_programs(_msbuild("msbuild-1", Client=many, Server=("server/main.cpp",)))
+    assert "server/main.cpp" in programs["Client"].attributes["unit_source_paths"]
+    assert "client/main.cpp" in programs["Server"].attributes["unit_source_paths"], "no project lists it"
+
+
+def _project_file(kind: str, *references: str, extra: str = "") -> str:
+    return (f"<Project><PropertyGroup><ConfigurationType>{kind}</ConfigurationType></PropertyGroup><ItemGroup>"
+            + "".join(f'<ProjectReference Include="{item}">{extra}</ProjectReference>' for item in references)
+            + "</ItemGroup></Project>")
+
+
+def _described(files: dict[str, tuple[str, tuple[str, ...]]]) -> FakeEvidenceView:
+    """Client and Server built by one script; the projects as ``build-targets.json`` lists them."""
+    document = {"targets": [{
+        "build_unit_id": "msbuild-1", "build_system": "msbuild",
+        "build_points": [{"kind": "project", "name": name, "evidence": "all.sln:2",
+                          "descriptor": f"{name.lower()}/{name}.vcxproj", "sources": list(sources)}
+                         for name, (_, sources) in files.items()],
+        "descriptor_package": {"documents": [
+            {"path": f"{name.lower()}/{name}.vcxproj", "content": text} for name, (text, _) in files.items()]}}]}
+    record = replace(_artifact("out/x.exe"), entity_id="build-targets.json", name="build-targets.json")
+    view = FakeEvidenceView().add(*(_artifact(f"out/{name}.exe", unit="script_build") for name in ("Client", "Server")))
+    view.add_captured_build(_capture(
+        "script_build", "scope-cpp", "client/main.cpp", "server/main.cpp", "net/net.cpp", "engine/e.cpp", "loose/x.cpp"))
+    return view.add_build_project(*read_build_projects(document, record))
+
+
+def test_a_library_project_is_linked_into_the_programs_that_reference_it() -> None:
+    many = tuple(f"client/f{index:03}.cpp" for index in range(600))
+    result = structure(_described({
+        "Client": (_project_file("Application", r"..\Net\Net.vcxproj", r"$(SdkRoot)\Sdk.vcxproj"),
+                   (*many, "client/main.cpp")),
+        "Server": (_project_file("Application", r"..\engine\Engine.vcxproj"), ("server/main.cpp",)),
+        "Net": (_project_file("StaticLibrary", r"..\Engine\Engine.vcxproj"), ("net/net.cpp",)),
+        "Engine": (_project_file("DynamicLibrary"), ("engine/e.cpp",)),
+        "Tools": (_project_file("StaticLibrary"), ("tools/t.cpp",)),
+    }), Limits())
+    programs = {fact.name: fact.attributes for fact in _facts(result, FactKind.PROCESS)}
+    assert len(programs["Client"]["source_paths"]) == 601, "the catalog's list is complete; the index keeps 500"
+    libraries = {fact.name: fact.attributes for fact in _facts(result, FactKind.LIBRARY)}
+    assert {name: (item["built"], item["source_paths"], item["source_roots"]) for name, item in libraries.items()} == {
+        "Net": (False, ("net/net.cpp",), ()), "Engine": (False, ("engine/e.cpp",), ())}
+    assert {(fact.attributes["input"]["name"], fact.attributes["output"]["name"])
+            for fact in _facts(result, FactKind.LINK)} == {("Net", "Client"), ("Engine", "Net"), ("Engine", "Server")}
+    (gap,) = [item for item in result.gaps if item["scope_id"] == "structure.project_references"]
+    assert gap["reason"].startswith("1 project references depend on a build setting")
+
+
+@pytest.mark.parametrize("reference", [
+    _project_file("Application", r"..\net\Net.vcxproj", extra="<ReferenceOutputAssembly>false</ReferenceOutputAssembly>"),
+    _project_file("Application", r"..\net\Net.vcxproj", extra="<LinkLibraryDependencies>false</LinkLibraryDependencies>"),
+    _project_file("Application", r"..\net\Net.vcxproj").replace("<ProjectReference ", "<ProjectReference Condition=\"'$(P)'=='x64'\" "),
+    _project_file("Application", r"..\other\Net.vcxproj"),
+], ids=["built-only", "not-linked", "conditional", "unknown-project"])
+def test_a_reference_that_does_not_settle_a_link_makes_none(reference: str) -> None:
+    result = structure(_described({
+        "Client": (reference, ("client/main.cpp",)), "Net": (_project_file("StaticLibrary"), ("net/net.cpp",))}), Limits())
+    assert not _facts(result, FactKind.LINK) and not _facts(result, FactKind.LIBRARY)
+
+
+def test_a_program_names_the_files_of_the_libraries_linked_into_it() -> None:
+    result = structure(_described({
+        "Client": (_project_file("Application", r"..\net\Net.vcxproj", r"..\engine\Engine.vcxproj"), ("client/main.cpp",)),
+        "Server": (_project_file("Application", r"..\engine\Engine.vcxproj"), ("server/main.cpp", "server/readme.txt")),
+        "Net": (_project_file("StaticLibrary"), ("net/net.cpp",)),
+        "Engine": (_project_file("StaticLibrary"), ("engine/e.cpp",))}), Limits())
+    receive = Fact(FactKind.INTERACTION, {"site": "one", "scope_id": "scope-cpp"}, "recv", Basis.VERIFIED_SEMANTIC,
+                   (cite(_artifact("out/x.exe"), Basis.VERIFIED_SEMANTIC, "test"),),
+                   {"interaction": "network_receive", "path": "net/net.cpp", "line": 1})
+    assembly = assemble((result, LaneResult((receive,))), load_reference(Path(__file__).resolve().parents[1]), Limits())
+    programs = {item.name: item for item in assembly.elements if item.kind is ElementKind.PROCESS}
+    assert programs["Client"].attributes["source_files"] == ("client/main.cpp", "engine/e.cpp", "net/net.cpp")
+    assert programs["Server"].attributes["source_files"] == ("engine/e.cpp", "server/main.cpp")
+    assert [programs[name].attributes["shared_source_file_count"] for name in ("Client", "Server")] == [1, 1]
+    assert [(entry.process, flow.attributes["ownership"]) for entry in assembly.entry_points
+            for flow in assembly.flows] == [(programs["Client"].id, "source_path")], "Server does not link Net"
+    (gap,) = [item for item in assembly.gaps if item["scope_id"] == "assembly.files_without_program"]
+    assert gap["reason"].startswith("1 source files are in no known program: 0 are in libraries")
+
+    small = replace(Limits(), max_core_bundle_kb=64)
+    paths = tuple(f"client/{index:04}.cpp" for index in range(2_000))
+    cut = assemble((structure(_described({
+        "Client": (_project_file("Application"), paths), "Server": (_project_file("Application"), ("server/main.cpp",))}),
+        small),), load_reference(Path(__file__).resolve().parents[1]), small)
+    client, server = sorted((item for item in cut.elements if item.kind is ElementKind.PROCESS), key=lambda e: e.name)
+    assert server.attributes["source_files"] == ("server/main.cpp",) and client.attributes["source_file_count"] == 2_000
+    dropped = 2_000 - len(client.attributes["source_files"])
+    assert 0 < dropped < 2_000 and any(f"leave out {dropped} of 2001 entries" in item["reason"] for item in cut.gaps)
+
+
+def _makefile_project(*outputs: str, properties: str = "") -> str:
+    """A Makefile project with one ``NMakeOutput`` per configuration."""
+    return ("<Project><PropertyGroup><ConfigurationType>Makefile</ConfigurationType>" + properties + "</PropertyGroup>"
+            + "".join(f"<PropertyGroup Condition=\"'$(Configuration)|$(Platform)'=='C{index}|x64'\">"
+                      f"<NMakeOutput>{output}</NMakeOutput></PropertyGroup>" for index, output in enumerate(outputs))
+            + "</Project>")
+
+
+@pytest.mark.parametrize("outputs,properties,unread", [
+    ((r"$(OutDir)\Client",), "", 0),
+    ((r"$(OutDir)Client.exe", r"..\bin\Client.exe", r"$(OutDir)\ClientServer.elf"), "", 0),
+    ((r"$(OutDir)\$(Stem).exe",), "<Stem>Client</Stem>", 0),
+    ((r"$(OutDir)\Client", r"$(OutDir)\$(Unknown).exe"), "", 1),
+], ids=["no-extension", "several-configurations", "known-property", "one-unknown-property"])
+def test_the_output_of_a_makefile_project_names_its_program(outputs: tuple[str, ...], properties: str, unread: int) -> None:
+    result = structure(_described({
+        "Game_App": (_makefile_project(*outputs, properties=properties), ("client/main.cpp",))}), Limits())
+    client = next(fact for fact in _facts(result, FactKind.PROCESS) if fact.name == "Client")
+    assert client.attributes["source_paths"] == ("client/main.cpp",)
+    reasons = [gap["reason"] for gap in result.gaps if gap["scope_id"] == "structure.project_products"]
+    assert len(reasons) == bool(unread) and all(f"file name of {unread} project outputs" in item for item in reasons)
+
+
+def test_a_program_two_makefile_projects_name_is_a_counted_gap() -> None:
+    project = _makefile_project(r"$(OutDir)\Client.exe")
+    result = structure(_described({"One": (project, ("one/a.cpp",)), "Two": (project, ("two/b.cpp",))}), Limits())
+    client = next(fact for fact in _facts(result, FactKind.PROCESS) if fact.name == "Client")
+    assert client.attributes["source_paths"] == ()
+    (reason,) = [gap["reason"] for gap in result.gaps if gap["scope_id"] == "structure.project_products"]
+    assert reason.startswith("1 built programs and libraries may be the product of more than one project")
+
+
+_KINDS = {"PE/COFF": ("exe", "dll"), "ELF": ("pie_executable", "shared_library")}
+
+
+def _binary(path: str, *needs: str, unit: str = "script_build", elf: bool = False, stamp: Any = 1000,
+            imports: tuple[str, ...] = ()) -> tuple[EvidenceRecord, EvidenceRecord]:
+    """A built file and its accepted inspection."""
+    dynamic = ".so" in path or path.endswith(".dll")
+    digest = hashlib.sha256(path.encode()).hexdigest()
+    made = _artifact(path, "shared-library" if dynamic else "executable", unit=unit)
+    made = replace(made, payload={**made.payload, "sha256": digest})
+    kind = "ELF" if elf else "PE/COFF"
+    inspected = record(*IMPORT_INPUT, "library" if dynamic else "executable", f"ent:binary:{path}", {
+        "path": path.rsplit("/", 1)[-1], "run_path": f"jobs/build/{path}", "sha256": digest, "format": kind,
+        "kind": _KINDS[kind][dynamic], "dependencies": list(needs), "imports": list(imports),
+        "headers": {} if elf else {"timestamp": stamp}, "build_id": stamp if elf else None})
+    return made, inspected
+
+
+def _links(result: LaneResult) -> dict[tuple[str, str], str | None]:
+    return {(fact.attributes["input"]["name"], fact.attributes["output"]["name"]): fact.attributes.get("link_basis")
+            for fact in _facts(result, FactKind.LINK)}
+
+
+@pytest.mark.parametrize("elf", [False, True], ids=["pe", "elf-dt-needed"])
+def test_import_tables_link_the_libraries_of_the_build(elf: bool) -> None:
+    app, net, base = ("bin/app", "bin/libnet.so.1.2", "bin/libbase.so") if elf else (
+        "bin/App.exe", "bin/Net.dll", "bin/Base.dll")
+    system = "libc.so.6" if elf else "KERNEL32.dll"
+    needed = "libnet.so.1" if elf else "NET.dll"
+    view = FakeEvidenceView().add(*_binary(app, needed, system, elf=elf), *_binary(net, base.rpartition("/")[2], elf=elf),
+                                  *_binary(base, system, elf=elf))
+    result = structure(view, Limits())
+    names = ("base", "net", "app") if elf else ("Base", "Net", "App")
+    assert _links(result) == {(names[0], names[1]): "import_table", (names[1], names[2]): "import_table"}
+    assert {ref.rule for ref in _facts(result, FactKind.LINK)[0].evidence} == {"structure.import_table"}
+
+
+def test_an_inspection_of_other_bytes_or_an_unclear_library_name_makes_no_link() -> None:
+    (app, seen), (net, _) = _binary("bin/App.exe", "Net.dll"), _binary("bin/Net.dll")
+    other = replace(seen, payload={**seen.payload, "sha256": "0" * 64})
+    assert _links(structure(FakeEvidenceView().add(app, other, net), Limits())) == {}
+    twice = [_binary("bin/Net.dll", unit=unit)[0] for unit in ("unit-1", "unit-2")]
+    result = structure(FakeEvidenceView().add(app, seen, *twice), Limits())
+    assert _links(result) == {}
+    (reason,) = [gap["reason"] for gap in result.gaps if gap["scope_id"] == "structure.imported_libraries"]
+    assert reason.startswith("1 imported library names")
+
+
+_LOADS = 'void* Open() { return LoadLibraryA( "bin\\\\Logic.dll" ); }'
+
+
+def _loading(text: str, *, held: bool = True) -> LaneResult:
+    view = _described({"Client": (_project_file("Application"), ("client/main.cpp",))})
+    view.add(*_binary("out/Logic.dll", "Core.dll"), *_binary("out/Core.dll"))
+    if held:
+        view.add_captured_source("scope-cpp", "client/main.cpp", text)
+    return structure(view, Limits())
+
+
+def test_a_library_a_program_loads_by_name_is_a_weaker_link_with_its_file() -> None:
+    result = _loading(_LOADS)
+    assert _links(result) == {("Logic", "Client"): "named_at_run_time", ("Core", "Logic"): "import_table"}
+    fact = next(item for item in _facts(result, FactKind.LINK) if item.name == "Logic -> Client")
+    assert (fact.basis, fact.attributes["named_in"]) == (Basis.DERIVED, "client/main.cpp")
+    assert "structure.runtime_library_name" in {ref.rule for ref in fact.evidence}
+
+
+@pytest.mark.parametrize("text", [
+    'const char* name = "Logic.dll"; // LoadLibraryA( name )',
+    '/* "Logic.dll" */ void* h = LoadLibraryA( path );',
+    'void* h = LoadLibraryA( "Elsewhere.dll" );',
+    'const char* s = "LoadLibraryA( x )"; const char* n = "Logic.dll";',
+], ids=["call-in-comment", "name-in-comment", "library-not-built", "call-in-string"])
+def test_a_library_name_without_a_loader_call_makes_no_link(text: str) -> None:
+    assert ("Logic", "Client") not in _links(_loading(text))
+
+
+def test_program_sources_that_cannot_be_read_are_counted() -> None:
+    result = _loading("", held=False)
+    assert ("Logic", "Client") not in _links(result)
+    (reason,) = [gap["reason"] for gap in result.gaps if gap["scope_id"] == "structure.runtime_libraries"]
+    assert reason.startswith("1 source files of programs could not be read")
+
+
+@pytest.mark.parametrize("elf", [False, True], ids=["pe", "elf"])
+def test_a_linker_intermediate_is_an_alias_of_its_program(elf: bool) -> None:
+    suffix = "" if elf else ".exe"
+    same = {"elf": elf, "imports": ("base!run",)}
+    program = _binary(f"out/tool{suffix}", "base", **same)
+    copy, moved = _binary(f"out/tool_stage1{suffix}", "base", **same), _binary(f"tmp/tool_old{suffix}", "base", **same)
+    relinked = _binary(f"out/tool_other{suffix}", "base", **same, stamp=2000)
+    result = structure(FakeEvidenceView().add(*program, *copy, *moved, *relinked), Limits())
+    facts = {fact.name: fact for fact in _facts(result, FactKind.PROCESS)}
+    assert sorted(facts) == ["tool", "tool_old", "tool_other"], "another folder or link stamp is another program"
+    assert facts["tool"].attributes["aliases"] == ("tool_stage1",)
+    assert facts["tool"].attributes["artifact_path"] == f"out/tool{suffix}"
+    assert "structure.same_linked_program" in {ref.rule for ref in facts["tool"].evidence}
+
+
+def test_a_similar_program_the_build_declares_is_no_alias() -> None:
+    programs = [_binary(f"out/{name}", "base", unit=UNIT, elf=True, imports=("base!run",)) for name in ("tool", "tool_x")]
+    view = FakeEvidenceView().add(_unit(_point("tool_x", "executable")), *programs[0], *programs[1])
+    assert [fact.name for fact in _facts(structure(view, Limits()), FactKind.PROCESS)] == ["tool", "tool_x"]
+
+
+@pytest.mark.parametrize("elf", [False, True], ids=["pe", "elf"])
+def test_a_program_nothing_ties_to_the_build_gets_none_of_its_files(elf: bool) -> None:
+    suffix, dynamic, system = ("", ".so", "libc.so.6") if elf else (".exe", ".dll", "KERNEL32.dll")
+    core = _binary(f"out/Core{dynamic}", elf=elf)
+    view = FakeEvidenceView().add(
+        _msbuild("msbuild-1", Core=("core/c.cpp",)), *core, *_binary(f"out/uses{suffix}", f"Core{dynamic}", elf=elf),
+        *_binary(f"out/prebuilt{suffix}", system, elf=elf), _artifact(f"out/unread{suffix}", unit="script_build"))
+    view.add_captured_build(_capture("script_build", "scope-cpp", "core/c.cpp", "loose/x.cpp"))
+    result = structure(view, Limits())
+    facts = {fact.name: fact.attributes for fact in _facts(result, FactKind.PROCESS)}
+    assert facts["prebuilt"]["sources_unknown"] is True
+    assert not {"unit_source_paths", "codeql_scope_ids"} & set(facts["prebuilt"])
+    for name in ("uses", "unread"):  # one loads a library of the build, the other was never inspected
+        assert facts[name]["unit_source_paths"] and "sources_unknown" not in facts[name]
+    (reason,) = [gap["reason"] for gap in result.gaps if gap["scope_id"] == "structure.programs_without_sources"]
+    assert reason.startswith("1 built programs have no source files")
+
+
+def test_a_build_where_nothing_is_tied_to_sources_stays_undecided() -> None:
+    view = FakeEvidenceView().add(*_binary("out/only.exe", "KERNEL32.dll"))
+    view.add_captured_build(_capture("script_build", "scope-cpp", "src/a.cpp"))
+    (only,) = _facts(structure(view, Limits()), FactKind.PROCESS)
+    assert only.attributes["unit_source_paths"] == ("src/a.cpp",)
+
+
+_FILES = ("app/a.cpp", "tool/t.cpp", "both/s.cpp", "none/n.cpp")
+
+
+def _two_programs(*paths: str, elf: bool = False) -> tuple[FakeEvidenceView, dict[str, str]]:
+    """Two built programs and a library in one captured build that lists its files only as a whole."""
+    suffix, dynamic = ("", ".so") if elf else (".exe", ".dll")
+    built = [_binary(f"out/{name}", *needs, elf=elf) for name, *needs in (
+        (f"app{suffix}", f"Core{dynamic}"), (f"tool{suffix}",), (f"Core{dynamic}",))]
+    view = FakeEvidenceView().add(*(item for pair in built for item in pair))
+    view.add_captured_build(_capture("script_build", "scope-cpp", *(paths or _FILES)))
+    return view, {made.name.partition(".")[0]: made.entity_id for made, _seen in built}
+
+
+def _symbol_gap(result: LaneResult) -> tuple[str, str] | None:
+    found = [(gap["code"], gap["reason"]) for gap in result.gaps if gap["scope_id"] == "structure.debug_symbols"]
+    assert len(found) <= 1
+    return found[0] if found else None
+
+
+@pytest.mark.parametrize("elf", [False, True], ids=["pe", "elf"])
+def test_a_file_only_one_binary_has_symbols_for_belongs_to_it(elf: bool) -> None:
+    view, ids = _two_programs(elf=elf)
+    view.add_symbols(ids["app"], "app/a.cpp", "both/s.cpp").add_symbols(ids["tool"], "tool/t.cpp", "both/s.cpp")
+    result = structure(view, Limits())
+    app, tool = (fact.attributes for fact in _facts(result, FactKind.PROCESS))
+    assert app["source_paths"] == app["symbol_source_paths"] == ("app/a.cpp",)
+    assert tool["source_paths"] == tool["symbol_source_paths"] == ("tool/t.cpp",)
+    assert "sources_unknown" not in tool, "its own debug symbols tie the program to the build"
+    code, reason = _symbol_gap(result) or ("", "")
+    assert code == GapCode.PROVENANCE_UNAVAILABLE.value
+    assert "holds 2 compiled files" in reason and "1 are in several binaries" in reason and reason.endswith("1 in none")
+    (row,) = [row for row in result.ledger if (row.producer, row.output_kind) == SYMBOL_INPUT]
+    assert (row.state, row.records_read) == (InputState.READ, 3)
+
+
+def test_files_a_library_has_symbols_for_reach_the_program_that_loads_it() -> None:
+    view, ids = _two_programs("core/c.cpp", "tool/t.cpp")
+    view.add_symbols(ids["Core"], "core/c.cpp").add_symbols(ids["tool"], "tool/t.cpp")
+    result = structure(view, Limits())
+    (core,) = _facts(result, FactKind.LIBRARY)
+    assert core.attributes["symbol_source_paths"] == ("core/c.cpp",) and _symbol_gap(result) is None
+    dfd = assemble((result,), load_reference(Path(__file__).resolve().parents[1]), Limits())
+    files = {item.name: item.attributes["source_files"] for item in dfd.elements if item.kind is ElementKind.PROCESS}
+    assert files == {"app": ("core/c.cpp",), "tool": ("tool/t.cpp",)}
+
+
+def test_a_program_with_symbols_does_not_get_files_they_show_only_elsewhere() -> None:
+    view, ids = _two_programs()
+    view.add_symbols(ids["app"], "app/a.cpp", "both/s.cpp").add_symbols(ids["Core"], "both/s.cpp")
+    app, tool = (fact.attributes for fact in _facts(structure(view, Limits()), FactKind.PROCESS))
+    assert "both/s.cpp" in app["unit_source_paths"] and "none/n.cpp" in app["unit_source_paths"]
+    assert tool["sources_unknown"] is True
+    view.add_symbols(ids["tool"], "none/n.cpp")
+    _app, tool = (fact.attributes for fact in _facts(structure(view, Limits()), FactKind.PROCESS))
+    assert tool["source_paths"] == ("none/n.cpp",) and "both/s.cpp" not in tool.get("unit_source_paths", ())
+
+
+def test_a_listed_file_keeps_its_owner_whatever_the_symbols_say() -> None:
+    view, ids = _two_programs("app/a.cpp")
+    view.add(_msbuild("msbuild-1", tool=("app/a.cpp",))).add_symbols(ids["app"], "app/a.cpp")
+    app, tool = (fact.attributes for fact in _facts(structure(view, Limits()), FactKind.PROCESS))
+    assert tool["source_paths"] == ("app/a.cpp",) and app["source_paths"] == ()
+    assert not any(query[0] == "symbol_binaries" and query[1] for query in view.queries)
+
+
+@pytest.mark.parametrize(("state", "named"), [(None, "absent"), (InputState.DISABLED, "disabled")])
+def test_without_debug_symbols_the_files_stay_undecided_with_a_named_gap(state: InputState | None, named: str) -> None:
+    view, _ids = _two_programs()
+    if state is not None:
+        view.set_status(*SYMBOL_INPUT, state)
+    result = structure(view, Limits())
+    app = _facts(result, FactKind.PROCESS)[0].attributes
+    assert app["unit_source_paths"] == tuple(sorted(_FILES)) and "symbol_source_paths" not in app
+    code, reason = _symbol_gap(result) or ("", "")
+    assert code == GapCode.INPUT_UNAVAILABLE.value
+    assert reason.startswith(f"the debug symbol index is {named}; 4 compiled files")
+
+
+def test_a_binary_the_lane_does_not_know_leaves_the_file_undecided_and_an_object_file_does_not() -> None:
+    view, ids = _two_programs("app/a.cpp", "tool/t.cpp")
+    view.add_symbols(ids["app"], "app/a.cpp", "tool/t.cpp").add_symbols("asr:object_file:" + "1" * 64, "app/a.cpp")
+    view.add_symbols("asr:executable:" + "2" * 64, "tool/t.cpp")
+    result = structure(view, Limits())
+    assert _facts(result, FactKind.PROCESS)[0].attributes["source_paths"] == ("app/a.cpp",)
+    assert "1 in a binary that is no known program or library" in (_symbol_gap(result) or ("", ""))[1]
+
+
+def test_symbols_of_two_copies_of_one_program_name_one_program() -> None:
+    app = _binary("out/app.exe", "Core.dll", imports=("core!run",))
+    copy = _binary("out/app_stage1.exe", "Core.dll", imports=("core!run",))
+    view = FakeEvidenceView().add(*app, *copy, *_binary("out/Core.dll"))
+    view.add_captured_build(_capture("script_build", "scope-cpp", "app/a.cpp"))
+    view.add_symbols(app[0].entity_id, "app/a.cpp").add_symbols(copy[0].entity_id, "app/a.cpp")
+    (fact,) = _facts(structure(view, Limits()), FactKind.PROCESS)
+    assert fact.attributes["aliases"] == ("app_stage1",) and fact.attributes["source_paths"] == ("app/a.cpp",)

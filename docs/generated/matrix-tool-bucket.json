@@ -257,7 +257,7 @@
         {
           "job": "job_evidence_collection",
           "job_enabled": true,
-          "line": 1756,
+          "line": 1872,
           "source": "src/appsec_review/jobs/job_evidence_collection/job.py",
           "task": "binary_hardening.blint_scan"
         }
@@ -443,7 +443,7 @@
         {
           "job": "job_evidence_collection",
           "job_enabled": true,
-          "line": 1756,
+          "line": 1872,
           "source": "src/appsec_review/jobs/job_evidence_collection/job.py",
           "task": "configuration.checkov_scan"
         }
@@ -582,7 +582,7 @@
         {
           "job": "job_evidence_collection",
           "job_enabled": true,
-          "line": 1756,
+          "line": 1872,
           "source": "src/appsec_review/jobs/job_evidence_collection/job.py",
           "task": "source_sast.cppcheck_scan"
         }
@@ -647,41 +647,6 @@
         "values": []
       },
       "tool": "tool-cve-bin-tool"
-    },
-    {
-      "bucket": "scanner_observations",
-      "catalog_state": "enabled",
-      "gap": [
-        "T-147",
-        "T-157"
-      ],
-      "input_languages": {
-        "basis": "declared input compatibility, not rule coverage or observed execution",
-        "gaps": [
-          "T-157"
-        ],
-        "state": "gap",
-        "values": []
-      },
-      "input_support": [],
-      "jobs": {
-        "basis": "source-bound task adapter declarations",
-        "gaps": [
-          "T-147"
-        ],
-        "state": "gap",
-        "values": []
-      },
-      "launch_bindings": [],
-      "tasks": {
-        "basis": "source-bound task adapter declarations",
-        "gaps": [
-          "T-147"
-        ],
-        "state": "gap",
-        "values": []
-      },
-      "tool": "tool-esbmc"
     },
     {
       "bucket": "artifacts_and_binary",
@@ -824,7 +789,7 @@
         {
           "job": "job_evidence_collection",
           "job_enabled": true,
-          "line": 1756,
+          "line": 1872,
           "source": "src/appsec_review/jobs/job_evidence_collection/job.py",
           "task": "secrets.gitleaks_scan"
         }
@@ -879,7 +844,7 @@
         {
           "job": "job_evidence_collection",
           "job_enabled": true,
-          "line": 1756,
+          "line": 1872,
           "source": "src/appsec_review/jobs/job_evidence_collection/job.py",
           "task": "source_sast.gosec_scan"
         }
@@ -1013,7 +978,7 @@
         {
           "job": "job_evidence_collection",
           "job_enabled": true,
-          "line": 1756,
+          "line": 1872,
           "source": "src/appsec_review/jobs/job_evidence_collection/job.py",
           "task": "vulnerability_matching.grype_scan"
         }
@@ -1068,7 +1033,7 @@
         {
           "job": "job_evidence_collection",
           "job_enabled": true,
-          "line": 1756,
+          "line": 1872,
           "source": "src/appsec_review/jobs/job_evidence_collection/job.py",
           "task": "configuration.hadolint_scan"
         }
@@ -1154,41 +1119,6 @@
       "tool": "tool-joern"
     },
     {
-      "bucket": "scanner_observations",
-      "catalog_state": "enabled",
-      "gap": [
-        "T-147",
-        "T-157"
-      ],
-      "input_languages": {
-        "basis": "declared input compatibility, not rule coverage or observed execution",
-        "gaps": [
-          "T-157"
-        ],
-        "state": "gap",
-        "values": []
-      },
-      "input_support": [],
-      "jobs": {
-        "basis": "source-bound task adapter declarations",
-        "gaps": [
-          "T-147"
-        ],
-        "state": "gap",
-        "values": []
-      },
-      "launch_bindings": [],
-      "tasks": {
-        "basis": "source-bound task adapter declarations",
-        "gaps": [
-          "T-147"
-        ],
-        "state": "gap",
-        "values": []
-      },
-      "tool": "tool-klee"
-    },
-    {
       "bucket": "review_products",
       "catalog_state": "enabled",
       "gap": [
@@ -1267,7 +1197,7 @@
         {
           "job": "job_evidence_collection",
           "job_enabled": true,
-          "line": 1756,
+          "line": 1872,
           "source": "src/appsec_review/jobs/job_evidence_collection/job.py",
           "task": "source_sast.mobsfscan_scan"
         }
@@ -1316,41 +1246,6 @@
         "values": []
       },
       "tool": "tool-native-cpp"
-    },
-    {
-      "bucket": "build_and_deployment",
-      "catalog_state": "enabled",
-      "gap": [
-        "T-147",
-        "T-157"
-      ],
-      "input_languages": {
-        "basis": "declared input compatibility, not rule coverage or observed execution",
-        "gaps": [
-          "T-157"
-        ],
-        "state": "gap",
-        "values": []
-      },
-      "input_support": [],
-      "jobs": {
-        "basis": "source-bound task adapter declarations",
-        "gaps": [
-          "T-147"
-        ],
-        "state": "gap",
-        "values": []
-      },
-      "launch_bindings": [],
-      "tasks": {
-        "basis": "source-bound task adapter declarations",
-        "gaps": [
-          "T-147"
-        ],
-        "state": "gap",
-        "values": []
-      },
-      "tool": "tool-native-cpp-packages"
     },
     {
       "bucket": "scanner_observations",
@@ -1403,7 +1298,7 @@
         {
           "job": "job_evidence_collection",
           "job_enabled": true,
-          "line": 1756,
+          "line": 1872,
           "source": "src/appsec_review/jobs/job_evidence_collection/job.py",
           "task": "source_sast.opengrep_scan"
         }
@@ -1470,7 +1365,7 @@
         {
           "job": "job_evidence_collection",
           "job_enabled": true,
-          "line": 1756,
+          "line": 1872,
           "source": "src/appsec_review/jobs/job_evidence_collection/job.py",
           "task": "vulnerability_matching.osv_scanner_scan"
         }
@@ -1525,7 +1420,7 @@
         {
           "job": "job_evidence_collection",
           "job_enabled": true,
-          "line": 1756,
+          "line": 1872,
           "source": "src/appsec_review/jobs/job_evidence_collection/job.py",
           "task": "source_sast.phpcs_scan"
         }
@@ -1580,7 +1475,7 @@
         {
           "job": "job_evidence_collection",
           "job_enabled": true,
-          "line": 1756,
+          "line": 1872,
           "source": "src/appsec_review/jobs/job_evidence_collection/job.py",
           "task": "source_sast.phpstan_scan"
         }
@@ -1635,7 +1530,7 @@
         {
           "job": "job_evidence_collection",
           "job_enabled": true,
-          "line": 1756,
+          "line": 1872,
           "source": "src/appsec_review/jobs/job_evidence_collection/job.py",
           "task": "source_sast.pmd_scan"
         }
@@ -1690,7 +1585,7 @@
         {
           "job": "job_evidence_collection",
           "job_enabled": true,
-          "line": 1756,
+          "line": 1872,
           "source": "src/appsec_review/jobs/job_evidence_collection/job.py",
           "task": "source_sast.psalm_scan"
         }
@@ -1819,7 +1714,7 @@
         {
           "job": "job_evidence_collection",
           "job_enabled": true,
-          "line": 1756,
+          "line": 1872,
           "source": "src/appsec_review/jobs/job_evidence_collection/job.py",
           "task": "source_sast.semgrep_scan"
         }
@@ -1880,7 +1775,7 @@
         {
           "job": "job_evidence_collection",
           "job_enabled": true,
-          "line": 1756,
+          "line": 1872,
           "source": "src/appsec_review/jobs/job_evidence_collection/job.py",
           "task": "source_sast.shellcheck_scan"
         }
@@ -1955,7 +1850,7 @@
         {
           "job": "job_evidence_collection",
           "job_enabled": true,
-          "line": 1756,
+          "line": 1872,
           "source": "src/appsec_review/jobs/job_evidence_collection/job.py",
           "task": "source_sast.spotbugs_scan"
         }
@@ -2159,7 +2054,7 @@
         {
           "job": "job_evidence_collection",
           "job_enabled": true,
-          "line": 1756,
+          "line": 1872,
           "source": "src/appsec_review/jobs/job_evidence_collection/job.py",
           "task": "software_inventory.syft_scan"
         }
@@ -2249,7 +2144,7 @@
         {
           "job": "job_evidence_collection",
           "job_enabled": true,
-          "line": 1756,
+          "line": 1872,
           "source": "src/appsec_review/jobs/job_evidence_collection/job.py",
           "task": "configuration.trivy_scan"
         }
@@ -2324,7 +2219,7 @@
         {
           "job": "job_evidence_collection",
           "job_enabled": true,
-          "line": 1756,
+          "line": 1872,
           "source": "src/appsec_review/jobs/job_evidence_collection/job.py",
           "task": "configuration.zizmor_scan"
         }

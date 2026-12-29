@@ -4,7 +4,8 @@ APPSEC_REVIEW_MODEL_RECORDING selects what happens to the model calls of a job u
 
 - empty: nothing is recorded or reused.
 - `reuse`: every answer is recorded, and a request that is exactly identical to one of an earlier
-  attempt of the same run, job and unit gets that answer instead of a provider call. Files hold the
+  attempt of the same run, job and unit gets that answer instead of a provider call. Units that take
+  work from a common queue may use each other's answers (`share_answers_with`). Files hold the
   answer and the request's hash: <run>/data/inference-recordings/<job>/<2 hex>/<key>.<ordinal>.json.
 - `renew`: like `reuse`, but no answer of an earlier attempt is used, now or by any later attempt.
 - `record`: like `reuse`, but each file also holds the full request, directly in the job folder,
@@ -22,6 +23,10 @@ A refusal, a timeout, a provider failure, an answer over a limit (`answer_reject
 redaction changed, a damaged file, another run ID and a request whose rendered text differs always go
 to the provider.
 
+The key covers the whole request; only its `cell_id` may be replaced by the caller, with
+`recorded(..., cell=...)`, when that also gives the place of the request among others. The rendered
+text is compared on its own as well. So a request must not carry a path or an ID of its own attempt.
+
 Outside `replay` recording never fails a model call: a fault is logged and counted, and the call goes
 on. The one exception is a `renew` that cannot be written down, which stops the unit before it calls.
 
@@ -38,7 +43,7 @@ usage. Failed replay requests belong to the replaying run, not the immutable sou
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass, field
@@ -62,10 +67,8 @@ from .errors import (
     SCHEMA_FAILURE_CLASSES, CopilotRoutingError, ExecutionContractError, ExecutionLimit, FailureCategory, ModelCancelled,
     ModelOutputError, ModelTimeout, PromptLimitExceeded, ProviderError, failure_category,
 )
-from .cyber_filter import _ACTIVE_DISPATCH, is_json_embedded_cyber_refusal
-from .request import (
-    FixedTextRequest, Infer, ModelRequest, ModelResult, ReviewModelRequest, plan_wire, review_user_text,
-)
+from .cyber_filter import _ACTIVE_DISPATCH, is_json_embedded_cyber_refusal, render_wire_prompts
+from .request import Infer, ModelRequest, ModelResult, ReviewModelRequest
 from .usage import Usage, token_count
 
 MODE_ENVIRONMENT = "APPSEC_REVIEW_MODEL_RECORDING"
@@ -144,6 +147,7 @@ class _Scope:
     attempt_id: str
     unit_id: str
     events: Callable[..., None] | None
+    peers: frozenset[str] = frozenset()
     counts: Counter = field(default_factory=Counter)
     replay_root: Path | None = None
     origins: dict[Path, str | None] = field(default_factory=dict)
@@ -224,6 +228,17 @@ def _current() -> _Scope | None:
         with _lock:
             scope = _active[0] if len(_active) == 1 else None
     return scope
+
+
+def share_answers_with(unit_ids: Iterable[str]) -> None:
+    """The current unit may also use answers that these units of its own job recorded.
+
+    For units that take work from a common queue: which of them asks a question is chance, so a
+    restarted attempt would otherwise find only the answers of the unit that happens to lead again.
+    """
+    scope = _scope.get()
+    if scope is not None:
+        scope.peers = frozenset(unit_ids)
 
 
 def answer_rejected(reason: str = "invalid") -> None:
@@ -368,11 +383,14 @@ def _encoded(value: Any, *, ordered: bool = False) -> bytes:
     return raw
 
 
-def _identified(request: ModelRequest | ReviewModelRequest,
-                literals: tuple[tuple[str, str], ...]) -> tuple[str, dict[str, Any]]:
-    if type(request) not in (ModelRequest, FixedTextRequest, ReviewModelRequest):
+def _identified(request: ModelRequest | ReviewModelRequest, literals: tuple[tuple[str, str], ...],
+                cell: str | None = None) -> tuple[str, dict[str, Any]]:
+    if type(request) not in (ModelRequest, ReviewModelRequest):
         raise ExecutionContractError("unsupported model recording request")
-    masked = {"type": type(request).__name__, **_masked(asdict(request), literals)}
+    content = asdict(request)
+    if cell is not None and isinstance(request, ReviewModelRequest):
+        content["cell_id"] = cell
+    masked = {"type": type(request).__name__, **_masked(content, literals)}
     return hashlib.sha256(_encoded(masked)).hexdigest(), masked
 
 
@@ -382,17 +400,23 @@ def _redacted(masked: dict[str, Any]) -> dict[str, Any]:
     return redacted
 
 
-def request_key(request: ModelRequest | ReviewModelRequest,
-                literals: tuple[tuple[str, str], ...] = ()) -> tuple[str, dict[str, Any]]:
-    key, masked = _identified(request, literals)
+def request_key(request: ModelRequest | ReviewModelRequest, literals: tuple[tuple[str, str], ...] = (),
+                cell: str | None = None) -> tuple[str, dict[str, Any]]:
+    key, masked = _identified(request, literals, cell)
     return key, _redacted(masked)
 
 
 def _wire_sha256(request: ModelRequest | ReviewModelRequest) -> str | None:
     """The text the provider gets. The code that renders it may change between two attempts."""
+    from .untrusted_boundary import sanitize_transport_request
+    from .wire_codec import encode_request_for_wire
+
     try:
-        text = (review_user_text(request) if isinstance(request, ReviewModelRequest)
-                else "\0".join(part or "" for part in plan_wire(request)))
+        # The steps of the providers, in their order: only the Copilot provider compacts a request first.
+        if request.provider not in ("anthropic-api", "claude-cli"):
+            request, _ = encode_request_for_wire(request)
+        request, _ = sanitize_transport_request(request)
+        text = "\0".join(part or "" for part in render_wire_prompts(request))
     except Exception:
         return None
     return hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
@@ -459,15 +483,23 @@ def _sync_directory(path: Path) -> None:
         os.close(descriptor)
 
 
+def _private_opener(path: str, flags: int) -> int:
+    return os.open(path, flags, 0o600)
+
+
 def _publish_bytes(path: Path, raw: bytes, *, replace: bool = False) -> None:
-    """Publish complete bytes, by default with a no-replace link; never expose a partial file."""
-    if not path.parent.is_dir():
-        path.parent.mkdir(parents=True, exist_ok=True)
-        _sync_directory(path.parent.parent)
+    """Publish complete bytes, by default with a no-replace link; never expose a partial file.
+
+    Answers quote target source, so only the owner may read the files and the new folders.
+    """
+    missing = [folder for folder in (path.parent, *path.parent.parents) if not folder.is_dir()]
+    for folder in reversed(missing):
+        folder.mkdir(mode=0o700, exist_ok=True)
+        _sync_directory(folder.parent)
     staging = path.with_name(f".{path.name}.{uuid4().hex}.pending")
     created = False
     try:
-        with staging.open("xb") as handle:
+        with open(staging, "xb", opener=_private_opener) as handle:
             created = True
             handle.write(raw)
             handle.flush()
@@ -654,8 +686,10 @@ def _usable(scope: _Scope, store: _Store, shard: _Shard, path: Path, key: str,
         return None
     if not _seal_holds(document):
         raise ExecutionContractError("model recording was changed after publication")
-    if (document["run_id"], document["job_id"], document["unit_id"], document["key"], document["sequence"],
-            document["origin"]) != (scope.run_id, scope.job_id, scope.unit_id, key, sequence, store.origin):
+    if (document["run_id"], document["job_id"], document["key"], document["sequence"],
+            document["origin"]) != (scope.run_id, scope.job_id, key, sequence, store.origin):
+        return None
+    if document["unit_id"] != scope.unit_id and document["unit_id"] not in scope.peers:
         return None
     if (_attempt_number(document["attempt_id"]) < store.first_attempt or path in shard.rejected
             or document["redacted"]):
@@ -1073,8 +1107,12 @@ def _as_replay(result: ModelResult) -> ModelResult:
     )
 
 
-def recorded(infer: Infer) -> Infer:
-    """Wrap a provider call. Outside `replay` no recording fault reaches the caller."""
+def recorded(infer: Infer, *, cell: str | None = None, conversation: str | None = None) -> Infer:
+    """Wrap a provider call. Outside `replay` no recording fault reaches the caller.
+
+    A caller whose `cell_id` also numbers retries or the place of a request in its batch names the
+    `cell` for the key and the `conversation` that a repair belongs to; both default to `cell_id`.
+    """
     def wrapper(request: ModelRequest | ReviewModelRequest, *, timeout_seconds: int) -> ModelResult:
         _answer.last = None
         mode = os.environ.get(MODE_ENVIRONMENT, "")
@@ -1086,7 +1124,7 @@ def recorded(infer: Infer) -> Infer:
         if mode == "replay":
             if scope is None:
                 raise ExecutionContractError("a model call outside a job unit cannot be replayed")
-            key, masked = request_key(request, scope.literals)
+            key, masked = request_key(request, scope.literals, cell)
             path, sequence, origin = _admit(scope, key)
             return _replay(scope, path, key, sequence, origin, masked)
         if scope is None:
@@ -1094,10 +1132,10 @@ def recorded(infer: Infer) -> Infer:
             return infer(request, timeout_seconds=timeout_seconds)
         name, after, store, earlier = "", None, None, None
         try:
-            name = _conversation(request)
+            name = f"cell:{conversation}" if conversation else _conversation(request)
             after = _next_step(scope, name, request)
             store = _store(scope)
-            key, masked = _identified(request, scope.literals)
+            key, masked = _identified(request, scope.literals, cell)
             wire = _wire_sha256(request)
             earlier = _earlier_outcome(scope, store, key, wire, after)
             if earlier is None:

@@ -4,7 +4,7 @@ kind: "architecture"
 subsystem: "reporting and metrics"
 status: "current"
 jobs: ["job_inference_security_review"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # Telemetry and derived metrics
 
@@ -62,7 +62,7 @@ do not authorize recovery, mark work complete, or replace accepted outputs or in
 Lifecycle families are:
 
 - `RUN_*`, `GRAPH_*`, `JOB_*`, `STEP_*`, and `TASK_*` start and terminal events, including duration,
-  reuse, `REVALIDATED` (dispatch-time equivalent-upstream reuse), disposition, and
+  reuse, disposition, and
   `COMPLETED_WITH_GAPS` where applicable.
 - `TOOL_INVOCATION_STARTED/COMPLETED` for scanners and external tools, with immutable tool identity,
   retry, duration, result/gap counts, truncation, disposition, and error class.
@@ -74,15 +74,14 @@ Lifecycle families are:
   with
   provider/model/reasoning identities, guidance and request hashes, token/cache counts, duration,
   retry, status, and error class.
-  Registered model settings alone do not prove a call: project-build image repair retains a
-  dormant helper but the current job units do not invoke it. See
+  Registered model settings alone do not prove a call: project-build image repair runs only after a
+  failed first build of an isolated native unit. See
   [worker dispatch](worker-prompt-contracts.md#dispatch-inventory).
 - `MODEL_CYBER_FILTER_REJECTED` when any model provider rejects a dispatch under cybersecurity or
   content-policy filtering (`content_filter`, `policy_blocked`, or safety `refusal`). The central
   event carries only bounded identities, status/request IDs, byte counts, hashes, and relative paths
   under `runs/<run-id>/data/logs/cyber-filter-rejections/` (`index.jsonl`, `events/<id>.json`,
-  `events/<id>.prompt.txt`, and optional `events/<id>.system.txt`, which also holds a request's
-  [fixed text](bounded-worker-execution.md#fixed-text-in-the-system-part-of-a-request)), where the exact wire prompt(s)
+  `events/<id>.prompt.txt`, and optional `events/<id>.system.txt`), where the exact wire prompt(s)
   and scrubbed upstream diagnostic metadata are retained with private run permissions for vendor
   escalation and prompt remediation.
 - `MODEL_REFUSAL_FALLBACK`, once for each refused request that went to the
@@ -109,8 +108,9 @@ Lifecycle families are:
 
 ## Interchange instrumentation
 
-The [interchange upgrade](job-interchange.md) adds `HANDOFF_VALIDATED` and `HANDOFF_REJECTED`
-alongside `HANDOFF_ACCEPTED`. Each event binds `handoff_reference`
+`HANDOFF_ACCEPTED`, `HANDOFF_VALIDATED` and `HANDOFF_REJECTED` come from the handoff files that jobs wrote
+before the [current interchange](job-interchange.md). The metrics still read them for older runs, but no job
+writes them any more, so a new run has no `handoffs` counts. Each event binds `handoff_reference`
 (`path`, `sha256`, `size_bytes`), `duration_ms`, `execution_status`, `admission_status`,
 `coverage_disposition`, `unit_count`, `gap_count`, and `retry_required`.
 A rejection may use a null handoff reference only when a safe diagnostic publication is unavailable.
@@ -180,6 +180,8 @@ one completion and at most one progress record per progress interval.
 | `voluntary_context_switches`, `involuntary_context_switches` | `getrusage(RUSAGE_THREAD)` `ru_nvcsw`/`ru_nivcsw` | thread |
 | `block_input_ops`, `block_output_ops` | `ru_inblock`/`ru_oublock` | thread |
 | `major_page_faults` | `ru_majflt` | thread |
+| `process_peak_memory_bytes` | `/proc/self/status` `VmHWM` | process, since it started |
+| `process_anonymous_bytes` | `/proc/self/status` `RssAnon` | process, at the end of the span |
 
 `measurement_scope` remains `process_inclusive_not_additive` and `measurement_source` is
 `os.times/proc-self-io/getrusage-thread/thread_time`. `rusage_scope` is `"thread"`, or null with
@@ -192,6 +194,29 @@ is null with a reason, never zero. Process-inclusive values include concurrent t
 be added across overlapping spans. Thread-scoped values exclude work the span hands to other
 threads or child processes, so they are not additive with process-inclusive values. Voluntary
 context switches and thread off-CPU time are the cheap, always-on blocked-time signal.
+
+### Memory and worker counts
+
+`process_peak_memory_bytes` is the highest memory the step's process has held so far, not what one span
+added: compare it between spans of one process. It includes files mapped into memory;
+`process_anonymous_bytes` does not. A forked child can start with its parent's pages counted.
+
+Two more records hold what is needed to size worker pools
+([job tuning](../operations/job-tuning.md#pools-for-tools-sqlite-files-and-containers)):
+
+| Event | Content |
+| --- | --- |
+| `MEMORY_PEAK_MEASURED` | The peaks of one tool container: `anonymous_bytes` (what the program holds), `file_cache_bytes`, both together in `memory_peak_bytes`, and `limit_bytes` and `samples`. |
+| `WORKERS_CHOSEN` | A pool's worker count, the limit that decided it, the reason, and the processors and memory that were read. |
+
+File cache is given back when memory runs short, so size a tool from `anonymous_bytes`. The container is
+sampled every 0.25 to 5 seconds, so a shorter peak is missed. No `MEMORY_PEAK_MEASURED` record means "not
+measured", never zero; Windows containers have none. No `WORKERS_CHOSEN` record means the pool had fewer items
+than workers allowed. The pools `shard-readers`, `node-records`, `edge-records` and `edge-groups` always have
+a record, and `tagging-shard-readers` has one when there are at least two shards to read: when the step does the
+work in one process without asking for more, `limited_by` is `caller` and `reason` says why. The first four have
+a second one when the step itself does an item that needs more memory than one process may use.
+`scripts/collect-step-resources.py` puts all of this in one row per step.
 
 ### Sampling configuration
 
@@ -265,8 +290,12 @@ progress records for one span are distinguished by `progress_sequence`, not dedu
 
 Sampler exceptions are swallowed and counted in `sampler_errors`, never raised into the job; the
 registry is reset in forked children, and the thread exits when no span is registered.
-`EventLog.write` serializes appends with a process-local lock so sampler and job-thread records
-cannot interleave.
+Threads that write to the same `EventLog` or `PipelineLog` file at the same time share one append, so
+sampler and job-thread records cannot interleave. One of the waiting threads writes all queued records in
+one piece, under one acquisition of the central log's file lock; the others sleep until their own record is
+written or has failed. A record that cannot be written fails only the thread that wrote it. The reason is
+the interpreter lock: every system call gives it up, and in a process with busy threads winning it back
+takes milliseconds, so one lock and several file operations per record limit the whole process.
 
 ### Phases, counters and expected totals
 
@@ -291,6 +320,17 @@ phase inside it, so phase times are not additive. The initial vocabulary is:
 | `storage.fsync` | `timed_fsync` storage fsyncs |
 | `storage.copy` | storage copy paths that also count `copy_bytes` |
 | `build.output_classify` | language-build output classification and cataloguing in `unit.execute` |
+| `graph.read_shards` | code graph publish: reading the syntax, semantic and CodeQL shards |
+| `graph.synthesize` | building the Alternate CPG; contains the next five phases and the lazy parse of syntax files |
+| `graph.syntax`, `graph.semantic` | adding the syntax records, and the semantic records of clangd, SVF and CodeQL |
+| `graph.contradictions` | marking the call edges and call sites that a cross-check disputes |
+| `graph.call_links` | linking SARIF, routes and the remaining calls, and sorting nodes and edges |
+| `graph.path_search` | the precomputed inter-procedural paths |
+| `graph.fingerprint` | the Alternate CPG index fingerprint |
+| `graph.node_records`, `graph.edge_records`, `graph.path_records` | the published JSONL files and their index records |
+| `graph.edge_groups` | the packed relation groups of the Alternate CPG shard |
+| `graph.sink_facts` | writing a `sink_site` fact for each sink of the Alternate CPG that has none |
+| `graph.manifest`, `graph.verify_shards`, `graph.scorecard` | the published manifest, the check of its shards, and the quality scorecard |
 
 The closed `work` counter vocabulary adds `receipts_processed`, `artifacts_processed`,
 `shards_built`, `shards_reused`, `entities_written`, `relations_written`, `invocations_scanned` and
@@ -359,7 +399,8 @@ in-flight request is not zero work or completed coverage. Input-index retrieval,
 source/citation resolution, and model-requested expansion are separate counters; worker metrics carried into independent review
 are read once from the final report, not summed again from intermediate worker events.
 `OWASP_MODEL_REUSED` records verified reuse with no new dispatch, and
-`OWASP_RETRIEVAL_COMPLETED` distinguishes succeeded, denied, failed and budget-skipped requests.
+`OWASP_RETRIEVAL_COMPLETED` distinguishes succeeded, denied, failed and budget-skipped requests. A failed one
+also records what was asked for (`requested`) and the error text (`failure`), both redacted and at most 300 characters.
 
 The additive `review_flow` section retains control-evidence projection and package/lane publication
 milestones, manifest pins, and the latest cell disposition per attempt/cell. Cell metrics distinguish
@@ -533,7 +574,8 @@ and the [dossier input inventory](dossier-data-inventory.md).
 `RETRIEVAL_QUERY` and `RETRIEVAL_SUBOP_COMPLETED` records, in the name of the calling job. A worker
 holds these two kinds and appends them together, under one acquisition of the log's file lock: once
 the oldest is a second old and the worker is between lookups, before any other record it writes, and
-when it exits. Every other record, and every record of an ordinary process, is written at once.
+when it exits. Every other record, and every record of an ordinary process, is written at once: the thread
+that writes it returns when it is in the file.
 
 - `sequence` and `event_id` are given when the record is written. `timestamp` is when the lookup
   ended, so it can be earlier than that of the record before it, by about a second plus the length of the

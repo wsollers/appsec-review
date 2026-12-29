@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "images and deployment"
 status: "current"
 jobs: ["job_inference_security_review"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # Native WSL Docker: migration lessons
 
@@ -177,9 +177,15 @@ that writes and verifies all four systemd slice units (`--check` inspects withou
 host) so host slice ceilings always exceed container limits. The daemon default cgroup parent
 routes tool containers into the actions slice; service drop-ins put Docker/containerd in the engine
 slice. Compose explicitly routes its five services into the services slice, with individual
-CPU/RAM/PID ceilings: code location 12 / 14 GiB / 3072, PostgreSQL 1 / 1 GiB / 1024, result cache
+CPU/RAM/PID ceilings: code location 12 / 14 GiB / 12288, PostgreSQL 1 / 1 GiB / 1024, result cache
 0.5 / 512 MiB / 256, webserver and daemon each 0.5 / 1 GiB / 512. Container memory-plus-swap equals
-memory.
+memory. The RAM ceilings are per-host settings; see
+[native WSL review-host limits](../../deploy/dagster/README.md#native-wsl-review-host-limits).
+
+A host that also runs Windows containers needs two more things: a
+[limit on the WSL disk cache](../../deploy/dagster/README.md#wsl-disk-cache-limit), and the Windows Docker engine
+with its keepalive task, which
+[`setup-windows-docker-context.ps1`](../../scripts/README.md#one-platform-only) installs.
 
 Approval and declared settings are not proof of enforcement. Before launch, inspect effective
 `cpu.max`, `memory.max`, `memory.swap.max`, `pids.max` and actual daemon/service/task membership.
@@ -212,8 +218,8 @@ the application image. Select `copilot-prod` explicitly: this deployment's `.env
 A deployment-only commit and a retained image have different provenance. Record the final
 deployment/source SHA, implementation SHA and immutable image ID separately. Prove the installed
 application/configuration/guidance bytes match the required implementation instead of claiming
-an old image was built from a new deployment commit. Packaged implementation changes still
-require a rebuild. Complete commits before freezing source/target/configuration identities.
+an old image was built from a new deployment commit. Application code is mounted, so a code change needs
+`lifecycle.py reload`, not a rebuild. Complete commits before freezing source/target/configuration identities.
 
 ## Launch once, stop safely, observe without writing
 

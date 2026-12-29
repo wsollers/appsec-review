@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "reporting and metrics"
 status: "current"
 jobs: ["job_final_report_publication"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 
 # job_final_report_publication — Visual Architecture & Dataflow Dossier
@@ -21,7 +21,7 @@ last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 | **Steps / Tasks** | 3 steps / 5 tasks (max workers: `1`) |
 | **Accepted Inputs** | 1 artifacts (1 required, 0 optional) from 1 upstream producer(s) |
 | **Published Datasets** | 3 datasets (0 indexed, 3 artifact-only) |
-| **Downstream Consumers** | 0 job(s) consume sealed `current/out/` artifacts |
+| **Downstream Consumers** | 1 job(s) consume sealed `current/out/` artifacts |
 | **Retrieval Indexes / MCP** | None / `coverage`, `query_dataset_inventory` |
 | **Bound Tools** | Container: None · Internal: None |
 | **Model / Guidance** | None (deterministic / non-LLM) |
@@ -64,8 +64,8 @@ flowchart LR
     ENGINE --> SEAL
   end
 
-  subgraph DOWN["Terminal Output Surface"]
-    DN0["Run Store / Operator Deliverables<br/>(no downstream DAG consumer)"]:::seal
+  subgraph DOWN["Downstream Consumers"]
+    DN0["job_results_repository_push<br/>3 artifact(s)"]:::down
   end
   UP0 --> ENGINE
   SEAL --> DN0
@@ -149,10 +149,12 @@ flowchart LR
 2. Verify its document and all certified bindings against the gate/review schemas. Retain gate
    artifact/document references, review status, package counts and binding count.
 3. Fail on missing or changed accepted material; do not discover substitute attachments.
+4. Estimate the cost of the model calls logged so far, once, so that every later unit shows the same
+   figures. This is the only report content the gate doesn't bind.
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W0 | `load.accepted_gate` | **SEAL** | `1` / `application` | _none (entry)_ | In-process / undeclared (`T-147`) · [`job.py#L736`](../../../src/appsec_review/jobs/job_final_report_publication/job.py#L736) |
+| W0 | `load.accepted_gate` | **SEAL** | `1` / `application` | _none (entry)_ | In-process / undeclared (`T-147`) · [`job.py#L749`](../../../src/appsec_review/jobs/job_final_report_publication/job.py#L749) |
 
 ### Step 2: `report` (3 tasks)
 
@@ -170,7 +172,17 @@ flowchart LR
    Require repeat rendering to produce identical text.
 4. In `report.render_pdf`, render the executive LaTeX source with gate-bound dossiers and, when
    configured, invoke the pinned PDF tool. Unknown metrics remain N/A in the source; the receipt
-   distinguishes rendered, disabled and failed outcomes.
+   distinguishes rendered, disabled and failed outcomes. How many PDFs are rendered at once follows the
+   host's memory and processors.
+
+When the host's exclusions file has [risk exceptions](../../operations/risk-exceptions.md), the findings they name are left
+out of every format, SARIF and the issue trackers, and the counts are those of what is left. The job then
+also writes `risk-exceptions.json` and `risk-exceptions.md`, which list what was left out and why. The gate
+document itself stays complete.
+
+When the gate bound them, the reports show the [Lean results](../../operations/job_lean_finding_verification.md) and the
+[judgment from the source code alone](../../operations/final-report.md#judgment-from-the-source-code-alone). Neither
+changes a state, score or bucket.
 
 Executive HTML/PDF use the [technical report presentation](../../operations/final-report.md#the-executive-pdf):
 compact summary, technical finding narratives, per-finding attack-path evidence/unknowns, separate
@@ -246,9 +258,9 @@ See [private format custody](../../operations/dossier-publication.md#private-for
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W1 | `report.assemble` | **DET** | `1` / `application` | `load.accepted_gate` | In-process / undeclared (`T-147`) · [`job.py#L750`](../../../src/appsec_review/jobs/job_final_report_publication/job.py#L750) |
-| W2 | `report.render` | **DET** | `1` / `application` | `load.accepted_gate`, `report.assemble` | In-process / undeclared (`T-147`) · [`job.py#L810`](../../../src/appsec_review/jobs/job_final_report_publication/job.py#L810) |
-| W2 | `report.render_pdf` | **DET** | `1` / `application` | `load.accepted_gate`, `report.assemble` | In-process / undeclared (`T-147`) · [`job.py#L923`](../../../src/appsec_review/jobs/job_final_report_publication/job.py#L923) |
+| W1 | `report.assemble` | **DET** | `1` / `application` | `load.accepted_gate` | In-process / undeclared (`T-147`) · [`job.py#L764`](../../../src/appsec_review/jobs/job_final_report_publication/job.py#L764) |
+| W2 | `report.render` | **DET** | `1` / `application` | `load.accepted_gate`, `report.assemble` | In-process / undeclared (`T-147`) · [`job.py#L827`](../../../src/appsec_review/jobs/job_final_report_publication/job.py#L827) |
+| W2 | `report.render_pdf` | **DET** | `1` / `application` | `load.accepted_gate`, `report.assemble` | In-process / undeclared (`T-147`) · [`job.py#L946`](../../../src/appsec_review/jobs/job_final_report_publication/job.py#L946) |
 
 ### Step 3: `acceptance` (1 task)
 
@@ -264,7 +276,7 @@ See [private format custody](../../operations/dossier-publication.md#private-for
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W3 | `acceptance.publish_handoff` | **SEAL** | `1` / `application` | `load.accepted_gate`, `report.assemble`, `report.render`, `report.render_pdf` | In-process / undeclared (`T-147`) · [`job.py#L1038`](../../../src/appsec_review/jobs/job_final_report_publication/job.py#L1038) |
+| W3 | `acceptance.publish_handoff` | **SEAL** | `1` / `application` | `load.accepted_gate`, `report.assemble`, `report.render`, `report.render_pdf` | In-process / undeclared (`T-147`) · [`job.py#L1066`](../../../src/appsec_review/jobs/job_final_report_publication/job.py#L1066) |
 
 ---
 
@@ -298,7 +310,7 @@ See [private format custody](../../operations/dossier-publication.md#private-for
 | `markdown_gap_ids` | `16` |
 | `max_pdf_bytes` | `67108864` |
 | `render_pdf` | `true` |
-| `render_timeout_seconds` | `600` |
+| `render_timeout_seconds` | `long_tool` |
 
 ### Epistemic Gaps & Fail Gates
 
