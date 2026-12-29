@@ -583,13 +583,13 @@ class _Assessment:
                 open_space(name, origin)
 
         def read_template(scope: str, lines: Lines, origin: Place) -> None:
+            if scope and scope not in inside:       # this code can use what the classes around it have
+                inside.add(scope)                   # also if these lines were read for another scope
+                for name in by_general.get(scope, ()):
+                    enter(name, origin)
             if lines not in read:
                 read.add(lines)
                 open_file(lines[0], origin)
-                if scope and scope not in inside:       # this code can use what the classes around it have
-                    inside.add(scope)
-                    for name in by_general.get(scope, ()):
-                        enter(name, origin)
                 path, first, last = lines
                 # If nobody can read all names in the file, the program can call anything, see `Damage.unread`.
                 for text in filter(None, map(source_text, self.source.texts(path))):

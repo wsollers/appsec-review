@@ -50806,7 +50806,7 @@
     "src/appsec_review/reachability/__main__.py": "01be401beea28fffc1eb0df2b11e82df80db472cb17759110f1ebb2cc2614985",
     "src/appsec_review/reachability/binary_index.py": "60a674918c96c37375e636cc43fffb44f8283a164a62c45f68ba2c07d6408c19",
     "src/appsec_review/reachability/cuts.py": "5d1d1aa468ed39dd270296bfff1f8456430e4425eb83075e05e04d6e763c73dd",
-    "src/appsec_review/reachability/damage.py": "2e81d9511f56b8046a54d1e2055d4eaccdb5206012f74e48c38e9deb41b319ce",
+    "src/appsec_review/reachability/damage.py": "2d8bca289c93823ceec61afe85325d4115d755bd56c6393880d748468e524d9f",
     "src/appsec_review/reachability/declared.py": "2ef6c2680ff8bd3837a56fd184e7ffc9a2198d8bb3e45bfb166ca70a39242ce7",
     "src/appsec_review/reachability/evidence.py": "5ba33ec4673af9f47c2d1b59b4405a216cdb2bc287d3f93f07f5bb5093a37ffc",
     "src/appsec_review/reachability/export.py": "d0621a244affb973e1db5a9c582191e1e141aac05ae7ed4c6fd8bd43ae0deeb4",
