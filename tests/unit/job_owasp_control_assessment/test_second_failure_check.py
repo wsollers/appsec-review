@@ -1,0 +1,212 @@
+"""A failed control is verified only when a second verifier on another model confirms it too, asked without any answer."""
+from __future__ import annotations
+
+from copy import deepcopy
+import json
+from pathlib import Path
+
+import pytest
+
+from appsec_review.config.loader import load_config
+from appsec_review.config.owasp import parse_settings
+from appsec_review.indexing.products import _control_assessment
+from appsec_review.inference import ModelResult
+from appsec_review.owasp_workbench import failure_check
+from appsec_review.owasp_workbench.engine import agreed_failures
+from tests.unit.job_owasp_control_assessment.test_audit_assessment import PROFILE, REVIEWER
+from tests.unit.job_owasp_control_assessment.test_disputed_leads import judged
+from tests.unit.job_owasp_control_assessment.support import ScriptedAssessment, execute
+from tests.unit.job_owasp_control_assessment.test_repeats import one_store_in_two_components
+from tests.unit.job_owasp_control_assessment.test_reviewer_independence import answer, case, run  # noqa: F401
+
+JOB = "job_owasp_control_assessment"
+CHECKER = {**PROFILE, "model": "claude-checker"}
+FAILED = ["not_satisfied"] * 4
+
+
+def asked(request):
+    return [item["obligation_id"] for package in request.task_input["packages"] for item in package["proof_obligations"]]
+
+
+def checked(case, tmp_path, third=None, *, assessor=FAILED, reviewer=FAILED, **changes):  # noqa: F811
+    """The batch result and the requests that the second verifier got."""
+    calls = []
+    first_two = judged(case, {"control_assessor": assessor, "independent_reviewer": reviewer})
+    second = third if callable(third) else judged(case, {"independent_reviewer": third or FAILED})
+
+    def infer(request, **options):
+        if request.model != CHECKER["model"]:
+            return first_two(request, **options)
+        calls.append(request)
+        return second(request, **options)
+
+    return run(case, tmp_path, infer, **{"failure_profile": CHECKER, **changes}), calls
+
+
+def supported(case):  # noqa: F811
+    return [item["obligation_id"] for item in case[1]["proof_obligations"] if item["supported"]]
+
+
+def test_a_failure_that_all_agree_on_stays_verified_and_says_who_answered(case, tmp_path):  # noqa: F811
+    result, calls = checked(case, tmp_path)
+    row, = result["results"]
+    assert row["verification_status"] == "independently_assessed" and len(agreed_failures(row)) == 4
+    record = row["obligations"][0][failure_check.NAME]
+    assert (record["outcome"], record["configured_model"], record["answered_by"]) == (
+        "not_satisfied", CHECKER["model"], [CHECKER["model"]])
+    assert record["contradictory"] and not record["gaps"]
+    # Three answers were paid for and all are counted.
+    assert result["metrics"]["model_calls"] == len(calls) + sum(
+        len(result[role]["attempts"]) for role in ("worker", "independent_review"))
+    assert calls
+
+
+def test_the_second_verifier_gets_the_question_and_no_answer(case, tmp_path):  # noqa: F811
+    reviewed = []
+    reviewer = judged(case, {"control_assessor": FAILED, "independent_reviewer": FAILED})
+
+    def first_two(request, **options):
+        reviewed.append(request)
+        return reviewer(request, **options)
+
+    run(case, tmp_path / "first", first_two)
+    _, calls = checked(case, tmp_path)
+    reviewed = [request for request in reviewed if request.role == "independent_reviewer"]
+    # The questions that the reviewer was asked, in a conversation of its own.
+    questions, first = ({item["obligation_id"]: (item["subject"], item["evidence_ids"]) for request in requests
+                         for package in request.task_input["packages"] for item in package["proof_obligations"]
+                         if item["supported"]} for requests in (calls, reviewed))
+    assert questions == first and len(questions) == 4
+    assert not {request.cell_id for request in calls} & {request.cell_id for request in reviewed}
+    assert not any(request.transcript for request in calls)
+    sent = json.dumps([request.task_input for request in calls], default=str)
+    assert not [name for name in (REVIEWER["model"], CHECKER["model"], "answered_by") if name in sent]
+
+
+@pytest.mark.parametrize(("verdict", "disposition", "gap"), [
+    ("satisfied", "dissent", failure_check.DISAGREE), ("not_applicable", "dissent", failure_check.DISAGREE),
+    ("cannot_verify", "unresolved", failure_check.DISAGREE)])
+def test_a_failure_that_the_second_verifier_does_not_confirm_is_kept_but_not_verified(
+        case, tmp_path, verdict, disposition, gap):  # noqa: F811
+    row, = checked(case, tmp_path, [verdict] + FAILED[1:])[0]["results"]
+    first, *others = [item for item in row["obligations"] if item["obligation"]["supported"]]
+    assert first["disposition"] == disposition and first not in agreed_failures(row) and len(agreed_failures(row)) == 3
+    assert any(text.startswith(gap) for text in row["gaps"])
+    assert {item["disposition"] for item in others} == {"independently_assessed"}
+    lead = next(item for item in row["observations"] if item["obligation_id"] == first["obligation"]["obligation_id"])
+    assert lead["state"] == "awaiting_independent_verification"
+    if disposition == "dissent":
+        both, = row["disagreements"]
+        assert (both["reviewer"], both["second_verifier"]) == ("not_satisfied", verdict)
+        assert both["reviewer_rationale"] and both["second_verifier_rationale"]
+
+
+def test_only_agreed_failures_are_asked_again(case, tmp_path):  # noqa: F811
+    mixed = ["not_satisfied", "satisfied", "not_applicable", "not_satisfied"]
+    _, calls = checked(case, tmp_path, assessor=mixed, reviewer=mixed[:3] + ["satisfied"])
+    assert [name for request in calls for name in asked(request)] == supported(case)[:1]
+    for name, verdict in (("passed", "satisfied"), ("open", "cannot_verify")):
+        assert not checked(case, tmp_path / name, assessor=[verdict] * 4, reviewer=[verdict] * 4)[1]
+
+
+def test_no_answer_of_the_second_verifier_leaves_the_failure_unverified(case, tmp_path):  # noqa: F811
+    def unavailable(request, **_):
+        raise TimeoutError("the model did not answer")
+
+    result, _ = checked(case, tmp_path, unavailable)
+    row, = result["results"]
+    assert not agreed_failures(row) and result["terminal_state"] == "succeeded"
+    assert {item["disposition"] for item in row["obligations"] if item["obligation"]["supported"]} == {"unresolved"}
+    assert any(gap.startswith(failure_check.MISSING) for gap in row["gaps"])
+
+
+def test_a_confirmation_whose_citation_does_not_resolve_does_not_count(case, tmp_path):  # noqa: F811
+    def uncited(request, **_):
+        turn = answer(request).proposal
+        for row in turn["results"]:
+            for item in row["obligations"]:
+                item["contradictory"], item["supporting"] = [], item["contradictory"]
+        return ModelResult(turn, served_model=request.model)
+
+    row, = checked(case, tmp_path, uncited)[0]["results"]
+    assert not agreed_failures(row)
+    assert any(gap.startswith(failure_check.DISAGREE) for gap in row["gaps"])
+
+
+@pytest.mark.parametrize(("served", "counts"), [
+    ("claude-older", True), ("gpt-other", False), ("gemini-assessor", False), ("gemini-other", True)])
+def test_a_stand_in_counts_only_when_it_is_no_earlier_model_and_not_from_the_reviewers_maker(served, counts):
+    first = {"gaps": []}
+    third = {"outcome": "not_satisfied", "rationale": "The input reaches the query.", "gaps": []}
+    disposition = failure_check.settle(first, {"outcome": "not_satisfied"}, third, configured="claude-checker",
+                                       completion="succeeded", written=[
+        {"asked": ["gemini-assessor"], "served": []}, {"asked": ["gpt-reviewer"], "served": []},
+        {"asked": ["claude-checker"], "served": [served]}])
+    assert (disposition == "independently_assessed") is counts
+    assert first[failure_check.NAME]["answered_by"] == [served]
+    assert counts or first["gaps"][0].startswith(failure_check.MISSING)
+
+
+def test_without_the_setting_nothing_changes(case, tmp_path):  # noqa: F811
+    result, calls = checked(case, tmp_path, failure_profile=None)
+    row, = result["results"]
+    assert not calls and failure_check.NAME not in result and len(agreed_failures(row)) == 4
+    assert all(failure_check.NAME not in item for item in row["obligations"])
+
+
+def test_a_new_second_verifier_reuses_the_earlier_answers(case, tmp_path):  # noqa: F811
+    from dataclasses import replace
+    settings = replace(case[2], failure_verifier_profile="checker")
+    checked(case, tmp_path, failure_profile=None)
+    calls = []
+
+    def infer(request, **options):
+        calls.append(request.model)
+        return judged(case, {"independent_reviewer": FAILED})(request, **options)
+
+    again = run(case, tmp_path, infer, settings=settings, failure_profile=CHECKER)
+    assert set(calls) == {CHECKER["model"]} and len(agreed_failures(again["results"][0])) == 4
+
+
+def test_the_job_asks_the_second_verifier_and_shares_its_answer_between_components(tmp_path, raw):
+    fixture = one_store_in_two_components(tmp_path)
+    transport = ScriptedAssessment()
+    outputs = execute(fixture, transport, changes={"failure_verifier_profile": "checker", "models": {
+        "checker": {**raw["models"]["reviewer"], "model": "claude-checker"}}})
+    rows = {row["component_id"]: row for row in outputs["join.deterministic_join"]["joined"]["results"]
+            if row["control_identity"] == "ASVS:5.0.0:V1.2.4"}
+    first, second = rows["component:0003"], rows["component:0004"]
+    assert any(call.model == "claude-checker" for call in transport.calls)
+    for row in (first, second):
+        failure, = agreed_failures(row)
+        assert failure[failure_check.NAME]["answered_by"] == ["claude-checker"]
+        # What later prompts are given never names a model.
+        assert "claude-checker" not in json.dumps(_control_assessment(row, {}, {}, None)["obligations"])
+
+
+@pytest.fixture(scope="module")
+def raw():
+    root = Path(__file__).resolve().parents[3]
+    return json.loads(load_config(root / "appsec-review.toml").resolved_json)["jobs"][JOB]["settings"]
+
+
+def test_the_neon_profiles_ask_a_model_of_another_maker():
+    root = Path(__file__).resolve().parents[3]
+    for name in ("copilot-prod-neon", "copilot-prod-neon-no-build"):
+        loaded = json.loads(load_config(root / "appsec-review.toml", profile=name,
+                                        no_build=name.endswith("no-build")).resolved_json)["jobs"][JOB]["settings"]
+        checker = loaded["models"][parse_settings(loaded).failure_verifier_profile]
+        assert (checker["model"], checker["reasoning"]) == ("claude-opus-5.6", "high")
+
+
+def test_the_setting_is_off_as_shipped_and_refuses_a_model_that_already_answers(raw):
+    assert parse_settings(raw).failure_verifier_profile == "" and "failure_verifier_profile" not in raw
+    changed = {**deepcopy(raw), "failure_verifier_profile": "checker"}
+    with pytest.raises(ValueError, match="name a configured models profile"):
+        parse_settings(changed)
+    changed["models"]["checker"] = {**raw["model"], "model": "another-model"}
+    assert parse_settings(changed).failure_verifier_profile == "checker"
+    for taken in (raw["model"], raw["models"][raw["reviewer_profile"]]):
+        changed["models"]["checker"] = dict(taken)
+        with pytest.raises(ValueError, match="another model than the assessor and the reviewer"):
+            parse_settings(changed)

@@ -421,7 +421,9 @@ attempts, whereas producer gaps are not a one-to-one record of failed turns.
    of the obligations without a verdict, only the share `cannot_verify_review_share` (0 by default) is. The
    others stay `cannot_verify`, and `coverage.unreviewed_cannot_verify_obligations` counts them.
 2. Resolve and validate both sets of proof obligations. A `satisfied` or `not_applicable` proposal requires agreeing
-   independent assessment; otherwise downgrade it to `cannot_verify`.
+   independent assessment; otherwise downgrade it to `cannot_verify`. With `failure_verifier_profile`, an obligation
+   both answers call `not_satisfied` is asked once more of that model, without any earlier answer, and stays a
+   verified failure only when it agrees.
 3. Preserve disagreements and adverse hypotheses separately. Observation state is provisional/
    awaiting verification, not an inference-review confirmed finding. Retain worker/reviewer
    attempt and reuse counts, citations and unresolved obligations.
@@ -599,6 +601,8 @@ and the bound workbench result in `out/owasp_documents/` and `out/owasp_control_
 | `worker: <status>`, `reviewer: <status>` | Missing evidence, transport, timeout, invalid answer or bounded protocol failure; inspect the retained model receipt. |
 | `worker: round_limit, it still asked for source after N round(s) and gave no verdict` | The assessor asked for source in its last round and again when asked for the verdicts; the affected obligations stay `cannot_verify`. |
 | `reviewer: N obligation(s) that the assessor could not verify were not selected for independent review` | `cannot_verify_review_share` left them out; they stay `cannot_verify`. |
+| `verifiers disagree: ...` | The two verifiers of a failure answered differently, or the second could not decide. The failure is not verified; both reasons are on the obligation. |
+| `only one of two verifiers answered: ...` | The second verifier of a failure gave no valid answer, or a model that is not independent answered. The failure is not verified. |
 | `not assessed: the first pass found nothing here that the control applies to` | `first_pass_profile` names a cheaper model and it set the question aside; the obligation's `not_asked` has its reason. Nothing was assessed; this is not a clean result. |
 | `not assessed: the settings do not ask controls of the ? group`, `not assessed: outside the ? share that is asked of the ? group` | `control_groups` leaves the question out; the obligation's `not_asked` names the group. Nothing was assessed; this is not a clean result. |
 | `not assessed: no function to assess` | The component has no function this control's procedure can judge. Nothing was assessed; this is not a clean result. |

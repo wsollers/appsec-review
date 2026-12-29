@@ -11,6 +11,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from copy import deepcopy
 from typing import Any
 
+from . import failure_check
 from .assessment import (
     CONTROL_UNRESOLVED, NOT_SELECTED_FOR_REVIEW, REVIEW_NOT_DISPATCHED, TURN_SCHEMA, _merge_status, run_batch,
 )
@@ -139,7 +140,11 @@ def record_repeats(packages_by_batch: Mapping[str, Sequence[Mapping[str, Any]]],
 
     The rows are decided by the same rules as any other, over the answers they own and the ones they share.
     """
-    written, checked = (_answers(batch_results, role) for role in ("worker", "independent_review"))
+    written, checked, rechecked = (_answers(batch_results, role)
+                                   for role in ("worker", "independent_review", failure_check.NAME))
+    asked_roles = [("worker", written), ("independent_review", checked)]
+    if run.get("failure_profile") is not None:
+        asked_roles.append((failure_check.NAME, rechecked))
     batches = {batch["batch_id"]: batch for batch in batch_results}
     rows = {row["row_id"]: dict(row) for row in results}
     # The state of the rows before anything is shared: an answer is only ever taken from the row that asked.
@@ -170,13 +175,13 @@ def record_repeats(packages_by_batch: Mapping[str, Sequence[Mapping[str, Any]]],
             sources = {item["obligation_id"]: shared.get(item["obligation_id"], (row_id, item["obligation_id"]))
                        for item in questions if item.get("supported")}
             outcomes = {}
-            for role, answers in (("worker", written), ("independent_review", checked)):
+            for role, answers in asked_roles:
                 held = {identity: answers[key] for identity, key in sources.items() if key in answers}
                 own = (batches.get(batch_id) or {}).get(role) or _NOT_ASKED
                 states = [{"status": "reused"}] if any(identity in shared for identity in held) else []
                 if asks:
                     states.append({"status": own.get("row_status", {}).get(row_id, own["status"])})
-                if role == "independent_review":
+                if role != "worker":
                     states = [state for state in states if state["status"] != "not_dispatched"]
                 elif states:
                     # A question that its own row never got answered leaves this row just as incomplete.
@@ -195,7 +200,8 @@ def record_repeats(packages_by_batch: Mapping[str, Sequence[Mapping[str, Any]]],
                     outcomes[role]["first_pass"] = own["first_pass"]
             decided, = run_batch(
                 **run, batch={"batch_id": batch_id, "fingerprint": ""}, packages=[full], resolver=resolver,
-                infer=_never, worker_result=outcomes["worker"], review_result=(
+                infer=_never, worker_result=outcomes["worker"],
+                failure_result=outcomes.get(failure_check.NAME), review_result=(
                     outcomes["independent_review"],
                     {row_id: {identity for identity, key in sources.items() if key in left_out}}))["results"]
             told = unanswered | (_row_only_gaps(before) if asks else set())

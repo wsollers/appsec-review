@@ -8,6 +8,7 @@ from typing import Any, Mapping
 
 from appsec_review.config.turn_limits import TurnLimitSettings
 from appsec_review.review.dispositions import SourceDispositions
+from appsec_review.review.verifier_models import same_model
 
 
 # The shipped max_batches: more batches than a review has, so nothing is kept back.
@@ -138,6 +139,8 @@ class OwaspSettings:
     cannot_verify_review_share: float = 0.0
     # The models profile that first says which questions have nothing to look at; empty asks the assessor everything.
     first_pass_profile: str = ""
+    # The models profile that checks once more, blind, what assessor and reviewer both fail; empty asks nobody.
+    failure_verifier_profile: str = ""
     control_groups: ControlGroups = field(default_factory=ControlGroups)
     # Ask only the questions of these batches; empty asks all of them.
     only_batches: tuple[str, ...] = ()
@@ -173,6 +176,7 @@ def parse_settings(value: Mapping[str, Any], *, turn_limits: TurnLimitSettings |
         "max_assessor_rounds": 2,
         "cannot_verify_review_share": 0.0,
         "first_pass_profile": "",
+        "failure_verifier_profile": "",
         "control_groups": {},
         "only_batches": (),
         "macro_facts": "",
@@ -196,9 +200,12 @@ def parse_settings(value: Mapping[str, Any], *, turn_limits: TurnLimitSettings |
     first_pass = value["first_pass_profile"]
     if not isinstance(first_pass, str) or first_pass and first_pass not in models:
         raise ValueError("OWASP first_pass_profile must be empty or name a configured models profile")
+    checker = value["failure_verifier_profile"]
+    if not isinstance(checker, str) or checker and checker not in models:
+        raise ValueError("OWASP failure_verifier_profile must be empty or name a configured models profile")
     groups = ControlGroups.parse(value["control_groups"], models)
     # Unselected profiles remain visible to the repository's model preflight.
-    for model in (value["model"], *(models[name] for name in (profile, first_pass, groups.model_profile) if name)):
+    for model in (value["model"], *(models[name] for name in (profile, first_pass, checker, groups.model_profile) if name)):
         expected = {"enabled", "provider", "model", "reasoning", "max_input_tokens", "max_output_tokens",
                   "timeout_seconds", "retries"}
         if not isinstance(model, Mapping) or set(model) != expected:
@@ -214,6 +221,8 @@ def parse_settings(value: Mapping[str, Any], *, turn_limits: TurnLimitSettings |
                 raise ValueError(f"OWASP model {key} is outside its bound")
         if value["enabled"] and model["enabled"] != (mode is AssessmentMode.ASSESSMENT):
             raise ValueError("OWASP assessment requires enabled worker/reviewer; qualification forbids inference")
+    if checker and any(same_model(models[checker]["model"], other["model"]) for other in (value["model"], models[profile])):
+        raise ValueError(f"OWASP failure_verifier_profile {checker} must use another model than the assessor and the reviewer")
     bounds = {
         "max_evidence_per_component": 1000, "max_source_lines": 2000,
         "max_subjects_per_control": 256, "max_batches": 100000, "max_turns": 16, "max_queries": 100,
@@ -252,7 +261,7 @@ def parse_settings(value: Mapping[str, Any], *, turn_limits: TurnLimitSettings |
         "max_obligations_per_batch", "max_obligations_per_part", "high_reasoning_tokens_per_subject", "standard_tokens_per_subject",
         "max_discovery_files", "max_discovery_bytes", "max_tag_records", "max_assessor_rounds")},
         source_dispositions=dispositions, review_flow=flow, cannot_verify_review_share=float(share),
-        first_pass_profile=first_pass, control_groups=groups, only_batches=only_batches,
+        first_pass_profile=first_pass, failure_verifier_profile=checker, control_groups=groups, only_batches=only_batches,
         macro_facts=facts, macro_facts_sha256=facts_sha256)
 
 

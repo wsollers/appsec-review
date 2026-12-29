@@ -70,6 +70,7 @@ from .batching import (
 from .call_context import exact_link
 from .containment import MAX_ERROR_CHARS, PART_FAILED, ReceiptIntegrityError, containable_failure, error_text
 from .control_groups import for_cheaper_model
+from . import failure_check
 from .engine import AGREED_ONLY, REACH_NOT_SHOWN, untrusted_input_reach
 from .evidence import EvidenceResolver, prerequisite_binding, redact
 from .first_pass import mark_set_aside, run_first_pass
@@ -597,7 +598,7 @@ def _receipt_key(
         "answer_rule": ANSWER_RULE,
         # These only choose the questions and the model, which the packages and the model policy already say.
         "limits": {key: value for key, value in asdict(settings).items()
-                   if key not in {"first_pass_profile", "control_groups"}},
+                   if key not in {"first_pass_profile", "control_groups", "failure_verifier_profile"}},
     }
     if primary_profile is not None:
         payload["primary_model_policy"] = dict(primary_profile)
@@ -691,7 +692,7 @@ def _request(view: Mapping[str, Any], *, batch: Mapping[str, Any], role: str, gu
         int(profile["max_input_tokens"]), int(profile["max_output_tokens"]),
         repair_errors=tuple(repair_errors),
         cell_id=(
-            f"owasp:{batch['batch_id']}:{role}:{turn}:{retry}"
+            f"owasp:{batch.get('cell_name', batch['batch_id'])}:{role}:{turn}:{retry}"
             + (f":part{part}" if part is not None else "")
             + (":rescue" if rescue else "")
         ),
@@ -1960,7 +1961,7 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
                 raise ValueError('OWASP model returned an unsupported action; expected "retrieve" or "final"')
 
             try:
-                step = f"owasp:{batch['batch_id']}:{role}:{turn}" + (":rescue" if is_rescue else "")
+                step = f"owasp:{batch.get('cell_name', batch['batch_id'])}:{role}:{turn}" + (":rescue" if is_rescue else "")
                 result = engine.call(recorded(infer, cell=step, conversation=f"{step}:part{part_tag}"), request,
                     timeout_seconds=int(profile["timeout_seconds"]), retry_count=retry,
                     retry_reason=retry_reason)
@@ -2755,6 +2756,8 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
               fallback_profile: Mapping[str, Any] | None = None,
               first_pass_profile: Mapping[str, Any] | None = None,
               group_profile: Mapping[str, Any] | None = None,
+              failure_profile: Mapping[str, Any] | None = None,
+              failure_result: Mapping[str, Any] | None = None,
               part_pool: PublicationThreadPoolExecutor | None = None,
               max_part_workers: int | None = None,
               attempt_id: str = "-", unit_id: str = "validation.assessment",
@@ -2812,24 +2815,33 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
         to_review = ready if reviewer["status"] != "not_dispatched" else []
     elif ready and independent and worker.get("proposal") is not None:
         to_review, left_out = _selected_for_review(ready, worker, settings.cannot_verify_review_share)
+
+    def review(asked: Mapping[str, Any], profile: Mapping[str, Any], items: Sequence[Mapping[str, Any]],
+               *answers: Mapping[str, Any]) -> dict[str, Any]:
+        avoid = {name for package in items for item in package["proof_obligations"] for outcome in answers
+                 for name in (outcome.get("answered_by", {}).get(package["row_id"], {}).get(item["obligation_id"])
+                              or {}).get("asked", ())}
+        items = with_looked_up(items, worker.get("looked_up", ()), resolver=resolver,
+                               max_lines=settings.max_source_lines,
+                               max_input_tokens=int(profile["max_input_tokens"]),
+                               wire=str(profile.get("provider") or "").strip() == "copilot-sdk")
+        return with_gaps(investigate(
+            repository_root=repository_root, run_root=run_root, batch=asked, packages=items,
+            role="independent_reviewer", profile=profile, settings=settings, resolver=resolver, infer=infer,
+            part_pool=part_pool, max_part_workers=max_part_workers, attempt_id=attempt_id, unit_id=unit_id,
+            response_remediation_attempts=response_remediation_attempts, avoid_models=sorted(avoid)), items)
+
     if to_review and review_result is None:
-        reviews = []
-        for profile, items in _review_plan(to_review, worker, worker_profile, reviewer_profile):
-            written = worker.get("answered_by", {})
-            avoid = {name for package in items for item in package["proof_obligations"]
-                     for name in (written.get(package["row_id"], {}).get(item["obligation_id"]) or {}).get("asked", ())}
-            items = with_looked_up(items, worker.get("looked_up", ()), resolver=resolver,
-                                   max_lines=settings.max_source_lines,
-                                   max_input_tokens=int(profile["max_input_tokens"]),
-                                   wire=str(profile.get("provider") or "").strip() == "copilot-sdk")
-            reviews.append(with_gaps(investigate(
-                repository_root=repository_root, run_root=run_root, batch=batch, packages=items,
-                role="independent_reviewer", profile=profile, settings=settings, resolver=resolver, infer=infer,
-                part_pool=part_pool, max_part_workers=max_part_workers, attempt_id=attempt_id, unit_id=unit_id,
-                response_remediation_attempts=response_remediation_attempts, avoid_models=sorted(avoid)), items))
-        reviewer = _merge_reviews(reviews)
+        reviewer = _merge_reviews([review(batch, profile, items, worker) for profile, items in
+                                   _review_plan(to_review, worker, worker_profile, reviewer_profile)])
+    # Only what assessor and reviewer both fail is asked once more, of a second verifier on another model.
+    checker = empty if failure_result is None else failure_result
+    if failure_profile is not None and failure_result is None and review_result is None:
+        if failed := failure_check.agreed_failures(to_review, worker, reviewer):
+            checker = review(failure_check.batch_of(batch), failure_profile, failed, worker, reviewer)
     worker_rows = {row["row_id"]: row for row in worker["proposal"]["results"]} if worker["proposal"] else {}
     review_rows = {row["row_id"]: row for row in reviewer["proposal"]["results"]} if reviewer["proposal"] else {}
+    checker_rows = {row["row_id"]: row for row in checker["proposal"]["results"]} if checker["proposal"] else {}
     to_review_ids = {package["row_id"] for package in to_review}
     results = []
     for package in packages:
@@ -2847,6 +2859,9 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
         states, disagreements, gaps, refs, observations = [], [], [], [], []
         written, checked = (result.get("answered_by", {}).get(package["row_id"], {})
                             for result in (row_worker, row_reviewer))
+        rechecked = {item["obligation"]["obligation_id"]: item for item in accept_obligations(
+            package, checker_rows.get(package["row_id"]), resolver,
+            refused=_refused_in(checker, package["row_id"]))} if failure_profile is not None else {}
         same_model: dict[str, int] = {}
         for first, second in zip(assessed, reviewed_obligations, strict=True):
             status = first["outcome"]
@@ -2867,17 +2882,29 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
                 if reviewed
                 else "pending"
             )
+            if (failure_profile is not None and disposition == "independently_assessed"
+                    and status == failure_check.FAILED):
+                disposition = failure_check.settle(
+                    first, second, rechecked[obligation_id], configured=str(failure_profile["model"]),
+                    completion=_row_completion(checker, package["row_id"]),
+                    written=[written.get(obligation_id), checked.get(obligation_id), checker.get(
+                        "answered_by", {}).get(package["row_id"], {}).get(obligation_id)])
             if disposition == "dissent":
                 disagreements.append({"obligation_id": first["obligation"]["obligation_id"],
                                       "worker": status, "reviewer": review_status,
                                       "worker_rationale": first.get("rationale"),
-                                      "reviewer_rationale": second.get("rationale")})
+                                      "reviewer_rationale": second.get("rationale"),
+                                      **({"second_verifier": again["outcome"],
+                                          "second_verifier_rationale": again.get("rationale")}
+                                         if (again := first.get(failure_check.NAME)) else {})})
             if status in {"satisfied", NOT_APPLICABLE} and disposition != "independently_assessed":
                 status = "cannot_verify"
             first.update({"disposition": disposition, "independent_assessment": second,
                           "final_outcome": status})
             states.append(status)
             refs.extend((*first["supporting"], *first["contradictory"], *second["supporting"], *second["contradictory"]))
+            again = first.get(failure_check.NAME) or {}
+            refs.extend((*again.get("supporting", ()), *again.get("contradictory", ())))
             gaps.extend(first["gaps"])
             # A reviewer that was never asked did not leave an obligation out.
             if row_reviewer["status"] != "not_dispatched" and obligation_id not in unreviewed:
@@ -2952,7 +2979,7 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
             "lead_eligible": bool(observations),
             "interpretation": "analyst_assessed; underlying evidence required for every downstream security predicate",
         })
-    attempts = [*worker["attempts"], *reviewer["attempts"]]
+    attempts = [*worker["attempts"], *reviewer["attempts"], *checker["attempts"]]
     calls = _model_calls(attempts)
     known_input = [item["input_tokens_reported"] for item in calls if item["input_tokens_reported"] is not None]
     known_output = [item["output_tokens_reported"] for item in calls if item["output_tokens_reported"] is not None]
@@ -2977,9 +3004,10 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
         or any(part.get("status") == PART_FAILED for part in worker.get("parts", ()))
         else "not_dispatched",
         "results": results, "worker": worker, "independent_review": reviewer,
+        **({failure_check.NAME: checker} if failure_profile is not None else {}),
         "metrics": {**_calibration(attempts), "model_calls": sum(item.get("dispatched", True) for item in calls), "attempts": attempts,
                     "model_requested_retrievals": sum(
-                        result.get("retrieval_requests", 0) for result in (worker, reviewer)),
+                        result.get("retrieval_requests", 0) for result in (worker, reviewer, checker)),
                     "retrieval": retrieval, "cost_usd": None,
                     "unreviewed_cannot_verify": sum(map(len, left_out.values())),
                     **refused,

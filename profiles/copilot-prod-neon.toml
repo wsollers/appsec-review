@@ -8,7 +8,7 @@
 #   Attempt-3 timeout/refusal failover to `gemini-4-hydrogen` (`high`).
 # - claude-opus-5.6 (Anthropic) and gemini-4-neon at `high`: the two blind independent verifiers of every
 #   claim. Only when both confirm the same fault, each with its own citations, is it a verified issue. At least
-#   one of them is never the claim's finder.
+#   one of them is never the claim's finder. Opus also checks, blind, each control that assessor and reviewer fail.
 # - gpt-6.3-astra (OpenAI): fast non-discovery target/build planning, post-build hardening checks,
 #   dependency curation, lead triage, outside-in specification reading, adversarial Blue falsification,
 #   OWASP independent review, and remediation review at `high` (~10-12s p50, 99.3%+ completion).
@@ -45,7 +45,9 @@ max_output_tokens = 128000
 timeout_seconds = 300
 retries = 1
 
+# A control counts as failed only when this model, asked blind, agrees with the reviewer. It is asked about nothing else.
 [jobs.job_owasp_control_assessment.settings]
+failure_verifier_profile = "failure_verifier"
 max_turns = 4
 max_queries = 24
 max_source_lines = 800
@@ -69,6 +71,16 @@ reasoning = "high"
 max_input_tokens = 256000
 max_output_tokens = 128000
 timeout_seconds = 300
+retries = 1
+
+[jobs.job_owasp_control_assessment.settings.models.failure_verifier]
+enabled = true
+provider = "copilot-sdk"
+model = "claude-opus-5.6"
+reasoning = "high"
+max_input_tokens = 256000
+max_output_tokens = 64000
+timeout_seconds = 600
 retries = 1
 
 [jobs.job_project_build.settings.model]

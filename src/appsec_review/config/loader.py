@@ -1091,13 +1091,16 @@ def profile_override_keys(document: object) -> tuple[str, ...]:
             settings = table(
                 job["settings"],
                 f"{field}.settings",
-                {"model", "models", "review_flow", *PROFILE_OWASP_LIMIT_KEYS}
+                {"model", "models", "review_flow", "failure_verifier_profile", *PROFILE_OWASP_LIMIT_KEYS}
                 if job_id == "job_owasp_control_assessment" else {"model"},
             )
             if "review_flow" in settings:
                 from .owasp import ReviewFlow
                 ReviewFlow(settings["review_flow"])
                 keys.append(f"{field}.settings.review_flow")
+            if "failure_verifier_profile" in settings:
+                keys += typed({"failure_verifier_profile": settings["failure_verifier_profile"]}, f"{field}.settings",
+                              {"failure_verifier_profile": str})
             if job_id == "job_owasp_control_assessment":
                 owasp_limits = {key: settings[key] for key in PROFILE_OWASP_LIMIT_KEYS if key in settings}
                 if owasp_limits:
@@ -1108,8 +1111,8 @@ def profile_override_keys(document: object) -> tuple[str, ...]:
                     raise ValueError(f"configuration profile {field}.settings.model.enabled may not disable a model")
             if "models" in settings:
                 for name, model in table(settings["models"], f"{field}.settings.models").items():
-                    if name != "reviewer":
-                        raise ValueError("OWASP profiles may override only the reviewer model")
+                    if name not in {"reviewer", settings.get("failure_verifier_profile")}:
+                        raise ValueError("OWASP profiles may set only the reviewer and the failure verifier model")
                     keys += typed(model, f"{field}.settings.models.{name}", PROFILE_JOB_MODEL_KEYS)
                     if model.get("enabled") is False:
                         raise ValueError(
@@ -1347,7 +1350,7 @@ def _apply_profile(document: dict[str, Any], profile: Mapping[str, Any]) -> None
     for job_id, job in profile.get("jobs", {}).items():
         settings = job["settings"]
         if job_id in PROFILE_MODEL_JOBS:
-            for key in ("review_flow", *PROFILE_OWASP_LIMIT_KEYS):
+            for key in ("review_flow", "failure_verifier_profile", *PROFILE_OWASP_LIMIT_KEYS):
                 if key in settings:
                     base_table(("jobs", job_id, "settings"))[key] = settings[key]
             if "model" in settings:
@@ -1358,6 +1361,10 @@ def _apply_profile(document: dict[str, Any], profile: Mapping[str, Any]) -> None
                     )
                 target.update(settings["model"])
             for name, values in settings.get("models", {}).items():
+                if name == settings.get("failure_verifier_profile"):
+                    # Only the profile that asks for a second check has this model.
+                    base_table(("jobs", job_id, "settings", "models")).setdefault(name, {}).update(values)
+                    continue
                 target = base_table(("jobs", job_id, "settings", "models", name))
                 if "enabled" in values and "enabled" not in target:
                     raise ValueError(
