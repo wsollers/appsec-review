@@ -440,6 +440,46 @@ class _Site:
     presence: Mapping[str, Any] | None = None  # which captured builds have the lines; None: no build read the file
 
 
+_CITED_LINE = re.compile(r"([^:]+):(\d+)")
+
+
+@dataclass(frozen=True, slots=True)
+class CheckedPlace:
+    """A function for which the control assessment and its independent review gave the same answer."""
+    path: str
+    start_line: int
+    end_line: int
+    function: str | None
+    control_id: str
+    component_id: str | None
+    evidence: EvidenceRef
+
+    def holds(self, reference: EvidenceRef) -> bool:
+        """Whether the cited operation starts inside the function."""
+        found = _CITED_LINE.match(reference.locator or "") if reference.kind == "index_entity" else None
+        return (found is not None and found[1].replace("\\", "/") == self.path
+                and self.start_line <= int(found[2]) <= self.end_line)
+
+
+def _checked_places(facts: Iterable[Fact], key: str) -> tuple[CheckedPlace, ...]:
+    return tuple(sorted((
+        CheckedPlace(place["path"], place["start_line"], place["end_line"], place.get("function"),
+                     str(fact.attributes.get("control_id")), fact.attributes.get("component_id"), fact.evidence[0])
+        for fact in facts if fact.kind is FactKind.MITIGATION_HINT and fact.basis is Basis.VERIFIED_SEMANTIC
+        for place in fact.attributes.get(key) or ()
+    ), key=lambda item: (item.path, item.start_line, item.end_line, item.control_id, item.evidence.ref)))
+
+
+def failed_places(facts: Iterable[Fact]) -> tuple[CheckedPlace, ...]:
+    """The places of the verified control failures; a failure that names no function has none."""
+    return _checked_places(facts, "failed_places")
+
+
+def passed_places(facts: Iterable[Fact]) -> tuple[CheckedPlace, ...]:
+    """The functions in which a control was found satisfied. It says nothing about any other function."""
+    return _checked_places(facts, "passed_places")
+
+
 @dataclass(frozen=True, slots=True)
 class _NamedPeer:
     """A declared or observed data store or external entity from ``DATA_STORE`` / ``EXTERNAL_ENTITY`` facts."""
@@ -1486,7 +1526,29 @@ def _boundary_label(kind: BoundaryKind, subject_name: str) -> str:
     return template.format(name=subject_name, kind=kind.value)
 
 
-def _flow(crossing: _Crossing, limits: Limits) -> Flow:
+def _flow_evidence(crossing: _Crossing, failed: Sequence[CheckedPlace], passed: Sequence[CheckedPlace],
+                   limit: int) -> tuple[EvidenceRef, ...]:
+    """The bounded citations of a flow, with one operation of each function in which a control was judged.
+
+    Failures come first; satisfied controls take at most half of the citations.
+    """
+    cited = [item for site in crossing.sites for item in site.evidence]
+    kept = bounded_evidence(cited, limit)
+    if len({item.ref for item in cited}) <= limit:
+        return kept
+    needed: dict[str, EvidenceRef] = {}
+    for places, most in ((failed, limit), (passed, limit // 2)):
+        for place in places:
+            inside = [item for item in cited if place.holds(item)]
+            if inside and len(needed) < most:
+                chosen = min(inside, key=lambda item: _rank(item.basis, item.ref))
+                needed.setdefault(chosen.ref, chosen)
+    rest = [item for item in kept if item.ref not in needed][:limit - len(needed)]
+    return bounded_evidence((*needed.values(), *rest), limit)
+
+
+def _flow(crossing: _Crossing, limits: Limits, failed: Sequence[CheckedPlace] = (),
+          passed: Sequence[CheckedPlace] = ()) -> Flow:
     identity = element_id("flow", {"process": crossing.process, "peer": crossing.peer,
                                    "interaction": crossing.interaction.value})
     inbound = crossing.direction == INBOUND
@@ -1507,8 +1569,7 @@ def _flow(crossing: _Crossing, limits: Limits) -> Flow:
             crosses_list.append(extra)
     return Flow(identity, crossing.peer if inbound else crossing.process, crossing.process if inbound else crossing.peer,
                 crossing.interaction, strongest(*(site.basis for site in crossing.sites)),
-                bounded_evidence((item for site in crossing.sites for item in site.evidence),
-                                 limits.max_evidence_refs_per_element),
+                _flow_evidence(crossing, failed, passed, limits.max_evidence_refs_per_element),
                 tuple(sorted(set(crosses_list))), data, attributes)
 
 
@@ -2517,7 +2578,9 @@ def assemble(lane_results: Sequence[LaneResult], reference: Reference, limits: L
             unit_id=unit_id, scope_id=NOT_COMPILED_SCOPE))
     unknowns.extend(_unsettled_senders(other_sender, from_server, processes))
 
-    by_flow = {(flow := _flow(crossing, limits)).id: (flow, crossing) for crossing in crossings.values()}
+    failed, passed = failed_places(facts), passed_places(facts)
+    by_flow = {(flow := _flow(crossing, limits, failed, passed)).id: (flow, crossing)
+               for crossing in crossings.values()}
     flows = _bounded([flow for flow, _ in by_flow.values()], limits.max_flows, FLOW_BOUND, unit_id, gaps,
                      importance=lambda flow: (not flow.crosses,), label=lambda flow: flow.interaction.value)
     entry_points = _bounded(

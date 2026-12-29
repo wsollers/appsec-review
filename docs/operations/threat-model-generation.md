@@ -100,7 +100,10 @@ whole input is read whatever their value.
   external entities. In `generated-threat-model/2`, inspect each `control_assessments` row:
   `expected` is a pinned requirement/failure-mode pair, not evidence. `partially_supported`
   names the established fact and citation IDs; `cannot_verify` names the missing fact and
-  supplier without claiming failure. An unmapped question explicitly says why. The
+  supplier. It claims a failure only when the threat's mitigation is `gap_identified`: a verified OWASP
+  failure in a function of the threat's own flow, which the mitigation cites.
+  `partially_mitigated` means that a control was found in the places named in `established`, not that the
+  threat is mitigated. An unmapped question explicitly says why. The
   `context_only` observations on a crossing (including dependency and component signals)
   do not enter its operation citations, control assessment or priority.
 

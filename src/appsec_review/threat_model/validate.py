@@ -33,6 +33,7 @@ from appsec_review.threat_model.contract import (
     Basis, BoundaryKind, ControlAssessmentState, ElementKind, EvidenceRef, Flow, Mitigation, MitigationState,
     Threat, UnknownKind, unknown,
 )
+from appsec_review.threat_model.threats import failure_note, without_failure
 
 _EVIDENCED_STATES = frozenset({
     MitigationState.EVIDENCE_FOUND, MitigationState.PARTIALLY_MITIGATED, MitigationState.GAP_IDENTIFIED,
@@ -208,14 +209,22 @@ def resolve_citations(assembly: Assembly, threats: Sequence[Threat], resolves: C
             assessments = tuple(
                 row if row.expected is None or set(row.evidence_refs) <= resolved else
                 replace(row, state=ControlAssessmentState.CANNOT_VERIFY, established=None, evidence_refs=(),
-                        missing_fact=f"Supply resolving evidence for {row.expected.requirement_id} on this operation. "
-                                     + " ".join(threat.obligations))
+                        missing_fact=f"{failure_note(row.missing_fact)}Supply resolving evidence for "
+                                     f"{row.expected.requirement_id} on this operation. " + " ".join(threat.obligations))
                 for row in assessments)
+            credited = {key for row in threat.control_assessments for key in row.evidence_refs}
             surviving = {key for row in assessments for key in row.evidence_refs}
-            found = tuple(item for item in found if item.ref in surviving)
-            mitigation = (Mitigation(MitigationState.PARTIALLY_MITIGATED, found) if found
-                          else Mitigation(MitigationState.NOT_FOUND_IN_EVIDENCE))
-            gaps.append(producer_gap(GapCode.LOCATION_UNRESOLVED, "Scoped control support lost a required citation.",
+            failures = {item.ref for item in found if item.ref not in credited}
+            found = tuple(item for item in found if item.ref in surviving | failures)
+            if failures:
+                mitigation = Mitigation(MitigationState.GAP_IDENTIFIED, found)
+            else:
+                mitigation = (Mitigation(MitigationState.PARTIALLY_MITIGATED, found) if found
+                              else Mitigation(MitigationState.NOT_FOUND_IN_EVIDENCE))
+                if threat.mitigation.state is MitigationState.GAP_IDENTIFIED:
+                    threat, assessments = without_failure(threat, assessments)
+            gaps.append(producer_gap(GapCode.LOCATION_UNRESOLVED,
+                                     "A scoped control assessment lost a required citation.",
                                      unit_id=unit_id, scope_id=threat.id))
         elif found == threat.mitigation.evidence:
             mitigation = threat.mitigation
@@ -404,11 +413,14 @@ def validate_documents(dfd: Mapping[str, Any], threat_model: Mapping[str, Any], 
     for threat in model_arrays["threats"]:
         if threat["control_assessments"]:
             credited = {ref for row in threat["control_assessments"] for ref in row["evidence_refs"]}
-            permitted = ({MitigationState.PARTIALLY_MITIGATED.value} if credited else
+            cited = {ev["ref"] for ev in threat["mitigation"]["evidence"]}
+            failed = threat["mitigation"]["state"] == MitigationState.GAP_IDENTIFIED.value
+            permitted = ({MitigationState.GAP_IDENTIFIED.value} if failed and threat["flow_ids"] else
+                         {MitigationState.PARTIALLY_MITIGATED.value} if credited else
                          {MitigationState.NOT_EXAMINED.value, MitigationState.NOT_FOUND_IN_EVIDENCE.value})
             if threat["mitigation"]["state"] not in permitted or threat["related_controls"]:
                 _fail(f"control assessment disagrees with reported mitigation for {threat['id']}")
-            if credited != {ev["ref"] for ev in threat["mitigation"]["evidence"]}:
+            if not (credited < cited if failed else credited == cited):
                 _fail(f"control assessment citations disagree with mitigation evidence for {threat['id']}")
             operations = {ev["ref"] for ev in threat["evidence"]}
             for row in threat["control_assessments"]:

@@ -5,6 +5,11 @@ corroborated mitigation evidence without promoting ``Basis.DECLARED`` claims, li
 assets, roles, assumptions and system pieces, and computes deterministic priority, precondition and
 impact summaries.
 
+A verified control failure reaches a threat only when an operation of the threat's own flow lies in
+the function that failed and the threat's template expects that control. The threat then cites it.
+A satisfied control reaches a threat by the same rule, as evidence about that one function only: it
+never changes the priority.
+
 The priority is the sum of the points in ``Threat.priority_factors``. It depends most on where the
 input comes from: code that receives data from another machine or another user is above code that
 only takes local input. Code in no reviewed build, and test code, is lowered but still listed.
@@ -18,12 +23,13 @@ from typing import Any, Iterable, Mapping, Sequence
 
 from appsec_review.graph.bounds import BOUNDS_RULE
 from appsec_review.threat_model.assemble import (
-    IN_REVIEWED_BUILDS, NOT_IN_REVIEWED_BUILDS, REVIEWED_BUILDS_UNKNOWN, SOURCE_ROOT, Assembly, bounded_evidence,
-    contacts_other_machine, evidence_files, possible_remote_sender, remote_sender, takes_remote_input,
+    IN_REVIEWED_BUILDS, NOT_IN_REVIEWED_BUILDS, REVIEWED_BUILDS_UNKNOWN, SOURCE_ROOT, Assembly, CheckedPlace,
+    bounded_evidence, contacts_other_machine, evidence_files, failed_places, passed_places, possible_remote_sender,
+    remote_sender, takes_remote_input,
 )
 from appsec_review.threat_model.contract import (
     Asset, AssetKind, AssetSensitivity, Basis, BoundaryKind, ControlAssessment, ControlAssessmentState, Element, ElementKind,
-    EvidenceRef, Fact, FactKind, Flow, Interaction,
+    EvidenceRef, ExpectedControl, Fact, FactKind, Flow, Interaction,
     Limits, Mitigation, MitigationState, PriorityFactor, PriorityFactorKind, Stride, Threat, ThreatPriority, ThreatState,
     element_id,
 )
@@ -131,6 +137,7 @@ def bind_boundary_controls(
     valid_hints = [
         fact for fact in hints
         if fact.kind is FactKind.MITIGATION_HINT and fact.evidence and not fact.attributes.get("operation_ref")
+        and not fact.attributes.get("passed_places")
     ]
 
     updated_flows: list[Flow] = []
@@ -218,11 +225,56 @@ def bind_boundary_controls(
     return replace(assembly, flows=tuple(updated_flows))
 
 
+_FAILURE_FOUND = "Fix or refute the verified failure of "
+_AND_THEN = ". Also: "
+
+
+def _same_control(control_id: str, expected: ExpectedControl) -> bool:
+    """Whether ``ASVS:<version>:<requirement>`` is the requirement of the expected control's release."""
+    standard, _, rest = control_id.partition(":")
+    version, _, requirement = rest.partition(":")
+    return (requirement == expected.requirement_id and bool(version)
+            and f"{expected.release}-".startswith(f"{standard.lower()}-{version}-"))
+
+
+def _places_text(places: Sequence[CheckedPlace]) -> str:
+    first = places[0]
+    more = len({(item.path, item.start_line, item.control_id) for item in places}) - 1
+    return (f"{first.control_id} in {first.function or 'the function'} at {first.path}:{first.start_line}"
+            f"{f' and {more} more' if more else ''}")
+
+
+def _distinct(places: Iterable[CheckedPlace]) -> list[CheckedPlace]:
+    found: dict[tuple[str, str, int], CheckedPlace] = {}
+    for item in places:
+        found.setdefault((item.control_id, item.path, item.start_line), item)
+    return list(found.values())
+
+
+def failure_note(missing_fact: str) -> str:
+    """The part of a control's missing fact that names a found failure, or nothing."""
+    head, then, _ = missing_fact.partition(_AND_THEN)
+    return head + then if head.startswith(_FAILURE_FOUND) else ""
+
+
+def without_failure(threat: Threat, assessments: Sequence[ControlAssessment],
+                    ) -> tuple[Threat, tuple[ControlAssessment, ...]]:
+    """The threat and its assessments as they are when no citation of the found failure resolves."""
+    factors = tuple(item for item in threat.priority_factors if item.factor is not PriorityFactorKind.MITIGATION)
+    return replace(threat, priority=_priority(factors), priority_factors=factors), tuple(
+        replace(row, missing_fact=row.missing_fact.removeprefix(failure_note(row.missing_fact)))
+        for row in assessments)
+
+
 def _assess_controls(
     reference: Reference, template_id: str, subjects: tuple[str, ...], obligations: tuple[str, ...],
     evidence: tuple[EvidenceRef, ...], scoped: Mapping[str, Sequence[Fact]], *,
-    assess_operation: bool, examined: bool, ref_limit: int,
+    assess_operation: bool, examined: bool, ref_limit: int, failures: Sequence[CheckedPlace] = (),
+    passes: Sequence[CheckedPlace] = (),
 ) -> tuple[Mitigation, tuple[ControlAssessment, ...]]:
+    # Several components share a function, and each has its own row for the same failure: cite one.
+    distinct = _distinct(failures)
+    failed = {item.evidence.ref: item.evidence for item in distinct[:max(1, ref_limit // 2)]}
     proofs = []
     if assess_operation:
         for anchor in evidence:
@@ -258,7 +310,7 @@ def _assess_controls(
             else:
                 continue
             citations = {ev.ref: ev for ev in (*fact.evidence, anchor)}
-            if len(used.keys() | citations.keys()) > ref_limit:
+            if len(used.keys() | citations.keys() | failed.keys()) > ref_limit:
                 decision = replace(decision, missing_fact=(
                     f"Publish the complete operation and supporting citation set for {expected.requirement_id}; "
                     f"the configured {ref_limit}-reference limit cannot retain it."
@@ -268,10 +320,37 @@ def _assess_controls(
             decision = ControlAssessment(expected, ControlAssessmentState.PARTIALLY_SUPPORTED, attrs["summary"],
                                          tuple(sorted(citations)), rest, supplier)
             break
+        if assess_operation and decision.state is ControlAssessmentState.CANNOT_VERIFY:
+            shown, support = [], {}
+            for item in _distinct(passes):
+                if not _same_control(item.control_id, expected):
+                    continue
+                anchor = next(ev for ev in evidence if item.holds(ev))
+                more = {**support, item.evidence.ref: item.evidence, anchor.ref: anchor}
+                if len(used.keys() | more.keys() | failed.keys()) <= ref_limit:
+                    shown.append(item)
+                    support = more
+            if shown:
+                used.update(support)
+                decision = ControlAssessment(
+                    expected, ControlAssessmentState.PARTIALLY_SUPPORTED,
+                    f"Two independent assessments found the control satisfied: "
+                    f"{', '.join(_places_text([item]) for item in shown)}. "
+                    "This covers only the named code, not the threat.",
+                    tuple(sorted(support)),
+                    f"Check {expected.requirement_id} in every other operation and entry path of the flow. {missing}",
+                    supplier)
+        broken = [item for item in distinct if _same_control(item.control_id, expected)]
+        if broken:
+            decision = replace(decision, missing_fact=(
+                f"{_FAILURE_FOUND}{_places_text(broken)}{_AND_THEN}{decision.missing_fact}"))
         assessments.append(decision)
     if not assessments:
         assessments.append(ControlAssessment(None, ControlAssessmentState.CANNOT_VERIFY, None, (), missing,
                                              supplier, reference.control_selections[template_id].unmapped_reason))
+    if failed:
+        cited = {**used, **failed}
+        return Mitigation(MitigationState.GAP_IDENTIFIED, tuple(cited[k] for k in sorted(cited))), tuple(assessments)
     mitigation = (Mitigation(MitigationState.PARTIALLY_MITIGATED, tuple(used[k] for k in sorted(used))) if used
                   else Mitigation(MitigationState.NOT_FOUND_IN_EVIDENCE if examined
                                   else MitigationState.NOT_EXAMINED))
@@ -424,7 +503,7 @@ def _priority_factors(
     stride: Stride,
     interactions: frozenset[Interaction],
     sensitivities: frozenset[AssetSensitivity],
-    mitigation_state: MitigationState,
+    failures: Sequence[CheckedPlace],
     reviewed_builds: PriorityFactor,
 ) -> tuple[PriorityFactor, ...]:
     kind = PriorityFactorKind
@@ -440,10 +519,9 @@ def _priority_factors(
     elif stride in {Stride.ELEVATION_OF_PRIVILEGE, Stride.TAMPERING} and interactions:
         factors.append(PriorityFactor(kind.INTERACTION, 1, f"{stride.value.replace('_', ' ')} through an interaction"))
 
-    if mitigation_state is MitigationState.GAP_IDENTIFIED:
-        factors.append(PriorityFactor(kind.MITIGATION, 2, "a gap in its protection was found"))
-    elif mitigation_state is MitigationState.EVIDENCE_FOUND:
-        factors.append(PriorityFactor(kind.MITIGATION, -3, "evidence of a protection was found"))
+    # A protection never lowers a threat: it is seen in one place, and the threat is about all of them.
+    if failures:
+        factors.append(PriorityFactor(kind.MITIGATION, 2, f"verified control failure: {_places_text(failures)}"))
     return (*factors, reviewed_builds)
 
 
@@ -572,6 +650,29 @@ def enumerate_threats(
             continue
         scoped[anchor].append(fact)
 
+    def in_flows(places: Iterable[CheckedPlace]) -> dict[str, list[CheckedPlace]]:
+        reviewed = [item for item in places if not _context_only_source(item.path)]
+        return {flow.id: [item for item in reviewed if any(map(item.holds, flow.evidence))]
+                for flow in assembly.flows}
+
+    failed = failed_places(mitigation_facts)
+    failed_at = {(item.control_id, item.path, item.start_line) for item in failed}
+    flow_failures = in_flows(failed)
+    flow_passes = in_flows(item for item in passed_places(mitigation_facts)
+                           if (item.control_id, item.path, item.start_line) not in failed_at)
+
+    def concerning(places: Mapping[str, list[CheckedPlace]], template_id: str, flow: Flow | None,
+                   element_ids: tuple[str, ...]) -> list[CheckedPlace]:
+        """The places inside the flow whose control the threat's template expects."""
+        found = places.get(flow.id, ()) if flow is not None else ()
+        if not found:
+            return []
+        components = {item for eid in element_ids for item in elements_by_id[eid].component_ids}
+        return [item for item in found
+                if (not components or not item.component_id or item.component_id in components)
+                and any(_same_control(item.control_id, expected)
+                        for expected in reference.expected_controls_for(template_id))]
+
     def make_threat(
         *,
         identity: str,
@@ -590,10 +691,12 @@ def enumerate_threats(
         crosswalk = {key: list(values) for key, values in reference.crosswalk_for(template_id).items()}
         assess_operation = (flow_obj is not None and flow_obj.attributes.get("ownership") != SOURCE_ROOT
                             and not any(elements_by_id[eid].attributes.get("test_only") for eid in element_ids))
+        failures = concerning(flow_failures, template_id, flow_obj, element_ids)
         mitigation, assessments = _assess_controls(
             reference, template_id, flow_ids or element_ids, obligations, evidence, scoped,
             assess_operation=assess_operation, examined=bool(mitigation_facts),
-            ref_limit=limits.max_mitigation_refs_per_threat,
+            ref_limit=limits.max_mitigation_refs_per_threat, failures=failures,
+            passes=concerning(flow_passes, template_id, flow_obj, element_ids),
         )
 
         held = {a.id: a for eid in element_ids for a in assets_by_holder.get(eid, ())}
@@ -647,7 +750,7 @@ def enumerate_threats(
             stride=stride,
             interactions=interactions,
             sensitivities=sensitivities,
-            mitigation_state=mitigation.state,
+            failures=failures,
             reviewed_builds=_reviewed_builds_factor(
                 named or [elements_by_id[eid] for eid in sorted(users)
                           if elements_by_id[eid].kind is ElementKind.PROCESS],

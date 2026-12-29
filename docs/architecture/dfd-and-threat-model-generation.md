@@ -584,10 +584,10 @@ How elements are established:
   citation does not resolve, the assessment loses credit rather than keeping a surviving half
   of the proof. The threat-level mitigation summarizes the scoped assessments; no assessment
   status is a job status or a finding. Historical `/1` artifacts contain no such decisions.
-  In a native program most or all assessments stay `cannot_verify`. Only two rules can credit a
-  control: a reviewed permission check on a Python HTTP route, and a guard that dominates a memory
-  write on a traced path from received data. Without one of these a named guard function is a hint,
-  not proof.
+  In a native program most assessments stay `cannot_verify`. Only three rules can credit a control: a
+  reviewed permission check on a Python HTTP route, a guard that dominates a memory write on a traced
+  path from received data, and an OWASP requirement that both assessments found satisfied in a function
+  of the flow. Without one of these a named guard function is a hint, not proof.
 
   `priority` is the sum of `priority_factors[]`, `{factor, points, reason}`: 6 or more is priority 1,
   4 or 5 is 2, 2 or 3 is 3, less is 4. The rule uses evidence only, never names:
@@ -597,7 +597,7 @@ How elements are established:
   | `input_origin` (always given) | 5 a flow that receives from another machine or another user; 4 the part of a program that receives it; 3 another part of that program; 3 an exchange with another machine that the program contacts itself (2 for its other parts); 2 local input of a program that also receives remote input, in any part; 2 unknown; 1 local input only |
   | `asset` | 2 a secret is tied to the threat; 1 a confidential asset is |
   | `interaction` | 2 a high-risk interaction; otherwise 1 for tampering or elevation of privilege |
-  | `mitigation` | reserved, never given today: 2 a gap in the protection was found; -3 evidence of a protection was found |
+  | `mitigation` | 2 a verified OWASP control failure is in a function of the threat's own flow; a protection gives no points |
   | `reviewed_builds` (always given) | 0 in the reviewed builds; -3 not in the reviewed builds; -3 test code; 0 unknown |
 
   Where input comes from is judged for the whole program, because the parts of a split program run as
@@ -619,9 +619,33 @@ How elements are established:
   no declared sender is doubted while another program has such a list, because that needs handlers that
   one program alone contains.
 
-  The control assessment sets a threat's mitigation only to `partially_mitigated`,
-  `not_found_in_evidence` or `not_examined`, so the two `mitigation` rows change no priority today. They
-  apply once the assessment can establish `gap_identified` or `evidence_found`.
+  A row of `owasp-control-gaps.json` raises a flow threat to `gap_identified` when all of this holds:
+  both assessments saw the failure and it is not `not_shown` to be reachable; the row names the function
+  that failed; an operation of the threat's flow starts inside that function (same file, line within its
+  lines); the threat's template expects that requirement of the same ASVS version; and the components
+  agree, or one side has none recorded. The threat then cites the failure in `mitigation.evidence`, and
+  the factor and the control's missing fact name the requirement, function and place. The control
+  assessment stays `cannot_verify` (or `partially_supported` where another citation supports it): it
+  reports support, not failures. A failure of the same requirement in another function, a row that names
+  no function, and component-level OWASP results stay context. Element threats have no operation of
+  their own, so a failure never raises them. When no citation of the failure resolves, the state and the
+  points are taken back. A flow with more operations than it may cite keeps one of each function that
+  failed.
+
+  Evidence of a protection lowers no threat. It shows one place, and a threat is about every operation
+  of its flow; nothing recorded today shows that all of them were reviewed.
+
+  A satisfied OWASP control is shown on the threat, by the same rule: an operation of the flow starts
+  inside the function, and the template expects the requirement. A control result covers one requirement
+  in one whole component and is `satisfied` only when every question about it is, so the lane reads the
+  answers for single functions in `obligations[]`. It takes an answer only when both assessments say
+  `satisfied`, cite the function, and name no gap and nothing that speaks against it; when the function
+  was read completely; and when the row has no other, open question about the same function. That control
+  becomes `partially_supported`: `established` names the requirement, function, file and line and says
+  that it covers only that code, the citation points at the answer, and `missing_fact` asks for the other
+  operations. The mitigation then reads `partially_mitigated`, which never means that the threat is
+  mitigated. A verified failure wins: the state is `gap_identified`, and a satisfied answer for the same
+  requirement and function is not shown. A flow whose program is not known gets no such support.
 
   The process attribute `reviewed_builds` (`included`, `not_included`, `unknown`) says whether a
   reviewed or captured build contains the program. Only the program's own build unit can say no:
