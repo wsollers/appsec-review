@@ -17,9 +17,12 @@ from appsec_review.inference.errors import ProviderError
 from appsec_review.reachability.published import PublishedStores
 from appsec_review.reachability.store import Gap, Program
 from appsec_review.review.issue_gate import (
-    NO_STORE, NOTHING_PARSED, PAUSES, SILENT_QUESTIONS, STORE_MISSING, SWITCHED_OFF, IssueGate, ReachStep, ScoredIssue, reach_totals,
+    KNOWN_EXPLOITED, NO_STORE, NOTHING_PARSED, PAUSES, SILENT_QUESTIONS, STORE_MISSING, SWITCHED_OFF, IssueGate,
+    ReachStep, ScoredIssue, reach_totals,
 )
-from appsec_review.review.issue_stream import LEAD_SCOPE, Rating, merge_records, read_records
+from appsec_review.review.issue_stream import (
+    LEAD_SCOPE, REACHABILITY_UNKNOWN, SEVERITY_NOT_RATED, Rating, merge_records, read_records,
+)
 from appsec_review.review.lead_first_check import OUTAGE_LEADS, LeadCheckOutageError, ReachabilityMissingError
 from appsec_review.review.line_owners import Node, ParsedFile
 from appsec_review.review.obligations import SECRET_CWES
@@ -74,7 +77,7 @@ class Judge:
         summary = {
             "items": len(items), "states": {state: states[state] for state in self.STATES}, "items_in_no_build": 0,
             "items_without_a_function": 0, "outside": {},
-            "in_no_build_by_reason": {}, "kept_in_by_reason": {}, "missing_facts": {}, "calls": 1, "reused_answers": 0, "second_looks": 0,
+            "in_no_build_by_reason": {}, "places_without_a_function": {}, "kept_in_by_reason": {}, "missing_facts": {}, "calls": 1, "reused_answers": 0, "second_looks": 0,
             "second_look_disagreements": 0, "citations_not_found": 0, "tokens": {"input": 10}, "stopped": None,
             "seconds": 0.1, "answers": {"yes": 1} if not unanswered else {"yes": 0}, "unanswered": unanswered, **given}
         return summary
@@ -165,8 +168,8 @@ def test_the_review_stops_before_vetting_when_reachability_cannot_be_decided(tmp
 
 
 @pytest.mark.parametrize(("store_job", "advice"), [
-    (True, "Run job_program_reachability again;"), (False, "Switch job_program_reachability on and run it;"),
-    (None, "Make and publish the program store of each C++ database (python -m appsec_review.reachability;"),
+    (True, "do that first. Then run job_program_reachability again;"), (False, "Switch job_program_reachability on and run it;"),
+    (None, "Add job_program_reachability to the configuration and run it (docs/operations/job_program_reachability.md);"),
 ], ids=["on", "off", "no-such-job"])
 def test_the_stop_says_what_to_do_in_this_configuration(tmp_path, store_job, advice) -> None:
     def message(name: str, **missing) -> str:
@@ -175,7 +178,7 @@ def test_the_stop_says_what_to_do_in_this_configuration(tmp_path, store_job, adv
         return str(raised.value)
 
     text = message("no-store", stores=PublishedStores(gaps=(OLD_FORMAT,)))
-    assert advice in text and ("python -m" in text) is (store_job is None) and "job_tree_sitter_ast" not in text
+    assert advice in text and "python -m" not in text and "job_tree_sitter_ast" not in text
     text = message("not-parsed", parsed=False)
     assert "Run job_tree_sitter_ast again." in text and advice not in text
 
@@ -209,7 +212,8 @@ def test_the_summary_says_why_reachability_filters_nothing(tmp_path, stores, par
 
 
 def test_the_real_core_rules_out_only_what_nothing_calls(tmp_path) -> None:
-    store = build(tmp_path / "s.sqlite", [("main", "startup"), ("reader", "parse"), ("dead", "dead2")])
+    store = build(tmp_path / "s.sqlite", [("main", "startup"), ("reader", "parse"), ("dead", "dead2")],
+                  gaps=[Gap("source_file_not_compiled", path="absent.cpp")])
 
     def judge(stores, items, output):
         summary = judge_reachability(stores, items, output, settings=ReachJudgmentSettings(enabled=False), profile=PROFILE,
@@ -219,17 +223,21 @@ def test_the_real_core_rules_out_only_what_nothing_calls(tmp_path) -> None:
 
     records = gate(tmp_path / "attempt", judge, stores=PublishedStores((store,), ({"build": "server"},))).settle(
         "hunt", "p", [ScoredIssue(name, (), name, ({"path": f"{name}.cpp", "start_line": 3},), HIGH)
-                      for name in ("parse", "dead2", "absent")])
-    assert outcomes(records) == {"parse": "passed", "dead2": "not_reachable", "absent": "file_not_built"}
-    assert reach_totals(tmp_path / "attempt")["states"] == {
+                      for name in ("parse", "dead2", "absent", "unseen")])
+    assert outcomes(records) == {"parse": "passed", "dead2": "not_reachable", "absent": "file_not_built", "unseen": "passed"}
+    totals = reach_totals(tmp_path / "attempt")
+    assert totals["states"] == {
         "file_not_built": 1, "file_not_parsed": 0, "model_judged": 0, "not_reachable": 1, "reachable": 1, "set_aside_by_model": 0,
-        "unknown": 0}
+        "unknown": 1}
+    assert totals["places_without_a_function"] == {"file_not_built": 1, "path_without_function_or_gap": 1}
+    assert [records[name].reachability.place for name in ("parse", "unseen")] == ["", "path_without_function_or_gap"]
 
 
 @pytest.mark.parametrize("questions", [True, False])
 def test_an_issue_in_a_file_that_was_not_parsed_is_held_unless_a_path_to_it_is_proven(tmp_path, questions) -> None:
     """``dead2`` is never called, and ``fork`` is only called through a pointer. No model is asked about either."""
-    store = build(tmp_path / "s.sqlite", [("main", "startup"), ("reader", "parse"), ("reader", "fork", "pointer_call"), ("dead", "dead2")])
+    store = build(tmp_path / "s.sqlite", [("main", "startup"), ("reader", "parse"), ("reader", "fork", "pointer_call"), ("dead", "dead2")],
+                  gaps=[Gap("source_file_not_compiled", path="absent.cpp")])
     sources = SimpleNamespace(parsed=lambda path, *, name: SAME_FUNCTIONS.parsed(path, name=name) if path == "other.cpp" else None)
 
     def judge(stores, items, output):
@@ -547,6 +555,24 @@ def test_a_secret_is_not_asked_about_and_goes_on(tmp_path, weakness, facts) -> N
     records = gate(tmp_path, judge := Judge()).settle("lead", "", [secret, issue("dead", "not_reachable")], scope=LEAD_SCOPE)
     assert outcomes(records) == {"key": "passed", "dead": "not_reachable"} and len(judge.asked[0]) == 1
     assert records["key"].reachability.state == "unknown" and records["key"].reachability.reasons
+
+
+@pytest.mark.parametrize("held", ["file_not_built", "not_scored"])
+@pytest.mark.parametrize("kind", [
+    {"known_exploited": True}, {"weaknesses": ("CWE-798",)}, {"weaknesses": (), "facts": {"family": "secret"}},
+], ids=["exploited", "password", "secret-scanner"])
+def test_an_exploited_issue_and_an_open_password_wait_for_neither_a_rating_nor_a_build(tmp_path, kind, held) -> None:
+    given = Step(tmp_path, model := always("yes"), not_reachable_is_proof=False)
+    row = scored(NOT_BUILT) if held == "file_not_built" else replace(scored(SCRIPT_READ), rating=Rating(cause="refused"))
+    records = gate(tmp_path / "attempt", given.step, stores=given.stores).settle(
+        "hunt", "p", [replace(row, issue_id="ordinary"), replace(row, issue_id="kept", **kind)])
+    assert outcomes(records) == {"ordinary": held, "kept": "passed"}
+    if held == "not_scored":
+        assert records["kept"].marks[0] == SEVERITY_NOT_RATED and records["kept"].rating.cause == "refused"
+    else:
+        assert records["kept"].marks == (REACHABILITY_UNKNOWN,) and model.asked == []
+        assert records["kept"].reachability.reasons == (
+            (KNOWN_EXPLOITED, "source_file_not_compiled") if "known_exploited" in kind else ("not_about_input",))
 
 
 def test_a_weakness_that_needs_no_input_goes_on_and_both_steps_count_it(tmp_path) -> None:

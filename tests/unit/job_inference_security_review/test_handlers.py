@@ -22,17 +22,17 @@ from appsec_review.inference import ModelResult
 from appsec_review.jobs.job_inference_security_review.job import JOB_ID, PRODUCES, TOPOLOGY, _read, build_job
 from appsec_review.observability import EventLog
 from appsec_review.reachability.published import PublishedStores
-from appsec_review.reachability.store import Builder, Function, Root
+from appsec_review.reachability.store import Builder, Function, Gap, Root
 from appsec_review.retrieval.core import resolve_accepted_manifest
 from appsec_review.retrieval.worker_process import open_retrieval_core
 from appsec_review.review.decision_audit.publication import AuditUnavailable
 from appsec_review.review.lead_filters import LeadFilters, StylisticRuleClass
 from appsec_review.review.lead_first_check import (
     RESULT_SCHEMA as FIRST_CHECK_RESULT, ROLE as FIRST_CHECKER, LeadCheckOutageError, ReachabilityMissingError,
-    VettingNotConfiguredError,
+    UnusableAnswersError, VettingNotConfiguredError,
 )
 from appsec_review.review.lead_triage_settings import FirstCheckSettings
-from appsec_review.review.issue_stream import IssueGateWriter, _rows_root
+from appsec_review.review.issue_stream import IssueGateWriter, Rating, _rows_root
 from appsec_review.review.ledger import LedgerWriter
 from appsec_review.review.models import (
     CellRecord, CellStatus, Claim, ClaimState, IntegrityError, Lane, Role, SecurityPredicate,
@@ -461,6 +461,26 @@ def test_merge_adjudicate_and_score_units_and_tamper_guards(_early_units_templat
     with pytest.raises(IntegrityError, match="lane ledger changed between merge and adjudication"):
         _run_unit(job, job_ctx, "adjudicate.apply_policy", bad_merge)
 
+    # The call budget ended before every claim had a score: the review is incomplete and says why
+    writer = IssueGateWriter(job_ctx.attempt_root, "hunt")
+    for number in range(4):
+        writer.add(gate_record(f"open-{number}", lane="hunt", rating=Rating(cause="budget")))
+    ended = _run_unit(job, job_ctx, "merge.claims", outputs)
+    assert not any("claim_scoring" in gap for gap in outputs["merge.claims"]["gaps"])
+    assert ended["terminal_status"] == "COMPLETED_WITH_GAPS"
+    assert [gap.partition(":")[0] for gap in ended["gaps"] if "the review's call budget is used up (4)" in gap] == [
+        "claim_scoring_unfinished"]
+    merged = json.loads((job_ctx.run_root / ended["artifact"]["path"]).read_text(encoding="utf-8"))
+    assert merged["accounting"]["claim_scoring"]["waiting"] == 4        # what the published result repeats
+
+    # Claims of both lanes that no model rated: few in each lane, too many together
+    for lane in ("lead", "hunt"):
+        writer = IssueGateWriter(job_ctx.attempt_root, lane)
+        for number in range(6):
+            writer.add(gate_record(f"{lane}-{number}", lane=lane, rating=Rating(cause="refused")))
+    with pytest.raises(UnusableAnswersError, match="scoring stopped: 12 of"):
+        _run_unit(job, job_ctx, "merge.claims", outputs)
+
 
 def test_triage_enabled_and_lane_exception_records_lane_failure(_index_template, tmp_path, monkeypatch) -> None:
     config_path, run_root = _clone_workspace(_index_template.base, _index_template.run_id, tmp_path)
@@ -597,13 +617,14 @@ def test_the_program_store_decides_which_rated_leads_get_a_package(_index_templa
             {"lead_id": finding["lead_id"], "evidence": ["O1"], "reason": "Judged from the observation.", "answer": "looks_real",
              "severity": "high", "ceiling": None, "lines": []} for finding in request.task_input["findings"]]})
 
-    def admitted(*functions, attempt, stops=None):
+    def admitted(*functions, attempt, stops=None, gaps=()):
         found = PublishedStores()
         if functions:
             store = tmp_path / f"{attempt}.sqlite"
             with Builder(store, build="server", producer="test") as builder:
                 builder.add_functions(Function(*function, True, False) for function in functions)
                 builder.add_roots([Root("main", "main")])
+                builder.add_gaps(gaps)
                 builder.finish(complete=True)
             found = PublishedStores((store,), ({"path": store.name},))
         monkeypatch.setattr("appsec_review.jobs.job_inference_security_review.job.published_stores", lambda *_roots: found)
@@ -635,9 +656,12 @@ def test_the_program_store_decides_which_rated_leads_get_a_package(_index_templa
     assert limits == ["reachability can't set any C++ finding aside: the run has no tree-sitter output to check the lines with"]
 
     _parse_output(run_root, monkeypatch)
-    lead, packaged, limits = admitted(main, attempt="attempt-other")            # no build has the lead's C file
+    lead, packaged, limits = admitted(main, attempt="attempt-other", gaps=[Gap("source_file_not_compiled", path=unused[2])])
     assert (lead["status"], lead["residual_coverage"]) == ("not_admitted", "first_check_file_not_built") and not packaged
     assert limits == []
+
+    lead, packaged, limits = admitted(main, attempt="attempt-unseen")           # the store says nothing about the lead's C file
+    assert lead["status"] == "admitted" and packaged and limits == []
 
     lead, packaged, limits = admitted(main, unused, attempt="attempt-unused")
     assert (lead["status"], lead["residual_coverage"]) == ("not_admitted", "first_check_no_route_found") and not packaged

@@ -3,8 +3,8 @@ title: "Reachability core"
 kind: "architecture"
 subsystem: "scanners and evidence collection"
 status: "current"
-jobs: []
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+jobs: ["job_program_reachability"]
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # Reachability core
 
@@ -15,8 +15,9 @@ counted. An `unknown` one is neither: a model reads its best path and the source
 evidence sets it aside. The core also answers whether one function can reach another, which attack chains use as the
 link between two findings.
 
-The package uses the Python standard library only and imports nothing else from this repository. No job calls it
-yet: the filter, the export that feeds it and the binary call graph are separate changes that build on this page.
+The package uses the Python standard library only and imports nothing else from this repository.
+[`job_program_reachability`](../operations/job_program_reachability.md) makes the stores and `job_inference_security_review` asks them.
+The binary call graph is a separate change that builds on this page.
 
 ## The three answers
 
@@ -231,8 +232,9 @@ Unresolved calls in code that never runs don't count.
 
 ### Missing data flow
 
-Data flow over a whole program may need more time or memory than there is. The store is still useful, because the calls
-don't depend on it. Load the rows that were found, and name what is missing or partial:
+Data flow over a whole program may need more time or memory than there is. The queries that import `Page.qll` can run in
+parts: put a part's number and the number of parts into a copy of that file, run each part, and join the rows. The job does
+this by itself. Even without all of it the store is useful, because the calls don't depend on it. Load the rows that were found, and name what is missing or partial:
 
 - **`input_returned` missing**: the core assumes that input goes back to every caller. Such code is `unknown` with
   `input_return_not_proved`. It would have been `reachable` with the proof.
@@ -274,8 +276,9 @@ id. One row per edge would make the pass several times slower.
 ### Whole-program export
 
 The query pack `rules/codeql-program-calls/cpp` reads a finished CodeQL database: every function and call, no seed, no row
-limit. Two steps turn its results into a store, and the third makes the stores of all builds available to the reviews that use
-the database:
+limit. [`job_program_reachability`](../operations/job_program_reachability.md) does this in a review: it runs the pack on a copy of each
+database, makes the store and publishes it. By hand, two steps turn the results into a store, and the
+third makes the stores of all builds available to the reviews that use the database:
 
 ```text
 python -m appsec_review.reachability export --results RESULTS --source-root SOURCE --database-sha256 SHA \
@@ -290,6 +293,14 @@ python -m appsec_review.reachability publish --store STORE [--store STORE ...] -
 `--windows-paths` to both commands for a program that was built on Windows. `functions`, `calls`, `roots` and `gaps` must be
 there. The other queries may be missing or partial, and `warnings` in the manifest says what that costs. Without a finished
 `shapes` the export isn't `complete`: nobody knows then which functions a library calls, so nothing is `not_reachable`.
+The same holds if `functions` has no function with a body, or `calls` or the files of `gaps` have no row: every program has some, so
+the query lost its results. In a program with 1000 or more functions of its own with a body, `pointer_calls`, `input_parameters` and
+`input_returned` must have rows too, unless `inputs` found only kinds that the last two don't follow, or the operator accepted the
+empty table for this database ([how](../operations/job_program_reachability.md#empty-tables-in-a-large-program)). `rows` in the
+manifest has the size of every table, also 0. `load` also refuses to call a store `complete` if no function is known where the
+program starts or gets input.
+A store with one of these faults, or without any other query or part of one, can still show that code is reachable. A run never uses
+it to hold a finding back: `published_stores` returns a gap that names the queries.
 
 **Order and cost of the queries.** Run them one after another on one writable copy of the database: `gaps`, `functions`,
 `calls`, `roots`, `shapes`, `pointer_calls`, `input_parameters`, `inputs`, `input_returned`. The later ones reuse what the
@@ -873,8 +884,9 @@ per item, in the order of the input. No item is ever left out.
   makes the answer `unknown`. A build that doesn't have the code (`source_file_not_compiled`, `function_without_body`,
   `file_not_in_program`), or has no function at that line (`line_not_in_a_function`), doesn't count if another build has it.
 - **Code that no build has**: the answer is `unknown` with `in_no_build: true`, and `meaning` says that nothing was checked
-  and that this doesn't make the place safe. The metrics count these items as `in_no_build`. The review holds those in C and C++
-  files (`file_not_built`, below).
+  and that this doesn't make the place safe. The metrics count these items as `in_no_build`. A header that was compiled but has
+  no function gets the same answer, because the store has no row for it. The review holds an item only if every build
+  says `source_file_not_compiled` for its C or C++ file (`file_not_built`, below).
 - **A line outside every function**, such as a macro or a table: the file is in the build, so `in_no_build` isn't set. The
   answer is `unknown` with `line_not_in_a_function`, and `meaning` says that this doesn't make the place safe either.
 - **The line of a type**: the compiler writes constructors, destructors and assignments that carry the line of their class.
@@ -913,7 +925,7 @@ rounds:
    An item that an incomplete export keeps in, that no build has, or that is outside every function stays in scope whatever
    the answer, so a step that only such items wait for isn't asked about; `steps_only_for_items_with_gaps` counts these
    steps. The last two kinds get a question of their own afterwards (see "Issues outside functions"), except for an item in a
-   C or C++ file that no build has: that one is held (`file_not_built`, below). An item of a type that
+   C or C++ file that every build records as not compiled: that one is held (`file_not_built`, below). An item of a type that
    input doesn't decide, or on a line that isn't confirmed, stays in scope in the same way (see "Items that no answer is
    about").
 2. Give the answers to the core as judgments and sweep again. A yes about a function makes its callers the next step.
@@ -946,7 +958,7 @@ asked (`source_unreadable`) and its items stay in scope.
 | `set_aside_by_model` | `set_aside` | confirmed noes closed every way in, or the item's own question got one. Never for an item that an incomplete export keeps in, or that no answer is about. An item that no build has, or that is outside every function, can only get it from its question in "Issues outside functions". |
 | `no_route_found` | `held` | the core's `not_reachable`, for a line that a second parser puts in the same function, while `[vetting] not_reachable_is_proof` is `false` |
 | `missing_fact` | `held` | with the same setting: the core's `unknown` whose every path lacks a named fact; `reasons` has the names. Not for the types in "Items that no answer is about" |
-| `file_not_built` | `held` | the item's C or C++ file is in no analysed build: every store says `source_file_not_compiled` or `file_not_in_program`. With either value of the setting, but not with `[vetting] allow_files_not_built = true` |
+| `file_not_built` | `held` | every store says `source_file_not_compiled`, and nothing else, for the item's C or C++ file. With either value of the setting, but not with `[vetting] allow_files_not_built = true` |
 | `file_not_parsed` | `held` | tree-sitter has no usable output for the item's file (`line_check_file_not_parsed`), and no path to it is proven. With either value of the setting, and also if questions are switched off |
 | `not_reachable` | `set_aside` | the same as `no_route_found`, with `not_reachable_is_proof = true` |
 
@@ -976,8 +988,9 @@ python -m appsec_review.review.reach_judgment_estimate --profile <profile> --sto
 
 This writes the core's answers and the estimate and stops, without a model call, even if the step is switched off. The
 first questions are listed with the status `not_asked`. Give it an output of its own. The estimate has the count of each
-answer (`states`), the unknown items that no build has (`items_in_no_build`) and that an incomplete export keeps in
-(`items_kept_in_by_gaps`), those that no answer is about (`items_kept_in_by_type_or_line`), the reasons of both in
+answer (`states`), the unknown items that no build has (`items_in_no_build`), those in C and C++ files without a function at
+their place, by [kind](filtered-issue-stream.md#held-issues) (`places_without_a_function`), those that an incomplete export
+keeps in (`items_kept_in_by_gaps`), those that no answer is about (`items_kept_in_by_type_or_line`), the reasons of both in
 `kept_in_by_reason`, the most questions about gaps, the questions, calls and tokens of the first level, and the most
 questions about single items that can follow. Later levels depend on the answers, so the first level is a lower bound. If
 `level_1_without_source` is high, `--source-root` is probably not the folder that the paths in the stores start from.
@@ -1041,8 +1054,9 @@ items and decides these. "Reachable" means here that somebody outside the projec
 `unknown`, no build found a function for it, and its only reasons are `file_not_in_program`, `source_file_not_compiled`,
 `function_without_body`, `line_not_in_a_function` and `item_has_no_location`. In a file that isn't C or C++,
 `callers_not_recorded` is accepted too, because its calls are never recorded. All other rows are copied as they are. So C and
-C++ files that no build has only get a question with `[vetting] allow_files_not_built = true`; otherwise their issues are
-held (`file_not_built`), and their rows are copied, too.
+C++ files that every build records as not compiled only get a question with `[vetting] allow_files_not_built = true`;
+otherwise their issues are held (`file_not_built`), and their rows are copied, too. A place without a function in a file that
+a build has, or that no store says anything about, gets its question with either value.
 
 **Without a model:** if the issue's line names a GitHub action, a reusable workflow or a container image by a tag, a branch
 or a short commit hash, the issue is `reachable` with the basis `movable_reference`: the owner can point the name at other
@@ -1135,7 +1149,7 @@ This list is closed and stable. A name keeps its meaning; a new cause gets a new
 | `ruled_out_by_model` | a model ruled out every step that leads here from untrusted input, and nothing else leads here |
 | `function_without_body` | only the declaration is in the program |
 | `function_not_in_program` | the key isn't in the store |
-| `file_not_in_program` | no function of that file is in the store |
+| `file_not_in_program` | no function of that file is in the store, and no gap says why. This doesn't show that the file isn't compiled |
 | `line_not_in_a_function` | the file is known, but the line is outside every function |
 | `path_ambiguous` | several files differ only in case |
 | `several_functions_match` | different functions hold this line, and their answers differ |
@@ -1238,3 +1252,5 @@ seconds and peak memory per phase, and whether the pass was reused. For a store 
 [evidence from binaries](#evidence-from-binaries), `summary` also has its totals under `evidence`. `summary` also has `functions_by_reason`: how many
 functions of the whole build have each reason, whether or not an item asks about them. One function can have several. Its field `unknown`
 says [what the unknown functions wait for](#what-unknown-functions-wait-for). The stores are opened read-only.
+
+`import` takes over a published store from another host, see [the job's page](../operations/job_program_reachability.md#take-over-a-store-from-another-host).

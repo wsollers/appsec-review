@@ -324,7 +324,8 @@ stage_stall_seconds = 7200       # a review stage ends when none of its work has
 # Every potential issue is found, scored and reported. Only the severities listed here go on to refutation,
 # verification, judgment, attack chains, proofs of concept, remediation and Lean. An issue whose range reaches one
 # of them goes on. The others stay in the report as "not vetted". An issue that has no valid score after all tries is held
-# as "not scored", unless it is known to be exploited; the report also shows what a tool said of it.
+# as "not scored", unless it is known to be exploited or about an open password or key; the report also shows what a tool
+# said of it.
 # With reachable_only, an issue also stays there when no untrusted input leads to its code. Where that is unknown, the
 # issue goes on (docs/architecture/filtered-issue-stream.md).
 # not_reachable_is_proof = false: the reachability analysis isn't confirmed yet. Where it finds no route, or lacks a named
@@ -335,8 +336,9 @@ stage_stall_seconds = 7200       # a review stage ends when none of its work has
 # tree-sitter output, the review stops before its first model call and names what is missing. The same happens when the
 # target has C or C++ files and the run has no C++ database. With true, every C++ issue that is severe enough is vetted
 # instead.
-# allow_files_not_built = false: an issue in a C or C++ file, source or header, that no analysed build has is held with that
-# reason, and no model is asked about it. With true, it gets one question and may go on.
+# allow_files_not_built = false: an issue in a C or C++ file, source or header, that every analysed build records as not
+# compiled is held with that reason, and no model is asked about it, unless it is known to be exploited. With true, it gets
+# one question and may go on.
 # Without this table the review stops before its first model call: a run that was frozen before it existed would vet everything.
 [vetting]
 severities = ["critical", "high"]
@@ -2079,6 +2081,48 @@ workers = 2
 workers = 1
 [jobs.job_svf_alias_analysis.steps.acceptance.tasks.publish_handoff]
 
+# The program store of each finished C++ CodeQL database, which vetting.reachable_only reads
+# (docs/operations/job_program_reachability.md). If it can't be built, job_inference_security_review doesn't start.
+# Threads and the memory to start with come from job_codeql_analysis. The defaults fit small programs and
+# programs with more than a million functions.
+[jobs.job_program_reachability]
+name = "program_reachability"
+workers = 1
+
+[jobs.job_program_reachability.settings]
+enabled = true
+# "<database identity>:<table>" for a table that is rightly empty in a large program: pointer_calls, input_parameters or
+# input_returned. Without this, such a store holds no finding back and the review stops. Set it in data/local-exclusions.toml.
+accepted_empty_tables = []
+# Tries of a query within one attempt of the job. The next try gets up to max_memory_mb if memory ran out, and twice the time
+# if query_timeout_seconds did. A large query that still can't finish runs in up to 64 parts. On Linux the memory also has
+# to fit into [review_policy.resources], and on Windows into the container host; the job says if that leaves less.
+attempts = 2
+max_memory_mb = 16384
+query_timeout_seconds = 7200
+# No further part of a query starts after this time. It is for one query, not for the job, and a restart starts it again.
+# The finished parts are kept, and a restart runs the others.
+query_total_timeout_seconds = 86400
+# How long the queries of one database wait, together, until the Windows container host has enough free memory.
+memory_wait_seconds = 3600
+# How long to wait for another run that is building the store of the same database.
+wait_timeout_seconds = 86400
+# The process that turns the results into the store.
+build_memory_mb = 8192
+build_timeout_seconds = 14400
+# The job starts only with this much free disk space plus twice the size of the database. A query is stopped when
+# half of it is left, or when CodeQL's working files have grown by database_growth_mb.
+free_disk_mb = 20480
+database_growth_mb = 25600
+
+[jobs.job_program_reachability.steps.analyse]
+workers = 1
+[jobs.job_program_reachability.steps.analyse.tasks.databases]
+
+[jobs.job_program_reachability.steps.acceptance]
+workers = 1
+[jobs.job_program_reachability.steps.acceptance.tasks.publish_handoff]
+
 # Known vulnerabilities of bundled libraries, and whether the product's own code reaches them
 # (docs/operations/job_library_reachability.md). Off by default: a run frozen without this job can be
 # restarted only while it stays off. Reads finished evidence; builds and runs nothing.
@@ -3750,7 +3794,8 @@ max_leads = 60
 # max_unusable_share: when more than this share of the asked leads (and at least 10) has no usable answer after all
 # tries (refused, invalid, missing, timed out), the job stops before vetting is paid for instead of holding them all
 # without a rating. 1 = never. A restart asks only about the open leads. A lead whose source can't be read doesn't count.
-# The same share holds for the claims that pre_vetting below rates, out of all that the attempt has rated so far.
+# The same share holds for the claims that pre_vetting below rates: in each lane for those rated so far, then for both
+# lanes together.
 [jobs.job_inference_security_review.settings.first_check]
 enabled = true
 admit_true_but_harmless = false
@@ -3767,9 +3812,10 @@ max_context_lines = 400
 
 # Rating before vetting (review/pre_vetting.py). Every candidate issue of a review package gets one quick rating of how
 # bad it is if it is true, before refutation, verification and judgment. [vetting] severities decides which ratings are
-# vetted; one without a valid rating is held as not_scored unless it is known to be exploited. One request holds up to
-# batch_size issues of one package. The model is the profile named here, and first_check.outage_fallback_model stands in
-# when it cannot be reached. first_check.max_unusable_share limits how many may stay without a rating.
+# vetted; one without a valid rating is held as not_scored unless it is known to be exploited or about an open password or
+# key. One request holds up to batch_size issues of one package. The model is the profile named here, and
+# first_check.outage_fallback_model stands in when it cannot be reached. first_check.max_unusable_share limits how many may
+# stay without a rating.
 [jobs.job_inference_security_review.settings.pre_vetting]
 model_profile = "first_check"
 batch_size = 20

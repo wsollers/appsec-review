@@ -162,6 +162,18 @@ def test_a_proposition_whose_low_rating_rests_on_no_shown_source_waits(club, tmp
     assert [row["outcome"] for row in report["not_vetted"]] == ["not_scored"]
 
 
+@pytest.mark.parametrize(("calls", "outcome"), [(0, "not_scored"), (None, "below_severity")])
+def test_a_budget_that_ends_before_every_proposition_has_a_score_is_a_gap(club, tmp_path, calls, outcome) -> None:
+    if calls is not None:
+        club["settings"] = replace(club["settings"], budgets=replace(club["settings"].budgets, max_model_turns=calls))
+    model = Model("low", cite="exec_shell_sink")
+    verified, report = _verify(club, model, gate(tmp_path / "gate", PathJudge({})))
+
+    assert [row["outcome"] for row in report["not_vetted"]] == [outcome] and model.verified == []
+    named = ["club_claim_scoring_unfinished: 0 failed and 1 waiting of 1: the review's call budget is used up (1)"]
+    assert [gap for gap in verified.gaps if "scoring" in gap] == (named if calls == 0 else [])
+
+
 def test_only_what_goes_on_is_verified_and_all_of_it_is_counted(club, tmp_path) -> None:
     prop = club["prop"]
     symbol, sink = prop.affected_entities

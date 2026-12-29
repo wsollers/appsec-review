@@ -127,6 +127,18 @@ def test_a_lead_that_nobody_could_score_is_held_and_never_packaged(tmp_path) -> 
         "they weren't vetted")
 
 
+def test_a_lead_about_an_open_password_gets_its_package_without_a_score(tmp_path) -> None:
+    leads = [replace(_lead("lead-0"), family="secret", rule_cwe=()), replace(_lead("lead-1"), rule_cwe=("CWE-798",)),
+             _lead("lead-2")]
+    outcome = _checked(leads, answer=lambda *_args: None)
+    before = _states(outcome)
+
+    moved, records = _gated(tmp_path, leads, outcome, judge := Judge())
+
+    assert moved == Counter({"not_scored": 1}) and _states(outcome) == {**before, "lead-2": "not_scored"}
+    assert {name for name, record in records.items() if record.goes_on} == {"lead-0", "lead-1"} and judge.asked == []
+
+
 def test_no_score_is_needed_where_every_severity_is_vetted(tmp_path) -> None:
     vetting = VettingSettings(SEVERITY_LEVELS)
     leads = [_lead("lead-0", path="src/reachable.c")]

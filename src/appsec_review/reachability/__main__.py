@@ -1,6 +1,6 @@
 """Command line. ``export`` turns CodeQL result tables into an export, ``load`` turns an export into a store and
-``publish`` makes a database's stores available to the runs that use it. ``binary-evidence`` writes what a linked binary says
-about a store's calls. ``summary``, ``query`` and ``pairs`` only read stores."""
+``publish`` makes a database's stores available to the runs that use it. The job ``job_program_reachability`` does all three;
+``import`` takes over the store that it built elsewhere. ``binary-evidence`` writes what a linked binary says about a store's calls. ``summary``, ``query`` and ``pairs`` only read stores."""
 from __future__ import annotations
 
 import argparse
@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any
 
 from .binary_index import convert
 from .export import load_export
-from .published import publish_stores
+from .published import database_lock, publish_stores
 from .query import query, query_pairs
 from .store import Program
 from .sweep import sweep
@@ -81,6 +81,11 @@ def main(arguments: list[str] | None = None) -> int:
     command.add_argument("--store", type=Path, action="append", required=True, help="one per build")
     command.add_argument("--database-identity", required=True, help="database_identity in the CodeQL job's summary.json")
     command.add_argument("--metadata-root", type=Path, required=True, help="the metadata folder beside the runs")
+    command = commands.add_parser("import", help="take over the published store of another host or metadata folder, if a run "
+                                  "would build the same one")
+    command.add_argument("--from", dest="source", type=Path, required=True, help="its folder program-stores/DATABASE-IDENTITY")
+    command.add_argument("--run", type=Path, required=True, help="folder of a run whose CodeQL job has finished")
+    command.add_argument("--metadata-root", type=Path, required=True, help="the metadata folder beside the runs")
     command = commands.add_parser("binary-evidence", help="write what a peelf-index export of a linked binary says about calls")
     command.add_argument("--index", type=Path, required=True, help="folder of a peelf-index export in mode audit")
     command.add_argument("--store", type=Path, required=True, help="store of the build that the binary belongs to")
@@ -102,7 +107,8 @@ def main(arguments: list[str] | None = None) -> int:
                     metrics.append({**program.meta, **found.metrics, "functions_by_reason": unknown_by_reason(program, found),
                                     "unknown": unknowns(program, found).summary()})
         elif options.command == "export":
-            files = options.source_files and options.source_files.read_text(encoding="utf-8").splitlines()
+            text = options.source_files.read_bytes().decode() if options.source_files else ""
+            files = [path for line in text.split("\n") if (path := line.removesuffix("\r"))]
             metrics = build_export(options.results, options.output, database_sha256=options.database_sha256,
                                    source_root=options.source_root, source_files=files or None, compile_lists=options.compile_list,
                                    source_archive=options.source_archive, windows_paths=options.windows_paths, progress=progress)
@@ -112,8 +118,13 @@ def main(arguments: list[str] | None = None) -> int:
                                   evidence=options.evidence, binaries=options.binary_of_build,
                                   windows_paths=options.windows_paths, progress=progress)
         elif options.command == "publish":
-            metrics = publish_stores(options.store, database_identity=options.database_identity,
-                                     metadata_root=options.metadata_root)
+            with database_lock(options.metadata_root, options.database_identity):
+                metrics = publish_stores(options.store, database_identity=options.database_identity, metadata_root=options.metadata_root)
+        elif options.command == "import":
+            from appsec_review.jobs.job_program_reachability.importing import import_stores     # the rest works without it
+
+            metrics = import_stores(options.source, run_root=options.run, metadata_root=options.metadata_root,
+                                    repository_root=Path(__file__).resolve().parents[3])
         elif options.command == "binary-evidence":
             metrics = convert(options.index, options.store, options.output, export=options.export, windows_paths=options.windows_paths)
         elif options.command == "query":

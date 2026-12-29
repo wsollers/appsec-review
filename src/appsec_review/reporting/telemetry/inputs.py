@@ -8,12 +8,13 @@ it is never reported as zero work or as a clean run.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import hashlib
 import json
+import os
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Callable, Mapping
 
 SUMMARY_PATH = Path("data") / "telemetry" / "summary.json"
 EVENTS_PATH = Path("data") / "logs" / "pipeline.jsonl"
@@ -39,9 +40,10 @@ class JobSpan:
 
     job_id: str
     attempt_id: str
-    status: str                       # a JOB_TERMINALS value, or RUNNING when no terminal was seen
+    status: str                       # a JOB_TERMINALS value, RUNNING when no terminal was seen, or UNKNOWN
+                                      # when none was seen and records after the attempt's start are missing
     start_ms: int
-    end_ms: int | None                # None while RUNNING
+    end_ms: int | None                # None while RUNNING, or when the end is unknown
     started_at: str
     ended_at: str | None
     event_count: int
@@ -78,10 +80,12 @@ def _offset(origin: datetime, value: datetime) -> int:
     return max(0, int((value - origin).total_seconds() * 1000))
 
 
-def job_spans(events: tuple[Mapping[str, Any], ...], origin: datetime | None = None) -> tuple[JobSpan, ...]:
+def job_spans(events: tuple[Mapping[str, Any], ...], origin: datetime | None = None,
+              damaged_at: int = -1) -> tuple[JobSpan, ...]:
     """Job attempts from JOB_STARTED (else the attempt's first event) to its JOB_* terminal.
 
-    ``origin`` is the first moment of the run when ``events`` isn't the whole log.
+    ``origin`` is the first moment of the run when ``events`` isn't the whole log. ``damaged_at`` is the index
+    in ``events`` before which records were last lost; an attempt open at that point may have ended there.
     """
     if origin is None:
         stamps = [stamp for stamp in (event_timestamp(event.get("timestamp")) for event in events) if stamp]
@@ -89,7 +93,7 @@ def job_spans(events: tuple[Mapping[str, Any], ...], origin: datetime | None = N
             return ()
         origin = min(stamps)
     attempts: dict[tuple[str, str], dict[str, Any]] = {}
-    for event in events:
+    for index, event in enumerate(events):
         raw_job = event.get("job_id")
         raw_attempt = event.get("attempt_id")
         job = str(raw_job or "-")
@@ -104,19 +108,23 @@ def job_spans(events: tuple[Mapping[str, Any], ...], origin: datetime | None = N
             continue
         key = (job, attempt)
         state = attempts.setdefault(key, {"first": stamp, "last": stamp, "started": None, "end": None,
-                                          "status": "RUNNING", "count": 0})
+                                          "status": "RUNNING", "count": 0,
+                                          "started_at": -1})
         state["count"] += 1
         state["first"] = min(state["first"], stamp)
         state["last"] = max(state["last"], stamp)
         kind = str(event.get("event_type"))
         if kind == "JOB_STARTED" and state["started"] is None:
-            state["started"] = stamp
+            state["started"], state["started_at"] = stamp, index
         elif kind in JOB_TERMINALS:
             state["end"], state["status"] = stamp, JOB_TERMINALS[kind]
 
     for (job, attempt), state in attempts.items():
         if state["end"] is not None:
             continue
+        damaged = damaged_at > state["started_at"]
+        if damaged:
+            state["status"] = "UNKNOWN"
         begun = state["started"] or state["first"]
         newer_starts = [
             other_state["started"] or other_state["first"]
@@ -127,7 +135,8 @@ def job_spans(events: tuple[Mapping[str, Any], ...], origin: datetime | None = N
             and ((other_state["started"] or other_state["first"]), other_attempt) > (begun, attempt)
         ]
         if newer_starts:
-            state["status"] = "CANCELLED"
+            if not damaged:
+                state["status"] = "CANCELLED"
             state["end"] = max(begun, min(state["last"], min(newer_starts)))
 
     spans = []
@@ -142,8 +151,7 @@ def job_spans(events: tuple[Mapping[str, Any], ...], origin: datetime | None = N
     return tuple(sorted(spans, key=lambda span: (span.start_ms, span.job_id, span.attempt_id)))
 
 
-from appsec_review.observability.events import LOOKUP_EVENTS, PipelineLog  # noqa: E402
-from appsec_review.storage import file_sha256  # noqa: E402
+from appsec_review.observability.events import LOOKUP_EVENTS  # noqa: E402
 from appsec_review.observability.telemetry import (  # noqa: E402
     RUN_METRICS_SCHEMA,
     aggregate_run_metrics,
@@ -151,9 +159,10 @@ from appsec_review.observability.telemetry import (  # noqa: E402
 )
 
 
-def _completion(events: tuple[Mapping[str, Any], ...]) -> tuple[str, str | None]:
-    status, ended = "UNKNOWN", None
-    for event in events:
+def _completion(events: tuple[Mapping[str, Any], ...], damaged_at: int = -1) -> tuple[str, str | None]:
+    """The last run or graph end; unknown when records after it are missing, as one may be a later end."""
+    status, ended, ended_at = "UNKNOWN", None, -1
+    for index, event in enumerate(events):
         kind = str(event.get("event_type"))
         if kind not in RUN_TERMINALS:
             continue
@@ -162,8 +171,55 @@ def _completion(events: tuple[Mapping[str, Any], ...]) -> tuple[str, str | None]
         if raw:
             raw = STATUS_ALIASES.get(str(raw), str(raw))
             status = raw if raw in STATUS_TONE else "UNKNOWN"
-            ended = str(event.get("timestamp"))
-    return status, ended
+            ended, ended_at = str(event.get("timestamp")), index
+    return ("UNKNOWN", None) if damaged_at > ended_at else (status, ended)
+
+
+@dataclass
+class _LogRead:
+    kept: list[Mapping[str, Any]] = field(default_factory=list)
+    sha256: str = ""
+    invalid: int = 0           # complete lines that aren't a usable record; skipped
+    sequence_breaks: int = 0   # reading went on at the sequence number found
+    damaged_at: int = -1       # ``len(kept)`` at the last skipped line or sequence break
+    torn: bool = False
+
+
+def _read_log(path: Path, keep: Callable[[Mapping[str, Any]], bool]) -> _LogRead:
+    """Read the log once, hashing the bytes it parses. Unlike ``PipelineLog.read`` a bad line doesn't end it:
+    a report on a damaged log is still worth having, as long as it says what is missing.
+
+    The read stops at the size the log had when it was opened, so active writers can't keep it going; a record
+    cut off there is a torn tail."""
+    result, digest, expected = _LogRead(), hashlib.sha256(), 1
+    with path.open("rb") as stream:
+        remaining = os.fstat(stream.fileno()).st_size
+        while line := stream.readline(remaining):
+            remaining -= len(line)
+            digest.update(line)
+            if not line.endswith(b"\n"):
+                result.torn = True
+                break
+            try:
+                record = json.loads(line)
+                if not isinstance(record, dict):
+                    raise ValueError("a log record is an object")
+                if b"\\u" in line or b"\xed" in line:  # the only ways to a lone surrogate, which no report can encode
+                    json.dumps(record, ensure_ascii=False).encode("utf-8")
+                sequence = record.get("sequence")
+                if type(sequence) is int and sequence > 0:
+                    if sequence != expected:
+                        result.sequence_breaks += 1
+                        result.damaged_at = len(result.kept)
+                    expected = sequence
+                if keep(record):
+                    result.kept.append(record)
+            except (ValueError, RecursionError):  # JSON, UTF-8, an over-long integer, nesting, the event contract
+                result.invalid += 1
+                result.damaged_at = len(result.kept)
+            expected += 1
+    result.sha256 = digest.hexdigest()
+    return result
 
 
 def load_inputs(run_dir: Path) -> TelemetryInputs:
@@ -172,6 +228,7 @@ def load_inputs(run_dir: Path) -> TelemetryInputs:
     events: tuple[Mapping[str, Any], ...] = ()
     events_sha256 = None
     torn = False
+    damaged_at = -1
     events_read = 0
     first = last = None
 
@@ -182,16 +239,23 @@ def load_inputs(run_dir: Path) -> TelemetryInputs:
         events_read += 1
         if stamp := event_timestamp(record.get("timestamp")):
             first, last = min(first or stamp, stamp), max(last or stamp, stamp)
-        return record.get("event_type") not in LOOKUP_EVENTS or record.get("attempt_id") != "-"
+        return str(record.get("event_type")) not in LOOKUP_EVENTS or record.get("attempt_id") != "-"
 
     if not (run_dir / EVENTS_PATH).is_file():
         gaps.append("pipeline_event_log_missing")
     else:
         try:
-            sha256 = file_sha256(run_dir / EVENTS_PATH)
-            records, torn = PipelineLog(run_dir).read(keep)
-            events, events_sha256 = tuple(records), sha256
-        except (OSError, ValueError):
+            log = _read_log(run_dir / EVENTS_PATH, keep)
+            torn, damaged_at = log.torn, log.damaged_at
+            if log.invalid and not events_read:
+                gaps.append("pipeline_event_log_unreadable")
+            else:
+                events, events_sha256 = tuple(log.kept), log.sha256
+            if log.invalid:
+                gaps.append(f"pipeline_event_log_invalid_records_skipped:{log.invalid}")
+            if log.sequence_breaks:
+                gaps.append(f"pipeline_event_log_sequence_breaks:{log.sequence_breaks}")
+        except OSError:
             events_read, first, last = 0, None, None
             gaps.append("pipeline_event_log_unreadable")
     if torn:
@@ -218,7 +282,7 @@ def load_inputs(run_dir: Path) -> TelemetryInputs:
         except Exception:  # noqa: BLE001 - any derivation failure is a named gap, not a crash
             gaps.append("metrics_summary_recompute_failed")
 
-    status, ended = _completion(events)
+    status, ended = _completion(events, damaged_at)
     ended_stamp = (event_timestamp(ended) if ended else None) or last
     return TelemetryInputs(
         run_id=run_dir.name, summary=summary, summary_source=summary_source,
@@ -227,4 +291,4 @@ def load_inputs(run_dir: Path) -> TelemetryInputs:
         run_ended_at=ended_stamp.isoformat() if ended_stamp else None,
         completion_status=status,
         source_date_epoch=int(ended_stamp.timestamp()) if ended_stamp else 0,
-        jobs=job_spans(events, first), named_gaps=tuple(gaps), events_read=events_read)
+        jobs=job_spans(events, first, damaged_at), named_gaps=tuple(gaps), events_read=events_read)

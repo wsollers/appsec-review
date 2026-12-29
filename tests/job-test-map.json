@@ -726,6 +726,20 @@
       "acceptance": [],
       "live": []
     },
+    "job_program_reachability": {
+      "unit": [
+        "tests/reachability/test_published_stores.py",
+        "tests/unit/job_program_reachability/test_gate.py",
+        "tests/unit/job_program_reachability/test_importing.py",
+        "tests/unit/job_program_reachability/test_job.py",
+        "tests/unit/job_program_reachability/test_queries.py"
+      ],
+      "integration": [],
+      "acceptance": [],
+      "live": [
+        "tests/test_live_program_reachability_job.py"
+      ]
+    },
     "job_project_build": {
       "unit": [
         "tests/unit/job_project_build/test_planning_semantics.py",
@@ -1284,6 +1298,7 @@
         "job_poc_generation",
         "job_post_build_security_assessment",
         "job_profile_data",
+        "job_program_reachability",
         "job_project_build",
         "job_remediation_planning",
         "job_remediation_validation",
@@ -1357,6 +1372,7 @@
         "job_poc_generation",
         "job_post_build_security_assessment",
         "job_profile_data",
+        "job_program_reachability",
         "job_project_build",
         "job_remediation_planning",
         "job_remediation_validation",

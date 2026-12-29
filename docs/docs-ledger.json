@@ -2756,6 +2756,14 @@
       "decision_record": false,
       "disposition": "keep",
       "kind": "operations",
+      "path": "docs/operations/job_program_reachability.md",
+      "reason": "Canonical operational job contract for job_program_reachability.",
+      "subsystem": "scanners and evidence collection"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "operations",
       "path": "docs/operations/job_project_build.md",
       "reason": "Retain the authored T-130 job process and acceptance around its regenerated contract.",
       "subsystem": "target acquisition and build"

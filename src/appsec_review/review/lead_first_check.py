@@ -7,12 +7,12 @@ The rating decides which leads get a package. Severity admission (``review.packa
 scanner's label and the weakness type. A lead it takes loses its package when the rating does not reach ``job.vetting``
 (``rated_below_vetting``), and a lead it leaves out gets one only when the rating reaches it. A lead without a usable
 rating counts as if it did here, but then ``review.lead_gate`` holds it as ``not_scored``: it gets no package until a
-restart brings a rating, unless it is known to be exploited. A rated lead that is admitted for something else than its
-severity keeps its package. The conditions for a rating below the setting are in ``review.issue_scores``: it names source
-lines, and a second conversation agrees when a tool or the weakness type says critical or high. ``lead_score`` takes the
-rating of a known library vulnerability from its published CVSS score instead. A set-aside lead keeps its row with rating
-and reason. It is not called false, and the hunt still covers its code. When every severity is vetted, no rating decides
-anything and the leads that admission takes are not sent.
+restart brings a rating, unless it is known to be exploited or about an open password or key. A rated lead that is
+admitted for something else than its severity keeps its package. The conditions for a rating below the setting are in
+``review.issue_scores``: it names source lines, and a second conversation agrees when a tool or the weakness type says
+critical or high. ``lead_score`` takes the rating of a known library vulnerability from its published CVSS score
+instead. A set-aside lead keeps its row with rating and reason. It is not called false, and the hunt still covers its
+code. When every severity is vetted, no rating decides anything and the leads that admission takes are not sent.
 
 The answers to the first question, for a lead that admission leaves out:
 
@@ -36,7 +36,7 @@ The answers to the first question, for a lead that admission leaves out:
 * no valid answer: the batch is split and asked again, at the end each lead alone. After that the lead is
   ``unchecked`` with the cause. So is a lead whose source exists but could not be read; the model is not asked about
   it. A failure is never read as a rejection: when every severity is vetted, the lead is admitted with the reason
-  ``first_check_unchecked``, otherwise it is held without a rating, unless it is known to be exploited. When the
+  ``first_check_unchecked``, otherwise ``lead_gate`` holds it without a rating, with the exceptions above. When the
   model is gone, at the start or partway, the model named by ``outage_fallback_model`` answers the remaining leads.
   Without one, or when that is gone too, the step fails (``LeadCheckOutageError``, ``check_reachable``). A rate limit
   that never clears counts as gone, one that passes does not.
@@ -750,8 +750,8 @@ def lead_score(lead: Lead, claim: PreVettingScore | None) -> PreVettingScore | N
     """The rating of one lead; ``claim`` is the model's, ``None`` when the model was not asked.
 
     A known library vulnerability is rated by its published CVSS score. Without a usable one it is unscored, so it is
-    held while severity filters, unless it is known to be exploited. A lead that also makes a claim about own code gets
-    the higher of the two ratings.
+    held while severity filters, unless it is known to be exploited (``lead_gate``). A lead that also makes a claim
+    about own code gets the higher of the two ratings.
     """
     if not isinstance(lead.advisory, Mapping):
         return claim

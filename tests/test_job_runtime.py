@@ -11,7 +11,7 @@ import pytest
 
 from appsec_review.config import load_config
 from appsec_review.observability import PipelineLog
-from appsec_review.runtime import Job, JobRunner, Unit, UnitExecutor
+from appsec_review.runtime import Job, JobRunner, Unit, UnitExecutor, oom_guard, units
 from appsec_review.runtime.artifacts import (
     INSTANCE_STATUS_SCHEMA,
     Artifact,
@@ -23,6 +23,7 @@ from appsec_review.runtime.contracts import TargetAccess
 from appsec_review.runtime.launch import complete
 from appsec_review.runtime.resume import ResumePlanner
 from appsec_review.runtime.runner import _materialize_retrieval_manifest
+from appsec_review.storage import atomic_json, file_sha256
 from tests.capture_fakes import build_capture_toml
 
 
@@ -690,3 +691,226 @@ def test_persisted_unit_fails_closed_when_predecessor_is_tampered(
         runner.execute_or_reuse_unit(job, claim_two, uid)
     assert u2_completed
     assert runner.finalize_attempt(job, claim_two)["status"]["status"] == "SUCCEEDED"
+
+
+DEGRADED = "degraded_after_retry_fault"
+
+
+def _predecessor_chain(tmp_path: Path, first_result: dict):
+    """``s1.u1`` has run; ``s3.u3`` depends on it only through ``s2.u2``."""
+    units = (
+        Unit("s1.u1", lambda _unit: dict(first_result)),
+        Unit("s2.u2", lambda _unit: {"terminal_status": "SUCCEEDED", "ran": True}, ("s1.u1",)),
+        Unit("s3.u3", lambda _unit: {"terminal_status": "SUCCEEDED", "ran": True}, ("s2.u2",)),
+    )
+    job = Job("job_fixture", "fixture", UnitExecutor(units).execute, units=units)
+    runner = JobRunner(load_config(write_config(tmp_path)))
+    claim = runner.begin_attempt(job, now=datetime(2026, 10, 8, tzinfo=timezone.utc))
+    runner.execute_or_reuse_unit(job, claim, "s1.u1")
+    return runner, job, claim, unit_step_dir(runner._context(job, claim).attempt_root, "s1.u1")
+
+
+def _receipt(unit_dir: Path) -> dict:
+    return json.loads((unit_dir / "status.json").read_text(encoding="utf-8"))
+
+
+def _drop_flag(unit_dir: Path) -> None:
+    receipt = _receipt(unit_dir)
+    del receipt[DEGRADED]
+    (unit_dir / "status.json").write_text(json.dumps(receipt), encoding="utf-8")
+
+
+def _fault() -> oom_guard.FaultRecord:
+    return oom_guard.FaultRecord(
+        fault_type="oom_sigkill",
+        exit_code=-9,
+        signal_name="SIGKILL",
+        error_summary="worker killed",
+        cgroup_oom_kill_delta=1,
+        cgroup_memory_current=1,
+        cgroup_memory_max=1,
+    )
+
+
+def test_step_start_does_not_parse_a_predecessor_result_whose_receipt_has_the_flag(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    runner, job, claim, first = _predecessor_chain(tmp_path, {"terminal_status": "SUCCEEDED"})
+    recorded = _receipt(first)["result_sha256"]
+    (first / "result.json").write_bytes(b"not json")
+
+    context = runner._context(job, claim)
+    decoded: list[str] = []
+    real_loads = json.loads
+
+    def recording_loads(payload, *args, **kwargs):
+        decoded.append(payload if isinstance(payload, str) else bytes(payload).decode("utf-8"))
+        return real_loads(payload, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(json, "loads", recording_loads)
+        entries, degraded = runner._collect_unit_predecessors(job, context, "s2.u2")
+
+    assert decoded == [(first / "status.json").read_text(encoding="utf-8")]
+    assert degraded == []
+    assert entries == {"s1.u1": (first / "result.json", recorded)}
+    # The step does not use the damaged result, so it runs; publication still refuses the attempt.
+    assert runner.execute_or_reuse_unit(job, claim, "s2.u2")["ran"] is True
+    runner.execute_or_reuse_unit(job, claim, "s3.u3")
+    with pytest.raises(ValueError, match=r"s1\.u1"):
+        runner.finalize_attempt(job, claim)
+
+
+@pytest.mark.parametrize("older_receipt", (False, True), ids=("flag_in_receipt", "older_receipt"))
+def test_a_degraded_predecessor_is_never_missed(tmp_path: Path, older_receipt: bool) -> None:
+    runner, job, claim, first = _predecessor_chain(
+        tmp_path, {"terminal_status": "COMPLETED_WITH_GAPS", DEGRADED: True}
+    )
+    assert _receipt(first)[DEGRADED] is True
+    if older_receipt:
+        _drop_flag(first)
+
+    second = runner.execute_or_reuse_unit(job, claim, "s2.u2")
+    third = runner.execute_or_reuse_unit(job, claim, "s3.u3")
+
+    assert "ran" not in second and second["degraded_upstream_units"] == ["s1.u1"]
+    assert "ran" not in third and third["degraded_upstream_units"] == ["s1.u1", "s2.u2"]
+    second_dir = unit_step_dir(runner._context(job, claim).attempt_root, "s2.u2")
+    assert _receipt(second_dir)[DEGRADED] is True
+
+
+def test_an_older_receipt_with_a_healthy_result_runs_the_next_unit_without_parsing_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    runner, job, claim, first = _predecessor_chain(tmp_path, {"terminal_status": "SUCCEEDED"})
+    _drop_flag(first)
+    with monkeypatch.context() as patch:
+        patch.setattr(units, "result_is_degraded", lambda _result: pytest.fail("the result was parsed"))
+        assert runner._collect_unit_predecessors(job, runner._context(job, claim), "s2.u2")[1] == []
+    assert runner.execute_or_reuse_unit(job, claim, "s2.u2")["ran"] is True
+
+
+def test_the_flag_is_found_wherever_a_read_splits_the_result(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    path = tmp_path / "result.json"
+    atomic_json(path, {"a": "?" * 9, DEGRADED: True, "outputs": {"z": 1}})
+    recorded = file_sha256(path)
+    for size in range(1, path.stat().st_size + 1):
+        monkeypatch.setattr(units, "_SCAN_CHUNK_BYTES", size)
+        assert units.stored_result_is_degraded(path, recorded) is True, size
+
+
+@pytest.mark.parametrize("result", ({DEGRADED: False}, {"outputs": {"u": {DEGRADED: True}}}, {"note": DEGRADED}),
+                         ids=("false", "nested", "value"))
+def test_the_key_name_alone_does_not_make_a_stored_result_degraded(tmp_path: Path, result: dict) -> None:
+    path = tmp_path / "result.json"
+    atomic_json(path, result)
+    assert units.stored_result_is_degraded(path, file_sha256(path)) is False
+
+
+@pytest.mark.parametrize("recorded", ("0" * 64, None), ids=("other_bytes", "no_hash"))
+def test_a_stored_result_its_receipt_does_not_vouch_for_is_parsed(tmp_path: Path, recorded: str | None) -> None:
+    path = tmp_path / "result.json"
+    path.write_text('{"degraded_after_retry\\u005ffault": true}', encoding="utf-8")
+    assert units.stored_result_is_degraded(path, recorded) is True
+    path.write_text('{"terminal_status": "SUCC', encoding="utf-8")
+    with pytest.raises(ValueError):
+        units.stored_result_is_degraded(path, recorded)
+
+
+def test_an_older_receipt_with_an_unreadable_result_is_refused(tmp_path: Path) -> None:
+    runner, job, claim, first = _predecessor_chain(tmp_path, {"terminal_status": "SUCCEEDED"})
+    _drop_flag(first)
+    (first / "result.json").write_bytes(b"not json")
+    with pytest.raises(ValueError, match=r"predecessor unit s1\.u1 has an unreadable result"):
+        runner.execute_or_reuse_unit(job, claim, "s2.u2")
+
+
+def test_unit_receipts_state_the_flag_while_running_and_after_failure(tmp_path: Path) -> None:
+    seen: list[object] = []
+
+    def handler(unit):
+        seen.append(_receipt(unit.unit_root)[DEGRADED])
+        raise RuntimeError("fixture failure")
+
+    unit = Unit("work.only", handler)
+    job = Job("job_fixture", "fixture", UnitExecutor((unit,)).execute, units=(unit,))
+    runner = JobRunner(load_config(write_config(tmp_path)))
+    claim = runner.begin_attempt(job, now=datetime(2026, 10, 8, tzinfo=timezone.utc))
+    with pytest.raises(RuntimeError, match="fixture failure"):
+        runner.execute_unit(job, claim, "work.only", oom_guard=False)
+
+    receipt = _receipt(unit_step_dir(runner._context(job, claim).attempt_root, "work.only"))
+    assert seen == [False]
+    assert (receipt["status"], receipt[DEGRADED]) == ("FAILED", False)
+
+
+@pytest.mark.parametrize("degraded", (False, True))
+def test_unit_executor_receipts_state_the_flag(tmp_path: Path, degraded: bool) -> None:
+    result = {"terminal_status": "COMPLETED_WITH_GAPS" if degraded else "SUCCEEDED"}
+    if degraded:
+        result[DEGRADED] = True
+    unit = Unit("work.only", lambda _unit: dict(result))
+    job = Job("job_fixture", "fixture", UnitExecutor((unit,)).execute, units=(unit,))
+    runner = JobRunner(load_config(write_config(tmp_path)))
+    context = runner._context(
+        job, runner.begin_attempt(job, now=datetime(2026, 10, 8, tzinfo=timezone.utc))
+    )
+    UnitExecutor((unit,)).execute(context)
+    assert _receipt(unit_step_dir(context.attempt_root, "work.only"))[DEGRADED] is degraded
+
+
+@pytest.mark.parametrize("salvages", (False, True), ids=("degraded", "salvaged"))
+def test_receipts_written_after_two_worker_faults_state_the_flag(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, salvages: bool,
+) -> None:
+    class Handler:
+        def __call__(self, _unit):
+            return {"terminal_status": "SUCCEEDED"}
+
+    handler = Handler()
+    if salvages:
+        handler.salvage_degraded = lambda _unit, **_kwargs: {"terminal_status": "COMPLETED_WITH_GAPS"}
+    unit = Unit("work.only", handler)
+    job = Job("job_fixture", "fixture", UnitExecutor((unit,)).execute, units=(unit,))
+    runner = JobRunner(load_config(write_config(tmp_path)))
+    claim = runner.begin_attempt(job, now=datetime(2026, 10, 8, tzinfo=timezone.utc))
+    monkeypatch.setattr(
+        oom_guard,
+        "execute_with_oom_guard",
+        lambda *_args, **_kwargs: oom_guard.GuardedExecutionOutcome(
+            degraded=True, value=None, attempt_count=2, first_fault=_fault(), second_fault=_fault()
+        ),
+    )
+    result = runner.execute_unit(job, claim, "work.only", oom_guard=True)
+    receipt = _receipt(unit_step_dir(runner._context(job, claim).attempt_root, "work.only"))
+    assert receipt["status"] == "SUCCEEDED"
+    assert receipt[DEGRADED] is (result.get(DEGRADED) is True) is (not salvages)
+
+
+def test_a_stop_while_writing_a_degraded_result_leaves_no_earlier_receipt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    runner, job, claim, first = _predecessor_chain(tmp_path, {"terminal_status": "SUCCEEDED"})
+    context = runner._context(job, claim)
+
+    class Stopped(BaseException):
+        pass
+
+    def stop(_path):
+        raise Stopped
+
+    monkeypatch.setattr("appsec_review.runtime.runner.file_sha256", stop)
+    with pytest.raises(Stopped):
+        runner._write_degraded_unit_receipt(
+            job,
+            context,
+            job.units[0],
+            gap_record=oom_guard.build_retry_fault_gap(
+                job_id=job.job_id, unit_id="s1.u1", first_fault=_fault(), second_fault=_fault()
+            ),
+            started_at="2026-10-08T00:00:00+00:00",
+        )
+    with pytest.raises(ValueError, match=r"s1\.u1 did not complete before s2\.u2"):
+        runner._collect_unit_predecessors(job, context, "s2.u2")

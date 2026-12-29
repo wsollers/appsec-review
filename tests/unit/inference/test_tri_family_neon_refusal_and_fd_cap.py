@@ -21,6 +21,7 @@ from appsec_review.config import (
     load_config,
     semantic_settings_sha256,
 )
+from appsec_review.config.vetting import SEVERITY_LEVELS, VettingSettings
 from appsec_review.inference.cyber_filter import is_json_embedded_cyber_refusal
 from appsec_review.inference.errors import ProviderError
 from appsec_review.inference.request import ModelResult, ReviewModelRequest
@@ -457,7 +458,9 @@ def test_isr_review_lane_closes_core_before_error_logging_on_emfile_and_on_compl
         attempt_root=attempt_root,
         attempt_id="attempt_0001",
         repository_root=REPO_ROOT,
-        config=cfg.job("job_inference_security_review"),
+        # Nothing is filtered: this run has no program store, and the lane would stop at the issue gate first.
+        config=replace(cfg.job("job_inference_security_review"),
+                       vetting=VettingSettings(severities=SEVERITY_LEVELS, reachable_only=False)),
         events=_FakeEvents(),
         output_dir=lambda art: attempt_root / "out" / art.name,
     )

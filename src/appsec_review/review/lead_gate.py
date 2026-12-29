@@ -1,14 +1,15 @@
 """The gate for scanner leads: the first check rated them, now the reachability step sees those that would get a package.
 
 A lead that would get one but has no valid rating is held as ``not_scored`` and gets none, unless it is known to be
-exploited. A lead that the first check left out for another reason than its severity keeps that reason and gets no gate
-record.
+exploited or about an open password or key. A lead that the first check left out for another reason than its severity
+keeps that reason and gets no gate record.
 """
 
 from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping
+from dataclasses import replace
 from typing import Any
 
 from appsec_review.config.vetting import VettingSettings
@@ -61,28 +62,27 @@ def gate_leads(gate: IssueGate, leads: Iterable[Lead], document: dict[str, Any],
 
 def _issue(lead: Lead, row: Mapping[str, Any], vetting: VettingSettings,
            facts: Callable[[Lead], Mapping[str, Any]]) -> ScoredIssue:
-    rating = lead_rating(row, reported=lead.reported_severity, known_exploited=lead.kev_listed is True)
-    # Severity already decides these, so nothing is asked about them.
-    decided = row["state"] == FIRST_CHECK_RATED_BELOW or lacks_score(rating, vetting)
-    return ScoredIssue(
+    issue = ScoredIssue(
         issue_id=lead.observation_id, tools=(lead.scanner,), weaknesses=tuple(lead.rule_cwe),
-        statement=lead.message or lead.rule_id or "", rating=rating,
+        statement=lead.message or lead.rule_id or "", rating=lead_rating(row, reported=lead.reported_severity),
         locations=({"path": lead.path, "start_line": lead.start_line},) if lead.path else (),
-        facts={} if decided else facts(lead))
+        facts={"family": lead.family}, known_exploited=lead.kev_listed is True)
+    if row["state"] == FIRST_CHECK_RATED_BELOW or lacks_score(issue.rating, vetting):
+        return issue            # severity already decides, so nothing is asked about it
+    return replace(issue, facts=facts(lead))
 
 
-def lead_rating(row: Mapping[str, Any], *, reported: str | None = None, known_exploited: bool = False) -> Rating:
-    """The rating in a row of the first check. Its state says whether a rated lead goes on, whatever the reason. One that
-    is known to be exploited goes on without a rating too."""
+def lead_rating(row: Mapping[str, Any], *, reported: str | None = None) -> Rating:
+    """The rating in a row of the first check. Its state says whether a rated lead goes on, whatever the reason."""
     score = row.get("score")
     if score is None:
-        return Rating(reported=reported, goes_on=known_exploited)
+        return Rating(reported=reported)
     scored, below = score["status"] == SCORED, row["state"] == FIRST_CHECK_RATED_BELOW
     return Rating(
         floor=score["severity_floor"] if scored else None, ceiling=score["severity_ceiling"] if scored else None,
         model=score["model"] or "", reason=score["reason"], lines=tuple(score["lines"]), basis=score["basis"],
         cause=score["cause"], critical_type=next(iter(row.get("critical_types", ())), None) if scored and below else None,
-        goes_on=not below and (scored or known_exploited), reported=reported)
+        goes_on=scored and not below, reported=reported)
 
 
 __all__ = ["STATES", "gate_leads", "lead_rating"]

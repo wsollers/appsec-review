@@ -1405,7 +1405,7 @@
     "receive-operation-permission": {
       "control_selection": {
         "supplier_role": "Protocol authorization maintainer",
-        "requirements": {"V8.2.1": ["FM-AUTHZ-ABSENT"]}
+        "requirements": {"V8.2.1": ["FM-AUTHZ-ABSENT"], "V8.2.2": ["FM-OBJECT-KEY"]}
       },
       "asvs": [
         "V8"

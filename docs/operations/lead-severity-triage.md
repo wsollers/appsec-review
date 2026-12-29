@@ -166,10 +166,10 @@ leaves it open, a range:
 | --- | --- | --- |
 | `looks_real` | the evidence supports the report, and an effect on security or stability is plausible | admitted to lane A with the reason `first_check_looks_real`; reported and assessed severity stay as they are |
 | `rated_below_vetting` | the rating does not reach the vetting setting, whether admission takes the lead or not | `not_admitted`, `residual_coverage: first_check_rated_below_vetting`; no lead package |
-| `not_scored` | the lead would get a package and isn't KEV-listed, but has no valid rating after all tries, for whatever cause | `not_admitted`, `residual_coverage: first_check_not_scored`; the row keeps its earlier state as `first_check_state` and the cause in its `gap` or `score` |
+| `not_scored` | the lead would get a package and is neither KEV-listed nor about an open password or key, but has no valid rating after all tries, for whatever cause | `not_admitted`, `residual_coverage: first_check_not_scored`; the row keeps its earlier state as `first_check_state` and the cause in its `gap` or `score` |
 | `no_route_found` | the lead would get a package, but the reachability analysis found no route to its place in the program. This doesn't rule one out | `not_admitted`, `residual_coverage: first_check_no_route_found`; the row keeps its earlier state as `first_check_state` |
 | `missing_fact` | the lead would get a package, but every path to its place lacks a fact that the analysis can name. A lead whose weakness type does harm without any input goes on all the same | `not_admitted`, `residual_coverage: first_check_missing_fact`; the row's `reachability.reasons` has the names of the facts |
-| `file_not_built` | the lead would get a package, but no analysed build has its C or C++ file | `not_admitted`, `residual_coverage: first_check_file_not_built` |
+| `file_not_built` | the lead would get a package, but every analysed build records its C or C++ file as not compiled. A KEV-listed lead goes on all the same | `not_admitted`, `residual_coverage: first_check_file_not_built` |
 | `file_not_parsed` | the lead would get a package, but tree-sitter has no usable output for its file, so nothing confirms its line | `not_admitted`, `residual_coverage: first_check_file_not_parsed` |
 | `set_aside_by_model` | the lead would get a package, but a model closed every way in | `not_admitted`, `residual_coverage: first_check_no_input_path` |
 | `not_reachable` | only with `[vetting] not_reachable_is_proof = true`: takes the place of `no_route_found` | `not_admitted`, `residual_coverage: first_check_not_reachable` |
@@ -187,8 +187,8 @@ leaves it open, a range:
 
 While `[vetting] severities` leaves a level out, only leads with a valid rating get a package. So `undecided`, `no_source`,
 `unchecked` and `admitted_unrated` are then what the first check itself says of a lead, and one without a rating ends as
-`not_scored`. That includes the exploration reserve. Only a KEV-listed lead gets its package without a rating, because it
-is never rated below high.
+`not_scored`. That includes the exploration reserve. Only two kinds get a package without a rating: a KEV-listed lead,
+because it is never rated below high, and one about a password or key that lies open.
 
 **Held leads.** `not_scored` means that nobody could say how bad the lead is. It waits with its tool's severity on record, and
 a restart asks again. `no_route_found`, `missing_fact`, `file_not_built` and `file_not_parsed` are not verdicts. The lead keeps
@@ -276,7 +276,14 @@ while severity filters. When all five severities are vetted, such leads go to th
 The same limit holds for the claims of the hunt, the lead packages and the club, which `review/pre_vetting.py` rates
 ([score before vetting](../architecture/inference-security-review.md#score-before-vetting)). Their number isn't known
 beforehand. So the job looks after each package, and the share is of all claims that this process has rated so far in the
-attempt. The message then says "scoring stopped" and names the claims.
+attempt. The hunt and the lead packages are rated in processes of their own, so `merge.claims` looks once more at the
+claims of both together, before anything else is paid for. The club keeps its own count. The message then says "scoring
+stopped" and names the claims.
+
+A budget that ends before every claim has a score doesn't stop the job, but it leaves the review incomplete. The job then
+ends `COMPLETED_WITH_GAPS` with the gap `claim_scoring_unfinished`, or `club_claim_scoring_unfinished` for the claims of the
+club. The gap gives the number of claims that were never asked about, and `merge.json` lists those of the hunt and the lead
+packages under `accounting.claim_scoring`.
 
 The share is `0.1` in `appsec-review.toml`. With one lead in ten open, the model or the prompt is at fault and not the
 leads, and a review that passes over a tenth of them looks more complete than it is. It is a share and not a number, so
@@ -332,8 +339,8 @@ the check admits:
   held as `not_scored` while severity filters.
 - `admit_not_real` (default `false`): `true` admits the leads that don't look real as well. The model's answer stays on
   record. With fewer than all levels vetted, the rating can still set such a lead aside.
-- `max_unusable_share` (`0.1` in `appsec-review.toml`): the largest share of the asked leads, and of the claims rated so
-  far, that may stay without a usable answer, see [above](#when-too-many-answers-cant-be-used). `1` switches the limit off, and so does a
+- `max_unusable_share` (`0.1` in `appsec-review.toml`): the largest share of the asked leads, and of the claims, that may
+  stay without a usable answer, see [above](#when-too-many-answers-cant-be-used). `1` switches the limit off, and so does a
   configuration without it, as a run frozen before it existed has.
 - `outage_fallback_model` (default empty, no second model): the model that answers the remaining leads when the
   profile's model can't be reached or its rate limit never clears. It uses the same provider, reasoning and limits. `copilot-dev` asks

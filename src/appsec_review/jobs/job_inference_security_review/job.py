@@ -65,6 +65,7 @@ from appsec_review.jobs.artifacts import (
     OWASP_CONTROL_GAPS,
     OWASP_DOCUMENTS,
     OWASP_WORKBENCH,
+    PROGRAM_REACHABILITY_SUMMARY,
     REVIEW_ACCEPTED_SCOPE,
     REVIEW_AUDIT_CONTINUATIONS,
     REVIEW_AUDIT_METADATA,
@@ -94,6 +95,7 @@ from appsec_review.review.package_view import audit_scanner_blind_leakage
 from appsec_review.review.accounting import describe_incomplete
 from appsec_review.review.sast_accounting import build_sast_alert_accounting
 from appsec_review.review.budget import JobBudget
+from appsec_review.review.claim_gate import check_lanes
 from appsec_review.review.claims import normalize_cwe
 from appsec_review.review.finding_links import AcceptedLinks
 from appsec_review.review.identity import sha256_hex
@@ -194,6 +196,7 @@ CONSUMES: tuple[Artifact, ...] = dedup_artifacts(
     OWASP_WORKBENCH,
     OWASP_DOCUMENTS,
     OWASP_CONTROL_GAPS,
+    PROGRAM_REACHABILITY_SUMMARY,
 )
 
 SCHEMA = "appsec-review/inference-security-review/1"
@@ -1642,6 +1645,8 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
         return paths
 
     def merge(unit: UnitContext) -> Mapping[str, Any]:
+        # Before anything more is paid for.
+        scoring = check_lanes(unit.job.attempt_root, _settings(unit), unit.job.config.vetting)
         lanes = lane_documents(unit)
         entities = {}
         for lane in ("lead", "hunt"):
@@ -1674,6 +1679,9 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
                                      entity_paths=entity_paths, package_paths=package_paths)
         gaps = [f"claim scope: the index did not answer where {len(unanswered)} affected entities are, so their "
                 f"claims may be judged in too small a scope: {', '.join(unanswered)}"] if unanswered else []
+        if scoring is not None:
+            merged["accounting"] = {scoring["stage"]: scoring}
+            gaps.append(unfinished_gap(scoring))
         return {"artifact": _write(unit, "merge.json", merged, artifact=CLAIM_LEDGER),
                 "claim_count": len(merged["claims"]),
                 "duplicate_proposal_count": sum(sum(item.values()) for item in merged["duplicate_proposals"].values()),
@@ -2143,7 +2151,7 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
             gaps.append("independent_review_club: blind verification or upstream club reported coverage gaps")
         if handoff_input_gaps:
             gaps.extend(bounded_gap_messages(handoff_input_gaps, 16))
-        unfinished = [text for document in (hunt_packages, lead_packages, *lanes_docs)
+        unfinished = [text for document in (hunt_packages, lead_packages, *lanes_docs, merged_doc)
                       for text in map(unfinished_gap, document.get("accounting", {}).values()) if text]
         gaps.extend(unfinished)
         origin, config_ref = audit.trusted_origin(unit, scope, artifact, settings.decision_audit)
