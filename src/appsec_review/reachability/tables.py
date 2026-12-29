@@ -333,6 +333,18 @@ def _damage(tables: _Tables, errors: dict[str, list[dict[str, str]]], texts: Cal
         tables.key, tables.names, tables.templates))
 
 
+def _named_functions(tables: _Tables, damage: Damage) -> dict[str, tuple[str, int]]:
+    """The functions that lost code can call by a name, and a place that has this name."""
+    found: dict[str, tuple[str, int]] = {}
+    for row in tables.functions("functions") if damage.words else ():
+        # Every operator has the same first word, and the ones that code can use are in ``unnamed``.
+        word = _short(row).removeprefix("~")
+        if word in damage.words and word != "operator" and damage.names(row["name"], row["is_virtual"] == "true") \
+                and (key := tables.key(row["function_key"])) is not None and key not in tables.program_roots:
+            found.setdefault(key, damage.words[word])
+    return found
+
+
 def _known_functions(tables: _Tables) -> None:
     """What the other tables need to know about all functions before they are read."""
     roots = {row["function_key"] for row in tables.rows("roots", "roots") if row["kind"] in _PROGRAM_ROOTS}
@@ -435,8 +447,8 @@ def _functions(tables: _Tables, has_shapes: bool) -> None:
                 if short in tables.watched:
                     tables.watched[short][key] = split_name(signature)[0][:-1]
                 if tables.templates is not None and row["kind"] in _TEMPLATES:
-                    words = [short, *(split_name(row["name"])[0][-2:-1] if row["is_virtual"] == "true" else ())]
-                    tables.templates.add(key, words, (row["path"], int(row["start_line"] or 0), int(row["end_line"] or 0)))
+                    tables.templates.add(key, row["name"] or short, (row["path"], int(row["start_line"] or 0),
+                                         int(row["end_line"] or 0)), virtual=row["is_virtual"] == "true")
                 if linkage:
                     tables.linked.setdefault(short, set()).add(key)
                 if _special_member(row["name"]):
@@ -707,13 +719,9 @@ def _gaps(tables: _Tables, root: Path, reviewed: Iterable[str], lists: dict[str,
         for key, name in sorted(not_joined.items()):
             gap("callers_not_recorded", "", f"the database also has a declaration of {name} with callers and as many parameters, "
                 "and doesn't say that it is another function", function=key)
-        named: dict[tuple[str, str], tuple[str, int]] = {}
-        for word, place in damage.words.items() if damage else ():
-            if word != "operator":      # every operator has this name, and the ones that code can use are in ``unnamed``
-                for callee in tables.called_by_name(word):
-                    named.setdefault(callee, place)
-        for (name, key), (path, line) in sorted(named.items()):
-            gap("callers_not_recorded", path, "named where a compile error can have cost code", name, key, line)
+        named = _named_functions(tables, damage) if damage else {}
+        for key, (path, line) in sorted(named.items()):
+            gap("callers_not_recorded", path, "named where a compile error can have cost code", function=key, line=line)
         unnamed = sorted(damage.unnamed.items()) if damage else []
         for key, (path, line) in unnamed:
             if key not in tables.program_roots:

@@ -713,7 +713,7 @@ module Program {
     not exists(Diagnostic d | isError(d) and d.getCompilation() = c and path(d.getFile()) != "")
   }
 
-  private predicate hasErrors(string path) {
+  predicate hasErrors(string path) {
     exists(Diagnostic d | isError(d) and path = failed(d))
     or
     exists(Compilation c, File f |
@@ -747,9 +747,6 @@ module Program {
   predicate inFaultyClass(MemberFunction f, string path, int line) {
     inProgram(f) and faultyClass(className(f.getDeclaringType()), path, line)
   }
-
-  /** `c` or a base of it is declared in a file with errors. */
-  predicate faulty(Class c) { faultyClass(className(c), _, _) }
 
   private predicate isOrInherits(string derived, string base) {
     derived = className(_) and base = derived or inherits+(derived, base)

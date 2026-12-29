@@ -38,11 +38,15 @@ HEADERS = {
 }
 DAMAGE = {        # results of an older pack don't have these
     "gaps.damage": "kind,path,region,first,column,last,lost_first,lost_last,detail,compiled",
-    "gaps.named_types": "name,class_name",
-    "gaps.class_parts": "class_name,part",
+    "gaps.named_types": "name,class_name,path,line,scope,needs",
+    "gaps.class_parts": "class_name,part,kind",
     "gaps.class_functions": "class_name,function_key,token",
     "gaps.default_calls": "name,function_key",
     "gaps.command_macros": "text",
+    "gaps.place_classes": "path,first,column,class_name",
+    "gaps.result_types": "function_key,class_name",
+    "gaps.template_heads": "class_name,path,line",
+    "gaps.namespaces": "path,name,kind",
 }
 MAIN, RUN, PARSE, PLUGIN = "k2|src/main.cpp:1:5:main()", "k2|src/main.cpp:9:6:Server::Run()", \
     "k2|src/parse.cpp:3:6:parse(char*)", "k2|src/parse.cpp:20:16:plugin_init()"
@@ -351,13 +355,13 @@ def test_lost_code_with_a_place_keeps_only_what_the_code_around_it_can_call(tmp_
     box = "k2|src/parse.cpp:40:3:Box::Box()"
     options = {"functions__functions": [function(key) for key in (MAIN, RUN, PARSE, PLUGIN, box)],
                "gaps__damage": [["expression", "src/main.cpp", "function", 1, 5, 2, 2, 2, "", "src/main.cpp"]],
-               "gaps__named_types": [["shared", "Box"]], "gaps__class_functions": [["Box", box, ""]],
+               "gaps__named_types": [["shared", "Box", "", 0, "", ""]], "gaps__class_functions": [["Box", box, ""]],
                "gaps__faulty_classes": [[RUN, "src/main.cpp", 1]]}
     # No message is in the file: the class with the error is in another one.
     case = Case(tmp_path / "narrow", source, **options)
     places = ("src/parse.cpp:3", "src/parse.cpp:20", "src/parse.cpp:40", "src/main.cpp:9")
     assert [result for result, *_ in case.states(*places).values()] == ["unknown", "not_reachable", "unknown", "not_reachable"]
-    assert {row[2:] for row in case.gaps() if row[0] == "callers_not_recorded"} == {("parse",), ("Box::Box()",)}
+    assert {row[2:] for row in case.gaps() if row[0] == "callers_not_recorded"} == {("parse(char*)",), ("Box::Box()",)}
     assert case.missing_facts() == {"source_with_compile_errors": 2}
     # Another message has no place, so the whole file counts, and with it the class and every name in the text.
     options["gaps__gaps"] = [["compile_error", "src/main.cpp", 3, "bad"]]

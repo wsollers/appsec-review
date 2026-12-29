@@ -11,6 +11,14 @@ module Damage {
 
   private predicate placed(Diagnostic d) { Program::isError(d) and Program::path(d.getFile()) != "" }
 
+  /** After this message the compiler may have skipped any code, or have taken it for something else. */
+  predicate skipsCode(Diagnostic d) {
+    Program::isError(d) and
+    d.getMessage()
+        .toLowerCase()
+        .regexpMatch("(?s)(expected |unexpected |unrecognized |missing closing|extra |#|the #|this pragma|cannot open|static assertion failed).*")
+  }
+
   /** Every error of this compilation has a place, except the summary "There was an error during this compilation". */
   predicate located(Compilation c) {
     c.normalTermination() and
@@ -77,13 +85,65 @@ module Damage {
     exists(Type t |
       f.isFromTemplateInstantiation(_) and
       (t = f.getATemplateArgument() or t = f.getDeclaringType().getATemplateArgument()) and
-      Program::faulty(t.stripType())
+      damaged(t.stripType())
+    )
+  }
+
+  /** An error in this file isn't bound to the code around it. */
+  private predicate unbound(string path) {
+    exists(Diagnostic d | Program::isError(d) and path = Program::failed(d) |
+      skipsCode(d)
+      or
+      placed(d) and not exists(regionOfMessage(d))
+      or
+      not located(d.getCompilation())
+    )
+  }
+
+  private predicate hasPlace(Region r) { faultyPlace(_, r, _, _) or r = regionOfMessage(_) }
+
+  /**
+   * The database may have the class with a wrong base, member or signature, so a condition about it may have a wrong value.
+   * An error in the body of a member function changes nothing in the class, unless the compiler evaluates the function.
+   */
+  private predicate damaged(Class c) {
+    erroneous(c)
+    or
+    exists(Class other | other.getDefinitionLocation() = c.getDefinitionLocation() |
+      hasPlace(TClass(other))
+      or
+      exists(MemberFunction f, Diagnostic d |
+        f.getDeclaringType() = other and
+        regionOfMessage(d) = TFunction(f) and
+        (f.isConstexpr() or d.getLocation().getStartLine() <= f.getBlock().getLocation().getStartLine())
+      )
+    )
+    or
+    hasPlace(TFunction(c.getEnclosingFunction()))
+    or
+    hasPlace(TFunction(c.(Closure).getLambdaExpression().getEnclosingFunction()))
+    or
+    unbound(Program::path(c.getADeclarationEntry().getFile()))
+    or
+    damaged(c.getABaseClass())
+    or
+    damaged(valueType(c.getAField().getType()))
+    or
+    damaged(classOf(c.getATemplateArgument()))
+  }
+
+  private Type valueType(Type t) {
+    exists(Type u | u = t.getUnspecifiedType() |
+      not u instanceof ArrayType and result = u
+      or
+      result = valueType(u.(ArrayType).getBaseType())
     )
   }
 
   /** A branch that the compiler dropped for a class with errors. It may have the wrong value for the condition. */
-  private predicate droppedBranch(ConstexprIfStmt s) {
+  private predicate droppedBranch(ConstexprIfStmt s, Region region) {
     instanceForFaultyClass(s.getEnclosingFunction()) and
+    region = regionOfFunction(s.getEnclosingFunction()) and
     (
       // The database has an empty statement in its place.
       s.getThen() instanceof EmptyStmt
@@ -143,13 +203,41 @@ module Damage {
       )
     }
 
+    /** The classes that this code is in, or that it has as template arguments. */
+    Class around() {
+      this = TClass(result)
+      or
+      exists(Function f | this = TFunction(f) |
+        result = f.getDeclaringType() or result = usedClass(f.getATemplateArgument())
+      )
+      or
+      exists(DeclarationEntry d | this = TItem(d.getLocation()) and result = d.getDeclaration().getDeclaringType())
+      or
+      result = this.around().getDeclaringType()
+      or
+      result = this.around().getEnclosingFunction().getDeclaringType()
+      or
+      result = this.around().(Closure).getLambdaExpression().getEnclosingFunction().getDeclaringType()
+    }
+
     string toString() { result = this.kind() }
   }
 
+  private Function aroundLambda(Function f) {
+    result = f.getDeclaringType().(Closure).getLambdaExpression().getEnclosingFunction()
+  }
+
+  private Function outermost(Function f) {
+    result = aroundLambda*(f) and
+    functionLines(result, _, _, _, _) and
+    not functionLines(aroundLambda+(result), _, _, _, _)
+  }
+
+  /** A lambda can use what is around it, so all of that belongs to its text. */
   private Region regionOfFunction(Function f) {
-    result = TFunction(f)
+    result = TFunction(outermost(f))
     or
-    not functionLines(f, _, _, _, _) and
+    not exists(outermost(f)) and
     result = regionOfClass(f.getDeclaringType())
   }
 
@@ -253,13 +341,8 @@ module Damage {
     not erroneous(c)
   }
 
-  /**
-   * A place where the database shows that something is wrong, other than an error message. The compiler gives no message for
-   * a use of something that has an error, but the expression around the use is an `ErrorExpr`, in any file.
-   * The code from line `lost_first` to line `lost_last` is lost. After a `signature` or a `base`, the database can also miss
-   * which functions override others.
-   */
-  predicate place(string kind, Region region, int lost_first, int lost_last) {
+  /** A place of an error, see `place`. */
+  private predicate faultyPlace(string kind, Region region, int lost_first, int lost_last) {
     anyError() and
     (
       exists(DeclarationEntry d |
@@ -283,11 +366,23 @@ module Damage {
         or
         not exists(near(e)) and region.lines(_, lost_first, _, lost_last)
       )
+    )
+  }
+
+  /**
+   * A place where the database shows that something is wrong, other than an error message. The compiler gives no message for
+   * a use of something that has an error, but the expression around the use is an `ErrorExpr`, in any file.
+   * The code from line `lost_first` to line `lost_last` is lost. After a `signature` or a `base`, the database can also miss
+   * which functions override others.
+   */
+  predicate place(string kind, Region region, int lost_first, int lost_last) {
+    anyError() and
+    (
+      faultyPlace(kind, region, lost_first, lost_last)
       or
       exists(ConstexprIfStmt s |
-        droppedBranch(s) and
+        droppedBranch(s, region) and
         kind = "branch" and
-        region = regionOfFunction(s.getEnclosingFunction()) and
         lost_first = s.getLocation().getStartLine() and
         lost_last = s.getLocation().getEndLine()
       )
@@ -348,31 +443,272 @@ module Damage {
   bindingset[name]
   private string word(string name) { result = name.regexpCapture("(~?\\w+)(<.*)?", 1) }
 
-  private Class classOf(Type t) { result = t.stripType().getUnspecifiedType().stripType() }
+  /** A type that can have operators. */
+  private class Operand extends UserType {
+    Operand() { this instanceof Class or this instanceof Enum }
+  }
 
-  /** Code with the name can make, copy or destroy an object of the class, or use an operator of it, without naming it. */
-  predicate namedType(string name, string class_name) {
+  private Operand classOf(Type t) { result = t.stripType().getUnspecifiedType().stripType() }
+
+  private string plainName(Operand c) {
+    result = min(string n | n = c.getQualifiedName() or not exists(c.getQualifiedName()) and n = c.getName())
+  }
+
+  /** The database gives the arguments of a template without the classes and namespaces that they are in. */
+  private string withArguments(Operand c) {
+    result =
+      plainName(c) + "{" +
+        concat(string n | n = plainName(usedClass(c.getDeclaringType*().getATemplateArgument())) | n, "," order by n) + "}"
+  }
+
+  /**
+   * A name for `c` that other classes don't have: after the qualified name, `{}` has the arguments of its templates, and
+   * the place of a class without a name. Two classes with one name count as one.
+   */
+  cached
+  string nameOf(Operand c) {
     anyError() and
-    exists(Class c | class_name = Program::className(c) |
-      exists(Variable v | name = word(v.getName()) and c = classOf(v.getType()))
-      or
-      exists(Function f | name = word(f.getName()) |
-        c = classOf(f.getType()) or c = classOf(f.getAParameter().getType())
-      )
-      or
-      exists(TypedefType t | name = word(t.getName()) and c = classOf(t))
-      or
-      name = word(c.getName())
+    exists(string arguments |
+      arguments =
+        concat(string n | n = withArguments(usedClass(c.getDeclaringType*().getATemplateArgument())) | n, "," order by n)
+    |
+      if plainName(c).regexpMatch("(.*::)?(\\(|lambda).*")
+      then
+        result =
+          plainName(c) + "{" + arguments + "@" +
+            min(Location l | l = c.getLocation() |
+              Program::path(l.getFile()) + ":" + l.getStartLine() + ":" + l.getStartColumn()
+            ) + "}"
+      else
+        if arguments = "" then result = plainName(c) else result = plainName(c) + "{" + arguments + "}"
     )
   }
 
-  /** An object of the class can have one of the part in it: a base, a member, or a template argument. */
-  predicate classPart(string class_name, string part) {
+  /** The members of a class without a name belong to the class around it. */
+  private Class scopeOf(Declaration d) {
+    exists(Class c | c = d.getDeclaringType() |
+      if c.getName().matches("(unnamed%") then result = scopeOf(c) else result = c
+    )
+  }
+
+  /** Also what a function that `t` points to takes and returns. */
+  private Operand usedClass(Type t) {
+    result = classOf(t)
+    or
+    exists(RoutineType r | r = t.stripType().getUnspecifiedType().stripType() |
+      result = classOf(r.getReturnType()) or result = classOf(r.getAParameterType())
+    )
+  }
+
+  /** The class or namespace that `d` is a member of. */
+  private string scopeName(Declaration d) {
+    result = nameOf(scopeOf(d))
+    or
+    not exists(scopeOf(d)) and
+    (
+      result = "namespace " + spaceName(spaceOf(d))
+      or
+      not exists(spaceName(spaceOf(d))) and result = ""
+    )
+  }
+
+  private Namespace spaceOf(Declaration d) {
+    result = d.getNamespace()
+    or
+    not exists(d.getNamespace()) and result = d.(EnumConstant).getDeclaringEnum().getNamespace()
+  }
+
+  /** The global namespace has none. */
+  private string spaceName(Namespace n) {
+    not n instanceof GlobalNamespace and
+    not n.getParentNamespace() = any(Namespace p | not p instanceof GlobalNamespace) and
+    result = n.getName()
+    or
+    result = spaceName(n.getParentNamespace()) + "::" + n.getName()
+  }
+
+  /** `using` in this file only counts for the file itself. */
+  private predicate onlyItself(File f) {
+    f = any(Compilation c).getAFileCompiled() and not f = any(Include i).getIncludedFile()
+  }
+
+  /** The extractor adds this for each namespace that is inline or has no name. */
+  private predicate isImplicit(UsingDirectiveEntry u) {
+    exists(NamespaceDeclarationEntry entry, Namespace n, Location at, Location l |
+      n = u.getNamespace() and
+      (n.isInline() or n.isAnonymous()) and
+      entry.getNamespace() = n and
+      at = entry.getLocation() and
+      l = u.getLocation() and
+      at.getFile() = l.getFile() and
+      at.getStartLine() = l.getStartLine()
+    )
+  }
+
+  /**
+   * Which names code can use without their namespace:
+   * - `in`: code in this file can be in the namespace. Every namespace also has such a row without a path.
+   * - `here`: this file has `using namespace`, and no other file includes it.
+   * - `used`: another file has `using namespace`, so that it can count for any code.
+   * - `inline`: the names in it, or in a namespace without a name, also belong to the one around it.
+   * - `name`: a name that a `using` declaration gives to other code, or that a function of C has in all namespaces.
+   */
+  predicate namespaceName(string path, string name, string kind) {
     anyError() and
-    exists(Class c, Class other | class_name = Program::className(c) and part = Program::className(other) and c != other |
-      other = c.getABaseClass() or
-      other = classOf(c.getAField().getType()) or
-      other = classOf(c.getATemplateArgument())
+    (
+      exists(Namespace n | name = spaceName(n) |
+        path = "" and kind = "in"
+        or
+        path = "" and kind = "inline" and (n.isInline() or n.isAnonymous())
+        or
+        path = Program::path(n.getADeclarationEntry().getFile()) and kind = "in"
+        or
+        exists(UsingDirectiveEntry u |
+          u.getNamespace() = n and not isImplicit(u) and path = Program::path(u.getFile())
+        |
+          if onlyItself(u.getFile()) then kind = "here" else kind = "used"
+        )
+      )
+      or
+      path = "" and
+      kind = "name" and
+      exists(Declaration d | name = word(d.getName()) |
+        d = any(UsingDeclarationEntry u).getDeclaration() or
+        d = any(UsingEnumDeclarationEntry u).getEnum().getAnEnumConstant() or
+        d.(Function).hasCLinkage() and exists(spaceName(d.getNamespace()))
+      )
+    )
+  }
+
+  private predicate hasLostCode(string path) {
+    Program::hasErrors(path)
+    or
+    exists(Region r, File f | faultyPlace(_, r, _, _) or droppedBranch(_, r) |
+      r.lines(f, _, _, _) and path = Program::path(f)
+    )
+  }
+
+  /** `d` is in a function, so only the code of that function can name it. */
+  private predicate isLocal(Declaration d) {
+    d instanceof LocalScopeVariable or
+    d instanceof LocalTypedefType or
+    d instanceof LocalClass or
+    d instanceof LocalEnum
+  }
+
+  /** The type of `d`, or of its parameter `i`. */
+  private Type typeIn(Declaration d, int i) {
+    i = -1 and
+    (
+      result = d.(Variable).getType() and not d instanceof LocalScopeVariable
+      or
+      result = d.(Function).getType()
+      or
+      result = d.(TypedefType).getBaseType()
+      or
+      result = d.(EnumConstant).getDeclaringEnum()
+    )
+    or
+    result = d.(Function).getParameter(i).getType()
+  }
+
+  /** The declaration in a template that `d` was made from. */
+  private Declaration inTemplate(Declaration d) {
+    d.(Function).isConstructedFrom(result)
+    or
+    exists(Class made, Class template |
+      made = d.getDeclaringType() and
+      made.isConstructedFrom(template) and
+      result.getDeclaringType() = template and
+      result.getName() = d.getName() and
+      result.getLocation() = d.getLocation()
+    )
+  }
+
+  /** The template only has a parameter here. Its argument is a part of the class or function that `d` belongs to. */
+  private predicate isArgument(Declaration d, int i) {
+    typeIn(inTemplate(d), i).getUnspecifiedType().stripType() instanceof TypeTemplateParameter
+  }
+
+  /** The classes in the arguments of an instance, separated by tabs. */
+  private string argumentsOf(Declaration d) {
+    result =
+      concat(string name |
+        name = nameOf(usedClass(d.getATemplateArgument()))
+      |
+        name, "\t" order by name
+      )
+  }
+
+  /**
+   * Code with the name can make, copy or destroy an object of the class, or use an operator of it, without naming it.
+   * Only code around `line` of `path` can use a parameter, or what is declared in a function. Otherwise `path` is empty.
+   * Code can only use a member of the class `scope` with an object of that class, or in it, and a member of
+   * `namespace scope` where `namespaceName` lets it. Only code that has
+   * all classes in `needs` can use this instance of a template. An `enum` counts as a class here.
+   */
+  predicate namedType(string name, string class_name, string path, int line, string scope, string needs) {
+    anyError() and
+    scope = "" and
+    needs = "" and
+    exists(Declaration v |
+      isLocal(v) and
+      name = word(v.getName()) and
+      (
+        class_name = nameOf(usedClass(v.(LocalScopeVariable).getType())) or
+        class_name = nameOf(usedClass(v.(TypedefType).getBaseType())) or
+        class_name = nameOf(v)
+      ) and
+      path = Program::path(v.getLocation().getFile()) and
+      line = v.getLocation().getStartLine() and
+      (hasLostCode(path) or path = "")
+    )
+    or
+    anyError() and
+    path = "" and
+    line = 0 and
+    exists(Declaration d, Operand c |
+      not isLocal(d) and
+      name = word(d.getName()) and
+      class_name = nameOf(c) and
+      needs = argumentsOf(d) and
+      scope = scopeName(d)
+    |
+      c = d
+      or
+      exists(int i | c = usedClass(typeIn(d, i)) and not isArgument(d, i))
+    )
+  }
+
+  /**
+   * `part` is a `base` or a template `argument` of the class, or `around` it, or objects of the class have one as a `member`.
+   */
+  predicate classPart(string class_name, string part, string kind) {
+    anyError() and
+    exists(Class c, Operand other | class_name = nameOf(c) and part = nameOf(other) and c != other |
+      other = c.getABaseClass() and kind = "base"
+      or
+      other = valueType(c.getAField().getType()) and kind = "member"
+      or
+      other = usedClass(c.getATemplateArgument()) and kind = "argument"
+      or
+      other = c.getDeclaringType() and kind = "around"
+    )
+  }
+
+  /** What code can call for an object of a class without a name gives an object of this class. */
+  predicate resultType(Function f, string class_name) {
+    classFunction(_, f, _) and class_name = nameOf(usedClass(f.getType()))
+  }
+
+  /** The class of the template is declared here. The code before it can name default arguments. */
+  predicate templateHead(string class_name, File file, int line) {
+    anyError() and
+    exists(TemplateClass c, Location l |
+      class_name = nameOf(c) and
+      l = c.getADeclarationEntry().getLocation() and
+      file = l.getFile() and
+      line = l.getStartLine()
     )
   }
 
@@ -390,22 +726,32 @@ module Damage {
   }
 
   private string operatorToken(Function f) {
+    result = "\"\"" + f.getName().regexpCapture("operator\\s*\"\"\\s*(\\w+).*", 1)
+    or
+    not f.getName().regexpMatch("operator\\s*\"\".*") and
     result = f.getName().regexpCapture("operator\\s*(new|delete|[^\\w\\s]+).*", 1) and
     not f instanceof ConversionOperator
   }
 
-  /** Code can call `f` for an object of the class without its name. `token` is the operator that it needs, or empty. */
+  /**
+   * Code can call `f` for an object of the class without its name. `token` is the operator that it needs, or `conversion`,
+   * or two quotation marks and the suffix of a literal.
+   * It is empty for what makes or destroys an object, which also runs for an object that has this one in it.
+   */
   predicate classFunction(string class_name, Function f, string token) {
     anyError() and
-    exists(Class c | class_name = Program::className(c) |
+    exists(Operand c | class_name = nameOf(c) |
       f.getDeclaringType() = c and
-      token = "" and
-      (f instanceof Constructor or f instanceof Destructor or f instanceof ConversionOperator)
+      (
+        (f instanceof Constructor or f instanceof Destructor) and token = ""
+        or
+        f instanceof ConversionOperator and token = "conversion"
+      )
       or
-      (f.getDeclaringType() = c or c = classOf(f.getAParameter().getType())) and
+      (f.getDeclaringType() = c or not f.isMember() and c = classOf(f.getAParameter().getType())) and
       token = operatorToken(f)
       or
-      initialiserCalls(c.getAMemberVariable(), f) and token = ""
+      initialiserCalls(c.(Class).getAMemberVariable(), f) and token = ""
       or
       // `delete base`, and an operator of a base.
       exists(VirtualFunction base | base.getDeclaringType() = c and f = base.getAnOverridingFunction+() |
@@ -413,7 +759,7 @@ module Damage {
       )
     )
     or
-    // An operator for an `enum`, for any type, or for a literal.
+    // An operator for any type, or for a literal.
     class_name = "" and
     not f.isMember() and
     not exists(classOf(f.getAParameter().getType())) and

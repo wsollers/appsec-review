@@ -19,20 +19,33 @@ from .outside import CODE_TOKENS, WORD
 Row = Mapping[str, str]
 Place = tuple[str, int]                 # a file and a line in it
 Lines = tuple[str, int, int]            # a file, and the first and last line of a part of it
+Type = tuple[str, str, str]             # a class that a name gives, the class with this member, and what it needs, see `gaps.ql`
 
-RESULT_SETS = ("damage", "named_types", "class_parts", "class_functions", "default_calls", "command_macros")
-# After these messages the compiler may have skipped any code, or have taken it for something else.
-_SKIPS_CODE = re.compile(r"expected |unexpected |unrecognized |missing closing|extra |#|the #|this pragma|cannot open|"
-                         r"static assertion failed", re.IGNORECASE)
+RESULT_SETS = ("damage", "place_classes", "named_types", "class_parts", "class_functions", "result_types", "template_heads",
+               "default_calls", "command_macros", "namespaces")
 _DIRECTIVE = re.compile(rb"\s*(?:#|%:)\s*(\w*)")
 _DEFINE = re.compile(rb"^[ \t]*(?:#|%:)[ \t]*define[ \t]+(\w+)([^\n]*)", re.MULTILINE)
 _PASTE = re.compile(rb"##|%:%:")
+_PRAGMA = re.compile(rb"\b(?:__pragma|_Pragma)\s*(?=\()")
+_NUMBERS = {"__LINE__", "__COUNTER__"}
 _SPLICE = re.compile(rb"\\[ \t]*\r?\n")
+_IDENTIFIER = re.compile(r"~?([A-Za-z_]\w*)$")
+_ARGUMENTS = re.compile(r"[<>]")
+_BRACKET_OR_SCOPE = re.compile(r"::|[<>()\[\]]")
+_SPACE = "namespace "
+_ALIAS = re.compile(rb"\bnamespace\s+(\w+)\s*=\s*([\w:\s]+)")
+_WORD_LETTER = re.compile(rb"\w")
+_SUFFIX = re.compile(rb'""(\w+)')
+_NUMBER = re.compile(rb"\b\d[\w.']*")
+_BLOCK = re.compile(r"(?:^|[);:]|\b(?:else|do|try|const|noexcept|override|final|mutable))\s*$"
+                    r"|^\s*(?:template\b.*>\s*)?(?:class|struct|union|enum|namespace|extern)\b[^=(]*$")
+_ELSE = re.compile(r"\s*(?:else|catch|while)\b")
 _OPERATORS = re.compile(rb"[^\w\s]+")
 _OTHER_SPELLINGS = {"and": "&&", "or": "||", "not": "!", "xor": "^", "bitand": "&", "bitor": "|", "compl": "~", "and_eq": "&=",
                     "or_eq": "|=", "xor_eq": "^=", "not_eq": "!=", "for": "++ != * =="}
 _COROUTINE = {"co_await", "co_yield", "co_return"}
 _OPEN, _CLOSE = b"([{", b")]}"
+_MESSAGES = ("error", "skipped")
 
 
 class _Unclear(Exception):
@@ -51,13 +64,19 @@ class Region(NamedTuple):
 class Templates:
     """The source of the function templates. The database has no code for an instance that only lost code would make."""
 
-    by_word: dict[str, set[Lines]] = field(default_factory=dict)        # by name, and a virtual one also by its class
-    by_key: dict[str, Lines] = field(default_factory=dict)
+    by_word: dict[str, set[tuple[str, Lines]]] = field(default_factory=dict)    # by name, with the class it is a member of
+    virtual: dict[str, set[Lines]] = field(default_factory=dict)                # by the class
+    by_key: dict[str, tuple[str, Lines]] = field(default_factory=dict)
 
-    def add(self, key: str, words: Iterable[str], lines: Lines) -> None:
-        self.by_key[key] = lines
-        for word in words:
-            self.by_word.setdefault(word.removeprefix("~"), set()).add(lines)
+    def add(self, key: str, name: str, lines: Lines, *, virtual: bool) -> None:
+        scope, last = split_scope(name)
+        scope = without_arguments(scope)
+        self.by_key[key] = scope, lines
+        if virtual:
+            self.virtual.setdefault(scope, set()).add(lines)
+        # The code around a lambda has its text. Every operator has the same first word, and `by_key` has those.
+        if (word := _IDENTIFIER.match(without_arguments(last))) and word[1] != "operator" and "lambda" not in scope:
+            self.by_word.setdefault(word[1], set()).add((scope, lines))
 
 
 @dataclass(slots=True)
@@ -77,8 +96,22 @@ class Damage:
     wide: dict[str, str] = field(default_factory=dict)          # the files where the whole text counts, and why
     regions: dict[Region, tuple[int, int]] = field(default_factory=dict)    # the others, and their first and last line
     words: dict[str, Place] = field(default_factory=dict)       # what lost code can name, and one place that does; line 0: anywhere
+    classes: dict[str, Place] = field(default_factory=dict)     # the classes that it can have an object of, or be in
+    known: set[str] = field(default_factory=set)                # all classes
+    usable: set[str] = field(default_factory=set)               # ``classes`` and ``known`` without what is in ``{}``
+    names_known: set[str] = field(default_factory=set)
+    spaces: dict[str, bool] = field(default_factory=dict)       # all namespaces, and whether lost code can use what is in them
+    everywhere: set[str] = field(default_factory=set)           # the names that code can use without the namespace
     unnamed: dict[str, Place] = field(default_factory=dict)     # keys of functions that it can call without their name
     overrides: set[Place] = field(default_factory=set)          # the classes that may have lost a base or an override
+
+    def names(self, name: str, virtual: bool) -> bool:
+        """Whether lost code that has the last part of ``name`` can mean this function. A virtual one runs for its base too."""
+        scope = split_scope(name)[0]
+        while scope not in self.usable and scope not in self.spaces and _last_name(scope).startswith("(unnamed"):
+            scope = split_scope(scope)[0]       # its members belong to what is around it
+        return virtual or scope in self.usable or scope not in self.names_known and (
+            self.spaces.get(scope, True) or _last_name(name) in self.everywhere)
 
 
 def assess(errors: Mapping[str, list[Row]], source: Source) -> Damage:
@@ -111,13 +144,13 @@ class _Assessment:
     # Places
 
     def _files_without_places(self, errors: Mapping[str, list[Row]], rows: list[Row]) -> None:
-        places = {(row["path"], row["lost_first"], row["detail"]) for row in rows if row["kind"] == "error"}
+        places = {(row["path"], row["lost_first"], row["detail"]) for row in rows if row["kind"] in _MESSAGES}
         for row in rows:
             if row["kind"] == "nowhere":
                 self._wide("an error has no place", row["path"])
             elif not row["region"]:
                 self._wide(f"nothing tells what code is around line {row['lost_first']}", row["path"], row["compiled"])
-            elif _SKIPS_CODE.match(row["detail"]):
+            elif row["kind"] == "skipped":
                 self._wide(f"the error in line {row['lost_first']} can change other code", row["path"], row["compiled"])
         for path, found in errors.items():
             for row in found:
@@ -145,8 +178,11 @@ class _Assessment:
             whole = set(range(first, last + 1))
             lines = lost[region] = set()
             for row in found:
-                part = range(int(row["lost_first"]), int(row["lost_last"]) + 1)
-                lines |= whole.intersection(part) if row["kind"] != "error" and int(row["lost_last"]) else whole
+                start = int(row["lost_first"])
+                try:
+                    lines |= self._statements(region, start, max(start, int(row["lost_last"])), last)
+                except _Unclear:
+                    lines |= whole
                 if row["kind"] in ("signature", "base") or row["kind"] == "error" and (
                         region.kind == "function" or int(row["lost_first"]) <= head):
                     overrides[region] = head
@@ -182,13 +218,78 @@ class _Assessment:
                 raise _Unclear(f"code of another file is a part of the code in line {region.first}")
         if any(_COROUTINE.intersection(_words(line)) for line in code[region.first - 1:last]):
             raise _Unclear(f"the code in line {region.first} is a coroutine")
-        first = region.first
-        while first > 1:        # the type of a function, a `template` and attributes can be in the lines before the name
-            before = structure[first - 2].strip()
-            if before.endswith((b";", b"{", b"}", b":")) or before.startswith((b"#", b"%:")):
-                break
-            first -= 1
-        return first, last, head
+        return _head(structure, region.first), last, head
+
+    def _statements(self, region: Region, start: int, end: int, last: int) -> set[int]:
+        """The lines of the complete statements or declarations in lines ``start`` to ``end``, and of the blocks that belong to them.
+
+        An error costs no more than that: the front end goes on after it, and `skipped` has the errors where it doesn't.
+        """
+        unclear = _Unclear(f"the brackets after line {region.first} don't show where a statement ends")
+        structure = self.text(region.path)[1]
+        if not region.first <= start <= end <= last:
+            raise unclear
+        found: set[int] = set()
+        open_: list[tuple[bool, int]] = []      # for each open bracket: whether it starts a block, and the first line of its statement
+        before: list[tuple[list[tuple[bool, int]], list[int]]] = []     # the same for each `#if`, and the depths of its branches
+        text, first = "", 0                     # the statement up to here
+        lost = False                            # whether the statement before it is lost
+        directive = False
+        for number in range(region.first, last + 1):
+            line = structure[number - 1].decode("latin-1")
+            if directive or (name := _DIRECTIVE.match(structure[number - 1])):
+                if not directive:
+                    if name[1].startswith(b"if"):
+                        before.append((list(open_), []))
+                    elif name[1] in (b"else", b"elif", b"elifdef", b"elifndef", b"endif"):
+                        if not before:
+                            raise unclear
+                        before[-1][1].append(len(open_))
+                        if name[1] != b"endif":
+                            open_ = list(before[-1][0])
+                        elif len({len(before[-1][0]), *before.pop()[1]}) > 1:
+                            raise unclear
+                directive = line.rstrip().endswith("\\")
+                continue
+            if any(not _balanced(body) for word in _words(structure[number - 1]) for body in self.macros.get(word, ())):
+                raise unclear
+            for letter in line[region.column - 1:] if number == region.first else line:
+                if letter.isspace():
+                    text += " "
+                    continue
+                first = first or number
+                in_block = not open_ or open_[-1][0]
+                ends = letter == ";" and in_block
+                if letter in "([{":
+                    block = letter == "{" and in_block and (bool(_BLOCK.search(text)) or region.kind == "class" and not open_)
+                    open_.append((block, first))
+                    if block:
+                        # The error can be in what decides about the block. An `else` is a part of the `if` before it.
+                        if first <= end and number >= start or lost and _ELSE.match(text):
+                            found.add(-len(open_))
+                        text, first, lost = "", 0, False
+                        continue
+                elif letter in ")]}":
+                    if not open_:
+                        raise unclear
+                    ends, begin = open_.pop()
+                    if ends:
+                        lost = -len(open_) - 1 in found
+                        if lost:
+                            found.remove(-len(open_) - 1)
+                            found.update(range(begin, number + 1))
+                        text, first = "", 0
+                        continue
+                text += letter
+                if ends:
+                    lost = first <= end and number >= start or lost and bool(_ELSE.match(text))
+                    if lost:
+                        found.update(range(first, number + 1))
+                    text, first = "", 0
+            text += " "
+        if open_ or before or not found.issuperset(range(start, end + 1)):
+            raise unclear
+        return found
 
     def _end(self, region: Region, structure: list[bytes]) -> tuple[int, int]:
         """Follow the brackets to the end. An error in them could be the reason why the database shows another end."""
@@ -244,19 +345,34 @@ class _Assessment:
     def _macros(self, rows: list[Row]) -> dict[str, set[bytes]]:
         """Every text that a macro has anywhere, by name."""
         found: dict[str, set[bytes]] = defaultdict(set)
+        self.aliases: set[tuple[str, str]] = set()      # another name for a namespace, and the last part of its own name
         for path in self.source.files:
             texts = self.source.texts(path)
             if not texts:
                 self._wide(f"the text of {path} is not known, and it can define macros",
                            *(row[column] for row in rows for column in ("path", "compiled")))
             for text in texts:
+                if b"namespace" in text:
+                    self.aliases.update((name.decode(), re.findall(r"\w+", target.decode())[-1])
+                                        for name, target in _ALIAS.findall(without_comments(text)[1]))
                 if b"define" not in text:
                     continue
                 for name, body in _DEFINE.findall(without_comments(_SPLICE.sub(b" ", text))[0]):
-                    found[name.decode()].add(_without_parameters(body))
+                    found[name.decode()].add(_macro_body(body))
         for row in self.source.rows("command_macros"):
-            name, _, body = row["text"].partition("=")
-            found[name.partition("(")[0]].add(body.encode())
+            head, _, body = row["text"].partition("=")
+            name, bracket, parameters = head.partition("(")
+            found[name].add(_macro_body((bracket + parameters + " " + body).encode()))
+        self.pasting = {name for name, bodies in found.items() if any(map(_PASTE.search, bodies))}
+        users: dict[str, set[str]] = defaultdict(set)
+        for name, bodies in found.items():
+            for word in set().union(*map(_words, bodies)) & found.keys():
+                users[word].add(name)
+        queue = list(self.pasting)
+        while queue:
+            new = users[queue.pop()] - self.pasting
+            self.pasting |= new
+            queue += new
         return found
 
     # What the lost code can call
@@ -267,127 +383,337 @@ class _Assessment:
         ``code``: parts of files with their first and last line, a place that names them, and the lines that are lost.
         """
         source, result = self.source, self.result
-        types, parts = _groups(source.rows("named_types"), "name", "class_name"), \
-            _groups(source.rows("class_parts"), "class_name", "part")
+        parts: dict[str, list[str]] = defaultdict(list)         # the code can also use these
+        inner: dict[str, list[str]] = defaultdict(list)         # objects that an object has in it
+        around: dict[str, str] = {}
+        for row in source.rows("class_parts"):
+            result.known.update((row["class_name"], row["part"]))
+            if row["kind"] == "around":
+                around[row["class_name"]] = row["part"]
+                continue
+            if row["kind"] != "member":
+                parts[row["class_name"]].append(row["part"])
+            if row["kind"] != "argument":
+                inner[row["class_name"]].append(row["part"])
+        results = _groups(source.rows("result_types"), "function_key", "class_name")
+        types: dict[str, list[Type]] = defaultdict(list)
+        for row in self._usable_types(code):
+            types[row["name"]].append((row["class_name"], row["scope"], row["needs"]))
+            result.known.update(filter(None, (row["class_name"], row["scope"])))
+        heads: dict[str, set[Place]] = defaultdict(set)
+        for row in source.rows("template_heads"):
+            heads[_general(row["class_name"])].add((row["path"], int(row["line"])))
+        spaces = result.spaces
+        in_file: dict[str, set[str]] = defaultdict(set)     # the namespaces that code in this file can be in, or has a `using` for
+        by_word: dict[str, set[str]] = defaultdict(set)     # by the last part of their name, or by another name for them
+        anywhere = {""}                         # a header has a `using` for these
+        through: dict[str, list[str]] = defaultdict(list)   # the namespaces in one that need no name
+        for row in source.rows("namespaces"):
+            if row["kind"] == "name":
+                result.everywhere.add(row["name"])
+                continue
+            if row["kind"] == "inline":
+                through[split_scope(row["name"])[0]].append(row["name"])
+            spaces[row["name"]] = False
+            by_word[_last_name(row["name"])].add(row["name"])
+            in_file[row["path"]].add(row["name"])
+            if row["kind"] == "used":
+                anywhere.add(row["name"])
+        for name, target in self.aliases:
+            by_word[name] |= by_word.get(target, set())
+        plain: dict[str, Place] = {}            # the classes without template arguments, and why lost code can use them
+        waiting: dict[str, list[tuple[Type, Place]]] = defaultdict(list)    # by a class that they need
+        later: dict[str, list[tuple[Lines, Place]]] = defaultdict(list)     # templates, by the class they are a member of
         members: dict[str, list[tuple[str, str]]] = defaultdict(list)
         for row in source.rows("class_functions"):
             members[row["class_name"]].append((row["function_key"], row["token"]))
         defaults = _groups(source.rows("default_calls"), "name", "function_key")
         self.queue: deque[tuple[str, bool, Place]] = deque()
         self.seen: dict[str, bool] = {}         # each word, and whether lost code has it
-        self.pieces: set[str] = set()           # what `##` can join
+        self.pieces: set[str] = set()           # what `##` can join: words of a macro that does it, and of its arguments
         self.operators: set[str] = set()
+        self.numbers: set[str] = set()
+        self.suffixes: set[str] = set()         # of `pieces`: a literal can have it
         read: set[Lines] = set()
         called: set[str] = set()
-        pasted, paste = 0, False
-        classes: dict[str, Place] = {}
+        objects: set[str] = set()
+        with_objects: set[str] = set()          # of `classes`: lost code can have an object of these
+        open_scopes: set[str] = set()           # `classes` without their arguments
+        inside: set[str] = set()                # the classes whose templates lost code uses, without their arguments
+        by_general: dict[str, list[str]] = defaultdict(list)    # the classes that it can use, by their name without arguments
+        pasted = 0
+        classes = result.classes
         implicit: dict[tuple[str, str], Place] = {}     # functions that code can call with an operator, or with nothing
 
-        def read_template(lines: Lines, origin: Place) -> None:
+        def open_space(name: str, origin: Place) -> None:
+            """Code in a namespace can use what the ones around it have. Also a call finds what the class of an argument is in."""
+            names = [name]
+            while names:
+                name = names.pop()
+                if name and spaces.get(name) is not False:      # open, or a class
+                    names += filter(None, [split_scope(name)[0]])
+                    continue
+                spaces[name] = True
+                again.extend((other, origin) for other, _why in waiting.pop(_SPACE + name, ()))
+                for lines, _why in later.pop(name, ()):
+                    read_template(name, lines, origin)
+                names += (split_scope(name)[0], *through.pop(name, ())) if name else through.pop(name, ())
+
+        def open_file(path: str, origin: Place) -> None:
+            for name in in_file.pop(path, ()):
+                open_space(name, origin)
+
+        def read_template(scope: str, lines: Lines, origin: Place) -> None:
             if lines not in read:
                 read.add(lines)
+                open_file(lines[0], origin)
+                if scope and scope not in inside:       # this code can use what the classes around it have
+                    inside.add(scope)
+                    for name in by_general.get(scope, ()):
+                        enter(name, origin)
                 path, first, last = lines
                 # A file without a text makes every place with an error wide, see `_macros`.
                 for text in self.source.texts(path):
-                    self._read(b"\n".join(without_comments(text)[0].split(b"\n")[first - 1:last]), True, origin)
+                    structure = without_comments(text)[1].split(b"\n")
+                    self._read(b"\n".join(structure[_head(structure, first) - 1:last]), True, origin)
 
-        def add_class(name: str, origin: Place) -> None:
-            found = [name] if name not in classes else []
+        def enter(name: str, origin: Place) -> None:
+            while name := around.get(name, ""):
+                add_class(name, origin, used=False)
+
+        def add_type(found: Type, origin: Place) -> None:
+            """Lost code has a name for the class. It can only use it if it also has the classes that this one needs."""
+            name, scope, needs = found
+            if name in with_objects:
+                return
+            if missing := next((each for each in (scope, *needs.split("\t")) if each and each not in classes
+                                and spaces.get(each.removeprefix(_SPACE)) is not True), ""):
+                waiting[missing].append((found, origin))
+            else:
+                add_class(name, origin)
+
+        def add_member(scope: str, lines: Lines, origin: Place) -> None:
+            if scope in plain or scope in open_scopes or scope not in plain_known and spaces.get(scope, True):
+                read_template(scope, lines, origin)
+            else:
+                later[scope].append((lines, origin))
+
+        def add_objects(name: str, origin: Place) -> None:
+            """What runs when code makes, copies or destroys an object, for all objects in it."""
+            queue = list(inner.get(name, ()))
+            while queue:
+                if (each := queue.pop()) not in objects and each not in classes:
+                    objects.add(each)
+                    queue += inner.get(each, ())
+                    for key, token in members.get(each, ()):
+                        if token in ("", "="):
+                            implicit.setdefault((key, token), origin)
+
+        def add_class(name: str, origin: Place, used: bool = True) -> None:
+            """``used`` is false for a class that lost code is only in: it can name the members, but it needs no object."""
+            found = [name]
             while found:
                 each = found.pop()
-                if each in classes:
+                if each in with_objects or each in classes and not used:
                     continue
-                classes[each] = origin
+                if used:
+                    with_objects.add(each)
                 found += parts.get(each, ())
-                for lines in source.templates.by_word.get(_last_name(each), ()):
-                    read_template(lines, origin)
+                if each not in classes:
+                    classes[each] = origin
+                    result.usable.add(_plain(each))
+                    open_scopes.add(_general(each))
+                    open_space(split_scope(_general(each))[0], origin)
+                    again.extend((other, origin) for other, _why in waiting.pop(each, ()))
+                    for lines, _why in later.pop(_general(each), ()):
+                        read_template(_general(each), lines, origin)
+                if not used:
+                    continue
+                general = _general(each)
+                by_general[general].append(each)
+                if general in inside:
+                    enter(each, origin)
+                if general not in plain:
+                    plain[general] = origin
+                    for path, line in heads.get(general, ()):
+                        read_template("", (path, line, line), origin)
+                    for lines in source.templates.virtual.get(general, ()):
+                        read_template(general, lines, origin)
+                    # Lost code could have the only use of another instance.
+                    again.extend((other, origin) for other in types.get(_last_name(general), ())
+                                 if _general(other[0]) == general)
                 for key, token in members.get(each, ()):
                     implicit.setdefault((key, token), origin)
+                add_objects(each, origin)
 
+        again: deque[tuple[Type, Place]] = deque()
+        result.names_known.update(map(_plain, result.known))
+        plain_known = {*map(without_arguments, result.names_known), *heads}
         start = code[0][3]
+        for name in anywhere:
+            open_space(name, start)
+        for path, _first, _last, place, _lost in code:
+            open_file(path, place)
+        surrounding: list[tuple[str, Place]] = []
+        lost_lines = {place: lost for _path, _first, _last, place, lost in code}
+        for row in source.rows("place_classes"):
+            for region, (first, _last) in result.regions.items():
+                if region[:1] + region[2:4] == (row["path"], int(row["first"]), int(row["column"])):
+                    place = region.path, region.first
+                    # What makes an object of a class depends on all its members, so also on the bad one.
+                    add_class(row["class_name"], place, used=region.kind == "class" or region.first in lost_lines[place])
+                    surrounding.append((row["class_name"], place))
         for key, token in members.get("", ()):
             implicit[key, token] = start
+        free: set[str] = set()
         for path, first, last, place, lost in code:
-            for number, line in enumerate(self.text(path)[0][first - 1:last], first):
+            if path in result.wide:
+                free.update(*map(_words, self.text(path)[1]))
+            with_literals, structure = (lines[first - 1:last] for lines in self.text(path))
+            for number, line in enumerate(structure, first):
                 self._read(line, number in lost, place)
+                if number in lost:
+                    self._keep_pieces(line)
+            for word in sorted(set().union(*map(_words, with_literals))):       # a string can name a function
+                result.words.setdefault(word, place)
         while True:
-            while self.queue:
+            while self.queue or again:
+                if again:
+                    add_type(*again.popleft())
+                    continue
                 word, is_lost, origin = self.queue.popleft()
                 result.words.setdefault(word, origin)
                 for body in self.macros.get(word, ()):
-                    paste = paste or _PASTE.search(body) is not None
                     self._read(body, is_lost, origin)
-                for name in types.get(word, ()):
-                    add_class(name, origin)
+                for name in by_word.get(word, ()):
+                    open_space(name, origin)
+                if not is_lost:         # the database has this code, and so everything that it calls
+                    continue
+                for name, scope, needs in types.get(word, ()):
+                    # Nobody knows in which class the code of a whole file is.
+                    if word in free or word in result.everywhere and scope.startswith(_SPACE):
+                        scope = ""
+                    add_type((name, scope, needs), origin)
                 for key in defaults.get(word, ()):
                     implicit.setdefault((key, ""), origin)
-                if is_lost and word != "operator":
-                    for lines in source.templates.by_word.get(word, ()):
-                        read_template(lines, origin)
-            for (key, token), origin in implicit.items():
+                if word == "this":
+                    for name, place in surrounding:
+                        add_class(name, place)
+                if word != "operator":
+                    for scope, lines in source.templates.by_word.get(word, ()):
+                        add_member("" if word in free or word in result.everywhere and scope in spaces else scope, lines, origin)
+            found = list(implicit.items())
+            for (key, token), origin in found:
                 if key not in called and self._uses(token):
                     called.add(key)
                     if (short := source.key(key)) is not None:
                         result.unnamed.setdefault(short, origin)
-                    if lines := source.templates.by_key.get(short or ""):
-                        read_template(lines, origin)
-            if not self.queue and paste and pasted != len(self.pieces):
+                    if template := source.templates.by_key.get(short or ""):
+                        read_template(*template, origin)
+                    for name in results.get(key, ()):
+                        add_class(name, origin)
+            if len(found) != len(implicit):         # the result of an operator
+                continue
+            if not self.queue and not again and pasted != len(self.pieces):
                 pasted = len(self.pieces)
                 for word in _joined({*source.names, *self.macros, *types, *source.templates.by_word} - self.seen.keys(),
                                     self.pieces):
                     self._add(word, True, start)
-            if not self.queue:
+            if not self.queue and not again:
                 return
 
     def _read(self, text: bytes, lost: bool, origin: Place) -> None:
         for word in _words(text):
             self._add(word, lost, origin)
-        self.pieces.update(piece.decode() for piece in re.findall(rb"\w+", text))
+        if not lost:
+            return
+        self._keep_pieces(text)
         self.operators.update(token.decode("latin-1") for token in _OPERATORS.findall(text))
+        self.numbers.update(number.decode() for pattern in (_NUMBER, _SUFFIX) for number in pattern.findall(text))
         if re.search(rb"\bauto\b[\s&]*\[", text):
             self._add("get", lost, origin)
+
+    def _keep_pieces(self, text: bytes) -> None:
+        if not self.pasting.isdisjoint(_words(text)) or _PASTE.search(text):
+            self.pieces.update(piece.decode() for piece in re.findall(rb"\w+", text))
+            self.suffixes.update(piece.decode() for piece in re.findall(rb"\b(?!if\s*(?:[(!]|consteval|constexpr))\w+", text))
+
+    def _usable_types(self, code: Iterable[tuple[str, int, int, Place, Collection[int]]]) -> Iterable[Row]:
+        """A local variable means nothing in the code of another function."""
+        parts: dict[str, list[tuple[int, int]]] = defaultdict(list)
+        for path, first, last, _place, _lost in code:
+            parts[path].append((first, last))
+        for row in self.source.rows("named_types"):
+            if not (path := row.get("path")) or any(first <= int(row["line"]) <= last for first, last in parts[path]):
+                yield row
 
     def _add(self, word: str, lost: bool, origin: Place) -> None:
         if self.seen.get(word) or word in self.seen and not lost:
             return
         self.seen[word] = lost
         self.queue.append((word, lost, origin))
-        if word in _OTHER_SPELLINGS:
+        if lost and word in _OTHER_SPELLINGS:
             self.operators.update(_OTHER_SPELLINGS[word].split())
         if word == "for":
             self._add("begin", lost, origin)
             self._add("end", lost, origin)
 
     def _uses(self, token: str) -> bool:
-        if token in ("", "()"):
+        if token in ("", "()", "conversion"):
             return True
         if token in ("new", "delete"):
             return token in self.seen
-        if token == '""':
-            return True
+        if token.startswith('""'):
+            suffix = token[2:]
+            return suffix in self.suffixes or any(number.endswith(suffix) for number in self.numbers)
         wanted = {"[]": ("[",), "<=>": ("<", ">"), "==": ("==", "!=")}.get(token, (token,))
         return any(each in run for each in wanted for run in self.operators)
+
+
+def _plain(name: str) -> str:
+    """The qualified name of a class, see ``Damage::nameOf`` in the query."""
+    return name.partition("{")[0]
+
+
+def _general(name: str) -> str:
+    return without_arguments(_plain(name))
 
 
 # Text
 
 
 def without_comments(text: bytes) -> tuple[bytes, bytes]:
-    """The text without comments, and also without literals. The lines stay."""
+    """The text without comments, and also without literals: `""` is there for one with a suffix. The lines stay."""
     def blank(found: re.Match[bytes]) -> bytes:
         return b" " + b"\n" * found[0].count(b"\n")
 
     code = CODE_TOKENS.sub(lambda found: blank(found) if found[2] else found[0], text)
-    return code, CODE_TOKENS.sub(blank, code)
+    return code, CODE_TOKENS.sub(
+        lambda found: blank(found) + (b'""' if _WORD_LETTER.match(code, found.end()) else b""), code)
 
 
 def _words(text: bytes) -> set[str]:
     return {word.decode() for word in WORD.findall(text)}
 
 
-def _without_parameters(body: bytes) -> bytes:
-    """The body of a macro. A parameter list starts right after the name."""
-    return body[body.find(b")") + 1:] if body.startswith(b"(") else body
+def _macro_body(definition: bytes) -> bytes:
+    """What a macro adds to the code that uses it: without literals, parameters (that code has the arguments) and pragmas."""
+    text = without_comments(definition)[1]
+    if text.startswith(b"("):           # a parameter list starts right after the name
+        end = text.find(b")") + 1
+        parameters = {*WORD.findall(text[:end]), b"__VA_ARGS__"}
+        text = WORD.sub(lambda word: b" " if word[0] in parameters else word[0], text[end:])
+    parts, at = [], 0
+    for found in _PRAGMA.finditer(text):
+        depth = 0
+        for end in range(found.end(), len(text)):
+            depth += (text[end] in _OPEN) - (text[end] in _CLOSE)
+            if depth == 0:
+                if found.start() >= at:
+                    parts.append(text[at:found.start()])
+                    at = end + 1
+                break
+    return b" ".join([*parts, text[at:]])
 
 
 def _balanced(text: bytes) -> bool:
@@ -399,21 +725,59 @@ def _balanced(text: bytes) -> bool:
     return depth == 0
 
 
+def _head(structure: list[bytes], line: int) -> int:
+    """The first line of a declaration with its name in ``line``: its type, a `template` and attributes can be before that."""
+    while line > 1:
+        before = structure[line - 2].strip()
+        if before.endswith((b";", b"{", b"}", b":")) or before.startswith((b"#", b"%:")):
+            break
+        line -= 1
+    return line
+
+
+@lru_cache(maxsize=1 << 20)
+def split_scope(name: str) -> tuple[str, str]:
+    """``a::B<c::D>::e`` gives ``a::B<c::D>`` and ``e``."""
+    depth = at = 0
+    for found in _BRACKET_OR_SCOPE.finditer(name):
+        if found[0] == "::":
+            at = at if depth else found.end()
+        elif name[found.start() - 1:found.start()] != "-":
+            depth = max(depth + (found[0] in "<(["), 1) - (found[0] in ">)]")
+    return name[:max(at - 2, 0)], name[at:]
+
+
+@lru_cache(maxsize=1 << 20)
+def without_arguments(name: str) -> str:
+    """``a::B<c::D>::e`` gives ``a::B::e``."""
+    if "<" not in name:
+        return name
+    parts, depth, at = [], 0, 0
+    for found in _ARGUMENTS.finditer(name):
+        if found[0] == "<":
+            if not depth:
+                parts.append(name[at:found.start()])
+            depth += 1
+        elif depth and name[found.start() - 1] != "-":
+            depth -= 1
+            at = found.end()
+    return "".join([*parts, name[at:] if not depth else ""])
+
+
 def _last_name(name: str) -> str:
     """``a::B<c::D>`` gives ``B``."""
-    before = None
-    while before != name:
-        before, name = name, re.sub(r"<[^<>]*>", "", name)
-    return name.rpartition("::")[2].strip()
+    return without_arguments(split_scope(name)[1])
 
 
 def _joined(names: Iterable[str], pieces: set[str]) -> list[str]:
     """The names that are made of several of the pieces."""
     found = []
+    any_number = not _NUMBERS.isdisjoint(pieces)
     for name in names:
         ends = {0}
         for end in range(1, len(name) + 1):
-            if any(name[start:end] in pieces for start in ends if (start, end) != (0, len(name))):
+            if any(name[start:end] in pieces or any_number and name[start:end].isdecimal()
+                   for start in ends if (start, end) != (0, len(name))):
                 ends.add(end)
         if len(name) in ends:
             found.append(name)

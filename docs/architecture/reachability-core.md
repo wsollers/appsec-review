@@ -384,10 +384,28 @@ the damaged type or variable. The compiler gives no message for such a use, whic
 error expression there, or an expression whose type is made from the error. `gaps.damage` lists all these places, each with the function, class or declaration around it. A function gets
 `callers_not_recorded` if that code can call it:
 
-- its name is in that code, in a macro that the code uses (with every definition of the macro), or in a template with a
-  name from the lost lines, because the database has no instance that only lost code would make
-- the code can call it without its name, for something that is named there: constructors, destructors, conversions, operators whose
-  sign is there, and default arguments and member initialisers; also for the members and bases of that class
+- its name is in that code, or in a macro that the code uses (with every definition of the macro), and the lost code can use what
+  the function belongs to: its class, or its namespace. A virtual function also runs for a name of its base class
+- the code can call it without its name: constructors, destructors, conversions, operators whose sign is there, suffixes of
+  literals, default arguments and member initialisers of a class that it can use; also those of the members and bases
+
+Only the lost statement needs classes, operators and templates. The other statements around it are in the database with their
+calls, because the compiler goes on after the statement with the error; for these the names are enough. A statement ends at `;` or at
+a block. The head of an `if`, a loop or a constructor takes the whole code that belongs to it with it, and an error in a
+class takes one member.
+
+`gaps.named_types` says for each name which class a use of it can give, and what else the code needs for that. Every type
+in a lost expression comes from a name in it, so the search starts there and stops when nothing new comes in:
+
+- a member counts if the code can use its class, and an instance of a template if it can use the classes in its arguments
+- the code around a use can be in the class (`place_classes`). That makes the members usable, but an object of the class only
+  exists for `this`, for its name, and if the error is in a constructor's head or in the class itself
+- an operator or conversion that the code can call gives another class (`result_types`)
+- of a template with a name from the lost statement, the text counts as lost too, because the database has no instance that only lost
+  code would make: its default arguments (`template_heads`), its virtual functions, and its other functions if they are named
+- the names in a namespace (`gaps.namespaces`) count if one of its classes is usable, if its name or another name for it is in the
+  text, if the file declares it, or if the file or any header has `using namespace` for it. The namespaces around it, and inline
+  and unnamed ones in it, count with it. A `using` for a single name makes that name count everywhere
 
 Everything else in the file is as in a file without errors. Some errors can change code that isn't around them. Then the whole text
 of the file counts, and the file gets a row of its own, so everything in it is kept (`files_with_errors_that_count_whole`):
@@ -401,8 +419,9 @@ of the file counts, and the file gets a row of its own, so everything in it is k
 manifest count the rest. Results of a query pack without `gaps.damage` count every file with an error whole.
 
 One effect leaves no trace in the database: a class that lost a member has another size, so a template argument, constant or
-`static_assert` condition computed from `sizeof` of it can choose other code. The same is true if a template tests
-whether the class has the damaged member. Dropped branches of `if constexpr` are found; another specialisation isn't.
+`static_assert` condition computed from `sizeof` of it can choose other code. So can a template that tests
+whether the class has the damaged member, and an instance that only lost code uses, if a name in it comes from a
+specialisation that nothing else uses. Dropped branches of `if constexpr` are found; another specialisation isn't.
 
 A failed `static_assert` counts whole, although the assertion itself loses no code. If the compiler
 accepted the assertion, CodeQL decided its condition differently, for example because it spells a type differently in

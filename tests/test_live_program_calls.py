@@ -212,8 +212,8 @@ OWNERS_BUILD = "g++ -std=c++17 -c main.cpp -o /tmp/main.o && g++ -std=c++17 -c s
 OWNERS_BUILD += " && (g++ -c broken.cpp -o /tmp/broken.o || true)"
 OWNERS_BUILD += " && g++ -std=c++20 -c never.cpp -o /tmp/never.o && gcc -c never.c -o /tmp/never_c.o"
 QUERIES = {"functions": ["functions", "same_function"], "calls": ["calls", "compile_time"], "roots": ["roots"], "gaps": [
-               "gaps", "files", "compile_time", "faulty_classes", "damage", "named_types", "class_parts", "class_functions",
-               "default_calls", "command_macros"],
+               "gaps", "files", "compile_time", "faulty_classes", "damage", "place_classes", "named_types", "class_parts",
+               "class_functions", "result_types", "template_heads", "default_calls", "command_macros", "namespaces"],
            "inputs": ["inputs"], "input_returned": ["input_returned"]}
 
 
@@ -477,17 +477,23 @@ template <int> struct Checked {};
 #define COUNTED(x) in_macro(x)
 struct Made { Made(); ~Made(); };
 struct Table { int sizes[Kind::COUNT] = {}; int other; };
+int in_then(); int in_else();
+namespace open_one { int lost_there(int); }
 """,
+    "closed.h": "namespace closed_one { int lost_argument(int); int lost_there(int); }\n",
     "use.cpp": """\
 #include "table.h"
+#include "closed.h"
 int use(Table& table) { int first = kept(); return first + lost_argument(table.sizes[0]); }
 int use_macro(Table& table) { return COUNTED(table.sizes[1]); }
 template <class T> int wrap(T value) { return lost_receiver(); }
 void use_template(Table& table) { wrap(table.sizes); }
 int named() { return sizeof(&outside_region); }
 Table& find();
+int branches(Table& table) { if (table.sizes[2]) { return in_then(); } else { return in_else(); } }
+int use_other(Table& table) { using namespace open_one; return lost_there(table.sizes[3]); }
 #include <sys/socket.h>
-int main() { char text[4]; return recv(3, text, 4, 0) + use(find()) + use_macro(find()); }
+int main() { char text[4]; return recv(3, text, 4, 0) + use(find()) + use_macro(find()) + branches(find()) + use_other(find()); }
 """,
     "cases.cpp": """\
 #include "table.h"
@@ -511,6 +517,7 @@ int check_type() { CHECK_TYPE(number() == 3); return after_type(); }
 """,
     "bodies.cpp": """\
 #include "table.h"
+#include "closed.h"
 int kept() { return 1; }
 int in_other_function() { return 2; }
 int outside_region() { return 3; }
@@ -522,6 +529,11 @@ int lost_argument(int) { return 7; }
 int lost_receiver() { return 8; }
 int in_macro(int) { return 9; }
 int unused() { return 10; }
+int in_then() { return 12; }
+int in_else() { return 13; }
+int open_one::lost_there(int) { return 14; }
+int closed_one::lost_argument(int) { return 15; }
+int closed_one::lost_there(int) { return 16; }
 Made::Made() { lost_receiver(); }
 Made::~Made() { lost_receiver(); }
 """,
@@ -541,7 +553,7 @@ def test_live_only_what_an_error_can_hide_stays_unknown(tmp_path: Path) -> None:
     assert {"kept", "in_case", "in_default", "after_check", "after_type"} <= called
     assert not {"lost_argument", "in_macro"} & called, "the database now has these calls, so this shows nothing"
     damage = {(row["path"], row["region"], row["first"]) for row in results.rows("gaps", "damage")}
-    assert {("table.h", "class", "10"), ("use.cpp", "function", "2"), ("use.cpp", "function", "3"), ("use.cpp", "function", "5"),
+    assert {("table.h", "class", "10"), ("use.cpp", "function", "3"), ("use.cpp", "function", "4"), ("use.cpp", "function", "6"),
             ("cases.cpp", "function", "2"), ("check.cpp", "function", "3"),
             ("check.cpp", "function", "8")} <= damage
     export, store, answers = tmp_path / "export", tmp_path / "store", tmp_path / "answers"
@@ -553,10 +565,14 @@ def test_live_only_what_an_error_can_hide_stays_unknown(tmp_path: Path) -> None:
     lines = {line.split("(")[0].split()[-1]: number for number, line in enumerate(DAMAGED["bodies.cpp"].splitlines(), 1) if "{" in line}
     query([store], [{"item": item, "path": "bodies.cpp", "line": line} for item, line in lines.items()], answers)
     states = {row["item"]: row["result"] for row in map(json.loads, answers.read_text().splitlines())}
+    # The database can keep the calls of the branches, or lose them with the condition.
+    assert "not_reachable" not in {states.pop("in_then"), states.pop("in_else")}
     assert states == {
         "kept": "reachable", "lost_argument": "unknown", "in_macro": "unknown", "lost_receiver": "unknown",
         "in_case": "unknown", "in_default": "unknown", "after_check": "unknown", "after_type": "unknown",
-        "Made::Made": "unknown", "Made::~Made": "unknown",
+        "Made::Made": "unknown", "Made::~Made": "unknown", "open_one::lost_there": "unknown",
+        # The lost code can't mean these, because nothing opens their namespace there.
+        "closed_one::lost_argument": "not_reachable", "closed_one::lost_there": "not_reachable",
         # Their names are in the files with errors, but not in the code that an error can have changed.
         "in_other_function": "not_reachable", "outside_region": "not_reachable", "unused": "not_reachable"}
 

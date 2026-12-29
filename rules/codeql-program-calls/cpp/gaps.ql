@@ -148,6 +148,7 @@ query predicate faulty_classes(string function_key, string path, int line) {
 /**
  * Where a compile error can have cost code, and the complete source text around it: its kind, its first line and column,
  * and its last line or 0. Empty if nothing tells it. The lost code itself is in the lines `lost_first` to `lost_last`.
+ * After a `skipped` error the compiler can have lost any code after it.
  */
 query predicate damage(
   string kind, string path, string region, int first, int column, int last, int lost_first, int lost_last, string detail, string compiled
@@ -158,7 +159,7 @@ query predicate damage(
     Program::isError(d) and
     c = d.getCompilation() and
     Damage::located(c) and
-    kind = "error" and
+    (if Damage::skipsCode(d) then kind = "skipped" else kind = "error") and
     path = Program::path(d.getFile()) and
     path != "" and
     lost_first = d.getLocation().getStartLine() and
@@ -209,14 +210,47 @@ query predicate damage(
   )
 }
 
+/** The classes that the code of a region of `damage` is in, or that it has as template arguments. */
+query predicate place_classes(string path, int first, int column, string class_name) {
+  exists(Damage::Region r, File f |
+    (Damage::place(_, r, _, _) or r = Damage::regionOfMessage(_)) and
+    r.lines(f, first, column, _) and
+    path = Program::path(f) and
+    class_name = Damage::nameOf(r.around())
+  )
+}
+
 /**
  * The classes that a name stands for or gives: a class, the type of a variable or parameter, what a function returns, a
  * `typedef`. Only if there are errors: lost code can use the operators, constructors and destructors of these.
+ * `path` and `line` are the place of a local variable or a parameter, which only the code around it can use.
+ * `scope` is the class with this member, or `namespace` and the name of one. An `enum` counts as a class. `Damage::nameOf`
+ * gives the names of all these sets. `needs` has the classes in the template arguments, separated by tabs.
  */
-query predicate named_types(string name, string class_name) { Damage::namedType(name, class_name) }
+query predicate named_types(string name, string class_name, string path, int line, string scope, string needs) {
+  Damage::namedType(name, class_name, path, line, scope, needs)
+}
 
-/** The classes of the objects that an object of a class can have in it, if there are errors. */
-query predicate class_parts(string class_name, string part) { Damage::classPart(class_name, part) }
+/** Which names code can use without their namespace, see `Damage::namespaceName`, if there are errors. */
+query predicate namespaces(string path, string name, string kind) { Damage::namespaceName(path, name, kind) }
+
+/** The classes of what a function of `class_functions` gives, if there are errors. */
+query predicate result_types(string function_key, string class_name) {
+  exists(Function f |
+    Program::inProgram(f) and Damage::resultType(f, class_name) and function_key = Program::key(f)
+  )
+}
+
+/** Where class templates are declared, if there are errors. */
+query predicate template_heads(string class_name, string path, int line) {
+  exists(File f | Damage::templateHead(class_name, f, line) and path = Program::path(f))
+}
+
+/**
+ * The bases (`base`) and template arguments (`argument`) of a class, the class `around` it, and what its objects have in
+ * them (`member`), if there are errors.
+ */
+query predicate class_parts(string class_name, string part, string kind) { Damage::classPart(class_name, part, kind) }
 
 /** The functions that code can call for an object of a class without their name, if there are errors. */
 query predicate class_functions(string class_name, string function_key, string token) {
