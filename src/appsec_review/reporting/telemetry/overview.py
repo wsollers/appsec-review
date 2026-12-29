@@ -103,7 +103,7 @@ def _job_counts(inputs: TelemetryInputs) -> dict[str, int]:
     return {"jobs": len({span.job_id for span in inputs.jobs}), "attempts": len(inputs.jobs),
             "succeeded": statuses["SUCCEEDED"], "gaps": statuses["COMPLETED_WITH_GAPS"],
             "failed": sum(statuses[status] for status in FAILED), "cancelled": statuses["CANCELLED"],
-            "running": statuses["RUNNING"]}
+            "running": statuses["RUNNING"], "unknown": statuses["UNKNOWN"]}
 
 
 def _model_calls(inputs: TelemetryInputs) -> list[Mapping[str, Any]] | None:
@@ -127,6 +127,8 @@ def _summary_blocks(inputs: TelemetryInputs) -> tuple[Block, ...]:
     finding_total = sum(int(v) for v in findings.values() if _number(v) is not None) if findings else None
     if counts["failed"]:
         job_tone = "contradicted"
+    elif counts["unknown"]:
+        job_tone = "unresolved"
     elif counts["running"]:
         job_tone = "proposed"
     elif counts["gaps"]:
@@ -149,7 +151,8 @@ def _summary_blocks(inputs: TelemetryInputs) -> tuple[Block, ...]:
         jobs_line = (f"{fmt.plural(counts['attempts'], 'attempt')} of {fmt.plural(counts['jobs'], 'job')}: "
                      f"{fmt.count(counts['succeeded'])} succeeded, {fmt.count(counts['gaps'])} completed with gaps, "
                      f"{fmt.count(counts['failed'])} failed, {fmt.count(counts['cancelled'])} cancelled, "
-                     f"{fmt.count(counts['running'])} still running.")
+                     f"{fmt.count(counts['running'])} still running"
+                     + (f", {fmt.count(counts['unknown'])} with an unknown end." if counts["unknown"] else "."))
     else:
         jobs_line = "No job attempts were recorded; job counts are unavailable."
     notes: list[Block] = [stats, Note(jobs_line)]
@@ -175,7 +178,7 @@ def _timeline(inputs: TelemetryInputs) -> Block:
         state = span.status.replace("_", " ").lower()
         annotation = fmt.duration(end - span.start_ms)
         if span.end_ms is None:
-            annotation += " (running)"
+            annotation += " (end unknown)" if span.status == "UNKNOWN" else " (running)"
         lanes.append(Lane(name, (Segment(span.start_ms, end, _status_tone(span.status), state),), annotation))
     shown, omitted = _cap(lanes, LANE_LIMIT, "lanes")
     return Timeline(
@@ -666,6 +669,8 @@ def _issue_gate(inputs: TelemetryInputs) -> tuple[Block, ...]:
     for label, numbers in (("SAST", sources[2]), ("Review club", sources[3])):
         reached = _mapping(_mapping(numbers, "steps"), "reachability")
         details.append(_field(f"Why unknown, {label}", _breakdown(reached.get("unknown_because"))))
+        if reached.get("without_a_function"):
+            details.append(_field(f"In no function of any build, {label}", _breakdown(reached["without_a_function"])))
         if "missing_fact" in reached:
             details.append(_field(f"Missing facts, {label}", _breakdown(reached.get("missing_facts"))))
     limits = tuple(Para(f"{text[:1].upper()}{text[1:]}.") for text in section.get("reachability_limits") or ())

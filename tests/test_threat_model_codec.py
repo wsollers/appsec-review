@@ -82,7 +82,8 @@ ELABORATED_ORIGIN = Origin("r", "a", "s", {}, {"provider": "p", "model": "m", "g
 LANE = LaneResult((FACT, INTERACTION, LINK), (GAP,), (ROW,), (UNKNOWN,))
 ASSEMBLY = Assembly((ELEMENT, EXTERNAL), (FLOW_RECORD,), (BOUNDARY_RECORD,), (ENTRY,), (ACTOR,), (UNKNOWN,), (GAP,),
                     (ASSET,), (ROLE,), (ASSUMPTION,), (PIECE,), ("doc:architecture.md",),
-                    {FLOW_RECORD.id: ("src/a.c", "src/b.c")})
+                    {FLOW_RECORD.id: ("src/a.c", "src/b.c")}, {FLOW_RECORD.id: ("src/a.c:4", "src/b.c:9")},
+                    {FLOW_RECORD.id: ("src/a.c:4",)})
 
 RECORDS: dict[str, tuple[Any, Callable[[Any], Any]]] = {
     "actor": (ACTOR, codec.actor_from_plain),
@@ -166,3 +167,14 @@ def test_a_changed_or_malformed_record_is_refused(name: str) -> None:
     read, change = REJECTED[name]
     with pytest.raises(ValueError):
         read(change(json.loads(canonical(SOURCES[read]))))
+
+
+def test_an_assembly_without_the_newer_fields_is_read_only_on_request() -> None:
+    value = json.loads(canonical(ASSEMBLY))
+    del value["flow_operations"], value["unweighted_locations"]
+    with pytest.raises(ValueError, match="wrong keys.*flow_operations"):
+        codec.assembly_from_plain(value)
+    assert codec.assembly_from_plain(value, older=True).flow_operations == {}
+    del value["flows"]
+    with pytest.raises(ValueError, match="wrong keys"):
+        codec.assembly_from_plain(value, older=True)

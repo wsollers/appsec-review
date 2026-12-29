@@ -891,6 +891,7 @@ class IndexEvidenceView:
                      and span.get("path") and span["path"] not in unconfirmed_paths), None)
                 entry["mechanisms"] = list(dict.fromkeys(
                     text for item in confirmed for text in item.get("mechanisms") or ()))
+                entry["failures"] = confirmed
             asvs_id = str(entry.get("asvs_id") or "").strip()
             control_identity = str(entry.get("control_identity") or "").strip()
             if not entry.get("control_id"):
@@ -1237,7 +1238,7 @@ class IndexEvidenceView:
             found = self._producer(publication.job)
             if found is None or found.artifacts.get(ref.entity_id) != publication.sha256:
                 return False
-            if ref.rule in {"owasp.recognized_route", "owasp.reviewed_permission"}:
+            if ref.rule in {"owasp.recognized_route", "owasp.reviewed_permission", "owasp.reviewed_function"}:
                 return self._control_pointer_resolves(found, ref)
             return True
         if ref.kind != "index_entity" or (publication.job, publication.output_kind) not in self._inputs \

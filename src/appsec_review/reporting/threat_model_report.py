@@ -88,7 +88,10 @@ from appsec_review.threat_model.contract import (
     ControlAssessmentState,
     ExpectedControl,
     Limits,
+    MitigationState,
+    PriorityFactorKind,
 )
+from appsec_review.threat_model.control_places import failure_note
 from appsec_review.threat_model.layout import LayoutGraph, layout_dfd
 
 RENDERER_ID = "appsec-review-threat-model-report/2"
@@ -412,7 +415,13 @@ def _control_details(
             "missing_fact": sanitize_report_text(assessment.missing_fact),
             "supplier_role": sanitize_report_text(assessment.supplier_role),
         })
-    return {"control_assessments": assessments}
+    if mitigation["state"] != MitigationState.GAP_IDENTIFIED.value:
+        return {"control_assessments": assessments}
+    supporting = {item["ref"] for row in assessments for item in row["citations"]}
+    failure = next((item["reason"] for item in threat.get("priority_factors") or ()
+                    if item["factor"] == PriorityFactorKind.MITIGATION.value), "verified control failure")
+    return {"control_assessments": assessments, "verified_failure": {
+        "summary": sanitize_report_text(failure), "citations": citations(sorted(mitigation_refs - supporting))}}
 
 
 def _threat_stride(item: Mapping[str, Any]) -> str:
@@ -551,8 +560,13 @@ def _assessment_fields(row: Mapping[str, Any]) -> list[tuple[str, tuple[Field, .
         ))]
 
     details = []
+    if (failure := row.get("verified_failure")) is not None:
+        details.append((f"{finding} — Verified control failure", (
+            Field("Verified failure", failure["summary"]), *cited(failure["citations"]))))
     for item in row["control_assessments"]:
         expected = item["expected"]
+        nothing = ("No supporting evidence; see the verified failure." if failure_note(item["missing_fact"])
+                   else "Nothing established by threat-specific evidence.")
         if expected is None:
             title = f"{finding} — No supported exact ASVS mapping"
             mapping = (Field("Mapping gap", item["unmapped_reason"]),)
@@ -566,7 +580,7 @@ def _assessment_fields(row: Mapping[str, Any]) -> list[tuple[str, tuple[Field, .
         details.append((title, (
             *mapping,
             Field("Assessment", item["state"].replace("_", " ").capitalize()),
-            Field("Established", item["established"] or "Nothing established by threat-specific evidence."),
+            Field("Established", item["established"] or nothing),
             *cited(item["citations"]),
             Field("Missing fact", item["missing_fact"]),
             Field("Who can supply it", item["supplier_role"]),
@@ -583,11 +597,14 @@ def _concise_piece_issue_summary(row: Mapping[str, Any]) -> str:
     elif not row.get("control_assessments"):
         state_part = "No scoped assessment recorded"
     else:
-        statuses = list(dict.fromkeys(
-            f"{a['expected']['requirement_id'] if a['expected'] else 'Unmapped'}: "
-            f"{a['state'].replace('_', ' ').capitalize()}"
-            for a in row["control_assessments"]
-        ))
+        assessed = row["control_assessments"]
+        failed = [bool(failure_note(a["missing_fact"])) for a in assessed]
+        statuses = [f"{a['expected']['requirement_id'] if a['expected'] else 'Unmapped'}: "
+                    f"{'Verified failure' if fails else a['state'].replace('_', ' ').capitalize()}"
+                    for fails, a in sorted(zip(failed, assessed), key=lambda item: not item[0])]
+        if "verified_failure" in row and not any(failed):
+            statuses.insert(0, "Verified failure")
+        statuses = list(dict.fromkeys(statuses))
         extra = f" (+{len(statuses) - 3} more)" if len(statuses) > 3 else ""
         state_part = "; ".join(statuses[:3]) + extra
     return f"{title_part} — {state_part}" if title_part else state_part

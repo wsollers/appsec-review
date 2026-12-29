@@ -231,11 +231,12 @@ An issue gets there in two steps:
 1. **Severity.** An issue whose range reaches a listed severity goes on (`low` to `high` with the default). A SAST claim
    that only a model rated lower also goes on if its weakness type is usually critical. An issue that has no valid score
    after all tries is never treated as low: it is held as "not scored", and the report shows what a tool said of it. Only
-   one that is known to be exploited goes on without a score. All others stay in the report as "not vetted".
+   one that is known to be exploited or is about an open password or key goes on without a score. All others stay in the report as "not vetted".
 2. **Reachability.** An issue that untrusted input can reach goes on. So does one for which this can't be decided,
-   unless the analysis can name the fact that it lacks, no analysed build has the C or C++ file, or tree-sitter has no usable
-   output for it. A missing fact doesn't stop an issue whose weakness type does harm without any input, such as a certificate that
-   isn't checked, weak encryption or missing authentication. All others stay in the report as "no route found, not ruled out",
+   unless the analysis can name the fact that it lacks, every analysed build records the C or C++ file as not compiled, or
+   tree-sitter has no usable output for it. A missing fact doesn't stop an issue whose weakness type does harm without any input, such as a certificate that
+   isn't checked, weak encryption or missing authentication, and a file that isn't built doesn't stop one that is known to be
+   exploited. All others stay in the report as "no route found, not ruled out",
    with the missing fact if there is one, as "route not checked", or as "no input path found (model-judged)" (a model ruled out every way in).
 
 | Setting under `[vetting]` | Default | Meaning |
@@ -244,7 +245,7 @@ An issue gets there in two steps:
 | `reachable_only` | `true` | `false` switches the second step off: then severity alone decides |
 | `not_reachable_is_proof` | `false` | whether the reachability analysis is trusted when it finds no route. With `false`, an issue without a route, or with a missing fact, is [held](../architecture/filtered-issue-stream.md#held-issues); only for a missing fact, weakness types that do harm without any input are an exception. With `true`, no route means "not reachable", and a model is asked about what a missing fact leaves open |
 | `allow_missing_reachability` | `false` | what happens when reachability can't be decided because the run has no C++ database for the target's C and C++ files, a C++ database has no usable program store, or the run has no tree-sitter output. With `false`, the review [stops before its first model call](../architecture/filtered-issue-stream.md#when-reachability-cant-be-decided). With `true`, it vets every C++ issue that is severe enough |
-| `allow_files_not_built` | `false` | what happens to issues in C and C++ files, sources and headers, that no analysed build has. With `false`, they are [held](../architecture/filtered-issue-stream.md#held-issues) with that reason, and no model is asked about them. With `true`, each gets one question and goes on unless a model rules every way in out. Files in other languages aren't affected |
+| `allow_files_not_built` | `false` | what happens to issues in C and C++ files, sources and headers, that every analysed build records as not compiled. With `false`, they are [held](../architecture/filtered-issue-stream.md#held-issues) with that reason, and no model is asked about them. With `true`, each gets one question and goes on unless a model rules every way in out. Files in other languages aren't affected |
 
 A finished review is read as it was made: later jobs and reports take a setting that its configuration lacks as
 `reachable_only = false` and as `true` for each of the other three switches, and without the table every severity was vetted. A review that runs again uses the defaults above. If its configuration has no `[vetting]` table
@@ -272,7 +273,7 @@ The score comes from a cheap model before the vetting starts:
 | `pre_vetting.batch_size` | 20 | how many issues of one package go into one question; more are split, none is dropped |
 | `models.first_check.*` | Haiku; `gemini-4-hydrogen` in `copilot-dev` | provider, model, reasoning and limits, shared with the first check of the leads |
 | `first_check.outage_fallback_model` | empty; `claude-haiku-5.5` in `copilot-dev` | the model that takes over when the first one can't be reached; it also gives the second opinion |
-| `first_check.max_unusable_share` | `0.1` | the largest share of the asked leads, and of the claims rated so far, that may stay without a usable answer; above it the job stops, see [when the job stops](lead-severity-triage.md#when-too-many-answers-cant-be-used) |
+| `first_check.max_unusable_share` | `0.1` | the largest share of the asked leads, and of the claims, that may stay without a usable answer; above it the job stops, see [when the job stops](lead-severity-triage.md#when-too-many-answers-cant-be-used) |
 | `first_check.admit_true_but_harmless` | `false` | only matters when all five levels are vetted, see [the first check](lead-severity-triage.md#configuration-and-recovery) |
 
 A continued run accepts changes to all of them. How the score works, and when it isn't used, is described in

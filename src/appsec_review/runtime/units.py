@@ -5,7 +5,9 @@ from collections.abc import Mapping, Sequence
 from concurrent.futures import FIRST_COMPLETED, Future, wait
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+import hashlib
 import heapq
+import json
 from pathlib import Path
 import threading
 import traceback
@@ -102,6 +104,38 @@ class Unit:
     def task_id(self) -> str:
         task, _ = split_unit_task_step(self.unit_id)
         return task
+
+
+DEGRADED_KEY = "degraded_after_retry_fault"
+_SCAN_CHUNK_BYTES = 1024 * 1024
+
+
+def result_is_degraded(result: Any) -> bool:
+    """What a unit's receipt records, so that later steps need not parse the result to know it."""
+    return isinstance(result, Mapping) and result.get(DEGRADED_KEY) is True
+
+
+def stored_result_is_degraded(path: Path, sha256: str | None) -> bool:
+    """The flag of a stored result whose receipt lacks it, parsing the result only if it can hold the key.
+
+    Results are written by ``canonical_json``, which never escapes the key's ASCII letters, so without these
+    bytes there is no key. That holds only for the bytes the receipt recorded: anything else, a truncated
+    result for example, is parsed, and raises if it is unreadable.
+    """
+    key = DEGRADED_KEY.encode()
+    digest = hashlib.sha256()
+    tail = b""
+    with path.open("rb") as stream:
+        while chunk := stream.read(_SCAN_CHUNK_BYTES):
+            digest.update(chunk)
+            window = tail + chunk
+            if key in window:
+                break
+            tail = window[1 - len(key):]
+        else:
+            if digest.hexdigest() == sha256:
+                return False
+    return result_is_degraded(json.loads(path.read_text(encoding="utf-8")))
 
 
 def _stamp() -> str:
@@ -253,6 +287,7 @@ class UnitExecutor:
             "step_id": step_id,
             "task_id": task_id,
             "status": "SKIPPED",
+            DEGRADED_KEY: False,
             "started_at": started,
             "completed_at": _stamp(),
             "dependencies": list(unit.dependencies),
@@ -292,6 +327,7 @@ class UnitExecutor:
             "step_id": step_id,
             "task_id": task_id,
             "status": "RUNNING",
+            DEGRADED_KEY: False,
             "started_at": started,
             "dependencies": list(unit.dependencies),
         }
@@ -316,7 +352,12 @@ class UnitExecutor:
                         coerce_producer_gap(item, job_id=job_id, unit_id=unit.unit_id)
                         pending_gaps.append(item)
             atomic_json(unit_root / "result.json", result)
-            receipt = {**running, "status": "SUCCEEDED", "completed_at": _stamp()}
+            receipt = {
+                **running,
+                "status": "SUCCEEDED",
+                DEGRADED_KEY: result_is_degraded(result),
+                "completed_at": _stamp(),
+            }
             atomic_json(unit_root / "status.json", receipt)
             disposition = result.get("terminal_status")
             terminal_event = (

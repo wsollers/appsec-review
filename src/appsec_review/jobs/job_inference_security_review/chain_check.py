@@ -10,7 +10,6 @@ from __future__ import annotations
 
 from collections import deque
 from collections.abc import Iterator, Mapping
-from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 import hashlib
 from itertools import islice
@@ -23,6 +22,7 @@ from appsec_review.review.ledger import Projection
 from appsec_review.review.models import IntegrityError
 from appsec_review.runtime import capacity
 from appsec_review.storage import atomic, canonical_json, file_sha256, rows
+from appsec_review.storage.shared import PublicationThreadPoolExecutor
 
 from . import chains, finding_paths
 from . import schemas as schema_module
@@ -108,7 +108,7 @@ def _require_unchanged(run_root: Path, listed: Mapping[str, Any]) -> None:
     rows_seen = 0
     pending: deque = deque()
     workers = capacity.lookup_slots(1, int(listed["rows"]))
-    with path.open("rb") as stream, ThreadPoolExecutor(workers, thread_name_prefix="chain-files") as pool:
+    with path.open("rb") as stream, PublicationThreadPoolExecutor(workers, thread_name_prefix="chain-files") as pool:
         while True:
             lines = list(islice(stream, _FILES_AT_A_TIME))
             rows_seen += len(lines)
