@@ -76,6 +76,37 @@
       "minimum": 1,
       "description": "Added by a query response that lists only some components."
     },
+    "component_state": {
+      "enum": ["none", "one", "several"],
+      "description": "How many components the boundary has. Several is a recorded ambiguity, never resolved by choice."
+    },
+    "component_links": {
+      "type": "array",
+      "maxItems": 16,
+      "description": "Why each component is listed: declared components first, then by number of owned member files.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["component_id", "basis", "files", "shared_files"],
+        "properties": {
+          "component_id": { "type": "string", "minLength": 1 },
+          "basis": {
+            "enum": ["declared", "member_files"],
+            "description": "declared: the threat model names it. member_files: only the component graph's file ownership does."
+          },
+          "files": { "type": "integer", "minimum": 0, "description": "Member files the component owns." },
+          "shared_files": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Those of its files that another component owns too."
+          }
+        }
+      }
+    },
+    "component_links_omitted": {
+      "type": "integer",
+      "minimum": 0
+    },
     "source_paths": {
       "type": "array",
       "items": {

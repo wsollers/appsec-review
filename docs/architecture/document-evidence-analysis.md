@@ -90,6 +90,8 @@ line location, relation links, authority and gap status. It does not execute tes
 declared control is present. A request without an accepted OpenAPI operation is partial coverage,
 not a vulnerability. These facts are available through `query_precomputed(query_set="document_context")`
 and remain discoverable through `search`, `find`, `trace`, and `read_excerpt`.
+Zero facts is the right result when the target has no OpenAPI, Postman, DFD or threat-model document and none
+of its other document records names a route or a boundary; design headings and unit-test cases alone name neither.
 
 The dataset inventory audits both the original `target_documents` shard and the derived
 `precomputed_products` shard. Product fingerprints bind rule version, bounds, accepted shard

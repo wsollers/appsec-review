@@ -12,6 +12,7 @@ report remains on disk as run-owned evidence.
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import replace
 from datetime import datetime, timezone
 import gc
 import hashlib
@@ -1444,6 +1445,10 @@ def build_job(*, providers: Providers = registry_providers,
                  for feed in rule.feeds}, document["owasp"] if rule.owasp else {}, max_facts, version,
                 osv_version_matching, threat_model=tm_doc if rule.threat_model else {},
                 source_dispositions=source_dispositions, unit_statuses=unit_statuses)
+            boundary_owners = accepted_component_owners(view) if rule.threat_model else None
+            if boundary_owners is not None:
+                context = replace(context, component_owners=boundary_owners.lookup,
+                                  component_owner_problem=boundary_owners.problem)
             selected = rule.select(store)
             inputs: dict[str, Any] = {
                 "shards": ShardSet.identities(selected), "max_facts": max_facts,
@@ -1457,7 +1462,8 @@ def build_job(*, providers: Providers = registry_providers,
                 inputs["threat_model"] = tm_doc.get("handoff_sha256")
                 if tm_doc.get("status") == "degraded":
                     inputs["threat_model_gaps"] = list(tm_doc.get("gaps") or ())
-                inputs["projection_rule"] = "counted-boundary-detail/2"
+                inputs["projection_rule"] = "counted-boundary-detail/3"
+                inputs["component_owners"] = boundary_owners.identity if boundary_owners is not None else None
                 inputs["behavior_projection_rule"] = BEHAVIOR_PROJECTION_RULE
                 inputs["projection_shard_jobs"] = [
                     (s["name"], s.get("shard_id", "default"), s.get("producer", {}).get("job")) for s in selected]

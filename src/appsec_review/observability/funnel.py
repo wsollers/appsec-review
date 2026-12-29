@@ -1577,7 +1577,7 @@ def compute_run_funnel(
 
     pkg_manifests = _find_job_json_files(run_root, "job_inference_security_review", "package-manifest.json")
     if not pkg_manifests:
-        pkg_manifests = _find_job_json_files(run_root, "job_review_package_assembly", "package-manifest.json")
+        pkg_manifests = _find_job_json_files(run_root, "job_review_package_assembly", "manifest.json")
     pkg_manifest = pkg_manifests[-1] if pkg_manifests else None
 
     review_handoffs = _find_job_json_files(run_root, "job_inference_security_review", "inference-review-handoff.json")

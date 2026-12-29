@@ -88,15 +88,14 @@ def final_artifact_problems(run_root: Path, schema_root: Path) -> list[Differenc
     result = _json(attempt / "result.json") if attempt else None
     publication = ((result or {}).get("outputs") or {}).get("publication.publish_packages")
     if not isinstance(publication, dict) and attempt is not None:
-        out_pkg_dir = attempt / "out" / "assembled_review_packages"
-        if (out_pkg_dir / "manifest.json").is_file():
-            manifest_doc = _json(out_pkg_dir / "manifest.json")
-            if isinstance(manifest_doc, dict):
-                publication = {
-                    "package_directory": out_pkg_dir.relative_to(run_root).as_posix(),
-                    "content_sha256": manifest_doc.get("content_sha256"),
-                    "artifacts": [],
-                }
+        from appsec_review.review_packages import published_package_directories
+
+        for directory in published_package_directories(attempt):
+            publication = {
+                "package_directory": directory.relative_to(run_root).as_posix(),
+                "content_sha256": directory.name,
+                "artifacts": [],
+            }
     if not isinstance(publication, dict):
         problems.append(_problem(PACKAGE_JOB, "publication", "a published package set", "<absent>"))
     else:
