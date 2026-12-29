@@ -134,6 +134,14 @@ def test_a_proposition_that_no_input_reaches_gets_no_verifier_and_is_listed(club
     assert [row["outcome"] for row in report["not_vetted"]] == ["not_reachable"]
 
 
+def test_a_credential_that_lies_open_is_verified_even_if_nothing_calls_the_code(club, tmp_path, settings) -> None:  # noqa: F811
+    place = ClaimPlaces((IssueLocation(WORKER, 5, 5),))
+    outcomes = {weakness: _gated(
+        tmp_path / weakness, settings, Model(), place, {WORKER: WORKER_LINES}, replace(club["prop"], cwe_id=weakness),
+        PathJudge({WORKER: "not_reachable"})).outcome.value for weakness in ("CWE-522", "CWE-78")}
+    assert outcomes == {"CWE-522": "passed", "CWE-78": "not_reachable"}
+
+
 @pytest.mark.parametrize(("severity", "files", "gated", "rated"), [
     ("high", None, True, 1),                                # severe, and nothing says whether input reaches it
     ("low", {}, True, 1),                                   # its source couldn't be shown, so the rating settles nothing

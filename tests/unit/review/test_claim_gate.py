@@ -180,6 +180,22 @@ def test_a_claim_rated_below_the_setting_is_not_asked_about(review, monkeypatch)
     assert review.decisions(document)["hunt_pkg-sql"] == [("set_aside", "below_severity")]
 
 
+@pytest.mark.parametrize(("family", "goes_on"), [("secret", True), ("source_sast", False)])
+def test_a_claim_about_a_secret_scanners_finding_stays_a_secret_whatever_its_type(tmp_path, family, goes_on) -> None:
+    key = "asr:tool_observation:" + "a" * 64
+    view = {"lane": "lead", "source": [], "leads": [
+        {"ref": key, "family": family, "severity": "high"},
+        {"ref": "asr:tool_observation:" + "b" * 64, "family": "source_sast", "severity": "high"}]}
+    context = SimpleNamespace(package_view=lambda _work: SimpleNamespace(document=view),
+                              location=lambda _entity: {"path": "src/dead.cpp", "start_line": 3})
+    claim = SimpleNamespace(claim_id="claim", weakness_cwe="CWE-200", statement="The token is in the source.",
+                            security_predicate="info_disclosure", affected_entities=(key,))
+    record = claim_gate.gate_claims(
+        gate(tmp_path, judge := PathJudge({"src/dead.cpp": "not_reachable"}), vetting=EVERY_SEVERITY), context,
+        SimpleNamespace(package_id="pkg", lane=Lane.LEAD), [(claim, [])])["claim"]
+    assert (record.goes_on, record.leads, bool(judge.where)) == (goes_on, (key,), not goes_on)
+
+
 class TwoHunters(Model):
     """Both hunters report the same defect, each in its own words and with one of ``predicates``."""
 

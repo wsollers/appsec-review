@@ -143,8 +143,9 @@ A held issue is scored and listed, isn't vetted, and reaches no later stage. The
 each reason, how many of them are critical or high, and how often each fact is missing. So the reports show what a better
 analysis could still bring into vetting.
 
-The type of weakness makes no difference to a held issue: nothing shows that its code runs. Hard-coded secrets are the
-exception, because they skip the reachability step and always go on.
+The type of weakness makes no difference to a held issue: nothing shows that its code runs. The exception are
+passwords and keys that lie open, hard-coded or stored or sent in the clear (`SECRET_TYPES`), and claims about a finding of
+a secret scanner: they skip the reachability step and always go on.
 
 An issue is only held as `missing_fact` if the program store itself is complete enough to say so. These issues go on as
 `unknown`, as they do with `true`, if tree-sitter parsed their file:

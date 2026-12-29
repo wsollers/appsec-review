@@ -15,7 +15,7 @@ import json
 import threading
 import time
 from collections import Counter
-from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -33,7 +33,7 @@ from .issue_stream import (
 from .lead_first_check import OUTAGE_LEADS, REACHED, UNAVAILABLE, LeadCheckOutageError, ReachabilityMissingError
 from .lead_triage import OVERLOADED
 from .reach_outside_evidence import C_FAMILY, NOT_INPUT
-from .without_input import types_without_input
+from .without_input import is_secret, types_without_input
 
 #: ``judge(stores, items, output)`` decides one line per item in ``output`` and returns the step's summary.
 Judge = Callable[[Sequence[Path], Sequence[Mapping[str, Any]], Path], Mapping[str, Any]]
@@ -50,8 +50,6 @@ SWITCHED_OFF = "reachability_not_required"
 #: An issue with several places is as reachable as the best of them.
 BEST = ("reachable", "model_judged", "unknown", "file_not_parsed", "missing_fact", "no_route_found", "set_aside_by_model",
         "not_reachable")
-#: Hard-coded credentials and keys do harm without any input, so no path to them is asked for.
-SECRETS = frozenset({"CWE-259", "CWE-321", "CWE-798"})
 #: Seconds to wait before a pass that got no answer at all is tried again.
 PAUSES = (10, 60)
 #: So many questions in a row without an answer are no outage yet: one that no model can answer must not stop the job.
@@ -333,7 +331,7 @@ def _silent(summary: Mapping[str, Any]) -> int:
 
 
 def _is_secret(issue: ScoredIssue) -> bool:
-    return issue.facts.get("family") == "secret" or not SECRETS.isdisjoint(issue.weaknesses)
+    return is_secret(issue.weaknesses, issue.facts.get("family"))
 
 
 def _asked(issue: ScoredIssue) -> dict[Key, Asked]:

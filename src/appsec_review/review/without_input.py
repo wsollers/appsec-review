@@ -43,6 +43,11 @@ _GROUPS: tuple[tuple[str, str, tuple[int, ...]], ...] = (
 )
 # Weakness type: the group's reason, and why the type is in it.
 WITHOUT_INPUT = MappingProxyType({f"CWE-{number}": (reason, why) for reason, why, numbers in _GROUPS for number in numbers})
+#: Those of them where a password or key itself lies open. Whoever has the program or its data has it, whether the code runs
+#: or not, so no path to such an issue is asked for at all.
+SECRET_TYPES = frozenset({"CWE-256", "CWE-259", "CWE-312", "CWE-321", "CWE-522", "CWE-798"})
+#: The lead family of the secret scanners.
+SECRET_FAMILY = "secret"
 
 
 def types_without_input(weaknesses: Iterable[str]) -> list[str]:
@@ -56,4 +61,10 @@ def reason_without_input(weaknesses: Iterable[str]) -> str | None:
     return next((reason for reason in REASONS if reason in found), None)
 
 
-__all__ = ["REASONS", "WHO_CAN_RUN_IT", "WITHOUT_INPUT", "WRONG_ANYWAY", "reason_without_input", "types_without_input"]
+def is_secret(weaknesses: Iterable[str], family: str | None = None) -> bool:
+    """Whether an issue is about a password or key that lies open, by its types or by the scanner that reported it."""
+    return family == SECRET_FAMILY or not SECRET_TYPES.isdisjoint(types_without_input(weaknesses))
+
+
+__all__ = ["REASONS", "SECRET_FAMILY", "SECRET_TYPES", "WHO_CAN_RUN_IT", "WITHOUT_INPUT", "WRONG_ANYWAY", "is_secret",
+           "reason_without_input", "types_without_input"]

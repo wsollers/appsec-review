@@ -160,11 +160,9 @@ def issues_from_package(context: Any, work: Any,
     excerpts = source_excerpts(view["source"])
     issues = []
     for claim, proposals in candidates:
-        named = {entity for proposal, result in proposals for entity in cited_entities(result, proposal)}
+        named = _named(proposals)
         entities = set(claim.affected_entities) or named
-        leads = [lead for lead in view.get("leads", ()) if lead["ref"] in named or lead["ref"] in entities]
-        if not leads and view.get("lane") == "lead":
-            leads = view.get("leads", ())
+        leads = leads_of_claim(view, claim, proposals)
         reported = {severity_level(lead.get("severity")) for lead in leads} - {None}
         places = set()
         for entity in entities:
@@ -179,6 +177,18 @@ def issues_from_package(context: Any, work: Any,
             reported=min(reported, key=SEVERITY_LEVELS.index, default=None),
             known_exploited=any("kev_listed" in (lead.get("admission") or ()) for lead in leads)))
     return tuple(sorted(issues, key=lambda issue: issue.issue_id))
+
+
+def _named(proposals: Iterable[tuple[Mapping[str, Any], Mapping[str, Any]]]) -> set[str]:
+    return {entity for proposal, result in proposals for entity in cited_entities(result, proposal)}
+
+
+def leads_of_claim(view: Mapping[str, Any], claim: Any,
+                   proposals: Iterable[tuple[Mapping[str, Any], Mapping[str, Any]]]) -> list[Mapping[str, Any]]:
+    """The tools' findings that the claim names, or all of a lead package when it names none."""
+    entities = _named(proposals) | set(claim.affected_entities)
+    leads = list(view.get("leads", ()))
+    return [lead for lead in leads if lead["ref"] in entities] or (leads if view.get("lane") == "lead" else [])
 
 
 def _by_id(issues: Iterable[ScoringIssue]) -> dict[str, dict[str, ScoringIssue]]:

@@ -1003,9 +1003,10 @@ of weakness changes nothing about either of them, because nothing shows that the
 | `depends_on_who_can_run_it` | missing authentication or authorization, and debug, admin or hidden functions. The question for these would be who can make the code run. No step asks it yet, so they have a reason and a count of their own. |
 
 An issue with types from both groups gets the first reason. "Issues outside functions" uses the same table, except for
-dependencies: their question is whether the package is used, not whether input reaches it. Hard-coded credentials
-(CWE-259, CWE-321, CWE-798) and findings of the secret scanners never get this far: the gate in `review/issue_gate.py`
-passes them on without asking the core.
+dependencies: their question is whether the package is used, not whether input reaches it. Passwords and keys
+that lie open (`SECRET_TYPES` in `review/without_input.py`: CWE-256, CWE-259, CWE-312, CWE-321, CWE-522, CWE-798), findings
+of the secret scanners and the claims about them never get this far: the gate in `review/issue_gate.py` passes them on
+without asking the core.
 
 **The line.** A model that is asked about the wrong function says no with good reason. That happens when the store lacks a
 function: the line then counts as one of the function around it. The store comes from CodeQL, so tree-sitter's parse of the

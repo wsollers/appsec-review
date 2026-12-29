@@ -22,9 +22,10 @@ from appsec_review.review.issue_gate import (
 from appsec_review.review.issue_stream import LEAD_SCOPE, Rating, merge_records, read_records
 from appsec_review.review.lead_first_check import OUTAGE_LEADS, LeadCheckOutageError, ReachabilityMissingError
 from appsec_review.review.line_owners import Node, ParsedFile
+from appsec_review.review.obligations import SECRET_CWES
 from appsec_review.review.reach_judgment_estimate import FolderSources
 from appsec_review.review.reach_judgments import UNPROVED, _Step, judge_reachability, load_reach_judgment_guidance
-from appsec_review.review.without_input import WHO_CAN_RUN_IT, WRONG_ANYWAY
+from appsec_review.review.without_input import WHO_CAN_RUN_IT, WITHOUT_INPUT, WRONG_ANYWAY
 from appsec_review.runtime.oom_guard import is_fail_closed_exception
 from appsec_review.storage.shared import SharedArtifacts
 from tests.reachability.test_reachability_core import build
@@ -477,9 +478,10 @@ def test_an_outage_in_the_second_step_stops_the_job_too(tmp_path) -> None:
 
 
 @pytest.mark.parametrize(("weakness", "facts"), [
-    ("CWE-798", {}), ("CWE-321", {}), ("CWE-259", {}), ("CWE-200", {"family": "secret"})])
+    *((weakness, {}) for weakness in sorted(SECRET_CWES)), ("CWE-200", {"family": "secret"})])
 def test_a_secret_is_not_asked_about_and_goes_on(tmp_path, weakness, facts) -> None:
-    """A credential in the source is exposed to whoever has the source: no input has to reach it."""
+    """A credential that lies open is exposed to whoever has the source or the data: no input has to reach it."""
+    assert SECRET_CWES >= {"CWE-256", "CWE-312", "CWE-522"} and SECRET_CWES <= WITHOUT_INPUT.keys()
     secret = replace(issue("key", "not_reachable"), weaknesses=(weakness,), facts=facts)
     records = gate(tmp_path, judge := Judge()).settle("lead", "", [secret, issue("dead", "not_reachable")], scope=LEAD_SCOPE)
     assert outcomes(records) == {"key": "passed", "dead": "not_reachable"} and len(judge.asked[0]) == 1
