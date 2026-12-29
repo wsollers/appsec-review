@@ -10,6 +10,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass
 import hashlib
+from itertools import zip_longest
 import json
 from pathlib import Path
 import shutil
@@ -19,6 +20,7 @@ import sys
 import time
 from typing import Any
 
+from appsec_review.config.accepted_empty_tables import accepted_empty_tables
 from appsec_review.config.declared_entry_points import DeclaredEntryPoint
 from appsec_review.interchange import GapCode, ProducerStatus
 from appsec_review.jobs.artifacts import (
@@ -33,7 +35,7 @@ from appsec_review.reachability.published import (
     FOLDER as STORES, SUMMARY_FILENAME, cpp_databases, database_lock, matching_stores, publish_stores,
 )
 from appsec_review.reachability.store import FORMAT
-from appsec_review.reachability.tables import KEY_VERSION
+from appsec_review.reachability.tables import FOUND_IN_LARGE, KEY_VERSION
 from appsec_review.runtime import Job, Unit, UnitContext, UnitExecutor
 from appsec_review.runtime.artifacts import sanitize_instance_slug
 from appsec_review.runtime import execution_safety
@@ -55,6 +57,7 @@ PRODUCES = (PROGRAM_REACHABILITY_SUMMARY,)
 CONSUMES = (*ARTIFACTS_BY_JOB["job_target_catalog"], *ARTIFACTS_BY_JOB["job_language_build"],
             CODEQL_DATABASE, CODEQL_PLAN_AND_SUMMARY, CODEQL_GRAPH_EXPORT)
 _MIB = 1024 * 1024
+_KEPT = ", which can be right; the gap of the review's gate and docs/operations/job_program_reachability.md say what to do"
 _FAILURES = (ValueError, OSError, RuntimeError, sqlite3.Error, subprocess.SubprocessError)
 
 
@@ -71,6 +74,11 @@ class Settings:
     free_disk_mb: int
     database_growth_mb: int
     wait_timeout_seconds: int
+    accepted_empty_tables: tuple[str, ...]
+
+    def accepted_empty(self, identity: str) -> tuple[str, ...]:
+        """The tables of this database that may be empty."""
+        return tuple(entry.partition(":")[2] for entry in self.accepted_empty_tables if entry.partition(":")[0] == identity)
 
 
 def validated(settings: Mapping[str, Any]) -> Settings:
@@ -80,10 +88,10 @@ def validated(settings: Mapping[str, Any]) -> Settings:
         raise ValueError(f"{where} needs exactly these keys: {', '.join(sorted(names))}")
     if type(settings["enabled"]) is not bool:
         raise ValueError(f"{where}.enabled must be a boolean")
-    for key in sorted(names - {"enabled"}):
+    for key in sorted(names - {"enabled", "accepted_empty_tables"}):
         if type(settings[key]) is not int or settings[key] < 1:
             raise ValueError(f"{where}.{key} must be a positive integer")
-    return Settings(**settings)
+    return Settings(**{**settings, "accepted_empty_tables": accepted_empty_tables(settings["accepted_empty_tables"])})
 
 
 def external_input_identity(_target: Path | None, run_root: Path, repository_root: Path) -> str:
@@ -161,6 +169,7 @@ def _build_store(unit: UnitContext, settings: Settings, database: Database, iden
         "database_identity": identity, "source_root": str(job.target_root), "windows_paths": database.windows_paths,
         "build": database.scope.scope_id, "declared": [asdict(entry) for entry in declared],
         "evidence": [str(path) for path in evidence.files], "binaries": list(evidence.binaries), "memory_mb": memory,
+        "accepted_empty": settings.accepted_empty(identity),
     }), encoding="utf-8")
     with ResourceAdmission(job.metadata_root, job.review_policy.resources).reserve(
             Reservation(1, memory), events=job.events, action="program_reachability.build",
@@ -184,7 +193,8 @@ def _document(identity: str, scope_id: str, manifest: Mapping[str, Any], *, reus
               outcomes: Mapping[str, Outcome], memory_unknown: str = "") -> dict[str, Any]:
     made_from = manifest["producer"]
     missing = made_from["missing"]
-    gaps = [f"the query {name} has an empty result" if outcomes[name].folder else
+    empty = {name for name in missing if outcomes[name].folder}
+    gaps = [f"the query {name} has an empty result{_KEPT if name in FOUND_IN_LARGE else ''}" if name in empty else
             f"the query {name} {'is incomplete' if outcomes[name].partial else 'has no result'}: {outcomes[name].reason}"
             for name in missing]
     gaps += made_from["warnings"]
@@ -193,8 +203,10 @@ def _document(identity: str, scope_id: str, manifest: Mapping[str, Any], *, reus
                     f"{memory_unknown}")
     if not evidence.files:
         gaps.append("no binary evidence: what the linked binaries say about calls isn't used")
+    # A result that is kept isn't asked for again, so a restart has nothing to do for it.
+    retry = [name not in empty or name not in FOUND_IN_LARGE for name in missing]
     return {"schema": SCHEMA, "database_identity": identity, "scope_id": scope_id, "reused": reused,
-            "stores": manifest["stores"],
+            "stores": manifest["stores"], "retry": retry,
             "producer": {key: value for key, value in made_from.items() if key not in ("warnings", "rows")},
             "evidence_files": len(evidence.files), "rows": made_from.get("rows"),
             "queries": [{"query": name, "finished": name not in missing, "reused": outcome.reused,
@@ -209,7 +221,8 @@ def _database(unit: UnitContext, settings: Settings, pack: Pack, identity: str, 
     evidence = binary_evidence(job.metadata_root, identity)
     codeql, _raw = codeql_settings(job.run_root)
     made_from = producer(pack_sha256=pack.sha256, release=f"{codeql.version} {codeql.commit}",
-                         source_fingerprint=job.source_fingerprint, declared=declared, evidence=evidence)
+                         source_fingerprint=job.source_fingerprint, declared=declared, evidence=evidence,
+                         accepted_empty=settings.accepted_empty(identity))
     try:
         manifest, _paths = matching_stores(job.metadata_root / STORES / identity, identity, made_from)
         job.events.write("PROGRAM_STORE_REUSED", unit_id=unit.unit_id, scope_id=scope_id, database_identity=identity)
@@ -240,12 +253,14 @@ def _database(unit: UnitContext, settings: Settings, pack: Pack, identity: str, 
                                          for outcome in required))
         store, built = _build_store(unit, settings, database, identity, outcomes, declared, evidence, work)
         manifest = publish_stores([store], database_identity=identity, metadata_root=job.metadata_root, producer={
-            **made_from, "missing": built["missing"], "rows": built["rows"],
+            **made_from, "missing": built["missing"], "accepted_empty": built["accepted_empty"], "rows": built["rows"],
             "warnings": [*built["warnings"], *map(described, built["declared_problems"])]})
         cache.remove_superseded(pack)
         for name in built["missing"]:
-            if outcomes[name].folder:
-                cache.remove(outcomes[name].query)      # Its result can't be right, so a restart runs it again.
+            # Every program has rows in these tables, so the result can't be right and a restart runs the query again. The result
+            # of the others can be right. It is kept, so that a declaration or an accepted table needs only a new store.
+            if outcomes[name].folder and name not in FOUND_IN_LARGE:
+                cache.remove(outcomes[name].query)
         return _document(identity, scope_id, manifest, reused=False, evidence=evidence, outcomes=outcomes,
                          memory_unknown=database.memory_unknown)
     finally:
@@ -273,6 +288,10 @@ def _analyse(unit: UnitContext) -> dict[str, Any]:
         return {"enabled": False, "databases": [], "gaps": []}
     pack = read_pack(job.repository_root / PACK_FOLDER)
     documents, failures = [], []
+    if others := [entry for entry in settings.accepted_empty_tables if entry.partition(":")[0] not in databases]:
+        # Not a gap: the host's file is for all its runs.
+        job.events.write("PROGRAM_ACCEPTED_TABLES_UNUSED", unit_id=unit.unit_id, entries=others,
+                         reason="the run has no such database")
     for identity, scope_id in databases.items():
         try:
             # The queries that another run with the same database finishes are finished here as well.
@@ -298,10 +317,9 @@ def _publish(unit: UnitContext) -> dict[str, Any]:
     for document in analysed["databases"]:
         instance = sanitize_instance_slug(document["scope_id"])
         job.write_json(PROGRAM_REACHABILITY_SUMMARY, DATABASE_FILENAME, document, instance=instance)
-        # The gaps start with those of the missing queries. Because of them, a restart runs this job again.
-        for number, gap in enumerate(document["gaps"]):
-            unit.record_gap(gap, scope_id=document["scope_id"], code=GapCode.PRODUCER_REPORTED_GAP,
-                            retryable=number < len(document["producer"]["missing"]))
+        # The gaps start with those of the missing queries. If one is to be tried again, a restart runs this job again.
+        for gap, retry in zip_longest(document["gaps"], document["retry"], fillvalue=False):
+            unit.record_gap(gap, scope_id=document["scope_id"], code=GapCode.PRODUCER_REPORTED_GAP, retryable=retry)
     for gap in analysed["gaps"]:
         unit.record_gap(gap, code=GapCode.OUTPUT_MISSING)
     status = _status(analysed)

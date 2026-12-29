@@ -34,12 +34,14 @@ def import_stores(source: Path, *, run_root: Path, metadata_root: Path, reposito
         raise ValueError(f"the run has no finished C++ CodeQL database with the identity {identity[:80]}, the name of the store's folder")
     configuration = run_configuration(run_root) or {}
     declared = configuration.get("declared_entry_points")
+    accepted = ((configuration.get("jobs") or {}).get(JOB) or {}).get("settings", {}).get("accepted_empty_tables", ())
     codeql, _raw = codeql_settings(run_root)
     expected = producer(
         pack_sha256=read_pack(repository_root / PACK_FOLDER).sha256, release=f"{codeql.version} {codeql.commit}",
         source_fingerprint=_source_fingerprint(run_root),
         declared=parse_declared_entry_points(declared).entries if declared else (),
-        evidence=binary_evidence(metadata_root, identity))
+        evidence=binary_evidence(metadata_root, identity),
+        accepted_empty=[entry.partition(":")[2] for entry in accepted if entry.partition(":")[0] == identity])
     if source.resolve() == (metadata_root / FOLDER / identity).resolve():
         raise ValueError("the store is already published there")
     with database_lock(metadata_root, identity):
@@ -54,7 +56,8 @@ def import_stores(source: Path, *, run_root: Path, metadata_root: Path, reposito
             raise ValueError(f"the store can't be used for this run: it is of {', '.join(builds)}, not of {databases[identity]}")
         # What it says about its content goes with it.
         document = publish_stores(stores, database_identity=identity, metadata_root=metadata_root, producer={
-            **expected, "warnings": list(manifest["producer"].get("warnings") or ()), "rows": manifest["producer"].get("rows")})
+            **expected, "warnings": list(manifest["producer"].get("warnings") or ()), "rows": manifest["producer"].get("rows"),
+            "accepted_empty": manifest["producer"].get("accepted_empty") or []})
     named = named_stores(run_root)
     if named is None:
         return {**document, "next": f"{JOB} of this run takes this store when it runs"}

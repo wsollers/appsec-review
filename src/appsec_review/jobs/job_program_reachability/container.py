@@ -149,12 +149,14 @@ class Database:
         shutil.copyfile(batch_export.__file__, staging / "batch_export.py")
         # The rest is for what CodeQL needs besides its heap.
         heap = min(ram_mb, (ram_mb + _CONTAINER_MB) * 85 // 100)
-        waiting = max(0, int(memory_wait_seconds - self.waited_seconds)) if self.host_memory_mb else 0
+        # With Hyper-V isolation the container has memory of its own, and what it asks for is reserved when it starts.
+        shared = self.windows and self.settings.windows_analysis.isolation != "hyperv"
+        waiting = max(0, int(memory_wait_seconds - self.waited_seconds)) if shared and self.host_memory_mb else 0
         (staging / pack_runner.REQUEST_NAME).write_text(json.dumps({
             "queries": [{"name": query.name, "sha256": query.sha256, "result_sets": query.result_sets} for query in queries],
             "page": page, "ram_mb": heap, "threads": threads, "query_seconds": query_seconds,
             "growth_mb": growth_mb, "free_disk_mb": free_disk_mb,
-            "windows_host": self.windows, "host_memory_mb": self.host_memory_mb,
+            "windows_host": shared, "host_memory_mb": self.host_memory_mb,
             "enough_ram_mb": min(heap, self.settings.ram_mb), "memory_wait_seconds": waiting,
             "memory_overhead_mb": self.settings.windows_analysis.memory_overhead_mb if self.host_memory_mb else 0}), encoding="utf-8")
         grant_runtime_user(staging, user, recursive=True)

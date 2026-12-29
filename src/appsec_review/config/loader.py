@@ -15,6 +15,7 @@ from typing import Any, Mapping
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from urllib.parse import unquote, urlparse
 
+from .accepted_empty_tables import accepted_empty_tables
 from .binary_decompilation import BinaryDecompilationSettings, parse_binary_decompilation
 from .target_acquisition import TargetAcquisitionSettings, parse_target_acquisition
 from .banned_functions import BannedFunctions, parse_banned_functions
@@ -1723,6 +1724,7 @@ _LOCAL_EXCLUSIONS_SETTINGS_JOBS = frozenset(
         "job_project_build",
         "job_results_repository_push",
         "job_independent_review_club",
+        "job_program_reachability",
         *_LATE_JOB_LIMIT_KEYS,
     }
 )
@@ -2012,6 +2014,11 @@ def local_exclusions_keys(document: object) -> tuple[str, ...]:
                         elif type(lv) is not int or lv <= 0:
                             raise ValueError(f"jobs.{job_id}.settings.{lk} must be a positive integer")
                         keys.add(f"jobs.{job_id}.settings.{lk}")
+                elif job_id == "job_program_reachability":
+                    if not isinstance(jset, Mapping) or set(jset) != {"accepted_empty_tables"}:
+                        raise ValueError(f"local exclusions [jobs.{job_id}.settings] may set only accepted_empty_tables")
+                    accepted_empty_tables(jset["accepted_empty_tables"])
+                    keys.add(f"jobs.{job_id}.settings.accepted_empty_tables")
                 elif job_id == "job_project_build":
                     if (
                         not isinstance(jset, Mapping)
@@ -2164,6 +2171,8 @@ def _apply_local_exclusions(document: dict[str, Any], exclusions_doc: Mapping[st
                     if "control_groups" in late:
                         late["control_groups"] = {**jsettings.get("control_groups", {}), **late["control_groups"]}
                     jsettings.update(late)
+                elif job_id == "job_program_reachability":
+                    jsettings["accepted_empty_tables"] = list(job_in["settings"]["accepted_empty_tables"])
                 elif job_id == "job_project_build":
                     if "windows_build_script" in job_in["settings"]:
                         wbs_in = copy.deepcopy(dict(job_in["settings"]["windows_build_script"]))

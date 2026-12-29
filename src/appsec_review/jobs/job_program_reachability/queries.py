@@ -199,6 +199,7 @@ class _Try:
     reason: str         # "": it finished
     limit: str          # what it ran out of, if that is known
     seconds: float
+    fixed: bool = False     # another try gets no more memory, because nobody knows how much the host has
 
 
 def _try(queries: Sequence[Query], page: Page, ram_mb: int, seconds: int, execute: Execute, output: Path, event: Event,
@@ -214,7 +215,8 @@ def _try(queries: Sequence[Query], page: Page, ram_mb: int, seconds: int, execut
             tried = _Try(query, False, failure or "the container ended without a result",
                          TIME if failure == CONTAINER_TIME else MEMORY, 0)
         else:
-            tried = _Try(query, True, problem(query, output, page), record.get("limit") or "", float(record.get("seconds") or 0))
+            tried = _Try(query, True, problem(query, output, page), record.get("limit") or "", float(record.get("seconds") or 0),
+                         bool((record.get("host_memory") or {}).get("unknown")))
         found.append(tried)
         tries[query.name, page] += 1
         event("PROGRAM_QUERY_FINISHED", query=query.name, part=None if page == WHOLE else f"{page[0]} of {page[1]}",
@@ -238,7 +240,7 @@ def _run_together(waiting: list[Query], cache: ResultCache, execute: Execute, li
             alone = alone or not tried.answered
             if not tried.reason:
                 done[query.name] = Outcome(query, cache.keep(query, output), False, tried.seconds, count)
-            elif count >= limits.attempts or tried.limit == HOST_MEMORY:
+            elif count >= limits.attempts or tried.limit == HOST_MEMORY or (tried.limit == MEMORY and tried.fixed):
                 done[query.name] = Outcome(query, None, False, tried.seconds, count, tried.reason, limit=tried.limit)
             else:
                 ram, seconds = grants[query.name]
@@ -273,7 +275,7 @@ def _run_alone(query: Query, cache: ResultCache, execute: Execute, limits: Limit
         if tried.limit == HOST_MEMORY:
             stopped, limit = tried.reason, HOST_MEMORY
             break
-        last = tries[query.name, page] >= limits.attempts
+        last = tries[query.name, page] >= limits.attempts or (tried.limit == MEMORY and tried.fixed)
         if not tried.reason and page == WHOLE:
             return Outcome(query, cache.keep(query, output), False, seconds, sum(tries.values()))
         if not tried.reason:

@@ -23,7 +23,8 @@ def build(request: dict[str, Any]) -> dict[str, Any]:
     def export(lists: tuple[Path, ...]) -> dict[str, Any]:
         return build_export(request["results"], folder / "export", database_sha256=request["database_identity"],
                             source_root=request["source_root"], source_files=source_files, compile_lists=lists,
-                            source_archive=archive, windows_paths=request["windows_paths"])
+                            source_archive=archive, windows_paths=request["windows_paths"],
+                            accepted_empty=request["accepted_empty"])
 
     try:
         manifest = export((Path(request["compile_list"]),) if request["compile_list"] else ())
@@ -35,7 +36,8 @@ def build(request: dict[str, Any]) -> dict[str, Any]:
     loaded = load_export(folder / "export", folder / "program.sqlite", build=request["build"],
                          windows_paths=request["windows_paths"], declared=[DeclaredEntryPoint(**row) for row in request["declared"]],
                          evidence=[Path(path) for path in request["evidence"]], binaries=request["binaries"])
-    return {"complete": manifest["complete"], "missing": sorted(manifest["unusable"]), "rows": manifest["rows"],
+    return {"complete": manifest["complete"], "missing": sorted(manifest["unusable"]),
+            "accepted_empty": manifest["accepted_empty"], "rows": manifest["rows"],
             "warnings": [*manifest["warnings"], *loaded["warnings"], *gaps], "declared_problems": loaded["declared_problems"]}
 
 

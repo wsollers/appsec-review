@@ -18,7 +18,7 @@ from appsec_review.runtime import execution_safety
 from appsec_review.runtime.artifacts import unseal_tree
 from tests.reachability.test_program_export import SOURCE
 
-from .support import CLIENT, JOB, ROOT, SERVER, Run, module
+from .support import CLIENT, JOB, ROOT, SERVER, Run, _WINDOWS, module
 
 
 @pytest.fixture(autouse=True)
@@ -194,6 +194,25 @@ def test_unknown_memory_of_the_windows_host_gives_a_query_the_least_and_is_said(
     text = f"the free memory of the Windows container host isn't known, so each query got only 4096 MB or less: {why}"
     assert sum(text in gap for gap in run.gaps()) == 1
     assert not published_stores(run.root, run.metadata).gaps, "the store has every result"
+
+
+def test_unknown_memory_gives_a_query_no_second_try_with_the_same_memory(tmp_path, monkeypatch):
+    run = Run(tmp_path, monkeypatch, windows=True, memory_wait_seconds=1)
+    run.containers.memory = lambda: None
+    run.containers.too_much = lambda name, _number, count: name == "pointer_calls" and count == 1
+    assert run.go()["databases"][0]["producer"]["missing"] == []
+    pages = [page for (_platform, names, _ram), page in zip(run.containers.runs, run.containers.pages, strict=True)
+             if names == ["pointer_calls"]]
+    assert pages == [(0, 1), *((number, 8) for number in range(8))]
+
+
+def test_a_container_with_hyper_v_isolation_uses_its_own_memory(tmp_path, monkeypatch):
+    run = Run(tmp_path, monkeypatch, windows={**_WINDOWS, "isolation": "hyperv"}, memory_wait_seconds=1)
+    run.containers.memory = lambda: (9000, 100)
+    assert run.go()["databases"][0]["producer"]["missing"] == []
+    assert {event["host_memory"]["ram_mb"] for event in run.events("PROGRAM_QUERY_FINISHED")} == {7833}
+    assert set(run.containers.waits) == {0} and not run.events("PROGRAM_HOST_MEMORY_UNKNOWN")
+    assert not any("free memory" in gap for gap in run.gaps())
 
 
 def test_a_query_waits_until_the_windows_host_has_free_memory(tmp_path, monkeypatch):
@@ -390,7 +409,7 @@ def test_binary_evidence_becomes_part_of_a_new_store(tmp_path, monkeypatch):
     ({"attempts": 0}, "attempts must be a positive integer"), ({"attempts": True}, "attempts must be a positive integer"),
     ({"enabled": 1}, "enabled must be a boolean"), ({"other": 1}, "needs exactly these keys")])
 def test_settings_that_are_refused(change, message):
-    good = dict.fromkeys(module.Settings.__dataclass_fields__, 1) | {"enabled": True}
+    good = dict.fromkeys(module.Settings.__dataclass_fields__, 1) | {"enabled": True, "accepted_empty_tables": []}
     assert module.validated(good).attempts == 1
     with pytest.raises(ValueError, match=f"jobs.{JOB}.settings.*{message}"):
         module.validated(good | change)

@@ -31,8 +31,8 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `acceptance` | `acceptance.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_program_reachability/job.py#L296) |
-| `analyse` | `analyse.databases` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_program_reachability/job.py#L269) |
+| `acceptance` | `acceptance.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_program_reachability/job.py#L315) |
+| `analyse` | `analyse.databases` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_program_reachability/job.py#L284) |
 
 ### Accepted input declarations
 
@@ -193,7 +193,8 @@ If a database gets no store, the others are still done, and then the job fails.
 ### `acceptance`
 
 1. Write one document for each database: its store files with their hashes, the queries and the gaps.
-2. Record every gap. Those of missing queries can be retried, so a restart runs the job again.
+2. Record every gap. Those of missing queries can be retried, so a restart runs the job again. An empty result that can be right is kept and not
+   retried.
 3. Publish the summary. The status is `SUCCEEDED`, `COMPLETED_WITH_GAPS`, or `NOT_APPLICABLE` if there is no C++ database or the
    job is switched off.
 
@@ -218,6 +219,7 @@ are meant for small programs and for programs with more than a million functions
 | Setting | Default | Meaning |
 |---|---|---|
 | `enabled` | `true` | `false`: the job builds nothing. Stores that are already published are still read. |
+| `accepted_empty_tables` | `[]` | Tables that are rightly empty in one large database, see [below](#empty-tables-in-a-large-program). |
 | `attempts` | 2 | Tries of a query, or of one part of it, within one attempt of the job. |
 | `max_memory_mb` | 16384 | The most memory for CodeQL. It also has to fit into `[review_policy.resources]` on Linux and into the memory of the container host on Windows. If that leaves less, the job writes the event `PROGRAM_MEMORY_LIMITED`. |
 | `query_timeout_seconds` | 7200 | Time for the first try of a query or part. |
@@ -255,11 +257,37 @@ if the container itself keeps failing.
 doesn't wait for it. If another query or a part of one has no result, the store is published with what there is and says what is
 missing.
 
-**Such a store holds no finding back.** Any missing query, and any table that is empty although every program has rows in it, can make
-used code look unused. The same goes for `pointer_calls`, `input_parameters` and `input_returned` in a program with 1000 or more
-functions of its own with a body: one of that size has rows in all three. So the run gets a gap that starts with `reachability:` and names the queries and parts, and the check of the
-findings treats the store as missing. A restart of the run asks only for what is missing. Errors that the compiler met and code that
-was lost in them are not missing queries: they are gaps of the program, make functions `unknown`, and don't have this effect.
+**Such a store holds no finding back.** Any missing query, and any table that is empty although every program has rows in it, can
+make used code look unused. The same goes for an [empty table in a large program](#empty-tables-in-a-large-program). So the run
+gets a gap that starts with `reachability:` and names the queries and parts, and the check of the findings treats the store as
+missing. A restart of the run asks only for what is missing. Errors that the compiler met and code that was lost in them are not
+missing queries: they are gaps of the program, make functions `unknown`, and don't have this effect.
+
+### Empty tables in a large program
+
+A program with 1000 or more functions of its own with a body nearly always has rows in `pointer_calls`, `input_parameters` and
+`input_returned`. If one of them is empty, the review stops, because the result may be wrong. There is one exception: the last two
+follow only input of the kinds `network`, `remote`, `ipc` and `file`. If `inputs` has rows, but none of these kinds, both are rightly
+empty and nothing stops.
+
+An empty table can also be right if `inputs` is empty, for example if only declared functions get input. The result is kept, so a
+restart changes nothing and runs no query again. To go on:
+
+1. Look at `rows` in the summary of `job_program_reachability`, and check that the program really has no such calls or input.
+2. If so, accept the table for this database in the host's private file `data/local-exclusions.toml`. The gap has the entry to copy:
+
+   ```toml
+   [jobs.job_program_reachability.settings]
+   accepted_empty_tables = ["DATABASE-IDENTITY:input_parameters"]
+   ```
+
+3. Restart the run. The job makes the store again from the kept results. The store and the summary record the table under
+   `accepted_empty`, and the job has a gap that says so.
+4. If the result is wrong, remove it from `<metadata directory>/program-results/<database identity>/` and rerun the job as described in
+   [targeted parent re-execution](recovery-repair.md).
+
+An entry holds for one table of one database only. If the table has rows, a gap says that the entry isn't needed. If the run has no such
+database, the job writes the event `PROGRAM_ACCEPTED_TABLES_UNUSED`.
 
 ## Gaps
 
@@ -269,9 +297,12 @@ was lost in them are not missing queries: they are gaps of the program, make fun
 | `no compile list` | The build recorded no list of the files it compiled, so a file that the database lacks can hide a caller. |
 | `the query NAME has no result` | The reason is behind it. Give it more memory or time and restart the run. |
 | `the Windows container host has N MB of free memory` | Restart the run when the host is less busy, or raise `memory_wait_seconds`. |
-| `the free memory of the Windows container host isn't known` | The queries got only 4096 MB. That is no problem if they finished. For a large program use process isolation, so that a container sees the host's memory. |
+| `the free memory of the Windows container host isn't known` | The queries got only 4096 MB. That is no problem if they finished. A query that needs more isn't tried again as a whole. For a large program, make sure that `docker info` on that host reports its memory. |
 | `the query NAME is incomplete` | Some of its parts have no result. Restart the run to try the missing parts again. |
-| `the query NAME has an empty result` | Every program, or every program of this size, has rows in that table, so the result can't be right. A restart runs the query again. If it stays empty, look at the database and at `rows` in the summary. In a large program whose only input is what the operator declared, `input_parameters` and `input_returned` can be empty for good. Then a restart doesn't help, and only `[vetting] allow_missing_reachability = true` does, which lets the review go on without reachability. |
+| `the query NAME has an empty result` | Every program, or every program of this size, has rows in that table, so nothing is held back. For `pointer_calls`, `input_parameters` and `input_returned` the result can be right, and a restart alone changes nothing: see [empty tables in a large program](#empty-tables-in-a-large-program). For the others it can't be right: restart the run, which runs the query again, and if the table stays empty, look at the database and at `rows` in the summary. |
+| `NAME is empty ... The operator accepted that` | Nothing. It is there so that the report shows it. |
+| `accepted_empty_tables names NAME of this database without need` | Remove the entry from the host's private file. |
+| `the query inputs finished and found no function that reads outside data` | Only the declared entry points count as input. Declare the others too, if the program has more. This doesn't stop the review. |
 | `no function is known where the program starts or gets input`, `no function is known that gets input` | The store holds no finding back, and a restart alone doesn't change that. It is a library, or a program whose input CodeQL doesn't recognise. [Declare the functions that receive the input](job-tuning.md#shared-timeouts) in the host's private file, then restart. The gap also names declared functions that this build doesn't have. |
 | `the declared entry point NAME in PATH matches no function` | The reason is behind it. Correct the entry, or leave it if only another build has the function. |
 | `the program store ... lacks facts, so it can't hold a finding back` | The queries behind it have one of the reasons above. |
@@ -287,12 +318,14 @@ before each query the container looks at the free memory of the host. It keeps `
 
 - If that is less than the ordinary `ram_mb`, the query waits. After `memory_wait_seconds` it starts with less, but not with less
   than 4096 MB.
-- If there is still not that much, the query has no result, and the others that are left aren't started. It isn't run in
-  parts, since smaller parts don't free any memory.
-- If the numbers can't be the host's memory, the query doesn't wait and gets only 4096 MB: Windows or Docker gives none, or
-  the total isn't what `docker info` says, or more is free than there is. A container with Hyper-V isolation has a memory of its own,
-  so this always applies to it. The job then writes the event `PROGRAM_HOST_MEMORY_UNKNOWN` and a gap with the reason. A query
-  that needs more runs in parts, or has no result.
+- If there is still not that much, the query has no result, and the others that are left aren't started. It isn't run in parts,
+  since smaller parts don't free any memory.
+- If the numbers can't be the host's memory, the query doesn't wait and gets only 4096 MB: Windows or Docker gives none, or the
+  total isn't what `docker info` says, or more is free than there is. The job then writes the event `PROGRAM_HOST_MEMORY_UNKNOWN`
+  and a gap with the reason. A query that needs more isn't tried again as a whole, because it would get no more: it runs in parts,
+  or has no result.
+- A container with Hyper-V isolation has a memory of its own, which Windows reserves when it starts. So the query gets all it
+  asked for and doesn't wait.
 - A container that is killed before it could say how long it waited has used up its whole waiting time.
 
 The event `PROGRAM_QUERY_FINISHED` says under `host_memory` what was free, what the query got and how long it waited. Work that
@@ -312,20 +345,21 @@ starts after a query did can still take the memory away from it.
 ## Resume and invalidation
 
 - Every finished query is kept in `<metadata directory>/program-results/`, with its hash. A restart, or another run with the same
-  database, runs only what is missing. A restart runs this job again as long as a query or part is
-  missing. If a Windows container is killed, its results are lost: those of the first five queries, or
-  of one query or part. A Linux container keeps every query that finished.
-- A changed query pack, changed code that builds the store, another database, other declared entry points or other binary evidence
-  need a new store. A changed query also runs again. None of them invalidates `job_codeql_analysis` or anything before it.
+  database, runs only what is missing. A restart runs this job again as long as a query or part is missing. If a Windows container
+  is killed, its results are lost: those of the first five queries, or of one query or part. A Linux container keeps every query
+  that finished.
+- A changed query pack, changed code that builds the store, another database, other declared entry points, other accepted empty
+  tables or other binary evidence need a new store. A changed query also runs again. None of them invalidates
+  `job_codeql_analysis` or anything before it.
 - A run that was frozen before this job existed can be restarted. With `enabled = true`, this job, `job_inference_security_review`
   and everything after it run; accepted jobs before that are kept. To keep the finished vetting too, set `enabled = false` in the
   overlay of the host.
 - Runs with the same database share a store only if everything else it is made from is the same too. The first run builds it, and
   the others wait. The wait ends when the run is stopped, and says every ten minutes what it waits for.
-- The summary of the job names the store files of its run with their hashes, and the run reads only those. Another run with
-  other declared entry points makes its own store in the same folder and changes nothing for the first one.
-- If a named file is deleted or changed after the job finished, a restart doesn't build it again, because the job counts as
-  done. The run then has no store for that database, with a named gap. [Import](#take-over-a-store-from-another-host) the same store
+- The summary of the job names the store files of its run with their hashes, and the run reads only those. Another run with other
+  declared entry points makes its own store in the same folder and changes nothing for the first one.
+- If a named file is deleted or changed after the job finished, a restart doesn't build it again, because the job counts as done.
+  The run then has no store for that database, with a named gap. [Import](#take-over-a-store-from-another-host) the same store
   again, or rerun this job as described in [targeted parent re-execution](recovery-repair.md).
 - Store files are never deleted, because another run may name them. `manifest-*.json` lists the store of one set of inputs.
   `manifest.json` is only for stores that were published by hand; a run reads it if this job didn't run.
@@ -338,9 +372,9 @@ python -m appsec_review.reachability import \
 ```
 
 The run's CodeQL job must have finished. The store is taken only if this run would build the same one: same database identity,
-query pack, code that builds stores, CodeQL release, source fingerprint, declared entry points and binary evidence. The content of the
-store is checked as well. There is no option to skip a check. A store that was loaded and published by hand has no record of
-what it was made from, so it is refused; let the job build a new one.
+query pack, code that builds stores, CodeQL release, source fingerprint, declared entry points, accepted empty tables and binary
+evidence. The content of the store is checked as well. There is no option to skip a check. A store that was loaded and published
+by hand has no record of what it was made from, so it is refused; let the job build a new one.
 
 The command also refuses while another process is making the store of that database. It prints under `next` what the run does with
 the store. If the job of the run hasn't run yet, it takes the store. If it has finished, the run uses the store only if it is the

@@ -531,6 +531,7 @@ OPERATIONAL_SETTINGS = (
     OperationalSetting('job_source_history_analysis', ('settings', 'symbols', 'max_files'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_source_history_analysis', ('settings', 'symbols', 'max_nodes_per_file'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_program_reachability', ('settings', 'enabled'), category='coverage', value_type='boolean'),
+    OperationalSetting('job_program_reachability', ('settings', 'accepted_empty_tables'), category='coverage', value_type='control_list'),
     OperationalSetting('job_program_reachability', ('settings', 'attempts'), category='execution', value_type='positive_integer'),
     OperationalSetting('job_program_reachability', ('settings', 'build_memory_mb'), category='execution', value_type='positive_integer'),
     OperationalSetting('job_program_reachability', ('settings', 'build_timeout_seconds'), category='execution', value_type='positive_integer'),
@@ -1084,6 +1085,7 @@ def _implicit_section_defaults() -> dict[tuple[str, ...], Mapping[str, Any]]:
             "workers": 1,
             "settings": {
                 "enabled": False,
+                "accepted_empty_tables": [],
                 "attempts": 2,
                 "max_memory_mb": 16_384,
                 "memory_wait_seconds": 3600,

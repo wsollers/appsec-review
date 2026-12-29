@@ -452,12 +452,16 @@ class Builder:
         self._flush()
         self._stage.executemany(f"INSERT OR IGNORE INTO {table} VALUES({','.join('?' * len(rows[0]))})", rows)  # noqa: S608
 
-    def finish(self, *, complete: bool = False, unusable: Mapping[str, str] | None = None) -> dict[str, Any]:
+    def finish(self, *, complete: bool = False, unusable: Mapping[str, str] | None = None,
+               accepted_empty: Iterable[str] = ()) -> dict[str, Any]:
         """Publish the store. ``complete`` states that only the listed gaps are missing. ``unusable``: the queries without a
-        usable result, and why. With one of them, no finding may be held back because of this store."""
+        usable result, and why. With one of them, no finding may be held back because of this store. ``accepted_empty``: the
+        tables that are empty with the operator's consent."""
         self._identity["complete"] = complete
         if unusable is not None:
             self._identity["unusable"] = dict(sorted(unusable.items()))
+        if accepted_empty := sorted(accepted_empty):
+            self._identity["accepted_empty"] = accepted_empty
         partial = self._folder / "program.sqlite"
         store = sqlite3.connect(partial, isolation_level=None)
         try:

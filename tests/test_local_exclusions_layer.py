@@ -501,6 +501,27 @@ max_tag_records = 1000000
 """
 
 
+def test_a_host_accepts_a_named_empty_table_of_a_named_database(tmp_path: Path) -> None:
+    layer = tmp_path / "local-exclusions.toml"
+
+    def load(value: str):
+        layer.write_text(f"[jobs.job_program_reachability.settings]\n{value}\n", encoding="utf-8")
+        return load_config(ROOT / "appsec-review.toml", exclusions=layer)
+
+    entry = "0123456789abcdef" * 4 + ":input_parameters"
+    accepted = load(f'accepted_empty_tables = ["{entry}"]')
+    assert accepted.job("job_program_reachability").settings["accepted_empty_tables"] == [entry]
+    # A run that already started may take it.
+    base = load_config(ROOT / "appsec-review.toml")
+    assert operational_changes(json.loads(base.resolved_json), json.loads(accepted.resolved_json))
+    assert local_exclusions_keys(tomllib.loads(layer.read_text())) == (
+        "jobs.job_program_reachability.settings.accepted_empty_tables",)
+    for wrong in (f'accepted_empty_tables = "{entry}"', 'accepted_empty_tables = ["input_parameters"]', "enabled = false",
+                  f'accepted_empty_tables = ["{entry[:64]}:inputs"]', f'accepted_empty_tables = ["{entry}"]\nattempts = 3'):
+        with pytest.raises(ValueError, match="accepted_empty_tables"):
+            load(wrong)
+
+
 def test_local_exclusions_raise_late_job_limits_as_a_same_run_change(tmp_path: Path) -> None:
     layer = tmp_path / "late.toml"
     layer.write_text(LATE_JOB_LIMITS, encoding="utf-8")

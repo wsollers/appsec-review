@@ -58,16 +58,19 @@ def binary_evidence(metadata_root: Path, database_identity: str) -> BinaryEviden
 
 
 def producer(*, pack_sha256: str, release: str, source_fingerprint: str, declared: Iterable[DeclaredEntryPoint],
-             evidence: BinaryEvidence, missing: Iterable[str] = ()) -> dict[str, Any]:
-    """The ``producer`` of the manifest. ``missing`` names the queries without a result."""
+             evidence: BinaryEvidence, missing: Iterable[str] = (), accepted_empty: Iterable[str] = ()) -> dict[str, Any]:
+    """The ``producer`` of the manifest. ``missing`` names the queries without a result, ``accepted_empty`` the tables that the
+    operator accepts as empty."""
     inputs = {"source": source_fingerprint, "declared": [asdict(entry) for entry in declared], "evidence": evidence.identity()}
+    if accepted_empty := sorted(accepted_empty):
+        inputs["accepted_empty"] = accepted_empty
     return {"pack": pack_sha256, "codeql": release, "builder": builder_identity(), "format": FORMAT, "keys": KEY_VERSION,
             "inputs": hashlib.sha256(canonical_json(inputs)).hexdigest(), "missing": sorted(missing)}
 
 
 _MEANING = {"pack": "version of the queries", "codeql": "CodeQL release", "builder": "version of the code that builds stores",
             "format": "store format", "keys": "version of the function keys",
-            "inputs": "source, declared entry points or binary evidence"}
+            "inputs": "source, declared entry points, accepted empty tables or binary evidence"}
 
 
 def manifest_name(producer: Mapping[str, Any]) -> str:

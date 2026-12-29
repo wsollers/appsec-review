@@ -19,7 +19,7 @@ from appsec_review.review.line_owners import Node, ParsedFile
 from appsec_review.review.reach_judgments import judge_reachability, load_reach_judgment_guidance
 from appsec_review.runtime.artifacts import unseal_tree
 from tests.reachability.test_program_export import HEADERS, MAIN, PARSE, RUN, SOURCE, call, function
-from tests.unit.job_program_reachability.support import JOB, ROOT, Run
+from tests.unit.job_program_reachability.support import CLIENT, JOB, ROOT, SERVER, Run
 from tests.unit.review.test_issue_gate import HIGH, _no_call, outcomes
 from tests.unit.review.test_reach_outside_code import PROFILE
 
@@ -134,6 +134,7 @@ def test_a_program_without_known_input_says_what_to_declare_and_what_was_not_fou
     empty(run, *tables)
     run.go()
     (gap,) = vet(run, go_on=True)[2]
+    stops(run, gap)
     help_ = "Declare the functions that receive its input, with function and path under [[declared_entry_points.entries]]"
     assert help_ in gap and "data/local-exclusions.toml" in gap and "A restart alone doesn't change this" in gap
     assert gap.endswith("Declared, but not found in this build: Gone::on_message in src/gone.cpp")
@@ -157,10 +158,60 @@ def test_a_large_program_in_which_a_query_finds_nothing_holds_nothing_back(tmp_p
     found, limits, gaps = vet(run, go_on=True)
     assert set(found.values()) == {"passed"}
     assert len(gaps) == 1 and gaps[0].startswith("reachability: ") and f" {query}: " in gaps[0], gaps
-    assert "is empty although the query finished and the program has 1000 functions with a body" in gaps[0]
+    assert "is empty although the query finished and the program has 1000 functions with a body. That can be right" in gaps[0]
+    assert f'add "{SERVER}:{query}" to accepted_empty_tables' in gaps[0] and "a restart alone doesn't change it" in gaps[0]
     assert any(query in limit for limit in limits), limits
-    assert document["rows"][query] == 0 and retry_required(run) is True
+    assert document["rows"][query] == 0 and retry_required(run) is False
     stops(run, gaps[0])
+
+    # Neither a restart nor the operator's consent runs a query again.
+    run.containers.runs.clear()
+    run.go()
+    assert vet(run, "restarted", go_on=True)[2] == gaps
+    assert run.containers.runs == []
+    run = Run(tmp_path / "accepted", monkeypatch, metadata=run.metadata, accepted_empty_tables=[f"{SERVER}:{query}"])
+    (document,) = run.go()["databases"]
+    assert run.containers.runs == [] and document["producer"]["accepted_empty"] == [query] and document["rows"][query] == 0
+    assert any(f"{query}.{query} is empty" in gap and "The operator accepted that for this database" in gap for gap in run.gaps())
+    found, _limits, gaps = vet(run, "accepted")
+    assert gaps == () and found["nobody-calls-it"] == "no_route_found"
+
+
+@pytest.mark.parametrize("entry", [f"{CLIENT}:input_parameters", f"{SERVER}:input_returned"], ids=["other database", "other table"])
+def test_an_accepted_table_covers_nothing_else(tmp_path: Path, monkeypatch, entry: str) -> None:
+    run = Run(tmp_path, monkeypatch, accepted_empty_tables=[entry])
+    large(run, 1000)
+    empty(run, "input_parameters.input_parameters")
+    (document,) = run.go()["databases"]
+    assert document["producer"]["accepted_empty"] == [] and document["producer"]["missing"] == ["input_parameters"]
+    if SERVER in entry:
+        assert any("names input_returned of this database without need: the table has rows" in gap for gap in run.gaps())
+    else:
+        assert run.events("PROGRAM_ACCEPTED_TABLES_UNUSED")[0]["entries"] == [entry]
+    stops(run, " input_parameters: ")
+
+
+@pytest.mark.parametrize("kind, stopped", [("command_line", False), ("ipc", True), (None, True)])
+def test_empty_tables_are_right_if_no_input_is_of_a_kind_that_is_followed(tmp_path: Path, monkeypatch, kind, stopped: bool) -> None:
+    run = Run(tmp_path, monkeypatch, declared="src/parse.cpp:plugin_init")
+    large(run, 1000)
+    empty(run, "inputs.inputs", "input_parameters.input_parameters", "input_returned.input_returned")
+    if kind:
+        add(run, "inputs.inputs", [MAIN, kind, "main", "parameter", "src/main.cpp", 2])
+    (document,) = run.go()["databases"]
+    assert document["rows"]["input_parameters"] == document["rows"]["input_returned"] == 0
+    if stopped:
+        stops(run, " input_parameters: ", " input_returned: ")
+    else:
+        assert vet(run)[2] == () and document["producer"]["missing"] == []
+
+
+def test_a_small_program_without_an_input_function_has_a_gap_that_stops_nothing(tmp_path: Path, monkeypatch) -> None:
+    run = Run(tmp_path, monkeypatch, declared="src/parse.cpp:plugin_init")
+    empty(run, "inputs.inputs")
+    (document,) = run.go()["databases"]
+    assert document["rows"]["inputs"] == 0 and vet(run)[2] == ()
+    assert sum("the query inputs finished and found no function that reads outside data" in gap for gap in run.gaps()) == 1
 
 
 @pytest.mark.parametrize("functions, empty_query", [(1000, ""), (999, "input_parameters")])

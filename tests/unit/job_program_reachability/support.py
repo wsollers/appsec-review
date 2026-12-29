@@ -202,6 +202,7 @@ class Run:
         document = json.loads(base.resolved_json)
         if windows:
             document["jobs"]["job_codeql_analysis"]["settings"]["windows_analysis"] = _WINDOWS if windows is True else windows
+        document["jobs"][JOB]["settings"].update(settings)
         document["runtime"]["metadata_dir"] = str(self.metadata)
         if declared:
             path, _, function = declared.partition(":")

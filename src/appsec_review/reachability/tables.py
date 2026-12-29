@@ -52,6 +52,8 @@ COMPLETE = (*REQUIRED, "shapes")
 # These find something in every program that is this large, counted in its own functions with a body.
 LARGE = 1000
 FOUND_IN_LARGE = ("pointer_calls", "input_parameters", "input_returned")
+# The query pack follows only input of these kinds (``untrusted`` in its Inputs.qll).
+_FOLLOWED = frozenset(("network", "remote", "ipc", "file"))
 # What a missing or partial optional query means for the answers.
 WARNINGS = {
     "pointer_calls": "a call through a pointer may reach every function whose address is taken",
@@ -99,6 +101,7 @@ class _Tables:
     def __init__(self, results: Path, output: Path, progress: Progress | None) -> None:
         self.results, self.output, self.progress = results, output, progress
         self.written: Counter[str] = Counter(dict.fromkeys(QUERIES, 0))
+        self.input_kinds: set[str] = set()         # of every row that the query ``inputs`` found
         self.with_body = 0                          # functions of the program itself, not of a library
         self.left_out: Counter[str] = Counter()
         self.reading = ""                           # the result table that is being read
@@ -214,7 +217,7 @@ class _Tables:
 def build_export(results: Path | str, output: Path | str, *, database_sha256: str, source_root: Path | str,
                  source_files: Iterable[str] | None = None, compile_lists: Iterable[Path | str] = (),
                  source_archive: Path | str | None = None, windows_paths: bool = False,
-                 progress: Progress | None = None) -> dict[str, Any]:
+                 accepted_empty: Iterable[str] = (), progress: Progress | None = None) -> dict[str, Any]:
     """Write the export to the new folder ``output`` and return its manifest.
 
     ``source_files`` are the reviewed files, relative to ``source_root``; without it, every file below ``source_root``.
@@ -222,6 +225,8 @@ def build_export(results: Path | str, output: Path | str, *, database_sha256: st
     have isn't part of the build and calls nothing in it. Without them, or if the database compiled a file that no list has,
     the lists aren't the whole build: every function whose name such a file mentions gets a gap. The same goes for a listed
     file that the database misses.
+
+    ``accepted_empty`` names tables that the operator accepts as empty in this database, although it is large.
 
     ``source_archive`` is the ``src.zip`` of the database. It has the text of files with compile errors that aren't below
     ``source_root``. Without that text nobody knows what such a file calls, and nothing can be ruled out.
@@ -251,6 +256,7 @@ def build_export(results: Path | str, output: Path | str, *, database_sha256: st
         _facts(tables, records)
         with SourceArchive(Path(source_archive)) if source_archive else nullcontext() as archive:
             files, compile_list = _gaps(tables, root, reviewed, lists, has_shapes, windows_paths, archive)
+        unexpected, asked = _empty_in_large(tables, records), frozenset(accepted_empty)
         manifest = {
             "schema": SCHEMA, "key_version": KEY_VERSION, "database_sha256": database_sha256,
             "complete": all(records[query]["finished"] for query in COMPLETE) and joined and not empty
@@ -260,13 +266,19 @@ def build_export(results: Path | str, output: Path | str, *, database_sha256: st
             "warnings": [f"{query} is {'partial' if records[query]['present'] else 'missing'}: {text}"
                          for query, text in WARNINGS.items() if not records[query]["finished"]]
             + [_EMPTY.format(name) for name in empty]
-            + [f"{name}.{name} is empty although {_large(tables)}: {WARNINGS[name]}" for name in _empty_in_large(tables, records)]
+            + [f"{name}.{name} is empty although {_large(tables)}: {WARNINGS[name]}"
+               + (". The operator accepted that for this database (accepted_empty_tables)" if name in asked else "")
+               for name in unexpected]
+            + [f"accepted_empty_tables names {name} of this database without need: "
+               + ("the table has rows" if tables.written[name] else "nothing asks for rows in it, or the query didn't finish")
+               for name in sorted(asked.difference(unexpected))]
             + ([] if joined else [_NOT_JOINED])
             + ([] if _names_faulty_classes(tables) else [_CLASSES_NOT_CHECKED])
             + ([_LOST_CODE_NOT_CHECKED.format(", ".join(tables.unchecked))] if tables.unchecked else [])
             + ([_LIBRARIES_NOT_CHECKED.format(", ".join(sets))] if (sets := _without_library_sets(tables)) else [])
             + _function_warnings(tables) + _list_warnings(compile_list),
-            "unusable": _unusable(tables, records, empty),
+            "unusable": _unusable(tables, records, empty, [name for name in unexpected if name not in asked], database_sha256),
+            "accepted_empty": [name for name in unexpected if name in asked],
             "queries": records, "rows": dict(sorted(tables.written.items())), "left_out": dict(sorted(tables.left_out.items())),
             "compile_time": _compile_time(tables), "source_files": files, "compile_list": compile_list and
             {name: value for name, value in compile_list._asdict().items() if name != "assembly"}}
@@ -286,15 +298,20 @@ def _empty_results(tables: _Tables) -> list[str]:
 
 
 def _empty_in_large(tables: _Tables, records: Mapping[str, dict[str, Any]]) -> list[str]:
+    """Tables without a row in a large program that should have some."""
+    # If all input is of a kind that isn't followed, such as the command line, two of the queries have nothing to follow.
+    nothing_to_follow = records["inputs"]["finished"] and tables.input_kinds and not tables.input_kinds & _FOLLOWED
     return [query for query in FOUND_IN_LARGE
-            if tables.with_body >= LARGE and records[query]["finished"] and not tables.written[query]]
+            if tables.with_body >= LARGE and records[query]["finished"] and not tables.written[query]
+            and not (nothing_to_follow and query != "pointer_calls")]
 
 
 def _large(tables: _Tables) -> str:
     return f"the query finished and the program has {tables.with_body} functions with a body"
 
 
-def _unusable(tables: _Tables, records: Mapping[str, dict[str, Any]], empty: Iterable[str]) -> dict[str, str]:
+def _unusable(tables: _Tables, records: Mapping[str, dict[str, Any]], empty: Iterable[str], empty_in_large: Iterable[str],
+              database: str) -> dict[str, str]:
     """The queries whose result is missing, partial or impossibly empty, and why. A missing row looks like a fact that isn't
     there, so nobody may hold a finding back because of this export."""
     found = {query: str(record.get("reason") or ("it did not finish" if record["present"] else "it has no result"))
@@ -304,8 +321,11 @@ def _unusable(tables: _Tables, records: Mapping[str, dict[str, Any]], empty: Ite
         empty = [*empty, "shapes.shapes"]
     for name in empty:
         found.setdefault(name.partition(".")[0], f"its table {name} is empty although the query finished")
-    for query in _empty_in_large(tables, records):
-        found[query] = f"its table {query}.{query} is empty although {_large(tables)}"
+    for query in empty_in_large:
+        found[query] = (f"its table {query}.{query} is empty although {_large(tables)}. That can be right, for example if nothing "
+                        "but declared functions gets input, and then a restart alone doesn't change it. If it is right, add "
+                        f'"{database}:{query}" to accepted_empty_tables under [jobs.job_program_reachability.settings] in the '
+                        "host's private file (data/local-exclusions.toml), and restart the run")
     return found
 
 
@@ -727,6 +747,8 @@ def _facts(tables: _Tables, records: dict[str, dict[str, Any]]) -> None:
         with tables.open(table) as stream:
             handed_on = set()
             for row in tables.rows(table, table):
+                if table == "inputs":
+                    tables.input_kinds.add(row["kind"])
                 if not row["function_key"]:
                     if not tables.probe(row["path"]):
                         tables.lost.append((row["path"], int(row["line"] or 0), "it reads outside data"))

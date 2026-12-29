@@ -124,7 +124,11 @@ def load_export(directory: Path | str, store: Path | str, *, build: str, windows
             text = "no function is known that gets input"
             warnings.append(f"{text}, so no finding can be held back. {_what_to_declare(problems)}")
             unusable = {**unusable, "inputs": f"{text}. {_what_to_declare(problems)}"}
-        return {**builder.finish(complete=manifest.get("complete") is True and starts, unusable=unusable),
+        elif "inputs" not in unusable and (manifest.get("rows") or {}).get("inputs") == 0:
+            warnings.append("the query inputs finished and found no function that reads outside data, so only the declared entry "
+                            "points count as input. Declare the others too, if CodeQL misses some")
+        return {**builder.finish(complete=manifest.get("complete") is True and starts, unusable=unusable,
+                                 accepted_empty=manifest.get("accepted_empty") or ()),
                 "declared_problems": problems, "warnings": warnings}
 
 

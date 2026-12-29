@@ -295,7 +295,10 @@ there. The other queries may be missing or partial, and `warnings` in the manife
 `shapes` the export isn't `complete`: nobody knows then which functions a library calls, so nothing is `not_reachable`.
 The same holds if `functions` has no function with a body, or `calls` or the files of `gaps` have no row: every program has some, so
 the query lost its results. In a program with 1000 or more functions of its own with a body, `pointer_calls`, `input_parameters` and
-`input_returned` must have rows too. `rows` in the manifest has the size of every table, also 0. `load` also refuses to call a store `complete` if no function is known where the program starts or gets input.
+`input_returned` must have rows too, unless `inputs` found only kinds that the last two don't follow, or the operator accepted the
+empty table for this database ([how](../operations/job_program_reachability.md#empty-tables-in-a-large-program)). `rows` in the
+manifest has the size of every table, also 0. `load` also refuses to call a store `complete` if no function is known where the
+program starts or gets input.
 A store with one of these faults, or without any other query or part of one, can still show that code is reachable. A run never uses
 it to hold a finding back: `published_stores` returns a gap that names the queries.
 
