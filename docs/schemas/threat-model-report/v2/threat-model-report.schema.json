@@ -276,6 +276,16 @@
         "citations": { "$ref": "#/$defs/citations" }
       }
     },
+    "verified_failure": {
+      "description": "Reviewed functions in which an expected control of this threat fails. Optional: only present when there is one, and absent from reports published before the field existed.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["summary", "citations"],
+      "properties": {
+        "summary": { "type": "string", "minLength": 1 },
+        "citations": { "$ref": "#/$defs/citations" }
+      }
+    },
     "issue_row": {
       "type": "object",
       "additionalProperties": false,
@@ -303,6 +313,7 @@
         "threat_id": { "type": "string", "minLength": 1 },
         "legacy_mitigation": { "$ref": "#/$defs/legacy_mitigation" },
         "control_assessments": { "type": "array", "items": { "$ref": "#/$defs/control_assessment" } },
+        "verified_failure": { "$ref": "#/$defs/verified_failure" },
         "subject": { "type": "string" },
         "subject_display": { "type": "string" },
         "primary_locator": { "type": "string" },

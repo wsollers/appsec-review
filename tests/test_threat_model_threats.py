@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping, Sequence
 from dataclasses import replace
 
 import pytest
@@ -9,14 +10,16 @@ import pytest
 from appsec_review.interchange import GapCode
 from appsec_review.threat_model.assemble import BUILD_STATE_SCOPE, Assembly
 from appsec_review.threat_model.contract import (
-    Asset, AssetKind, AssetSensitivity, Basis, ControlAssessmentState, ElementKind, Fact, FactKind, Interaction, Limits,
-    Mitigation, MitigationState, Origin, PriorityFactorKind,
+    Asset, AssetKind, AssetSensitivity, Basis, ControlAssessmentState, ElementKind, EvidenceRecord, Fact, FactKind, Interaction, Limits,
+    Mitigation, MitigationState, Origin, PriorityFactorKind, Publication,
     Threat, ThreatPriority, ThreatState, canonical, cite, element_id, shown_assets,
 )
 from appsec_review.threat_model.documents import build_documents, plain
+from appsec_review.threat_model.index_view import IndexEvidenceView
 from appsec_review.threat_model.pieces import assign_pieces, link_piece_threats
 from appsec_review.threat_model.lanes.interactions import interactions
 from appsec_review.threat_model.lanes.declarations import extract_declarations
+from appsec_review.threat_model.render import _stride_catalog_rows
 from appsec_review.threat_model.threats import _SECRET_TEMPLATES, bind_boundary_controls, enumerate_threats
 from appsec_review.threat_model.validate import resolve_citations, validate_documents
 from tests.test_threat_model_assembly import LIMITS, built, hint_fact, process, reference, site
@@ -704,3 +707,334 @@ def test_priority_scoring_rich_linkages_and_end_to_end_document_validation() -> 
         origin, linked_asm, linked_threats, (), [*linked_asm.gaps, *threat_gaps, *link_gaps],
     )
     validate_documents(plain(docs.dfd), plain(docs.threat_model), plain(docs.evidence), plain(docs.result))
+
+
+_SERVER_FILES = ("server/net.c", "server/rpc.c", "server/other.c")
+
+
+def _failure(path: str = "server/net.c", start: int = 30, end: int = 60, **more: object) -> dict:
+    return {"obligation_id": f"{path}:{start}", "path": path, "start_line": start, "end_line": end,
+            "function": "dispatch", "mechanisms": ["no size limit"], **more}
+
+
+def _gap_row(*failures: dict, requirement: str = "V15.2.2", component: str = "component:net", number: int = 1,
+             **more: object) -> dict:
+    return {"gap_id": f"owasp-gap:{number}", "component_id": component, "control_identity": f"ASVS:5.0.0:{requirement}",
+            "asvs_id": requirement, "verdict": "not_satisfied", "verification_status": "independently_assessed",
+            "subject_spans": [{"path": "server/net.c", "start_line": 40}],
+            **({"failures": list(failures)} if failures else {}), **more}
+
+
+def _gap_facts(*rows: dict) -> tuple[Fact, ...]:
+    """The facts of an ``owasp-control-gaps.json`` with these rows, read the way the job reads it."""
+    path = "jobs/job_owasp_control_assessment/default/current/out/owasp_control_gaps/owasp-control-gaps.json"
+    payload = IndexEvidenceView._normalize_owasp_control_gaps_payload(
+        {"schema": "appsec-review/owasp-control-gap/1", "control_gaps": list(rows)})
+    view = FakeEvidenceView().add_artifact(EvidenceRecord(
+        path, "owasp_control_gaps", "owasp-control-gaps.json", payload,
+        Publication("job_owasp_control_assessment", "owasp_control_gaps", None, None, "a" * 64)))
+    facts = extract_declarations(view, reference(), LIMITS).facts
+    return tuple(fact for fact in facts if fact.kind is FactKind.MITIGATION_HINT)
+
+
+def _answer(path: str = "server/net.c", start: int = 30, end: int = 60, *, requirement: str = "V15.2.2",
+            component: str = "component:net", outcome: str = "satisfied", review: dict | None = None,
+            subject: dict | None = None, **more: object) -> dict:
+    """One answered question about a function, as a control-result row holds it."""
+    question = {"control_identity": f"ASVS:5.0.0:{requirement}", "supported": True, "subject_id": f"{path}:{start}",
+                "obligation_id": f"{component}:{requirement}:{path}:{start}", "subject": {
+                    "source_subject": {"kind": "function", "name": "dispatch", "complete": True, **(subject or {})},
+                    "locator": {"kind": "source", "path": path, "lines": [start, end]},
+                    "scope": {"component_id": component}}}
+    verdict = {"obligation": question, "outcome": outcome, "supporting": [{"source_identity": "code"}],
+               "citation_checks": [{"resolution": "resolved", "subject_binding": True}]}
+    return {**verdict, "final_outcome": outcome, "disposition": "independently_assessed",
+            "independent_assessment": {**verdict, **(review or {})}, **more}
+
+
+def _result_view(*answers: dict) -> FakeEvidenceView:
+    """One control-result row for each answer, or for all of them when they share the control."""
+    rows: dict[tuple[str, str], list[dict]] = {}
+    for answer in answers:
+        question = answer["obligation"]
+        rows.setdefault((question["subject"]["scope"]["component_id"], question["control_identity"]), []).append(answer)
+    view = FakeEvidenceView()
+    for number, ((component, control), found) in enumerate(rows.items()):
+        view.add_owasp("control-result", replace(record(
+            "job_owasp_control_assessment", "owasp_workbench", "owasp_control-result", "index/controls.json", {
+                "row_id": f"row-{number}", "control_identity": control, "control_status": "cannot_verify",
+                "target_snapshot": "target", "component_id": component, "assessment_mode": "assessment",
+                "obligations": found}), artifact_pointer=f"/records/{number}"))
+    return view
+
+
+def _result_facts(*answers: dict) -> tuple[Fact, ...]:
+    facts = extract_declarations(_result_view(*answers), reference(), LIMITS).facts
+    return tuple(fact for fact in facts if fact.kind is FactKind.MITIGATION_HINT)
+
+
+def _raised(rows: Sequence[dict], *facts: Fact, limits: Limits = LIMITS,
+            answers: Sequence[dict] = ()) -> tuple[Assembly, Mapping[str, Threat]]:
+    """The model of the facts and its threats by id, with the control failures in ``rows``."""
+    hints = (*_gap_facts(*rows), *(_result_facts(*answers) if answers else ()))
+    assembly = built(*(facts or (
+        process("server", paths=_SERVER_FILES), site(Interaction.NETWORK_RECEIVE, "server/net.c", 40),
+        site(Interaction.NETWORK_RECEIVE, "server/net.c", 90), site(Interaction.RPC_HANDLE, "server/rpc.c", 12),
+        site(Interaction.FILE_WRITE, "server/net.c", 50))), *hints, limits=limits)
+    assembly = bind_boundary_controls(assembly, hints, limits)
+    threats, _ = enumerate_threats(assembly, reference(), limits, mitigation_facts=hints)
+    return assembly, {item.id: item for item in threats}
+
+
+def test_a_verified_failure_raises_and_is_cited_by_the_threat_about_its_function() -> None:
+    # The second row is the same function under another component, as a file of two components gives.
+    assembly, threats = _raised([_gap_row(_failure()), _gap_row(_failure(), component="component:b", number=2)])
+    _, before = _raised([])
+    assert threats.keys() == before.keys()
+    raised, = (item for item in threats.values() if item.mitigation.state is MitigationState.GAP_IDENTIFIED)
+    # The template of the process itself expects the same control, but names no place of its own.
+    assert "process-compute-exhaustion" in {item.template_id for item in threats.values()}
+    assert raised.template_id == "receive-resource-exhaustion" and raised.flow_ids
+    assert _score(raised) == _score(before[raised.id]) + 2 and raised.priority < before[raised.id].priority
+    factor, = (item for item in raised.priority_factors if item.factor is PriorityFactorKind.MITIGATION)
+    assert factor.reason == "verified control failure: ASVS:5.0.0:V15.2.2 in dispatch at server/net.c:30"
+    citation, = raised.mitigation.evidence
+    assert (citation.publication.job, citation.locator) in {
+        ("job_owasp_control_assessment", "owasp-gap:1"), ("job_owasp_control_assessment", "owasp-gap:2")}
+    row, = (item for item in raised.control_assessments if item.expected.requirement_id == "V15.2.2")
+    assert row.state is ControlAssessmentState.CANNOT_VERIFY and "server/net.c:30" in row.missing_fact
+    for item in threats.values():
+        if item.id != raised.id:
+            assert (item.priority, item.priority_factors, item.mitigation.evidence) == (
+                before[item.id].priority, before[item.id].priority_factors, ())
+
+    docs = build_documents(Origin("run-threats", "attempt-1", "snap-1", dict(reference().sha256s)),
+                           assembly, tuple(threats.values()), (), [])
+    validate_documents(plain(docs.dfd), plain(docs.threat_model), plain(docs.evidence), plain(docs.result))
+    unfounded = plain(docs.threat_model)
+    changed = next(item for item in unfounded["threats"] if item["id"] == raised.id)
+    changed["mitigation"] = {"state": "gap_identified", "evidence": []}
+    with pytest.raises(ValueError):
+        validate_documents(plain(docs.dfd), unfounded, plain(docs.evidence), plain(docs.result))
+
+
+@pytest.mark.parametrize("row", [
+    pytest.param(_gap_row(_failure(start=100, end=140)), id="another-function"),
+    pytest.param(_gap_row(_failure("server/other.c")), id="another-file"),
+    pytest.param(_gap_row(_failure(), requirement="V16.5.3"), id="another-control"),
+    pytest.param(_gap_row(_failure(), control_identity="ASVS:4.0.3:V15.2.2"), id="another-release"),
+    pytest.param(_gap_row(_failure(), component="component:other"), id="another-component"),
+    pytest.param(_gap_row(), id="no-function-named"),
+    pytest.param(_gap_row(_failure(untrusted_input="not_shown")), id="input-not-shown"),
+    pytest.param(_gap_row(_failure(untrusted_input="not_shown"), _failure("server/other.c")), id="other-place-shown"),
+    pytest.param(_gap_row(_failure(), verification_status="dissent"), id="not-agreed"),
+])
+def test_a_failure_elsewhere_raises_no_threat(row: dict) -> None:
+    facts = (_in_component(process("server", paths=_SERVER_FILES), "component:net"),
+             site(Interaction.NETWORK_RECEIVE, "server/net.c", 40), site(Interaction.RPC_HANDLE, "server/rpc.c", 12))
+    _, before = _raised([], *facts)
+    _, threats = _raised([row], *facts)
+    assert {key: (item.priority, item.priority_factors) for key, item in threats.items()} == {
+        key: (item.priority, item.priority_factors) for key, item in before.items()}
+    assert not any(item.mitigation.evidence for item in threats.values())
+    _, matching = _raised([_gap_row(_failure())], *facts)
+    assert any(item.mitigation.evidence for item in matching.values())
+
+
+def test_a_failed_function_is_found_beyond_the_evidence_a_flow_may_cite() -> None:
+    limits = replace(LIMITS, max_evidence_refs_per_element=3)
+    facts = (process("server", paths=_SERVER_FILES),
+             *(site(Interaction.NETWORK_RECEIVE, "server/net.c", line) for line in range(10, 400, 10)))
+    for line in range(10, 400, 60):
+        assembly, threats = _raised([_gap_row(_failure(start=line, end=line + 5))], *facts, limits=limits)
+        assert all(len(flow.evidence) <= 3 for flow in assembly.flows)
+        assert [item.template_id for item in threats.values()
+                if item.mitigation.state is MitigationState.GAP_IDENTIFIED] == ["receive-resource-exhaustion"]
+
+
+def test_a_missing_object_check_in_a_message_handler_concerns_the_operations_a_sender_can_trigger() -> None:
+    """Handlers of received messages are asked V8.2.2 as well, so its answers belong to this threat only."""
+    _, before = _raised([])
+    _, failed = _raised([_gap_row(_failure(), requirement="V8.2.2")])
+    _, checked = _raised([], answers=[_answer(requirement="V8.2.2")])
+    for threats, state, points in ((failed, MitigationState.GAP_IDENTIFIED, 2),
+                                   (checked, MitigationState.PARTIALLY_MITIGATED, 0)):
+        concerned, = (item for item in threats.values() if item.mitigation.evidence)
+        assert (concerned.template_id, concerned.mitigation.state) == ("receive-operation-permission", state)
+        assert _score(concerned) == _score(before[concerned.id]) + points
+
+
+def test_a_failure_whose_citation_is_lost_gives_no_points() -> None:
+    assembly, threats = _raised([_gap_row(_failure())])
+    _, before = _raised([])
+    raised, = (item for item in threats.values() if item.mitigation.evidence)
+    _, kept, gaps = resolve_citations(assembly, tuple(threats.values()),
+                                      lambda ev: ev.publication.job != "job_owasp_control_assessment")
+    found = next(item for item in kept if item.id == raised.id)
+    assert (found.priority, found.priority_factors) == (before[raised.id].priority, before[raised.id].priority_factors)
+    assert found.mitigation.state is MitigationState.NOT_FOUND_IN_EVIDENCE and not found.mitigation.evidence
+    assert found.control_assessments == before[raised.id].control_assessments
+    assert raised.id in {gap["scope_id"] for gap in gaps}
+
+
+def test_a_satisfied_control_is_shown_with_its_place_and_lowers_no_threat() -> None:
+    # The same function under a second component is one place, not two.
+    assembly, threats = _raised([], answers=[_answer(), _answer(component="component:b")])
+    _, before = _raised([])
+    assert {key: (item.priority, item.priority_factors) for key, item in threats.items()} == {
+        key: (item.priority, item.priority_factors) for key, item in before.items()}
+    shown, = (item for item in threats.values() if item.mitigation.evidence)
+    assert shown.template_id == "receive-resource-exhaustion"
+    row, = (item for item in shown.control_assessments if item.expected.requirement_id == "V15.2.2")
+    assert row.state is ControlAssessmentState.PARTIALLY_SUPPORTED
+    assert row.established.count("ASVS:5.0.0:V15.2.2 in dispatch at server/net.c:30") == 1
+    assert "Only for the named code, not for the threat" in row.established and "every other operation" in row.missing_fact
+    proof, = (item for item in shown.mitigation.evidence if item.rule == "owasp.reviewed_function")
+    assert proof.locator in {"/records/0/obligations/0/final_outcome", "/records/1/obligations/0/final_outcome"}
+    assert {item.ref for item in shown.mitigation.evidence} == set(row.evidence_refs)
+
+    docs = build_documents(Origin("run-threats", "attempt-1", "snap-1", dict(reference().sha256s)),
+                           assembly, tuple(threats.values()), (), [])
+    model = plain(docs.threat_model)
+    validate_documents(plain(docs.dfd), model, plain(docs.evidence), plain(docs.result))
+    assert "Only for the named code, not for the threat" in str(_stride_catalog_rows(
+        item for item in model["threats"] if item["id"] == shown.id))
+
+
+@pytest.mark.parametrize("answers", [
+    pytest.param([_answer(start=100, end=140)], id="another-function"),
+    pytest.param([_answer("server/other.c")], id="another-file"),
+    pytest.param([_answer(requirement="V16.5.3")], id="another-control"),
+    pytest.param([_answer(component="component:other")], id="another-component"),
+    pytest.param([_answer(outcome="not_applicable")], id="not-applicable"),
+    pytest.param([_answer(disposition="pending")], id="not-reviewed"),
+    pytest.param([_answer(review={"outcome": "not_satisfied"})], id="reviewer-disagrees"),
+    pytest.param([_answer(review={"gaps": ["a caller is not visible"]})], id="reviewer-names-a-gap"),
+    pytest.param([_answer(contradictory=[{"source_identity": "code"}])], id="contradicted"),
+    pytest.param([_answer(supporting=[])], id="nothing-cited"),
+    pytest.param([_answer(subject={"complete": False})], id="function-cut-off"),
+    pytest.param([_answer(), _answer(outcome="cannot_verify", disposition="pending")], id="second-question-open"),
+    pytest.param([_answer(), _answer(outcome="cannot_verify", component="component:b")], id="open-for-another-component"),
+    pytest.param([_answer(), _answer(outcome="not_satisfied", component="component:b")], id="failed-without-a-gap-row"),
+    pytest.param([_answer(outcome="cannot_verify", component="component:b"), _answer()], id="open-row-comes-first"),
+])
+def test_an_answer_that_is_open_or_about_other_code_is_not_shown(answers: Sequence[dict]) -> None:
+    facts = (_in_component(process("server", paths=_SERVER_FILES), "component:net"),
+             site(Interaction.NETWORK_RECEIVE, "server/net.c", 40), site(Interaction.RPC_HANDLE, "server/rpc.c", 12))
+    _, threats = _raised([], *facts, answers=answers)
+    assert not any(item.mitigation.evidence for item in threats.values())
+    _, matching = _raised([], *facts, answers=[_answer()])
+    assert any(item.mitigation.evidence for item in matching.values())
+
+
+def test_a_failure_wins_over_a_satisfied_answer() -> None:
+    _, same = _raised([_gap_row(_failure())], answers=[_answer(component="component:b")])
+    raised, = (item for item in same.values() if item.mitigation.evidence)
+    assert raised.mitigation.state is MitigationState.GAP_IDENTIFIED
+    assert not any(row.evidence_refs for row in raised.control_assessments)
+
+    assembly, beside = _raised([_gap_row(_failure())], answers=[_answer(start=80, end=95)])
+    both, = (item for item in beside.values() if item.mitigation.evidence)
+    assert both.mitigation.state is MitigationState.GAP_IDENTIFIED and both.priority_factors == raised.priority_factors
+    row, = (item for item in both.control_assessments if item.expected.requirement_id == "V15.2.2")
+    assert "server/net.c:80" in row.established and "server/net.c:30" in row.missing_fact
+    docs = build_documents(Origin("run-threats", "attempt-1", "snap-1", dict(reference().sha256s)),
+                           assembly, tuple(beside.values()), (), [])
+    validate_documents(plain(docs.dfd), plain(docs.threat_model), plain(docs.evidence), plain(docs.result))
+
+
+def test_satisfied_answers_never_push_a_failed_function_out_of_the_cited_evidence() -> None:
+    limits = replace(LIMITS, max_evidence_refs_per_element=3)
+    facts = (process("server", paths=_SERVER_FILES),
+             *(site(Interaction.NETWORK_RECEIVE, "server/net.c", line) for line in range(10, 400, 10)))
+    answers = [_answer(start=line, end=line + 5) for line in range(10, 390, 10)]
+    assembly, threats = _raised([_gap_row(_failure(start=390, end=395))], *facts, limits=limits, answers=answers)
+    assert all(len(flow.evidence) <= 3 for flow in assembly.flows)
+    raised, = (item for item in threats.values() if item.mitigation.state is MitigationState.GAP_IDENTIFIED)
+    assert any(row.evidence_refs for row in raised.control_assessments)
+
+
+def test_control_results_do_not_change_the_pieces_of_a_program() -> None:
+    limits = replace(LIMITS, max_evidence_refs_per_element=3)
+    facts = (process("server", paths=("server/net.c", "server/database.c")),
+             *(site(Interaction.NETWORK_RECEIVE, "server/net.c", line) for line in (10, 20, 30)),
+             *(site(Interaction.NETWORK_RECEIVE, "server/database.c", line) for line in range(10, 610, 10)))
+    rows = [_gap_row(*(_failure(start=line, end=line + 5) for line in (10, 20, 30)))]
+    pieces, cited = [], []
+    for found in ([], rows):
+        assembly, _ = _raised(found, *facts, limits=limits)
+        cited.append({item.locator.split(":")[0] for flow in assembly.flows for item in flow.evidence})
+        assembly = assign_pieces(assembly, reference(), limits)
+        pieces.append([(item.id, item.piece_ids) for item in (*assembly.elements, *assembly.flows)])
+    assert "server/database.c" in cited[0] and cited[1] == {"server/net.c"}
+    assert pieces[0] == pieces[1]
+
+
+_MANY = (_in_component(process("server", paths=_SERVER_FILES), "component:net"),
+         *(site(Interaction.NETWORK_RECEIVE, "server/net.c", line) for line in range(10, 610, 10)))
+
+
+@pytest.mark.parametrize("unrelated", [{"requirement": "V16.5.3"}, {"component": "component:other"}])
+@pytest.mark.parametrize("passed", [False, True])
+def test_unrelated_results_take_no_place_from_the_one_that_concerns_the_threat(unrelated: dict, passed: bool) -> None:
+    lines = range(10, 170, 10)
+    assert len(lines) == LIMITS.max_evidence_refs_per_element == 16
+    if passed:
+        answers = [*(_answer(start=line, end=line + 5, **unrelated) for line in lines), _answer(start=600, end=605)]
+        assembly, threats = _raised([], *_MANY, answers=answers)
+    else:
+        rows = [_gap_row(*(_failure(start=line, end=line + 5) for line in lines), number=2, **unrelated),
+                _gap_row(_failure(start=600, end=605))]
+        assembly, threats = _raised(rows, *_MANY)
+    _, before = _raised([], *_MANY)
+    concerned, = (item for item in threats.values() if item.mitigation.evidence)
+    assert concerned.template_id == "receive-resource-exhaustion"
+    assert _score(concerned) == _score(before[concerned.id]) + (0 if passed else 2)
+    row, = (item for item in concerned.control_assessments if item.expected.requirement_id == "V15.2.2")
+    assert "in dispatch at server/net.c:600" in (row.established if passed else row.missing_fact)
+    assert all(len(flow.evidence) <= 16 for flow in assembly.flows)
+
+
+def test_all_matching_failures_and_satisfied_places_are_counted() -> None:
+    limits = LIMITS.max_mitigation_refs_per_threat
+    failures = [_failure(start=line, end=line + 5) for line in range(10, 310, 10)]
+    assembly, threats = _raised([_gap_row(item, number=number) for number, item in enumerate(failures)], *_MANY)
+    raised, = (item for item in threats.values() if item.mitigation.state is MitigationState.GAP_IDENTIFIED)
+    factor, = (item for item in raised.priority_factors if item.factor is PriorityFactorKind.MITIGATION)
+    assert factor.reason.endswith("at server/net.c:10 and 29 more") and len(raised.mitigation.evidence) == limits // 2
+
+    answers = [_answer(start=line, end=line + 5) for line in range(10, 310, 10)]
+    assembly, threats = _raised([], *_MANY, answers=answers)
+    shown, = (item for item in threats.values() if item.mitigation.evidence)
+    row, = (item for item in shown.control_assessments if item.expected.requirement_id == "V15.2.2")
+    listed = row.established.count("in dispatch at ")
+    assert 0 < listed == limits // 2
+    # A report cuts the text after 512 characters: the scope and the count must be before the places.
+    cut = row.established[:200]
+    assert cut.startswith("Only for the named code, not for the threat: ")
+    assert f"{30 - listed} more satisfied places are not listed (reference limit)" in cut
+
+    _, threats = _raised([], *_MANY, answers=answers, limits=replace(LIMITS, max_mitigation_refs_per_threat=1))
+    row, = (item for item in threats[shown.id].control_assessments if item.expected.requirement_id == "V15.2.2")
+    assert row.state is ControlAssessmentState.CANNOT_VERIFY
+    assert row.missing_fact.startswith("30 satisfied places are not listed (reference limit). ")
+
+
+def test_the_record_limit_drops_satisfied_functions_first_and_names_lost_failures() -> None:
+    view = _result_view(*(_answer(start=line, end=line + 5) for line in range(10, 310, 10)))
+    path = "jobs/job_owasp_control_assessment/default/current/out/owasp_control_gaps/owasp-control-gaps.json"
+    view.add_artifact(EvidenceRecord(path, "owasp_control_gaps", "owasp-control-gaps.json",
+        IndexEvidenceView._normalize_owasp_control_gaps_payload({
+            "schema": "appsec-review/owasp-control-gap/1", "control_gaps": [
+                _gap_row(_failure(start=line, end=line + 5), number=line) for line in (400, 410, 420)]}),
+        Publication("job_owasp_control_assessment", "owasp_control_gaps", None, None, "a" * 64)))
+
+    def read(limit: int) -> tuple[int, str]:
+        result = extract_declarations(view, reference(), replace(LIMITS, max_declaration_records=limit))
+        reason, = (gap["reason"] for gap in result.gaps if gap["scope_id"] == "declarations.max_declaration_records")
+        return sum("failed_places" in fact.attributes for fact in result.facts), reason
+
+    kept, reason = read(10)
+    assert kept == 3 and "functions with a satisfied control" in reason and "verified control failures" not in reason
+    kept, reason = read(2)
+    assert kept < 3 and f"{3 - kept} verified control failures" in reason
