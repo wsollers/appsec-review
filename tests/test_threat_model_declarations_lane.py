@@ -497,7 +497,7 @@ def _claims(*results: dict) -> dict:
     return dict(fact.attributes)
 
 
-def test_a_component_asset_names_the_files_to_compile_that_only_its_project_lists() -> None:
+def test_a_component_asset_names_the_files_to_compile_that_only_its_project_names() -> None:
     def view(**components: str | None) -> FakeEvidenceView:
         found = FakeEvidenceView().add_owasp("component-classification", *(_owasp_record(
             "component-classification", f"cls-{key}", {"component_id": key, "classifications": ["session"]})
@@ -505,8 +505,8 @@ def test_a_component_asset_names_the_files_to_compile_that_only_its_project_list
         return found.add(*(record("job_target_catalog", "components", EntityKind.COMPONENT.value, f"ent:{key}",
                                   {"component_id": key, "manifest": manifest}) for key, manifest in components.items()))
 
-    def sources(found: FakeEvidenceView) -> dict[str, object]:
-        return {fact.attributes["component_id"]: fact.attributes.get("component_sources")
+    def sources(found: FakeEvidenceView, attribute: str = "component_sources") -> dict[str, object]:
+        return {fact.attributes["component_id"]: fact.attributes.get(attribute)
                 for fact in extract_declarations(found, REF, Limits()).facts
                 if fact.kind is FactKind.ASSET_HINT and fact.native_identity[0] == "owasp_component_asset"}
 
@@ -519,6 +519,7 @@ def test_a_component_asset_names_the_files_to_compile_that_only_its_project_list
         project("one/one.vcxproj", "one/a.cpp"),  # the same project, read for another configuration
         project("two/two.vcxproj", "two/only.h", "shared/log.cpp"), project(None, "four/a.cpp"))
     assert sources(shown) == {"one": ("one/a.cpp", "one/b.CPP"), "two": None, "three": None, "four": None}
+    assert set(sources(shown, "open_paths").values()) == {None}
     assert sources(view(one="one/one.vcxproj")) == {"one": None}
 
     # The catalog drops an entry whose case differs and one with a macro; the project's text still has them.
@@ -532,16 +533,35 @@ def test_a_component_asset_names_the_files_to_compile_that_only_its_project_list
             for name, items in listed.items()]}}]}
     read_view = view(one="one/one.vcxproj", two="two/two.vcxproj").add_build_project(*read_build_projects(document, record(
         "job_target_catalog", "catalog_documents", "build_target", "ent:documents")))
-    assert sources(read_view) == {"one": ("one/a.cpp",), "two": ("two/b.cpp",)}
+    assert sources(read_view) == {"one": ("one/a.cpp", "shared/zip.cpp"), "two": ("two/b.cpp",)}
+    assert sources(read_view, "open_paths") == {"one": ("shared/zip.cpp",), "two": None}
 
-    # An entry of another project that could not be followed may name the file; the project's own does not matter.
+    # A project has the files it names. An entry of another one that could not be followed may name them too.
     open_view = view(one="one/one.vcxproj", two="two/two.vcxproj").add_build_project(
         project("one/one.vcxproj", "one/a.cpp", "one/Log.cpp", open_names=("one/*",)),
         project("two/two.vcxproj", "two/b.cpp", "two/deep/c.cpp", open_names=("log.cpp",)),
         project("three/three.vcxproj", open_names=("two/deep/*",)))
-    assert sources(open_view) == {"one": ("one/a.cpp",), "two": ("two/b.cpp",)}
+    named = {"one": ("one/Log.cpp", "one/a.cpp"), "two": ("two/b.cpp", "two/deep/c.cpp")}
+    assert sources(open_view) == named
+    assert sources(open_view, "open_paths") == {"one": ("one/Log.cpp",), "two": ("two/deep/c.cpp",)}
     open_view.add_build_project(project("four/four.vcxproj", open_names=("*",)))
-    assert sources(open_view) == {"one": None, "two": None}
+    assert sources(open_view) == sources(open_view, "open_paths") == named
+
+
+def test_an_asset_in_a_file_another_project_may_have_too_says_so() -> None:
+    def open_paths(*open_names: str) -> object:
+        view = FakeEvidenceView().add(record("job_target_catalog", "declaration_symbols", "symbol", "sym:1", {
+            "symbol": "UserPiiRepository", "component_id": "one"}, at=span("one/a.cpp", 3)))
+        view.add(record("job_target_catalog", "components", EntityKind.COMPONENT.value, "ent:one", {
+            "component_id": "one", "manifest": "one/one.vcxproj"}))
+        view.add_build_project(*(BuildProject("unit-a", path, path, files, record(
+            "job_target_catalog", "catalog_documents", "build_target", f"ent:{path}"), open_names=names)
+            for path, files, names in (("one/one.vcxproj", ("one/a.cpp",), ("one/*",)), ("two/two.vcxproj", (), open_names))))
+        (fact,) = [item for item in extract_declarations(view, REF, Limits()).facts if item.kind is FactKind.ASSET_HINT]
+        return fact.attributes.get("open_paths")
+
+    assert open_paths("a.cpp") == ("one/a.cpp",)
+    assert open_paths() is open_paths("b.cpp") is None
 
 
 def test_a_component_nobody_assessed_is_not_said_to_satisfy_its_controls() -> None:

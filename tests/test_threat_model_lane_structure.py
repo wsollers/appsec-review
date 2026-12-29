@@ -549,6 +549,23 @@ def test_a_file_another_project_may_name_is_not_said_to_be_the_servers_alone(cli
     assert ("server/main.cpp" in found) is (names == ("*",)), "a file no open entry fits stays the server's"
 
 
+@pytest.mark.parametrize("entry, reference, captured, expected", [
+    ("main.cpp", "", False, None), ("$(X)net.cpp", "", False, True), ("main.cpp", "$(X)net.cpp", False, True),
+    ("$(X)net.cpp", "", True, None),
+], ids=["closed", "open", "open-library", "captured"])
+def test_a_program_known_only_by_an_open_project_list_says_it_may_have_more_files(
+        entry: str, reference: str, captured: bool, expected: bool | None) -> None:
+    library = _items(reference or "engine.cpp").replace("Application", "StaticLibrary")
+    client = _items("main.cpp", entry).replace(
+        "</Project>", r'<ItemGroup><ProjectReference Include="..\engine\engine.vcxproj" /></ItemGroup></Project>')
+    described = _described({"Client": (client, ("client/main.cpp",)), "engine": (library, ("engine/e.cpp",))})
+    view = described if captured else FakeEvidenceView().add(
+        _artifact("out/Client.exe", unit="script_build")).add_build_project(*described.build_projects())
+    (program,) = [fact for fact in _facts(structure(view, Limits()), FactKind.PROCESS) if fact.name == "Client"]
+    assert program.attributes["source_paths"] == ("client/main.cpp",)
+    assert program.attributes.get("project_list_open") is expected
+
+
 _NET_SETTINGS = '<Project><ItemGroup><ClCompile Include="..\\Net\\net.cpp" /></ItemGroup></Project>'
 
 

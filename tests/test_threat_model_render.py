@@ -5,6 +5,8 @@ import json
 import re
 from typing import Any
 
+import pytest
+
 from appsec_review.interchange import GapCode, producer_gap
 from appsec_review.threat_model import contract
 from appsec_review.threat_model.contract import (
@@ -507,6 +509,19 @@ def _enriched_model():
     })
     _ = ext_id
     return dfd, tm_rich, result
+
+
+@pytest.mark.parametrize("why, said", [
+    (None, None), ("build_records_unsettled", "build records do not settle every place"),
+    ("project_file_list_open", "the file list of a project could not be read in full")])
+def test_an_asset_says_why_its_holders_may_be_incomplete(why: str | None, said: str | None) -> None:
+    dfd, tm, result = _enriched_model()
+    tm["assets"][0]["holders_incomplete"] = why
+    shown = render_markdown(dfd, tm, result)
+    assert ("possibly incomplete" in shown) is (said is not None)
+    if said is not None:
+        assert any(f"possibly incomplete: {said}" in cell for row in _rows(_section(shown, "Assets and security properties"))
+                   for cell in row)
 
 
 def test_upgraded_markdown_renders_roles_assumptions_assets_pieces_and_stride_catalog() -> None:

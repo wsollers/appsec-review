@@ -394,6 +394,18 @@ def test_a_local_script_of_another_component_language_or_build_does_not_rise() -
     assert _origins(_ranked(built_api, view, script("tools/pack.py", "shop")), "tools") == seen
 
 
+def test_a_program_whose_project_list_is_open_is_unknown_not_local() -> None:
+    kind = PriorityFactorKind.INPUT_ORIGIN
+    closed, open_ = _tool(Interaction.PROCESS_SPAWN), _tool(Interaction.PROCESS_SPAWN, project_list_open=True)
+    assert closed.keys() == open_.keys() != set()
+    assert {_factors(item)[kind] for item in closed.values()} == {(1, "takes local input only")}
+    for item in open_.values():
+        points, why = _factors(item)[kind]
+        assert points == 2 and why.startswith("unknown: ") and "could be followed" in why
+    received = _tool(Interaction.NETWORK_RECEIVE, project_list_open=True)
+    assert 5 in {_factors(item)[kind][0] for item in received.values()}, "what is seen still counts"
+
+
 def test_programs_with_an_unknown_build_state_are_a_named_gap() -> None:
     def gaps(*facts: Fact) -> list[str]:
         return [item["reason"] for item in built(*facts).gaps if item["scope_id"] == BUILD_STATE_SCOPE]

@@ -14,10 +14,10 @@ from typing import Any, Callable, Mapping, Sequence, TypeVar
 
 from appsec_review.threat_model.assemble import Assembly
 from appsec_review.threat_model.contract import (
-    OPTIONAL_THREAT_FIELDS,
+    OPTIONAL_ASSET_FIELDS, OPTIONAL_THREAT_FIELDS,
     Actor, Asset, AssetKind, AssetSensitivity, Assumption, AssumptionCategory, AssumptionState, Basis, Boundary,
     BoundaryKind, ControlAssessment, ControlAssessmentState, Element, ElementKind, EntryPoint, EvidenceRef,
-    ExpectedControl, Fact, FactKind, Flow, InputLedgerRow, InputState,
+    ExpectedControl, Fact, FactKind, Flow, HoldersIncomplete, InputLedgerRow, InputState,
     Interaction, LaneResult, Mitigation, MitigationState, NameBasis, Origin, PieceKind, PriorityFactor,
     PriorityFactorKind, Publication, Role, RoleKind,
     SecurityProperty, Stride, SystemPiece, Threat, ThreatPriority, ThreatState, TrustLevel, Unknown, UnknownKind,
@@ -142,11 +142,13 @@ def actor_from_plain(value: Any) -> Actor:
 
 
 def asset_from_plain(value: Any) -> Asset:
-    record = _object(value, Asset)
+    record = _object(value, Asset, OPTIONAL_ASSET_FIELDS)
+    incomplete = record.get("holders_incomplete")
     return Asset(
         record["id"], record["name"], _texts(record["held_by"], "held_by"), Basis(record["basis"]),
         _evidence(record["evidence"]), AssetKind(record["asset_kind"]), AssetSensitivity(record["sensitivity"]),
         _each(record["cia_concerns"], "cia_concerns", SecurityProperty),
+        None if incomplete is None else HoldersIncomplete(incomplete),
     )
 
 

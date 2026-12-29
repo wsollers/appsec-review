@@ -216,6 +216,7 @@ class _Thing:
     unit_sources: set[str] = field(default_factory=set)
     foreign_sources: frozenset[str] = frozenset()  # listed only by the projects of other programs
     project_listed: bool = False  # ``sources`` is what its own project lists, not all it contains
+    list_open: bool = False  # that project, or one it refers to, may have further files
     built: bool = False
     referenced: bool = False  # a library project no built product shows: only its files are known
     sourceless: bool = False  # nothing ties it to source files, not even its build
@@ -732,6 +733,8 @@ def _project_sources(projects: _Projects, things: Mapping[_Key, _Thing],
     in_programs -= could_name(projects.unclear_names, in_programs)
     in_programs -= projects.possible_files(set(projects.by_name) - programs, in_programs)
     for key, name in matched.items():
+        if things[key].project_listed or not things[key].sources:
+            things[key].list_open = any(projects.by_name[item].open_names for item in projects.reached(name))
         if things[key].project_listed and not projects.by_name[name].cut:
             things[key].foreign_sources = in_programs - projects.possible_files(projects.reached(name), in_programs)
     return matched, contested
@@ -1130,6 +1133,8 @@ def _fact(thing: _Thing, roots: Mapping[str, str], components: Mapping[str, list
     }
     if thing.test_only:
         attributes["test_only"] = True
+    if thing.list_open and not thing.unit_sources:  # a captured build shows every file its programs can have
+        attributes["project_list_open"] = True
     if thing.symbol_sources:
         attributes["symbol_source_paths"] = tuple(sorted(thing.symbol_sources))
     if thing.aliases:

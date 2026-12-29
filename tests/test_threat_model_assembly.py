@@ -15,13 +15,13 @@ import pytest
 
 from appsec_review.interchange import GapCode
 from appsec_review.threat_model.assemble import (
-    NOT_COMPILED_SCOPE, PARTLY_HELD_SCOPE, PARTLY_SETTLED_SCOPE, SHARED_BUILD_SCOPE, UNOWNED_SCOPE, UNSETTLED_SCOPE, Assembly,
-    assemble, evidence_files,
+    NOT_COMPILED_SCOPE, OPEN_LIST_HELD_SCOPE, PARTLY_HELD_SCOPE, PARTLY_SETTLED_SCOPE, SHARED_BUILD_SCOPE, UNOWNED_SCOPE,
+    UNSETTLED_SCOPE, Assembly, assemble, evidence_files,
 )
 from appsec_review.threat_model.contract import (
     AssetKind, AssetSensitivity, AssumptionCategory, AssumptionState, Basis, BoundaryKind, ElementKind, EntryPoint, Fact,
-    FactKind, Interaction, LaneResult, Limits, NameBasis, RoleKind, SecurityProperty, TrustLevel, UnknownKind, canonical, cite,
-    element_id,
+    FactKind, HoldersIncomplete, Interaction, LaneResult, Limits, NameBasis, RoleKind, SecurityProperty, TrustLevel,
+    UnknownKind, canonical, cite, element_id,
 )
 from appsec_review.threat_model.reference import Reference, load_reference
 from appsec_review.threat_model.lanes.declarations import extract_declarations
@@ -925,6 +925,54 @@ def test_merged_assets_keep_the_doubt_of_each_of_them() -> None:
             said = " ".join(item["reason"] for item in assembly.gaps)
             assert sum(item.name == "key" for item in assembly.assets) == 1
             assert "1 of 1 assets have a holder" in said if held else "For 1 of them the builds' records" in said
+
+
+def test_an_open_project_list_keeps_the_known_holder_and_says_others_may_hold_the_asset() -> None:
+    def asset(name: str, *open_paths: str, **attributes: Any) -> Fact:
+        return hint_fact(FactKind.ASSET_HINT, name, **attributes, **({"open_paths": open_paths} if open_paths else {}))
+
+    def recorded(contained: tuple[str, ...], excluded: tuple[str, ...], unknown: tuple[str, ...] = ()) -> tuple[Any, ...]:
+        return ({"path": SHARED, "contained": contained, "excluded": excluded,
+                 "unknown": {scope: UNREADABLE for scope in unknown}, "proven": ()},)
+
+    main, listed = "client/main.cpp", {"component_id": "component:c", "component_sources": ("client/main.cpp",)}
+    client, server = _two_builds()
+    assembly = built(client, server,
+                     asset("component", **listed), asset("component, open", main, **listed),
+                     asset("file", path=main), asset("file, open", main, path=main),
+                     asset("nobody, open", "never/compiled.cpp", path="never/compiled.cpp"),
+                     # The builds recorded these places, so what a project's text leaves open does not matter.
+                     asset("recorded", SHARED, path=SHARED, build_presence=recorded(("scope-c",), ("scope-s",))),
+                     asset("unsettled", SHARED, path=SHARED, build_presence=recorded(("scope-c",), (), ("scope-s",))))
+    marks = {item.name: (item.held_by, item.holders_incomplete and item.holders_incomplete.value) for item in assembly.assets}
+    held = (pid(client),)
+    assert marks == {
+        "component": (held, None), "component, open": (held, "project_file_list_open"),
+        "file": (held, None), "file, open": (held, "project_file_list_open"), "nobody, open": ((), None),
+        "recorded": (held, None), "unsettled": (held, "build_records_unsettled")}
+    gaps = {item["scope_id"]: item["reason"] for item in assembly.gaps}
+    assert gaps[OPEN_LIST_HELD_SCOPE].startswith("2 of 7 assets") and gaps[PARTLY_HELD_SCOPE].startswith("1 of 7 assets")
+    assert OPEN_LIST_HELD_SCOPE not in {item["scope_id"] for item in built(client, server, asset("file", path=main)).gaps}
+
+
+@pytest.mark.parametrize("order", ((1, 2), (2, 1)))
+def test_merged_assets_keep_that_a_project_list_is_open(order: tuple[int, int]) -> None:
+    found = [replace(hint_fact(FactKind.ASSET_HINT, f"key-{number}", path="client/main.cpp", **extra), name="key")
+             for number, extra in zip(order, ({}, {"open_paths": ("client/main.cpp",)}))]
+    (merged,) = built(*_two_builds(), *found).assets
+    assert merged.held_by and merged.holders_incomplete is HoldersIncomplete.PROJECT_FILE_LIST_OPEN
+
+
+def test_no_program_alone_has_a_servers_handlers_while_another_may_have_files_nobody_listed() -> None:
+    client, server = _two_builds()
+    tool = process("tool", unit="u-tool", paths=("tool/main.cpp",), roots=())
+    sites = (_handler(20, contained=("scope-c",)), _handler(10, contained=("scope-s",)),
+             _handler(70, contained=("scope-c",), sender="server_only"))
+
+    def doubted(*programs: Fact) -> bool:
+        return any("declared for a logged-in user" in item.statement for item in built(*programs, *sites).unknowns)
+    assert doubted(client, server, tool)
+    assert not doubted(client, server, replace(tool, attributes={**tool.attributes, "project_list_open": True}))
 
 
 def test_the_asset_limit_leaves_out_generic_application_data_first_and_says_so() -> None:

@@ -173,6 +173,13 @@
         "priority_4_background"
       ]
     },
+    "HoldersIncomplete": {
+      "description": "contract.HoldersIncomplete (closed vocabulary).",
+      "enum": [
+        "build_records_unsettled",
+        "project_file_list_open"
+      ]
+    },
     "PriorityFactorKind": {
       "description": "contract.PriorityFactorKind (closed vocabulary).",
       "enum": [
@@ -639,6 +646,10 @@
           },
           "minItems": 1,
           "uniqueItems": true
+        },
+        "holders_incomplete": {
+          "description": "Why further elements may hold the asset; null or absent when nothing shows that.",
+          "oneOf": [{"$ref": "#/$defs/HoldersIncomplete"}, {"type": "null"}]
         }
       }
     },

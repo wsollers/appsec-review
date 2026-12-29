@@ -286,6 +286,7 @@ class _InputOrigins:
 
     "Local input only" is said only of a program whose extent is known, which its build unit states. Code
     without one is grouped by folder, so the code that receives its input may stand in another folder group.
+    A program known only by a project whose entries could not all be followed may have further files too.
     """
 
     def __init__(self, assembly: Assembly, reference: Reference) -> None:
@@ -306,6 +307,7 @@ class _InputOrigins:
                          if boundary.kind is BoundaryKind.DEPLOYMENT_EXPOSURE
                          for item in boundary.inside if item in self._program}
         self._loose = {self._program[item.id] for item in processes if item.attributes.get("build_unit_id") is None}
+        self._list_open = {self._program[item.id] for item in processes if item.attributes.get("project_list_open")}
         self._neighbour = self._receiving_neighbours(processes)
         self._flows: dict[str, list[Flow]] = defaultdict(list)
         for flow in assembly.flows:
@@ -368,6 +370,9 @@ class _InputOrigins:
         if neighbours := [self._neighbour[program] for program in programs if program in self._neighbour]:
             return 2, (f"unknown: no build says which program this code belongs to, and {neighbours[0]}, in the same "
                        "component and language, receives or may receive input from another machine or another user")
+        if any(program in self._list_open for program in programs):
+            return 2, ("unknown: only local input is seen in the files its project names, but not every entry of that "
+                       "project could be followed, so it may have code that receives other input")
         if any(program in self._loose for program in programs):
             return 1, "only local input is seen in this code; no build says which program it belongs to"
         return 1, "takes local input only"

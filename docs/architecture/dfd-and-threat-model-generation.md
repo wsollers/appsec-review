@@ -526,7 +526,7 @@ How elements are established:
 
 ### 6.3 Threat model
 
-- `assets[]`: `{id, name, held_by[], basis, evidence[]}`. Deterministic assets are limited to what
+- `assets[]`: `{id, name, held_by[], holders_incomplete, basis, evidence[]}`. Deterministic assets are limited to what
   evidence names: credentials and key material where a secrets observation or a `data:*` tag
   exists, the store behind a data-store element. Sensitivity is never assigned; it is an
   `unknown` of kind `asset_sensitivity_unknown`.
@@ -535,23 +535,28 @@ How elements are established:
   sites, section 6.2), and for places no build recorded a program that lists the asset's file or the
   other half of its module, or the only program its build, source root or component can mean. An asset
   known only by its component is held by every program whose captured build compiled a file that only
-  that component's project file lists. Headers and files that several projects list prove nothing here,
+  that component's project file names. Headers and files that several projects name prove nothing here,
   because other components have them too. A project entry that names a known file in another case is that
   file. An entry that cannot be followed (a macro, an item list, a wildcard with exclusions, a shared
-  items file whose text is not at hand, damaged text) is kept as a pattern, and no file it could name
-  is said to be another project's alone; an entry that could name anything blocks every file. Imported
+  items file whose text is not at hand, damaged text) is kept as a pattern. A project that names a file
+  has it, whatever such an entry of another project may mean, so the known holders stay. The entry only
+  takes away the claim that nobody else has the file, and one that could name anything does so for every
+  file: `holders_incomplete` is then `project_file_list_open`. Imported
   `.props` and `.targets` files are read too, with the nearest `Directory.Build.props` and
   `Directory.Build.targets`; one that is imported but not in the reviewed source could name anything,
   unless its import asks whether that file exists. Imports of the installed build tools, such as
-  `$(VCTargetsPath)`, add no project sources and are skipped. The rule for
-  source files that only one project lists is the same. When the run has no `build-targets.json`, the
+  `$(VCTargetsPath)`, add no project sources and are skipped. A source file that such an entry could
+  name is likewise not ruled out for the program of that project. When the run has no `build-targets.json`, the
   project text is missing and such entries are not seen. An asset of code that two programs compiled is held by both
   and counts for both. Otherwise `held_by` is empty, the asset raises no threat's priority, and a
   `location_unresolved` gap (`assembly.assets_without_holder`) counts such assets by reason: no
   captured build compiled the place, the builds' records leave it open, only a component is known, no
   file is named, only files that are not program source, or source files no program is shown to have.
   When another program may have one of the places too, the asset keeps its known holders and
-  `assembly.assets_with_partly_settled_holders` counts it. Holders come from every place of the
+  `assembly.assets_with_partly_settled_holders` counts it; `holders_incomplete` is then
+  `build_records_unsettled`. `assembly.assets_with_open_project_lists` counts those marked
+  `project_file_list_open`. `null` means that nothing shows further holders; documents from before the
+  field do not have it. Holders come from every place of the
   asset, also those beyond the `max_evidence_refs_per_element` that `evidence[]` cites.
   A `generic-api-key` hit is an asset only when its value is literal: a hit whose own retained scanner
   result shows a name without quotes in program source (an identifier, enum constant or macro) is not.
@@ -599,6 +604,10 @@ How elements are established:
   receive, remote input, the input is unknown (2 points) and the reason names that group. Groups of
   another component or another language change nothing, so a folder of local scripts stays local. Without
   such a neighbour the factor gives 1 point and says that no build shows which program the code belongs to.
+  A program known only by a project file with entries that could not be followed (`project_list_open`)
+  may have further files too: without remote input its origin is unknown (2 points). For the same reason
+  no declared sender is doubted while another program has such a list, because that needs handlers that
+  one program alone contains.
 
   The control assessment sets a threat's mitigation only to `partially_mitigated`,
   `not_found_in_evidence` or `not_examined`, so the two `mitigation` rows change no priority today. They

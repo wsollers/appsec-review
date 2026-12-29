@@ -258,6 +258,12 @@ def test_render_otm_referential_integrity_lossless_extension_and_canonical_round
         for tlink in df["threats"]:
             assert tlink["threat"] in threat_ids
 
+    # The remark that further programs may hold an asset is there only when the model has it
+    def remark(**extra: str) -> object:
+        marked = {**tm, "assets": [{**tm["assets"][0], **extra}]}
+        return render_otm(dfd, marked, res, Limits())[0]["assets"][0]["attributes"].get("holders_incomplete")
+    assert remark() is None and remark(holders_incomplete="project_file_list_open") == "project_file_list_open"
+
     # Assets and threats carry integer risk ratings
     for asset in otm_doc["assets"]:
         for key in ("confidentiality", "integrity", "availability"):

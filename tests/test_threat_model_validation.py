@@ -10,9 +10,9 @@ import pytest
 from appsec_review.interchange import GapCode
 from appsec_review.threat_model.assemble import Assembly
 from appsec_review.threat_model.contract import (
-    Basis, ElementKind, EvidenceRef, Fact, FactKind, Interaction, Threat, UnknownKind, canonical, cite,
+    Basis, ElementKind, EvidenceRef, Fact, FactKind, HoldersIncomplete, Interaction, Threat, UnknownKind, canonical, cite,
 )
-from appsec_review.threat_model.codec import threats_from_plain
+from appsec_review.threat_model.codec import asset_from_plain, threats_from_plain
 from appsec_review.threat_model.documents import build_documents
 from appsec_review.threat_model.threats import enumerate_threats
 from appsec_review.threat_model.validate import resolve_citations, validate_documents
@@ -158,6 +158,20 @@ def _published() -> list[dict[str, Any]]:
 
 def test_valid_documents_pass() -> None:
     validate_documents(*_published())
+
+
+def test_assets_from_before_the_mark_of_incomplete_holders_are_still_read() -> None:
+    dfd, threat_model, *others = _published()
+    assert threat_model["assets"] and all("holders_incomplete" in asset for asset in threat_model["assets"])
+    marked = {**threat_model["assets"][0], "held_by": threat_model["assets"][0]["held_by"] or [dfd["elements"][0]["id"]],
+              "holders_incomplete": "project_file_list_open"}
+    assert asset_from_plain(marked).holders_incomplete is HoldersIncomplete.PROJECT_FILE_LIST_OPEN
+    with pytest.raises(ValueError, match="only an asset with holders"):
+        asset_from_plain({**marked, "held_by": []})
+    for asset in threat_model["assets"]:
+        del asset["holders_incomplete"]
+    validate_documents(dfd, threat_model, *others)
+    assert all(asset_from_plain(asset).holders_incomplete is None for asset in threat_model["assets"])
 
 
 def test_documents_from_before_the_priority_factors_are_still_read() -> None:

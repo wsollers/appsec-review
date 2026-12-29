@@ -441,6 +441,14 @@ def _cell(value: Any) -> str:
     return sanitize_label(raw) if raw else "-"
 
 
+def _holders(asset: Mapping[str, Any]) -> list[str]:
+    """The ids of the elements that hold the asset, and a remark when further ones may."""
+    remark = {"build_records_unsettled": "possibly incomplete: build records do not settle every place",
+              "project_file_list_open": "possibly incomplete: the file list of a project could not be read in full",
+              }.get(_text(asset.get("holders_incomplete")))
+    return [*sorted(_text(h) for h in (asset.get("held_by") or ()) if _text(h)), *([remark] if remark else ())]
+
+
 def _locator(record: Mapping[str, Any]) -> str:
     """The first citation's source location: path and range, without the file digest."""
     for reference in record.get("evidence") or ():
@@ -713,7 +721,7 @@ def render_markdown(dfd: Mapping[str, Any], threat_model: Mapping[str, Any], res
             item.get("asset_kind"),
             item.get("sensitivity"),
             sorted(_text(p) for p in (item.get("cia_concerns") or ()) if _text(p)),
-            sorted(_text(h) for h in (item.get("held_by") or ()) if _text(h)),
+            _holders(item),
             item.get("basis"),
             _locator(item),
         ] for item in assets),
@@ -922,7 +930,7 @@ def render_piece_markdown(
             ([
                 item.get("id"), item.get("name"), item.get("asset_kind"), item.get("sensitivity"),
                 sorted(_text(p) for p in (item.get("cia_concerns") or ()) if _text(p)),
-                sorted(_text(h) for h in (item.get("held_by") or ()) if _text(h)),
+                _holders(item),
                 item.get("basis"),
             ] for item in p_assets),
         )
