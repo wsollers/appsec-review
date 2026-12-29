@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import threading
 import time
 from types import MappingProxyType, SimpleNamespace
 
@@ -70,7 +71,6 @@ class Recording:
 
 @pytest.fixture(scope="session")
 def _prepared_template(tmp_path_factory):
-    import threading
     from appsec_review.guidance.coverage import crosswalk_tags
     from appsec_review.jobs.job_inference_security_review.job import (
         EVIDENCE_RULES, JOB_ID, _artifact, _membership, _taxonomy,
@@ -292,6 +292,8 @@ def prepared(tmp_path: Path, monkeypatch, _prepared_template):
             _names=_prepared_template.names,
             _locations=_prepared_template.locations,
             _lock=_prepared_template.cache_lock,
+            _abort_event=threading.Event(),
+            _attempted_package_ids=set(),
         )
 
     def work(lane: str, lead_key: str):
