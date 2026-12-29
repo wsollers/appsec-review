@@ -51,27 +51,6 @@ private predicate open(Call call) {
 /** A call that the compiler evaluates, never the program: `static_assert`, `requires`, `noexcept`. */
 private predicate compileTimeCall(Call call) { unexplained(call) and not Program::lost(call) }
 
-/** The name of a type with a size that the program computes. A name that `typedef` gives to it isn't followed. */
-private predicate computedSize(Type t) {
-  t.(ArrayType).isVla() or
-  computedSize(t.(DerivedType).getBaseType()) or
-  computedSize(t.(TypeofType).getBaseType()) or
-  computedSize(t.(Decltype).getBaseType())
-}
-
-/** `sizeof(int[count()])` or `(int(*)[count()])p`. The database only has the type here, without the call of `count`. */
-private predicate sizeNotRecorded(Expr e) {
-  not e.isFromUninstantiatedTemplate(_) and
-  not CompileTime::neverRuns(e) and
-  (
-    computedSize(e.(SizeofTypeOperator).getTypeOperand())
-    or
-    computedSize(e.(BuiltInVarArg).getType())
-    or
-    computedSize(e.getType()) and exists(Cast c | c = e and not c.isImplicit())
-  )
-}
-
 query predicate gaps(string kind, string path, int line, string detail) {
   exists(Compilation c, File f | f = c.getAFileCompiled() and not c.normalTermination() |
     kind = "compilation_failed" and path = Program::path(f) and line = 0 and detail = ""
@@ -86,7 +65,7 @@ query predicate gaps(string kind, string path, int line, string detail) {
   )
   or
   exists(Expr e |
-    sizeNotRecorded(e) and
+    Damage::sizeNotRecorded(e) and
     kind = "size_not_recorded" and
     path = Program::path(e.getFile()) and
     line = e.getLocation().getStartLine() and

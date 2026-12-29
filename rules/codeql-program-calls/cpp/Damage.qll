@@ -7,7 +7,29 @@ module Damage {
   /** The extractor stops after this many errors in one file. */
   private int errorLimit() { result = 1000 }
 
-  private predicate anyError() { exists(Diagnostic d | Program::isError(d)) }
+  /** The name of a type with a size that the program computes. A name that `typedef` gives to it isn't followed. */
+  private predicate computedSize(Type t) {
+    t.(ArrayType).isVla() or
+    computedSize(t.(DerivedType).getBaseType()) or
+    computedSize(t.(TypeofType).getBaseType()) or
+    computedSize(t.(Decltype).getBaseType())
+  }
+
+  /** `sizeof(int[count()])` or `(int(*)[count()])p`. The database only has the type here, without the call of `count`. */
+  predicate sizeNotRecorded(Expr e) {
+    not e.isFromUninstantiatedTemplate(_) and
+    not CompileTime::neverRuns(e) and
+    (
+      computedSize(e.(SizeofTypeOperator).getTypeOperand())
+      or
+      computedSize(e.(BuiltInVarArg).getType())
+      or
+      computedSize(e.getType()) and exists(Cast c | c = e and not c.isImplicit())
+    )
+  }
+
+  /** The database doesn't have all code. */
+  private predicate anyError() { exists(Diagnostic d | Program::isError(d)) or sizeNotRecorded(_) }
 
   private predicate placed(Diagnostic d) { Program::isError(d) and Program::path(d.getFile()) != "" }
 
@@ -602,9 +624,22 @@ module Damage {
     )
   }
 
+  /** An error of this compilation can have cost code of any file that it compiled, also if the error is in a header. */
+  private predicate failedWith(File f) {
+    exists(Compilation c | f = c.getAFileCompiled() |
+      not located(c) or exists(Diagnostic d | Program::isError(d) and d.getCompilation() = c)
+    )
+  }
+
   /** Code is missing in this file, or can be. */
   predicate hasLostCode(string path) {
     Program::hasErrors(path)
+    or
+    exists(File f | path = Program::path(f) |
+      failedWith(f) or
+      placeWithoutRegion(_, f, _) or
+      f = any(Expr e | sizeNotRecorded(e)).getFile()
+    )
     or
     exists(Region r, File f | faultyPlace(_, r, _, _) or droppedBranch(_, r) |
       r.lines(f, _, _, _) and path = Program::path(f)
