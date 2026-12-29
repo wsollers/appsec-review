@@ -15,7 +15,8 @@ from itertools import groupby
 import re
 from typing import NamedTuple
 
-from .outside import WORD, is_clear, source_text, without_comments
+from .macros import KEYWORD, Shared, read_shared
+from .outside import WORD, as_utf8, is_clear, source_text, without_comments
 
 Row = Mapping[str, str]
 Place = tuple[str, int]                 # a file and a line in it
@@ -25,18 +26,14 @@ Type = tuple[str, str, str]             # a class that a name gives, the class w
 RESULT_SETS = ("damage", "place_classes", "named_types", "class_parts", "class_functions", "result_types", "parameter_types",
                "template_heads", "default_calls", "command_macros", "namespaces")
 _DIRECTIVE = re.compile(rb"\s*(?:#|%:)\s*(\w*)")
-_DEFINE = re.compile(rb"^[ \t]*(?:#|%:)[ \t]*define[ \t]+([\w$\x80-\xff]+)([^\n]*)", re.MULTILINE)
+_NOT_IN_A_HEAD = re.compile(rb"[=;]")
 _PASTE = re.compile(rb"##|%:%:")
 _PRAGMA = re.compile(rb"\b(?:__pragma|_Pragma)\s*(?=\()")
 _NUMBERS = {"__LINE__", "__COUNTER__"}
-_SPLICE = re.compile(rb"\\[ \t]*\n")
 _IDENTIFIER = re.compile(r"~?((?:[^\W\d]|[$\x80-\U0010ffff])[\w$\x80-\U0010ffff]*)$")
 _ARGUMENTS = re.compile(r"[<>]")
 _BRACKET_OR_SCOPE = re.compile(r"::|[<>()\[\]]")
 _SPACE = "namespace "
-_ALIAS = re.compile(rb"\bnamespace\s+([\w$\x80-\xff]+)\s*=\s*([\w$:\s\x80-\xff]+)")
-# In a code page of East Asia, a backslash can be the second half of a letter. It doesn't join two lines or end a literal then.
-_HALF_A_LETTER = re.compile(rb"[\x80-\xff]\\[\s\"'\\]")
 _SUFFIX = re.compile(rb'""([\w$\x80-\xff]+)')
 _NUMBER = re.compile(rb"\b\d[\w.'\x80-\xff]*")
 _PIECE = re.compile(rb"[\w$\x80-\xff]+")
@@ -73,18 +70,6 @@ class Region(NamedTuple):
     first: int
     column: int
     last: int                           # 0: the database doesn't know it
-
-
-def _shared_text(data: bytes) -> bytes | None:
-    """The text of a file in an unknown code page, if its macros and its names for namespaces don't have letters of it.
-
-    Lost code in other files can only use these, so no other name in this file matters for it.
-    """
-    if _HALF_A_LETTER.search(data) or (text := source_text(data, linked=True)) is None:
-        return None
-    structure = without_comments(_SPLICE.sub(b" ", text))[1]
-    shared = (*_DEFINE.findall(structure), *_ALIAS.findall(structure))
-    return text if all(part.isascii() for parts in shared for part in parts) else None
 
 
 @dataclass(slots=True)
@@ -131,6 +116,8 @@ class Damage:
     everywhere: set[str] = field(default_factory=set)           # the names that code can use without the namespace
     unnamed: dict[str, Place] = field(default_factory=dict)     # keys of functions that it can call without their name
     overrides: set[Place] = field(default_factory=set)          # the classes that may have lost a base or an override
+    unread: dict[str, str] = field(default_factory=dict)        # the files that can define a macro that nobody knows, and why.
+    #                                                             Lost code can use it, so it can call anything
 
     def names(self, name: str, virtual: bool) -> bool:
         """Whether lost code that has the last part of ``name`` can mean this function. A virtual one runs for its base too."""
@@ -234,15 +221,21 @@ class _Assessment:
 
     # Source text
 
-    def _text(self, path: str) -> tuple[list[bytes], list[bytes]]:
-        """The lines of a file without comments, and the same without literals."""
+    def _text(self, path: str) -> tuple[list[bytes], list[bytes], list[bytes]]:
+        """The lines of a file without comments, the same without literals, and as they are in the file."""
         texts = set(self.source.texts(path))
         if len(texts) != 1:
             raise _Unclear(f"the text of {path} is {'not known' if not texts else 'ambiguous'}")
-        if (text := source_text(texts.pop())) is None or not is_clear(text):
+        data = texts.pop()
+        if (text := source_text(data)) is None or not is_clear(text):
             raise _Unclear(f"nobody can tell where the text of {path} has names, comments and literals")
         code, structure = without_comments(text)
-        return code.split(b"\n"), structure.split(b"\n")
+        if _without_directives(structure) != _without_directives(without_comments(text, one_line=True)[1]):
+            raise _Unclear(f"a comment in a directive of {path} goes on in the next line, and so does the directive")
+        lines = (as_utf8(data) or b"").split(b"\n")
+        if not data[:1].isascii():          # nobody knows whether a column in the first line counts the byte order mark
+            lines[0] = data[:1] + lines[0]
+        return code.split(b"\n"), structure.split(b"\n"), lines
 
     def _whole(self, path: str) -> tuple[list[bytes], list[bytes]]:
         """The same for everything that the file can mean. ``tables.py`` rules nothing out for a file that nobody can read."""
@@ -251,9 +244,13 @@ class _Assessment:
 
     def _lines(self, region: Region, message: bool) -> tuple[int, int, int]:
         """First and last line, and the line where the body of a class starts. ``message``: the compiler had an error here."""
-        code, structure = self.text(region.path)
+        code, structure, lines = self.text(region.path)
         if not 0 < region.first <= max(region.last, region.first) <= len(code):
             raise _Unclear(f"{region.path} has no line {max(region.last, region.first)}")
+        # The column counts what the file has there. Another text or a letter of more than one byte would move it.
+        before = structure[region.first - 1][:region.column - 1]
+        if len(before) != region.column - 1 or not before.isascii() or not lines[region.first - 1].startswith(before):
+            raise _Unclear(f"nothing tells which character is column {region.column} of line {region.first}")
         last, head = region.last, 0
         if message or not last:
             last, head = self._end(region, structure)
@@ -397,30 +394,46 @@ class _Assessment:
                 break
         raise unclear
 
+    def _shared(self) -> dict[str, list[Shared]]:
+        """What each file gives to code in all others. The macros of the build's commands have no file."""
+        templates = self.source.templates
+        named = {lines[0] for held in (templates.by_key.values(), *templates.by_word.values()) for _, lines in held}
+        named.update(lines[0] for held in templates.virtual.values() for lines in held)
+        named.update(row["path"] for row in self.source.rows("template_heads"))
+        commands = [row["text"].partition("=") for row in self.source.rows("command_macros")]
+        files = [path for path in dict.fromkeys(self.source.files) if path]
+        texts = {path: list(self.source.texts(path)) for path in files}
+        texts[""] = [" ".join(f"#define {head} {body}".split("\n")).encode() for head, _, body in commands]
+        openers, takers = KEYWORD, frozenset[bytes]()
+        found: dict[str, list[Shared]] = {}
+        new = openers
+        while new:          # each round knows more macros that take part in the head of a namespace
+            # The last ones are for names that aren't there byte by byte: over two lines, with `\u`, or in UTF-16.
+            uses = re.compile(b"|".join(map(re.escape, sorted(new))) + rb"|\\\r?\n[\w$\x80-\xff]|\\[uU]|\0")
+            for path, held in texts.items():
+                if path not in found or any(map(uses.search, held)):
+                    found[path] = [read_shared(text, openers, takers, all_names=path in named) for text in held]
+            shared = [each for held in found.values() for each in held]
+            known = openers | takers
+            openers, takers = openers.union(*(each.openers for each in shared)), takers.union(*(each.takers for each in shared))
+            new = (openers | takers) - known
+        return found
+
     def _macros(self, rows: list[Row]) -> dict[str, set[bytes]]:
         """Every text that a macro has anywhere, by name."""
         found: dict[str, set[bytes]] = defaultdict(set)
         self.aliases: set[tuple[str, str]] = set()      # another name for a namespace, and the last part of its own name
-        templates = self.source.templates
-        with_templates = {lines[0] for held in (templates.by_key.values(), *templates.by_word.values()) for _, lines in held}
-        with_templates.update(lines[0] for held in templates.virtual.values() for lines in held)
-        for path in self.source.files:
-            texts = [source_text(text) or (None if path in with_templates else _shared_text(text)) for text in self.source.texts(path)]
-            if not texts or None in texts:
-                self._wide(f"the text of {path} is not known, and it can define macros",
-                           *(row[column] for row in rows for column in ("path", "compiled")))
-            for text in filter(None, texts):
-                if b"namespace" in text:
-                    self.aliases.update((_decoded(name), _decoded(WORD.findall(target)[-1]))
-                                        for name, target in _ALIAS.findall(without_comments(text)[1]) if WORD.search(target))
-                if b"define" not in text:
-                    continue
-                for name, body in _DEFINE.findall(without_comments(_SPLICE.sub(b" ", text))[0]):
+        shared = self._shared()
+        unread = self.result.unread
+        for path, texts in shared.items():
+            if path and not texts:
+                unread[path] = "its text isn't known"
+            for each in texts:
+                if each.unread:
+                    unread.setdefault(path, each.unread[0])
+                self.aliases.update((_decoded(name), _decoded(target)) for name, target in each.aliases)
+                for name, body in each.macros:
                     found[_decoded(name)].add(_macro_body(body))
-        for row in self.source.rows("command_macros"):
-            head, _, body = row["text"].partition("=")
-            name, bracket, parameters = head.partition("(")
-            found[name].add(_macro_body((bracket + parameters + " " + body).encode()))
         users: dict[str, set[str]] = defaultdict(set)
         for name, bodies in found.items():
             for word in set().union(*map(_words, bodies)) & (found.keys() | _RETURN | _COROUTINE):
@@ -434,6 +447,16 @@ class _Assessment:
                 queue += new
             return names
 
+        ending = with_users({name for name, bodies in found.items() if any(map(_NOT_IN_A_HEAD.search, bodies))})
+        plain = {_decoded(name) for held in shared.values() for each in held for name, body in each.macros if not body.startswith(b"(")}
+        for path, texts in shared.items():
+            for each in texts:
+                if (plain & set(map(_decoded, each.in_aliases)) or ending & plain & set(map(_decoded, each.in_heads))
+                        or ending & set(map(_decoded, each.in_calls))):
+                    unread.setdefault(path, "it gives a macro as the name of a namespace")
+        for path in sorted(unread):
+            self._wide(f"{path or 'a command of the build'} can define macros that nobody knows: {unread[path]}",
+                       *(row[column] for row in rows for column in ("path", "compiled")))
         self.pasting = with_users({name for name, bodies in found.items() if any(map(_PASTE.search, bodies))})
         self.returning, self.coroutine = with_users(set(_RETURN)), with_users(set(_COROUTINE))
         return found
@@ -484,8 +507,10 @@ class _Assessment:
             in_file[row["path"]].add(row["name"])
             if row["kind"] == "used":
                 anywhere.add(row["name"])
-        for name, target in self.aliases:
-            by_word[name] |= by_word.get(target, set())
+        known = -1
+        while known != (known := sum(map(len, by_word.values()))):      # a name can be for another such name
+            for name, target in self.aliases:
+                by_word[name] |= by_word.get(target, set())
         plain: dict[str, Place] = {}            # the classes without template arguments, and why lost code can use them
         waiting: dict[str, list[tuple[Type, Place]]] = defaultdict(list)    # by a class that they need
         later: dict[str, list[tuple[Lines, Place]]] = defaultdict(list)     # templates, by the class they are a member of
@@ -543,9 +568,9 @@ class _Assessment:
                     for name in by_general.get(scope, ()):
                         enter(name, origin)
                 path, first, last = lines
-                # If nobody can read all names in the file, every place with an error is wide, see `_macros`.
-                for text in self.source.texts(path):
-                    clear = (text := source_text(text) or text) and is_clear(text)
+                # If nobody can read all names in the file, the program can call anything, see `Damage.unread`.
+                for text in filter(None, map(source_text, self.source.texts(path))):
+                    clear = is_clear(text)
                     structure = without_comments(text)[1].split(b"\n")
                     if clear:       # else a line can belong to something else
                         structure = structure[_head(structure, first) - 1:last]
@@ -663,7 +688,7 @@ class _Assessment:
         for path, first, last, place, lost in code:
             if path in result.wide:
                 free.update(*map(_words, self.whole(path)[1]))
-            with_literals, structure = (lines[first - 1:last] for lines in (self.whole if path in result.wide else self.text)(path))
+            with_literals, structure = (lines[first - 1:last] for lines in (self.whole if path in result.wide else self.text)(path)[:2])
             for is_lost, lines in _runs(structure, [number in lost for number in range(first, first + len(structure))]):
                 if is_lost:
                     self._look(b"\n".join(lines), place)
@@ -798,6 +823,16 @@ def _general(name: str) -> str:
 
 
 # Text
+
+
+def _without_directives(structure: bytes) -> bytes:
+    """What the lines outside of directives have, without blanks."""
+    kept, directive = [], False
+    for line in structure.split(b"\n"):
+        if not (directive := directive or _DIRECTIVE.match(line) is not None):
+            kept.append(line)
+        directive = directive and line.rstrip().endswith(b"\\")
+    return b"".join(b"".join(kept).split())
 
 
 def _words(text: bytes) -> set[str]:
@@ -964,7 +999,7 @@ def _groups(rows: Iterable[Row], name: str, value: str) -> dict[str, list[str]]:
 
 
 def summary(damage: Damage) -> Counter[str]:
-    return Counter({"files_with_errors_that_count_whole": len(damage.wide), "places_of_errors": len(damage.regions),
+    return Counter({"files_with_errors_that_count_whole": len(damage.wide), "files_with_unknown_macros": len(damage.unread), "places_of_errors": len(damage.regions),
                     "names_at_places_of_errors": len(damage.words),
                     "functions_called_there_without_name": len(damage.unnamed)})
 

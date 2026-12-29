@@ -164,29 +164,46 @@ def source_text(data: bytes, *, linked: bool = False) -> bytes | None:
     None: nobody can tell all names in it, because it isn't text, or has letters of an unknown code page outside comments and
     literals. For a file of another compiler (``linked``), only the first is checked: its comments look different.
     """
+    if (text := as_utf8(data)) is None:
+        return None
+    text = re.sub(rb"\r+\n", b"\n", text)
+    if not linked and not is_utf8(text) and (_HALF_A_LETTER.search(text) or not without_comments(text)[1].isascii()):
+        return None
+    text = with_letters(text)
+    if b"\\\n" not in text:
+        return text
+    lines = text.split(b"\n")
+    after = len(lines) - 1          # the next line that has more than a backslash
+    for at in range(len(lines) - 2, -1, -1):
+        if re.search(rb"[^\s\\]\\$", lines[at]) and (rest := _FIRST_TOKEN.match(lines[after])):
+            lines[at] = lines[at][:-1] + rest[0] + b" \\"
+            lines[after] = lines[after][rest.end():]
+        if lines[at] != b"\\":
+            after = at
+    return b"\n".join(lines)
+
+
+def as_utf8(data: bytes) -> bytes | None:
+    """The file without a byte order mark, in UTF-8 if it has one. None: it isn't text."""
     encoding = next((name for mark, name in _MARKS if data.startswith(mark)), "")
     try:
         data = data.decode(encoding).encode() if encoding else data.removeprefix(codecs.BOM_UTF8)
     except UnicodeError:
         return None
-    if b"\0" in data:
-        return None
-    text = re.sub(rb"\r+\n", b"\n", data)
-    if not text.isascii():
-        try:
-            text.decode()
-        except UnicodeError:
-            if not linked and (_HALF_A_LETTER.search(text) or not without_comments(text)[1].isascii()):
-                return None
-    text = _ESCAPED_LETTER.sub(_letter, text)
-    if b"\\\n" not in text:
-        return text
-    lines = text.split(b"\n")
-    for at in range(len(lines) - 2, -1, -1):
-        if re.search(rb"[^\s\\]\\$", lines[at]) and (rest := _FIRST_TOKEN.match(lines[at + 1])):
-            lines[at] = lines[at][:-1] + rest[0] + b" \\"
-            lines[at + 1] = lines[at + 1][rest.end():]
-    return b"\n".join(lines)
+    return None if b"\0" in data else data
+
+
+def is_utf8(text: bytes) -> bool:
+    try:
+        text.decode()
+    except UnicodeError:
+        return False
+    return True
+
+
+def with_letters(text: bytes) -> bytes:
+    """`\\u00fc` is another way to write a letter in a name."""
+    return _ESCAPED_LETTER.sub(_letter, text)
 
 
 def _letter(found: re.Match[bytes]) -> bytes:
@@ -194,12 +211,14 @@ def _letter(found: re.Match[bytes]) -> bytes:
     return chr(number).encode() if 0x80 <= number <= 0x10ffff and not 0xd800 <= number < 0xe000 else found[0]
 
 
-def without_comments(text: bytes) -> tuple[bytes, bytes]:
-    """The text without comments, and also without literals: `""` is there for one with a suffix. The lines stay.
+def without_comments(text: bytes, *, one_line: bool = False) -> tuple[bytes, bytes]:
+    """The text without comments, and also without literals: `""` is there for one with a suffix.
+
+    The lines stay, unless ``one_line`` is set: then a comment or literal doesn't end a line, as for the compiler.
 
     Both are the whole text if compilers can disagree about it, see ``is_clear``.
     """
-    return _parts(text) or (_without_digraphs(text),) * 2
+    return _parts(text, one_line) or (_without_digraphs(text),) * 2
 
 
 def is_clear(text: bytes) -> bool:
@@ -207,13 +226,15 @@ def is_clear(text: bytes) -> bool:
     return _parts(text) is not None
 
 
-def _parts(text: bytes) -> tuple[bytes, bytes] | None:
+def _parts(text: bytes, one_line: bool = False) -> tuple[bytes, bytes] | None:
     if b"\r" in text or _ENDLESS_COMMENT.search(text):
         return None
     code, structure, at = [], [], 0
     for found in _CODE_TOKENS.finditer(text):
         token, before = found[0], _without_digraphs(text[at:found.start()])
         at = found.end()
+        if one_line:
+            token = token.replace(b"\n", b" ")
         blank = b" " + b"\n" * token.count(b"\n")
         if found[2]:
             in_code = in_structure = blank
@@ -335,5 +356,5 @@ def export(entry: str, path: str, line: int) -> Export | None:
 
 
 __all__ = ["CODE", "WORD", "COMPILED", "HEADERS", "LINKED", "MANAGED", "PROBE", "CompileList", "Export", "SourceArchive", "definition_file",
-           "export", "is_clear", "is_compiled", "match_compile_lists", "mentions", "pragma_exports", "read_compile_list", "source_text",
-           "without_comments"]
+           "as_utf8", "export", "is_clear", "is_compiled", "is_utf8", "match_compile_lists", "mentions", "pragma_exports", "read_compile_list", "source_text",
+           "with_letters", "without_comments"]

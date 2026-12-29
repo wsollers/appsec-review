@@ -231,7 +231,7 @@ def named(key, kind="function", **options):
 
 def library_case(tmp_path, *rows, calls=(), source=None, **tables):
     files = {path for key in LIBRARY_CODE for path in [key.removeprefix("k2|").split(":")[0]]} | {row[2] for row in rows}
-    return Case(tmp_path, source, functions__functions=[
+    return Case(tmp_path, {path: "" for path in files - set(SOURCE) if not path.startswith("/")} | (source or {}), functions__functions=[
         function(MAIN), function(PARSE), named("k2|src/parse.cpp:40:3:game::Item::use()"),
         *(named(key, kind) for key, kind in LIBRARY_CODE.items()), *rows],
         gaps__files=[[path, "true", "true"] for path in SOURCE] + [[path, "false", "true"] for path in sorted(files - set(SOURCE))],
@@ -724,6 +724,23 @@ def test_nothing_is_ruled_out_if_the_results_do_not_say_all_that_errors_can_have
     assert not manifest["complete"] and any("gaps.parameter_types missing" in text for text in manifest["warnings"])
     clean = Case(tmp_path / "clean", missing=["gaps.parameter_types"])
     assert clean.states("src/parse.cpp:3") == {"src/parse.cpp:3": ("not_reachable",)}
+
+
+@pytest.mark.parametrize(("text", "ruled_out"), [
+    (b"#define OTHER 1\n", True), (b"#define KEY(c) parse(c)\n", False), (None, False), (b"#define KEY(c) parse(c)\n\0", False),
+    ("#define KEY(c) parse(c)\n".encode("utf-16-le"), False), (b"#define KEY(c) parse(c)\n#define OTHER gr\xfc\n", False),
+    (b"int a; // \xfc\\\n#define KEY(c) parse(c)\n", False), (b"int \xfc;\r#define KEY(c) parse(c)\r", False)],
+    ids=["other", "calls it", "no text", "nul", "utf-16", "macro with a letter", "letter and backslash", "carriage return"])
+def test_a_macro_in_a_file_that_nobody_can_read_may_call_anything_after_an_error(tmp_path, text, ruled_out):
+    source = {"src/main.cpp": "int main() {\n  KEY(shared); }\n", **({} if text is None else {"src/k.h": text})}
+    options = {"gaps__files": [*([name, "true", "true"] for name in SOURCE), ["src/k.h", "false", "true"]]}
+    lost = {"gaps__damage": [["expression", "src/main.cpp", "function", 1, 5, 2, 2, 2, "", "src/main.cpp"]]}
+    case = Case(tmp_path / "lost", source, **options, **lost)
+    assert (case.states("src/parse.cpp:3")["src/parse.cpp:3"][0] == "not_reachable") == ruled_out
+    known = ruled_out or text == b"#define KEY(c) parse(c)\n"
+    assert [row[:2] for row in case.gaps() if row[0] == "caller_files_missing"] == [("caller_files_missing", "src/k.h")] * (not known)
+    # Without an error, the database has every call.
+    assert Case(tmp_path / "clean", source, **options).states("src/parse.cpp:3") == {"src/parse.cpp:3": ("not_reachable",)}
 
 
 @pytest.mark.parametrize("in_source", ["true", "false"])

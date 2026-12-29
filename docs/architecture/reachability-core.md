@@ -391,9 +391,23 @@ error expression there, or an expression whose type is made from the error. `gap
   literals, default arguments and member initialisers of a class that it can use; also those of the members and bases. In a
   coroutine also what `co_await`, `co_yield` and `co_return` call, and in `auto [a, b] = ...` the function `get`
 
-A macro or a second name for a namespace can be in any file. If one of these files has letters of an unknown code page in
-them, or has templates and such letters outside comments and literals, every place with an error counts with its whole file.
-Such letters anywhere else in another file change nothing.
+A macro or a second name for a namespace can be in any file, and the database doesn't have them. So if there are errors,
+every file must be read for them (`macros.py`). The reader only accepts what it knows. All else makes the file unread, and
+one unread file gives a `caller_files_missing` gap (`files_with_unknown_macros`), so **nothing in the program is
+`not_reachable`**. The gap has the reason. A file is unread if
+
+- its text isn't known, has a NUL byte, or has comments or literals about which compilers can disagree
+- it has a form feed, a vertical tab or another control character, a line that ends in a carriage return only, blanks after a
+  backslash at the end of a line, or a trigraph (`??/` and `??'` also in a comment)
+- it has an unknown directive, `#` or a backslash outside of directives, an unusual macro definition, or an `import`
+- it uses the word `namespace` in a way that isn't `namespace a::b {`, `using namespace a` or `namespace a = b::c;`, or a macro
+  gives one of the names in it. A macro may be the word itself, as in `#define SPACE inline namespace`, or have `namespace a {`,
+  but not `namespace a = b`. If the name is an argument, as in `#define OPEN(x) namespace x {`, every use must give only names
+- it is in an unknown code page, and has letters of it in a macro, in another name for a namespace, before a backslash, or in
+  any name if it also has templates. Such letters anywhere else change nothing
+
+The remedy is to fix the errors of the build, or these files. One thing isn't looked for: a macro that makes the word
+`namespace` from parts with `##`.
 
 Only the lost statement needs classes, operators and templates. The other statements around it are in the database with their
 calls, because the compiler goes on after the statement with the error; for these the names are enough. A statement ends at `;` or at
@@ -424,7 +438,8 @@ of the file counts, and the file gets a row of its own, so everything in it is k
 - syntax errors, errors of the preprocessor, and a failed `static_assert`
 - an error without a place (not one that is only an argument of a class template without any code, like the
   `Checked<sizeof(Failed<false>)>` of many assertion macros: there the declarations with that type are the places), 1,000 or more errors in one compilation (CodeQL stops there), or a compilation that ended early
-- a place whose code is not clear: brackets that don't match, `#include` in the middle, coroutines, or a file whose text isn't known
+- a place whose code is not clear: brackets that don't match, `#include` in the middle, coroutines, a file whose text isn't known, or
+  a comment, a literal or a letter that isn't ASCII before the place in its line, because then its column can mean another character
 
 `places_of_errors`, `names_at_places_of_errors`, `functions_named_at_places_of_errors` and `functions_called_there_without_name` in the
 manifest count the rest. If there are errors and the results are from a query pack without one of these
@@ -512,7 +527,7 @@ What the program compiles counts as its own. So these can still be `not_reachabl
 file that the program compiles from the source of a library, if a prebuilt library was built with the same file; one in a header
 of a library that was copied into a folder with compiled files of the program, if all that the header declares without a body is
 pure virtual (but no destructor), or private and copies or moves its class, or an `inline` member of a class template that
-nothing uses; and one in a header beside compiled files that only a header of the first kind in the list above includes.
+nothing uses, or a free function template that is declared `inline` and never defined; and one in a header beside compiled files that only a header of the first kind in the list above includes.
 
 Left out, with the number in `left_out`: unresolved calls in a template that is never instantiated, and calls through a
 pointer that a library filled.

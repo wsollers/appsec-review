@@ -154,31 +154,136 @@ def test_a_local_variable_of_another_function_tells_no_type():
 def test_a_file_without_a_text_could_define_any_macro():
     found = damage(USE, ("expression", "function", 2, 4, 3, 3), files={"gone.h": ""},
                    texts=lambda path: [USE.encode()] if path == FILE else [])
-    assert "gone.h" in found.wide[FILE]
+    assert found.unread == {"gone.h": "its text isn't known"} and FILE in found.wide
+    assert not damage(USE, files={"gone.h": ""}, texts=lambda path: []).unread      # nothing is lost
 
 
-@pytest.mark.parametrize(("text", "wide"), [
+LETTER = pytest.mark.parametrize("letter", [b"", b"int \xfc;\n", b"// \xfc\n", "int \u00fc;\n".encode()], ids=["ascii", "name", "comment", "utf-8"])
+
+
+@LETTER
+@pytest.mark.parametrize("text", [
+    b"#define KEY(c) hidden(c)\n", b"  #  define KEY(c) hidden(c) // text\n", b"%:define KEY(c) hidden(c)\n", b"/* text */ #define KEY(c) hidden(c)\n",
+    b"#define KEY(c) \\\r\n  hidden(c)\r\n", b"#define KEY(c) hid\\\nden(c)\n", b"#define KEY(c) hid\\\n\\\nden(c)\n", b"#define KEY(c) /*\n*/ hidden(c)\n",
+    b"#def\\\nine KEY(c) hidden(c)\n", b"#define KEY(a, ...) \"a // b\" hidden(a)\n", b"int a; // text \\\nstill text\n#define KEY(c) hidden(c)\n",
+    b"#define MORE(c) hidden(c)\n#define KEY MORE\n", b"const char a[] = R\"(\n\"\n)\";\n#define KEY(c) hidden(c)\n"])
+def test_a_macro_of_another_file_is_read(text, letter):
+    found = damage("void f() {\n KEY(1);\n}\n", ("expression", "function", 1, 3, 2, 2), files={"k.h": letter + text})
+    assert not found.unread and not found.wide and "hidden" in found.words
+
+
+@LETTER
+@pytest.mark.parametrize("text", [
+    b"int a;\r#define KEY(c) hidden(c)\r", b"// x \\ \n#define KEY(c) hidden(c)\n", b"#define KEY(c) \\ \n hidden(c)\n", b"#define KEY(c) ??/\n hidden(c)\n",
+    b"??=define KEY(c) hidden(c)\n", b"\x0c#define KEY(c) hidden(c)\n", b"#define\x0bKEY(c) hidden(c)\n", b"#define KEY(c)\x01hidden(c)\n",
+    b"#define KEY(c hidden(c)\n", b"#define KEY-hidden\n", b"#other KEY(c) hidden(c)\n", b"#include <a/*b>\n#define KEY(c) hidden(c) //*/\n",
+    b"import keys;\n", b"import <keys.h>;\n", b"int a;\0\n", "#define KEY(c) hidden(c)\n".encode("utf-16-le"), b"don't\n#define KEY(c) hidden(c)\n"],
+    ids=lambda text: ascii(text)[2:-1].replace("\\", "/"))
+def test_a_file_whose_macros_nobody_can_be_sure_of_is_unread(text, letter):
+    found = damage("void f() {\n KEY(1);\n}\n", ("expression", "function", 1, 3, 2, 2), files={"k.h": letter + text})
+    assert "k.h" in found.unread and FILE in found.wide
+
+
+@pytest.mark.parametrize(("text", "unread"), [
     (b"#define KEY(c) c\nint keys[] = {KEY(\xfc), KEY(\xf6)};\n", False),
     (b"#define KEY(c) name(c) // \xfc\n#define TEXT \"\xfc\"\nint keys[] = {KEY(\xfc)};\n", False),
     (b"#define KEY(c) gr\xfc(c)\n", True), (b"#define KEY(c) \\\n  gr\xfc(c)\n", True), (b"#define gr\xfc(c) far(c)\n", True),
-    (b"namespace near = gr\xfc;\n", True), (b"int \xfc;\0\n", True),
+    (b"#define OTHER gr\xfc\n#define KEY(c) far(c)\n", True), (b"namespace near = gr\xfc;\n", True),
     # The backslash can be the second half of the letter, and then it doesn't join the lines.
-    (b"int a\x95\\\n#define KEY(c) far(c)\n;\n", True), (b"int a\x95\\ \n#define KEY(c) far(c)\n;\n", True)])
-def test_letters_of_an_unknown_code_page_only_count_in_what_other_files_can_use(text, wide):
+    (b"int a\x95\\\n#define KEY(c) far(c)\n;\n", True), (b"int a\x95\\ \n#define KEY(c) far(c)\n;\n", True)],
+    ids=["use", "text", "body", "next line", "name", "through another", "alias", "backslash", "backslash and blank"])
+def test_letters_of_an_unknown_code_page_only_count_in_what_other_files_can_use(text, unread):
     found = damage(USE, ("expression", "function", 2, 4, 3, 3), files={"other.cpp": text})
-    assert (FILE in found.wide) == wide
+    assert ("other.cpp" in found.unread) == unread == (FILE in found.wide)
 
 
-def test_a_template_in_a_file_of_an_unknown_code_page_counts_the_places_whole():
-    found = damage(USE, ("expression", "function", 2, 4, 3, 3), files={"other.h": b"template <class T> int lost(T) { return gr\xfc(); }\n"},
-                   templates=[("lost", ("other.h", 1, 1))])
-    assert "other.h" in found.wide[FILE]
+@LETTER
+@pytest.mark.parametrize("text", [
+    b"namespace near = impl;\n", b"namespace near = ::impl ;\n", b"namespace near = \\\n impl;\n", b"namespace near /* text */ =\n impl;\n", b"namesp\\\nace near = impl;\n",
+    b"namespace first = impl;\nnamespace near = first;\n", b"namespace near = first;\nnamespace second = near;\nnamespace first = impl;\n",
+    b"#define SPACE namespace\nSPACE near = impl;\n", b"#define MORE SPACE\n#define SPACE namespace\nMORE near = impl;\n",
+    b"#define ALIAS namespace near = impl\nALIAS;\n", b"#define ALIAS(n) namespace n = impl\nALIAS(near);\n",
+    b"#define SPACE namespace\n#define ALIAS(n) SPACE n = impl\nALIAS(near);\n", b"#define USE(x) x near = impl\nUSE(namespace);\n",
+    b"#define NS impl\nnamespace near = NS;\n", b"#define near_ near\nnamespace near_ = impl;\n", b"#define IS =\nnamespace near IS impl;\n",
+    b"#define REST = impl; namespace other\nnamespace near REST {}\n", b"#define NEXT REST\n#define REST = impl; namespace other\nnamespace near NEXT {}\n",
+    b"namespace near = impl::\\ \n v1;\n", b"#define OPEN(x) namespace x {\nOPEN(near = impl; struct z) };\n",
+    b"#define OPEN(...) namespace __VA_ARGS__ {\n#define MORE OPEN\nMORE(near = impl; struct z) };\n",
+    b"#define MORE(x) OPEN(x)\n#define OPEN(x) namespace x {\nMORE(near = impl; struct z) };\n",
+    b"#define OPEN(x) namespace x {\n#define REST near = impl; struct z\nOPEN(REST) };\n",
+    b"#define OPEN(x) namespace x {\n#define CALL(f, x) f(x)\nCALL(OPEN, near = impl; struct z) };\n",
+    b"#define OPEN(x) namespace x {\nOPEN(near = impl; struct z\n",
+    b"#define REST(x) = x; namespace other\nnamespace near REST(impl) {}\n",
+    b"#define MORE REST\n#define REST(x) = x; namespace other\nnamespace near MORE (impl) {}\n"], ids=lambda text: ascii(text)[2:-1].replace("\\", "/"))
+def test_every_other_name_for_a_namespace_is_read_or_the_file_is_unread(text, letter):
+    found = damage("void f() {\n near::go();\n}\n", ("expression", "function", 1, 3, 2, 2), files={"k.h": letter + text},
+                   namespaces=table("path,name,kind", ("k.h", "impl", "in"), ("k.h", "other", "in"), ("k.h", "far", "in")))
+    assert found.unread or found.names("impl::go", False)
+    plain = text.startswith((b"namesp", b"#define SPACE namespace\nSPACE", b"#define MORE SPACE")) and b"\\ " not in text
+    assert not plain or not found.unread and not found.names("far::go", False)
 
 
-def test_a_template_in_a_file_without_a_text_counts_the_places_whole():
+@pytest.mark.parametrize("text", [
+    b"#define namespace other\n", b"#define SPACE inline namespace\n#define BEGIN namespace impl { SPACE v1 {\nBEGIN int a; }}\n",
+    b"namespace a::b { using namespace ::c; }\nnamespace {}\nnamespace [[deprecated(\"a = b\")]] c {}\n#define API(x) __attribute__((x))\nnamespace d API(e) {}\n",
+    b"#define OPEN(x) namespace x {\n#define MORE(x) OPEN(x) OPEN(v1)\nMORE(impl) int a; }}\nOPEN(other) }\n",
+    b"#define impl(x) x = 1; x\nnamespace impl { int a; }\nnamespace b = impl;\n",
+    b"#pragma once\n#if 0\n# error don't\n#endif\n#undef A\n#ifdef __cplusplus\n#\n#endif\n#include <a//b.h>\n#line 3\n"], ids=["macro name", "in a macro", "namespaces", "with a name", "same name", "directives"])
+def test_usual_directives_and_namespaces_are_read(text):
+    assert not damage(USE, ("expression", "function", 2, 4, 3, 3), files={"other.h": text}).unread
+
+
+def test_a_command_of_the_build_can_have_a_macro_that_nobody_can_read():
+    rows = {"command_macros": table("text", ("KEY(c)=hidden(c)",))}
+    text = "void f() {\n KEY(1);\n}\n"
+    found = damage(text, ("expression", "function", 1, 3, 2, 2), **rows)
+    assert not found.unread and "hidden" in found.words
+    rows["command_macros"] += table("text", ("ALIAS=namespace near = impl",))
+    assert damage(text, ("expression", "function", 1, 3, 2, 2), **rows).unread.keys() == {""}
+
+
+@pytest.mark.parametrize("text", [
+    b"template <class T> int lost(T) { return gr\xfc(); }\n", b"int \xfc;\ntemplate <int N = hid\\\nden(0)> struct Box {};\n",
+    b"template <int N = gr\xfc()> struct Box {};\n"], ids=["body", "split head", "head"])
+def test_a_template_in_a_file_of_an_unknown_code_page_can_use_any_name(text):
+    line = text[:text.index(b"template")].count(b"\n") + 1
+    rows = {"template_heads": table("class_name,path,line", ("Box<N>", "other.h", str(line)))} if b"Box" in text else {
+        "templates": [("lost", ("other.h", line, line))]}
+    found = damage(USE, ("expression", "function", 2, 4, 3, 3), files={"other.h": text}, **rows)
+    assert "other.h" in found.unread and FILE in found.wide
+
+
+def test_a_name_in_the_head_of_a_class_can_go_on_in_the_next_line():
+    found = damage("void f() {\n Box<> b;\n}\n", ("expression", "function", 1, 3, 2, 2),
+                   files={"k.h": "template <int N = hid\\\nden(0)> struct Box {};\n"}, named_types=types(("Box", "Box<N>")),
+                   template_heads=table("class_name,path,line", ("Box<N>", "k.h", "1")))
+    assert "hidden" in found.words and not found.unread
+
+
+def test_a_template_in_a_file_without_a_text_can_use_any_name():
     found = damage("void f() { gone(1); }\n", ("expression", "function", 1, 1), files={"gone.h": ""},
                    templates=[("gone", ("gone.h", 1, 1))], texts=lambda path: [b"void f() { gone(1); }\n"] if path == FILE else [])
-    assert "gone.h" in found.wide[FILE] and "gone" in found.words
+    assert "gone.h" in found.unread and FILE in found.wide and "gone" in found.words
+
+
+@pytest.mark.parametrize(("before", "column", "wide"), [
+    (b"int a; ", 8, False), (b"int \xc3\xbc; ", 8, True), (b"int \xc3\xbc; ", 9, True), (b"/* a */ ", 9, True), (b"/* \xfc */ ", 9, True),
+    (b'use("a"); ', 11, True), (b"\xef\xbb\xbfint a; ", 8, True), (b"\xef\xbb\xbf", 1, False), (b"\t", 2, False), (b"", 90, True)],
+    ids=["code", "bytes", "characters", "comment", "comment with a letter", "literal", "mark and code", "mark", "tab", "beyond the line"])
+def test_a_column_only_means_something_after_plain_text(before, column, wide):
+    """What is before the function in its line can end with a bracket or a statement of something else."""
+    text = before + b"void f() { lost(); }\n"
+    rows = [{"kind": "expression", "path": FILE, "region": "function", "first": "1", "column": str(column), "last": "1", "lost_first": "1",
+             "lost_last": "1", "detail": "", "compiled": FILE}]
+    found = damage(text)
+    assert not found.wide
+    found = assess({}, Source(lambda path: [text], [FILE], lambda name: rows if name == "damage" else [], lambda key: key, (), Templates()))
+    assert (FILE in found.wide) == wide and "lost" in found.words
+
+
+def test_a_comment_can_take_a_directive_to_the_next_line():
+    """Its lines have a bracket that isn't code, so the lines of the function can't be told."""
+    found = lost_in("void f() {\n#define X /*\n*/ }\n lost();\n}\nvoid far();\n", 4, last=5)
+    assert FILE in found.wide and "lost" in found.words
 
 
 def test_code_calls_operators_and_special_members_without_a_name():

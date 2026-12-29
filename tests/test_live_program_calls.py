@@ -471,7 +471,7 @@ DAMAGED = {
     "table.h": """\
 enum class Kind { ONE, TWO, COUNT };
 int kept(); int in_other_function(); int outside_region(); int in_case(); int in_default(); int after_check(); int after_type();
-int lost_argument(int); int lost_receiver(); int in_macro(int); int made();
+int lost_argument(int); int lost_receiver(); int in_macro(int);
 template <bool> struct FAILED; template <> struct FAILED<true> {};
 #define CHECK(e) typedef char check_[sizeof(FAILED<(bool)(e)>)]
 template <int> struct Checked {};

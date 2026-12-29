@@ -738,6 +738,7 @@ def _gaps(tables: _Tables, root: Path, reviewed: Iterable[str], lists: dict[str,
     counts = Counter({"files_with_code": 0, "files_not_in_this_build": 0, "files_of_other_compilers": 0,
                       "files_missing": 0, "files_with_errors": len(faulty)})
     mentioned: dict[tuple[str, str], list[Any]] = {}
+    unknown: set[str] = set()                       # these files can call anything
 
     def texts(path: str) -> list[bytes]:
         found = archive.texts(path) if archive else []
@@ -752,6 +753,7 @@ def _gaps(tables: _Tables, root: Path, reviewed: Iterable[str], lists: dict[str,
     def mention(path: str, *, by_linker: bool = False, text: bytes | None = None) -> None:
         if (found := mentions(root / path, text)) is None:
             counts["files_that_nobody_can_read"] += 1
+            unknown.add(path)
             gap("caller_files_missing", path, "it isn't text in a known encoding, so nobody knows what it calls")
             return
         words, linker_names = found
@@ -809,8 +811,13 @@ def _gaps(tables: _Tables, root: Path, reviewed: Iterable[str], lists: dict[str,
                     mention(path, text=text)
             else:
                 counts["files_with_errors_without_text"] += 1
+                unknown.add(path)
                 gap("caller_files_missing", path, "it has compile errors and isn't in the reviewed source"
                     f"{' or the source archive' if archive else ''}, so nobody knows what it calls")
+        for path, reason in sorted(damage.unread.items()) if damage else ():
+            if path not in unknown:
+                gap("caller_files_missing", path, f"{reason if path else 'a command of the build has a macro that nobody can read'}, so it "
+                    "can define a macro that nobody knows, and code that a compile error can have cost can use it")
         for (name, key), (number, first, line) in sorted(mentioned.items()):
             gap("callers_not_recorded", first, f"named in {number} source file(s) whose calls aren't known", name, key, line)
         c_functions = sorted(set().union(*tables.linked.values()) - tables.program_roots)
