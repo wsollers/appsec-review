@@ -120,17 +120,25 @@ def test_the_producer_decides_what_is_settled_and_its_reasons_are_shown(tmp_path
     assert "client: 0 of 1 asked uses are settled" in summary[0]
 
 
+INCLUDED = "included_source_not_reviewed"
+
+
 @pytest.mark.parametrize(("why", "changes", "settled"), [
-    ([facts.ACCEPTED_REASON], {}, True),
-    ([facts.ACCEPTED_REASON, "units"], {}, False),
-    ([facts.ACCEPTED_REASON, "included_source_missing"], {}, False),
+    ([INCLUDED], {}, True),
+    ([facts.DEFINITION_LEFT_OUT], {}, True),
+    ([facts.DEFINITION_LEFT_OUT, INCLUDED], {}, True),
+    ([], {}, False),
+    ([INCLUDED, "units"], {}, False),
+    ([INCLUDED, facts.DEFINITION_LEFT_OUT, "part_of_call"], {}, False),
+    ([INCLUDED, "included_source_missing"], {}, False),
     (["included_source_missing"], {}, False),
-    (facts.ACCEPTED_REASON, {}, False),
+    (INCLUDED, {}, False),
     (["units"], {}, False),
-    ([facts.ACCEPTED_REASON], {"state": "incomplete"}, False),
-    ([facts.ACCEPTED_REASON], {"source_sha256": "b" * 64}, False),
-], ids=["only", "with-another", "with-unexplained", "unexplained", "no-list", "another", "incomplete", "stale"])
-def test_included_source_that_was_not_reviewed_is_accepted_only_as_the_single_reason(tmp_path, why, changes, settled):
+    ([INCLUDED], {"state": "incomplete"}, False),
+    ([INCLUDED], {"source_sha256": "b" * 64}, False),
+], ids=["included", "definition", "both", "no-reason", "with-another", "both-and-another", "with-unexplained",
+        "unexplained", "no-list", "another", "incomplete", "stale"])
+def test_source_that_was_not_reviewed_is_accepted_only_without_another_reason(tmp_path, why, changes, settled):
     entries, summary = tabled(tmp_path, row(
         of("client", CLIENT, **{"settled": False, "not_settled_because": why, **changes}), of("server", SERVER)))
     assert [entry["kind"] for entry in entries] == (["macro_expansion"] if settled else ["macro_expansion", "macro"])
@@ -138,8 +146,66 @@ def test_included_source_that_was_not_reviewed_is_accepted_only_as_the_single_re
     assert [item.get("included_files") for item in entries[0]["definitions"]] == (
         [facts.INCLUDED_FILES, None] if settled else [None] * len(entries[0]["definitions"]))
     assert summary[0].startswith("recorded macro expansions, build client: " + (
-        "1 of 1 asked uses are settled (1 with included files whose source was not reviewed)" if settled else "0 of 1"))
+        "1 of 1 asked uses are settled (1 with files whose source was not reviewed)" if settled else "0 of 1"))
     assert summary[1] == "recorded macro expansions, build server: 1 of 1 asked uses are settled"
+
+
+TRACE = {"app/trace.h": "#define TRACE(x) DROP(x)\n#define DROP __noop\n", MAIN: (
+    '#include "trace.h"\nvoid run(int id) {\n    TRACE(id);\n}\n')}
+
+
+@pytest.mark.parametrize(("body", "empty"), [("__noop", True), (None, False)], ids=["does-nothing", "text-not-recorded"])
+def test_a_definition_in_source_that_was_left_out_is_named_and_not_shown(tmp_path, body, empty):
+    recorded = {"server": build(tmp_path / "server", LINUX, TRACE)}
+    known = Macros(recorded, paths=TRACE, accepted={MAIN}, read=TRACE.get)
+    record = next(item for item in evidence(MAIN, TRACE[MAIN]) if item["source_subject"]["name"] == "run")
+    record["reference"]["locator"]["file_sha256"] = HASH
+    inner = used(("DROP", "__noop"), 2, path="app/trace.h")["definition"]
+    if body is None:
+        inner = {"origin": "outside_source", "path": None, "line": None, "head": None, "body": None}
+    expansion = used(("TRACE(x)", "DROP(x)"), 1, path="app/trace.h", nested=[{"macro": "DROP", "definition": inner}],
+                     generated=made(statements=0))
+    rows = row(of("server", expansion, settled=False, not_settled_because=[facts.DEFINITION_LEFT_OUT]), name="TRACE")
+    entry, settled = facts.Expansions(written(tmp_path, rows), known, str).of(record, TRACE[MAIN].split("\n", 1)[1])["TRACE"]
+    item, = entry["definitions"]
+    assert (item["path"], item["note"]) == ("app/trace.h", facts.LEFT_OUT) and "definition" not in item
+    assert settled is empty and item.get("expands_to_no_code", False) is empty and ("limit" in item) is not empty
+
+
+@pytest.mark.parametrize("trap", ["#define __noop(x) keep_event(x)\n", ""], ids=["a-macro", "built-in"])
+def test_a_macro_named_like_the_built_in_that_does_nothing_is_not_taken_for_it(tmp_path, trap):
+    header = f"#define REPORT_ERROR(x) DROP(x)\n#define DROP __noop\n{trap}"
+    inner = [{"macro": "DROP", "definition": used(("DROP", "__noop"), 2)["definition"]}]
+    expansion = used(("REPORT_ERROR(x)", "DROP(x)"), 1, nested=inner, generated=made(statements=0))
+    (entry,), _ = tabled(tmp_path, row(of("server", expansion)), files={**FILES, "app/report.h": header},
+                         options={"server": (LINUX, "")})
+    assert entry["definitions"][0].get("expands_to_no_code", False) is not bool(trap)
+
+
+def switched_off(name, directive=2, **changes):
+    return of(name, state="no_invocation", settled=False, not_settled_because=["switched_off", "no_invocation"],
+              units={"compiled": 1, "expanded": 0}, not_compiled=directive and {"directive": directive}, **changes)
+
+
+def test_a_line_that_a_build_leaves_out_is_settled_for_that_build_only(tmp_path):
+    entries, summary = tabled(tmp_path, row(switched_off("client"), of("server", SERVER)))
+    assert len(entries) == 1 and "not_established" not in entries[0]
+    assert entries[0]["not_compiled"] == [{"builds": ["client"], "lines": [3], "directive": 2}]
+    assert [item["builds"] for item in entries[0]["definitions"]] == [["server"]]
+    assert summary[0] == ("recorded macro expansions, build client: 1 of 1 asked uses are settled "
+                          "(1 on lines that the build leaves out)")
+    entries, _ = tabled(tmp_path / "both", row(switched_off("client"), switched_off("server", 1)))
+    assert len(entries) == 1 and entries[0]["definitions"] == [] and len(entries[0]["not_compiled"]) == 2
+
+
+@pytest.mark.parametrize("client", [
+    switched_off("client", None), switched_off("client", source_sha256="b" * 64), {**switched_off("client"), "units": None},
+    {key: value for key, value in switched_off("client").items() if key != "not_compiled"},
+], ids=["no-directive", "stale", "no-units", "no-field"])
+def test_without_the_positive_record_a_line_is_not_said_to_be_left_out(tmp_path, client):
+    entries, _ = tabled(tmp_path, row(client, of("server", SERVER)))
+    assert "not_compiled" not in entries[0] and entries[0]["not_established"][0]["builds"] == ["client"]
+    assert [entry["kind"] for entry in entries] == ["macro_expansion", "macro"]
 
 
 def test_a_reviewed_build_without_records_keeps_the_question_open(tmp_path):
@@ -231,13 +297,14 @@ def test_the_file_is_checked_when_it_is_read(tmp_path):
     (tmp_path / "data/link.jsonl").symlink_to(tmp_path / "data/facts.jsonl")
     with pytest.raises(ValueError, match="cannot be read"):
         facts.load(tmp_path, "data/link.jsonl", HASH)
-    wrong = [deepcopy(good) for _ in range(9)]
+    wrong = [deepcopy(good) for _ in range(10)]
     wrong[0]["schema"], wrong[1]["line"], wrong[2]["builds"][0]["state"] = "appsec-review/macro-expansion/1", "3", "maybe"
     wrong[3]["builds"][0]["expansions"], wrong[4]["builds"][0]["not_settled_because"] = [], [{}]
     wrong[5]["builds"] *= 2
     del wrong[6]["builds"][0]["settled"]
     wrong[7]["builds"][0]["state"] = "no_invocation"
     wrong[8]["builds"][0]["not_settled_because"] = ["units"]
+    wrong[9]["builds"][0]["not_compiled"] = {"directive": 2}
     for item in (*([value] for value in wrong), [good, good], [[]]):
         with pytest.raises(ValueError, match=r"macro_facts: line \d of data/facts.jsonl is no record"):
             written(tmp_path, *item)

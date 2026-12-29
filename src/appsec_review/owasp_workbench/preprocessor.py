@@ -23,6 +23,7 @@ _MOST_VALUES = 16
 #: Rows of a packed file besides its directives: an include, that the file cannot be read reliably, and that all of
 #: it is between its first and its last directive.
 INCLUDE, UNCLEAR, WRAPPED = "include", "unclear", "wrapped"
+NEXT = "next "  # before the name in an ``#include_next``: the file is not the first one of that name
 #: Any record of a function or type with its ``kind``, ``name``, ``first`` and ``last`` line.
 Definition = TypeVar("Definition", bound=Any)
 
@@ -35,7 +36,8 @@ _DIRECTIVE = re.compile(r"^[ \t\f\v]*(?:#|%:|\?\?=)[ \t]*"
                         r"((?:[^\n\\]|\\\r?\n|\\(?!\r?\n))*)", re.M)
 _INCLUDE = re.compile(r'^[ \t]*(?:#|%:|\?\?=)[ \t]*(?:include_next|include|import)[ \t]*'
                       r'(?:["<]([^">\n]+)[">]|([A-Za-z_][^\n]*))', re.M)
-_FOLLOWED = re.compile(r"^[ \t\f\v]*(?:#|%:|\?\?=)[ \t]*(?:include_next|include|import)\b([^\n]*)", re.M)
+_FOLLOWED = re.compile(r"^[ \t\f\v]*(?:#|%:|\?\?=)[ \t]*(include_next|include|import)\b([^\n]*)", re.M)
+_SAVED = re.compile(r'\b(?:push|pop)_macro\s*\(\s*\\?"\s*([A-Za-z_]\w*)\s*\\?"\s*\)')
 # Line ends, characters and split directive words that this reader and a compiler can take differently.
 _UNCLEAR = re.compile(r"\r(?!\n)|\0|\?\?/\r?\n|^[ \t\f\v]*(?:#|%:|\?\?=)[ \t]*\w*\\\r?\n", re.M)
 _JOINED = re.compile(r"\\\r?\n")
@@ -111,13 +113,19 @@ def _is_wrapped(text: str) -> bool:
 
 
 def _followed(text: str) -> list[Directive]:
-    """The includes of a file without comments, each with what is written after the word."""
+    """The includes of a file without comments, each with what is written after the word, an ``include_next`` marked."""
     found, line, position = [], 1, 0
     for match in _FOLLOWED.finditer(text):
         line += text.count("\n", position, match.start())
         position = match.start()
-        found.append(Directive(line, line, INCLUDE, match[1].strip()))
+        found.append(Directive(line, line, INCLUDE, (NEXT if match[1] == "include_next" else "") + match[2].strip()))
     return found
+
+
+def _saved(text: str) -> list[Directive]:
+    """Where a file saves or brings back a macro. What is in force afterwards is not known, as after an ``#undef``."""
+    return [Directive(line := text.count("\n", 0, match.start()) + 1, line, "undef", match[1])
+            for match in _SAVED.finditer(text)]
 
 
 def branches(found: Sequence[Directive], last_line: int) -> tuple[list[Branch], list[int]] | None:
@@ -203,15 +211,18 @@ class Build:
     ``compiled`` gives per compiled target file the numbers of its command lines. ``sites`` names per macro the
     files that define or remove it, and ``included`` the names of compiled files another file includes. A macro one
     source file defines is not visible in another, unless that file is included. ``names`` are the names, without
-    folders, of all files the build read; ``complete`` says that no compiler run stopped early, so that none is missing.
+    folders, of all files the build read, and ``outside`` those of the files that are not in the reviewed source.
+    ``complete`` says that no compiler run stopped early, so that none is missing.
     """
 
     def __init__(self, compilations: Sequence[Compilation], compiled: Mapping[str, Sequence[int]],
                  files: Sequence[ReadFile], sites: Mapping[str, Sequence[int]], included: Iterable[str] = (),
-                 *, folds_case: bool = False, names: Iterable[str] = (), complete: bool = False) -> None:
+                 *, folds_case: bool = False, names: Iterable[str] = (), outside: Iterable[str] = (),
+                 complete: bool = False) -> None:
         self._compilations, self._files, self._sites = tuple(compilations), files, sites
         self._folds_case = folds_case
         self._names = frozenset(self._key(name) for name in names)
+        self._outside = frozenset(self._key(name) for name in outside)
         self._complete = complete
         included = {self._key(name) for name in included}
         commands = {self._key(path): tuple(numbers) for path, numbers in compiled.items()
@@ -399,7 +410,8 @@ def pack(text: str) -> tuple[bytes, frozenset[str], frozenset[str], frozenset[st
     plain = _without_comments(text)
     unclear = [Directive(1, 1, UNCLEAR, "")] if _UNCLEAR.search(plain) else []
     wrapped = [Directive(1, 1, WRAPPED, "")] if _is_wrapped(plain) else []
-    found = sorted([*unclear, *wrapped, *_directives(plain), *_followed(plain)], key=lambda item: (item.line, item.kind != UNCLEAR))
+    found = sorted([*unclear, *wrapped, *_directives(plain), *_followed(plain), *_saved(plain)],
+                   key=lambda item: (item.line, item.kind != UNCLEAR))
     names = frozenset(match[1] for item in found if item.kind in {"define", "undef"}
                       if (match := _DEFINE.match(item.text)))
     rows = "\n".join(f"{item.line} {item.kind} {' '.join(item.text.split())}" for item in found)

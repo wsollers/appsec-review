@@ -1,6 +1,7 @@
 """A limited attempt and a full one of the same run: every question already paid for is answered from it."""
 from __future__ import annotations
 
+from collections import Counter
 from copy import deepcopy
 from dataclasses import replace
 import json
@@ -15,6 +16,7 @@ from appsec_review.jobs.job_owasp_control_assessment.job import _questions
 from appsec_review.owasp_workbench.assessment import TURN_SCHEMA
 from appsec_review.owasp_workbench.batching import without_location
 from appsec_review.owasp_workbench.engine import package_identity
+from appsec_review.owasp_workbench.compiled_branches import load as load_branches
 from appsec_review.owasp_workbench.recorded_expansions import load
 from appsec_review.owasp_workbench.standards import load_catalogs
 from appsec_review.reporting import owasp_batches
@@ -144,6 +146,47 @@ def test_a_limited_attempt_is_published_as_partial(linked):
                for line in record["limitations"])
 
 
+@pytest.mark.parametrize("setting", ("only_controls", "skip_controls"))
+def test_the_controls_that_were_not_chosen_are_not_checked(linked, setting):
+    before = attempt(linked, Provider(), last="batching.build_packages")["batching.build_packages"]
+    questions = Counter()
+    for package in (package for values in before["packages"].values() for package in values):
+        questions[package["control"]["id"]] += _questions([package])
+    first, *others = sorted(+questions)
+    assert others
+    outputs = attempt(linked, Provider(), **{setting: [first] if setting == "only_controls" else others})
+    record = json.loads((linked.run_root / outputs["publication.publish_handoff"]["artifact"]["path"]).read_text(
+        encoding="utf-8"))
+
+    coverage, left = record["coverage"], sum(questions[name] for name in others)
+    assert coverage["questions_asked"] == questions[first] and coverage["questions_left_out_by_control_choice"] >= left
+    assert set(coverage["questions_of_controls_not_chosen"]) == set(others)
+    assert coverage["questions"] == before["question_count"] == sum(coverage[name] for name in (
+        "questions_asked", "repeated_questions", "questions_left_out_by_control_choice")) + sum(
+        sum(counts.values()) for counts in coverage["questions_not_asked_by_reason"].values())
+    assert any(line.startswith(f"Limited run: only_controls or skip_controls left out {len(others)} controls")
+               for line in record["limitations"]) and record["coverage_disposition"] == "partial"
+    of_others = {package["row_id"] for values in before["packages"].values() for package in values
+                 if package["control"]["id"] in others and _questions([package])}
+    rows = [row for row in outputs["join.deterministic_join"]["joined"]["results"] if row["row_id"] in of_others]
+    assert {(row["control_status"], row["worker_attempt_count"], row["lead_eligible"]) for row in rows} == {
+        ("cannot_verify", 0, False)}
+
+
+@pytest.mark.parametrize("problem", ("no such control", "nothing to ask"))
+def test_a_chosen_control_that_cannot_be_asked_stops_the_job_before_any_model_call(linked, problem):
+    wrong = "V8.99.1"
+    if problem == "nothing to ask":
+        packages = attempt(linked, Provider(), last="batching.build_packages")["batching.build_packages"]["packages"]
+        every = [package for values in packages.values() for package in values]
+        wrong = min({package["control"]["id"] for package in every}
+                    - {package["control"]["id"] for package in every if _questions([package])})
+    provider = Provider()
+    with pytest.raises(Exception, match=f"only_controls: .*{problem}.*{wrong}$"):
+        attempt(linked, provider, only_controls=[wrong])
+    assert not provider.calls
+
+
 @pytest.mark.parametrize("problem", ("no such batch", "nothing to ask"))
 def test_a_named_batch_that_cannot_be_asked_stops_the_job_before_any_model_call(linked, capsys, problem):
     packages = attempt(linked, Provider(), last="batching.build_packages")["batching.build_packages"]["packages"]
@@ -168,23 +211,26 @@ def test_a_named_batch_that_cannot_be_asked_stops_the_job_before_any_model_call(
         assert wrong not in "".join(listed) and "V" in listed[0].split()[3]
 
 
-def test_a_facts_file_that_is_not_used_changes_no_question_and_one_that_cannot_be_read_stops_the_job(linked, monkeypatch):
+@pytest.mark.parametrize("key, loader", [("compiled_branches", load_branches), ("macro_facts", load)])
+def test_a_facts_file_that_is_not_used_changes_no_question_and_one_that_cannot_be_read_stops_the_job(
+        linked, monkeypatch, key, loader):
     name, sha256 = "data/expansions.jsonl", "0" * 64
     (linked.runs_dir / "data").mkdir(exist_ok=True)
     (linked.runs_dir / name).write_text("{}\n", encoding="utf-8")
-    monkeypatch.setattr(job_module, "load_macro_facts", lambda _root, *named: load(linked.runs_dir, *named))
+    monkeypatch.setattr(job_module, "load_macro_facts" if loader is load else "load_branches",
+                        lambda _root, *named: loader(linked.runs_dir, *named))
 
     def packages(**changes):
         outputs = attempt(linked, Provider(), last="batching.build_packages", **changes)
         return outputs["characterization.load_inputs"], outputs["batching.build_packages"]["packages"]
 
-    (before, plain), (after, named) = packages(), packages(macro_facts=name, macro_facts_sha256=sha256)
+    (before, plain), (after, named) = packages(), packages(**{key: name, f"{key}_sha256": sha256})
     assert {key: [package_identity(package) for package in values] for key, values in named.items()} == {
         key: [package_identity(package) for package in values] for key, values in plain.items()}
     gap, = [item["reason"] for item in after["gaps"] if item not in before["gaps"]]
-    assert gap.startswith(f"macro_facts: {name} has another sha256")
-    with pytest.raises(Exception, match="macro_facts: data/gone.jsonl cannot be read"):
-        packages(macro_facts="data/gone.jsonl", macro_facts_sha256=sha256)
+    assert gap.startswith(f"{key}: {name} has another sha256")
+    with pytest.raises(Exception, match=f"{key}: data/gone.jsonl cannot be read"):
+        packages(**{key: "data/gone.jsonl", f"{key}_sha256": sha256})
 
 
 def test_a_package_is_the_same_wherever_its_retrieval_copy_is_stored():
