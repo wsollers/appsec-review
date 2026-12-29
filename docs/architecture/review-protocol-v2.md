@@ -72,9 +72,9 @@ a wrong one fatal.
 
 The package keeps its hash-pinned identity and reuse basis. Its model-facing view is organized into
 labelled sections. Ids are shortened here. Every built view is validated against
-[review-package-view.schema.json](../schemas/review-package-view.schema.json) (`package-view/7`).
+[review-package-view.schema.json](../schemas/review-package-view.schema.json) (`package-view/8`).
 The illustrative JSON below retains the original protocol sketch, not the current stored
-package envelope. Current assembly is `review-package/7` with `assemble-review-packages/17`
+package envelope. Current assembly is `review-package/7` with `assemble-review-packages/18`
 (hunt packages reference their unit context document, T-5000); bounded operation and
 generated-model context remain routing data, as described in the
 [package contract](review-package-contract.md).
@@ -217,7 +217,7 @@ typed tools remain and `expand` uses them internally.
 
 ### 5.4 Locator by path and line
 
-`find`, `query_observations` and `query_codeql` accept `{"path": "src/log.cpp", "line": 16}` as a
+`find`, `query_observations` and `query_codeql` accept `{"path": "src/log.cpp", "line": 16}` (without `line`: the whole file) as a
 **locator**. For a package-scoped cell, an outside locator is `entity_out_of_scope`. A cell
 verifying a reported finding can instead carry a `read_view_sha256` pin for the run's accepted
 source/index view. Its locator can match a caller or control in a different package in the
@@ -492,7 +492,8 @@ Where this document left a choice open, the implementation took these. None of t
    It runs a fixed plan of typed requests per identity kind through the cell capability, counts as one query, and
    returns each row with its label. `IN_PROCESS_TOOLS` therefore differs from the published catalog by exactly
    `expand`, and `tests/review/test_capability.py` states that.
-6. **Locator.** `locator: {path, line}` is a parameter of `find`, `query_observations` and `query_codeql`; the path must
+6. **Locator.** `locator: {path, line}` is a parameter of `find`, `query_observations` and `query_codeql`, and
+   `{path}` alone names the whole file; the path must
    be relative to the granted package or accepted run view. A flat `path` stays a forbidden parameter.
 7. **Denial policy.** A denied request costs one query, is returned with a corrected shape, and is a security event but
    not a gap. The second identical denial in a cell ends it `invalid` with one `authority_error` gap.

@@ -10,7 +10,7 @@ private import semmle.code.cpp.internal.ResolveClass
 
 /**
  * The asked places, from `--external=askedPlaces=places.csv`: `path` in lower case, relative to the source root or absolute.
- * `python -m appsec_review.codeql.macro_facts places` writes the file.
+ * `python -m appsec_review.codeql.macro_facts places` writes the file. Line 0 with the name `#` asks only for the branches of a file.
  */
 external predicate askedPlaces(string path, int line, string name);
 
@@ -949,6 +949,27 @@ private predicate guard(PreprocessorIfndef d) {
   )
 }
 
+/** At least one compilation read this section. */
+private predicate compiledAt(File f, int directive) {
+  exists(PreprocessorBranchDirective d | section(d, f, directive, _, _) and compiledSection(d))
+}
+
+/**
+ * The lines that each `#if`, `#elif` and `#else` of an asked file decides on, and whether the compilations took them: `yes`, `no`,
+ * `both`, or `unknown` without a record. The front end records nothing inside of a branch that it skips.
+ */
+query predicate branches(string path, int directive, int first, int last, string taken) {
+  exists(File f |
+    section(_, f, directive, first, last) and
+    first <= last and
+    path = pathOf(f) and
+    if exists(PreprocessorBranchDirective d | section(d, f, directive, _, _) and skippedSection(d))
+    then if compiledAt(f, directive) then taken = "both" else taken = "no"
+    else
+      if compiledAt(f, directive) then taken = "yes" else taken = "unknown"
+  )
+}
+
 /** The asked lines that `#if` switched off: `never` compiled in this build, or only `sometimes`. */
 query predicate switched_off(string path, int line, int directive, string compiled) {
   exists(PreprocessorBranchDirective d, File f, int first, int last |
@@ -958,9 +979,7 @@ query predicate switched_off(string path, int line, int directive, string compil
     askedLine(f, line, _) and
     line in [first .. last] and
     path = pathOf(f) and
-    if exists(PreprocessorBranchDirective o | section(o, f, directive, _, _) and compiledSection(o))
-    then compiled = "sometimes"
-    else compiled = "never"
+    if compiledAt(f, directive) then compiled = "sometimes" else compiled = "never"
   )
 }
 
@@ -968,6 +987,9 @@ query predicate switched_off(string path, int line, int directive, string compil
 query predicate row_counts(string result_set, int rows) {
   result_set = "asked_places" and
   rows = count(string a, int b, string c | asked_places(a, b, c))
+  or
+  result_set = "branches" and
+  rows = count(string a, int b, int c, int d, string e | branches(a, b, c, d, e))
   or
   result_set = "calls" and
   rows = count(int a, string b, string c, int d | calls(a, b, c, d))

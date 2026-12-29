@@ -171,8 +171,6 @@ def render_executive_pdf(
     template = template_dir(repository_root)
     identity = template_identity_fn(template)
     tex = render_executive_latex(report, dossiers, template) if latex_bytes is None else latex_bytes
-    if len(tex) > settings.max_pdf_bytes:
-        raise IntegrityError("executive report LaTeX exceeds max_pdf_bytes")
     atomic_bytes(output / tex_name, tex)
     files: dict[str, Any] = {"latex": artifact_ref(root, output / tex_name), "pdf": None}
     gaps = [row.gap for row in dossiers if row.gap]
@@ -182,6 +180,10 @@ def render_executive_pdf(
     if not settings.render_pdf:
         status = "not_rendered"
         gaps.append(f"{gap_prefix}_disabled_by_policy")
+    elif len(tex) > settings.max_pdf_bytes:
+        status = "render_failed"
+        gaps.append(f"{gap_prefix}_render_failed: the LaTeX has {len(tex)} bytes, "
+                    f"more than max_pdf_bytes={settings.max_pdf_bytes}; the other report formats are complete")
     else:
         status = "render_failed"
         inputs, scratch = output / f"{artifact_prefix}input", output / f"{artifact_prefix}scratch"

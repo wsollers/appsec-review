@@ -145,7 +145,7 @@
       "items": {
         "$ref": "common.schema.json#/$defs/finding_projection"
       },
-      "maxItems": 10000,
+      "maxItems": 10000000,
       "uniqueItems": true
     },
     "package_counts": {
@@ -165,7 +165,7 @@
           "items": {
             "$ref": "common.schema.json#/$defs/finding_package_id"
           },
-          "maxItems": 10000,
+          "maxItems": 10000000,
           "uniqueItems": true
         },
         "verification_backlog": {
@@ -173,7 +173,7 @@
           "items": {
             "$ref": "common.schema.json#/$defs/finding_package_id"
           },
-          "maxItems": 10000,
+          "maxItems": 10000000,
           "uniqueItems": true
         },
         "withheld": {
@@ -181,7 +181,7 @@
           "items": {
             "$ref": "common.schema.json#/$defs/finding_package_id"
           },
-          "maxItems": 10000,
+          "maxItems": 10000000,
           "uniqueItems": true
         }
       }
@@ -199,7 +199,7 @@
       "items": {
         "$ref": "common.schema.json#/$defs/gap_id"
       },
-      "maxItems": 100000,
+      "maxItems": 10000000,
       "uniqueItems": true
     },
     "status": {
@@ -210,7 +210,7 @@
       "items": {
         "$ref": "common.schema.json#/$defs/artifact_ref"
       },
-      "maxItems": 30000,
+      "maxItems": 10000000,
       "uniqueItems": true,
       "minItems": 1
     }

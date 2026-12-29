@@ -1279,6 +1279,20 @@ class _CopilotWorkerPool:
         if evicted:
             _close_workers(evicted, time.monotonic() + _CLEANUP_SECONDS, suppress_errors=suppress_errors)
 
+    def follow_dispatcher(self) -> None:
+        """Take the size wanted now, unless a number is configured, and close the idle daemons above it."""
+        if self._closed or not (
+            os.environ.get(REDUCED_CONCURRENCY_ENV, "").strip() == "1"
+            or os.environ.get(MAX_COPILOT_DAEMONS_ENV, "").strip() in ("", AUTO)
+        ):
+            return
+        try:
+            wanted = max_copilot_daemons()
+        except ExecutionContractError:
+            return
+        if wanted != self.max_daemons:
+            self.set_max_daemons(wanted)
+
     def _record_queue_delay(self, queue_delay_ms: int) -> None:
         with self._lock:
             self._last_queue_delay_ms = max(0, int(queue_delay_ms))
@@ -1350,16 +1364,7 @@ class _CopilotWorkerPool:
         try:
             while True:
                 safety.check_running()
-                if not self._closed and (
-                    os.environ.get(REDUCED_CONCURRENCY_ENV, "").strip() == "1"
-                    or os.environ.get(MAX_COPILOT_DAEMONS_ENV, "").strip() in ("", AUTO)
-                ):
-                    try:
-                        refreshed = max_copilot_daemons()
-                    except ExecutionContractError:
-                        refreshed = None
-                    if refreshed is not None and refreshed != self.max_daemons:
-                        self.set_max_daemons(refreshed)
+                self.follow_dispatcher()
                 with self._cond:
                     if (
                         self._waiters
@@ -1598,6 +1603,14 @@ def _acquire_active_pool() -> _CopilotWorkerPool:
     if active.max_daemons != desired_max:
         active.set_max_daemons(desired_max)
     return active
+
+
+def release_spare_copilot_workers() -> None:
+    """Close idle daemons the dispatcher no longer wants, without waiting for the next call to start or end."""
+    with _POOL_LOCK:
+        pool = _POOL
+    if pool is not None:
+        pool.follow_dispatcher()
 
 
 def reap_idle_copilot_workers(*, suppress_errors: bool = False) -> int:

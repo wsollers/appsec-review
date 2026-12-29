@@ -26,6 +26,12 @@ def settings(profile):
     return load_config(ROOT / "appsec-review.toml", profile=profile).job(JOB).typed_settings
 
 
+def lane_context(tmp_path, configured):
+    return SimpleNamespace(settings=configured, budget=JobBudget(tmp_path / "budget", configured.budgets),
+                           semaphore=teams.team_semaphore_for_run(tmp_path, configured.teams.review_teams),
+                           _red_pool=None, _review_pool=None, _judge_pool=None)
+
+
 def work(lane, index, severity=None):
     menu = [] if severity is None else [{"reported_severity": severity, "admission_reasons": ["exploration_reserve"],
                                         "observation_id": f"lead-{index}"}]
@@ -58,92 +64,77 @@ def test_exploration_balances_population_and_reassigns_unused_slots(profile, med
                                                    (3, ["medium", "low", "medium"])])
 def test_launch_cutoff_preserves_balanced_exploration(tmp_path, monkeypatch, capacity, expected):
     configured = settings("prod")
-    configured = replace(configured, rounds=replace(configured.rounds, max_active_claims=capacity))
+    configured = replace(configured, budgets=replace(configured.budgets, budget_team_packages=capacity))
     packages = [work(Lane.LEAD, index, "medium" if index < 5 else "low") for index in range(10)]
-    selected = []
+    severities = {package.package_id: package.document["lead_menu"][0]["reported_severity"] for package in packages}
 
     def record(ctx, package, *, launch, not_launched_reason):
-        if launch:
-            assert package.active_claim_limit >= 1
-            selected.append(package.document["lead_menu"][0]["reported_severity"])
-        else:
-            assert package.active_claim_limit == 0 and "max_active_claims" in not_launched_reason
+        if not launch:
+            assert "budget_team_packages" in not_launched_reason
         return teams.TeamResult(package.package_id, package.lane, None, launched=launch)
 
     monkeypatch.setattr(teams, "run_team", record)
-    # One worker makes observing the already deterministic dispatch order independent of thread timing.
-    configured = replace(configured, teams=replace(configured.teams, review_teams=1))
-    result = teams.run_lane(SimpleNamespace(settings=configured), Lane.LEAD, list(reversed(packages)),
+    result = teams.run_lane(lane_context(tmp_path, configured), Lane.LEAD, list(reversed(packages)),
                             other_lane_count=0, ledger_path=tmp_path / "lane.jsonl", stream="lead",
                             signal_dir=tmp_path / "signals")
-    assert selected == expected and len(result["launched"]) == capacity
+    # The threads can start their packages in another order than the queue's.
+    first = [package.package_id for package in teams._ordered_packages(packages)[:capacity]]
+    assert [severities[package_id] for package_id in first] == expected
+    assert result["launched"] == sorted(first)
 
 
 @pytest.mark.parametrize("profile", PROFILES)
 @pytest.mark.parametrize("lane_order", [(Lane.LEAD, Lane.HUNT), (Lane.HUNT, Lane.LEAD)])
-def test_packages_beyond_capacity_never_launch_with_zero_claim_slots(tmp_path, monkeypatch, profile, lane_order):
+def test_the_claim_window_never_decides_how_many_packages_launch(tmp_path, monkeypatch, profile, lane_order):
     configured = settings(profile)
-    count = configured.rounds.max_active_claims + 1
-    budget = configured.budgets.budget_team_packages
-    limit = configured.rounds.max_active_claims if budget == "all" else min(budget, configured.rounds.max_active_claims)
-    assigned, skipped = {}, {}
+    configured = replace(configured, rounds=replace(configured.rounds, max_active_claims=5))
+    count = 40
+    launched = []
 
     def record(ctx, package, *, launch, not_launched_reason):
-        if launch:
-            assert package.active_claim_limit >= 1
-            assigned[package.package_id] = package.active_claim_limit
-        else:
-            assert package.active_claim_limit == 0
-            skipped[package.package_id] = not_launched_reason
+        assert launch, not_launched_reason
+        launched.append(package.package_id)
         return teams.TeamResult(package.package_id, package.lane, None, launched=launch)
 
     monkeypatch.setattr(teams, "run_team", record)
     for lane in lane_order:
-        result = teams.run_lane(SimpleNamespace(settings=configured), lane,
+        result = teams.run_lane(lane_context(tmp_path, configured), lane,
                                 [work(lane, index) for index in reversed(range(count))],
                                 other_lane_count=count, ledger_path=tmp_path / lane.value / "ledger.jsonl",
                                 stream=lane.value, signal_dir=tmp_path / "signals")
-        assert result["allocation"] == {"lead": limit // 2, "hunt": limit // 2}
-    assert len(assigned) == limit
-    assert sum(assigned.values()) <= configured.rounds.max_active_claims
-    assert len(skipped) == 2 * count - limit
-    package_share = count if budget == "all" else budget // 2
-    for package_id, reason in skipped.items():
-        index = int(package_id.rsplit("-", 1)[1])
-        expected_reason = "max_active_claims" if index < package_share else "budget_team_packages"
-        assert expected_reason in reason
+        assert result["allocation"] == {"lead": count, "hunt": count}
+    assert len(launched) == 2 * count
 
 
 @pytest.mark.parametrize(("lead_count", "hunt_count", "expected"), [
     (12, 0, (5, 0)), (0, 12, (0, 5)), (1, 12, (1, 4)), (12, 1, (4, 1)), (12, 12, (3, 2)),
 ])
-def test_claim_limited_launches_release_scarce_lane_share(tmp_path, monkeypatch, lead_count, hunt_count, expected):
+def test_package_limited_launches_release_scarce_lane_share(tmp_path, monkeypatch, lead_count, hunt_count, expected):
     configured = settings("prod")
-    configured = replace(configured, rounds=replace(configured.rounds, max_active_claims=5))
-    assigned = {}
+    configured = replace(configured, budgets=replace(configured.budgets, budget_team_packages=5))
+    launched = []
 
     def record(ctx, package, *, launch, not_launched_reason):
         if launch:
-            assigned[package.package_id] = package.active_claim_limit
+            launched.append(package.package_id)
         else:
-            assert "max_active_claims" in not_launched_reason
+            assert "budget_team_packages" in not_launched_reason
         return teams.TeamResult(package.package_id, package.lane, None, launched=launch)
 
     monkeypatch.setattr(teams, "run_team", record)
     for lane, count, other_count in ((Lane.LEAD, lead_count, hunt_count), (Lane.HUNT, hunt_count, lead_count)):
-        result = teams.run_lane(SimpleNamespace(settings=configured), lane,
+        result = teams.run_lane(lane_context(tmp_path, configured), lane,
                                 [work(lane, index) for index in range(count)], other_lane_count=other_count,
                                 ledger_path=tmp_path / lane.value / "ledger.jsonl", stream=lane.value,
                                 signal_dir=tmp_path / "signals")
         assert result["allocation"] == dict(zip(("lead", "hunt"), expected))
-    assert len(assigned) == 5 and set(assigned.values()) == {1}
+    assert len(launched) == 5
 
 
-def test_claim_capacity_cutoff_is_a_persisted_gap_without_a_reservation(tmp_path, monkeypatch):
+def test_a_package_budget_cutoff_is_waiting_work_without_a_reservation(tmp_path, monkeypatch):
     configured = settings("prod")
-    configured = replace(configured, rounds=replace(configured.rounds, max_active_claims=1))
-    ctx = SimpleNamespace(settings=configured, budget=JobBudget(tmp_path / "budget", configured.budgets),
-                          semaphore=ReviewTeamSemaphore.for_run(tmp_path, configured.teams.review_teams))
+    configured = replace(configured, budgets=replace(configured.budgets, budget_team_packages=1))
+    ctx = lane_context(tmp_path, configured)
     monkeypatch.setattr(teams, "route", lambda *_: {"gaps": []})
     monkeypatch.setattr(teams, "_red_cells", lambda *_: [])
     monkeypatch.setattr(teams, "_run_rounds", lambda *_: None)
@@ -152,8 +143,11 @@ def test_claim_capacity_cutoff_is_a_persisted_gap_without_a_reservation(tmp_path
                             other_lane_count=0, ledger_path=ledger, stream="lead", signal_dir=tmp_path / "signals")
     assert result["launched"] == ["lead-0000"]
     assert ctx.budget.team_packages() == {Lane.LEAD: 1, Lane.HUNT: 0}
-    assert any(gap.subject_id == "lead-0001" and "max_active_claims" in gap.reason
+    assert any(gap.subject_id == "lead-0001" and "budget_team_packages" in gap.reason
                for gap in project(merge_shards([ledger]).events).gaps)
+    accounted = result["accounting"]["packages"]
+    assert not accounted["complete"] and accounted["total"] == 2
+    assert [item["id"] for item in accounted["unfinished"] if item["state"] == "waiting"] == ["lead-0001"]
 
 
 @pytest.mark.parametrize("profile", PROFILES)

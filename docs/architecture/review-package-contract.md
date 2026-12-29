@@ -9,7 +9,7 @@ last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 # Review package and finding-lead contract
 
 Status: implementation contract. Inference review packages are schema version 7
-(`appsec-review/review-package/7`, assembly rule `assemble-review-packages/17`); the catalog-derived
+(`appsec-review/review-package/7`, assembly rule `assemble-review-packages/18`); the catalog-derived
 document packages below stay at version 3. Accepted-manifest scope assembly, lane A
 finding-lead packages for every lead family, lane B review-unit ranking and hunt packages,
 membership audits and the package manifest are implemented in `src/appsec_review/review/`
@@ -81,12 +81,12 @@ fact and are counted in `omitted_tokens`. When a file has both kinds of fact, it
 |---|---|
 | `run_id`, `manifest_sha256`, `target_snapshot` | `resolve_accepted_manifest` and `load_verified_manifest` in `retrieval/core.py` and `retrieval/index.py`; verify each shard and the source snapshot before assembly. |
 | `scope`, `source_ids`, `artifact_ids` | Catalog component, source, build-unit and artifact entities; `find`, `query_artifacts`. No synthetic trust boundary: use `null` until an accepted producer provides it. On a hunt package (v7) `scope` has no `source_ids`: the unit's source identities are in the referenced unit context document. |
-| `unit_context` (v7, hunt lane) | `{schema, path, sha256, size_bytes, counts}`: the hash-pinned reference to the unit's context document (`package-unit-context/2`, `unit-context/<sha256>.json` beside the packages), published once per hunted unit and listed in the manifest under `unit_contexts`. It holds the unit's `context` entries, `scope.source_ids`, unit-wide `entity_ids` and, from `/2`, the unit's collation `facets` ([collation-pass.md](collation-pass.md)); the body's `context` is empty and its `retrieval.entity_ids` are the partition's own. `null` on a finding-lead package. Consumers read the body through `resolve_package_document`, which verifies and merges the document back ([dataflow-bounded-slices.md](dataflow-bounded-slices.md), "Package, view and manifest"). |
+| `unit_context` (v7) | `{schema, path, sha256, size_bytes, counts}`: the hash-pinned reference to the unit's context document (`package-unit-context/2`, `unit-context/<sha256>.json` beside the packages), published once per hunted unit and listed in the manifest under `unit_contexts`. It holds the unit's `context` entries, `scope.source_ids`, unit-wide `entity_ids` and, from `/2`, the unit's collation `facets` ([collation-pass.md](collation-pass.md)); the body's `context` is empty and its `retrieval.entity_ids` are the partition's own. The document also lists every coverage gap of the unit, every neighborhood row, every scanner lead with the partition that shows its source, and every function and entry point of its campaign area. A finding-lead package has such a document as soon as `max_context_entries` or `max_package_bytes` cuts anything from it: written before the first cut, it lists every context entry (tags by name), evidence gap and granted identity. `null` on a finding-lead package that is shown whole. Consumers read the body through `resolve_package_document`, which verifies and merges the document back ([dataflow-bounded-slices.md](dataflow-bounded-slices.md), "Package, view and manifest"). |
 | `lead_menu` | `review/lead_families.py`: one versioned rule per lead family (see gate 3). Source-SAST and CodeQL reuse `normalize_reported_severity` and the accepted `scanner_correlation` lead facts of `indexing/sast.py` for suppression, duplicate and flow identities. Each lead keeps its accepted identity, scanner, rule, bounded `message`, `rule_cwe` (from the scanner's CWE fields or its SARIF rule and result tags, else from the CERT rule; `retrieval/rule_tags.py`, `review/cert_weaknesses.py`), native severity, reported severity, `severity_rule` and `severity_basis`. `severity_record` preserves the original values, any audited assessment and reason, the effective value, and any unresolved triage gap. |
 | `lead_menu[].advisory_context` (lane A only) | `review/advisories.py` over the accepted `dependency_advisories` facts that cite the lead's observation: up to three advisories, each with the OSV summary, fixed versions and aliases; CVE ids; NVD records (status, dates, bounded description, CWEs, up to six CVSS metrics with family, version, vector, base score and severity); KEV entries (listed, date added, due date, ransomware use, name); EPSS entries (score, percentile, score date); per-join status; the snapshot id and staleness of each feed; and the fact's gaps. `null` when no accepted fact cites the lead. Reference context only (R3: indirect for every predicate). |
 | `lead_menu[].advisory_summary` | The compact form on every lead (the only advisory form on hunt menus): CVE ids, KEV flag (`null` when unknown), highest EPSS percentile and max CVSS base score; `null` without an advisory fact. |
 | `lead_menu[].weaknesses` | One block per CWE in `rule_cwe` (origin `rule` when the scanner states it, `cert_rule` when the scanner names only a CERT rule and [`data/reference/taxonomy/cert-cwe.json`](../../data/reference/taxonomy/cert-cwe.json) gives the CWE) and in the joined NVD records (origin `nvd`), at most eight: CWE id, name and abstraction from the run-pinned MITRE catalog (`source: mitre_catalog`), else from accepted `reference_intelligence` facts, else `unresolved`. |
-| `lead_menu[].admission_reasons` (lane A only) | `reported_severity` when the scanner-reported value is admitted, `assessed_severity` when an audited triage assessment is admitted (both when both qualify under `lanes.lead_admission_basis = "either"`), `kev_listed` when the advisory is KEV-listed and `lead_admission_kev` is on, and `first_check_looks_real`, `first_check_true_but_harmless`, `first_check_undecided`, `first_check_no_source`, `first_check_unchecked` or, with `first_check.admit_not_real`, `first_check_does_not_look_real` when the [first check](../operations/lead-severity-triage.md#first-check-of-the-leads-left-out) lets the lead through: alone when no severity qualifies, after the severity reasons when `first_check.check_admitted` had the lead checked first. |
+| `lead_menu[].admission_reasons` (lane A only) | `reported_severity` when the scanner-reported value is admitted, `assessed_severity` when an audited triage assessment is admitted (both when both qualify under `lanes.lead_admission_basis = "either"`), `kev_listed` when the advisory is KEV-listed and `lead_admission_kev` is on, and `first_check_looks_real`, `first_check_true_but_harmless`, `first_check_undecided`, `first_check_no_source`, `first_check_unchecked` or, with `first_check.admit_not_real`, `first_check_does_not_look_real` when the [first check](../operations/lead-severity-triage.md#first-check-of-every-lead) lets the lead through: alone when no severity qualifies, after the severity reasons when `first_check.check_admitted` had the lead checked first. A lead that the first check rates below the vetting setting is in no package. |
 | `lane`, `lead_family`, `rank` | `finding_lead` packages are lane `lead` with a non-null family and `rank: null`. `hunt` packages are lane `hunt` with `lead_family: null` and carry the unit's `review-unit-rank/5` rank and basis. |
 | `persona`, `stack_profile` | Always `null` at assembly. Routing fills them later; assembly never guesses them. |
 | `evidence`, `context` | Accepted observation, priority, CodeQL, source, build and precomputed shard identities; `find`, `trace`, `resolve_evidence`, `query_codeql`, `query_hotspots`, `query_precomputed`. A cited relation is a nomination until it resolves to a source line or hash-verified run artifact. |
@@ -197,11 +197,26 @@ in [`svf-alias-producer.md`](svf-alias-producer.md) section 7.
   facts on that line. Role `caller` lists the accepted `call_site` facts reaching that function,
   breadth-first to `caller_depth` levels and at most `max_callers` entries, in (depth, identity)
   order. A call matches by callee symbol when both sides have one, otherwise by unqualified name;
-  `secondary_only` facts from SVF and clangd have no callee symbol. Gaps use producer
+  `secondary_only` facts from SVF and clangd have no callee symbol. When a package has leads in
+  several functions, their direct callers take turns, so that one function does not use up
+  `max_callers`. A clangd row whose caller is the class or namespace of the callee is the callee's
+  own declaration or definition, not a call, and is left out. Gaps use producer
   `code_graph_callers`:
   - `ambiguous` when any match was by name;
   - `truncated` beyond `max_callers`;
-  - `unavailable` when no accepted fact names the enclosing function.
+  - `unavailable` when the callers were not looked up, because no accepted fact names the enclosing
+    function or the run has no code graph, or when no accepted call site reaches it. The second case
+    is one gap per function. It says first that callers may exist and which calls the graph can miss
+    (in lambdas, through pointers, virtual methods, macros or library templates, and from code it does
+    not cover), then what the graph has: no call of the function, calls tied to another function of
+    the same qualified name, calls of that name tied to other functions, or a lambda, whose calls are
+    listed as `operator()`. It never means that nothing calls the function. The line fits a view
+    whole; a longer function name loses its beginning.
+
+  A package that knows its lead's function and lists no caller always carries an `unavailable` gap, or
+  a `truncated` one with the number of callers left out. The `unavailable` gaps stay in the package body
+  also when `unit_context.jsonl` holds the other evidence gaps, and a view states `code_graph_callers`
+  gaps directly after the truncated ones.
 
 The three bounds are tunables of the review job, set in `appsec-review.toml` under
 `[jobs.job_inference_security_review.settings.packages]` and validated at load. They are required
@@ -278,8 +293,10 @@ states the guard state, polarity, condition text, operator and operand texts, an
 bounds the destination of a write. Every row is also a `context` entry (new roles `function`, `callee`,
 `corroboration`, `build`), so a cell may cite it. The bounds are the code-graph settings
 (`max_call_depth`, `max_neighbors_per_function`, `max_paths_per_sink`, `max_guards_per_sink`, frozen into the run) plus
-`max_package_bytes`. The byte trim of a finding-lead package (`_Assembler.finding_leads`) removes capped
-`context` entries first, tags and precomputed signals before derived graph context and the component last
+`max_package_bytes`. The byte trim of a finding-lead package (`_Assembler.finding_leads`) first halves the build
+commands and then the build and link rows of its artifacts (`provenance_omitted` and an `artifact_provenance` gap;
+one build action can list the commands of a whole build). It then removes capped
+`context` entries, tags and precomputed signals before derived graph context and the component last
 (`CONTEXT_TRIM_ORDER`), then neighborhood rows and slice lines least valuable first (`NEIGHBORHOOD_TRIM_ORDER`:
 corroboration, callees, callers, non-anchor slice lines, flows, ranges, guards, entries, sinks), and never cuts the
 anchor floor (the sink rows on the anchor lead's line, their guards and ranges, every entry row and the chain)
@@ -300,11 +317,12 @@ required keys, validated at load:
 | `max_slice_lines` | slice lines per package | 1–2000 |
 | `max_slice_lines_per_function` | slice lines per function | 1–`max_slice_lines` |
 
-**The model-facing view (`package-view/7`, `review/package_view.py`).** A cell is shown a view built at cell time
+**The model-facing view (`package-view/8`, `review/package_view.py`).** A cell is shown a view built at cell time
 from the stored package, never stored as an identity and never part of a reuse basis (the basis stays the hash of the
 stored package). Labels are assigned in a fixed order so one package always yields the same labels: `L` lead, `S`
 source, `K` sink, `R` range, `G` guard, `F` call site (chain hops first, then callers, then callees), `P` flow, `E`
-entry point, `M` memory context, `C` corroborating finding, `B` build, `T` tag, `X` material gap, `O` other context;
+entry point, `M` memory context, `C` corroborating finding, `B` build, `T` tag, `X` material gap, `O` other context,
+`U` group of context entries;
 `Q` labels are added for every row a retrieval turn returns, and `A` labels for a claim's affected entities in blue and
 verifier cells. The view:
 
@@ -315,9 +333,12 @@ verifier cells. The view:
 - shows inline only the coverage gaps that bear on the package (its partition or unit, or naming its paths,
   function, build unit, a lead or a sink: `package-gap-view/1`). Every other gap stays in the stored package and is
   written once to a hash-referenced `gaps.jsonl` listed under `files` with its count and SHA-256, reachable with
-  `expand`; inline plus file always equals the stored gap count;
-- has a byte budget (`max_view_bytes`) and drops the least valuable rows first, counted in `omitted` and named by a
-  material gap;
+  `expand`; inline plus file always equals the stored gap count. Gaps that name what the package itself cut come first
+  inline, and gaps with the same text share one row with their number, each one listed in `gaps.jsonl`;
+- has a byte budget (`max_view_bytes`) and drops the least valuable rows first, counted in `omitted`, named by a
+  material gap and written whole to `omitted_rows.jsonl`, reachable with `expand`;
+- says in a hunt package's neighborhood that callers and callees were not looked up, how a cell asks for them and
+  which calls the code graph can miss (`callers_and_callees`), in place of two empty lists;
 - omits `retrieval.entity_ids` and every raw identity that is not a labelled row;
 - redacts the literal on the line(s) of every `secret` lead (`secret-redaction/1`; see gate 2);
 - under the `dataflow_path` bound, shows only the slice's lines in the `S` source section: one `slice` row per slice
@@ -328,7 +349,24 @@ verifier cells. The view:
 View rule history: `/2` added the secret redaction; `/3` carries a lead's `artifacts` into its row, keeps an
 artifact lead without a source path out of source rendering, and adds the scope's artifact ids to the retrieval
 terms; `/4` renders dataflow-bounded leads as slice lines and adds the slice summary (paths, lines, omitted lines,
-strategy states) to the neighborhood summary.
+strategy states) to the neighborhood summary; `/8` adds `omitted_rows.jsonl`, the context entries of a cut
+finding-lead package in `unit_context.jsonl` and the campaign files to the paths a locator may name.
+
+**Nothing that is cut is out of reach.** A package or view may show the start of a list; its gap then names a route
+that brings the rest, to the end: `expand` for the `.jsonl` files, `query_code_graph` for callers, callees, flows,
+entry points and sinks (subject: the function; depth: the package's call depth) and for guards and ranges (subject: a
+sink), `find` with kind `tool_observation` and a locator for the leads of a file. A gap names only lookups that every
+reviewing role has; the refuter, the verifier and the judge have no `query_observations`, for example. The lists are
+read page by page as described in [worker-prompt-contracts.md](worker-prompt-contracts.md); the last page carries
+`list_complete: true`. A gap longer than 300 characters is shown shortened in the view; its whole text is in
+`gaps.jsonl`.
+
+`unit_context.jsonl` keeps one record per context entry, and a worker reads it as a shorter list
+(`review/context_rows.py`): the entries on the package's own lines and functions, then those elsewhere in its files,
+then those without a recorded place, each in a row of its own. Entries of other files share one row per tag or kind and
+file, with their number and line numbers; `gap:crosswalk-unmapped`, which is about the tag mapping and not about the
+code, is one row at the end. Entries that read the same share a row with `×N`. Such a row has a `U` label, and `expand`
+on it gives its single entries, which can be cited like any other. The first page states the totals by kind and place.
 
 Every view is validated against [review-package-view.schema.json](../schemas/review-package-view.schema.json) when it
 is built (`build_view`, `review/schemas.py`). A violation raises `IntegrityError`; it is never turned into a gap.
@@ -461,14 +499,22 @@ The three view bounds live next to the package bounds:
    `feed_unavailable` or `history_unavailable:<reason>`, never zero. `no_record` means the file's
    source has history but none for that file; `history_unavailable:<reason>` means its source has no
    history at all, with the source's own reason, such as `history_unavailable:no_git_metadata`; a unit without advisory leads scores a true zero for both
-   advisory signals. The top `hunt_max_units` units receive hunt
-   packages; every other unit is a `skipped` gap with reason `below_hunt_cutoff`. A hunt menu
-   lists every lead of its unit by reported severity then identity, and embeds no source or raw
-   scanner output. Menus split into numbered partitions by `hunt_menu_partition_size` and then
-   by `max_package_bytes`; `next_partition` names the following partition key. Context beyond
+   advisory signals. With `hunt_max_units = "all"` every unit receives hunt packages in this
+   order; under an integer every unit beyond it is a `skipped` gap with reason `below_hunt_cutoff`. A unit
+   has one hunt package per share of its source (`max_view_source_lines`), and `next_partition` names
+   the following one. Its menu lists the leads at that source, those without a finding-lead package of
+   their own first, then by reported severity and identity, and embeds no source or raw scanner
+   output. There is no fixed number of leads per package. When a body exceeds `max_package_bytes`,
+   neighborhood and campaign routing rows go first and only as many as needed, then leads from the
+   end of the menu; the unit context document keeps all of them, the view lists what is left out in
+   `omitted_rows.jsonl`, and a `truncated` gap of the package names each cut with its count. Context beyond
    `max_context_entries`, or beyond the byte bound of a single-lead package, is omitted with a
-   `truncated` gap and `omitted_context`. Leads are never truncated: a package that cannot fit
-   one lead without context blocks the membership gate with an integrity failure. Units, menus and
+   `truncated` gap and `omitted_context`. Leads are never dropped, and one lead never
+   fails the step: a package that still exceeds the bound with a single lead and nothing left to
+   omit is written at its size. A `partial` gap (`package_size` for a finding lead, `lane_b_hunt`
+   for a hunt partition) names its largest part, the lane step counts such packages in
+   `packages_above_max_bytes` and logs each as `INFERENCE_REVIEW_PACKAGE_ABOVE_MAX_BYTES`. What a
+   model reads stays bounded by `max_view_bytes` and by its own input limit. Units, menus and
    `scope.source_ids` hold first-party source files only (`SourceFile.disposition`,
    `settings.source_dispositions`, T-165); a lead located in a vendored, SDK, generated or test file,
    or matching a stylistic rule class (`settings.lead_filters`, T-167), is listed in the manifest's
@@ -482,8 +528,8 @@ The three view bounds live next to the package bounds:
 5. Form the expected set `E` of all admitted leads (by severity or KEV listing), including
    suppressed and duplicate IDs, and `F` from finding-lead packages. Require `E ⊆ F` per family and
    severity, exactly one package
-   per ID, and no invented ID. Each hunted unit's partitions list every lead of the unit exactly
-   once; the leads of a unit below the cutoff are accounted for by its `below_hunt_cutoff` gap.
+   per ID, and no invented ID. Each hunted unit's context document lists every lead of the unit exactly
+   once, with the partition that shows its source; the leads of a unit below the cutoff are accounted for by its `below_hunt_cutoff` gap.
    Any violation raises `IntegrityError`.
 6. Publish a run-owned manifest (`appsec-review/review-package-manifest/1`) listing every
    package id, kind, lane, family, partition, SHA-256 and size; the accepted input shard hashes;

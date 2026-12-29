@@ -24,7 +24,8 @@ def publication_fixture(tmp_path, monkeypatch, *, enabled=True, triage_enabled=T
                      poc_candidates=[{"original": "eligibility is unchanged"}])
     f.handoff_bytes = canonical_json(f.handoff)
     f.accounting = SimpleNamespace(review_incomplete=incomplete, claims_total=2, to_json=lambda: {"claims": 2})
-    f.projection = SimpleNamespace(head=HASH, cells={}, to_json=lambda: {"claims": [], "cells": {}})
+    f.projection = SimpleNamespace(head=HASH, cells={}, sha256=lambda: HASH,
+                                   to_json=lambda names=None: {"claims": [], "cells": {}})
     f.chain_cells = {}
     f.triage = {"schema": "appsec-review/lead-triage/1", "enabled": triage_enabled, "leads": [
         {"lead_id": "unadmitted-low-lead", "assessed": None,
@@ -52,7 +53,8 @@ def publication_fixture(tmp_path, monkeypatch, *, enabled=True, triage_enabled=T
         f.chain_cells[cell] = "hunt"
         documents[unit_id] = {"expected_cells": {cell: "hunt"}}
     matrix = put(f.root, ATTEMPT + "/coverage.json", {"rows": []})
-    documents["completeness.audit"] = {"accounting": f.accounting.to_json(), "coverage_matrix": matrix}
+    documents["completeness.audit"] = {"accounting": f.accounting.to_json(), "coverage_matrix": matrix,
+                                       "projection_sha256": HASH}
     for unit_id, document in documents.items():
         step, task = unit_id.split(".")
         f.outputs[unit_id] = {"artifact": put(f.root, ATTEMPT + f"/steps/{step}/tasks/{task}/source.json", document)}
@@ -69,11 +71,11 @@ def publication_fixture(tmp_path, monkeypatch, *, enabled=True, triage_enabled=T
     monkeypatch.setattr(job, "_scope", lambda unit: f.scope)
     monkeypatch.setattr(job, "collect_leads", lambda *args, **kwargs: LeadCollection((), (), {}, None))
     monkeypatch.setattr(job.stages, "audit", lambda *args, **kwargs: (
-        f.accounting, f.projection, SimpleNamespace(events=())))
+        f.accounting, f.projection, SimpleNamespace(events=SimpleNamespace(raws=lambda: ()))))
     f.findings = [{"original": "finding and ship-block decision"}]
     monkeypatch.setattr(job.stages, "finding_packages", lambda *args, **kwargs: deepcopy(f.findings))
     monkeypatch.setattr(job.stages, "poc_candidates", lambda *args: deepcopy(f.handoff["poc_candidates"]))
-    monkeypatch.setattr(job.chains, "verify_publication", lambda *args: {"items": []})
+    monkeypatch.setattr(job.chain_check, "confirm", lambda *args, **kwargs: {"items": []})
     f.handoff_calls = []
 
     def original_handoff(**kwargs):

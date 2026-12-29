@@ -46,6 +46,7 @@ from .model import (
     Table,
     Truncation,
 )
+from .review_scope import short_box
 from .tokens import STATUS_TONES, VERDICT_COLOR, BoxKind
 
 ReportDocument = Document
@@ -1194,6 +1195,15 @@ class _IndependentClubSummary:
     insufficient_evidence: int
     novel: int
     overlapping: int
+    not_vetted: int = 0
+
+    @property
+    def not_vetted_text(self) -> str:
+        """Empty when every proposition was verified."""
+        if not self.not_vetted:
+            return ""
+        return (f"{self.not_vetted} more not vetted: rated below the line, or no input path was found. "
+                "That says nothing about whether they are real.")
 
 
 def _extract_independent_club_summary(final_report: Mapping[str, Any]) -> _IndependentClubSummary | None:
@@ -1239,9 +1249,11 @@ def _extract_independent_club_summary(final_report: Mapping[str, Any]) -> _Indep
     )
     prop_insufficient = sum(1 for p in props if str(p.get("state") or "") == "insufficient_evidence")
 
-    evaluated = _int_val("propositions_total", _int_val("total", len(props)))
-    if status_str in ("none_available", "disabled", "not_run") and evaluated == 0 and not props:
+    total = _int_val("propositions_total", _int_val("total", len(props)))
+    if status_str in ("none_available", "disabled", "not_run") and total == 0 and not props:
         return None
+    not_vetted = _int_val("not_vetted", 0)
+    evaluated = max(0, total - not_vetted)
     confirmed = _int_val("confirmed", prop_confirmed)
     supported = _int_val("supported", prop_supported)
     contradicted = _int_val("contradicted", prop_contradicted)
@@ -1284,6 +1296,7 @@ def _extract_independent_club_summary(final_report: Mapping[str, Any]) -> _Indep
         insufficient_evidence=insufficient,
         novel=novel,
         overlapping=overlapping,
+        not_vetted=not_vetted,
     )
 
 
@@ -1777,6 +1790,7 @@ def _build_candidate_c_blocks(
             Cell(
                 f"SAST-blind propositions: {club_summary.confirmed} confirmed, {club_summary.supported} supported, "
                 f"{club_summary.contradicted} contradicted; {club_summary.novel} novel vs {club_summary.overlapping} overlapping."
+                + (f" {club_summary.not_vetted_text}" if club_summary.not_vetted else "")
             ),
         ))
     boundary_rows = tuple(boundary_rows_list)
@@ -1827,9 +1841,11 @@ def _build_candidate_c_blocks(
                     f"({club_summary.novel} novel with no primary-lane overlap; {club_summary.overlapping} overlapping).",
                     max_len=320,
                 )),
+                *([Para(club_summary.not_vetted_text)] if club_summary.not_vetted else []),
                 Fields(rows=(
                     Field("SAST-Blind Isolation", "yes" if club_summary.sast_blind else "unknown"),
                     Field("Propositions Evaluated", str(club_summary.evaluated)),
+                    *([Field("Not Vetted", str(club_summary.not_vetted))] if club_summary.not_vetted else []),
                     Field(
                         "Adjudicated Outcomes",
                         f"{club_summary.confirmed} confirmed / {club_summary.supported} supported / {club_summary.contradicted} contradicted",
@@ -2023,7 +2039,7 @@ def build_executive_candidate_document(
         status_tone=tone,
         source_date_epoch=int(source_date_epoch),
         ledger_head=snapshot_head,
-        blocks=blocks,
+        blocks=(*blocks, *short_box(final_report)),
         named_gaps=concise_gaps,
         renderer=CANDIDATE_RENDERER,
         head_label="target snapshot",

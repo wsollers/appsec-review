@@ -108,11 +108,10 @@ def _finalize_failed_run(source, runs_dir: Path, error_path: Path) -> Path | Non
             )
         except Exception:  # terminal receipt must still be recorded if Docker is unreachable
             pass
-        records, _ = log.read()
         for event in ("GRAPH_FAILED" if source.status is DagsterRunStatus.FAILURE else "GRAPH_CANCELED",
                       "RUN_COMPLETED"):
-            if not any(record["event_type"] == event and record.get("details", {}).get(
-                    "dagster_run_id") == source.run_id for record in records):
+            if not log.contains(lambda record: record["event_type"] == event and record.get("details", {}).get(
+                    "dagster_run_id") == source.run_id):
                 log.write(event, run_id=application_id, trigger=trigger,
                           orchestrator="dagster", details=details)
         atomic_json(receipt, {

@@ -15,8 +15,8 @@ DETAILED_FINDING_REPORT_SCHEMA_SHA256: Mapping[str, str] = MappingProxyType({
 })
 
 GATE_SCHEMA_SHA256: Mapping[str, str] = MappingProxyType({
-    "common.schema.json": "5a81b5d22f8b55c5261e9b00b683f313a66e30f4263412815c2e22c70129add5",
-    "final-publication-gate.schema.json": "14b45f53dbde7265573137bbe1b458e167f9e298953c67a4510475e9241af252",
+    "common.schema.json": "760e72f05394555b87096aab72311eb30a29f2783421b02798a869cfff077211",
+    "final-publication-gate.schema.json": "9b0f659636a27b9ddc0e9a1e3e4d8370e685d0acb3d1aa8a44ed302e7b9dc9d0",
     "final-report-pdf-receipt.schema.json": "e7251e7025f9effd79a7390a1ae6119bd101eaf69d91c31d9b3f1ef57199134a",
 })
 

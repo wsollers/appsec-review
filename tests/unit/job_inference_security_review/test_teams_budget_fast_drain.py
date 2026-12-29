@@ -366,6 +366,8 @@ def test_fast_drain_hunt_lane_with_blue_result_cache_enabled_makes_zero_sqlite_q
     assert sqlite_calls == []
     assert len(hunt_doc["packages"]) == 50
     assert len(hunt_doc["coverage"]) == 150
+    assert {(row["status"], row["reason"]) for row in hunt_doc["coverage"]} == {
+        ("not_launched", "cell_budget_exceeded:job budget exhausted (max_output_tokens)")}
     assert len(hunt_doc["hunter_assignments"]) == 150
     accounting, projection, _ = stages.audit(
         [lead_doc, hunt_doc], [lead_ledger, hunt_ledger], incomplete_gap_ratio=0.25,

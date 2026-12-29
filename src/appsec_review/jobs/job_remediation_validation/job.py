@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from concurrent.futures import FIRST_EXCEPTION, wait
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from pathlib import Path, PurePosixPath
 import threading
 import time
@@ -17,7 +17,9 @@ from appsec_review.jobs.artifacts import (
     BUILD_ACTIONS,
     BUILD_WORKSPACES,
     CLAIM_LEDGER,
+    INDEPENDENT_CLUB_VERIFICATION,
     INFERENCE_REVIEW_PACKAGES,
+    ISSUE_GATE,
     JVM_BUILD_ACTIONS,
     LANGUAGE_BUILD_RECEIPTS,
     LANGUAGE_TOPOLOGY_REFINEMENT_INPUTS,
@@ -42,7 +44,7 @@ from appsec_review.jobs.completion_contracts import (
 )
 from appsec_review.jobs.engineering_contracts import POC_GENERATION_HANDOFF_SCHEMA, POC_GENERATION_SCHEMA
 from appsec_review.jobs.job_inference_security_review.schemas import SchemaSet
-from appsec_review.jobs.job_poc_generation.buildctx import AcceptedBuilds
+from appsec_review.jobs.job_poc_generation.buildctx import AcceptedBuilds, CopyDoesNotFit, copy_room
 from appsec_review.jobs.job_poc_generation.poc_execution_gate import SANDBOX_REPRO_VALIDATION_SCHEMA
 from appsec_review.jobs.job_poc_generation.sandbox import verify_patch_stops_repro
 from appsec_review.jobs.job_poc_generation.source import WriterAnswer
@@ -53,7 +55,7 @@ from appsec_review.jobs.job_remediation_planning.model import (
     deadline_gap_id, emit_model_event, guidance, run_model,
 )
 from appsec_review.jobs.job_remediation_planning.patches import (
-    PatchError, apply_exact, parse_patch, unsafe_build_changes,
+    PatchError, apply_exact, parse_patch, patched_bytes, safe_file, unsafe_build_changes,
 )
 from appsec_review.review.models import IntegrityError
 from appsec_review.runtime import Job, Unit, UnitContext, UnitExecutor
@@ -79,6 +81,8 @@ CONSUMES = dedup_artifacts(
     CLAIM_LEDGER,
     ATTACK_CHAINS,
     SCORES_AND_FINDINGS,
+    INDEPENDENT_CLUB_VERIFICATION,
+    ISSUE_GATE,
     LANGUAGE_TOPOLOGY_REFINEMENT_INPUTS,
     BUILD_ACTIONS,
     JVM_BUILD_ACTIONS,
@@ -294,7 +298,7 @@ def build_job(*, infer: Infer | None = None, executor_factory: ExecutorFactory |
         root, review = unit.job.run_root, document["review"]
         row = {"finding": item["finding"], "status": Status.MANUAL_VALIDATION_REQUIRED.value,
                "validation": None, "reason": "validation_candidate_bound_reached", "gap_ids": []}
-        if index >= configured.bounds.admitted(len(document["planning"]["items"])):
+        if not configured.bounds.admits(index):
             row["gap_ids"] = [f"remediation_validation:{item['finding']['claim_id']}:candidate_bound_reached"]
             return row
         if item["plan"] is None:
@@ -317,23 +321,24 @@ def build_job(*, infer: Infer | None = None, executor_factory: ExecutorFactory |
                   "assurance": nonexecution_assurance(), "settings_sha256": configured.settings_sha256(),
                   "cleanup": None, "gaps": list(plan["gaps"])}
         scratch = unit.unit_root / str(index) / "scratch"
-        try:
-            if plan["patch"] is not None:
-                _validate_patch(unit, index, plan, finding, review, builds, configured, scratch, checks, result,
-                                receipts_dir, resolve_static_schemas=resolve_static_schemas,
-                                resolve_reviewer_guidance=resolve_reviewer_guidance,
-                                poc_harnesses=poc_harnesses,
-                                deferred_events=deferred_events, tool_slot=tool_slot)
-        except PatchError as exc:
-            result.update(status=Status.REJECTED.value, reason=f"patch_rejected:{str(exc)[:180]}")
-            checks["patch_applicability"] = _check("failed", result["reason"])
-        except WorkspaceLimit as exc:
-            result.update(status=Status.MANUAL_VALIDATION_REQUIRED.value, reason=str(exc))
-        finally:
-            receipt = cleanup(scratch, root)
-            result["cleanup"] = write_json(unit, f"{index}/cleanup.json", receipt, root=receipts_dir)
-            if not receipt["removed"]:
-                raise IntegrityError(f"remediation scratch cleanup failed: {receipt['error']}")
+        with ExitStack() as disk:  # gives the room for the copies back after they are removed
+            try:
+                if plan["patch"] is not None:
+                    _validate_patch(unit, index, plan, finding, review, builds, configured, scratch, checks, result,
+                                    receipts_dir, resolve_static_schemas=resolve_static_schemas,
+                                    resolve_reviewer_guidance=resolve_reviewer_guidance,
+                                    poc_harnesses=poc_harnesses,
+                                    deferred_events=deferred_events, tool_slot=tool_slot, disk=disk)
+            except PatchError as exc:
+                result.update(status=Status.REJECTED.value, reason=f"patch_rejected:{str(exc)[:180]}")
+                checks["patch_applicability"] = _check("failed", result["reason"])
+            except WorkspaceLimit as exc:
+                result.update(status=Status.MANUAL_VALIDATION_REQUIRED.value, reason=str(exc))
+            finally:
+                receipt = cleanup(scratch, root)
+                result["cleanup"] = write_json(unit, f"{index}/cleanup.json", receipt, root=receipts_dir)
+                if not receipt["removed"]:
+                    raise IntegrityError(f"remediation scratch cleanup failed: {receipt['error']}")
         clean_static_checked = (
             result["status"] == Status.STATIC_CHECKED.value
             and result["reason"] != "build_unavailable_static_checks_only"
@@ -356,7 +361,7 @@ def build_job(*, infer: Infer | None = None, executor_factory: ExecutorFactory |
                         resolve_reviewer_guidance: Callable[[], tuple[str, str]],
                         poc_harnesses: Mapping[tuple[str, str, str], Mapping[str, Any]],
                         deferred_events: list[tuple[str, Any]],
-                        tool_slot: threading.Semaphore) -> None:
+                        tool_slot: threading.Semaphore, disk: ExitStack) -> None:
         root = unit.job.run_root
         patch = parse_patch(read_bound_json(root, plan["patch"]), configured.bounds)
         context = read_bound_json(root, plan["provenance"]["source_context"])
@@ -398,24 +403,14 @@ def build_job(*, infer: Infer | None = None, executor_factory: ExecutorFactory |
             result["reason"] = "multi_build_proposal_requires_manual_validation"
             return
         checks["policy"] = _check("passed", "bounded source edits; no executable build/tool configuration changes")
-        materialize(build, scratch / "baseline", configured.bounds, run_root=root)
-        materialize(build, scratch / "patched", configured.bounds, run_root=root)
-        apply_exact(patch, scratch / "patched", build.workspace_manifest, configured.bounds)
-        baseline_manifest = manifest(scratch / "baseline", configured.bounds)
-        patched_manifest = manifest(scratch / "patched", configured.bounds)
-        if (baseline_manifest != dict(build.workspace_manifest)
-                or set(patched_manifest) - set(build.workspace_manifest) - set(patch.paths)
-                or any(patched_manifest.get(name) != digest for name, digest in build.workspace_manifest.items()
-                       if name not in patch.paths)):
-            raise IntegrityError("scratch patch produced undeclared edits")
+        patched = patched_bytes(patch, build.workspace, build.workspace_manifest, configured.bounds)
         checks["patch_applicability"] = _check("passed", "exact baseline hashes, absence proofs and byte edits match")
         new_conflicts = []
         file_entries = []
         for name in patch.paths:
-            path = scratch / "patched" / name
-            data = path.read_bytes()
-            old_path = scratch / "baseline" / name
-            old = old_path.read_bytes() if old_path.is_file() else b""
+            data = patched[name]
+            old = (safe_file(build.workspace, name).read_bytes()
+                   if name in build.workspace_manifest else b"")
             if b"\x00" in data or any(data.count(marker) > old.count(marker) for marker in (
                     b"<<<<<<<", b"=======", b">>>>>>>")):
                 new_conflicts.append(name)
@@ -532,6 +527,49 @@ def build_job(*, infer: Infer | None = None, executor_factory: ExecutorFactory |
             expected_exit_codes=frozenset({0, 1})))
         if isinstance(executor, BuildContainerExecutor) and executor.execution_evidence_root is None:
             executor.execution_evidence_root = receipts_dir / str(index) / "compiler-execution"
+        poc_entry = poc_harnesses.get((
+            str(result["finding"]["claim_id"]),
+            str(result["finding"]["finding_package_id"]),
+            str(result["finding"]["sha256"]),
+        ))
+        sandbox_copies = 0
+        if configured.execute_in_sandbox and poc_entry is not None:
+            sandbox_copies = 1 if "crash_reproduced" in (poc_entry["pre_patch_receipt"] or {}) else 2
+
+        def room(copies: int) -> Callable[[], None]:
+            return disk.enter_context(copy_room(
+                unit.job.metadata_root, scratch, build.workspace, build.workspace_manifest, copies=copies,
+                waits=lambda waiting: unit.job.events.write(
+                    "WORKSPACE_COPY_WAITS_FOR_DISK", claim_id=finding["claim_id"], **waiting)))
+
+        # The copies are as large as the target's workspace: they exist only while this finding holds a slot, and
+        # room for all of them is taken at once, so that no two findings wait for each other's second copy.
+        sandbox_refused = None
+        try:
+            try:
+                copied = room(2 + sandbox_copies)
+            except CopyDoesNotFit as exc:
+                if not sandbox_copies:
+                    raise
+                sandbox_refused = str(exc)
+                copied = room(2)
+            for name in ("baseline", "patched"):
+                materialize(build, scratch / name, configured.bounds, run_root=root)
+                copied()
+            apply_exact(patch, scratch / "patched", build.workspace_manifest, configured.bounds)
+            baseline_manifest = manifest(scratch / "baseline", configured.bounds)
+            patched_manifest = manifest(scratch / "patched", configured.bounds)
+        except (CopyDoesNotFit, WorkspaceLimit, OSError) as exc:
+            # The disk can also be filled by something other than a copy while the files are written.
+            checks["build"] = _check("unavailable", str(exc) if not isinstance(exc, OSError) else (
+                f"the build workspace could not be copied: {type(exc).__name__}: {exc.strerror or exc}"))
+            result.update(reason="build_unavailable_static_checks_only")
+            return
+        if (baseline_manifest != dict(build.workspace_manifest)
+                or set(patched_manifest) - set(build.workspace_manifest) - set(patch.paths)
+                or any(patched_manifest.get(name) != digest for name, digest in build.workspace_manifest.items()
+                       if name not in patch.paths)):
+            raise IntegrityError("scratch patch produced undeclared edits")
         adapter_started = time.monotonic()
         build_result = compare_build(build, scratch / "baseline", scratch / "patched", executor,
                                      output_bytes=configured.output_bytes, run_root=root)
@@ -572,20 +610,14 @@ def build_job(*, infer: Infer | None = None, executor_factory: ExecutorFactory |
         if not configured.execute_in_sandbox:
             return
 
-        binding_key = (
-            str(result["finding"]["claim_id"]),
-            str(result["finding"]["finding_package_id"]),
-            str(result["finding"]["sha256"]),
-        )
-        poc_entry = poc_harnesses.get(binding_key)
-        if poc_entry is None:
+        if poc_entry is None or sandbox_refused is not None:
             unavailable_doc = {
                 "schema": SANDBOX_REPRO_VALIDATION_SCHEMA,
                 "run_id": root.name,
                 "finding": dict(result["finding"]),
                 "poc_source": None,
                 "status": "unavailable",
-                "reason": "no_accepted_poc_harness_for_finding",
+                "reason": "no_accepted_poc_harness_for_finding" if poc_entry is None else sandbox_refused,
                 "patch_stops_repro": False,
                 "pre_patch_crash_reproduced": False,
                 "pre_patch_basis": None,
@@ -595,12 +627,14 @@ def build_job(*, infer: Infer | None = None, executor_factory: ExecutorFactory |
             repro_ref = write_json(unit, f"{index}/sandbox-repro-validation.json", unavailable_doc, root=receipts_dir)
             checks["regression_compile"] = _check(
                 "unavailable",
-                "no accepted PoC harness available for sandbox post-patch re-verification",
+                "no accepted PoC harness available for sandbox post-patch re-verification"
+                if poc_entry is None else sandbox_refused,
                 repro_ref,
             )
             checks["runtime_regression"] = _check(
                 NONEXECUTION_POLICY,
-                "isolated sandbox PoC re-verification skipped: no accepted PoC harness for finding",
+                "isolated sandbox PoC re-verification skipped: "
+                + ("no accepted PoC harness for finding" if poc_entry is None else "not enough free disk space"),
                 repro_ref,
             )
             return
@@ -673,7 +707,7 @@ def build_job(*, infer: Infer | None = None, executor_factory: ExecutorFactory |
 
         actionable_indices = [
             index for index, item in enumerate(items)
-            if index < configured.bounds.admitted(len(items)) and item["plan"] is not None
+            if configured.bounds.admits(index) and item["plan"] is not None
         ]
         proposal_indices = [
             index for index in actionable_indices
@@ -690,7 +724,7 @@ def build_job(*, infer: Infer | None = None, executor_factory: ExecutorFactory |
 
         if actionable_indices:
             remediation_schemas = SchemaSet(repo(unit) / SCHEMA_ROOT)
-            confirmed_list = confirmed_findings(review)
+            confirmed_list = confirmed_findings(root, review)
             if configured.execute_in_sandbox:
                 poc_harnesses = _load_accepted_poc_harnesses(unit, root, repo(unit), review)
         if proposal_indices:
@@ -779,7 +813,7 @@ def build_job(*, infer: Infer | None = None, executor_factory: ExecutorFactory |
                 started = time.monotonic()
                 row = {"finding": item["finding"], "status": Status.MANUAL_VALIDATION_REQUIRED.value,
                        "validation": None, "reason": "validation_candidate_bound_reached", "gap_ids": []}
-                if index >= configured.bounds.admitted(len(items)):
+                if not configured.bounds.admits(index):
                     row["gap_ids"] = [
                         f"remediation_validation:{item['finding']['claim_id']}:candidate_bound_reached"
                     ]

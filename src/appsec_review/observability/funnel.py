@@ -67,7 +67,10 @@ SCANNER_JOBS: tuple[str, ...] = (
 
 # How the accounting (reason) and the package manifest (residual coverage) name a lead that the severity
 # policy or the first check left out.
-_FIRST_CHECK_OUTCOMES = ("first_check_true_but_harmless", "first_check_does_not_look_real", "first_check_undecided")
+_FIRST_CHECK_OUTCOMES = ("first_check_true_but_harmless", "first_check_does_not_look_real", "first_check_undecided",
+                         "first_check_rated_below_vetting", "first_check_not_scored", "first_check_not_reachable",
+                         "first_check_no_input_path", "first_check_no_route_found", "first_check_missing_fact",
+                         "first_check_file_not_built", "first_check_file_not_parsed")
 SEVERITY_POLICY_REASONS = ("severity_policy", "exploration_cutoff", *_FIRST_CHECK_OUTCOMES)
 SEVERITY_POLICY_RESIDUALS = ("outside_admission_policy", "exploration_reserve_cutoff", "exploration_cutoff",
                              *_FIRST_CHECK_OUTCOMES)
@@ -295,6 +298,11 @@ def _iter_jsonl_safe(run_root: Path, path: Path, *, max_lines: int = _MAX_LOG_LI
     return _gen()
 
 
+_MODEL_CALL = "MODEL_CALL_COMPLETED"
+_PACKAGE_SETTLED = "INFERENCE_REVIEW_PACKAGE_SETTLED"
+_CHAINS_COMPOSED = "INFERENCE_REVIEW_ATTACK_CHAIN_COMPOSITION_COMPLETED"
+
+
 def _event_log_candidates(run_root: Path) -> tuple[Path, ...]:
     return (
         run_root / "data" / "logs" / "pipeline.jsonl",
@@ -305,14 +313,14 @@ def _event_log_candidates(run_root: Path) -> tuple[Path, ...]:
     )
 
 
-def _collect_model_call_events(run_root: Path) -> list[dict[str, Any]] | None:
-    """Every ``MODEL_CALL_COMPLETED`` event of the run, or ``None`` if no event log is readable.
+def _collect_events(run_root: Path, *names: str) -> dict[str, list[dict[str, Any]]] | None:
+    """Every event of the run with one of these names, or ``None`` if no event log is readable.
 
     ``_MAX_LOG_LINES`` does not apply here: a large review logs more lines than that, and a cut-off
-    log would understate the cost without saying so. Only model-call lines are parsed.
+    log would understate the cost without saying so. Only lines with one of the names are parsed.
     """
     readable = False
-    events: list[dict[str, Any]] = []
+    events: dict[str, list[dict[str, Any]]] = {name: [] for name in names}
     for log_path in _event_log_candidates(run_root):
         resolved = _safe_resolve_under(run_root, log_path)
         if resolved is None or not resolved.is_file():
@@ -320,14 +328,14 @@ def _collect_model_call_events(run_root: Path) -> list[dict[str, Any]] | None:
         try:
             with resolved.open("r", encoding="utf-8", errors="replace") as handle:
                 for raw_line in handle:
-                    if "MODEL_CALL_COMPLETED" not in raw_line:
+                    if not any(name in raw_line for name in names):
                         continue
                     try:
                         record = json.loads(raw_line)
                     except ValueError:
                         continue
-                    if isinstance(record, dict) and record.get("event_type") == "MODEL_CALL_COMPLETED":
-                        events.append(record)
+                    if isinstance(record, dict) and record.get("event_type") in events:
+                        events[record["event_type"]].append(record)
         except OSError:
             return None
         readable = True
@@ -336,8 +344,8 @@ def _collect_model_call_events(run_root: Path) -> list[dict[str, Any]] | None:
 
 def run_model_costs(run_root: Path) -> dict[str, Any] | None:
     """Rate-card cost of every model call the run has logged so far; ``None`` if no log is readable."""
-    events = _collect_model_call_events(Path(os.path.abspath(run_root)))
-    return None if events is None else estimate_model_costs(events)
+    events = _collect_events(Path(os.path.abspath(run_root)), _MODEL_CALL)
+    return None if events is None else estimate_model_costs(events[_MODEL_CALL])
 
 
 def _collect_run_events(run_root: Path) -> list[dict[str, Any]]:
@@ -1174,6 +1182,40 @@ def inference_lane_costs(
     return rows
 
 
+def inference_findings_so_far(events: Sequence[Mapping[str, Any]],
+                              composed: Sequence[Mapping[str, Any]] = ()) -> dict[str, Any] | None:
+    """The supported and confirmed findings so far, and what the attack chain stage made of them.
+
+    ``events`` are the run's ``INFERENCE_REVIEW_PACKAGE_SETTLED`` events, one per review package that has ended;
+    of each lane only its latest attempt counts. A finding that several packages report counts once. ``None``
+    before the first package has ended. The findings alone don't tell which of them make a pair: that needs the final
+    severity and the links that the chain stage looks up. So ``attack_chains`` is ``None`` until ``composed`` has the
+    event of the latest attempt.
+    """
+    by_lane: dict[str, list[Mapping[str, Any]]] = {}
+    for event in events:
+        if event.get("job_id") == INFERENCE_REVIEW_JOB and isinstance(event.get("details"), Mapping):
+            by_lane.setdefault(str(event["details"].get("lane")), []).append(event)
+    lanes, findings = [], {}
+    for lane, lane_events in sorted(by_lane.items(), reverse=True):
+        attempt = max(str(event.get("attempt_id")) for event in lane_events)
+        details = [event["details"] for event in lane_events if str(event.get("attempt_id")) == attempt]
+        found = {row["claim_id"]: row["state"] for item in details for row in item["new_findings"]}
+        findings.update({claim: "confirmed" if "confirmed" in (state, findings.get(claim)) else state
+                         for claim, state in found.items()})
+        lanes.append({"lane": f"{lane}_review", "attempt_id": attempt,
+                      "packages_done": max(item["packages_done"] for item in details),
+                      "packages_total": max(item["packages_total"] for item in details), "findings": len(found)})
+    if not lanes:
+        return None
+    latest = max(row["attempt_id"] for row in lanes)
+    chains = next(({key: details[key] for key in ("findings", "pairs")} for event in reversed(composed)
+                   if event.get("job_id") == INFERENCE_REVIEW_JOB and str(event.get("attempt_id")) >= latest
+                   and "pairs" in (details := event.get("details") or {})), None)
+    return {"lanes": lanes, "findings": len(findings),
+            "confirmed": sum(state == "confirmed" for state in findings.values()), "attack_chains": chains}
+
+
 def _count_instance_gaps(run_root: Path, attempt_dir: Path, status_doc: Mapping[str, Any] | None) -> tuple[int, str | None]:
     gaps_path = attempt_dir / "gaps.jsonl"
     reasons: list[str] = []
@@ -1530,8 +1572,9 @@ def _build_conversions_and_rows(
 
 
 def severity_policy_skips(by_disposition: Mapping[str, Any]) -> int:
-    """Eligible alerts that the severity policy or the first check left without a full review."""
-    return sum(_nonneg_int(by_disposition.get(f"incomplete:{reason}")) or 0 for reason in SEVERITY_POLICY_REASONS)
+    """Eligible alerts that their severity or the first check left without a full review."""
+    skipped = ("set_aside:below_severity", *(f"incomplete:{reason}" for reason in SEVERITY_POLICY_REASONS))
+    return sum(_nonneg_int(by_disposition.get(name)) or 0 for name in skipped)
 
 
 def _compute_has_truncations_or_skips(summary: Mapping[str, Any]) -> bool:
@@ -2020,13 +2063,16 @@ def compute_run_funnel(
             capped_remediation = report_only["truncation_and_exclusions"].get("capped_remediation_candidates")
 
     timing = _compute_timing_section(run_root, events, dependencies)
-    model_calls = _collect_model_call_events(run_root) or []
+    review_events = _collect_events(run_root, _MODEL_CALL, _PACKAGE_SETTLED, _CHAINS_COMPOSED) or {}
+    model_calls = review_events.get(_MODEL_CALL, [])
     costs = estimate_model_costs(
         model_calls,
         confirmed_findings=stages["confirmed_findings"],
         price_overrides=price_overrides,
     )
     costs["inference_lanes"] = inference_lane_costs(model_calls, price_overrides=price_overrides)
+    costs["inference_findings"] = inference_findings_so_far(
+        review_events.get(_PACKAGE_SETTLED, []), review_events.get(_CHAINS_COMPOSED, []))
     stage_rows, conversions = _build_conversions_and_rows(stages, sub_metrics)
 
     truncation_and_exclusions: dict[str, Any] = {
@@ -2466,6 +2512,7 @@ __all__ = [
     "compute_report_funnel",
     "compute_run_funnel",
     "estimate_model_costs",
+    "inference_findings_so_far",
     "inference_lane_costs",
     "is_non_scanner_tool_id",
     "render_funnel_markdown_section",

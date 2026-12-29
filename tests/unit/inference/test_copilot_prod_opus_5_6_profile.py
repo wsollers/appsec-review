@@ -113,7 +113,7 @@ def test_copilot_prod_opus_5_6_profile_sizing_preflight_and_operator_parity() ->
     nh_cfg = load_config(REPO_ROOT / "appsec-review.toml", profile="copilot-prod-neon-hydrogen", overlay="")
     nh_lean = nh_cfg.job("job_lean_finding_verification").typed_settings
     assert isinstance(nh_lean, LeanFindingVerificationSettings)
-    assert nh_lean.max_candidates == 300
+    assert nh_lean.max_candidates == "all"
 
     raw_doc = toml_document(REPO_ROOT / "profiles" / "copilot-prod-opus-5.6.toml")
     override_keys = set(profile_override_keys(raw_doc))
@@ -288,7 +288,7 @@ def test_copilot_prod_opus_5_6_profile_sizing_preflight_and_operator_parity() ->
 
     lean = cfg.job("job_lean_finding_verification").typed_settings
     assert isinstance(lean, LeanFindingVerificationSettings)
-    assert lean.max_candidates == 300
+    assert lean.max_candidates == "all"
     assert lean.max_excerpt_lines == 240
     assert lean.formulation_workers == 6
     assert lean.workers == 2

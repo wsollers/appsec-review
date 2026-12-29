@@ -115,7 +115,9 @@ Relevant bounded procedures and design references:
 - [`operations/dossier-publication.md`](operations/dossier-publication.md) — implemented protected
   dossier job, one dossier per confirmed finding regardless of origin and per PoC outcome,
   retained deterministic artifacts, render gaps and public-reference boundary.
-- [`operations/remediation.md`](operations/remediation.md) — confirmed-only inert exact patches,
+- [`architecture/filtered-issue-stream.md`](architecture/filtered-issue-stream.md) — which issues are vetted
+  and which ones the later stages get, what is set aside, and how both are counted and reported.
+- [`operations/remediation.md`](operations/remediation.md) — inert exact patches for confirmed and supported findings,
   bounded nonexecuting static/native syntax validation, manual outcomes, protected receipts and
   new-run defaults versus frozen historical configurations.
 - [`reviews/evidence-completion-documentation-inventory.md`](reviews/evidence-completion-documentation-inventory.md) —

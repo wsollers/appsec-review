@@ -31,6 +31,8 @@ from appsec_review.lean import (
     LeanVerdict,
     record_lean_gap,
 )
+from appsec_review.review.issue_stream import FilteredIssue, filtered_by_id
+from appsec_review.review.models import IntegrityError
 from appsec_review.runtime.artifacts import Artifact, ResolvedInput
 from appsec_review.runtime.job import JobContext
 from appsec_review.runtime.units import UnitContext
@@ -515,7 +517,7 @@ def _resolve_missing_entity_locations(
     try:
         core = open_source_context_core(job_ctx.run_root, manifest_arg,
                                         limits=retrieval_limits(job_ctx))
-        for eid in wanted[:4096]:
+        for eid in wanted:
             try:
                 resp = core.find(identity=eid, limit=1)
             except Exception:  # noqa: BLE001
@@ -548,6 +550,20 @@ def _resolve_missing_entity_locations(
     return resolved_map
 
 
+def _work_list(job_ctx: JobContext, *, unit_id: str) -> dict[str, FilteredIssue]:
+    """The confirmed and supported issues that later stages work on, one entry per claim."""
+    try:
+        return filtered_by_id(job_ctx, states=_ELIGIBLE_STATES)
+    except (IntegrityError, KeyError, OSError, TypeError, ValueError) as exc:
+        record_lean_gap(
+            job_ctx,
+            f"the filtered issue stream could not be read, so no finding was selected: {type(exc).__name__}: {exc}",
+            unit_id=unit_id,
+            category="missing_input" if isinstance(exc, FileNotFoundError) else "invalid_input",
+        )
+        return {}
+
+
 def _raw_candidates_from_inputs(
     job_ctx: JobContext,
     *,
@@ -555,6 +571,8 @@ def _raw_candidates_from_inputs(
 ) -> tuple[dict[str, str] | None, list[dict[str, Any]]]:
     run_root = Path(job_ctx.run_root).resolve()
     claims_by_id, relations_by_claim = _load_claim_ledger_index(job_ctx)
+    work = _work_list(job_ctx, unit_id=unit_id)
+    sast = {cid for cid, issue in work.items() if issue.source == "sast"}
 
     upstream_review_handoff: dict[str, str] | None = None
     raw_items: list[dict[str, Any]] = []
@@ -642,7 +660,7 @@ def _raw_candidates_from_inputs(
                 if not isinstance(fp_doc, Mapping):
                     continue
                 cid = str(fp_doc.get("claim_id") or "").strip()
-                if not cid or cid in seen_claims:
+                if cid not in sast or cid in seen_claims:
                     continue
                 seen_packages.add(fp_id)
                 seen_claims.add(cid)
@@ -663,7 +681,7 @@ def _raw_candidates_from_inputs(
     for item, fp_doc in direct_finding_docs:
         fp_id = str(fp_doc.get("finding_package_id") or "").strip() or None
         cid = str(fp_doc.get("claim_id") or "").strip()
-        if not cid or cid in seen_claims or (fp_id is not None and fp_id in seen_packages):
+        if cid not in sast or cid in seen_claims or (fp_id is not None and fp_id in seen_packages):
             continue
         actual_sha = file_sha256(item.path)
         if fp_id is not None:
@@ -722,7 +740,7 @@ def _raw_candidates_from_inputs(
                 continue
             cid = str(prom_item.get("claim_id") or "").strip()
             st = str(prom_item.get("state") or "")
-            if not cid or cid in seen_claims or st not in _ELIGIBLE_STATES:
+            if cid not in work or cid in sast or cid in seen_claims or st not in _ELIGIBLE_STATES:
                 continue
             fp_id = str(prom_item.get("finding_package_id") or "").strip() or None
             fp_ref = prom_item.get("finding_package")
@@ -780,21 +798,14 @@ def _raw_candidates_from_inputs(
                 "extra_locators": extra_locs,
             })
 
-    # Fallback: eligible claims from CLAIM_LEDGER not covered above
-    for cid in sorted(claims_by_id):
-        if cid in seen_claims:
-            continue
-        c_doc = claims_by_id[cid]
-        state_val = str(c_doc.get("state") or "")
-        if state_val not in _ELIGIBLE_STATES:
-            continue
-        seen_claims.add(cid)
+    # Issues of the claim ledger that have no finding package
+    for cid in sorted(sast - seen_claims):
         raw_items.append({
             "claim_id": cid,
             "finding_package_id": None,
             "finding_package_sha256": None,
             "finding_doc": {},
-            "claim_doc": dict(c_doc),
+            "claim_doc": dict(claims_by_id.get(cid) or work[cid].claim),
             "relations": list(relations_by_claim.get(cid, ())),
             "extra_locators": [],
         })
@@ -811,7 +822,8 @@ def _build_candidates(
     formalization_usable: bool,
     formalization_degraded_reason: str | None,
     unit_id: str,
-) -> list[CandidateFinding]:
+) -> tuple[list[CandidateFinding], list[str]]:
+    """The candidates to verify in rank order, and the claim ids an integer ``max_candidates`` leaves waiting."""
     unresolved_entities: set[str] = set()
     staged: list[dict[str, Any]] = []
 
@@ -1105,9 +1117,8 @@ def _build_candidates(
             unit_id=unit_id,
             category="capacity_cap",
         )
-        candidates = candidates[:admitted]
 
-    return candidates
+    return candidates[:admitted], [candidate.claim_id for candidate in candidates[admitted:]]
 
 
 def select_candidates_unit(
@@ -1250,7 +1261,7 @@ def select_candidates_unit(
 
     coverage_by_path = index_coverage_files(cov_doc)
     upstream_review_handoff, raw_items = _raw_candidates_from_inputs(job_ctx, unit_id=unit.unit_id)
-    candidates = _build_candidates(
+    candidates, omitted_claims = _build_candidates(
         job_ctx,
         raw_items,
         coverage_by_path,
@@ -1268,6 +1279,7 @@ def select_candidates_unit(
         "upstream_review_handoff": upstream_review_handoff,
         "upstream_formalization_summary": upstream_form_ref,
         "candidates": [cand.to_dict() for cand in candidates],
+        "omitted_claims": omitted_claims,
     }
     sel_path = unit.unit_root / "selection.json"
     atomic_json(sel_path, selection_doc)

@@ -13,16 +13,15 @@ from appsec_review.storage import canonical_json
 from .helpers import BLUE, JUDGE, RED, VERIFIER, fixture
 
 
-@pytest.mark.parametrize("reason", ["active", "package", "admitted", "repeated", "unresolvable"])
+@pytest.mark.parametrize("reason", ["admitted", "repeated", "unresolvable"])
 def test_actual_triage_capture_preserves_original_membership_and_state(tmp_path, reason):
     f = fixture(tmp_path)
     claim = next(iter(f.inputs.projection.claims.values())).claim
     work = PackageWork("package-1", Lane.HUNT if reason == "unresolvable" else Lane.LEAD,
                        "a" * 64, {}, (0, "package-1"), "b" * 64, (), None)
     settings = SimpleNamespace(
-        lanes=SimpleNamespace(lead_max_claims_per_package=0 if reason == "package" else 10,
-                              hunt_max_claims_per_package=10),
-        rounds=SimpleNamespace(max_active_claims=0 if reason == "active" else 10))
+        lanes=SimpleNamespace(lead_max_claims_per_package=10, hunt_max_claims_per_package=10),
+        rounds=SimpleNamespace(max_active_claims=10))
     cell = SimpleNamespace(cell_id=RED, record=f.inputs.projection.cells[RED][0])
     proposal = {"local_id": "original-local-1", "proof_obligation_ids": ["proof-1"], "taint_path_ids": [],
                 "affected_entities": list(claim.affected_entities), "attacker_entry": {"entity_id": None},
@@ -42,9 +41,8 @@ def test_actual_triage_capture_preserves_original_membership_and_state(tmp_path,
     assert capture["proposal_ref"] == "original-local-1"
     assert capture["cell_id"] == RED
     assert capture["receipt_sha256"] == cell.record.receipt_sha256
-    assert (capture["claim_id"] is None) is (reason == "active")
-    assert capture["decision"] == {"active": "over_cap", "package": "over_cap", "unresolvable": "rejected"}.get(
-        reason, "admitted")
+    assert capture["claim_id"] == claim.claim_id
+    assert capture["decision"] == ("rejected" if reason == "unresolvable" else "admitted")
     assert (canonical_json(claim.__dict__) if hasattr(claim, "__dict__") else repr(claim)) == before_claim
 
 

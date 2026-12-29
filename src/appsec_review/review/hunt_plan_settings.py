@@ -13,6 +13,8 @@ from dataclasses import dataclass, fields
 import re
 from typing import Any, Mapping
 
+from appsec_review.config.limits import CountLimit, parse_count_limit
+
 _PROFILE = re.compile(r"[a-z][a-z0-9_]{0,63}")
 
 
@@ -52,7 +54,7 @@ class HuntingSettings:
 
     enabled: bool = False
     agents: int = 4
-    max_areas: int = 8
+    max_areas: CountLimit = 8
     planner_profile: str = "planner"
     brief_bounds: BriefBounds = BriefBounds()
     max_mission_chars: int = 2000
@@ -63,13 +65,13 @@ class HuntingSettings:
             raise ValueError("hunting.enabled must be a Boolean")
         for name, low, high in (
             ("agents", 1, 512),
-            ("max_areas", 1, 1024),
             ("max_mission_chars", 16, 4096),
             ("max_text_chars", 16, 8192),
         ):
             value = getattr(self, name)
             if type(value) is not int or not low <= value <= high:
                 raise ValueError(f"hunting.{name} must be an integer between {low} and {high}")
+        parse_count_limit(self.max_areas, "hunting.max_areas", 1, 1024)
         if not isinstance(self.planner_profile, str) or not _PROFILE.fullmatch(self.planner_profile):
             raise ValueError("hunting.planner_profile is invalid")
         if not isinstance(self.brief_bounds, BriefBounds):

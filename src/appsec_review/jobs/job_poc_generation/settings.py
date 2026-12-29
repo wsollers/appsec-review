@@ -42,7 +42,7 @@ _ALL_BOUNDS = _BOUNDS | frozenset(_OPTIONAL_BOUNDS)
 _POLICY = frozenset({"allowed_std_headers", "project_header_suffixes", "call_allowlist", "type_allowlist",
                      "call_denylist", "project_calls"})
 _BUILD = frozenset({"compile_check", "command_timeout_seconds", "output_bytes", "workspace_file_limit",
-                    "workspace_bytes_limit", "ast_compilers", "debug_flags", "sanitizer_flags", "runtime_libraries",
+                    "ast_compilers", "debug_flags", "sanitizer_flags", "runtime_libraries",
                     "runtime_symbol_prefixes", "object_limit", "scratch_directory"})
 _BRIEF = frozenset({"view_bytes", "view_source_lines", "view_type_declarations", "declaration_lines",
                     "max_brief_bytes", "max_source_files"})
@@ -148,7 +148,6 @@ class Build:
     command_timeout_seconds: int
     output_bytes: int
     workspace_file_limit: int
-    workspace_bytes_limit: int
     ast_compilers: Mapping[str, str]
     debug_flags: tuple[str, ...]
     sanitizer_flags: tuple[str, ...]
@@ -251,9 +250,13 @@ class PocGenerationSettings:
                               if "execute_in_sandbox" in top else False)
         sandbox_timeout_seconds = (_int(top["sandbox_timeout_seconds"], "sandbox_timeout_seconds", low=1, high=600)
                                    if "sandbox_timeout_seconds" in top else 30)
+        try:
+            max_candidates = parse_count_limit(top["max_candidates"], "max_candidates", high=100_000)
+        except ValueError as exc:
+            raise _fail(str(exc)) from exc
         return cls(
             _bool(top["enabled"], "enabled"), _int(top["workers"], "workers", high=64),
-            parse_count_limit(top["max_candidates"], "max_candidates", high=100_000), verdicts, models, str(role["model_profile"]),
+            max_candidates, verdicts, models, str(role["model_profile"]),
             _int(retry["max_attempts"], "retry.max_attempts", high=5),
             _bool(retry["retry_on_timeout"], "retry.retry_on_timeout"),
             _bool(retry["retry_on_provider_error"], "retry.retry_on_provider_error"),
@@ -271,7 +274,6 @@ class PocGenerationSettings:
                   _int(build["command_timeout_seconds"], "build.command_timeout_seconds", high=7200),
                   _int(build["output_bytes"], "build.output_bytes", high=2**28),
                   _int(build["workspace_file_limit"], "build.workspace_file_limit", high=10**6),
-                  _int(build["workspace_bytes_limit"], "build.workspace_bytes_limit", high=2**40),
                   dict(compilers), tuple(build["debug_flags"]), tuple(build["sanitizer_flags"]),
                   _names(build["runtime_libraries"], "build.runtime_libraries", _PATH, limit=64),
                   _names(build["runtime_symbol_prefixes"], "build.runtime_symbol_prefixes", _API, limit=64),

@@ -108,6 +108,7 @@ def _setup_run(
     degraded: bool = False,
     profile: dict[str, Any] | None = None,
     render_pdf: bool = True,
+    max_pdf_bytes: int = 16777216,
     dossier: bool = False,
     verified: dict[str, Any] | None = None,
     run_id: str = "run-report",
@@ -183,7 +184,8 @@ def _setup_run(
     )
 
     settings = {"enabled": True, "markdown_evidence_ids": 8, "markdown_gap_ids": 16, "render_pdf": render_pdf,
-                "image_tag": IMAGE_TAG, "image_id": IMAGE_ID, "render_timeout_seconds": 600, "max_pdf_bytes": 16777216}
+                "image_tag": IMAGE_TAG, "image_id": IMAGE_ID, "render_timeout_seconds": 600,
+                "max_pdf_bytes": max_pdf_bytes}
     config = JobConfig(JOB_ID, "final_report_publication", 1, None, settings, {})
     ev = events()
     (root / ATTEMPT).mkdir(parents=True, exist_ok=True)
@@ -616,6 +618,18 @@ def test_assemble_render_and_publish_integrity_guards_fail_closed(
     (fx.root / "data/configuration/manifest.json").write_text("not-json", encoding="utf-8")
     with pytest.raises(ValueError, match="resolved configuration manifest is unavailable"):
         report_job._configuration_profile(fx.root)
+
+
+def test_a_latex_source_over_the_renderer_limit_costs_the_pdf_and_not_the_report(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fx = _setup_run(tmp_path, monkeypatch, max_pdf_bytes=1000)
+    outputs = run_units(fx, build_job(executor_factory=lambda *a: pytest.fail("too large to render")))
+    pdf = outputs["report.render_pdf"]
+    assert pdf["status"] == "render_failed" and pdf["terminal_status"] == "COMPLETED_WITH_GAPS"
+    assert "more than max_pdf_bytes=1000" in pdf["gaps"][0]["reason"]
+    assert (fx.root / pdf["files"]["latex"]["path"]).stat().st_size > 1000
+    assert outputs["acceptance.publish_handoff"]["pdf"]["state"] == "render_failed"
 
 
 def test_render_pdf_disabled_by_policy_keeps_latex_and_names_the_gap(

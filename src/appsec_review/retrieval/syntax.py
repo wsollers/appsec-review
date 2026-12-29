@@ -7,7 +7,7 @@ import sqlite3
 from contextlib import ExitStack, closing, contextmanager
 from typing import TYPE_CHECKING, Any, Callable, Iterator, Mapping
 
-from ._query_work import _QUERY, read_packed
+from ._query_work import _QUERY, CursorError, RequestError, read_packed
 from .cfg_index import ORDER, find_functions, syntax_shards
 from .cpg_index import GraphLookupUnavailable, reuse_verified_digest
 from .model import EntityKind, LogicalIdentity, canonical_json, normalize_relative_path
@@ -67,11 +67,11 @@ def query_syntax(core: "RetrievalCore", *, mode: str, subject: str, name: str | 
                  limit: int = 20, cursor: str | None = None) -> dict[str, Any]:
     identity = LogicalIdentity.parse(subject)
     if mode not in MODES or identity.kind not in {EntityKind.SOURCE_FILE, EntityKind.AST_NODE}:
-        raise ValueError("syntax queries require a supported mode and source_file or ast_node subject")
+        raise RequestError("syntax queries require a supported mode and source_file or ast_node subject")
     if name is not None and (not isinstance(name, str) or not name or len(name.encode("utf-8")) > MAX_NAME_BYTES):
-        raise ValueError("syntax written name exceeds bound")
+        raise RequestError("syntax written name exceeds bound")
     if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= min(100, core.limits.max_results):
-        raise ValueError("syntax result limit exceeds bound")
+        raise RequestError("syntax result limit exceeds bound")
     parameters = {"mode": mode, "subject": subject, "name": name, "limit": limit, "cursor": cursor}
     offset = core._offset(cursor, core._request_hash(QUERY_SYNTAX, parameters))
 
@@ -257,18 +257,18 @@ def _cfg_page_state(core: "RetrievalCore", cursor: str | None, request_hash: str
     state = core._cursor_state(cursor, request_hash)
     position = state.get("position", {"function": None, "block": None})
     if not isinstance(position, dict) or set(position) != {"function", "block"}:
-        raise ValueError("invalid CFG cursor position")
+        raise CursorError("invalid CFG cursor position")
     block_types = (int, int) if compact else (int, int, str)
     for field, types in (("function", (str, int, int, str)), ("block", block_types)):
         key = position[field]
         if key is not None and (not isinstance(key, list) or len(key) != len(types)
                                 or any(type(value) is not kind for value, kind in zip(key, types))):
-            raise ValueError("invalid CFG cursor position")
+            raise CursorError("invalid CFG cursor position")
     if (state["offset"] and position["function"] is None
             or position["block"] is not None and position["function"] is None):
-        raise ValueError("invalid CFG cursor position")
+        raise CursorError("invalid CFG cursor position")
     if compact and position["block"] is not None and min(position["block"]) < 0:
-        raise ValueError("invalid CFG cursor offsets")
+        raise CursorError("invalid CFG cursor offsets")
     return state["offset"], position
 
 
@@ -383,7 +383,7 @@ def _compact_cfg_node(node: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _compact_cfg_page(core, candidate, later_functions, position, offset, request_hash, block_limit,
-                      edge_limit, deadline, cell_fits):
+                      edge_limit, deadline, cell_bytes):
     key, shard, identity, _ = candidate
     with _page_reader(core, deadline) as load_cfg:
         rec, gaps = load_cfg(shard, identity, compact=True)
@@ -391,7 +391,7 @@ def _compact_cfg_page(core, candidate, later_functions, position, offset, reques
     n, e = position["block"] or (0, 0)
     if position["block"] is not None and (tuple(position["function"]) != key or n > len(nodes) or e > len(edges)
                                            or (n, e) == (len(nodes), len(edges))):
-        raise ValueError("invalid CFG cursor offsets")
+        raise CursorError("invalid CFG cursor offsets")
     summary = {k: rec[k] for k in _CFG_SUMMARY}
     summary.update(block_offset=n, edge_offset=e)
     blocks = [_compact_cfg_node(node) for node in nodes[n:n + block_limit]]
@@ -414,9 +414,12 @@ def _compact_cfg_page(core, candidate, later_functions, position, offset, reques
                                  truncated=truncated, page_cursors=cursors)
         # Reserve the configured duration width, not an arbitrary payload margin.
         preview["duration_ms"] = max(preview["duration_ms"], core.limits.timeout_ms)
+        shown = {"results": preview["results"], "coverage_gaps": preview["coverage_gaps"],
+                 "next_cursor": preview["pagination"]["next_cursor"]}
         if (len(preview["results"]) != len(rows) or (row is None and page_gaps[0] not in preview["coverage_gaps"])
                 or (core.limits.max_response_bytes is not None and len(canonical_json(preview)) > core.limits.max_response_bytes)
-                or (cell_fits and not cell_fits(preview))):
+                or (cell_bytes is not None
+                    and len(json.dumps(shown, sort_keys=True, default=str)) > cell_bytes)):
             return None
         core._check_deadline(deadline)
         return rows, page_gaps, more, offset, truncated, cursors
@@ -500,35 +503,35 @@ def query_cfg_function(
     cursor: str | None = None,
     block_limit: int | None = None,
     edge_limit: int | None = None,
-    _cell_fits: Callable[[dict], bool] | None = None,
+    _cell_bytes: int | None = None,
     _cell_line: int | None = None,
 ) -> dict[str, Any]:
     """Return bounded intra-procedural CFGs (nodes, edges, guard polarities) from accepted analysis shards."""
     if subject is None and function_name is None and path is None:
-        raise ValueError("query_cfg_function requires at least one of subject, function_name, or path")
+        raise RequestError("query_cfg_function requires at least one of subject, function_name, or path")
     norm_path = normalize_relative_path(path) if path is not None else None
     if function_name is not None and (
         not isinstance(function_name, str) or not function_name or len(function_name.encode("utf-8")) > MAX_NAME_BYTES
     ):
-        raise ValueError("function_name exceeds bound")
+        raise RequestError("function_name exceeds bound")
     if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= min(100, core.limits.max_results):
-        raise ValueError("CFG result limit exceeds bound")
+        raise RequestError("CFG result limit exceeds bound")
 
-    compact = block_limit is not None or edge_limit is not None or _cell_fits is not None
+    compact = block_limit is not None or edge_limit is not None or _cell_bytes is not None
     for bound in (block_limit, edge_limit):
         if bound is not None and (type(bound) is not int or not 1 <= bound <= 100):
-            raise ValueError("CFG block_limit and edge_limit must be integers between 1 and 100")
+            raise RequestError("CFG block_limit and edge_limit must be integers between 1 and 100")
 
     subject_kind: str | None = None
     if subject is not None:
         if not isinstance(subject, str) or not subject:
-            raise ValueError("CFG subject must be a non-empty string")
+            raise RequestError("CFG subject must be a non-empty string")
         if subject.startswith("cfgfn:"):
             subject_kind = "cfgfn"
         else:
             parsed = LogicalIdentity.parse(subject)
             if parsed.kind not in {EntityKind.SOURCE_FILE, EntityKind.AST_NODE}:
-                raise ValueError("CFG subject must be source_file, ast_node, or cfgfn:<id>")
+                raise RequestError("CFG subject must be source_file, ast_node, or cfgfn:<id>")
             subject_kind = parsed.kind.value
 
     parameters = {
@@ -575,7 +578,7 @@ def query_cfg_function(
             return _cfg_lookup_unavailable(exc, offset)
         if compact and candidates:
             return _compact_cfg_page(core, candidates[0], len(candidates) > 1, position, offset, request_hash,
-                                     block_limit, edge_limit, deadline, _cell_fits)
+                                     block_limit, edge_limit, deadline, _cell_bytes)
         results = []
         # There is no continuation for a withheld first full record: replaying
         # the same request/position under the same budget could never progress.
@@ -620,20 +623,20 @@ def query_guard_dominators(
 ) -> dict[str, Any]:
     """Return ordered branch guard dominators controlling a statement, line, AST node, or CFG block."""
     if subject is None and path is None and node_id is None:
-        raise ValueError("query_guard_dominators requires subject, path, or node_id")
+        raise RequestError("query_guard_dominators requires subject, path, or node_id")
     norm_path = normalize_relative_path(path) if path is not None else None
     if line is not None and (isinstance(line, bool) or not isinstance(line, int) or line < 1):
-        raise ValueError("line must be a positive 1-based integer")
+        raise RequestError("line must be a positive 1-based integer")
     if polarity is not None and polarity not in GUARD_POLARITIES:
-        raise ValueError("guard polarity is not in the closed set")
+        raise RequestError("guard polarity is not in the closed set")
     if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= min(100, core.limits.max_results):
-        raise ValueError("guard dominator result limit exceeds bound")
+        raise RequestError("guard dominator result limit exceeds bound")
 
     subject_kind: str | None = None
     if subject is not None:
         parsed = LogicalIdentity.parse(subject)
         if parsed.kind not in {EntityKind.SOURCE_FILE, EntityKind.AST_NODE}:
-            raise ValueError("subject must be source_file or ast_node")
+            raise RequestError("subject must be source_file or ast_node")
         subject_kind = parsed.kind.value
 
     parameters = {

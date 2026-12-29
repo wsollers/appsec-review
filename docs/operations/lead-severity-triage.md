@@ -11,8 +11,8 @@ last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 `job_inference_security_review` runs `triage.lead_severity` after accepting the review scope and
 before assembling lead packages. It gives every lead that has a deterministic basis an *assessed*
 severity beside the scanner's *reported* one, and sends only leads reported `unknown` that no
-deterministic step decided to the model. The same task then gives every lead that admission would leave out a
-[first check](#first-check-of-the-leads-left-out). A scanner rating that exists is never rewritten: a scanner's
+deterministic step decided to the model. The same task then gives every lead in scope a
+[first check](#first-check-of-every-lead), which rates it before a review package is built. A scanner rating that exists is never rewritten: a scanner's
 `medium` on a format-string sink encodes the rule's confidence, the assessed `high` the impact of the
 weakness class, and lane admission weighs both (`lanes.lead_admission_basis`, below).
 
@@ -49,7 +49,8 @@ version of it does not change a frozen run's configuration. Update both together
 
 The lead also keeps the rule author's own rating of a CERT rule (`external/cert/severity/high`, `medium` or `low`) as
 `rule_author_severity_tag`. It rates the rule, not the finding: the reported and assessed severity, admission and
-ranking don't read it, and the package doesn't show it.
+ranking don't read it, and the package doesn't show it. Only the first check reads it, as a reason to ask for a
+second opinion before a low rating sets the lead aside.
 
 ### Leads without a triage row
 
@@ -121,23 +122,28 @@ Each lead-menu record keeps both sides:
   the lane; admission weighs reported and assessed as above);
 - `gap`: why an unknown lead remained unresolved.
 
-## First check of the leads left out
+## First check of every lead
 
 `lead-first-check/1` ([`review/lead_first_check.py`](../../src/appsec_review/review/lead_first_check.py), guidance
 role `lead_first_checker`, task `lead_first_check`) runs after the severity assessment. Its model calls are made,
-counted and priced under the role `lead_triager`, like the severity turns. It asks about every in-scope lead
-that the reported and assessed severities, the KEV rule and the exploration reserve would leave out: known medium,
-low and info as well as undecided unknown. Leads excluded from the review scope (tests, style rules, vendored code)
-are never sent. It also asks about leads that admission takes, as far as `check_admitted` names them:
+counted and priced under the role `lead_triager`, like the severity turns. It answers two questions about every
+in-scope lead: does the report hold, and how bad is it if it does? Leads excluded from the review scope (tests,
+style rules, vendored code) are never sent. No count limits the queue; it is worked through in batches, KEV-listed
+leads first, then by severity. When [`[vetting] severities`](job-tuning.md#which-issues-are-vetted) holds all five
+levels, no rating can set a lead aside, and only the leads that admission would leave out and those that
+`check_admitted` names are asked about.
 
-| `check_admitted` | Leads that are checked before their full review |
+The rating can set aside any lead. The answer whether the report holds decides about the leads that admission leaves
+out, and about those of the admitted ones that `check_admitted` names:
+
+| `check_admitted` | Admitted leads whose answer decides, too |
 | --- | --- |
-| `none` | none; every lead that admission takes goes straight to the full review |
+| `none` | none |
 | `assessed` (shipped) | those with the single reason `assessed_severity` whose scanner reported a known severity outside `lead_admission`. The assessed severity comes from a rule table or a CWE; nobody has looked at the place |
 | `all` | every lead that admission takes |
 
-A KEV-listed lead is never checked first. The answer decides about these leads as about the others, so one of them
-stays out only after a model answered; without a usable answer it goes to the full review. Its row keeps in
+A KEV-listed lead is never one of them. The answer decides about these leads as about the others, so one of them
+stays out only after a model answered; without a usable answer it is `unchecked`. Its row keeps in
 `would_admit` the reasons for which admission would have taken it. A lead that passes has both reasons on record, for
 example `assessed_severity` and `first_check_looks_real`; one that doesn't has none, and the answer as
 `residual_coverage`. `excluded-leads.json` shows the state, the model's reason and `would_admit` beside each lead that
@@ -146,32 +152,92 @@ place is safe, and it stays on the hunt menus.
 
 The other sites of a repeated pattern are not asked about. When the check sets all representatives of a group aside,
 the sites share their `residual_coverage`, name a representative in `canonical_lead_id`, and the package manifest
-records a gap with their number.
-
-No count limits the queue; it is worked through in batches, KEV-listed leads first, then by severity.
+records a gap with their number. What the reachability step finds out about a representative, or that it has no score, says nothing about the
+other sites. They then have `residual_coverage: repeated_pattern`.
 
 The model sees the scanner's rule, message, CWE reference and position, and the enclosing function or a window around
-the line. It does not see the severity. A lead without source text, and every dependency advisory, comes with its
+the line. It does not see any severity that a tool reported or that the triage assessed, nor a CVSS score. A lead without source text, and every dependency advisory, comes with its
 scanner's record as well: package, version, advisory text, fixed versions and whether the program uses the package, or
 the checked property of a built file. An advisory in a manifest or lock file shows the entries that name the package.
-The model answers per lead, with a short reason and the evidence labels it used:
+The model answers per lead, with a short reason, the evidence labels it used, a severity and, only if the evidence
+leaves it open, a range:
 
 | State of the lead | Meaning | Effect |
 | --- | --- | --- |
 | `looks_real` | the evidence supports the report, and an effect on security or stability is plausible | admitted to lane A with the reason `first_check_looks_real`; reported and assessed severity stay as they are |
-| `true_but_harmless` | the report is right, but the model sees nothing that follows from it | admitted with the reason `first_check_true_but_harmless` |
-| `true_but_harmless_not_admitted` | the same, with `admit_true_but_harmless = false` | `not_admitted`, `residual_coverage: first_check_true_but_harmless` |
-| `does_not_look_real` | the evidence shown speaks against it | `not_admitted`, `residual_coverage: first_check_does_not_look_real` |
+| `rated_below_vetting` | the rating does not reach the vetting setting, whether admission takes the lead or not | `not_admitted`, `residual_coverage: first_check_rated_below_vetting`; no lead package |
+| `not_scored` | the lead would get a package and isn't KEV-listed, but has no valid rating after all tries, for whatever cause | `not_admitted`, `residual_coverage: first_check_not_scored`; the row keeps its earlier state as `first_check_state` and the cause in its `gap` or `score` |
+| `no_route_found` | the lead would get a package, but the reachability analysis found no route to its place in the program. This doesn't rule one out | `not_admitted`, `residual_coverage: first_check_no_route_found`; the row keeps its earlier state as `first_check_state` |
+| `missing_fact` | the lead would get a package, but every path to its place lacks a fact that the analysis can name. A lead whose weakness type does harm without any input goes on all the same | `not_admitted`, `residual_coverage: first_check_missing_fact`; the row's `reachability.reasons` has the names of the facts |
+| `file_not_built` | the lead would get a package, but no analysed build has its C or C++ file | `not_admitted`, `residual_coverage: first_check_file_not_built` |
+| `file_not_parsed` | the lead would get a package, but tree-sitter has no usable output for its file, so nothing confirms its line | `not_admitted`, `residual_coverage: first_check_file_not_parsed` |
+| `set_aside_by_model` | the lead would get a package, but a model closed every way in | `not_admitted`, `residual_coverage: first_check_no_input_path` |
+| `not_reachable` | only with `[vetting] not_reachable_is_proof = true`: takes the place of `no_route_found` | `not_admitted`, `residual_coverage: first_check_not_reachable` |
+| `true_but_harmless` | the report is right, but the model sees nothing that follows from it; the rating reaches the setting | admitted with the reason `first_check_true_but_harmless` |
+| `true_but_harmless_not_admitted` | the report is right, nothing follows from it, and the rating is below the setting; or `admit_true_but_harmless = false` while all levels are vetted | `not_admitted`, `residual_coverage: first_check_true_but_harmless` |
+| `does_not_look_real` | the evidence shown speaks against it; for a serious report two conversations say so | `not_admitted`, `residual_coverage: first_check_does_not_look_real` |
 | `does_not_look_real_admitted` | the same, with `admit_not_real = true` | admitted with the reason `first_check_does_not_look_real` |
 | `undecided` | still "needs more context" after the second look | admitted with the reason `first_check_undecided`, and a gap |
 | `no_source` | the lead points at no source text, and its record does not settle it | admitted with the reason `first_check_no_source`, and a gap |
 | `undecided_not_admitted` | undecided although the lead's own function was shown whole, with `admit_undecided = false` | `not_admitted`, `residual_coverage: first_check_undecided`, and a gap |
-| `unchecked` | no usable answer, or the source could not be read | admitted with the reason `first_check_unchecked`, and a gap that names the cause |
-| `admitted_without_check` | admission takes the lead, and `check_admitted` does not name it | not sent |
+| `unchecked` | no usable answer, no second answer where "does not look real" needs one, or the source could not be read | admitted with the reason `first_check_unchecked`, and a gap that names the cause |
+| `admitted_rated` | admission takes the lead, and the rating reaches the setting or the lead has another reason than its severity | stays admitted |
+| `admitted_unrated` | admission takes the lead, and there is no usable rating | stays admitted |
+| `admitted_without_check` | admission takes the lead, all levels are vetted, and `check_admitted` does not name it | not sent |
+
+While `[vetting] severities` leaves a level out, only leads with a valid rating get a package. So `undecided`, `no_source`,
+`unchecked` and `admitted_unrated` are then what the first check itself says of a lead, and one without a rating ends as
+`not_scored`. That includes the exploration reserve. Only a KEV-listed lead gets its package without a rating, because it
+is never rated below high.
+
+**Held leads.** `not_scored` means that nobody could say how bad the lead is. It waits with its tool's severity on record, and
+a restart asks again. `no_route_found`, `missing_fact`, `file_not_built` and `file_not_parsed` are not verdicts. The lead keeps
+its score, is listed in the reports, and waits: it gets no package, and no model is asked about the missing fact or the file.
+[`[vetting] not_reachable_is_proof`](job-tuning.md#which-issues-are-vetted) switches the first two, and
+`allow_files_not_built` the third.
+[Held issues](../architecture/filtered-issue-stream.md#held-issues) says which leads are held and which go on.
+
+Before any of this is asked, the job checks that every program store and tree-sitter's output are there. If not, it
+[stops](../architecture/filtered-issue-stream.md#when-reachability-cant-be-decided) before its first model call.
+
+**The rating decides about packages, not about truth.** A lead set aside keeps its row with score, location, reason
+and cited lines. It is not called false, and the hunt still covers its code. These rules hold for a rating that would
+set a lead aside (`review/issue_scores.py`, shared with the
+[score of the candidate issues](../architecture/inference-security-review.md#score-before-vetting)):
+
+- It names source lines that were shown. Otherwise the lead is asked about once more and then counts as unrated.
+- When a tool reported the lead as critical or high, or its CWE usually has that impact, or its rule has the tag
+  `external/cert/severity/high`, the other model is asked in a second conversation that doesn't mention the first
+  one. The higher rating counts, and it is enough when one of the two names lines. Without a second answer the lead
+  is unrated. The CWE's impact is the worst one of all the lead's CWEs. The CERT tag rates the rule in general, so it
+  is not used as the lead's reported severity and not shown to the model.
+- A usually critical CWE asks for the second opinion and does nothing more: two low ratings set the lead aside. (A claim
+  of the hunt or of a lead package goes on in that case.) `critical_types_set_aside` counts such leads per CWE and state.
+- A KEV-listed lead is never rated below high.
+- A known library vulnerability is rated by its published CVSS score, without a model. Without a usable score it is
+  unrated. The two rules on cited lines and on a second answer don't apply to it.
+- A lead that is admitted because it is KEV-listed (`kev_listed`) or through the exploration reserve
+  (`exploration_reserve`) is rated for the record and keeps its admission, whatever the rating is. A lead of the reserve
+  needs one, though; a KEV-listed lead doesn't.
+
+An admitted lead that `check_admitted` doesn't name never loses its package because the model doubts the report; only the
+rating and the reachability step can do that.
+
+A lead that admission leaves out, or that `check_admitted` names, and that doesn't look real stays out whatever its rating is. When a tool, the CWE or
+the CERT tag says critical or high (for a library vulnerability its CVSS score), that takes the same answer from a
+second conversation, asked like the one about a low rating. The row's `not_real` holds the outcome and the other answer:
+
+- `confirmed`: both say so, and the lead stays out.
+- `disputed`: the second answer is another one. The lead goes on with that answer, and the higher of the two ratings
+  decides, as for a lead that nobody called unreal. `admit_undecided = false` doesn't keep it out.
+- `missing`: there is no second answer. The lead is `unchecked` and has no rating.
+
+With all levels vetted, or with `admit_not_real = true`, one answer is enough.
 
 Leads with the same rule and message on the same line, as two scanners with one rule set report them, are asked about
 once. Each has its own row, and `same_as` names the lead that was asked. `answered_by` names the model that gave the
-answer.
+answer. `counts.answered_by_another_model` counts the leads whose first question went to the outage model; second
+opinions are not part of it.
 
 A lead answered `needs_more_context` gets one second look, unless the accepted indexes hold no further source for it.
 The application supplies the material, because a lead without a review package has no retrieval capability: the whole
@@ -183,24 +249,56 @@ then is the lead `unchecked`; it is never recorded as `does_not_look_real`. A ra
 failure of the batch. A failed connection is waited out in the same way while no other request is answered.
 
 The check stops asking when the provider answers nothing any more: after 30 failures in a row, or when a request has
-waited its full time while no other request was answered. The remaining leads then go to `outage_fallback_model`, if
-one is set. Answers already given stay, and the second looks go to that model too. The block `model_switch` records
+waited its full time while no other request was answered. A rate limit that never clears ends the check in the same
+way. The remaining leads then go to `outage_fallback_model`, if one is set. Answers already given stay, and the second looks go to that model too. The block `model_switch` records
 from which model, to which, when and why. The switch also happens when more than half of a stage's leads could not be
 reached without such a stop. A rerun asks the configured model first again and reuses the stored answers of both.
 
 When no model is left and 50 or more leads have no answer, the job fails with `LeadCheckOutageError` instead of
-sending them all to the full review, before a review package exists. It doesn't matter whether the model went away at
+leaving them all without a rating, before a review package exists. It doesn't matter whether the model went away at
 the start or after thousands of answers. The job also fails when 50 or more leads, and more than half of those to
 check, could not be reached without such a stop. A rerun continues from the stored answers and asks only the open ones.
 
-Rate limits, content refusals and single failures never switch the model and never fail the job: their leads are
-`unchecked` and go to the full review. That includes a rate limit that lets nothing through at all, so look at the gap
-`first_check_failed:rate_limit` and its count.
+Rate limits that pass, content refusals and single failures never switch the model and never fail the job: the leads
+that still have no answer are `unchecked` and, unless every severity is vetted, held as `not_scored`. So are fewer than 50
+leads that a lasting outage or rate limit left open. The gap `first_check_failed:<cause>` gives their number.
+
+### When too many answers can't be used
+
+A held lead without a rating was judged by nobody. A few of them are the normal remainder. When more than
+`max_unusable_share` of the asked leads, and at least 10, have no usable answer after all tries, the job fails with
+`UnusableAnswersError` before a review package exists. The message gives the number, the share and the causes. Refused,
+invalid, missing and incomplete answers count, and so do single timeouts. "Undecided" is an answer and doesn't count.
+Neither do causes that another answer wouldn't change: a library vulnerability without a CVSS score, source that can't be
+read or shown (`source_unreadable`, `no_source_line`), a spent budget, and leads that an outage left open. The limit applies
+while severity filters. When all five severities are vetted, such leads go to the full review anyway.
+
+The same limit holds for the claims of the hunt, the lead packages and the club, which `review/pre_vetting.py` rates
+([score before vetting](../architecture/inference-security-review.md#score-before-vetting)). Their number isn't known
+beforehand. So the job looks after each package, and the share is of all claims that this process has rated so far in the
+attempt. The message then says "scoring stopped" and names the claims.
+
+The share is `0.1` in `appsec-review.toml`. With one lead in ten open, the model or the prompt is at fault and not the
+leads, and a review that passes over a tenth of them looks more complete than it is. It is a share and not a number, so
+it means the same for a small and a large target. Stopping costs little, because the answers are stored: a restart asks
+the same model only about the open leads. To go on without them, raise the share. Another model in `models.first_check`
+is asked about all leads.
+
+### What the job records
 
 `lead-triage.json` carries the block `first_check` with one row per in-scope lead, the batches and the counts.
 The counts of all states in the table must add up to `in_scope_leads`; otherwise the task fails. Leads without a
-decision, admitted or not, leave the job `COMPLETED_WITH_GAPS`. Model calls, tokens and
-cost appear under the task `lead_first_check`, apart from the severity turns.
+decision, admitted or not, leave the job `COMPLETED_WITH_GAPS`. The block's `estimate` is written before the first
+call and also goes to the run log (`INFERENCE_REVIEW_FIRST_CHECK_ESTIMATED`); `counts` holds the leads per severity
+(`score_*`), the leads without a rating per cause (`score_unscored_<cause>`), the second opinions asked for and the
+outcomes of `not_real` (`not_real_confirmed`, `not_real_disputed`, `not_real_missing`). `sources` has the same per
+scanner: leads, rated, unscored and why, second opinions, how many of them changed what happens, and how many only the
+CERT tag asked for (`second_opinions_by_cert_severity`). `critical_types_set_aside` has, per CWE that usually has a
+critical impact, the leads that a model's answer set aside, by state: what a rule that always keeps such types would
+have brought back. A lead with two such CWEs counts under both; `counts.set_aside_critical_type` counts it once, and its
+row names them in `critical_types`. Leads rated by their CVSS score are not part of it. The run log has the same numbers
+(`INFERENCE_REVIEW_LEADS_FIRST_CHECKED`). Model calls, tokens and cost appear under the task
+`lead_first_check`, apart from the severity turns.
 
 The run-owned `lead-triage.json` artifact records every deterministic decision, bounded model batch,
 request hash, attempt, result, unresolved gap, pinned guidance identity, model profile, and catalog
@@ -223,25 +321,33 @@ The `settings.first_check` table holds the first check's switch, batch size, lin
 the check admits:
 
 - `check_admitted` (`assessed` in `appsec-review.toml`): `none`, `assessed` or `all`, as described
-  [above](#first-check-of-the-leads-left-out). A configuration without it, as a run frozen before it existed has,
+  [above](#first-check-of-every-lead). A configuration without it, as a run frozen before it existed has,
   means `none`.
 
-- `admit_true_but_harmless` (default `true`): `false` keeps out the leads whose report holds without a visible effect. They are recorded
-  as `true_but_harmless_not_admitted` with the model's reason, not as rejected.
+- `admit_true_but_harmless` (default `false`): what happens to a lead whose report holds without a visible effect
+  when all five levels are vetted. `true` admits it; `false` records it as `true_but_harmless_not_admitted` with the
+  model's reason, not as rejected. With fewer levels the rating decides, and the switch only changes the state's name.
 - `admit_undecided` (default `true`): `false` keeps out the undecided leads whose own function was shown whole;
-  undecided leads without source, or with only a part of it, are admitted in any case.
-- `admit_not_real` (default `false`): `true` admits the leads that don't look real as well, so that every lead in scope
-  gets the full review. The model's answer stays on record.
+  undecided leads without source, or with only a part of it, are admitted in any case. Without a rating they are still
+  held as `not_scored` while severity filters.
+- `admit_not_real` (default `false`): `true` admits the leads that don't look real as well. The model's answer stays on
+  record. With fewer than all levels vetted, the rating can still set such a lead aside.
+- `max_unusable_share` (`0.1` in `appsec-review.toml`): the largest share of the asked leads, and of the claims rated so
+  far, that may stay without a usable answer, see [above](#when-too-many-answers-cant-be-used). `1` switches the limit off, and so does a
+  configuration without it, as a run frozen before it existed has.
 - `outage_fallback_model` (default empty, no second model): the model that answers the remaining leads when the
-  profile's model can't be reached. It uses the same provider, reasoning and limits. `copilot-dev` asks
+  profile's model can't be reached or its rate limit never clears. It uses the same provider, reasoning and limits. `copilot-dev` asks
   `gemini-4-hydrogen` and falls back to `claude-haiku-5.5`.
 
 A profile can override each of them, for example with
-`[jobs.job_inference_security_review.settings.first_check]` and `admit_true_but_harmless = false`. The answers don't
+`[jobs.job_inference_security_review.settings.first_check]` and `admit_not_real = true`. The answers don't
 depend on the switches, so changing one asks no model again about a lead it already answered; a wider
-`check_admitted` asks only about the added leads. `copilot-prod-neon` sets `admit_true_but_harmless = false`. Without the table the check is off, as in runs frozen
-before it existed; a table without a switch means its default. All its settings and the profile's provider, model and
-reasoning are operational: a continued run can switch the check on, change its model or change what it admits.
+`check_admitted` asks only about the added leads. A changed vetting setting reuses the answers too; it asks
+only about the leads that now need a second answer or a cited line. Without the table the check is off, as in runs frozen
+before it existed; a table without a switch means its default. While `[vetting]` filters by severity or reachability,
+a configuration with the check off is refused: its leads would be vetted without a rating. All its settings and the
+profile's provider, model and reasoning are operational: a continued run can switch the check on, change its model or
+change what it admits.
 
 When `unresolved` is nonzero, inspect the lead rows and batch gaps in `lead-triage.json`:
 
@@ -260,14 +366,15 @@ For the first check, look at the rows of `first_check.leads` and these gaps:
   row's reason says why (a missing target mount, a changed file, a lookup out of time). Repair that and rerun;
 - `first_check_failed:<cause>`: `timeout`, `provider_error`, `provider_unavailable`, `overloaded`, `rate_limit` and
   `budget` are worth a rerun; for `request_too_large` lower the line bounds or raise the profile's input limit; for
-  `missing_item`, `duplicate_item`, `invalid_item`, `uncited_item`, `invalid_output`, `refused` and
-  `model_token_limit` inspect the recorded attempts;
+  `missing_item`, `duplicate_item`, `invalid_item`, `uncited_item`, `unbacked_rating` (a rating below the setting
+  that names no shown source line), `invalid_output`, `refused` and `model_token_limit` inspect the recorded attempts;
 - `first_check_undecided:needs_more_context`: the second look was not enough;
 - `first_check_undecided:no_further_source`: the accepted evidence holds no more source for this lead;
 - `first_check_no_source`: the lead points at no source text, and its record did not settle it;
 - `first_check_undecided:not_admitted`: undecided and left out by `admit_undecided = false`; a person decides.
 
-Except for the last, these leads go to the full review; the gap says that nobody judged them before.
+Undecided leads that have a rating are treated by it. Leads without one are held as `not_scored`, unless they are KEV-listed,
+or go to the full review when all five severities are vetted. The gap says that nobody judged them before.
 
 Cache entries are content-addressed by the lead input, rule table, model binding, prompt, and pinned
 reference context. A changed input is never silently reused.

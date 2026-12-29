@@ -20,7 +20,7 @@ from .coverage import cover_matches, cover_specificity, crosswalk_tags
 from .fragments import GuidanceError
 
 
-PERSONA_RULE = "persona-routing/1"
+PERSONA_RULE = "persona-routing/2"
 STACK_RULE = "stack-routing/1"
 PANEL_RULE = "hunt-panel/1"
 GENERALIST = "generalist"
@@ -70,24 +70,42 @@ def _rank(personas: PersonaCovers, weights: Mapping[str, float]) -> list[tuple[s
             for persona in sorted(scores, key=lambda item: (-scores[item], item))]
 
 
-def route_persona(personas: PersonaCovers, *, lead_cwe: str | None = None,
+def _lead_vote(personas: PersonaCovers, lead: Mapping[str, Any]) -> tuple[str, str, str] | None:
+    """What one lead says about its specialist: the owner of a weakness its scanner reported, else the owner of what
+    its rule stands for. A weakness or a rule that no specialist covers says nothing."""
+    cwes = (tag for cwe in lead.get("rule_cwe") or () if (tag := normalize_cwe(cwe)) is not None)
+    for basis, tags in (("lead_cwe", cwes), ("lead_rule", lead.get("rule_tags") or ())):
+        for tag in tags:
+            if (persona := owner(personas, tag)) is not None:
+                return persona, basis, tag
+    return None
+
+
+def route_persona(personas: PersonaCovers, *, leads: Sequence[Mapping[str, Any]] = (), line_tags: Iterable[str] = (),
                   location_tags: Iterable[str] = (), component_tags: TagCloud = ()) -> dict[str, Any]:
-    """``persona-routing/1``: lead CWE, then location tags, then the component tag cloud, then
-    ``generalist`` with a routing gap. The deciding basis and matched tags are recorded."""
+    """``persona-routing/2``: what the leads themselves say, then the tags of their own lines, then those of the rest
+    of their files, then the component's, then ``generalist`` with a routing gap.
+
+    Each lead of ``leads`` (menu rows, most severe first) has one vote, by its weakness or else by its rule; the
+    specialist with most votes gets the package, a tie goes to the more severe lead. The deciding basis and the
+    matched tags are recorded."""
     if GENERALIST not in personas:
         raise GuidanceError("persona routing requires the generalist persona")
-    cwe = normalize_cwe(lead_cwe) if lead_cwe else None
-    if cwe is not None:
-        persona = owner(personas, cwe)
-        if persona is not None:
-            return {"rule": PERSONA_RULE, "persona": persona, "basis": "lead_cwe",
-                    "matched_tags": [cwe], "routing_gap": False}
-    location = {tag: 1.0 for tag in location_tags if split_tag(tag)[0] in LOCATION_NAMESPACES}
-    ranked = _rank(personas, location)
-    if ranked:
-        persona, _, tags = ranked[0]
-        return {"rule": PERSONA_RULE, "persona": persona, "basis": "location_tags",
-                "matched_tags": tags, "routing_gap": False}
+    votes: dict[str, list[tuple[str, str]]] = {}
+    for lead in leads:
+        if (vote := _lead_vote(personas, lead)) is not None:
+            votes.setdefault(vote[0], []).append(vote[1:])
+    if votes:
+        persona = max(votes, key=lambda name: len(votes[name]))      # the first of several equals
+        return {"rule": PERSONA_RULE, "persona": persona,
+                "basis": min(basis for basis, _tag in votes[persona]),       # lead_cwe if one of them reported it
+                "matched_tags": sorted({tag for _basis, tag in votes[persona]}), "routing_gap": False}
+    for basis, tags in (("line_tags", line_tags), ("location_tags", location_tags)):
+        ranked = _rank(personas, {tag: 1.0 for tag in tags if split_tag(tag)[0] in LOCATION_NAMESPACES})
+        if ranked:
+            persona, _, matched = ranked[0]
+            return {"rule": PERSONA_RULE, "persona": persona, "basis": basis,
+                    "matched_tags": matched, "routing_gap": False}
     ranked = _rank(personas, _weights(component_tags))
     if ranked:
         persona, _, tags = ranked[0]

@@ -10,9 +10,10 @@ Doctrine:
 * A dismissed or no-claim lead is a triage outcome, never a confirmed false positive.
 * A lead that was never admitted was never triaged. It is reported as unreviewed, by its
   ``residual_coverage``, and is excluded from every ratio.
-* An unresolved lead (blocked, unaccounted, insufficient evidence, coverage gap, non-final claim,
-  or a proposal without a linked claim) never counts as reduced. Any unresolved lead, an
-  incomplete review, or an integrity gap sets ``accounting_complete`` to false.
+* An unresolved lead (blocked, unaccounted, insufficient evidence, coverage gap, non-final claim, a
+  proposal without a linked claim, or one whose claims the issue gate set aside) never counts as
+  reduced. Any unresolved lead, an incomplete review, or an integrity gap sets ``accounting_complete``
+  to false.
 * Unavailable inputs yield ``available: false`` with null counts, never zero, and named
   ``integrity_gap_codes``.
 * Lane B (hunt) claims are not scanner-derived; their count is reported as excluded.
@@ -91,7 +92,7 @@ DISMISSED_STATES = ("contradicted", "not_reachable", "not_exploitable_in_observe
 UNRESOLVED_CLAIM_STATES = ("insufficient_evidence", "coverage_gap", "proposed")
 
 UNRESOLVED_REASONS = ("blocked", "unaccounted", "insufficient_evidence", "coverage_gap",
-                      "claim_not_final", "proposal_without_claim")
+                      "claim_not_final", "proposal_without_claim", "set_aside_by_issue_gate")
 
 INTEGRITY_GAP_CODES = (
     "review_handoff_unavailable",      # no accepted, hash-verified inference review handoff
@@ -354,14 +355,17 @@ def _linked_claims(packages: Iterable[str], index: Mapping[str, set[str]]) -> se
     return {claim_id for package_id in packages for claim_id in index.get(package_id, ())}
 
 
-def _proposal_disposition(claim_ids: set[str], projection: Mapping[str, Any], gaps: set[str]
-                          ) -> tuple[str, str | None, set[str], set[str]]:
+def _proposal_disposition(claim_ids: set[str], projection: Mapping[str, Any], gaps: set[str],
+                          set_aside: frozenset[str]) -> tuple[str, str | None, set[str], set[str]]:
     """(disposition, unresolved reason, dismissing states, deciding canonical claims) of a proposing lead.
 
     The deciding claims are the canonical claims in the state that decided the disposition: the
     confirmed (else supported) ones of a surviving lead, every claim of a dismissed lead, none of an
-    unresolved one.
+    unresolved one. A claim in ``set_aside`` decides nothing: the issue gate left it out of the ledger.
     """
+    if claim_ids and claim_ids <= set_aside:
+        return "unresolved", "set_aside_by_issue_gate", set(), set()
+    claim_ids = claim_ids - set_aside
     claims = projection["claims"]
     resolved: dict[str, str] = {}
     not_final = False
@@ -394,12 +398,14 @@ def _proposal_disposition(claim_ids: set[str], projection: Mapping[str, Any], ga
 def load_verified_documents(run_root: Any) -> tuple[dict[str, Any] | None, str | None]:
     """The four verified inputs of the section, or ``(None, <integrity gap code>)``.
 
-    ``{"review", "manifest", "lane", "projection"}``: the accepted review handoff, the lane A package
-    manifest, the lane A document and the claim projection, each read once through the hash-bound
+    ``{"review", "manifest", "lane", "projection", "set_aside"}``: the accepted review handoff, the lane A
+    package manifest, the lane A document, the claim projection and the ids of the claims that the issue
+    gate set aside, each read once through the hash-bound
     readers named in the module docstring. This is the only run read of the section and of the
     adapters that derive records from the same documents (``observability.findings.lead_adapter``).
     It never raises for a missing or unverifiable input.
     """
+    from appsec_review.review.issue_stream import set_aside_issues
     from appsec_review.storage.validation import validation_scope
 
     root = Path(run_root).resolve()
@@ -411,7 +417,11 @@ def load_verified_documents(run_root: Any) -> tuple[dict[str, Any] | None, str |
             projection = _stage("claim_projection_unavailable", _load_projection, root, review)
     except _Unavailable as unavailable:
         return None, unavailable.code
-    return {"review": review, "manifest": manifest, "lane": lane, "projection": projection}, None
+    set_aside = frozenset(record.issue_id for record in set_aside_issues(root)
+                          if not record.is_lead and "lead" in record.lanes
+                          and record.issue_id not in projection["claims"])
+    return {"review": review, "manifest": manifest, "lane": lane, "projection": projection,
+            "set_aside": set_aside}, None
 
 
 def lead_dispositions(documents: Mapping[str, Any]) -> tuple[list[dict[str, Any]], list[str]]:
@@ -453,7 +463,7 @@ def lead_dispositions(documents: Mapping[str, Any]) -> tuple[list[dict[str, Any]
             disposition, reason = "unresolved", "unaccounted"
         elif "proposal" in outcomes:
             disposition, reason, states, deciding = _proposal_disposition(
-                _linked_claims(packages, claim_index), projection, gaps)
+                _linked_claims(packages, claim_index), projection, gaps, documents["set_aside"])
         elif all(outcome == "no_proposal" for outcome in outcomes):
             disposition = "no_claim_raised"
         else:
@@ -466,9 +476,9 @@ def lead_dispositions(documents: Mapping[str, Any]) -> tuple[list[dict[str, Any]
     return rows, sorted(gaps)
 
 
-def _compute(review: Mapping[str, Any], manifest: Mapping[str, Any], lane: Mapping[str, Any],
-             projection: Mapping[str, Any]) -> dict[str, Any]:
-    rows, row_gaps = lead_dispositions({"manifest": manifest, "lane": lane, "projection": projection})
+def _compute(documents: Mapping[str, Any], run_root: Path) -> dict[str, Any]:
+    review, manifest, lane, projection = (documents[name] for name in ("review", "manifest", "lane", "projection"))
+    rows, row_gaps = lead_dispositions(documents)
     gaps: set[str] = set(row_gaps)
     observed = Counter(outcome for leads in lane["lead_accounting"].values() for outcome in leads.values()
                        if outcome in _LEAD_OUTCOMES)
@@ -497,6 +507,7 @@ def _compute(review: Mapping[str, Any], manifest: Mapping[str, Any], lane: Mappi
         gaps.add("review_incomplete")
     reduced = sum(dispositions[name] for name in REDUCED_DISPOSITIONS)
     resolved = reduced + sum(dispositions[name] for name in SURVIVED_DISPOSITIONS)
+    from appsec_review.review.issue_stream import gate_records
     from appsec_review.review.sast_accounting import build_sast_alert_accounting
 
     not_admitted = Counter(residual for _, status, residual in manifest["admission"] if status == "not_admitted")
@@ -515,11 +526,13 @@ def _compute(review: Mapping[str, Any], manifest: Mapping[str, Any], lane: Mappi
         lane_doc=lane,
         projection_doc=projection.get("document") or projection,
         excluded_leads_doc=manifest.get("excluded_leads_document"),
+        gate=gate_records(run_root),
     )
     sast_alert_summary = {
         "eligible_total": sast_accounting["eligible_total"],
         "excluded_out_of_scope_total": sast_accounting["excluded_out_of_scope_total"],
         "complete_total": sast_accounting["complete_total"],
+        "set_aside_total": sast_accounting["set_aside_total"],
         "incomplete_total": sast_accounting["incomplete_total"],
         "unaccounted_total": sast_accounting["unaccounted_total"],
         "all_eligible_complete": sast_accounting["all_eligible_complete"],
@@ -561,4 +574,4 @@ def triage_reduction_metrics(run_root: Any) -> dict[str, Any]:
     documents, code = load_verified_documents(run_root)
     if documents is None:
         return unavailable_section([str(code)])
-    return _compute(documents["review"], documents["manifest"], documents["lane"], documents["projection"])
+    return _compute(documents, Path(run_root).resolve())

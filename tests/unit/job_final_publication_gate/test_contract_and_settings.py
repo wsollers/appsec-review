@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from appsec_review.config import load_config
-from appsec_review.jobs.artifacts import PUBLICATION_GATE_DECISIONS
+from appsec_review.jobs.artifacts import PUBLICATION_GATE_DECISIONS, REVIEW_SCOPE
 from appsec_review.jobs.engineering_contracts import FINAL_PUBLICATION_GATE_HANDOFF_SCHEMA
 from appsec_review.jobs.job_final_publication_gate import build_job
 from appsec_review.jobs.job_final_publication_gate.job import CONSUMES, JOB_ID, PRODUCES, TOPOLOGY, _validate
@@ -46,7 +46,7 @@ def test_job_contract_datasets_registry_and_input_validator_parity() -> None:
     validate_job_artifacts(job)
     assert job.job_id == JOB_ID
     assert job.schema_identity == FINAL_PUBLICATION_GATE_HANDOFF_SCHEMA
-    assert job.produces == PRODUCES == (PUBLICATION_GATE_DECISIONS,)
+    assert job.produces == PRODUCES == (PUBLICATION_GATE_DECISIONS, REVIEW_SCOPE)
     assert job.consumes == CONSUMES
     assert job.dispatch == DispatchClass.REVIEW_GRAPH
     assert job.target_access == TargetAccess.ACCEPTED_EVIDENCE

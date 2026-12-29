@@ -30,6 +30,9 @@ python -m appsec_review.codeql.macro_facts join --asked asked.jsonl --source-roo
   --configuration runs/RUN/data/configuration/resolved.json --build NAME DB RESULTS --output facts.jsonl
 ```
 
+`places` and `join` also take `--files files.jsonl`, for [the branches of whole files](#branches-of-a-file): one JSON object per line
+with `path` and `builds`, whatever other keys it has. `join` writes their rows to `--files-output`.
+
 `--build` is given once for each build, and all builds use the same list. CodeQL writes into the database folder, so use a copy of a
 database that a run owns.
 
@@ -53,6 +56,7 @@ A row has `schema` (`appsec-review/macro-expansion/2`), `path`, `line`, `column`
 | --- | --- |
 | `state` | `expanded`; `no_invocation`: the file is in the database, without a use at this place; `not_in_database`; `incomplete`: errors that can affect the place, or a place that can't be told. `incomplete` comes first and keeps the expansions |
 | `settled` | True if the entry proves one definition for all units of this build and the reviewed source |
+| `not_compiled` | `{"directive": line}` if this build is recorded to leave the line out, with the line of the `#if`, `#elif` or `#else` that is recorded to do so, the innermost one if there are several. Null if that isn't known. See [lines that aren't compiled](#lines-that-arent-compiled) |
 | `not_settled_because` | Everything that prevents that: the state, `several_expansions`, `units_unknown`, `units_differ`, all `reasons`, and those of [the reviewed source](#the-reviewed-source) and of [headers](#headers) |
 | `source_sha256`, `source_matches` | The file in the source archive of the database, and whether the reviewed source has the same. Null if there is nothing to compare |
 | `extraction_errors` | Lines with compile errors in this file. Null if unknown |
@@ -61,9 +65,16 @@ A row has `schema` (`appsec-review/macro-expansion/2`), `path`, `line`, `column`
 | `reasons` | Each limit below that applies |
 | `expansions` | Each different result, never only one of several |
 
-A consumer that needs a proven definition uses `settled`. It may also accept an entry whose `not_settled_because` is exactly
-`["included_source_not_reviewed"]`, with a weaker claim: this build used this definition here. It isn't proven that the reviewed source
-alone gives the same result. `settled` stays false for it, and with any other reason in the list the entry can't be accepted.
+A consumer that needs a proven definition uses `settled`. It may also accept an entry if `not_settled_because` has no other reasons than
+`included_source_not_reviewed` and `definition_source_not_reviewed`, one or both, with a weaker claim: this build used this definition
+here. It isn't proven that the reviewed source alone gives the same result. `settled` stays false for it, and with any other reason in
+the list the entry can't be accepted. With `definition_source_not_reviewed`, these conditions hold too, also for a nested definition:
+
+- The evidence and the answer name the file of the definition and say that it lies in source that was left out of this review. They don't
+  call that source third-party or safe.
+- The entry can support that a call logs, or does nothing, in this build. It can't be the only basis of `not_applicable` for a security
+  control about the source that was left out.
+- If the record doesn't have the text of the definition (`body` is null), the definition stays possible and isn't accepted.
 
 An expansion has its `definition`, the `nested` macros that were expanded inside it, outermost first, and `generated`. The `origin` of a
 definition is `file`, `command_line`, `compiler`, or `outside_source` for a system or library header, whose path and text are left out.
@@ -89,6 +100,50 @@ empty, or drop the message.
 The macros that are built into the compiler, as `__LINE__`, aren't listed in `nested`: the extractor records them without a
 name, and only in some of the equal records of a place.
 
+## Lines that aren't compiled
+
+A missing use alone doesn't show that `#if` skips a line. `not_compiled` is only set if the front end recorded that it skipped the
+branch around the line, or an outer one, and no compilation of the file in this build is recorded to have taken that branch. It stays null:
+
+- if some compilations took each branch around the line and others didn't (only `switched_off_in_some_units`), or nothing is recorded;
+- if no compilation of the build is known to have read the file, or an error or an unfinished compilation can hide one that took the branch;
+- for a header, since a compilation can have read it without a trace;
+- if the reviewed source differs from the compiled one, in this file or in another one that can change the condition;
+- if the database has a use, a definition or a test of any name in the line, or in the lines of that branch if they are recorded
+  (`switched_off_contradicted`, counted in the summary of `join`);
+- if the archived line of the `directive` isn't an `#if`, `#elif` or `#else` of any form (`directive_not_found`). The front end then counts
+  the lines of this file in another way, as with a lone CR.
+
+Errors that are only counted in `errors.elsewhere` don't matter here. They are in compilations that aren't known to have read this file, and
+only a compilation that reads a file can take a branch of it. For a file that is compiled itself those are known, except as told in
+[Headers](#headers). An error in one of its own compilations does count, as does any compilation of the build that didn't finish.
+
+The other reasons that such an entry can have are `no_invocation`, `units_unknown`, `units_differ`, `macro_not_defined`,
+`included_source_not_reviewed`, and `switched_off_in_some_units` for another branch around the line. The claim is: this build leaves this
+line out. It says nothing about another build.
+
+## Branches of a file
+
+For questions about code without an asked macro, such as a whole function, `--files-output` has one line for each file and build:
+
+| Key | Meaning |
+| --- | --- |
+| `schema`, `path`, `build` | `appsec-review/compiled-branches/1`, and the file and build |
+| `source_sha256`, `source_matches` | As above |
+| `compiled` | How many compilations of the build have the file as their text: 0 for a header, null if it isn't in the database |
+| `not_compiled` | The lines that no compilation of this build took: `first`, `last` and the line of the `directive`. Null if that isn't known for the file |
+| `contradicted` | Such lines that aren't in `not_compiled`, as the database has a use, a definition or a test of a name in them. The summary of `join` counts them; there should be none |
+| `reasons` | Why it isn't known, with the names below. Only `included_source_not_reviewed` can come with a list, with the weaker claim above |
+| `branches` | What is recorded for each `#if`, `#elif` and `#else`, also if the file has reasons: `directive`, `first`, `last`, and `taken`, which is `yes`, `no`, `both` or `unknown` |
+
+`first` and `last` are the lines between two directives. What is nested in a skipped branch has no record of its own, or is `unknown`; the
+range around it covers it. `both` can be two compilations, or two times that one unit reads a header. If an include guard is around all of
+a header, the front end doesn't read it again in the same unit, so the guard has `yes`.
+
+The rule for `not_compiled` is that of the places above. An empty list means that nothing is recorded as left out, and a line outside of
+all ranges isn't proven to be compiled. Only `not_compiled` tells what is left out, not a `no` of `branches`. Each recorded directive, and
+the one that ends its lines, must be in the archived source; otherwise the whole file has `directive_not_found`.
+
 ## Reasons
 
 For the file and the build:
@@ -107,6 +162,8 @@ For a place with or without a use:
 | Reason | Meaning |
 | --- | --- |
 | `switched_off` | `#if` skips the line in all units |
+| `switched_off_contradicted` | `#if` skips the line in all units, but another record is from the same lines. Only in `not_settled_because` |
+| `directive_not_found` | The archived source has no such directive in the recorded line. Only in `not_settled_because`, or in `reasons` of a file |
 | `switched_off_in_some_units` | `#if` skips the line in at least one unit, so the expansions don't hold for all of them |
 | `function_or_variable` | The name is a function, a variable, a type or a parameter of a template in this line, in at least one unit |
 
@@ -118,7 +175,7 @@ For a place with a use:
 | `in_text_of_another_macro` | The place is in the text of a `#define`; the expansions are those of all its uses |
 | `uninstantiated_template` | Only the text of a template has the code |
 | `part_of_code` | The macro leaves only a part of a statement or declaration |
-| `nothing_recorded` | The macro has text, but the database has no code for it: text of a template that the extractor left out, a type or specifier, code with an error, a macro of the command line, or an intrinsic that the compiler drops, as `__noop` |
+| `nothing_recorded` | The macro has text, but the database has no code for it: text of a template that the extractor left out, a type or specifier, code with an error, or a macro of the command line. A use that leaves only `__noop` isn't one of these: the compiler drops it with its arguments, so `generated` has only zeros |
 | `partly_recorded` | Only some of the equal records have code. The others can be a unit that drops it, or only the text of a template |
 | `calls_differ` | Units or instances of a template disagree on which calls there are, or on which of them run |
 | `label_in_dead_code` | A call is behind a constant condition, but a jump to a label or a `case` can go around that |
@@ -147,6 +204,7 @@ header. These are only in `not_settled_because`:
 | --- | --- |
 | `source_not_compared`, `source_differs` | The reviewed source doesn't have the asked file, or has another text |
 | `definition_source_not_compared`, `definition_source_differs` | The same, for a file with one of the definitions, also of a nested macro |
+| `definition_source_not_reviewed` | The reviewed source doesn't have the file with such a definition, and all missing files of the build are explained: source not reviewed |
 | `included_source_differs` | The reviewed source has another text of another file that the unit can have read. It can define a name that an `#if` tests |
 | `included_source_missing` | The reviewed source doesn't have such a file, and at least one missing file of the build isn't explained |
 | `included_source_not_reviewed` | The reviewed source doesn't have such a file, and all missing files of the build are explained: source not reviewed |

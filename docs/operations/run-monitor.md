@@ -113,6 +113,15 @@ status command, names its observation time and resolves conflicting evidence exp
   for the model that answered: the prices GitHub publishes for Copilot, with cache reads, cache writes and the
   dearer prices of long requests. "no price" means that none of these calls used a model with a known price. All attempts of the run count; calls still running do not. A `+` means
   that some calls reported no usage or have no price, so the real cost is higher.
+- "Supported or confirmed findings so far" shows, while leads and hunts are still running, how many findings there
+  are and how many of them are confirmed. It is `effectiveness_funnel.costs.inference_findings` in the JSON. Each
+  review package that has ended logs one `INFERENCE_REVIEW_PACKAGE_SETTLED` event with its findings (claim,
+  predicate, state) and the lane's running count; the monitor merges the lanes, so a finding reported twice counts
+  once. The number is final when every lane shows all its packages as done. The result can still differ slightly:
+  findings refuted by dependency facts or moved to another package are only sorted out when the lanes are merged.
+  The number of pairs for attack chains can't be told from this count, because a pair needs a link between two
+  findings ([which findings are paired](inference-security-review.md#which-findings-are-paired)). It appears on the
+  same line, with the number of findings that entered the chain stage, as soon as the composer has finished.
 - Input/output/cache/reasoning usage is included only when explicitly measured as nonnegative
   integers. Missing values remain null with measured/missing counts and reasons. `known_sum` is
   a lower bound whenever calls or usage are incomplete; zero is not manufactured for no measurements.

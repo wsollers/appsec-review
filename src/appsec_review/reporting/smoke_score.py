@@ -50,9 +50,11 @@ import re
 import sqlite3
 from typing import Any
 
+from appsec_review.config.limits import ALL
 from appsec_review.interchange import ProducerStatus
 from appsec_review.review.adjudication import classify_blue_claim
 from appsec_review.review.dispositions import FIRST_PARTY, SourceDispositions
+from appsec_review.review.issue_stream import KEPT_FOR_TYPE, Outcome, gate_records
 from appsec_review.review.models import (
     Admissibility, CellRecord, CellStatus, EvidenceRelation, Lane, Predicate, RelationKind, Role,
 )
@@ -159,14 +161,14 @@ AXIS_OF_PREDICATE = {
 AXIS_OF_CWE = {"CWE-134": "format_string"}
 AXIS_BASES = ("key", "cwe", "cwe_rollup", "class", "none")
 # One stage per planted item: how far it travelled through the review before it was lost (or arrived).
-CODE_STAGES = ("not_observed", "not_admitted", "no_claim", "answer_rejected", "out_of_scope", "refuted", "unverified",
-               "confirmed")
+CODE_STAGES = ("not_observed", "not_admitted", "no_claim", "answer_rejected", "set_aside", "out_of_scope", "refuted",
+               "unverified", "confirmed")
 DEPENDENCY_STAGES = ("not_identified", "no_version", "no_advisory", "reported")
 NEGATIVE_STAGES = ("correctly_passed", "false_report")
 STAGES = (*CODE_STAGES, *DEPENDENCY_STAGES, *NEGATIVE_STAGES)
-# Stages at or past ``no_claim``: the item was admitted or hunted, so the review looked at it.
-COVERED_STAGES = frozenset({"no_claim", "answer_rejected", "out_of_scope", "refuted", "unverified", "confirmed",
-                            "reported"})
+# Stages at or past ``no_claim``: the item was admitted or hunted, so the review looked at it. ``set_aside`` isn't one
+# of them, see ``_covered``.
+COVERED_STAGES = frozenset({"no_claim", "answer_rejected", "out_of_scope", "refuted", "unverified", "confirmed", "reported"})
 # Analyst roles whose cells propose claims; their terminal records decide ``answer_rejected``.
 RED_ROLES = frozenset({"red_team_analyst", "hypothesis_hunter"})
 MAX_LEDGER_BYTES = 256 * 1024 * 1024
@@ -1525,9 +1527,9 @@ def model_calls(run: RunData) -> dict[str, Any]:
             budget = {"path": run.rel(budget_path), "exhausted": _string(state.get("exhausted")),
                       "usage": {name: int(state.get(name) or 0) for name in
                                 ("model_turns", "input_tokens", "output_tokens", "retrieval_queries")},
-                      "limits": {name: int(limits[name]) for name in
+                      "limits": {name: limits[name] for name in
                                  ("max_model_turns", "max_input_tokens", "max_output_tokens", "max_retrieval_queries")
-                                 if isinstance(limits.get(name), int)},
+                                 if type(limits.get(name)) is int or limits.get(name) == ALL},
                       "team_packages": {str(k): int(v) for k, v in sorted((state.get("team_packages") or {}).items())}}
     return {"receipts": receipts, "by_job": dict(sorted(by_job.items())), "review_budget": budget}
 
@@ -1842,6 +1844,7 @@ def keyed_scoring(run: RunData, key: Mapping[str, Any], *, matches_only: bool = 
     for finding in findings:
         findings_by_claim[str(finding["claim_id"])].append(finding)
     red_cells = run.red_cells() if assembly and not matches_only else {}
+    set_aside, kept = ({}, {}) if matches_only else _gated_by_item(run, items, observations)
     matched_claims_by_item: dict[str, set[str]] = {}
     rows = []
     for item in items:
@@ -1943,7 +1946,8 @@ def keyed_scoring(run: RunData, key: Mapping[str, Any], *, matches_only: bool = 
         reported = any(claim_id in reported_claims for claim_id in compatible_claim_ids)
         citing_lines = sorted({loc.record()["entity_id"]: loc for loc in citing}.values(),
                               key=lambda loc: (loc.path, loc.start_line, loc.entity_id))[:MAX_CITING_LINES]
-        observed = _observed_disposition(leads, packages, matched_claims, finding_rows, reported)
+        item_set_aside = set_aside.get(item.item_id, [])
+        observed = _observed_disposition(leads, packages, matched_claims, finding_rows, reported, item_set_aside)
         outcome, reason = _outcome(item, observed, reported, report is not None, matched_claims)
         row = {
             "id": item.item_id, "class": item.klass, "expected_disposition": item.expected,
@@ -1965,6 +1969,7 @@ def keyed_scoring(run: RunData, key: Mapping[str, Any], *, matches_only: bool = 
             "finding_packages": sorted(finding_rows, key=lambda row: row["finding_package_id"]),
             "reported": reported, "citing_lines": [loc.record() for loc in citing_lines],
             "observed_disposition": observed, "outcome": outcome, "outcome_reason": reason,
+            "set_aside": item_set_aside, "kept_for_type": kept.get(item.item_id, []),
         }
         row["stage"], row["stage_evidence"] = stage_of(row)
         rows.append(row)
@@ -1992,6 +1997,44 @@ def keyed_scoring(run: RunData, key: Mapping[str, Any], *, matches_only: bool = 
                                       "facets": facets is not None}}
 
 
+def _gated_by_item(run: RunData, items: Sequence[_Planted], observations: Sequence[Observation],
+                   ) -> tuple[dict[str, list[dict[str, Any]]], dict[str, list[dict[str, Any]]]]:
+    """By planted item (same site and weakness, or its advisory lead), the issues that the issue gate set aside and
+    those that it kept only for their weakness type."""
+    code: dict[str, list[_Planted]] = defaultdict(list)
+    by_lead: dict[str, list[str]] = defaultdict(list)
+    for item in items:
+        if item.klass in DEPENDENCY_CLASSES:
+            for obs in observations:
+                if _observation_matches(item, obs):
+                    by_lead[obs.identity].append(item.item_id)
+        elif item.path:
+            code[item.path].append(item)
+    set_aside: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    kept: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for record in gate_records(run.run_dir):
+        if record.outcome is not Outcome.PASSED:
+            result = set_aside
+        elif KEPT_FOR_TYPE in record.marks:
+            result = kept
+        else:
+            continue
+        hits = {identity for lead in (record.issue_id, *record.leads) for identity in by_lead.get(lead, ())}
+        for place in record.locations:
+            start = place.get("start_line") or 1
+            location = Location(str(place["path"]), start, place.get("end_line") or start, record.issue_id)
+            hits.update(item.item_id for item in code.get(location.path, ())
+                        if location.overlaps(location.path, item.start, item.end)
+                        and (not record.weaknesses or any(cwes_compatible(item.cwe, cwe) for cwe in record.weaknesses)))
+        for identity in hits:
+            if len(result[identity]) < MAX_ITEM_MATCHES:
+                result[identity].append({
+                    "issue_id": record.issue_id, "lane": record.lane, "package_id": record.package_id,
+                    "label": record.label or KEPT_FOR_TYPE, "severity": record.rating.text,
+                    "critical_type": record.rating.critical_type})
+    return set_aside, kept
+
+
 def _most_severe(values: Iterable[Any]) -> str | None:
     ranked = [str(value) for value in values if isinstance(value, str) and value in SEVERITY_RANK]
     return min(ranked, key=SEVERITY_RANK.__getitem__) if ranked else None
@@ -2009,13 +2052,21 @@ def stage_of(row: Mapping[str, Any]) -> tuple[str, str]:
     Decided from the item's own record (leads and their admission, packages, claims and their states, finding
     packages and their gate bucket, whether a finding reached the report, dependency components), so the same
     record always yields the same stage. Positives travel ``not_observed`` -> ``not_admitted`` -> ``no_claim``
-    -> ``answer_rejected`` -> ``out_of_scope`` / ``refuted`` / ``unverified`` -> ``confirmed`` (dependencies:
+    -> ``answer_rejected`` -> ``set_aside`` -> ``out_of_scope`` / ``refuted`` / ``unverified`` -> ``confirmed`` (dependencies:
     ``not_identified`` -> ``no_version`` -> ``no_advisory`` -> the same middle -> ``reported``); the stage is the
     furthest point reached. ``answer_rejected`` is ``no_claim`` with a cause: every red cell on the item's packages
     ended ``invalid`` with a ``schema_error`` gap, so the analyst's answer was lost to the shape contract rather
     than declined; a package whose red cells succeeded and declined, or ended on another gap class, stays
-    ``no_claim``. Negatives (fixed and false-positive items) are ``correctly_passed`` or ``false_report``.
+    ``no_claim``. ``set_aside`` is an issue that the issue gate left out of vetting. Negatives (fixed and
+    false-positive items) are ``correctly_passed`` or ``false_report``.
     """
+    stage, evidence = _stage_of(row)
+    if types := sorted({str(issue["critical_type"]) for issue in row.get("kept_for_type") or ()}):
+        evidence += f"; {KEPT_FOR_TYPE} ({', '.join(types)})"
+    return stage, evidence
+
+
+def _stage_of(row: Mapping[str, Any]) -> tuple[str, str]:
     klass, leads, packages = str(row["class"]), row["leads"], row["packages"]
     claims, findings, reported = row["claims"], row["finding_packages"], bool(row["reported"])
     admitted = [lead for lead in leads if lead.get("admission") == "admitted"]
@@ -2031,6 +2082,8 @@ def stage_of(row: Mapping[str, Any]) -> tuple[str, str]:
             detail = f"{len(leads)} lead(s), {len(admitted)} admitted"
         elif hunted:
             detail = "in a hunt unit, no lead and no claim"
+        elif row.get("set_aside"):
+            detail = "set aside by the issue gate"
         else:
             detail = "no lead and no claim"
         if reported:
@@ -2064,6 +2117,11 @@ def stage_of(row: Mapping[str, Any]) -> tuple[str, str]:
         if state_set & REFUTING_STATES:
             return "refuted", f"claim states {', '.join(states)}"
         return "out_of_scope", f"{len(claims)} claim(s) decided {', '.join(states)} only"
+    if set_aside := row.get("set_aside"):
+        reasons = Counter(f"{issue['label']}, severity {issue['severity']}" + (
+            f", although {issue['critical_type']} is usually critical" if issue["critical_type"] else "")
+            for issue in set_aside)
+        return "set_aside", "; ".join(f"{count} issue(s) {reason}" for reason, count in sorted(reasons.items()))
     red_cells = [cell for package in packages for cell in package.get("red_cells") or ()]
     rejected = [cell for cell in red_cells
                 if cell.get("status") == "invalid" and "schema_error" in (cell.get("gap_classes") or ())]
@@ -2106,6 +2164,14 @@ def _severity_handling(members: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     return {"keyed": bool(items), "planted_high_admitted_below": flagged, "items": items}
 
 
+def _covered(row: Mapping[str, Any]) -> bool:
+    """Whether the review looked at the item. One that was only rated and set aside was not examined: it counts when
+    a package, a hunt or a claim existed for it."""
+    if row["stage"] == "set_aside":
+        return bool(row["packages"] or any(issue["package_id"] for issue in row["set_aside"]))
+    return row["stage"] in COVERED_STAGES
+
+
 def axis_metrics(rows: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
     """Per axis (in vocabulary order, ``unassigned`` last, axes without items omitted): planted true positives,
     confirmed, recall, coverage, negatives, correctly passed, false reports, precision, stage counts, the
@@ -2121,7 +2187,7 @@ def axis_metrics(rows: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
         positives = [row for row in members if row["class"] in POSITIVE_CLASSES]
         negatives = [row for row in members if row["class"] in NEGATIVE_CLASSES]
         confirmed = sum(1 for row in positives if row["stage"] in CONFIRMED_STAGES)
-        covered = sum(1 for row in positives if row["stage"] in COVERED_STAGES)
+        covered = sum(1 for row in positives if _covered(row))
         false_reports = sum(1 for row in negatives if row["stage"] == "false_report")
         result.append({"axis": axis, "label": AXIS_LABEL.get(axis, "Unassigned"), "key": AXIS_KEY.get(axis, "-"),
                        "planted": len(positives), "confirmed": confirmed, "recall": _ratio(confirmed, len(positives)),
@@ -2135,7 +2201,8 @@ def axis_metrics(rows: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
 
 
 def _observed_disposition(leads: Sequence[Mapping[str, Any]], packages: Mapping[str, Any],
-                          claims: Sequence[Mapping[str, Any]], findings: Sequence[Mapping[str, Any]], reported: bool) -> str:
+                          claims: Sequence[Mapping[str, Any]], findings: Sequence[Mapping[str, Any]], reported: bool,
+                          set_aside: Sequence[Mapping[str, Any]] = ()) -> str:
     if reported:
         return "reported"
     if any(row.get("bucket") == "verification_backlog" for row in findings):
@@ -2146,6 +2213,8 @@ def _observed_disposition(leads: Sequence[Mapping[str, Any]], packages: Mapping[
         return "finding_not_reported"
     if claims:
         return "claimed_not_published"
+    if set_aside:
+        return "set_aside_by_issue_gate"
     if any(row["via"] == "lead" for row in packages.values()):
         return "packaged"
     if any(row["admission"] == "admitted" for row in leads):
@@ -2621,6 +2690,7 @@ def _team_grades(
         )
         unaccounted_total = int(counts_src.get("unaccounted_total", counts_src.get("unaccounted_alerts_total", 0)))
         incomplete_total = int(counts_src.get("incomplete_total", counts_src.get("incomplete_alerts_total", 0)))
+        set_aside_total = int(counts_src.get("set_aside_total", 0))
         excluded_total = int(
             counts_src.get("excluded_out_of_scope_total", len(sast_doc.get("excluded_out_of_scope", ())))
         )
@@ -2645,6 +2715,7 @@ def _team_grades(
         accounted_total = None
         unaccounted_total = None
         incomplete_total = None
+        set_aside_total = None
         excluded_total = None
         accounting_complete = None
         by_disposition = None
@@ -2694,6 +2765,7 @@ def _team_grades(
         "accounted_alerts_total": accounted_total,
         "unaccounted_alerts_total": unaccounted_total,
         "incomplete_alerts_total": incomplete_total,
+        "set_aside_alerts_total": set_aside_total,
         "excluded_out_of_scope_total": excluded_total,
         "accounting_complete": accounting_complete,
         "by_disposition": by_disposition,

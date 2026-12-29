@@ -57,7 +57,7 @@ def resolve_finding_chain_severity(
                 crossing.get("edge_index"), crossing.get("from_claim_id"), crossing.get("to_claim_id"),
                 crossing.get("crossing_kind"), crossing.get("from_scope"), crossing.get("to_scope"),
             )
-            if key not in seen_crossings and len(crossings) < 32:
+            if key not in seen_crossings:
                 seen_crossings.add(key)
                 crossings.append(dict(crossing))
 

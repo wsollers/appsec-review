@@ -17,7 +17,7 @@ repository_root=...)` exposes `load.verify_inputs`, `assess.propose`, and
 verifier and admits exactly the confirmed `remediation_intake` partition. Supported findings,
 including supported findings with compile-checked PoCs, never enter planning.
 
-Before applying `max_candidates` (`"all"` or a number), planning orders the confirmed population by accepted technical
+Before applying an integer `max_candidates`, planning orders the confirmed population by accepted technical
 severity, chain-priority context and explicit reachability, with stable finding/claim tie breaks.
 `priority-ranking.json` (`remediation-priority-ranking/2`) records selected and capped items.
 An unrated accepted policy value stays unknown; independent score-provider dimensions are not
@@ -104,7 +104,6 @@ max_edits = 32
 max_list_items = 32
 max_text_chars = 4000
 max_workspace_files = 100000
-max_workspace_bytes = 1073741824
 [jobs.job_remediation_planning.settings.writer]
 provider = "claude-cli"
 model = "claude-haiku-5-5"
@@ -141,7 +140,6 @@ max_edits = 32
 max_list_items = 32
 max_text_chars = 4000
 max_workspace_files = 100000
-max_workspace_bytes = 1073741824
 [jobs.job_remediation_validation.settings.reviewer]
 provider = "claude-cli"
 model = "claude-haiku-5-5"
@@ -169,7 +167,8 @@ reconstruct mutable file paths or treat `build_checked` as `fixed` or `resolved`
 The jobs emit `REMEDIATION_PLANNING_INPUTS_VERIFIED`,
 `REMEDIATION_VALIDATION_INPUTS_VERIFIED`, `REMEDIATION_MODEL_COMPLETED`,
 `REMEDIATION_PLANNING_CANDIDATE_COMPLETED`, `REMEDIATION_VALIDATION_CANDIDATE_COMPLETED`,
-`REMEDIATION_VALIDATION_ADAPTER_COMPLETED`, and the two corresponding `*_PUBLISHED` events.
+`REMEDIATION_VALIDATION_ADAPTER_COMPLETED`, `WORKSPACE_COPY_WAITS_FOR_DISK`, and the two corresponding
+`*_PUBLISHED` events.
 Admission, omitted/confirmed candidates, finite outcomes, gaps, durations, adapter failures and
 timeouts, and output byte counts are bounded metadata. Claim/cell IDs are correlation fields,
 not metric labels; source, prompts, patches, model answers and reason prose are not emitted.

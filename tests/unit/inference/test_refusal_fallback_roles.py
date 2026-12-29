@@ -15,6 +15,7 @@ from appsec_review.review.cells import TURN_SCHEMA
 from appsec_review.review.ledger import merge_shards, project
 from appsec_review.review.models import Lane, Role
 from appsec_review.review.package_view import PackageView
+from tests.review.finding_links_support import link_plausible
 from tests.unit.job_inference_security_review import test_w6_verifier_promotion_and_chains as verifier_env
 from tests.unit.jobs import test_parallel_chains_and_postbuild_cases as chain_env
 
@@ -49,7 +50,7 @@ def test_a_chain_verifier_is_independent_by_the_models_that_answered(tmp_path, r
         tmp_path, infer_fn=infer)
     out, units = ctx.receipts_root.parent / "out", ctx.receipts_root.parent / "units"
     composed = chains.compose(ctx, projection, adjudications[:2], out_dir=units / "proposals",
-                              ledger_path=units / "compose.jsonl", stream="compose")
+                              ledger_path=units / "compose.jsonl", stream="compose", links=link_plausible)
     refuted = chains.challenge(ctx, composed, None, kind="refuter", out_dir=out,
                                ledger_path=units / "refute.jsonl", stream="refute")
     verified = chains.challenge(ctx, composed, refuted, kind="weakest_link_verifier", out_dir=out,

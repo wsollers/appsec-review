@@ -210,7 +210,7 @@ a silent allowlist. `query_precomputed` is abbreviated `QP`; existing generic `f
 | Runtime logs, raw tool output, exact argv/env and optional model recordings; runtime/all jobs | Audit producer status and failures | Retained sensitive artifacts remain protected; only safe status, hashes, producer and gap metadata indexed | Coverage and provenance summaries only | `coverage`/dataset catalog; no raw-content MCP or skill |
 | Normalized claims, review decisions, PoC receipts and final finding packages; review, PoC and publication jobs | Decisions and final evidence | Run-owned ledger, finding/score products, protected compile-only PoC outputs and accepted publications; these are not a general finding/scoring retrieval index | `review_package` input remains separate from final evidence closure | Explicit accepted readers and declared sanitized views; no inferred raw-content grant |
 | Attack chains; `job_inference_security_review` | Pre-seal continuity/challenge/accounting context | Protected accepted manifest/artifacts in the single ledger; five native continuity dimensions, empty commissioned producer allowlist by default | No new query set | Bounded existing `trace` over accepted native facts; no narrative-to-proof conversion |
-| Remediation plans for confirmed findings; `job_remediation_planning` | Inert exact byte-edit proposals and separate safe regression specifications | Artifact-only summary; protected proposals/source/receipts; exact confirmed-only intake and accepted native custody, no PoC context in this slice | None | Accepted artifact refs, not a new inference corpus or worker skill |
+| Remediation plans for confirmed and supported findings; `job_remediation_planning` | Inert exact byte-edit proposals and separate safe regression specifications | Artifact-only summary; protected proposals/source/receipts; findings of the [filtered issue stream](filtered-issue-stream.md) and accepted native custody, no PoC context in this slice | None | Accepted artifact refs, not a new inference corpus or worker skill |
 | Remediation validation results; `job_remediation_validation` | Selected static/semantic/native syntax assurance, never a verified fix | Artifact-only summary; protected exact applicability, baseline/patched syntax and cleanup receipts; runtime regression never performed | None | Accepted artifact refs; `native_syntax` only initially, unsupported scope remains manual |
 | Dossiers; `job_dossier_publication` | One protected confirmed-finding document and separate per-PoC outcome documents | Protected deterministic JSON/LaTeX/PDF/receipts with bounded resolving source and closed redacted projection; rendering failures retain source and gaps | None | Accepted references only; no new public/raw-content retrieval endpoint |
 | Final publication gate decisions; `job_final_publication_gate` (decision 8) | Exact finding buckets plus certified five-capability/attachment accounting | Artifact-only `final-publication-gate/2`; re-verifies review `/3`, nested optional producer/candidate/plan/dossier/chain refs, frozen configuration and accepted pointer stability, without a model | None | `coverage`; no skill |
@@ -508,7 +508,7 @@ the bounded input planned for the `hypothesis_hunter` and `red_team_analyst` rol
 [`inference-security-review.md`](inference-security-review.md). It is distinct from the
 post-adjudication `appsec-review/finding-package/2` used for final findings. The assembler reads
 accepted scanner-correlation facts, fingerprints packages from accepted identities, and emits
-one `finding_lead` package per source-SAST lead and one `hunt` package per accepted menu partition.
+one `finding_lead` package per source-SAST lead and one `hunt` package per share of a unit's source.
 Stable partition keys and bounds prevent silent lead loss.
 
 | Field | Required content |
@@ -771,7 +771,11 @@ inference jobs never scan raw target trees:
   produces `coverage_gaps`, not a verified finding. Observation prose and mixed obligation
   outcomes never invent an `absent` or `weak` verdict. The `control_evidence` shard and
   `query_owasp_gaps` use the same strict verification predicate; provisional dissent remains
-  available as assessment context, not as a verified gap. Indexing reads the completed producer
+  available as assessment context, not as a verified gap. `query_owasp_gaps` answers with one
+  record per confirmed failing function, under every component that builds it, however other
+  functions of the same control were judged. The summary row is returned only when one of its
+  failures has no record of its own; a failure whose untrusted input is not shown never is.
+  Indexing reads the completed producer
   instance under `jobs/job_owasp_control_assessment/*/current/out/owasp_workbench/` before its
   pinned OWASP manifest, never a mutable workbench pointer.
 - API drift (`appsec-review/document-drift-issue/1`): bounded literal-registration/annotation

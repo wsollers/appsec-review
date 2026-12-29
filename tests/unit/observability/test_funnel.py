@@ -388,6 +388,47 @@ def test_monitor_shows_lane_costs_growing_while_calls_finish(tmp_path: Path) -> 
     assert ": $8.00+ = " in render_report(poll_run(tmp_path))
 
 
+def test_monitor_shows_the_findings_while_packages_finish_and_then_the_linked_pairs(tmp_path: Path) -> None:
+    log = PipelineLog(tmp_path)
+
+    def shown() -> str:
+        return next((line for line in render_report(poll_run(tmp_path)).splitlines()
+                     if line.startswith("Supported or confirmed findings so far")), "")
+
+    def write(event: str, step: str, attempt: str, details: dict[str, object]) -> str:
+        log.write(event, run_id=tmp_path.name, job_id="job_inference_security_review", attempt_id=attempt,
+                  step_id=step, details=details)
+        return shown()
+
+    def settle(lane: str, done: int, *found: tuple[str, str, str], attempt: str = "attempt_0001") -> str:
+        rows = [{"claim_id": claim, "predicate": predicate, "state": state} for claim, predicate, state in found]
+        return write("INFERENCE_REVIEW_PACKAGE_SETTLED", f"{lane}_review", attempt, {
+            "lane": lane, "package_id": f"p{done}", "packages_done": done, "packages_total": 9,
+            "findings": len(rows), "new_findings": rows})
+
+    assert not shown()
+    leak, overflow = ("leak", "info_disclosure", "supported"), ("overflow", "memory_corruption", "supported")
+    # A leak and an overflow are no pair yet: whether anything links them is looked up when the chains are composed.
+    assert settle("lead", 1, leak).endswith(
+        ": 1 (0 confirmed); lead_review 1 (1 of 9 packages done); attack chains: links not looked up yet")
+    assert ": 2 (0 confirmed); lead_review 1 (1 of 9 packages done), hunt_review 1 (1 of 9 packages done)" in settle(
+        "hunt", 1, overflow)
+    # The same finding from the other lane counts once, as confirmed when one of the lanes confirms it.
+    line = settle("hunt", 2, (*leak[:2], "confirmed"), ("tool", "memory_corruption", "supported"))
+    assert ": 3 (1 confirmed); " in line and "hunt_review 3 (2 of 9 packages done)" in line
+    composed = "INFERENCE_REVIEW_ATTACK_CHAIN_COMPOSITION_COMPLETED"
+    assert write(composed, "attack_chains", "attempt_0001", {"findings": 2, "pairs": 0, "chain_count": 0}).endswith(
+        "; attack chains: 0 linked pairs of 2 findings")
+    # A new attempt starts its lane and the chains from the beginning.
+    line = settle("hunt", 1, attempt="attempt_0002")
+    assert ": 1 (0 confirmed); lead_review 1 (1 of 9 packages done), hunt_review 0 (1 of 9" in line
+    assert line.endswith("; attack chains: links not looked up yet")
+    # An event from before the count of pairs says nothing about them.
+    assert write(composed, "attack_chains", "attempt_0002", {"chain_count": 0}).endswith("links not looked up yet")
+    assert write(composed, "attack_chains", "attempt_0002", {"findings": 5, "pairs": 7}).endswith(
+        "; attack chains: 7 linked pairs of 5 findings")
+
+
 def test_empty_or_partial_run_preserves_none_never_fabricates_zero(tmp_path: Path) -> None:
     empty_run = tmp_path / "run-empty"
     empty_run.mkdir()

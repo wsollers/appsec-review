@@ -80,7 +80,7 @@ def test_all_bounds_are_positive_closed_integers(name: str) -> None:
     defaults = settings_mapping()
     default_value = defaults[name]
     maximum = _BOUNDS[name]
-    assert default_value < maximum
+    assert 0 < default_value <= maximum
     assert getattr(OpenVexExportSettings.from_mapping(defaults), name) == default_value
     assert getattr(OpenVexExportSettings.from_mapping(settings_mapping(**{name: maximum})), name) == maximum
     low = {name: 1, "author": "a", "action_statement": "a", "role": "", "repository_iri": ""}

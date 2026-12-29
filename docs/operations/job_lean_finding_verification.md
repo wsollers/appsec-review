@@ -10,7 +10,8 @@ last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 
 ## Purpose
 
-`job_lean_finding_verification` forks candidate and adjudicated findings from
+`job_lean_finding_verification` forks the confirmed and supported issues of the
+[filtered issue stream](../architecture/filtered-issue-stream.md) from
 [`job_inference_security_review`](job_inference_security_review.md) alongside
 [`job_remediation_planning`](remediation.md), intersects affected source files and line spans with
 the verified coverage map from [`job_lean_formalization`](job_lean_formalization.md), formulates
@@ -42,10 +43,10 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `acceptance` | `acceptance.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L361) |
-| `check` | `check.kernel_verify` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L295) |
-| `formulate` | `formulate.lean_obligations` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L255) |
-| `load` | `load.select_candidates` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L227) |
+| `acceptance` | `acceptance.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L360) |
+| `check` | `check.kernel_verify` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L294) |
+| `formulate` | `formulate.lean_obligations` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L254) |
+| `load` | `load.select_candidates` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L226) |
 
 ### Accepted input declarations
 
@@ -149,6 +150,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 | `job_inference_security_review` | `claim_ledger` | `appsec-review/ledger-event/1` | current_out | required | reject |
 | `job_inference_security_review` | `scores_and_findings` | `appsec-review/finding-package/2` | current_out | required | reject |
 | `job_inference_security_review` | `independent_club_verification` | `appsec-review/independent-club-verification/1` | current_out | optional | gap |
+| `job_inference_security_review` | `issue_gate` | `appsec-review/issue-gate/1` | current_out | optional | gap |
 
 ### Published dataset declarations
 
@@ -703,6 +705,11 @@ flowchart LR
   input_schema97["appsec-review/independent-club-verification/1"]
   producer97 --> input97 --> job
   input97 -. schema .-> input_schema97
+  producer98["job_inference_security_review"]
+  input98["issue_gate"]
+  input_schema98["appsec-review/issue-gate/1"]
+  producer98 --> input98 --> job
+  input98 -. schema .-> input_schema98
   output0["lean_finding_results"]
   output_schema0["appsec-review/lean-finding-result/1"]
   job --> output0
@@ -727,7 +734,7 @@ flowchart LR
 
 ### `load`
 
-1. In `load.select_candidates`, resolve `scores_and_findings`, `claim_ledger`, and
+1. In `load.select_candidates`, resolve `issue_gate`, `scores_and_findings`, `claim_ledger`, and
    `independent_club_verification` from `job_inference_security_review` together with optional
    `lean_formalization_summary`, `lean_formalization_coverage`, and `lean_build_cache`
    (`kind = "dir"`) from `job_lean_formalization` via `JobContext` consumer helpers
@@ -735,8 +742,10 @@ flowchart LR
 2. When upstream formalization is `not_applicable`, short-circuit candidate dispatch so `acceptance`
    publishes a schema-valid `not_applicable` summary (`ProducerStatus.NOT_APPLICABLE`) with zero
    model or container calls. `enabled = false` does the same. When the formalization summary is
-   missing, the kernel check is skipped with a gap and the findings are `inconclusive`. Otherwise,
-   select the findings (`max_candidates`, `"all"` by default) deterministically
+   missing, the kernel check is skipped with a gap and the findings are `inconclusive`. Otherwise, select the
+   confirmed and supported issues of the stream, one per claim and also those without a finding package
+   (`max_candidates = "all"`; an integer leaves the rest waiting in `work_accounting`, with their ids in
+   `selection.json`)
    and intersect their resolved source paths and line spans against `lean_formalization_coverage`,
    partitioning out-of-scope items (`Excluded`, `Unsupported`, or unmodeled spans) immediately as
    `unmodeled_scope` (`proof_strength = "NONE"`, `correspondence_status = "UNMODELED"`). Findings

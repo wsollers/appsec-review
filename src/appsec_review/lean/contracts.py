@@ -13,7 +13,7 @@ from typing import Any
 
 from jsonschema import Draft202012Validator
 
-from appsec_review.config.limits import CountLimit, CountOrAuto, parse_count_limit, parse_count_or_auto
+from appsec_review.config.limits import ALL, CountLimit, CountOrAuto, parse_count_limit, parse_count_or_auto
 from appsec_review.config.timeouts import TimeoutSettings
 
 LEAN_FORMALIZATION_JOB = "job_lean_formalization"
@@ -278,7 +278,7 @@ class LeanFindingVerificationSettings:
     tool_id: str = LEAN_TOOL_ID
     workers: int = 2
     formulation_workers: CountOrAuto = 6
-    max_candidates: CountLimit = 64
+    max_candidates: CountLimit = ALL
     max_excerpt_lines: int = 240
     max_lean_module_bytes: int = 65536
     memory: str = DEFAULT_MEMORY_LIMIT
@@ -337,7 +337,7 @@ class LeanFindingVerificationSettings:
             tool_id=tool_id,
             workers=workers_val,
             formulation_workers=formulation_workers_val,
-            max_candidates=parse_count_limit(data.get("max_candidates", 64), "max_candidates", high=10000),
+            max_candidates=parse_count_limit(data.get("max_candidates", ALL), "max_candidates", high=10000),
             max_excerpt_lines=_pos_int(data.get("max_excerpt_lines", 240), "max_excerpt_lines", maximum=1000),
             max_lean_module_bytes=_pos_int(data.get("max_lean_module_bytes", 65536), "max_lean_module_bytes", maximum=1_048_576),
             memory=_mem(data.get("memory", DEFAULT_MEMORY_LIMIT), "memory"),

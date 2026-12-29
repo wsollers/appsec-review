@@ -61,6 +61,7 @@ from appsec_review.review.native_continuity import NativeLinkFacts, UnitLinkFact
 from appsec_review.review.teams import ReviewTeamSemaphore
 from appsec_review.runtime.artifacts import iter_instance_gaps
 from appsec_review.storage import atomic_json, file_sha256
+from tests.review.finding_links_support import link_plausible
 from tests.unit.job_post_build_security_assessment.test_handlers import (
     _make_ctx as _make_postbuild_ctx,
     _publish_cpp_handoff,
@@ -346,7 +347,7 @@ def _build_multi_chain_env(
 def test_parallel_attack_chains_concurrency_and_byte_identical_to_serial(tmp_path: Path) -> None:
     shared_target = tmp_path / "shared_target"
 
-    def _execute_flow(mode_root: Path, *, max_workers: int) -> dict[str, Any]:
+    def _execute_flow(mode_root: Path, *, slots: Any) -> dict[str, Any]:
         holder: dict[str, Any] = {}
         refuter_tracker = _ConcurrencyTracker()
         verifier_tracker = _ConcurrencyTracker()
@@ -447,8 +448,9 @@ def test_parallel_attack_chains_concurrency_and_byte_identical_to_serial(tmp_pat
             out_dir=unit_dir / "proposals",
             ledger_path=compose_shard,
             stream="attack_chains.compose_candidates",
+            links=link_plausible,
             component_severities={
-                claims_tuple[0].claim_id: "medium",
+                claims_tuple[0].claim_id: "critical",
                 claims_tuple[1].claim_id: "high",
                 claims_tuple[2].claim_id: "high",
             },
@@ -458,16 +460,16 @@ def test_parallel_attack_chains_concurrency_and_byte_identical_to_serial(tmp_pat
                 claims_tuple[2].claim_id: "unit:dispatch",
             },
         )
-        holder["chain_order"] = [item["proposal"]["chain_id"] for item in composed["candidates"]]
+        holder["chain_order"] = [item["chain_id"] for item in composed["candidates"]]
         assert len(holder["chain_order"]) == 3
 
         refuted = chains.challenge(
             ctx, composed, None, kind="refuter", out_dir=out_dir,
-            ledger_path=refute_shard, stream="attack_chains.refute_edges", max_workers=max_workers,
+            ledger_path=refute_shard, stream="attack_chains.refute_edges", slots=slots,
         )
         verified = chains.challenge(
             ctx, composed, refuted, kind="weakest_link_verifier", out_dir=out_dir,
-            ledger_path=verify_shard, stream="attack_chains.verify_weakest_links", max_workers=max_workers,
+            ledger_path=verify_shard, stream="attack_chains.verify_weakest_links", slots=slots,
         )
 
         merged = merge_shards([base_shard, compose_shard, refute_shard, verify_shard])
@@ -493,8 +495,8 @@ def test_parallel_attack_chains_concurrency_and_byte_identical_to_serial(tmp_pat
             "projection_sha256": final_proj.sha256(),
         }
 
-    serial = _execute_flow(tmp_path / "serial", max_workers=1)
-    parallel = _execute_flow(tmp_path / "parallel", max_workers=4)
+    serial = _execute_flow(tmp_path / "serial", slots=None)
+    parallel = _execute_flow(tmp_path / "parallel", slots=lambda live, waiting: 4)
 
     assert serial["refuter_max_concurrent"] == 1
     assert serial["verifier_max_concurrent"] == 1
@@ -527,7 +529,7 @@ def test_chains_single_candidate_fast_path_runs_inline(
     def pool_forbidden(*_args: Any, **_kwargs: Any) -> Any:
         raise AssertionError("single-candidate challenge must execute inline without spawning a thread pool")
 
-    monkeypatch.setattr(chains, "PublicationThreadPoolExecutor", pool_forbidden)
+    monkeypatch.setattr("appsec_review.runtime.work_batches.PublicationThreadPoolExecutor", pool_forbidden)
 
     def single_infer(request: Any, *, timeout_seconds: int) -> ModelResult:
         _ = timeout_seconds
@@ -564,7 +566,7 @@ def test_chains_single_candidate_fast_path_runs_inline(
 
     composed = chains.compose(
         ctx, base_proj, adjudications[:2], out_dir=unit_dir / "proposals",
-        ledger_path=unit_dir / "compose.jsonl", stream="compose",
+        ledger_path=unit_dir / "compose.jsonl", stream="compose", links=link_plausible,
     )
     refuted = chains.challenge(
         ctx, composed, None, kind="refuter", out_dir=out_dir,

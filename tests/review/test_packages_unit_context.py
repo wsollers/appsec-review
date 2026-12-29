@@ -21,7 +21,8 @@ from appsec_review.review.cells import run_cell
 from appsec_review.review.identity import sha256_hex
 from appsec_review.review.lead_families import collect_leads
 from appsec_review.review.models import CellStatus, IntegrityError, Lane
-from appsec_review.review.package_view import UNIT_CONTEXT_FILE, ViewLimits, build_view
+from appsec_review.review.package_view import UNIT_CONTEXT_FILE, ViewLimits, build_view, page_of_rows
+from appsec_review.review import packages
 from appsec_review.review.packages import (
     UNIT_CONTEXT_SCHEMA, PackageSettings, assemble_packages, publish_packages, resolve_package_document,
     verify_package_manifest,
@@ -74,16 +75,18 @@ def _unit_context(assembly, unit_key: str = NATIVE_UNIT):
 # (a) ---------------------------------------------------------------------------------------------- partitions
 
 
-def test_sixty_five_leads_with_partition_size_25_yield_exactly_three_hunt_packages(fixture, tmp_path: Path) -> None:
+def test_the_packages_of_a_unit_share_one_unit_context_that_lists_all_its_leads(fixture, tmp_path: Path) -> None:
     scope = accept_manifest(fixture.run_root)
     collection = _with_synthetic_leads(collect_leads(scope), fixture.ids["sast_critical"], 60)
-    settings = PackageSettings(hunt_menu_partition_size=25)
+    settings = PackageSettings(max_view_source_lines=5)
     assembly = assemble_packages(scope, settings, collection=collection)
     hunts = _native_hunts(assembly)
-    assert len(hunts) == 3 == -(-65 // 25)
-    assert [item.document()["partition"] for item in hunts] == [{"number": number, "count": 3} for number in range(3)]
-    assert sum(len(item.lead_ids) for item in hunts) == 65 and all(len(item.body) <= CAP for item in hunts)
-    assert [len(item.lead_ids) for item in hunts] == [25, 25, 15]
+    # One package per share of the source, however many leads point at it.
+    assert [item.document()["partition"] for item in hunts] == [{"number": number, "count": 2} for number in range(2)]
+    assert all(len(item.body) <= CAP for item in hunts)
+    shown = [len(item.lead_ids) for item in hunts]
+    omitted = [item.document()["truncation"]["omitted_leads"] for item in hunts]
+    assert shown[0] > 25 and [a + b for a, b in zip(shown, omitted)] == [63, 2] and omitted[0] and not omitted[1]
     assert assembly.manifest["audit"]["lane_b"]["status"] == "passed"
     # Lane A never saw the synthetic medium leads: they are hunted, not admitted.
     assert not any(set(item.lead_ids) - {fixture.ids[key] for key in fixture.ids}
@@ -109,8 +112,10 @@ def test_sixty_five_leads_with_partition_size_25_yield_exactly_three_hunt_packag
         jsonschema.validate(body, PACKAGE_SCHEMA)
         assert body["context"] == [] and "source_ids" not in body["scope"]
         assert not set(body["retrieval"]["entity_ids"]) & unit_entities, "the body holds only partition identities"
-        assert set(package.lead_ids) <= set(body["retrieval"]["entity_ids"])
         resolved = package.resolved()
+        listing = {row["observation_id"] for row in resolved["lead_listing"]}
+        assert set(package.lead_ids) <= listing <= unit_entities
+        assert len(listing) == len(package.lead_ids) + body["truncation"]["omitted_leads"]
         assert resolved["scope"]["source_ids"] == unit_context.document["scope"]["source_ids"]
         assert resolved["context"] == unit_context.document["context"]
         assert resolved["retrieval"]["entity_ids"] == sorted({*body["retrieval"]["entity_ids"], *unit_entities})
@@ -131,13 +136,13 @@ def test_sixty_five_leads_with_partition_size_25_yield_exactly_three_hunt_packag
                for item in manifest["packages"] if item["unit_key"] == NATIVE_UNIT)
     assert all(item["unit_context_sha256"] is None for item in manifest["packages"] if item["kind"] == "finding_lead")
 
-    # The cap now applies to the partition's own body: a cap the inline form could not have met still
-    # yields three partitions, and the published tree verifies.
+    # The cap applies to the partition's own body: a cap the inline form could not have met still
+    # yields the same partitions, and the published tree verifies.
     largest = max(len(item.body) for item in assembly.packages)
     cap = largest + 256
     assert cap < max(len(item.body) for item in hunts) + len(unit_context.body), "premise: inline form exceeds the cap"
     capped = assemble_packages(scope, replace(settings, max_package_bytes=cap), collection=collection)
-    assert [len(item.lead_ids) for item in _native_hunts(capped)] == [25, 25, 15]
+    assert [len(item.lead_ids) for item in _native_hunts(capped)] == shown
     assert _unit_context(capped).sha256 == unit_context.sha256, "the unit context does not depend on the cap"
 
     manifest_path = publish_packages(assembly, tmp_path / "assembly")
@@ -197,6 +202,36 @@ def test_verify_refuses_a_package_whose_unit_context_hash_does_not_match(assembl
         verify_package_manifest(manifest_path)
 
 
+def test_verify_reads_a_unit_context_once_and_still_holds_every_package_to_its_own_pin(
+        fixture, tmp_path: Path, monkeypatch) -> None:
+    scope = accept_manifest(fixture.run_root)
+    collection = _with_synthetic_leads(collect_leads(scope), fixture.ids["sast_critical"], 60)
+    assembly = assemble_packages(scope, PackageSettings(max_view_source_lines=5), collection=collection)
+    manifest_path = publish_packages(assembly, tmp_path / "assembly")
+    assert len(_native_hunts(assembly)) == 2, "premise: several packages share one unit context"
+    read: list[str] = []
+    load = packages.load_unit_context
+    monkeypatch.setattr(packages, "load_unit_context",
+                        lambda directory, reference: read.append(reference["sha256"]) or load(directory, reference))
+    manifest = verify_package_manifest(manifest_path)
+    assert sorted(read) == sorted(item["sha256"] for item in manifest["unit_contexts"])
+
+    # A package rebuilt around another size of the same document has a valid identity, not a valid pin.
+    body = _native_hunts(assembly)[-1].document()
+    old = body.pop("package_id")
+    body["unit_context"]["size_bytes"] += 1
+    new = f"hunt-{sha256_hex(body)}"
+    content = canonical_json({**body, "package_id": new})
+    (manifest_path.parent / "packages" / f"{new}.json").write_bytes(content)
+    [entry] = [item for item in manifest["packages"] if item["package_id"] == old]
+    entry.update(package_id=new, sha256=hashlib.sha256(content).hexdigest(), bytes=len(content))
+    manifest.pop("content_sha256")
+    manifest["content_sha256"] = sha256_hex(manifest)
+    manifest_path.write_bytes(canonical_json(manifest))
+    with pytest.raises(IntegrityError, match="unit context does not match its reference"):
+        verify_package_manifest(manifest_path)
+
+
 # (c) ---------------------------------------------------------------------------------------------- view and labels
 
 
@@ -225,8 +260,8 @@ def test_view_resolved_through_the_reference_keeps_the_citable_identities(views)
         "size_bytes": resolved["unit_context"]["size_bytes"], "counts": resolved["unit_context"]["counts"],
         "file": UNIT_CONTEXT_FILE}
     assert referenced.document["files"][UNIT_CONTEXT_FILE]["count"] == len(inline_rows)
-    page = referenced.file_page(UNIT_CONTEXT_FILE, 0, 3)
-    assert page["count"] == len(inline_rows) and page["rows"] == list(referenced.files[UNIT_CONTEXT_FILE][:3])
+    page = page_of_rows(referenced.files, UNIT_CONTEXT_FILE, 0, 1)
+    assert page["count"] == len(inline_rows) and page["rows"] == list(referenced.files[UNIT_CONTEXT_FILE][:1])
     assert inline.document["unit_context"] is None and UNIT_CONTEXT_FILE not in inline.document["files"]
     # Labels agree outside the T/O rows; the label table resolves every unit identity cited raw.
     assert {label: ref for label, ref in inline.labels.items() if label[0] not in "TO"} == referenced.labels
@@ -254,7 +289,7 @@ def test_cell_request_for_a_hunt_package_is_smaller_and_still_validates(views, t
                            receipts_root=tmp_path / name, validate_final=validate)
         assert outcome.record.status is CellStatus.SUCCEEDED
         [request] = infer.requests
-        assert request.task_input["input"]["view"]["rule"] == "appsec-review/package-view/7"
+        assert request.task_input["input"]["view"]["rule"] == "appsec-review/package-view/8"
         return len(canonical_json(asdict(request)))
 
     smaller, larger = request_size(referenced, "referenced"), request_size(inline, "inline")

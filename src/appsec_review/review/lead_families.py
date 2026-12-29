@@ -49,6 +49,7 @@ from appsec_review.review.cert_weaknesses import cwes_for_cert
 from appsec_review.review.dispositions import EXCLUDED_DISPOSITIONS, FIRST_PARTY
 from appsec_review.review.identity import sha256_hex
 from appsec_review.review.lead_filters import STYLISTIC, LeadFilters, StylisticRuleClass
+from appsec_review.review.lead_rules import rule_tags
 from appsec_review.review.models import IntegrityError
 from appsec_review.review.repeated_patterns import (
     RepeatedPattern, accepted_source_lines, group_repeated_patterns, grouped_members,
@@ -284,7 +285,17 @@ class LeadTriage:
 
 
 # The outcome of the first check (review.lead_first_check) for one in-scope lead; every such lead has exactly one.
-FIRST_CHECK_ADMITTED = "admitted_without_check"     # admission took the lead and no check was wanted
+FIRST_CHECK_ADMITTED = "admitted_without_check"     # admission took the lead, no check was wanted, all are vetted
+FIRST_CHECK_RATED = "admitted_rated"                # admission took the lead, and its rating does not speak against it
+FIRST_CHECK_UNRATED = "admitted_unrated"            # admission took the lead, and it has no usable rating
+FIRST_CHECK_RATED_BELOW = "rated_below_vetting"     # rated below what job.vetting reviews; not a verdict on its truth
+FIRST_CHECK_NOT_SCORED = "not_scored"               # would get a package, but has no valid rating after all tries
+FIRST_CHECK_NOT_REACHABLE = "not_reachable"         # goes on by its rating, but no untrusted input reaches it
+FIRST_CHECK_NO_INPUT_PATH = "set_aside_by_model"    # the same, and a model answered part of that question
+FIRST_CHECK_NO_ROUTE_FOUND = "no_route_found"       # goes on by its rating; no route to it was found, and none ruled out
+FIRST_CHECK_MISSING_FACT = "missing_fact"           # goes on by its rating; every route to it lacks a named fact
+FIRST_CHECK_FILE_NOT_BUILT = "file_not_built"       # goes on by its rating; no analysed build has its C or C++ file
+FIRST_CHECK_FILE_NOT_PARSED = "file_not_parsed"     # goes on by its rating; tree-sitter has no usable output for its file
 FIRST_CHECK_LOOKS_REAL = "looks_real"
 FIRST_CHECK_HARMLESS = "true_but_harmless"          # the remark is right, without an effect on security or stability
 FIRST_CHECK_HARMLESS_SET_ASIDE = "true_but_harmless_not_admitted"   # the same, and admit_true_but_harmless is off
@@ -294,8 +305,10 @@ FIRST_CHECK_UNDECIDED = "undecided"                 # looked at twice, or no fur
 FIRST_CHECK_NO_SOURCE = "no_source"                 # undecided, and the lead points at no source text at all
 FIRST_CHECK_SET_ASIDE = "undecided_not_admitted"    # undecided with its code shown whole, and admit_undecided is off
 FIRST_CHECK_UNCHECKED = "unchecked"                 # no valid answer or no readable source; never a rejection
-FIRST_CHECK_STATES = (FIRST_CHECK_ADMITTED, FIRST_CHECK_LOOKS_REAL, FIRST_CHECK_HARMLESS,
-                      FIRST_CHECK_HARMLESS_SET_ASIDE, FIRST_CHECK_REJECTED, FIRST_CHECK_REJECTED_ADMITTED,
+FIRST_CHECK_STATES = (FIRST_CHECK_ADMITTED, FIRST_CHECK_RATED, FIRST_CHECK_UNRATED, FIRST_CHECK_RATED_BELOW,
+                      FIRST_CHECK_NOT_SCORED, FIRST_CHECK_NOT_REACHABLE, FIRST_CHECK_NO_INPUT_PATH, FIRST_CHECK_NO_ROUTE_FOUND,
+                      FIRST_CHECK_MISSING_FACT, FIRST_CHECK_FILE_NOT_BUILT, FIRST_CHECK_FILE_NOT_PARSED, FIRST_CHECK_LOOKS_REAL,
+                      FIRST_CHECK_HARMLESS, FIRST_CHECK_HARMLESS_SET_ASIDE, FIRST_CHECK_REJECTED, FIRST_CHECK_REJECTED_ADMITTED,
                       FIRST_CHECK_UNDECIDED, FIRST_CHECK_NO_SOURCE, FIRST_CHECK_SET_ASIDE, FIRST_CHECK_UNCHECKED)
 # Why the first check lets a lead into lane A: the report holds, nobody could tell, or the settings want the rejected
 # ones too.
@@ -305,10 +318,25 @@ FIRST_CHECK_REASONS = {FIRST_CHECK_LOOKS_REAL: "first_check_looks_real",
                        FIRST_CHECK_UNDECIDED: "first_check_undecided",
                        FIRST_CHECK_NO_SOURCE: "first_check_no_source",
                        FIRST_CHECK_UNCHECKED: "first_check_unchecked"}
-# Residual coverage of a checked lead that admission did not take (package manifest ``admission[]``).
-FIRST_CHECK_RESIDUALS = {FIRST_CHECK_HARMLESS_SET_ASIDE: "first_check_true_but_harmless",
+# Residual coverage of a checked lead that gets no package (package manifest ``admission[]``).
+FIRST_CHECK_RESIDUALS = {FIRST_CHECK_RATED_BELOW: "first_check_rated_below_vetting",
+                         FIRST_CHECK_NOT_SCORED: "first_check_not_scored",
+                         FIRST_CHECK_NOT_REACHABLE: "first_check_not_reachable",
+                         FIRST_CHECK_NO_INPUT_PATH: "first_check_no_input_path",
+                         FIRST_CHECK_NO_ROUTE_FOUND: "first_check_no_route_found",
+                         FIRST_CHECK_MISSING_FACT: "first_check_missing_fact",
+                         FIRST_CHECK_FILE_NOT_BUILT: "first_check_file_not_built",
+                         FIRST_CHECK_FILE_NOT_PARSED: "first_check_file_not_parsed",
+                         FIRST_CHECK_HARMLESS_SET_ASIDE: "first_check_true_but_harmless",
                          FIRST_CHECK_REJECTED: "first_check_does_not_look_real",
                          FIRST_CHECK_SET_ASIDE: "first_check_undecided"}
+# Left out by the filter before vetting, by reachability or for a missing score. That is about one place, not about others
+# like it.
+STOPPED_AT_ONE_PLACE = frozenset({FIRST_CHECK_NOT_SCORED, FIRST_CHECK_NOT_REACHABLE, FIRST_CHECK_NO_INPUT_PATH,
+                                  FIRST_CHECK_NO_ROUTE_FOUND, FIRST_CHECK_MISSING_FACT, FIRST_CHECK_FILE_NOT_BUILT,
+                                  FIRST_CHECK_FILE_NOT_PARSED})
+# Everything that this filter left out. No admission rule undoes that.
+SET_ASIDE_BY_GATE = STOPPED_AT_ONE_PLACE | {FIRST_CHECK_RATED_BELOW}
 
 
 @dataclass(frozen=True, slots=True)
@@ -355,6 +383,9 @@ class Lead:
     first_check: str | None = None      # one of FIRST_CHECK_STATES; None when no first check ran
     # The members of ``rule_cwe`` the scanner did not state: the reference map gives them for its CERT rule.
     mapped_cwe: tuple[str, ...] = ()
+    # What the rule stands for when the scanner states no weakness the review can use (review.lead_rules). Only the
+    # choice of the specialist reads it.
+    rule_tags: tuple[str, ...] = ()
     # high, medium or low as the CERT rule's author tagged the rule. It rates the rule, not this finding, so it is
     # never the reported severity and takes no part in admission or ranking.
     rule_author_severity_tag: str | None = None
@@ -1107,9 +1138,12 @@ def collect_leads(scope: AcceptedScope, triage: Mapping[str, LeadTriage] | None 
             path, line, exact = _location(row)
             rule_id, message, rule_cwe = rule_of(payload), _message(payload), _cwes(payload)
             mapped_cwe: tuple[str, ...] = ()
+            stands_for: tuple[str, ...] = ()
             reported_flow = has_sarif_flows(row)
             if family in {"source_sast", "codeql"}:
-                if not rule_cwe and (named := cert_rules(payload, rule_id)):
+                named = cert_rules(payload, rule_id)
+                stands_for = rule_tags(scanner_of(payload), rule_id, named)
+                if not rule_cwe and named:
                     cert_named[row["identity"]] = named
                     rule_cwe = mapped_cwe = cwes_for_cert(named)
                 rule_cwe = infer_dangerous_sink_cwes(
@@ -1151,7 +1185,7 @@ def collect_leads(scope: AcceptedScope, triage: Mapping[str, LeadTriage] | None 
                 duplicate_of=state.get("duplicate_of") if isinstance(state.get("duplicate_of"), str) else None,
                 flow_ids=tuple(sorted(str(item) for item in state.get("flow_ids") or ())),
                 related=related, advisory=context, reported_flow=reported_flow, mapped_cwe=mapped_cwe,
-                rule_author_severity_tag=cert_severity_tag(payload),
+                rule_tags=stands_for, rule_author_severity_tag=cert_severity_tag(payload),
                 unlocated_disposition=str(state["source_disposition"]) if "origin" in state else None,
                 unlocated_detail=str(state["origin"]["detail"]) if "origin" in state else None,
                 coverage_gaps=tuple(ScopeGap(scanner_of(payload), row["identity"], "partial", gap)

@@ -18,7 +18,9 @@ from appsec_review.jobs.artifacts import (
     ATTACK_CHAINS,
     CLAIM_LEDGER,
     DOSSIER_PUBLICATIONS,
+    INDEPENDENT_CLUB_VERIFICATION,
     INFERENCE_REVIEW_PACKAGES,
+    ISSUE_GATE,
     LEAD_TRIAGE,
     LEAN_FINDING_RESULTS,
     LEAN_FINDING_VERIFICATION_SUMMARY,
@@ -69,6 +71,8 @@ CONSUMES = dedup_artifacts(
     CLAIM_LEDGER,
     ATTACK_CHAINS,
     SCORES_AND_FINDINGS,
+    INDEPENDENT_CLUB_VERIFICATION,
+    ISSUE_GATE,
     REVIEW_AUDIT_METADATA,
     REVIEW_DECISION_AUDIT,
     REVIEW_DECISIONS,
@@ -170,22 +174,41 @@ def _remediation(root: Path, document: Mapping[str, Any], finding_id: str,
     return result
 
 
-def _chains(root: Path, document: Mapping[str, Any], finding: Mapping[str, Any],
+class _ChainRows:
+    """The attack-chain manifest by finding, so that one dossier reads only the chains it is part of."""
+
+    def __init__(self, document: Mapping[str, Any]) -> None:
+        manifest = document.get("chains") or {}
+        self.rows = tuple(manifest.get("items", ()))
+        self._positions: dict[str, set[int]] = {}
+        for position, row in enumerate(self.rows):
+            for name in (row.get("chain_id"), *row.get("component_claim_ids", ())):
+                self._positions.setdefault(name, set()).add(position)
+        self._paths: dict[str, list[Mapping[str, Any]]] = {}
+        for path in manifest.get("finding_paths", ()):
+            self._paths.setdefault(path["claim_id"], []).append(path)
+
+    def of(self, finding: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+        positions: set[int] = set()
+        for name in (finding["claim_id"], *finding.get("attack_chains", ())):
+            positions |= self._positions.get(name, set())
+        return [self.rows[position] for position in sorted(positions)]
+
+    def paths_of(self, claim_id: str) -> list[Mapping[str, Any]]:
+        return self._paths.get(claim_id, [])
+
+
+def _chains(root: Path, rows: _ChainRows, finding: Mapping[str, Any],
             settings: DossierPublicationSettings) -> list[Mapping[str, Any]]:
-    manifest = document.get("chains")
-    if manifest is None:
-        return []
     result = []
-    memberships = set(finding.get("attack_chains", ()))
-    for row in manifest.get("items", ()):
+    for row in rows.of(finding):
         ref = row.get("artifact")
         chain = row if ref is None else bound_json(root, ref, settings.max_artifact_bytes)
-        if row.get("chain_id") in memberships or finding["claim_id"] in row.get("component_claim_ids", ()):
-            decision = chain.get("decision") or {}
-            proposal = chain.get("proposal") or {}
-            result.append({"chain_id": row["chain_id"], "status": decision.get("status", row.get("status")),
-                           "objective": proposal.get("objective"),
-                           "qualifications": decision.get("limitations", row.get("limitations", []))})
+        decision = chain.get("decision") or {}
+        proposal = chain.get("proposal") or {}
+        result.append({"chain_id": row["chain_id"], "status": decision.get("status", row.get("status")),
+                       "objective": proposal.get("objective"),
+                       "qualifications": decision.get("limitations", row.get("limitations", []))})
     return result
 
 
@@ -352,6 +375,7 @@ def build_job(*, repository_root: Path | None = None, review_loader: Callable[..
         findings = {row["finding_package_id"]: row for row in verified["packages"]}
         claims = {row["claim_id"]: row for row in document["projection"]["claims"]}
         pocs = _poc(document)
+        chain_rows = _ChainRows(document)
         admitted = sorted([(DossierKind.CONFIRMED_FINDING.value, key) for key, finding in findings.items()
                            if finding["state"] == "confirmed"] + [(DossierKind.POC.value, key) for key in pocs])
         selected, capped = admitted[:settings.max_dossiers], admitted[settings.max_dossiers:]
@@ -428,9 +452,8 @@ def build_job(*, repository_root: Path | None = None, review_loader: Callable[..
                         relations=relations, excerpts=sources, poc=poc, poc_source=poc_source,
                         poc_compile=poc_compile,
                         remediation=_remediation(root, document, key, settings),
-                        finding_paths=[path for path in (document.get("chains") or {}).get("finding_paths", ())
-                                       if path["claim_id"] == finding["claim_id"]],
-                        chains=_chains(root, document, finding, settings), gaps=source_gaps, limits=limits, decision_audit=audit,
+                        finding_paths=chain_rows.paths_of(finding["claim_id"]),
+                        chains=_chains(root, chain_rows, finding, settings), gaps=source_gaps, limits=limits, decision_audit=audit,
                         judge_verdicts=verified_judge_verdicts.get(finding["claim_id"], ()),
                         adjudications=(
                             (adjudications_by_id[finding["adjudication_id"]],)

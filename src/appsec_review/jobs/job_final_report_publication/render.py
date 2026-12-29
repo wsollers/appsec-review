@@ -23,6 +23,7 @@ from appsec_review.observability.funnel import (
 )
 from appsec_review.reporting.dimensions import build_radar_tracker
 from appsec_review.reporting.dossier_receipts import FORMAT_LEGACY, FORMAT_UNLOADED
+from appsec_review.reporting.review_scope import issue_markdown, owasp_markdown, summary_line
 from appsec_review.reporting.text import metric_text
 from appsec_review.reporting.executive_posture import (
     SUPPLY_CHAIN_REACHABILITY_REASON,
@@ -649,6 +650,7 @@ def render_markdown(report: Mapping[str, Any], *, evidence_ids: int, gap_ids: in
               f"({_counts({k: v for k, v in accounting['claims_by_state'].items() if v})})",
               f"- finding packages: {counts['total']} = {counts['publishable']} publishable (confirmed) + "
               f"{counts['verification_backlog']} verification backlog (unconfirmed) + {counts['withheld']} withheld",
+              *([f"- before vetting: {plain(before)}"] if (before := summary_line(report)) else []),
               f"- ship-block status counts under {code(block['policy'])}: {_counts(block['by_status'])}",
               f"  - lead lane: {_counts(block['by_lane']['lead'])}",
               f"  - hunt lane: {_counts(block['by_lane']['hunt'])}",
@@ -697,6 +699,7 @@ def render_markdown(report: Mapping[str, Any], *, evidence_ids: int, gap_ids: in
     lines += ["Execution and negative controls: **not performed by policy**. Compilation is not runtime proof.", ""]
     lines += _lean_verification_lines(lean_context)
     lines += _source_only_lines(source_only)
+    lines += issue_markdown(report, plain)
     lines += _library_lines(libraries)
     for key, title, artifact_key in (("remediation_planning", "Remediation proposals", "plan"),
                                      ("remediation_validation", "Remediation validation", "validation")):
@@ -734,6 +737,7 @@ def render_markdown(report: Mapping[str, Any], *, evidence_ids: int, gap_ids: in
                   + ", ".join(code(reason) for reason in item["withheld_reasons"])]
     if report["withheld"]:
         lines += [""]
+    lines += owasp_markdown(report, plain)
     lines += ["## Limitations and gaps", ""]
     for item in report["limitations"]:
         lines.append(f"- {code(item['limitation_id'])} ({item['kind']}): {plain(item['statement'])}")

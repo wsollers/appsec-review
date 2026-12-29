@@ -36,7 +36,7 @@ def test_closed_set_pattern_property_and_one_of_rejections_name_the_accepted_val
     assert "$.claims[0].taint_paths[0].nodes[0].role: is not in the closed set (source, transform, sanitizer, guard, boundary, sink)" in joined
     assert ("$.claims[0].counter: unexpected property note; allowed: affected_construct, attacker_input_control, "
             "configuration_enables, missing_or_ineffective_guard, security_impact, source_to_sink_reachability") in joined
-    assert "$.claims[0].poc_basis.unknowns[0]: does not match the declared pattern ^([A-Z][0-9]{1,4}|asr:" in joined
+    assert "$.claims[0].poc_basis.unknowns[0]: does not match the declared pattern ^([A-Z][0-9]+|asr:" in joined
     assert ("$.claims[0].evidence_requests[0].requested_kind: matches 0 oneOf branches, expected exactly one "
             "(allowed values: source_line, compiled_view, dataflow, configuration, build_provenance, deployment, "
             "run_artifact, other, source_file, source_span") in joined

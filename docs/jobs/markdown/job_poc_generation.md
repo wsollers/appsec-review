@@ -30,8 +30,9 @@ last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 
 ### Purpose & Epistemic Boundary
 
-Generate bounded PoC and negative-control functions for explicitly admitted review candidates,
-then validate policy and, when enabled, compile them against an accepted native build workspace.
+Generate bounded PoC and negative-control functions for the admitted review candidates that are in the
+[filtered issue stream](../../architecture/filtered-issue-stream.md), then validate policy and, when
+enabled, compile them against an accepted native build workspace.
 Nothing is linked into an executable or run. `compile_verified` means compile checks passed,
 not exploit reproduction; compile failure neither refutes the finding nor changes its state.
 

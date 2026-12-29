@@ -35,6 +35,9 @@ artifacts. Confirmed findings may be publishable, supported findings remain an u
 verification backlog, and unverifiable referenced outcome classes are withheld. The gate does
 not re-adjudicate claims, recompute scores, change shipment decisions or certify runtime proof.
 
+It also writes `review_scope`: what the reports say about the issues that weren't examined further, and about the
+OWASP controls. This is only shown. It changes no decision of the gate.
+
 ---
 
 ## 1. Macro Architecture & Trust Boundaries

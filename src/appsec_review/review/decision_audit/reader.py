@@ -237,6 +237,11 @@ class AcceptedAudit:
     def available(self) -> bool:
         return self.manifest is not None
 
+    @property
+    def records_by_id(self) -> Mapping[str, c.Product]:
+        """The records in their order. A record's ID is a hash of its contents, so look one up here, don't compute it."""
+        return self._records
+
     def relations(self, record: c.Product) -> tuple[c.RelationRef, ...]:
         if self._records.get(record.record_id) != record:
             raise IntegrityError("record is not a member of this accepted audit")
@@ -377,9 +382,10 @@ class _BoundReader:
                 if info.st_size > cap:
                     raise AuditBoundExceeded("decision audit max_input_bytes or shard_bytes exhausted")
                 with os.fdopen(handle, "rb", closefd=False) as stream:
-                    data = stream.read(cap + 1)
-                if len(data) > cap:
-                    raise AuditBoundExceeded("decision audit max_input_bytes exhausted during read")
+                    # A read of the whole allowance would reserve that much memory before the first byte.
+                    data = stream.read(info.st_size + 1)
+                if len(data) > info.st_size:
+                    raise AuditBoundExceeded("decision audit artifact grew during read")
             finally:
                 os.close(handle)
         except OSError as exc:
@@ -460,7 +466,7 @@ def _authority_sources(store: _BoundReader, outputs: Mapping[str, Any], scope: M
                     and all(isinstance(entry[key], str) and 0 < len(entry[key]) <= 200
                             for key in ("package_id", "cell_id", "proposal_ref", "receipt_sha256"))
                     and (entry["claim_id"] is None or isinstance(entry["claim_id"], str))
-                    and entry["decision"] in ("admitted", "rejected", "over_cap"),
+                    and entry["decision"] in ("admitted", "rejected", "over_cap", "set_aside"),
                     "audit proposal capture has invalid fields")
                 key = (entry["cell_id"], entry["round"], entry["proposal_ref"])
                 _require(key not in store.proposals, "audit proposal capture repeats an original membership")
@@ -841,7 +847,7 @@ def _observed_sources(store: _BoundReader, records: Sequence[c.Product], project
 
 def _hunter_events(store: _BoundReader, projection, outputs, cell_id):
     from appsec_review.guidance.compose import verify_bundle
-    from appsec_review.review.capability import CellCapability
+    from appsec_review.review.capability import CellCapability, with_entities
     from appsec_review.review.hunter_activity import SCHEMA, attempt_events
 
     _require(re.fullmatch(r"cell-[0-9a-f]{64}", cell_id) is not None, "invalid hunter cell identity")
@@ -867,7 +873,7 @@ def _hunter_events(store: _BoundReader, projection, outputs, cell_id):
              "hunter assignment differs from its terminal cell")
     caps = [row for row in lane["capabilities"] if row["cell_id"] == cell_id]
     _require(len(caps) == 1, "hunter assignment lacks a unique capability")
-    capability = CellCapability.from_json(caps[0])
+    capability = CellCapability.from_json(with_entities(caps[0], lane.get("entity_sets", {})))
     scope = store.document(outputs["scope.accept_manifest"]["artifact"])
     _require(capability.manifest_sha256 == scope["manifest_sha256"], "hunter capability has a foreign input manifest")
     _require((capability.run_id, capability.package_id, capability.package_sha256, capability.capability_sha256,
@@ -938,7 +944,7 @@ def verify_decision_audit(run_root: Path, *, accepted: Any, published: Mapping[s
                           projection: Mapping[str, Any], projection_ref: Mapping[str, str],
                           findings: Sequence[tuple[Mapping[str, str], Mapping[str, Any]]],
                           hunter_cell: str | None = None) -> AcceptedAudit:
-    """Verify control inputs under the fixed default 64 MiB bootstrap bound.
+    """Verify control inputs under the default bootstrap bound.
 
     A strictly validated unavailable publication returns its frozen settings without
     opening payloads. Available audits charge all control bytes, including original

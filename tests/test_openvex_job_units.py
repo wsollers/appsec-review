@@ -482,18 +482,17 @@ def test_new_local_json_is_not_accepted_with_duplicate_keys_even_after_ref_rehas
         read_accepted_export(disk.root, ref, disk.settings, ROOT)
 
 
-def test_original_attempt_deadline_applies_across_units_and_never_emits_completion(tmp_path, monkeypatch):
+def test_an_attempt_older_than_the_limit_still_finishes_every_unit(tmp_path, monkeypatch):
     disk = AcceptedInputDisk(tmp_path, monkeypatch, settings=replace(enabled_settings(), timeout_seconds=30))
     units = ExportUnits(disk)
-    units.assemble()
     claim = units.context.attempt_root / "claim.json"
     claim.write_bytes(canonical_bytes({
-        "started_at": (datetime.now(timezone.utc) - timedelta(seconds=disk.settings.timeout_seconds + 1)).isoformat(),
+        "started_at": (datetime.now(timezone.utc) - timedelta(seconds=10 * disk.settings.timeout_seconds)).isoformat(),
     }))
-    with pytest.raises(ExportError, match="deadline"):
-        units.execute("acceptance.publish_handoff")
+    units.assemble()
+    units.execute("acceptance.publish_handoff")
     records, _ = PipelineLog(disk.root).read()
-    assert not any(row["event_type"] == "OPENVEX_EXPORT_COMPLETED" for row in records)
+    assert any(row["event_type"] == "OPENVEX_EXPORT_COMPLETED" for row in records)
 
 
 def test_timeout_revision_exports_original_review_and_remains_readable_with_original_settings(tmp_path, monkeypatch):
@@ -519,56 +518,6 @@ def test_timeout_revision_exports_original_review_and_remains_readable_with_orig
     with pytest.raises(ExportError, match="different settings"):
         read_accepted_export(disk.root, units.reference, replace(original_settings, author="Changed"), ROOT)
     assert all((disk.root / "data/configuration" / name).read_bytes() == value for name, value in original.items())
-
-
-@pytest.mark.parametrize("timeout,permitted", [(120, False), (1800, True)])
-def test_startup_time_uses_the_effective_allowance_without_resetting_claim_time(
-        tmp_path, monkeypatch, timeout, permitted):
-    disk = AcceptedInputDisk(tmp_path, monkeypatch, settings=enabled_settings(timeout_seconds=timeout))
-    units = ExportUnits(disk)
-    claim = units.context.attempt_root / "claim.json"
-    original = canonical_bytes({"started_at": (datetime.now(timezone.utc) - timedelta(seconds=221)).isoformat()})
-    claim.write_bytes(original)
-    if permitted:
-        units.execute("load.verify_inputs")
-    else:
-        with pytest.raises(ExportError, match="deadline"):
-            units.execute("load.verify_inputs")
-    assert claim.read_bytes() == original
-
-
-@pytest.mark.parametrize("at_deadline", [False, True])
-def test_final_result_read_cannot_cross_the_deadline_and_emit_success(tmp_path, monkeypatch, at_deadline):
-    from appsec_review.jobs.job_openvex_export import job as exporter
-
-    disk = AcceptedInputDisk(tmp_path, monkeypatch)
-    units = ExportUnits(disk)
-    units.assemble()
-    original_read = exporter.read_output
-    clock, result_reads = [100.0], [0]
-    started = datetime.fromisoformat(json.loads((units.context.attempt_root / "claim.json").read_bytes())["started_at"])
-
-    class FixedClock(datetime):
-        @classmethod
-        def now(cls, tz=None):
-            return started
-
-    def read(*args, **kwargs):
-        payload = original_read(*args, **kwargs)
-        if args[1].path.endswith("/openvex-result.json"):
-            result_reads[0] += 1
-            if result_reads[0] == 2:
-                clock[0] = 100.0 + disk.settings.timeout_seconds + (0.0 if at_deadline else 1.0)
-        return payload
-
-    monkeypatch.setattr(exporter.time, "monotonic", lambda: clock[0])
-    monkeypatch.setattr(exporter, "datetime", FixedClock)
-    monkeypatch.setattr(exporter, "read_output", read)
-    with pytest.raises(ExportError, match="deadline"):
-        units.execute("acceptance.publish_handoff")
-    assert result_reads[0] == 2
-    records, _ = PipelineLog(disk.root).read()
-    assert not any(row["event_type"] == "OPENVEX_EXPORT_COMPLETED" for row in records)
 
 
 def test_real_accepted_reader_is_the_only_authority_for_semantic_metrics(tmp_path, monkeypatch):

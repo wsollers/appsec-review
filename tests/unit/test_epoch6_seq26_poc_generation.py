@@ -7,6 +7,8 @@ from pathlib import Path
 import re
 from typing import Any
 
+import pytest
+
 from appsec_review.inference import ModelResult
 from appsec_review.jobs.bound_artifacts import artifact_ref
 from types import SimpleNamespace
@@ -162,6 +164,54 @@ def test_sink_of_parses_cpg_node_json_end_line_and_single_line_declaration_fallb
         "line": 27,
         "symbol": SYM_LOG,
     }
+
+
+class PagedFakeCore:
+    """A core whose symbol listing takes several pages, as in a file with more symbols than one answer holds."""
+
+    def __init__(self, symbols: list[dict[str, Any]], *, page: int = 2, stops_after: int | None = None) -> None:
+        self.symbols, self.page, self.stops_after = symbols, page, stops_after
+
+    def find(self, *, identity=None, kind=None, path=None, indexes=None, limit=100, cursor=None) -> dict[str, Any]:
+        if identity is not None:
+            return {"status": "ok", "results": [
+                {"identity": identity, "kind": "sink_site", "name": "memcpy",
+                 "location": {"path": "src/big.cpp", "start_line": 905, "end_line": 905}, "payload": {}}]}
+        assert (kind, path) == ("symbol", "src/big.cpp")
+        start = int(cursor or 0)
+        if self.stops_after is not None and start >= self.stops_after:
+            return {"status": "timeout", "results": []}
+        after = start + self.page
+        return {"status": "ok", "results": self.symbols[start:after],
+                "pagination": {"next_cursor": str(after) if after < len(self.symbols) else None}}
+
+
+def _function_row(name: str, start: int, end: int) -> dict[str, Any]:
+    return {"identity": f"asr:symbol:{name}", "kind": "symbol", "name": name, "index": "graph",
+            "location": {"path": "src/big.cpp", "start_line": start, "end_line": end}, "payload": {"kind": "function"}}
+
+
+@pytest.mark.parametrize("lookup", ["package", "evidence"])
+def test_the_sink_function_is_found_on_the_last_page_of_a_files_symbols(lookup: str) -> None:
+    symbols = [_function_row(f"early_{n}", 10 * n + 1, 10 * n + 9) for n in range(85)]
+    symbols.append(_function_row("holds_the_sink", 900, 910))
+
+    def sink(core: PagedFakeCore, diagnostics: list[str]):
+        if lookup == "package":
+            package = {"scope": {"operation": {"path": "src/big.cpp", "start_line": 905, "anchor_ids": []}},
+                       "neighborhood": {"function": None, "sinks": []}}
+            return poc_inputs.sink_of(package, core=core, diagnostics=diagnostics)
+        candidate = SimpleNamespace(poc_basis=SimpleNamespace(path=(SINK_ID,), entry=()))
+        return poc_inputs.sink_from_evidence(candidate, None, core, diagnostics)
+
+    said: list[str] = []
+    assert sink(PagedFakeCore(symbols), said) == {
+        "name": "holds_the_sink", "path": "src/big.cpp", "line": 900, "symbol": "asr:symbol:holds_the_sink"}
+    assert said == []
+
+    # A listing that stops early says so, and no function above the sink is named in place of the right one.
+    assert sink(PagedFakeCore(symbols, stops_after=84), said) is None
+    assert said == ["retrieval_timeout: core.find timed out scanning symbols in src/big.cpp"]
 
 
 def test_sink_of_and_plan_step_surface_retrieval_timeout_and_activate_validation_scope(tmp_path: Path) -> None:

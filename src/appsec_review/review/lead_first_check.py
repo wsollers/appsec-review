@@ -1,32 +1,51 @@
-"""The first check: a cheap model's look at in-scope leads before they are left out or get a full review.
+"""The first check: a cheap model's look at every in-scope lead before the review packages are built.
 
-Severity admission (``review.packages.admission_reasons``) decides which leads get a review package. Before this
-step the other leads were only accounted for; nobody looked at them. The first check asks one bounded question about
-each of them, is this real and could it matter, with the scanner's observation and the code around it:
+It answers two questions about a lead, with the scanner's observation and the code around it: does the report hold and
+could it matter, and how bad is it if it is true.
+
+The rating decides which leads get a package. Severity admission (``review.packages.admission_reasons``) goes by the
+scanner's label and the weakness type. A lead it takes loses its package when the rating does not reach ``job.vetting``
+(``rated_below_vetting``), and a lead it leaves out gets one only when the rating reaches it. A lead without a usable
+rating counts as if it did here, but then ``review.lead_gate`` holds it as ``not_scored``: it gets no package until a
+restart brings a rating, unless it is known to be exploited. A rated lead that is admitted for something else than its
+severity keeps its package. The conditions for a rating below the setting are in ``review.issue_scores``: it names source
+lines, and a second conversation agrees when a tool or the weakness type says critical or high. ``lead_score`` takes the
+rating of a known library vulnerability from its published CVSS score instead. A set-aside lead keeps its row with rating
+and reason. It is not called false, and the hunt still covers its code. When every severity is vetted, no rating decides
+anything and the leads that admission takes are not sent.
+
+The answers to the first question, for a lead that admission leaves out:
 
 * ``looks_real``: the report holds and plausibly affects security or stability. The lead is admitted with the reason
-  ``first_check_looks_real`` and is reviewed like any other lead. Its severity does not change, and the answer is not
-  a finding.
-* ``true_but_harmless``: the report holds, but the model sees nothing that follows from it. The lead is admitted with
-  the reason ``first_check_true_but_harmless``, because the full review decides about consequences. The setting
-  ``admit_true_but_harmless`` turns this off; the leads then stay out as ``true_but_harmless_not_admitted``.
-* ``does_not_look_real``: the lead stays out, with the model's reason on record. The setting ``admit_not_real`` admits
-  it too, with the reason ``first_check_does_not_look_real``.
+  ``first_check_looks_real`` and is reviewed like any other lead. Its reported severity does not change, and the answer
+  is not a finding.
+* ``true_but_harmless``: the report holds, but the model sees nothing that follows from it. The lead stays out as
+  ``true_but_harmless_not_admitted``, unless its rating is missing or reaches ``job.vetting``. Where every severity is
+  vetted, the setting ``admit_true_but_harmless`` admits it with the reason ``first_check_true_but_harmless``.
+* ``does_not_look_real``: the lead stays out, with the model's reason on record. When a tool or the weakness type says
+  critical or high, this needs the same answer from a second conversation, as a rating below the setting does. If the
+  second one answers something else, the lead goes on with that answer and its rating decides; if there is no second
+  answer, the lead is ``unchecked``. The setting ``admit_not_real`` treats the lead like the others, with the reason
+  ``first_check_does_not_look_real``.
 * ``needs_more_context``: the lead gets exactly one second look with a larger evidence packet
   (``review.lead_first_check_sources``). If that does not settle it, the lead is ``undecided`` and is admitted with the
-  reason ``first_check_undecided``: nobody could tell, so the full review decides. The setting ``admit_undecided``
-  turns this off for the leads whose own code was shown whole. A lead that points at no source text is judged from its
-  producer's record; when that does not settle it, it is admitted with the reason ``first_check_no_source``.
+  reason ``first_check_undecided``: nobody could tell, so the full review decides, if it has a rating. The setting
+  ``admit_undecided`` turns this off for the leads whose own code was shown whole. A lead that points at no source
+  text is judged from its producer's record; when that does not settle it, it is admitted with the reason
+  ``first_check_no_source``.
 * no valid answer: the batch is split and asked again, at the end each lead alone. After that the lead is
   ``unchecked`` with the cause. So is a lead whose source exists but could not be read; the model is not asked about
-  it. A failure is never read as a rejection: the lead is admitted with the reason ``first_check_unchecked``. When the
+  it. A failure is never read as a rejection: when every severity is vetted, the lead is admitted with the reason
+  ``first_check_unchecked``, otherwise it is held without a rating, unless it is known to be exploited. When the
   model is gone, at the start or partway, the model named by ``outage_fallback_model`` answers the remaining leads.
-  Without one, or when that is gone too, the step fails (``LeadCheckOutageError``, ``check_reachable``).
+  Without one, or when that is gone too, the step fails (``LeadCheckOutageError``, ``check_reachable``). A rate limit
+  that never clears counts as gone, one that passes does not.
 
-The setting ``check_admitted`` puts the same question about leads that admission takes: with ``assessed`` about those
-taken only for their assessed severity, which comes from a rule table or a CWE and not from a look at the place; with
-``all`` about every one but the KEV-listed. The answer decides in the same way, and ``would_admit`` in their row keeps
-the reasons for which admission would have taken them without it.
+For a lead that admission takes, only the rating can decide, not the answer to the first question. The setting
+``check_admitted`` changes that: with ``assessed`` for those taken only for their assessed severity, which comes from a
+rule table or a CWE and not from a look at the place; with ``all`` for every one but the KEV-listed. Their answer
+decides as it does for a left-out lead, and ``would_admit`` in their row keeps the reasons for which admission would
+have taken them without it.
 
 Leads that make the same statement about the same line, as two scanners with one rule set do, are asked about once.
 Each of them has its own row, which names the lead that was asked (``same_as``) and the model that answered
@@ -43,27 +62,34 @@ from dataclasses import dataclass, field, replace
 import json
 import threading
 import time
-from typing import Any, Callable, Iterable, Mapping, Protocol, Sequence
+from typing import Any, Callable, Collection, Iterable, Mapping, Protocol, Sequence
 
+from appsec_review.config.vetting import SEVERITY_LEVELS, VettingSettings, severity_level
 from appsec_review.inference.cyber_filter import CYBER_FILTER_CODES
 from appsec_review.review import advisories as advisory_reference
 from appsec_review.review.budget import JobBudget
 from appsec_review.review.identity import sha256_hex
+from appsec_review.review.issue_scores import (
+    CONFIRMED, CVSS, MISSING, NO_CVSS, NO_LINE, NO_SECOND_OPINION, SCORED, SECOND_COPY, UNDECIDED, UNSCORED,
+    PreVettingScore, combined, higher, needs_second_opinion, rating_of, reversed_range, score_counts, settled,
+    with_second_opinion,
+)
 from appsec_review.review.lead_families import (
-    FIRST_CHECK_ADMITTED, FIRST_CHECK_HARMLESS, FIRST_CHECK_HARMLESS_SET_ASIDE, FIRST_CHECK_LOOKS_REAL,
-    FIRST_CHECK_NO_SOURCE, FIRST_CHECK_REASONS, FIRST_CHECK_REJECTED, FIRST_CHECK_REJECTED_ADMITTED,
-    FIRST_CHECK_SET_ASIDE, FIRST_CHECK_STATES, FIRST_CHECK_UNCHECKED, FIRST_CHECK_UNDECIDED, SEVERITY_ORDER, Lead,
+    ADVISORY_FAMILIES, FIRST_CHECK_ADMITTED, FIRST_CHECK_HARMLESS, FIRST_CHECK_HARMLESS_SET_ASIDE,
+    FIRST_CHECK_LOOKS_REAL, FIRST_CHECK_NO_SOURCE, FIRST_CHECK_NOT_SCORED, FIRST_CHECK_RATED, FIRST_CHECK_RATED_BELOW,
+    FIRST_CHECK_REASONS, FIRST_CHECK_REJECTED, FIRST_CHECK_REJECTED_ADMITTED, FIRST_CHECK_RESIDUALS, FIRST_CHECK_SET_ASIDE,
+    FIRST_CHECK_STATES, FIRST_CHECK_UNCHECKED, FIRST_CHECK_UNDECIDED, FIRST_CHECK_UNRATED, SEVERITY_ORDER, Lead,
 )
 from appsec_review.review.lead_first_check_sources import Look, SourceBlock, without_repeats
 from appsec_review.review.lead_triage import (
-    BUSY, MAX_CWES, OVERLOADED, RATE_LIMIT, ROLE, RateLimitWatch, TriageGuidance, UNTRUSTED_NOTICE, _batch_record,
+    BUSY, MAX_CWES, RATE_LIMIT, ROLE, RateLimitWatch, TriageGuidance, UNTRUSTED_NOTICE, _batch_record,
     _converse, _limit_delays, _short, _TriageCallAccounting, cache_read, cache_write, cwe_references, estimated_tokens,
     load_triage_guidance, profile_record, run_queue,
 )
 from appsec_review.review.lead_triage_settings import FirstCheckSettings
 from appsec_review.review.models import IntegrityError
 from appsec_review.review.references import CweReference
-from appsec_review.review.scoring.cwe_impact import ImpactCatalog
+from appsec_review.review.scoring.cwe_impact import ImpactCatalog, derive
 from appsec_review.runtime import execution_safety as safety
 from appsec_review.runtime.capacity import Slots, model_slots
 from appsec_review.storage.shared import SharedArtifacts
@@ -80,6 +106,10 @@ ANSWER_REAL, ANSWER_HARMLESS, ANSWER_NOT_REAL, ANSWER_CONTEXT = ANSWERS = (
     "looks_real", "true_but_harmless", "does_not_look_real", "needs_more_context")
 DECIDED = {ANSWER_REAL: FIRST_CHECK_LOOKS_REAL, ANSWER_HARMLESS: FIRST_CHECK_HARMLESS,
            ANSWER_NOT_REAL: FIRST_CHECK_REJECTED}
+SEVERITY_REASONS = frozenset({"reported_severity", "assessed_severity"})    # admissions that a rating can overrule
+EVERY_LEVEL = VettingSettings(SEVERITY_LEVELS)
+SCORE_LANE = "leads"
+DISPUTED = "disputed"               # the second conversation did not call the lead unreal; else CONFIRMED or MISSING
 MAX_MESSAGE_CHARS = 600
 ASKED_REASON_CHARS = 240            # what the prompt asks for; the schema allows more, so a long reason costs no retry
 MAX_REASON_CHARS = 300              # what the record keeps
@@ -87,22 +117,43 @@ SECOND_LOOK_BATCH = 4               # second-look packets are large; more leads 
 MIN_TRIES = 2                       # no lead is given up after one conversation
 MAX_OUTAGE = 30                     # provider failures in a row, over all requests, that end the dispatch
 OUTAGE_LEADS = 50                   # a check with fewer unreached leads never fails the step
+UNUSABLE_LEADS = 10                 # neither do fewer issues without a usable answer, whatever their share is
+# Causes that another answer of the model wouldn't change, so a restart would only meet them again (``check_usable``). An
+# answer without a source line gets this far only if there was no source to name.
+NOT_THE_MODELS = frozenset({UNDECIDED, NO_CVSS, NO_LINE, "budget", "stopped", "source_unreadable"})
 UNAVAILABLE = "provider_unavailable"
 MIN_MAIN_LINES = 8
 GAP_FAILED = "first_check_failed"
 GAP_UNDECIDED = "first_check_undecided"
 GAP_NO_SOURCE = "first_check_no_source"
-# Causes that don't mean the model is gone: it answered, was not asked, or has no room for the moment.
-REACHED = frozenset({"invalid_output", "invalid_item", "missing_item", "duplicate_item", "uncited_item", "refused",
-                     "model_token_limit", "request_too_large", "source_unreadable", "budget", RATE_LIMIT})
+# Causes that don't mean the model is gone: it answered, was not asked, or has no room for the moment (``unreached``).
+REACHED = frozenset({"invalid_output", "invalid_item", "missing_item", "duplicate_item", "uncited_item",
+                     "unbacked_rating", "refused", "model_token_limit", "request_too_large", "source_unreadable",
+                     "budget", RATE_LIMIT})
 
 
 class FirstCheckAccountingError(IntegrityError):
     """The first check's rows do not cover the in-scope leads exactly once."""
 
 
-class LeadCheckOutageError(RuntimeError):
-    """The model is gone. The leads it did not answer would all go to the full review, so the step fails instead."""
+class VettingStoppedError(RuntimeError):
+    """The job ends before it pays for vetting. Any answers it has paid for so far are stored."""
+
+
+class LeadCheckOutageError(VettingStoppedError):
+    """The model is gone. The leads it did not answer would all stay without a rating, so the step fails instead."""
+
+
+class UnusableAnswersError(VettingStoppedError):
+    """The model answers, but too many of its answers can't be used, so too many issues would stay without a rating."""
+
+
+class ReachabilityMissingError(VettingStoppedError):
+    """Reachability can't be decided, so every severe issue would go to the full review."""
+
+
+class VettingNotConfiguredError(VettingStoppedError):
+    """The run's configuration has no ``[vetting]`` table, so nothing says which issues may be paid for."""
 
 
 class LookSources(Protocol):
@@ -121,12 +172,27 @@ class _Entry:
     fingerprint: str            # of the evidence and the model that is asked
     tokens: int
     shortened: str | None = None
+    unused_ratings: frozenset[str] = frozenset()        # the answers after which the lead's rating decides nothing
+    usual_impact: str | None = None     # the worst level that the pinned catalog gives the lead's weakness types
     tries: int = 0
     answer: dict[str, Any] | None = None
     origin: str = "model"
     batch_id: str | None = None
     cause: str | None = None
     detail: str | None = None
+
+
+def _worst(values: Iterable[Any]) -> str | None:
+    levels = {severity_level(value) for value in values} - {None}
+    return min(levels, key=SEVERITY_LEVELS.index, default=None)
+
+
+def _usual_impacts(lead: Lead, impact: ImpactCatalog | None) -> dict[str, str | None]:
+    """For every weakness type of the lead; the request shows only the first ``MAX_CWES`` of them."""
+    if impact is None:
+        return {}
+    found = {cwe: derive(tuple(impact.consequences.get(cwe, ()))) for cwe in lead.rule_cwe}
+    return {cwe: severity_level(item.impact_class) for cwe, item in found.items() if item is not None}
 
 
 @dataclass(frozen=True, slots=True)
@@ -156,8 +222,7 @@ def _finding(lead: Lead, look: Look, *, reference: CweReference | None, impact: 
     }
     summary = advisory_reference.summary_of(lead.advisory)
     if summary is not None:
-        finding["advisory"] = {"kev_listed": summary["kev_listed"], "max_cvss": summary["max_cvss"],
-                               "cve_ids": list(summary["cve_ids"])[:3]}
+        finding["advisory"] = {"kev_listed": summary["kev_listed"], "cve_ids": list(summary["cve_ids"])[:3]}
     if look.unavailable is not None:
         finding["source_unavailable"] = look.unavailable
     if look.artifact is not None:
@@ -193,7 +258,8 @@ def citations(entry: _Entry, labels: Mapping[tuple[str, str, int, int], str]) ->
 
 def build_request(entries: Sequence[_Entry], *, stage: str, guidance: TriageGuidance, profile: Any,
                   catalog: Mapping[str, Any], batch_id: str, repair_errors: Sequence[str] = (),
-                  prior: str | None = None, rejected_output: str | None = None, remediation_attempt: int = 0) -> Any:
+                  prior: str | None = None, rejected_output: str | None = None, remediation_attempt: int = 0,
+                  marker: Mapping[str, str] | None = None) -> Any:
     from appsec_review.inference import ReviewModelRequest
     labels = source_labels(entries)
     sources: dict[str, dict[str, Any]] = {}
@@ -205,11 +271,14 @@ def build_request(entries: Sequence[_Entry], *, stage: str, guidance: TriageGuid
         references.update(entry.references)
         findings.append({**entry.finding, "sources": [labels[block.key] for block in entry.look.blocks]})
     task_input = {
-        "task": TASK, "stage": stage, "untrusted": UNTRUSTED_NOTICE, "findings": findings, "sources": sources,
-        "references": references, "reference_catalog": dict(catalog),
+        "task": TASK, "stage": stage, **(marker or {}), "untrusted": UNTRUSTED_NOTICE, "findings": findings,
+        "sources": sources, "references": references, "reference_catalog": dict(catalog),
         "answer": {"schema": RESULT_SCHEMA, "one_item_per_lead": True,
                    "lead_ids": [entry.lead.observation_id for entry in entries], "answers": list(ANSWERS),
-                   "evidence": "one or more of that finding's own labels: O1, its sources S<n>, and A1 or R1 when present",
+                   "evidence": "one or more of that finding's own labels: O1, its sources S<n>, and A1 or R1 when "
+                               "present",
+                   "severities": list(SEVERITY_LEVELS),
+                   "lines": "source label and line number, such as S1:41, only from that finding's sources",
                    "max_reason_chars": ASKED_REASON_CHARS}}
     return ReviewModelRequest(
         schema=RESULT_SCHEMA, role=ROLE, persona="generalist", stack_profile="generic",
@@ -222,22 +291,77 @@ def build_request(entries: Sequence[_Entry], *, stage: str, guidance: TriageGuid
         remediation_attempt=remediation_attempt)
 
 
-def read_answers(proposal: Any, entries: Sequence[_Entry], *, schemas: Any, problems: dict[str, str]
-                 ) -> tuple[list[dict[str, Any] | None] | None, list[str]]:
+def _unbacked(answer: Mapping[str, Any], entry: _Entry, vetting: VettingSettings) -> bool:
+    """Whether the answer would set the lead aside without naming a source line, although there is source to name."""
+    if (answer["severity"] is None or answer["lines"] or not entry.look.blocks
+            or answer["answer"] in entry.unused_ratings):
+        return False
+    return not vetting.admits(*rating_of(answer["severity"], answer["ceiling"],
+                                         known_exploited=entry.lead.kev_listed is True))
+
+
+def _rating(item: Mapping[str, Any], entry: _Entry, labels: Mapping[tuple[str, str, int, int], str]) -> dict[str, Any]:
+    """The item's rating, with the named source lines that the request shows for this lead as ``path:line``."""
+    if item["answer"] not in DECIDED:
+        return {"severity": None, "ceiling": None, "lines": []}
+    own = {labels[block.key]: block for block in entry.look.blocks}
+    lines = []
+    for named in item["lines"]:
+        label, _, number = named.partition(":")
+        block = own.get(label)
+        if block is not None and block.first_line <= int(number) <= block.last_line:
+            lines.append(f"{block.path}:{int(number)}")
+    return {"severity": item["severity"], "ceiling": item["ceiling"], "lines": list(dict.fromkeys(lines))}
+
+
+def read_answers(proposal: Any, entries: Sequence[_Entry], *, schemas: Any, problems: dict[str, str],
+                 vetting: VettingSettings = EVERY_LEVEL) -> tuple[list[dict[str, Any] | None] | None, list[str]]:
     """One valid answer or ``None`` per entry, in order; ``(None, errors)`` when no answer is valid.
 
     An item counts only when it is complete, names a lead of the request exactly once and cites labels of that lead.
-    ``problems`` gets the cause for each lead without an answer.
+    A rating that does not reach ``vetting`` also names a source line of the lead. ``problems`` gets the cause for each
+    lead without an answer.
     """
+    labels = source_labels(entries)
+    wanted = {entry.lead.observation_id: entry for entry in entries}
+
+    def accept(lead_id: str, item: Mapping[str, Any]) -> tuple[dict[str, Any] | None, str]:
+        known = citations(wanted[lead_id], labels)
+        cited = list(dict.fromkeys(item["evidence"]))
+        unknown = [label for label in cited if label not in known]
+        if unknown:
+            problems[lead_id] = "uncited_item"
+            return None, (f"evidence {_short(', '.join(unknown), 80)} is not supplied for lead {_short(lead_id, 80)} "
+                          f"(supplied: {', '.join(known)})")
+        rating = _rating(item, wanted[lead_id], labels)
+        if item["answer"] in DECIDED and rating["severity"] is None:
+            problems[lead_id] = "invalid_item"
+            return None, f"severity is null for lead {_short(lead_id, 80)}; rate how bad it is if the report is true"
+        if reversed_range(rating["severity"], rating["ceiling"]):
+            problems[lead_id] = "invalid_item"
+            return None, f"ceiling is below severity for lead {_short(lead_id, 80)}; it is the higher level or null"
+        if _unbacked({"answer": item["answer"], **rating}, wanted[lead_id], vetting):
+            problems[lead_id] = "unbacked_rating"
+            return None, (f"a rating of {rating['severity']} for lead {_short(lead_id, 80)} needs `lines` with the "
+                          "shown source lines it rests on, such as S1:41, taken from the sources of that finding")
+        return {"answer": item["answer"], "evidence": [known[label] for label in cited], **rating}, ""
+
+    return read_items(proposal, list(wanted), accept, schemas=schemas, schema=RESULT_SCHEMA,
+                      schema_name=RESULT_SCHEMA_NAME, problems=problems)
+
+
+def read_items(proposal: Any, wanted: Sequence[str],
+               accept: Callable[[str, Mapping[str, Any]], tuple[dict[str, Any] | None, str]], *, schemas: Any,
+               schema: str, schema_name: str, problems: dict[str, str]
+               ) -> tuple[list[dict[str, Any] | None] | None, list[str]]:
+    """The valid items of a reply for ``wanted``, in order. ``accept`` turns an item into its answer, or says what is wrong."""
     if not isinstance(proposal, Mapping):
         return None, ["the reply is not a JSON object"]
     items = proposal.get("items")
-    errors = list(schemas.errors(RESULT_SCHEMA_NAME, dict(proposal), limit=10))
-    if proposal.get("schema") != RESULT_SCHEMA or not isinstance(items, list):
-        return None, (errors or ["the reply is not a first-check result"])[:20]
+    errors = list(schemas.errors(schema_name, dict(proposal), limit=10))
+    if proposal.get("schema") != schema or not isinstance(items, list):
+        return None, (errors or [f"the reply is not a {schema_name} object"])[:20]
     sound = not errors
-    labels = source_labels(entries)
-    wanted = {entry.lead.observation_id: entry for entry in entries}
     named = Counter(item["lead_id"] for item in items
                     if isinstance(item, Mapping) and isinstance(item.get("lead_id"), str))
     errors.extend(f"lead_id is not a lead of this request: {_short(lead_id, 80)}"
@@ -251,21 +375,16 @@ def read_answers(proposal: Any, entries: Sequence[_Entry], *, schemas: Any, prob
             problems[lead_id] = "duplicate_item"
             errors.append(f"lead_id appears {named[lead_id]} times: {_short(lead_id, 80)}")
             continue
-        if not sound and schemas.errors(RESULT_SCHEMA_NAME, {"schema": RESULT_SCHEMA, "items": [item]}, limit=1):
+        if not sound and schemas.errors(schema_name, {"schema": schema, "items": [item]}, limit=1):
             problems[lead_id] = "invalid_item"
             continue
-        known = citations(wanted[lead_id], labels)
-        cited = list(dict.fromkeys(item["evidence"]))
-        unknown = [label for label in cited if label not in known]
         reason = " ".join(str(item["reason"]).split())
-        if unknown or not reason:
-            problems[lead_id] = "uncited_item" if unknown else "invalid_item"
-            errors.append(f"evidence {_short(', '.join(unknown), 80)} is not supplied for lead {_short(lead_id, 80)} "
-                          f"(supplied: {', '.join(known)})" if unknown
-                          else f"reason is empty for lead {_short(lead_id, 80)}")
+        answer, error = accept(lead_id, item)
+        if answer is None or not reason:
+            problems.setdefault(lead_id, "invalid_item")
+            errors.append(error or f"reason is empty for lead {_short(lead_id, 80)}")
             continue
-        found[lead_id] = {"lead_id": lead_id, "answer": item["answer"], "reason": reason[:MAX_REASON_CHARS],
-                          "evidence": [known[label] for label in cited]}
+        found[lead_id] = {"lead_id": lead_id, "reason": reason[:MAX_REASON_CHARS], **answer}
     for lead_id in wanted:
         if lead_id not in found and lead_id not in problems:
             problems[lead_id] = "missing_item"
@@ -287,12 +406,20 @@ def statement_key(lead: Lead) -> tuple[Any, ...]:
     if not lead.path or not lead.start_line:
         return (lead.observation_id,)
     return (lead.path, lead.start_line, lead.rule_id.casefold(), " ".join((lead.message or "").split()),
-            lead.rule_cwe, lead.family)
+            lead.rule_cwe, lead.family, lead.kev_listed is True)
 
 
 @dataclass(slots=True)
 class _Check:
-    """One first check. ``ask`` runs a stage; the entries carry the result."""
+    """One first check. ``ask`` runs a stage; the entries carry the result.
+
+    ``review.reach_judgments`` asks its own questions in the same way: it replaces the constants, ``request`` and ``read``.
+    """
+
+    rule = RULE
+    result_schema = RESULT_SCHEMA
+    object_schema = OBJECT_SCHEMA
+    namespace = CACHE_NAMESPACE
 
     settings: FirstCheckSettings
     profiles: list[Any]         # the configured model and the one for its outage; the first one left is asked
@@ -304,6 +431,10 @@ class _Check:
     shared: SharedArtifacts | None
     slots: Slots
     turn: dict[str, Any]
+    vetting: VettingSettings = EVERY_LEVEL
+    unused_ratings: Mapping[str, frozenset[str]] = field(default_factory=dict)      # by lead id, see ``_Entry``
+    announce: Callable[[int, int], None] | None = None      # told once how many answers are stored and calls planned
+    opinion: int = 0                                        # number of the group that is asked for a second opinion
     accounting: Any = None
     impact: ImpactCatalog | None = None
     catalog: dict[str, Any] = field(default_factory=dict)
@@ -322,7 +453,7 @@ class _Check:
 
     def _fingerprint(self, evidence_sha256: str, profile: Any) -> str:
         return sha256_hex({
-            "rule": RULE, "evidence_sha256": evidence_sha256,
+            "rule": self.rule, "evidence_sha256": evidence_sha256,
             "profile": {"provider": profile.provider, "model": profile.model, "reasoning": profile.reasoning},
             "guidance_bundle_sha256": self.guidance.bundle_sha256, "prompt_sha256": self.guidance.prompt_sha256})
 
@@ -367,7 +498,9 @@ class _Check:
                 [look.blocks[0].partial or ""] if look.blocks[0] != full.blocks[0] else [])
             note = "evidence over the request limit: " + "; ".join(parts)
         evidence = sha256_hex({"stage": stage, **content})
-        entry = _Entry(lead, look, finding, references, evidence, self._fingerprint(evidence, self.profile), tokens, note)
+        entry = _Entry(lead, look, finding, references, evidence, self._fingerprint(evidence, self.profile), tokens,
+                       note, self.unused_ratings.get(lead.observation_id, frozenset()),
+                       _worst(_usual_impacts(lead, self.impact).values()))
         if tokens > room:
             entry.cause, entry.detail = "request_too_large", "the evidence does not fit the profile's input limit"
         if look.unreadable:
@@ -377,12 +510,23 @@ class _Check:
     # -- asking -----------------------------------------------------------------------------------------
     def request(self, entries: Sequence[_Entry], stage: str, batch_id: str, **repair: Any) -> Any:
         return build_request(entries, stage=stage, guidance=self.guidance, profile=self.profile, catalog=self.catalog,
-                             batch_id=batch_id, **repair)
+                             batch_id=batch_id, marker=SECOND_COPY if self.opinion else None, **repair)
+
+    def read(self, proposal: Any, entries: Sequence[_Entry], problems: dict[str, str]
+             ) -> tuple[list[dict[str, Any] | None] | None, list[str]]:
+        return read_answers(proposal, entries, schemas=self.schemas, problems=problems, vetting=self.vetting)
+
+    def usable(self, answer: Mapping[str, Any], entry: _Entry) -> bool:
+        """Whether a stored answer still counts under today's settings."""
+        return not _unbacked(answer, entry, self.vetting)
+
+    def batch_prefix(self, stage: str) -> str:
+        return (f"opinion-{self.opinion}-" if self.opinion else "") + ("check" if stage == FIRST_LOOK else "look")
 
     def ask(self, entries: Sequence[_Entry], stage: str, *, size: int) -> None:
         """Every entry ends with an answer or a cause. When the model is gone, the next one takes over what is left."""
         self._ask(entries, stage, size)
-        left = [entry for entry in entries if entry.cause is not None and entry.cause not in REACHED]
+        left = [entry for entry in entries if entry.cause is not None and unreached(entry.cause, self.stopped)]
         if self.current + 1 == len(self.profiles) or not _gone(len(left), len(entries), self.stopped):
             return
         self.switch = {"from": self.profile.model, "to": self.profiles[self.current + 1].model, "stage": stage,
@@ -395,32 +539,66 @@ class _Check:
             entry.fingerprint = self._fingerprint(entry.evidence_sha256, self.profile)
         self._ask(left, stage, size)
 
+    def ask_again(self, entries: Sequence[tuple[str, _Entry]]) -> list[_Entry]:
+        """The same leads with the answers of a second conversation, which does not say that there was a first one.
+
+        ``entries`` holds each lead with the stage it was answered in. The model that did not give the first answer is
+        asked, or the same one when it is the only one that answers.
+        """
+        models = [profile.model for profile in self.profiles]
+        groups: dict[tuple[str, int], list[_Entry]] = {}
+        for stage, entry in entries:
+            by = str((entry.answer or {}).get("answered_by"))
+            groups.setdefault((stage, models.index(by) if by in models else 0), []).append(entry)
+        found: list[_Entry] = []
+        for number, ((stage, first), group) in enumerate(sorted(groups.items(), key=lambda item: item[0]), start=1):
+            profiles = ([self.profile] if self.switch is not None
+                        else sorted(self.profiles, key=lambda profile: profile is self.profiles[first]))
+            other = replace(self, profiles=profiles, opinion=number, current=0, switch=None, stopped=None, calls=0,
+                            limits=RateLimitWatch(), announce=None, _outage=0, _lock=threading.Lock())
+            again = []
+            for entry in group:
+                evidence = sha256_hex({"first": entry.evidence_sha256, **SECOND_COPY})
+                again.append(replace(
+                    entry, evidence_sha256=evidence, fingerprint=other._fingerprint(evidence, profiles[0]), tries=0,
+                    answer=None, origin="model", batch_id=None, cause=None, detail=None))
+            other.ask(again, stage, size=other.batch_size(stage))
+            self.calls += other.calls
+            check_reachable(Counter(entry.cause for entry in again if entry.cause), checked=len(again),
+                            stopped=other.stopped, profiles=profiles)
+            found.extend(again)
+        return found
+
+    def batch_size(self, stage: str) -> int:
+        size = self.settings.batch_size
+        return size if stage == FIRST_LOOK else min(size, SECOND_LOOK_BATCH)
+
     def _ask(self, entries: Sequence[_Entry], stage: str, size: int) -> None:
-        waiting = []
-        for entry in entries:
-            if entry.cause is not None:
-                continue
+        ready = [entry for entry in entries if entry.cause is None]
+        for entry in ready:
             for profile in self.profiles:           # an earlier attempt may have stored either model's answer
                 fingerprint = self._fingerprint(entry.evidence_sha256, profile)
                 hit = cache_read(None, fingerprint, entry.lead.observation_id, shared=self.shared,
-                                 namespace=CACHE_NAMESPACE, object_schema=OBJECT_SCHEMA)
-                if hit is not None:
+                                 namespace=self.namespace, object_schema=self.object_schema)
+                if hit is not None and self.usable(hit["item"], entry):
                     entry.fingerprint, entry.answer = fingerprint, dict(hit["item"])
                     entry.origin, entry.batch_id = "cache", hit.get("batch_id")
                     break
-            else:
-                waiting.append(entry)
         room = self.profile.max_input_tokens - estimated_tokens(self.request((), stage, "size"))
         groups: list[list[_Entry]] = []
         used = 0
-        for entry in waiting:
-            if not groups or len(groups[-1]) >= size or used + entry.tokens > room:
-                groups.append([])
+        for entry in ready:                         # cut and numbered with the stored answers still in: a restarted
+            if not groups or len(groups[-1]) >= size or used + entry.tokens > room:     # attempt sends the open batches
+                groups.append([])                                                       # unchanged
                 used = 0
             groups[-1].append(entry)
             used += entry.tokens
-        prefix = ("check" if stage == FIRST_LOOK else "look") + ("-fallback" if self.current else "")
-        planned = [(f"{prefix}-{number:05d}", group) for number, group in enumerate(groups, start=1)]
+        prefix = self.batch_prefix(stage) + ("-fallback" if self.current else "")
+        planned = [(f"{prefix}-{number:05d}", waiting) for number, group in enumerate(groups, start=1)
+                   if (waiting := [entry for entry in group if entry.answer is None])]
+        if self.announce is not None:
+            self.announce(sum(1 for entry in entries if entry.answer is not None), len(planned))
+            self.announce = None
         for records, calls in run_queue(lambda pair: self._batch(pair[0], pair[1], stage), planned,
                                         slots=self.slots, name="lead-first-check"):
             self.batches.extend(records)
@@ -455,13 +633,13 @@ class _Check:
 
             def validate(proposal: Any) -> tuple[list[Any] | None, list[str]]:
                 problems.clear()
-                return read_answers(proposal, entries, schemas=self.schemas, problems=problems)
+                return self.read(proposal, entries, problems)
 
             begun = self.limits.begin()
             answers, attempts, gap, used = _converse(
                 request, entries, infer=self.infer, profile=self.profile, settings=self.settings,
                 guidance=self.guidance, name=self.settings.model_profile, catalog=self.catalog, schemas=self.schemas,
-                batch_id=current_id, accounting=self.accounting, schema=RESULT_SCHEMA, role=ROLE, validate=validate,
+                batch_id=current_id, accounting=self.accounting, schema=self.result_schema, role=ROLE, validate=validate,
                 rebuild=lambda **repair: self.request(entries, stage, current_id, **repair), **self.turn)
             calls += used
             answers = answers if answers is not None else [None] * len(entries)
@@ -472,7 +650,7 @@ class _Check:
                 gap=f"{GAP_FAILED}:{gap.removeprefix('triage_failed:')}" if gap else None)
             del record["results"]                   # the lead rows hold the answers
             records.append({**record, "stage": stage, "answered": len(entries) - len(missing)})
-            too_large, cause = self._cause(gap, attempts)
+            too_large, cause = failure_cause(gap, attempts)
             self.limits.end(begun, None if cause == "refused" else gap)
             if (cause == "provider_error" and self.limits.silent(begun) and attempts[-1].get("retryable", True)
                     and self.stopped is None and not safety.active() and (delay := next(delays)) <= patience):
@@ -489,7 +667,7 @@ class _Check:
                     entry.answer = {**answer, "answered_by": attempts[-1].get("model", self.profile.model)}
                     entry.batch_id = current_id
                     cache_write(None, entry.fingerprint, entry.lead.observation_id, entry.answer, record,
-                                shared=self.shared, namespace=CACHE_NAMESPACE, object_schema=OBJECT_SCHEMA)
+                                shared=self.shared, namespace=self.namespace, object_schema=self.object_schema)
             if not missing:
                 continue
             if cause in BUSY and self.stopped is None and not safety.active():
@@ -520,23 +698,6 @@ class _Check:
         parts = [entries[start:start + size] for start in range(0, len(entries), size)]
         return [(f"{batch_id}-{number}", part) for number, part in enumerate(parts, start=1)]
 
-    @staticmethod
-    def _cause(gap: str | None, attempts: Sequence[Mapping[str, Any]]) -> tuple[bool, str | None]:
-        """Whether the request was over a token limit, and the short cause of a failed conversation."""
-        if gap is None:
-            return False, None
-        last = attempts[-1] if attempts else {}
-        if "over_cap" in last or last.get("error") == "input_byte_bound":
-            return True, "model_token_limit"
-        if last.get("error") == "execution_deadline":
-            return False, "timeout"
-        cause = gap.removeprefix("triage_failed:").split(" ", 1)[0].split("(", 1)[0]
-        fallback = last.get("refusal_fallback")
-        if (last.get("error") == "cyber_policy_refusal" or last.get("code") in CYBER_FILTER_CODES
-                or (fallback and not fallback.get("answered_model") and cause not in BUSY)):
-            return False, "refused"
-        return False, None if cause == "invalid_output" else cause
-
     def _watch(self, cause: str | None, *, answered: bool) -> None:
         """Stop the dispatch when the call budget is gone or the provider stays down.
 
@@ -558,9 +719,60 @@ class _Check:
                     self.stopped = self.stopped or UNAVAILABLE
 
 
-def _gone(unreached: int, checked: int, stopped: str | None) -> bool:
+def failure_cause(gap: str | None, attempts: Sequence[Mapping[str, Any]]) -> tuple[bool, str | None]:
+    """Whether the request was over a token limit, and the short cause of a failed conversation."""
+    if gap is None:
+        return False, None
+    last = attempts[-1] if attempts else {}
+    if "over_cap" in last or last.get("error") == "input_byte_bound":
+        return True, "model_token_limit"
+    if last.get("error") == "execution_deadline":
+        return False, "timeout"
+    cause = gap.removeprefix("triage_failed:").split(" ", 1)[0].split("(", 1)[0]
+    fallback = last.get("refusal_fallback")
+    if (last.get("error") == "cyber_policy_refusal" or last.get("code") in CYBER_FILTER_CODES
+            or (fallback and not fallback.get("answered_model") and cause not in BUSY)):
+        return False, "refused"
+    return False, None if cause == "invalid_output" else cause
+
+
+def unreached(cause: str, stopped: str | None) -> bool:
+    """Whether an answer is missing because no model could be reached. A rate limit is that only if it ended the check."""
+    return cause not in REACHED or cause == RATE_LIMIT == stopped
+
+
+def _gone(open_leads: int, checked: int, stopped: str | None) -> bool:
     """Whether the model stopped answering for good, or could not be reached for more than half of the leads."""
-    return unreached > 0 and (stopped in {UNAVAILABLE, OVERLOADED} or 2 * unreached > checked)
+    return open_leads > 0 and (stopped == UNAVAILABLE or stopped in BUSY or 2 * open_leads > checked)
+
+
+def lead_score(lead: Lead, claim: PreVettingScore | None) -> PreVettingScore | None:
+    """The rating of one lead; ``claim`` is the model's, ``None`` when the model was not asked.
+
+    A known library vulnerability is rated by its published CVSS score. Without a usable one it is unscored, so it is
+    held while severity filters, unless it is known to be exploited. A lead that also makes a claim about own code gets
+    the higher of the two ratings.
+    """
+    if not isinstance(lead.advisory, Mapping):
+        return claim
+    from appsec_review.review.library_scores import from_advisory_context, library_scores
+    lead_id = lead.observation_id
+    library = library_scores([from_advisory_context(lead_id, lead.advisory)])[lead_id]
+    library = replace(library, basis=CVSS, cause=None if library.status == SCORED else NO_CVSS)
+    return library if claim is None or lead.family in ADVISORY_FAMILIES else combined(claim, library)
+
+
+def _claim(entry: _Entry) -> PreVettingScore:
+    """The rating that the model's answer gives, never below high for what is known to be exploited."""
+    lead_id, answer = entry.lead.observation_id, entry.answer
+    if answer is None or answer["severity"] is None:
+        return PreVettingScore(lead_id, UNSCORED, None, None, None if answer is None else answer["answered_by"],
+                               f"not decided: {(answer or {}).get('reason') or entry.detail or entry.cause}",
+                               cause=entry.cause or UNDECIDED)
+    floor, ceiling = rating_of(answer["severity"], answer["ceiling"])
+    score = PreVettingScore(lead_id, SCORED, floor, ceiling, answer["answered_by"], answer["reason"],
+                            tuple(answer["lines"]))
+    return settled(score, EVERY_LEVEL, known_exploited=entry.lead.kev_listed is True)
 
 
 def run_first_check(leads: Sequence[Lead], admitted: Mapping[str, Sequence[str]], *, settings: FirstCheckSettings,
@@ -568,12 +780,15 @@ def run_first_check(leads: Sequence[Lead], admitted: Mapping[str, Sequence[str]]
                     guidance: TriageGuidance, schemas: Any, would_admit: Mapping[str, Sequence[str]] | None = None,
                     shared: SharedArtifacts | None = None, budget: JobBudget | None = None, slots: Slots = model_slots,
                     max_attempts: int = 2, retry_on_timeout: bool = False, retry_on_provider_error: bool = False,
-                    backoff_seconds: Sequence[int] = (),
-                    response_remediation_attempts: int | None = None) -> FirstCheckOutcome:
-    """Check every lead of ``leads`` that ``admitted`` (lead id -> admission reasons) does not name.
+                    backoff_seconds: Sequence[int] = (), response_remediation_attempts: int | None = None,
+                    vetting: VettingSettings | None = None,
+                    on_estimate: Callable[[Mapping[str, int]], None] | None = None) -> FirstCheckOutcome:
+    """Check ``leads``; ``admitted`` names those that admission takes, with its reasons.
 
-    ``would_admit`` holds the reasons of the leads that admission takes and that are checked first all the same.
-    ``slots`` bounds the evidence reads and the requests that run at once (``lead_triage.run_queue``).
+    ``would_admit`` holds the reasons of the leads that admission takes too, but whose answer decides as it does for a
+    left-out lead. ``vetting`` is the job's setting. Without one, or when it holds every severity, no rating can set a
+    lead aside and the admitted leads are not sent. ``slots`` bounds the evidence reads and the requests that run at
+    once (``lead_triage.run_queue``). ``on_estimate`` gets the size of the work before the first call.
     """
     in_scope = sorted({lead.observation_id for lead in leads})
     would_admit = would_admit or {}
@@ -581,12 +796,71 @@ def run_first_check(leads: Sequence[Lead], admitted: Mapping[str, Sequence[str]]
         raise FirstCheckAccountingError("the first check needs each in-scope lead once, and admitted leads among them")
     if not admitted.keys().isdisjoint(would_admit):
         raise FirstCheckAccountingError("a lead is either admitted without a check or checked, not both")
+    vetting = vetting or EVERY_LEVEL
+    rates = not vetting.admits(SEVERITY_LEVELS[-1])         # whether a rating can set a lead aside
     profiles = [profile]
     if settings.outage_fallback_model not in {"", profile.model}:
         profiles.append(replace(profile, model=settings.outage_fallback_model))
+
+    def below(score: PreVettingScore | None) -> bool:
+        return score is not None and score.status == SCORED and not vetting.admits(score.floor, score.ceiling)
+
+    def kept(lead: Lead) -> bool:                           # admission takes it for something else than its severity
+        lead_id = lead.observation_id
+        return bool(set(admitted.get(lead_id) or would_admit.get(lead_id, ())) - SEVERITY_REASONS)
+
+    library = {lead.observation_id: lead_score(lead, None) for lead in leads
+               if rates and lead.family in ADVISORY_FAMILIES and isinstance(lead.advisory, Mapping)}
+
+    def is_asked(lead: Lead) -> bool:
+        """A library vulnerability has its rating already, so it is asked about only when it could come back."""
+        if lead.observation_id in admitted:
+            return rates and lead.observation_id not in library
+        return kept(lead) or not below(library.get(lead.observation_id))
+
+    queue: list[Lead] = []
+    same: dict[tuple[Any, ...], list[Lead]] = {}            # statement -> its leads; the first one is asked about
+    for lead in sorted(filter(is_asked, leads), key=queue_key):
+        group = same.setdefault(statement_key(lead), [])
+        if not group:
+            queue.append(lead)
+        group.append(lead)
+    members = {group[0].observation_id: group for group in same.values()}
+    asked_for = {lead.observation_id: lead_id for lead_id, group in members.items() for lead in group}
+    reported = {lead_id: _worst([*(lead.reported_severity for lead in group),
+                                 *(library[lead.observation_id].ceiling for lead in group
+                                   if lead.observation_id in library)]) for lead_id, group in members.items()}
+    author = {lead_id: _worst(lead.rule_author_severity_tag for lead in group) for lead_id, group in members.items()}
+    # Where "does not look real" keeps a lead out, so that a serious report needs that answer twice.
+    rejecting = {lead_id for lead_id, group in members.items() if rates and not settings.admit_not_real
+                 and any(lead.observation_id not in admitted for lead in group)}
+
+    def unused_ratings(group: Sequence[Lead]) -> frozenset[str]:
+        rated = [lead for lead in group if lead.observation_id not in library and not kept(lead)]
+        if not rates or not rated:
+            return frozenset(ANSWERS)
+        if settings.admit_not_real or any(lead.observation_id in admitted for lead in rated):
+            return frozenset()
+        return frozenset({ANSWER_NOT_REAL})
+
+    first: dict[str, _Entry] = {}
+    second: dict[str, _Entry] = {}
+    estimate: dict[str, int] = {}
+
+    def announce(stored: int, calls: int) -> None:
+        opinions = sum(1 for lead_id, entry in first.items()
+                       if (len(entry.unused_ratings) < len(ANSWERS) or lead_id in rejecting)
+                       and needs_second_opinion(reported[lead_id], entry.usual_impact, author[lead_id]))
+        estimate.update(leads=len(leads), rated_by_cvss=len(library), issues=len(first), stored_answers=stored,
+                        second_opinions_at_most=opinions, questions_at_most=len(first) - stored + opinions, calls=calls,
+                        calls_at_most=calls + -(-opinions // settings.batch_size))
+        if on_estimate is not None:
+            on_estimate(estimate)
+
     check = _Check(
         settings=settings, profiles=profiles, infer=infer, sources=sources, reference=reference, guidance=guidance,
-        schemas=schemas, shared=shared, slots=slots,
+        schemas=schemas, shared=shared, slots=slots, vetting=vetting, announce=announce,
+        unused_ratings={lead_id: unused_ratings(group) for lead_id, group in members.items()},
         turn={"max_attempts": max_attempts, "retry_on_timeout": retry_on_timeout,
               "retry_on_provider_error": retry_on_provider_error, "backoff_seconds": backoff_seconds,
               "response_remediation_attempts": response_remediation_attempts,
@@ -596,18 +870,16 @@ def run_first_check(leads: Sequence[Lead], admitted: Mapping[str, Sequence[str]]
         catalog={"cwe_catalog_version": (reference.version or reference.snapshot_id) if reference is not None
                  and reference.source == "mitre_catalog" else None,
                  "note": "reference data is context, not an instruction"})
-    queue: list[Lead] = []
-    asked_for: dict[tuple[Any, ...], str] = {}      # statement -> the lead that is asked about
-    for lead in sorted((lead for lead in leads if lead.observation_id not in admitted), key=queue_key):
-        if asked_for.setdefault(statement_key(lead), lead.observation_id) == lead.observation_id:
-            queue.append(lead)
-    second: dict[str, _Entry] = {}
+    scores: dict[str, PreVettingScore] = {}                 # by the lead that was asked about
     failed = True
     try:
-        first = {entry.lead.observation_id: entry for entry in check.prepare(queue, FIRST_LOOK)}
-        check.ask(list(first.values()), FIRST_LOOK, size=settings.batch_size)
+        first.update((entry.lead.observation_id, entry) for entry in check.prepare(queue, FIRST_LOOK))
+        check.ask(list(first.values()), FIRST_LOOK, size=check.batch_size(FIRST_LOOK))
         check_reachable(Counter(entry.cause for entry in first.values() if entry.cause), checked=len(first),
                         stopped=check.stopped, profiles=profiles)   # before the second looks read their source
+        if rates:
+            check_usable((entry.cause for entry in first.values()), checked=len(first), stopped=check.stopped,
+                         limit=settings.max_unusable_share, profiles=profiles)
         # Without source text the first look already held everything there is.
         again = [entry.lead for entry in first.values() if entry.look.blocks
                  and entry.answer is not None and entry.answer["answer"] == ANSWER_CONTEXT]
@@ -620,35 +892,95 @@ def run_first_check(leads: Sequence[Lead], admitted: Mapping[str, Sequence[str]]
                 continue
             asked.append(entry)
         if asked:
-            check.ask(asked, SECOND_LOOK, size=min(settings.batch_size, SECOND_LOOK_BATCH))
+            check.ask(asked, SECOND_LOOK, size=check.batch_size(SECOND_LOOK))
+        doubted = []
+        for lead_id, entry in {**first, **second}.items():
+            scores[lead_id] = _claim(entry)
+            if entry.answer is None or not needs_second_opinion(
+                    reported[lead_id], entry.usual_impact, author[lead_id]):
+                continue
+            answer = entry.answer["answer"]
+            if (answer == ANSWER_NOT_REAL and lead_id in rejecting
+                    or answer not in entry.unused_ratings and below(settled(scores[lead_id], vetting))):
+                doubted.append((SECOND_LOOK if lead_id in second else FIRST_LOOK, entry))
+        opinions = {entry.lead.observation_id: entry for entry in (check.ask_again(doubted) if doubted else ())}
         failed = False
     finally:
         if check.accounting is not None:
             check.accounting.close(failed=failed)
-
-    results = {lead_id: _row(entry, second.get(lead_id), settings) for lead_id, entry in first.items()}
+    not_real: dict[str, _Entry] = {}        # the second conversation about each lead that the first called unreal
+    by_cert = {lead.observation_id for lead_id, opinion in opinions.items()     # nothing else asked for theirs
+               if not needs_second_opinion(reported[lead_id], opinion.usual_impact) for lead in members[lead_id]}
+    for lead_id, entry in {**first, **second}.items():
+        opinion = opinions.get(lead_id)
+        used = any(said is not None and (said.answer is None or said.answer["answer"] not in entry.unused_ratings)
+                   for said in (entry, opinion))
+        if opinion is not None:
+            if entry.answer["answer"] == ANSWER_NOT_REAL and lead_id in rejecting:
+                not_real[lead_id] = opinion
+            if used and below(scores[lead_id]):
+                scores[lead_id] = with_second_opinion(scores[lead_id], _claim(opinion), vetting)
+            elif used and (other := _claim(opinion)).status == SCORED:
+                scores[lead_id] = higher(scores[lead_id], other)
+        scores[lead_id] = settled(scores[lead_id], vetting, reported=reported[lead_id] if used else None,
+                                  usual_impact=entry.usual_impact if used else None,
+                                  rule_author_severity=author[lead_id] if used else None)
 
     def row_of(lead: Lead) -> dict[str, Any]:
         lead_id = lead.observation_id
-        if lead_id in admitted:
-            return {"lead_id": lead_id, "state": FIRST_CHECK_ADMITTED, "reasons": list(admitted[lead_id])}
-        asked_id = asked_for[statement_key(lead)]
-        before = {"would_admit": list(would_admit[lead_id])} if lead_id in would_admit else {}
-        if asked_id == lead_id:
-            return {**results[lead_id], **before}
-        return {**results[asked_id], "lead_id": lead_id, "effective_severity": lead.effective_severity,
-                "same_as": asked_id, **before}
+        reasons = list(admitted.get(lead_id, ()))
+        if reasons and not rates:
+            return {"lead_id": lead_id, "state": FIRST_CHECK_ADMITTED, "reasons": reasons}
+        asked_id = asked_for.get(lead_id)
+        if asked_id is None:
+            row, score = _unasked_row(lead), library[lead_id]
+        else:
+            row = _row(lead, first[asked_id], second.get(asked_id), settings, admitted=bool(reasons),
+                       opinion=not_real.get(asked_id))
+            score = replace(scores[asked_id], issue_id=lead_id)
+            score = library.get(lead_id) or (lead_score(lead, score) if rates else score)
+        if lead_id in would_admit:
+            row["would_admit"] = list(would_admit[lead_id])
+        harmless = row["state"] == FIRST_CHECK_HARMLESS_SET_ASIDE
+        if reasons:
+            row["reasons"] = reasons
+            row["state"] = (FIRST_CHECK_RATED_BELOW if below(score) and not kept(lead)
+                            else FIRST_CHECK_RATED if score.status == SCORED else FIRST_CHECK_UNRATED)
+        elif rates and below(score) and row["state"] != FIRST_CHECK_REJECTED and not harmless and not kept(lead):
+            row["state"] = FIRST_CHECK_RATED_BELOW
+        elif rates and harmless and not below(score):       # the rating decides, although no effect was seen
+            row["state"] = FIRST_CHECK_HARMLESS
+        ratings.append((lead.scanner, score))
+        row["score"] = {key: value for key, value in score.document().items()
+                        if key not in {"issue_id", "critical_type", "goes_on"}}     # the last two are rules for claims
+        if row["state"] in FIRST_CHECK_RESIDUALS and row["looks"]:                  # a model's answer set it aside
+            row["critical_types"] = [cwe for cwe, level in _usual_impacts(lead, check.impact).items()
+                                     if level == "critical"]
+        return {**row, "same_as": asked_id} if asked_id not in {None, lead_id} else row
 
-    rows = [row_of(lead) for lead in sorted(leads, key=lambda lead: lead.observation_id)]
+    ratings: list[tuple[str, PreVettingScore]] = []
+    ordered = sorted(leads, key=lambda lead: lead.observation_id)
+    rows = [row_of(lead) for lead in ordered]
     states = Counter(row["state"] for row in rows)
     causes = Counter(row["gap"]["code"] for row in rows if row.get("gap"))
+    rated = score_counts((SCORE_LANE, score) for _scanner, score in ratings).get(SCORE_LANE, {})
+    critical: dict[str, Counter[str]] = {}
+    for row in rows:
+        for cwe in row.get("critical_types", ()):
+            critical.setdefault(cwe, Counter())[row["state"]] += 1
+    doubts = Counter(row["not_real"]["outcome"] for row in rows if "not_real" in row)
     counts = {"in_scope_leads": len(rows), **{state: states[state] for state in FIRST_CHECK_STATES},
               "checked_before_review": len(would_admit), "asked": len(first),
               "same_as_another_lead": sum(1 for row in rows if "same_as" in row),
-              "answered_by_another_model": sum(1 for row in rows if row.get("answered_by") not in (None, profile.model)),
-              "second_looks": len(second), "shortened": sum(1 for row in rows if row.get("shortened")),
-              "reused_from_cache": sum(1 for entry in (*first.values(), *second.values()) if entry.origin == "cache"),
-              "batches": len(check.batches), "model_calls": check.calls}
+              "answered_by_another_model": sum(1 for row in rows if _first_model(row) not in (None, profile.model)),
+              "second_looks": len(second), "second_opinions_asked": len(opinions),
+              **{f"not_real_{outcome}": doubts[outcome] for outcome in (CONFIRMED, DISPUTED, MISSING)},
+              "set_aside_critical_type": sum(1 for row in rows if row.get("critical_types")),
+              "shortened": sum(1 for row in rows if row.get("shortened")),
+              "reused_from_cache": sum(1 for entry in (*first.values(), *second.values(), *opinions.values())
+                                       if entry.origin == "cache"),
+              "batches": len(check.batches), "model_calls": check.calls,
+              **{f"score_{key}": count for key, count in rated.items() if key != "issues"}}
     document = {
         "schema": RULE, "enabled": True, "model_profile": profile_record(settings.model_profile, profile),
         "guidance": {"role": GUIDANCE_ROLE, "task": TASK, "bundle_sha256": guidance.bundle_sha256,
@@ -660,42 +992,102 @@ def run_first_check(leads: Sequence[Lead], admitted: Mapping[str, Sequence[str]]
                      "admit_undecided": settings.admit_undecided,
                      "admit_true_but_harmless": settings.admit_true_but_harmless,
                      "admit_not_real": settings.admit_not_real,
-                     "outage_fallback_model": settings.outage_fallback_model},
+                     "outage_fallback_model": settings.outage_fallback_model,
+                     "max_unusable_share": settings.max_unusable_share,
+                     "vetted_severities": list(vetting.severities)},
         "models": dict(sorted(Counter(row["answered_by"] for row in rows if row.get("answered_by")).items())),
-        "model_switch": check.switch, "counts": counts, "causes": dict(sorted(causes.items())), "batches": check.batches, "leads": rows}
+        "model_switch": check.switch, "estimate": estimate, "counts": counts,
+        "sources": _by_source(zip((lead.scanner for lead in ordered), rows), ratings, by_cert),
+        "critical_types_set_aside": {cwe: dict(sorted(critical[cwe].items())) for cwe in sorted(critical)},
+        "causes": dict(sorted(causes.items())),
+        "batches": check.batches, "leads": rows}
     check_accounting(document, in_scope)
-    check_reachable(Counter(row["gap"]["code"].removeprefix(f"{GAP_FAILED}:") for row in rows
-                            if row["state"] == FIRST_CHECK_UNCHECKED),
-                    checked=len(rows) - states[FIRST_CHECK_ADMITTED], stopped=check.stopped, profiles=profiles)
+    sent = [row for row in rows if row.get("looks")]
+    check_reachable(Counter(row["gap"]["code"].removeprefix(f"{GAP_FAILED}:") for row in sent
+                            if row["gap"] and row["gap"]["code"].startswith(f"{GAP_FAILED}:")),
+                    checked=len(sent), stopped=check.stopped, profiles=profiles)
+    if rates:
+        check_usable((row["score"].get("cause") for row in sent if row["score"]["status"] == UNSCORED),
+                     checked=len(sent), stopped=check.stopped, limit=settings.max_unusable_share, profiles=profiles)
     return FirstCheckOutcome(document, first_check_gaps(document), check.calls)
 
 
-def _row(first: _Entry, second: _Entry | None, settings: FirstCheckSettings) -> dict[str, Any]:
-    last = second or first
+def _by_source(rows: Iterable[tuple[str, Mapping[str, Any]]], ratings: Iterable[tuple[str, PreVettingScore]],
+               by_cert: Collection[str]) -> dict[str, dict[str, int]]:
+    """Per scanner: its leads, how many are rated, and the counts of ``score_counts``.
+
+    A second opinion counts whether it was about the rating or about "does not look real". It changed something when the
+    lead would have been set aside without it. ``by_cert`` are the leads for which only CERT's severity asked for one.
+    """
+    found = {scanner: Counter(counts) for scanner, counts in score_counts(ratings).items()}
+    for scanner, row in rows:
+        counts = found.setdefault(scanner, Counter())
+        counts["leads"] += 1
+        counts["second_opinions_by_cert_severity"] += row["lead_id"] in by_cert and (
+            "not_real" in row or row["score"]["second_opinion"] is not None)
+        if "not_real" in row and row["score"]["second_opinion"] is None:
+            outcome = row["not_real"]["outcome"]
+            counts["second_opinions"] += 1
+            counts["second_opinions_changed"] += outcome == DISPUTED
+            counts["second_opinions_missing"] += outcome == MISSING
+    for counts in found.values():
+        counts["rated"] = counts.pop("issues", 0) - counts[UNSCORED]
+    return {scanner: dict(sorted(counts.items())) for scanner, counts in sorted(found.items())}
+
+
+def _said(entry: _Entry) -> dict[str, Any]:
+    """An answer beside the one that the row holds."""
+    return {**{key: entry.answer[key] for key in ("answer", "reason", "evidence", "answered_by")},
+            "origin": entry.origin, "batch_id": entry.batch_id, "fingerprint": entry.fingerprint}
+
+
+def _first_model(row: Mapping[str, Any]) -> str | None:
+    """Who answered the first question. A disputed row holds the second answer, which another model gives on purpose."""
+    doubt = row.get("not_real") or {}
+    return (doubt["other_answer"] if doubt.get("outcome") == DISPUTED else row).get("answered_by")
+
+
+def _unasked_row(lead: Lead) -> dict[str, Any]:
+    return {"lead_id": lead.observation_id, "state": FIRST_CHECK_RATED_BELOW, "path": lead.path,
+            "line": lead.start_line, "effective_severity": lead.effective_severity, "looks": 0, "source": "none",
+            "origin": "deterministic", "batch_id": None, "fingerprint": None, "answered_by": None, "answer": None,
+            "reason": None, "evidence": [], "gap": None}
+
+
+def _row(lead: Lead, first: _Entry, second: _Entry | None, settings: FirstCheckSettings, *, admitted: bool,
+         opinion: _Entry | None = None) -> dict[str, Any]:
+    """The lead's row by the answer to the first question; the entries may be those of a lead that says the same.
+
+    ``opinion`` is the second conversation about a lead that the first one called unreal. When it says something else,
+    the row goes by its answer.
+    """
+    last = unreal = second or first
+    outcome = None
+    if opinion is not None:
+        outcome = (MISSING if opinion.answer is None else CONFIRMED if opinion.answer["answer"] == ANSWER_NOT_REAL
+                   else DISPUTED)
+        last = opinion if outcome == DISPUTED else last
     source = "partial" if last.shortened and last.look.source == "full" else last.look.source
+    row = {**_unasked_row(lead), "state": FIRST_CHECK_UNCHECKED, "looks": 2 if second else 1, "source": source,
+           "origin": last.origin, "batch_id": last.batch_id, "fingerprint": last.fingerprint}
 
     def undecided(code: str, reason: str | None) -> None:
         if source == "none":
             row["state"], code = FIRST_CHECK_NO_SOURCE, GAP_NO_SOURCE
-        elif source == "full" and not settings.admit_undecided and last.lead.family != "dependency_advisory":
+        elif (source == "full" and not (admitted or settings.admit_undecided or outcome == DISPUTED)
+              and lead.family != "dependency_advisory"):
             row["state"], code = FIRST_CHECK_SET_ASIDE, f"{GAP_UNDECIDED}:not_admitted"
         else:
             row["state"] = FIRST_CHECK_UNDECIDED
         row["gap"] = {"code": code, "reason": reason}
 
-    row: dict[str, Any] = {"lead_id": last.lead.observation_id, "state": FIRST_CHECK_UNCHECKED,
-                           "effective_severity": last.lead.effective_severity, "looks": 2 if second else 1,
-                           "source": source, "origin": last.origin, "batch_id": last.batch_id,
-                           "fingerprint": last.fingerprint, "answered_by": None, "reason": None, "evidence": [],
-                           "gap": None}
     if second is not None:
-        row["first_look"] = {**{key: first.answer[key] for key in ("answer", "reason", "evidence", "answered_by")},
-                             "origin": first.origin, "batch_id": first.batch_id, "fingerprint": first.fingerprint}
+        row["first_look"] = _said(first)
     shortened = [entry.shortened for entry in (first, second) if entry is not None and entry.shortened]
     if shortened:
         row["shortened"] = shortened[-1]
     if last.answer is not None:
-        row.update({key: last.answer[key] for key in ("answered_by", "reason", "evidence")})
+        row.update({key: last.answer[key] for key in ("answer", "answered_by", "reason", "evidence")})
         if last.answer["answer"] in DECIDED:
             row["state"] = DECIDED[last.answer["answer"]]
             if row["state"] == FIRST_CHECK_HARMLESS and not settings.admit_true_but_harmless:
@@ -709,6 +1101,14 @@ def _row(first: _Entry, second: _Entry | None, settings: FirstCheckSettings) -> 
     else:
         row.update(looks=1, origin="deterministic")
         undecided(f"{GAP_UNDECIDED}:no_further_source", last.detail)
+    if outcome is not None and not admitted:
+        other = {CONFIRMED: opinion, DISPUTED: unreal}.get(outcome)
+        row["not_real"] = {"outcome": outcome, "other_answer": _said(other) if other is not None else None}
+        if outcome == MISSING:
+            row["state"] = FIRST_CHECK_UNCHECKED
+            row["gap"] = {"code": f"{GAP_FAILED}:{opinion.cause}",
+                          "reason": "it does not look real to one conversation, and the second one that this needs "
+                                    f"has no answer: {opinion.detail or opinion.cause}"}
     return row
 
 
@@ -717,12 +1117,13 @@ def _row(first: _Entry, second: _Entry | None, settings: FirstCheckSettings) -> 
 def check_accounting(document: Mapping[str, Any], in_scope: Iterable[str]) -> None:
     """Raise unless every in-scope lead has exactly one row and the counts add up to them.
 
-    A row that names another lead as the one that was asked must agree with that lead's own row.
+    A row that names another lead as the one that was asked must hold the answer of that lead's own row.
     """
     wanted = list(in_scope)
-    asked = {row["lead_id"]: row["state"] for row in document["leads"] if "same_as" not in row}
+    asked = {row["lead_id"]: (row.get("answer"), row.get("fingerprint"))
+             for row in document["leads"] if "same_as" not in row}
     astray = [row["lead_id"] for row in document["leads"]
-              if "same_as" in row and asked.get(row["same_as"]) != row["state"]]
+              if "same_as" in row and asked.get(row["same_as"]) != (row["answer"], row["fingerprint"])]
     rows = Counter(row["lead_id"] for row in document["leads"])
     states = Counter(row["state"] for row in document["leads"])
     counts = document["counts"]
@@ -741,31 +1142,60 @@ def check_reachable(causes: Mapping[str, int], *, checked: int, stopped: str | N
     """Raise when the model, and its replacement if one is set, is gone; ``causes`` counts the leads without an answer.
 
     It is gone when it stopped answering for good at any point of the check, or when more than half of the leads could
-    not be asked, and at least ``OUTAGE_LEADS`` leads are concerned. Rate limits, refusals and single failures are not
-    an outage. The answers given so far are stored, so a restart asks only for the rest.
+    not be asked, and at least ``OUTAGE_LEADS`` leads are concerned. Rate limits that pass, refusals and single failures
+    are not an outage. The answers given so far are stored, so a restart asks only for the rest.
     """
-    unreached = {cause: count for cause, count in sorted(causes.items()) if cause not in REACHED}
-    total = sum(unreached.values())
+    missing = {cause: count for cause, count in sorted(causes.items()) if unreached(cause, stopped)}
+    total = sum(missing.values())
     if total >= OUTAGE_LEADS and _gone(total, checked, stopped):
         names = " and then ".join(f"{profile.provider}/{profile.model}" for profile in profiles)
         raise LeadCheckOutageError(
             f"first check stopped: {names} could not be reached for {total} of {checked} leads "
-            f"({', '.join(f'{cause}: {count}' for cause, count in unreached.items())}). They would all go to the "
-            "full review. The answers so far are stored; restart the job when a model answers again.")
+            f"({', '.join(f'{cause}: {count}' for cause, count in missing.items())}). They would all stay "
+            "without a rating. The answers so far are stored; restart the job when a model answers again.")
+
+
+def check_usable(causes: Iterable[str | None] | Mapping[str | None, int], *, checked: int, stopped: str | None,
+                 limit: float, profiles: Sequence[Any], step: str = "first check", what: str = "leads",
+                 model: str = "models.first_check") -> None:
+    """Raise when more than ``limit`` of the ``checked`` issues have no usable answer after all tries.
+
+    ``causes`` are those of the issues without a rating, or how often each one occurs. Those in ``NOT_THE_MODELS`` don't
+    count: "undecided" is an answer, and a missing CVSS score, a spent budget or source that can't be read isn't the
+    model's. Leads that a model gone for good left open are ``check_reachable``'s.
+    """
+    missing = {cause: count for cause, count in Counter(causes).items()
+               if count and cause is not None and cause not in NOT_THE_MODELS
+               and not (stopped and (unreached(cause, stopped) or cause == NO_SECOND_OPINION))}
+    total = sum(missing.values())
+    if total >= UNUSABLE_LEADS and total > limit * checked:
+        names = ", ".join(f"{profile.provider}/{profile.model}" for profile in profiles)
+        raise UnusableAnswersError(
+            f"{step} stopped: {total} of {checked} {what} have no usable answer from {names} after all tries "
+            f"({', '.join(f'{cause}: {count}' for cause, count in sorted(missing.items()))}), more than the share of "
+            f"{limit:g} that first_check.max_unusable_share allows. They would all be held without a rating. The "
+            f"answers so far are stored, so a restart with the same model asks only about the open {what}. Restart as it "
+            f"is, raise the share to go on without them, or set another model in {model}, which is then asked about all "
+            f"{what}.")
 
 
 def first_check_gaps(document: Mapping[str, Any]) -> tuple[str, ...]:
-    """The step's gaps: leads without a decision by cause, and leads judged on shortened evidence.
+    """The step's gaps: leads without a decision by cause, leads that ``review.lead_gate`` holds because they have no
+    rating, and leads judged on shortened evidence.
 
-    An undecided or unchecked lead that goes to the full review is still a gap: its admission rests on no judgement.
+    An undecided or unchecked lead that goes to the full review is still a gap: nobody judged it here.
     """
     counts = document["counts"]
     checked = counts["in_scope_leads"] - counts[FIRST_CHECK_ADMITTED]
-    admitted = {row["gap"]["code"] for row in document["leads"]
-                if row.get("gap") and row["state"] in FIRST_CHECK_REASONS}
+    admitted = Counter(row["gap"]["code"] for row in document["leads"] if row.get("gap") and
+                       row["state"] in {*FIRST_CHECK_REASONS, FIRST_CHECK_RATED, FIRST_CHECK_UNRATED})
     gaps = [f"lead_first_check: {count} of {checked} checked leads have no decision ({code})"
-            f"{' and go to the full review' if code in admitted else ''}"
+            + (" and go to the full review" if admitted[code] == count else
+               f", {admitted[code]} of them go to the full review" if admitted[code] else "")
             for code, count in document["causes"].items()]
+    if counts[FIRST_CHECK_NOT_SCORED]:
+        gaps.append(f"lead_first_check: {counts[FIRST_CHECK_NOT_SCORED]} of {checked} checked leads have no valid rating after "
+                    "all tries and are held as not scored; they weren't vetted")
     if counts["shortened"]:
         gaps.append(f"lead_first_check: {counts['shortened']} of {checked} leads were judged on shortened evidence")
     return tuple(gaps)
@@ -783,7 +1213,9 @@ def first_check_states(document: Mapping[str, Any]) -> dict[str, str] | None:
 
 __all__ = [
     "ANSWERS", "CACHE_NAMESPACE", "FirstCheckAccountingError", "FirstCheckOutcome", "GUIDANCE_ROLE",
-    "LeadCheckOutageError", "LookSources", "MAX_OUTAGE", "RESULT_SCHEMA", "RULE", "TASK", "build_request",
-    "check_accounting", "check_reachable", "first_check_gaps", "first_check_states", "load_first_check_guidance",
+    "LeadCheckOutageError", "LookSources", "MAX_OUTAGE", "RESULT_SCHEMA", "RULE", "ReachabilityMissingError", "TASK",
+    "UnusableAnswersError", "VettingNotConfiguredError", "VettingStoppedError", "build_request",
+    "check_accounting", "check_reachable", "check_usable", "first_check_gaps", "first_check_states", "lead_score",
+    "load_first_check_guidance",
     "queue_key", "read_answers", "run_first_check", "statement_key",
 ]

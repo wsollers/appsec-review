@@ -15,6 +15,7 @@ from typing import Any
 
 import pytest
 
+from appsec_review.config.capacity import CapacitySettings
 from appsec_review.inference import ModelOutputError, ProviderError, _copilot_worker, copilot_sdk, infer, worker_scope
 from appsec_review.inference._copilot_worker import (
     DEFAULT_MAX_COPILOT_DAEMONS,
@@ -43,6 +44,7 @@ from appsec_review.observability.events import PipelineLog
 from appsec_review.review.capability import CellCapability
 from appsec_review.review.cells import TURN_SCHEMA, CellSpec, _load_receipt, cell_fingerprint, run_cell
 from appsec_review.review.models import CellStatus, Lane, Role
+from appsec_review.runtime import capacity
 from appsec_review.storage.shared import PublicationThreadPoolExecutor
 
 PLAN_SCHEMA = "appsec-review/target-analysis-proposal/2"
@@ -444,6 +446,56 @@ def test_reduced_concurrency_steps_pool_cap_down_to_three_and_honors_explicit_en
         monkeypatch.setenv(MAX_COPILOT_DAEMONS_ENV, bad_val)
         with pytest.raises(ExecutionContractError, match=MAX_COPILOT_DAEMONS_ENV):
             max_copilot_daemons()
+
+
+@pytest.mark.parametrize("already_idle", [True, False])
+def test_idle_daemons_end_while_memory_is_low_and_a_long_call_still_runs(
+    fake_copilot_runtime, monkeypatch: pytest.MonkeyPatch, already_idle: bool
+) -> None:
+    class Machine:
+        room = capacity.Room(64 * 1024 * capacity.MIB, 16.0)
+
+        def read(self) -> capacity.Room:
+            return self.room
+
+        def copilot_worker_bytes(self) -> int:
+            return 200 * capacity.MIB
+
+    monkeypatch.setattr(capacity, "_POLL_SECONDS", 0.01)
+    all_running, long_call = threading.Barrier(6), threading.Event()
+    short_calls = threading.Event()
+
+    def reply(call: int, _model: str, _reasoning: str, _prompt: str) -> str:
+        if call <= 6:
+            all_running.wait(timeout=5)
+            assert (long_call if call == 1 else short_calls).wait(timeout=5)
+        return json.dumps(PLAN_VALUE)
+
+    fake_copilot_runtime.reply_fn = reply
+    machine = Machine()
+    with capacity.active(CapacitySettings(start_model_calls=6), machine=machine, shared=None), \
+            ThreadPoolExecutor(max_workers=7) as pool:
+        calls = [pool.submit(infer, _plan_req(), timeout_seconds=10) for _ in range(6)]
+        deadline = time.monotonic() + 5
+        while fake_copilot_runtime.sends < 6 and time.monotonic() < deadline:
+            time.sleep(0.005)
+        assert fake_copilot_runtime.live == 6
+        if already_idle:
+            short_calls.set()
+            while sum(call.done() for call in calls) < 5 and time.monotonic() < deadline:
+                time.sleep(0.005)
+            assert copilot_worker_pool_stats()["idle"] == 5
+            machine.room = capacity.Room(-1, 16.0)
+            calls.append(pool.submit(infer, _plan_req(), timeout_seconds=10))
+        else:
+            machine.room = capacity.Room(-1, 16.0)
+            short_calls.set()
+        while fake_copilot_runtime.live > 1 and time.monotonic() < deadline:
+            time.sleep(0.005)
+        live = fake_copilot_runtime.live
+        long_call.set()
+        assert all(call.result(timeout=10) for call in calls)
+    assert live == 1
 
 
 def test_pool_idle_ttl_reaping_broken_client_eviction_compatibility_signature_and_ast_contract(

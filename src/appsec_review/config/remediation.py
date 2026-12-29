@@ -55,7 +55,6 @@ class RemediationModel:
 _REMEDIATION_REQUIRED_BOUNDS = {
     "max_candidates", "max_packages", "max_source_bytes", "max_patch_files",
     "max_patch_bytes", "max_file_bytes", "max_edits", "max_workspace_files",
-    "max_workspace_bytes",
 }
 _REMEDIATION_BOUND_LIMITS: dict[str, tuple[int, int, int]] = {
     "max_candidates": (256, 1, 100_000),
@@ -69,7 +68,6 @@ _REMEDIATION_BOUND_LIMITS: dict[str, tuple[int, int, int]] = {
     "max_list_items": (32, 1, 256),
     "max_text_chars": (16_000, 64, 16_000),
     "max_workspace_files": (100_000, 1, 1_000_000),
-    "max_workspace_bytes": (2**30, 1, 2**40),
     "min_requests_per_turn": (1, 1, 100),
     "max_requests_per_turn": (8, 1, 100),
     "max_window_lines": (240, 1, 2000),
@@ -90,7 +88,6 @@ class RemediationBounds:
     max_list_items: int = 32
     max_text_chars: int = 16_000
     max_workspace_files: int = 100_000
-    max_workspace_bytes: int = 2**30
     min_requests_per_turn: int = 1
     max_requests_per_turn: int = 8
     max_window_lines: int = 240
@@ -104,6 +101,13 @@ class RemediationBounds:
         if self.min_requests_per_turn > self.max_requests_per_turn:
             raise ValueError("min_requests_per_turn cannot exceed max_requests_per_turn")
 
+    def admits(self, index: int) -> bool:
+        return self.max_candidates == ALL or index < self.max_candidates
+
+    def admitted(self, total: int) -> int:
+        """How many of ``total`` confirmed findings are worked on."""
+        return limit_count(self.max_candidates, total)
+
     @classmethod
     def from_mapping(cls, value: Mapping[str, Any]) -> RemediationBounds:
         allowed = set(_REMEDIATION_BOUND_LIMITS)
@@ -112,19 +116,11 @@ class RemediationBounds:
                              f"and only {sorted(allowed)}")
         parsed: dict[str, Any] = {}
         for key, (default, low, high) in _REMEDIATION_BOUND_LIMITS.items():
-            if key not in value:
-                parsed[key] = default
-            elif key == "max_candidates":
-                parsed[key] = parse_count_limit(value[key], key, low, high)
-            else:
-                parsed[key] = integer(value[key], key, high, low=low)
+            check = parse_count_limit if key == "max_candidates" else integer
+            parsed[key] = check(value[key], key, high=high, low=low) if key in value else default
         if parsed["max_candidates"] != ALL and parsed["max_candidates"] > parsed["max_packages"]:
             raise ValueError("max_candidates cannot exceed max_packages")
         return cls(**parsed)
-
-    def admitted(self, total: int) -> int:
-        """How many of ``total`` confirmed findings are worked on."""
-        return limit_count(self.max_candidates, total)
 
 
 @dataclass(frozen=True, slots=True)

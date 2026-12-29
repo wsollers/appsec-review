@@ -5,6 +5,8 @@ from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 from appsec_review.jobs.bound_artifacts import read_bound_json
 from appsec_review.jobs.job_poc_generation import buildcheck, buildctx, job
 from appsec_review.jobs.job_poc_generation.candidates import parse_candidates
@@ -14,7 +16,7 @@ from appsec_review.jobs.job_poc_generation.source import (
     check_answer,
     normalize_includes,
 )
-from appsec_review.jobs.job_poc_generation.statuses import POLICY_DENIED
+from appsec_review.jobs.job_poc_generation.statuses import ARTIFACT_GENERATED, COMPILE_VERIFIED, POLICY_DENIED
 from tests.fixtures.poc_generation import relay
 from tests.poc_support import (
     FakeExecutor,
@@ -218,3 +220,53 @@ def test_validate_candidate_accepts_workspace_relative_declaration_include_and_p
     )
     assert denied["policy_verdict"] == "denied"
     assert denied["terminal"]["status"] == POLICY_DENIED
+
+
+def _compile(tmp_path: Path, builds: buildctx.AcceptedBuilds):
+    """Compile one accepted answer with the sandbox switched on; returns the outcome, its record and its unit."""
+    ctx = _job_context(tmp_path)
+    unit = SimpleNamespace(job=ctx, unit_root=ctx.attempt_root / "unit")
+    unit.unit_root.mkdir(parents=True)
+    services = job.Services(
+        infer=None, executor_factory=lambda *_: FakeExecutor(ast=ast_document("good")), builds_factory=None,
+        core_factory=None, view_factory=None, sink_resolver=job.review_inputs.sink_of, repository_root=ROOT)
+    validated = {"source": job._write_json(unit, "source.json", {"text": "void poc() {}\n"}),
+                 "answer": relay.answer()["result"]}
+    outcome = job._compile_candidate(
+        unit, replace(SETTINGS, execute_in_sandbox=True), services, builds, {}, "claim-1",
+        {"sink": {"path": "src/packet.cpp", "name": relay.SINK, "line": 8}}, validated)
+    return outcome, read_bound_json(ctx.run_root, outcome["record"]), unit
+
+
+def test_a_compile_result_is_kept_when_the_sandbox_copy_does_not_fit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    build = _build_unit(tmp_path / "accepted")
+
+    def compiled_and_disk_full(*_args, **_kwargs):
+        monkeypatch.setattr(buildctx.shutil, "disk_usage", lambda _path: SimpleNamespace(free=1))
+        return SimpleNamespace(status=COMPILE_VERIFIED, reason="compiled", record={"status": COMPILE_VERIFIED})
+
+    monkeypatch.setattr(buildcheck, "check_build", compiled_and_disk_full)
+    outcome, record, unit = _compile(tmp_path, _accepted_builds(build))
+
+    assert outcome["terminal"]["status"] == record["status"] == COMPILE_VERIFIED
+    sandboxed = read_bound_json(unit.job.run_root, outcome["sandbox"])
+    assert sandboxed["status"] == "unavailable"
+    assert "not enough free disk space: the accepted workspace has" in sandboxed["reason"]
+
+
+def test_a_copy_that_broke_off_does_not_stay_on_the_disk(tmp_path: Path) -> None:
+    builds = _accepted_builds(_build_unit(tmp_path / "accepted"))
+
+    def breaks_off(_unit, destination: Path, **_kwargs):
+        destination.mkdir(parents=True)
+        (destination / "half.cpp").write_text("int")
+        raise OSError("no space left on device")
+
+    builds.materialize = breaks_off  # type: ignore[method-assign]
+    outcome, record, unit = _compile(tmp_path, builds)
+
+    assert outcome["terminal"]["status"] == ARTIFACT_GENERATED
+    assert record["gaps"] == ["no space left on device"]
+    assert not list(unit.unit_root.rglob("half.cpp"))

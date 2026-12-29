@@ -586,7 +586,6 @@ def test_oversized_owasp_control_lead_assembles_and_views_within_byte_caps(tmp_p
         exploration_enabled=True,
         exploration_reserve=20,
         hunt_max_units=20,
-        hunt_menu_partition_size=1,
     )
     assembly = assemble_packages(scope, settings=settings, collection=augmented)
 
@@ -609,7 +608,7 @@ def test_oversized_owasp_control_lead_assembles_and_views_within_byte_caps(tmp_p
         assert len(raw_view) <= ViewLimits().max_bytes
         assert "view_over_budget" not in view.document["omitted"]
 
-    lead_doc = lead_pkgs[0].document()
+    lead_doc = lead_pkgs[0].resolved()
     assert src_id in lead_doc["retrieval"]["entity_ids"]
     lead_view = build_view(lead_doc, core, ViewLimits())
     assert any(row["role"] == "cited_source" and row["path"] == src_path for row in lead_view.document["source"])
@@ -619,7 +618,7 @@ def test_oversized_owasp_control_lead_assembles_and_views_within_byte_caps(tmp_p
     tight_assembly = assemble_packages(scope, settings=tight_settings, collection=augmented)
     tight_lead_pkg = next(p for p in tight_assembly.packages if p.kind == "finding_lead" and owasp_obs_id in p.lead_ids)
     assert len(tight_lead_pkg.body) <= 14_000
-    tight_view = build_view(tight_lead_pkg.document(), core, ViewLimits(max_bytes=9_000))
+    tight_view = build_view(tight_lead_pkg.resolved(), core, ViewLimits(max_bytes=9_000))
     assert len(json.dumps(tight_view.document, sort_keys=True, ensure_ascii=False).encode("utf-8")) <= 9_000
     assert "view_over_budget" not in tight_view.document["omitted"]
     assert tight_view.document["omitted"].get("control_assessment", 0) >= 1
@@ -752,7 +751,6 @@ def test_owasp_lead_scope_gaps_and_package_gap_compaction_stay_within_budget(tmp
         exploration_enabled=True,
         exploration_reserve=20,
         hunt_max_units=20,
-        hunt_menu_partition_size=1,
     )
     assembly = assemble_packages(scope, settings=settings, collection=augmented)
     lead_pkgs = [p for p in assembly.packages if p.kind == "finding_lead" and owasp_obs_id in p.lead_ids]
@@ -769,8 +767,9 @@ def test_owasp_lead_scope_gaps_and_package_gap_compaction_stay_within_budget(tmp
         assert len(json.dumps(view.document, sort_keys=True, ensure_ascii=False).encode("utf-8")) <= ViewLimits().max_bytes
         assert "view_over_budget" not in view.document["omitted"]
 
-    lead_doc = lead_pkgs[0].document()
-    assert any(g["producer"] == "package_assembly" and g["state"] == "truncated" for g in lead_doc["coverage_gaps"])
+    # No gap is lost: those the lead package's body has no room for are in the document it references.
+    assert {gap.gap_id for gap in uncompacted_83kb_gaps} <= {g["gap_id"] for g in lead_pkgs[0].resolved()["coverage_gaps"]}
+    assert not any(g["producer"] == "package_assembly" for g in lead_pkgs[0].resolved()["coverage_gaps"])
 
     assert compact_coverage_gaps(uncompacted_83kb_gaps, f"lead/{owasp_obs_id}", 0) == list(uncompacted_83kb_gaps)
     assert len(compact_coverage_gaps(uncompacted_83kb_gaps, f"lead/{owasp_obs_id}", 1)) == 33

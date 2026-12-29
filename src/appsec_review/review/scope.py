@@ -9,14 +9,14 @@ is a coverage gap, never evidence that a target is clean.
 """
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 import json
 from pathlib import Path
 from typing import Any
 
 from appsec_review.indexing.store import ShardSet, shard_key, shard_summary
-from appsec_review.jobs.component_roots import Component, longest_root, owners_or_folder, root_of, under
+from appsec_review.jobs.component_roots import Component, owners_or_folder, root_of, under
 from appsec_review.retrieval.core import RetrievalGap, resolve_accepted_manifest
 from appsec_review.retrieval.index import IndexSelection, load_verified_manifest
 from appsec_review.review.dispositions import DISPOSITIONS, DISPOSITION_RULE, FIRST_PARTY, SourceDispositions
@@ -194,6 +194,39 @@ class SourceFile:
     disposition: str = FIRST_PARTY
 
 
+def _by_root(items: Iterable[Any]) -> dict[str, Any]:
+    """The item of each root, by identity the first if several share one."""
+    found: dict[str, Any] = {}
+    for item in items:
+        if item.root not in found or item.identity < found[item.root].identity:
+            found[item.root] = item
+    return found
+
+
+def _by_path(sources: Iterable[SourceFile]) -> dict[str, SourceFile]:
+    """The first entry of each path."""
+    found: dict[str, SourceFile] = {}
+    for item in sources:
+        found.setdefault(item.path, item)
+    return found
+
+
+def _roots_of(path: str) -> Iterator[str]:
+    """Every root that ``under`` accepts for the path, the longest first."""
+    yield path
+    end = path.rfind("/")
+    while end >= 0:
+        if path[:end] != ".":
+            yield path[:end]
+        end = path.rfind("/", 0, end)
+    if path != ".":
+        yield "."
+
+
+def _longest(path: str | None, by_root: Mapping[str, Any]) -> Any | None:
+    """What ``component_roots.longest_root`` finds, without going through all items for each path."""
+    return None if path is None else next((by_root[root] for root in _roots_of(path) if root in by_root), None)
+
 @dataclass(frozen=True, slots=True)
 class AcceptedScope:
     """The verified accepted inputs of one review run and their evidence map."""
@@ -220,6 +253,8 @@ class AcceptedScope:
     # Accepted component owners of a path, most exposed first, as security tagging decided them with the
     # project source lists. ``None``: the review has no such decision and the folder alone names the owner.
     file_owners: Callable[[str], tuple[Component, ...]] | None = field(default=None, repr=False, compare=False)
+    # Lookups by path, built on first use: a review asks for the place of every lead and file many times.
+    _places: dict[str, Mapping[str, Any]] = field(default_factory=dict, init=False, repr=False, compare=False)
 
     @property
     def view_identity(self) -> str:
@@ -244,13 +279,19 @@ class AcceptedScope:
     def select(self, predicate: Callable[[Mapping[str, Any]], bool]) -> tuple[Mapping[str, Any], ...]:
         return tuple(shard for shard in self.shards if predicate(shard))
 
+    def _place(self, name: str, build: Callable[[], Mapping[str, Any]]) -> Mapping[str, Any]:
+        found = self._places.get(name)
+        if found is None:
+            found = self._places[name] = build()
+        return found
+
     def folder_component_for(self, path: str | None) -> Component | None:
-        return longest_root(path, self.components, lambda item: item.root)
+        return _longest(path, self._place("components", lambda: _by_root(self.components)))
 
     def components_for(self, path: str | None) -> tuple[Component, ...]:
         """Every component that owns ``path``, most exposed first; the folder's component when nothing else does."""
-        return owners_or_folder(path, self.components, self.file_owners)
-
+        folder = self.folder_component_for(path)
+        return owners_or_folder(path, () if folder is None else (folder,), self.file_owners)
     def component_for(self, path: str | None) -> Component | None:
         """The one component a unit or package for ``path`` is filed under: the first of ``components_for``."""
         return next(iter(self.components_for(path)), None)
@@ -281,15 +322,15 @@ class AcceptedScope:
             :MAX_SHARED_OWNERS]
 
     def build_unit_for(self, path: str | None) -> BuildUnit | None:
-        return longest_root(path, self.build_units, lambda item: item.root)
+        return _longest(path, _by_root(self.build_units))
+
+    def build_unit_ids_for(self, path: str | None) -> frozenset[str]:
+        """Every build unit whose root contains the path; two build units can share one root (``.``)."""
+        return frozenset() if path is None else frozenset(
+            item.build_unit_id for item in self.build_units if under(path, item.root))
 
     def source_for(self, path: str | None) -> SourceFile | None:
-        if path is None:
-            return None
-        for item in self.source_files:
-            if item.path == path:
-                return item
-        return None
+        return self._place("sources", lambda: _by_path(self.source_files)).get(path)
 
     def disposition_for(self, path: str | None) -> str:
         """Disposition of a target-relative path: the catalog's source file, else the configured globs."""

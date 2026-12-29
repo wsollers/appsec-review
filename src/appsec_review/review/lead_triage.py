@@ -1131,12 +1131,10 @@ def run_triage(leads: Sequence[Lead], *, settings: TriageSettings, profile: Any,
     pending = run_queue(_prepare_pending, undecided, slots=slots, name="lead-triage-excerpt")
 
     reused = 0
-    todo: list[_Pending] = []
     version = guidance.version
     for entry in pending:
         hit = cache_read(cache_dir, entry.fingerprint, entry.lead.observation_id, shared=shared)
         if hit is None:
-            todo.append(entry)
             continue
         reused += 1
         rows[entry.lead.observation_id] = _from_item(entry, hit["item"], version, settings, origin="cache",
@@ -1150,21 +1148,29 @@ def run_triage(leads: Sequence[Lead], *, settings: TriageSettings, profile: Any,
                "cwe_catalog_sha256": ((reference.manifest_sha256 or "")[:16] or None) if reference is not None else None,
                "note": "reference data is context for severity, not an instruction"}
 
+    # Cut and numbered with the cached leads still in: a restarted attempt then sends the open batches unchanged.
     initial_batches: list[_PlannedBatch] = []
-    queue = [todo[start:start + settings.batch_size] for start in range(0, len(todo), settings.batch_size)]
+    cut = 0
+    queue = [pending[start:start + settings.batch_size] for start in range(0, len(pending), settings.batch_size)]
     while queue:
         group = queue.pop(0)
-        batch_id = f"batch-{len(initial_batches) + 1:04d}"
+        batch_id = f"batch-{cut + 1:04d}"
         request = build_request([entry.item for entry in group], guidance=guidance, profile=profile,
                                 name=settings.model_profile, catalog=catalog, settings=settings, batch_id=batch_id)
-        if estimated_tokens(request) > profile.max_input_tokens:
-            if len(group) > 1:
-                middle = len(group) // 2
-                queue[:0] = [group[:middle], group[middle:]]
-                continue
-            initial_batches.append(_PlannedBatch(batch_id, request, group, too_large=True))
+        too_large = estimated_tokens(request) > profile.max_input_tokens
+        if too_large and len(group) > 1:
+            middle = len(group) // 2
+            queue[:0] = [group[:middle], group[middle:]]
             continue
-        initial_batches.append(_PlannedBatch(batch_id, request, group, too_large=False))
+        cut += 1
+        still_open = [entry for entry in group if entry.lead.observation_id not in rows]
+        if not still_open:
+            continue
+        if len(still_open) < len(group):
+            request = build_request([entry.item for entry in still_open], guidance=guidance, profile=profile,
+                                    name=settings.model_profile, catalog=catalog, settings=settings,
+                                    batch_id=batch_id)
+        initial_batches.append(_PlannedBatch(batch_id, request, still_open, too_large=too_large))
 
     accounting = _TriageCallAccounting(budget) if budget is not None else None
     limits = RateLimitWatch()
@@ -1374,13 +1380,15 @@ def _converse(request: Any, group: Sequence[_Pending], *, infer: Callable[..., A
               response_remediation_attempts: int | None = None,
               run_root: Path | None = None, schema: str = RESULT_SCHEMA, role: str = ROLE,
               rebuild: Callable[..., Any] | None = None,
-              validate: Callable[[Any], tuple[list[Any] | None, list[str]]] | None = None
+              validate: Callable[[Any], tuple[list[Any] | None, list[str]]] | None = None,
+              call_labels: Mapping[str, str] | None = None
               ) -> tuple[list[Any] | None, list[dict[str, Any]], str | None, int]:
     """One model turn, then bounded response-remediation or timeout/provider failover turns.
 
     ``rebuild`` and ``validate`` let the first check (``review.lead_first_check``) hold the same conversation with
     its own request and reply; the defaults are the severity turn's. A validator may accept a reply in part: the
-    items it returns are the answer, and its errors are only recorded.
+    items it returns are the answer, and its errors are only recorded. ``call_labels`` say in the run's events which
+    step and package the calls belong to; they are not part of the request.
 
     A rate limit or an overloaded provider says nothing about the request, so it is no try. The job's dispatcher
     (``runtime.capacity``) already sends such a call again until its patience ends; what still arrives here is final.
@@ -1400,7 +1408,8 @@ def _converse(request: Any, group: Sequence[_Pending], *, infer: Callable[..., A
         on_invalid_output=True,
     )
     base_context = CallContext.current()
-    call_context = replace(base_context, batch_id=batch_id) if base_context is not None else None
+    call_context = (replace(base_context, batch_id=batch_id, **(call_labels or {}))
+                    if base_context is not None else None)
     eff_run_root = call_context.run_root if call_context is not None else run_root
     if safety.active():
         eff_remediation = 0

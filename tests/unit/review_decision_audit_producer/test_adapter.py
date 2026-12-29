@@ -5,9 +5,11 @@ import json
 
 import pytest
 
+from appsec_review.jobs.job_inference_security_review import audit
+from appsec_review.review.decision_audit.projection import project
 from appsec_review.review.decision_audit.publication import AuditUnavailable
 from appsec_review.review.identity import sha256_hex
-from appsec_review.review.ledger import LedgerWriter, canonical_key
+from appsec_review.review.ledger import LedgerEvents, LedgerWriter, canonical_key
 from appsec_review.review.models import CellStatus, IntegrityError
 from appsec_review.storage import canonical_json
 
@@ -67,6 +69,21 @@ def test_adapter_accepted_source_boundaries(tmp_path, kind):
         f.refs = replace(f.refs, ledger={**f.refs.ledger, "sha256": hashlib.sha256(data).hexdigest()})
     with pytest.raises(error):
         f.publish()
+
+
+def test_the_projection_gets_receipts_and_ledger_events_that_stay_in_their_files(tmp_path, monkeypatch):
+    f = fixture(tmp_path)
+    seen = []
+    monkeypatch.setattr(audit, "project", lambda inputs, **options: seen.append(inputs) or project(inputs, **options))
+    f.publish()
+    receipts, events = seen[0].receipts, seen[0].projection.attack_chains._events
+    assert receipts[RED].value["cell_id"] == RED and receipts[RED] is not receipts[RED]
+    assert isinstance(events, LedgerEvents)
+    path = f.root / f.refs.ledger["path"]
+    assert [canonical_json(event) for event in events] == path.read_bytes().splitlines(keepends=True)
+    path.write_bytes(path.read_bytes().replace(RED.encode(), RED[::-1].encode()))
+    with pytest.raises(IntegrityError):
+        list(events)
 
 
 @pytest.mark.parametrize("kind", ["manifest", "package-identity", "package-conflict"])

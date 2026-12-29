@@ -47,6 +47,7 @@ from appsec_review.storage.atomic import timed_fsync
 from appsec_review.storage.shared import PublicationThreadPoolExecutor
 
 MAILDIR_TICKET_SCHEMA = "appsec-review/streaming-stage-ticket/1"
+MAX_TICKET_PRIORITY = 99        # two digits in the ticket file name
 REANALYSIS_TICKET_SCHEMA = "appsec-review/reanalysis-ticket/1"
 
 _STAGE_NAME_RE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
@@ -60,6 +61,8 @@ _ROLE_TOKENS: tuple[str, ...] = tuple(
     sorted({role.value for role in Role}, key=lambda s: (-len(s), s))
 )
 _SUPERVISE_SECONDS = 0.5
+Pool = Literal["analysis", "judging", "gate"]
+Kind = Literal["discovery", "reanalysis", "gate", "verify_refute", "judge_settle"]
 _JSON_OPTS: dict[str, Any] = {"sort_keys": True, "separators": (",", ":"), "ensure_ascii": False}
 
 
@@ -159,8 +162,8 @@ class AtomicMaildirSpool:
         ticket_key: str | None = None,
     ) -> SpoolTicketRef:
         """Write a private temp ticket and atomically ``os.replace`` into ``<stage>_inbox/``."""
-        if type(priority) is not int or not 0 <= priority <= 99:
-            raise ValueError("ticket priority must be an integer in [0, 99]")
+        if type(priority) is not int or not 0 <= priority <= MAX_TICKET_PRIORITY:
+            raise ValueError(f"ticket priority must be an integer in [0, {MAX_TICKET_PRIORITY}]")
         inbox_dir, _, _ = self._ensure_stage(stage)
         seq = next(self._seq)
         uid = uuid4().hex
@@ -570,8 +573,8 @@ class StageTransitionEvent:
 
 @dataclass(frozen=True, slots=True)
 class _StageWorkEnvelope:
-    pool: Literal["analysis", "judging"]
-    kind: Literal["discovery", "reanalysis", "verify_refute", "judge_settle"]
+    pool: Pool
+    kind: Kind
     priority: int
     seq: int
     payload: Any
@@ -632,17 +635,29 @@ class PipelineHandle:
             spool_payload=spool_payload,
         )
 
+    @property
+    def has_gate(self) -> bool:
+        return self._pipeline.has_gate
+
+    def submit_gate(self, payload: Any) -> None:
+        """Checks that mostly wait for each other: their threads take no place from the analysis pool."""
+        if not self.has_gate:
+            raise RuntimeError("submit_gate needs slots and on_gate")
+        self._pipeline._enqueue(pool="gate", kind="gate", priority=0, payload=payload, bounce_index=0)
+
     def submit_verify_refute(
         self,
         payload: Any,
         *,
         bounce_index: int = 0,
+        batch: int = 0,
         spool_payload: Mapping[str, Any] | None = None,
     ) -> None:
+        """``batch`` 0 goes first; later batches of a package follow the first batch of every package."""
         self._pipeline._enqueue(
             pool="judging",
             kind="verify_refute",
-            priority=1,
+            priority=min(MAX_TICKET_PRIORITY, 1 + batch),
             payload=payload,
             bounce_index=bounce_index,
             spool_payload=spool_payload,
@@ -675,7 +690,7 @@ class CooperatingStagePipeline:
     With ``slots`` the pools have no fixed size: before each unit starts, ``slots(live, waiting)``
     says how many may run. While no cold work is queued and a thread is allowed,
     ``more_discovery()`` is asked for another item; ``None`` means nothing to add right now, and
-    ends the run once no unit is left.
+    ends the run once no unit is left. ``on_gate`` then runs in a third pool of the same kind.
     """
 
     def __init__(
@@ -689,6 +704,7 @@ class CooperatingStagePipeline:
         on_verify_refute: Callable[[Any, PipelineHandle], None],
         on_reanalysis: Callable[[Any, PipelineHandle], None] | None = None,
         on_judge_settle: Callable[[Any, PipelineHandle], None] | None = None,
+        on_gate: Callable[[Any, PipelineHandle], None] | None = None,
         spool: AtomicMaildirSpool | None = None,
         name_prefix: str = "coop",
     ) -> None:
@@ -711,12 +727,14 @@ class CooperatingStagePipeline:
         self._on_reanalysis = on_reanalysis
         self._on_verify_refute = on_verify_refute
         self._on_judge_settle = on_judge_settle
+        self._on_gate = on_gate
         self.spool = spool
         self.name_prefix = name_prefix
 
         self._cond = threading.Condition(threading.Lock())
         self._analysis_heap: list[tuple[int, int, _StageWorkEnvelope]] = []
         self._judging_heap: list[tuple[int, int, _StageWorkEnvelope]] = []
+        self._gate_heap: list[tuple[int, int, _StageWorkEnvelope]] = []
         self._seq = itertools.count(1)
         self._pending_units = 0
         self._closed = False
@@ -729,6 +747,13 @@ class CooperatingStagePipeline:
     @property
     def aborted(self) -> bool:
         return self._error is not None
+
+    @property
+    def has_gate(self) -> bool:
+        return self._slots is not None and self._on_gate is not None
+
+    def _heap(self, pool: Pool) -> list[tuple[int, int, _StageWorkEnvelope]]:
+        return {"analysis": self._analysis_heap, "judging": self._judging_heap, "gate": self._gate_heap}[pool]
 
     def record_transition(
         self,
@@ -762,8 +787,8 @@ class CooperatingStagePipeline:
     def _enqueue(
         self,
         *,
-        pool: Literal["analysis", "judging"],
-        kind: Literal["discovery", "reanalysis", "verify_refute", "judge_settle"],
+        pool: Pool,
+        kind: Kind,
         priority: int,
         payload: Any,
         bounce_index: int,
@@ -788,8 +813,7 @@ class CooperatingStagePipeline:
             if self._error is not None:
                 return
             self._pending_units += 1
-            target_heap = self._analysis_heap if pool == "analysis" else self._judging_heap
-            heapq.heappush(target_heap, (priority, seq, env))
+            heapq.heappush(self._heap(pool), (priority, seq, env))
             self._cond.notify_all()
         executor = self._executors.get(pool)
         if executor is not None:
@@ -799,9 +823,9 @@ class CooperatingStagePipeline:
             except RuntimeError as error:
                 self._fail(error)
 
-    def _pop_next(self, pool: Literal["analysis", "judging"]) -> _StageWorkEnvelope | None:
+    def _pop_next(self, pool: Pool) -> _StageWorkEnvelope | None:
         with self._cond:
-            target_heap = self._analysis_heap if pool == "analysis" else self._judging_heap
+            target_heap = self._heap(pool)
             while not target_heap and not self._closed and self._error is None:
                 if self._pending_units == 0:
                     self._closed = True
@@ -830,7 +854,7 @@ class CooperatingStagePipeline:
                 self._closed = True
             self._cond.notify_all()
 
-    def _worker_loop(self, pool: Literal["analysis", "judging"], worker_idx: int) -> None:
+    def _worker_loop(self, pool: Pool, worker_idx: int) -> None:
         handle = PipelineHandle(self)
         wid = f"{pool}-{worker_idx}-{uuid4().hex[:8]}"
         while True:
@@ -851,6 +875,8 @@ class CooperatingStagePipeline:
                 if self._on_reanalysis is None:
                     raise RuntimeError("reanalysis ticket dispatched without on_reanalysis handler")
                 self._on_reanalysis(env.payload, handle)
+            elif env.kind == "gate":
+                self._on_gate(env.payload, handle)
             elif env.kind == "verify_refute":
                 self._on_verify_refute(env.payload, handle)
             elif env.kind == "judge_settle":
@@ -879,9 +905,9 @@ class CooperatingStagePipeline:
         elif (error := future.exception()) is not None:
             self._fail(error)
 
-    def _run_most_urgent(self, pool: Literal["analysis", "judging"]) -> None:
+    def _run_most_urgent(self, pool: Pool) -> None:
         with self._cond:
-            heap = self._analysis_heap if pool == "analysis" else self._judging_heap
+            heap = self._heap(pool)
             if self._error is not None or not heap:
                 return
             _, _, env = heapq.heappop(heap)
@@ -937,8 +963,9 @@ class CooperatingStagePipeline:
         with (
             CapacityExecutor(self._slots, thread_name_prefix=f"{self.name_prefix}-analysis") as analysis,
             CapacityExecutor(self._slots, thread_name_prefix=f"{self.name_prefix}-judging") as judging,
+            CapacityExecutor(self._slots, thread_name_prefix=f"{self.name_prefix}-gate") as gate,
         ):
-            self._executors = {"analysis": analysis, "judging": judging}
+            self._executors = {"analysis": analysis, "judging": judging, "gate": gate}
             try:
                 for item in seeded:
                     self._add_discovery(item, spool_serializer)
