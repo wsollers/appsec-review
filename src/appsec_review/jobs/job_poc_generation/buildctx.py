@@ -20,6 +20,7 @@ import json
 from pathlib import Path, PurePosixPath
 import re
 import shutil
+import threading
 from typing import Any
 
 from appsec_review.container_runtime.project_images import derived_base_image_id
@@ -262,18 +263,21 @@ class AcceptedBuilds:
         self._loader = loader
         self.file_limit = file_limit
         self._accepted: Mapping[str, Any] | None = None
+        self._loading = threading.Lock()
         self._rows: dict[str, list[Mapping[str, Any]]] = {}
 
     @property
     def accepted(self) -> Mapping[str, Any]:
-        if self._accepted is None:
-            try:
-                self._accepted = self._loader(self.run_root)
-            except ValueError as exc:
-                if "handoff is required" in str(exc):
-                    raise MissingBuild("the run has no accepted language build") from exc
-                raise IntegrityError(f"the accepted language build cannot be verified: {exc}") from exc
-        return self._accepted
+        # Workers share this lookup and ask first at the same time. A large build's handoff takes hundreds of MB to read.
+        with self._loading:
+            if self._accepted is None:
+                try:
+                    self._accepted = self._loader(self.run_root)
+                except ValueError as exc:
+                    if "handoff is required" in str(exc):
+                        raise MissingBuild("the run has no accepted language build") from exc
+                    raise IntegrityError(f"the accepted language build cannot be verified: {exc}") from exc
+            return self._accepted
 
     @property
     def handoff_sha256(self) -> str | None:

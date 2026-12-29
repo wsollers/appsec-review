@@ -1,12 +1,15 @@
 """Code-level unit tests for brief, inputs, package, ast_reduce, buildcheck, buildctx, and writer edges."""
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from dataclasses import replace
 import hashlib
 import json
 from pathlib import Path
 import shutil
+import threading
+import time
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
@@ -491,6 +494,27 @@ def test_buildcheck_and_buildctx_error_and_edge_branches(tmp_path: Path) -> None
     empty_rt = FakeExecutor(runtime="")
     out_rt = buildcheck.check_build(empty_rt, acc, unit, scratch, cfg, claim_id="claim-" + "0" * 64)
     assert out_rt.status == ARTIFACT_GENERATED
+
+
+def test_workers_that_ask_for_the_accepted_build_at_once_load_it_once(tmp_path: Path) -> None:
+    together, loads = threading.Barrier(4), []
+
+    def load(_root: Path) -> dict[str, Any]:
+        loads.append(threading.get_ident())
+        time.sleep(0.2)
+        return {"receipts": [], "language_build_handoff_sha256": "a" * 64}
+
+    builds_ = buildctx.AcceptedBuilds(tmp_path, loader=load)
+
+    def ask(_worker: int) -> Any:
+        together.wait(5)
+        return builds_.accepted
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        answers = list(pool.map(ask, range(4)))
+
+    assert len(loads) == 1
+    assert all(answer is answers[0] for answer in answers)
 
 
 def test_writer_answer_request_preserves_window_lines_and_declaration_rows_without_byte_truncation(tmp_path: Path) -> None:
