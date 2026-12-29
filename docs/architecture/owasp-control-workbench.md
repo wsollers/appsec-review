@@ -746,11 +746,15 @@ a lead with its own file, line, rationale, evidence, score and `untrusted_input`
 - Two controls that fail on one function are two leads, each with the other in `linked`.
 - A failure that names no function stays one lead per row. So does a row from an index that was written before
   this rule.
-- The lead's identity comes from the snapshot, control, place, function and question. It does not change with the
-  attempt, batch, component or wording.
+- The lead's identity comes from the snapshot, control, place, function and question. The place includes the columns
+  of the site, or its text where it has no columns, so two calls on one line are two leads. The identity does not
+  change with the attempt, batch, component or wording.
 - Nothing is dropped without a count. The product's `failed_answers` is the sum of `failure_leads`,
   `failed_answers_merged`, `failures_without_usable_evidence` and `failures_beyond_fact_bound`. The last two also
-  have a gap; a row with failures beyond the bound stays a lead.
+  have a gap. In the row's `failures` both have `lead: null` and count in `failures_without_lead`; a row with
+  `failures_beyond_fact_bound` stays a lead.
+- The gap list for the threat model also names a failure without a function, so a gap stays when only that one is
+  confirmed.
 
 Model receipts live at `data/indexes/owasp/receipts/<semantic-key>.json` in the registered shared
 namespace. Their key binds assessment mode, local evidence/routing, catalogs/proof/rules, guidance,

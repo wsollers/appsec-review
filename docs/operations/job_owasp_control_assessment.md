@@ -529,9 +529,10 @@ The [handler](../../src/appsec_review/jobs/job_owasp_control_assessment/job.py) 
      `coverage.questions_not_asked_by_reason`:
      - `does_nothing`: the whole C or C++ function has an empty body or only a bare `return;`. Markers for unused
        parameters (`(void)x;`, a macro in capitals) count as nothing, any other call does not. The function is still
-       asked about when its own name says that it checks, authorises, clears, encrypts, locks or logs something: an
-       empty check is a possible finding. A function that only returns a constant is always asked about, whatever
-       the constant is.
+       asked about when its own name says that it checks, authorises, clears, encrypts, locks or logs something, or
+       when a subject rule selects it as session, sign-in, login-check, cryptography or remote-request code: an
+       empty check or an empty end of a session is a possible finding. A function that only returns a constant is
+       always asked about, whatever the constant is.
      - `bundled_library`: the file belongs to a copy of an open-source library inside first-party folders.
        `job_dependency_intelligence` must have corroborated its name and version, found its license, and completed
        a lookup of known vulnerabilities for exactly this dependency and version. When that lookup was disabled,
@@ -610,8 +611,8 @@ attempts, whereas producer gaps are not a one-to-one record of failed turns.
    A reply can be valid and still say that the model will not do the task. This is decided for each answer, for
    the assessor and the reviewer: only the refused questions go to the next model of
    `[inference].refusal_fallback_models`, also when the reply comes from a recording. An answer that says what is
-   missing in the source is not a refusal, and neither is one with a verdict and citations or with requests for
-   more source. A technical error of one fallback model does not end the search: the next model is asked, and the
+   missing in the source, or how far an attack could be followed, is not a refusal. Neither is one with a verdict
+   and citations or with requests for more source. A technical error of one fallback model does not end the search: the next model is asked, and the
    reason names who refused and who failed. A row with some refused questions is `incomplete`, and one with only
    refused questions is `refused`. The good answers of the same batch are kept; the batch is `incomplete`, or
    `failed` when every row was refused.
