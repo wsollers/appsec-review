@@ -882,7 +882,10 @@ def test_dagster_complete_and_graph_runner_hook_ordering_and_error_safety(
     tree = ast.parse((ROOT / "src/appsec_review/orchestration/dagster/adapter.py").read_text(encoding="utf-8"))
     complete = next(node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef) and node.name == "complete")
     body = [ast.unparse(stmt) for stmt in complete.body]
-    metrics_idx = body.index("write_run_metrics(run_root)")
+    metrics_idx = next(
+        index for index, stmt in enumerate(complete.body)
+        if isinstance(stmt, ast.Try) and [ast.unparse(item) for item in stmt.body] == ["write_run_metrics(run_root)"]
+    )
     assert body[metrics_idx + 1] == (
         "finalize_telemetry_report(run_root, run_cfg.telemetry_report, repository_root=run_cfg.runtime.repository_root)"
     )

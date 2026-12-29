@@ -269,6 +269,20 @@ def test_ordinary_finalize_fault_is_a_recorded_gap_and_never_a_clean_success(tmp
     assert "terminal failed" in (attempt / "gaps.jsonl").read_text(encoding="utf-8")
 
 
+def test_failed_metrics_write_does_not_fail_a_completed_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def full_disk(_run_root):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(adapter, "write_run_metrics", full_disk)
+    result, _, events, receipt = _run_real_graph(tmp_path)
+    assert result.success
+    assert receipt["status"] == receipt["completion_status"] == "SUCCEEDED"
+    assert events.count("GRAPH_SUCCEEDED") == events.count("RUN_COMPLETED") == 1
+    assert "GRAPH_FAILED" not in events
+
+
 def test_real_split_failure_records_live_step_then_terminal_run_once(tmp_path: Path) -> None:
     import dagster
     from appsec_review.orchestration.dagster.error_state import record_error_state, record_step_failures
