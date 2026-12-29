@@ -9,6 +9,7 @@ import pytest
 
 from appsec_review.reporting.latex import render_latex
 from appsec_review.reporting.telemetry import RENDERER, load_inputs, telemetry_document
+from appsec_review.reporting.telemetry.inputs import _read_log
 
 from .telemetry_fixture import JOBS, RUN_ID, T0, build_telemetry_run
 
@@ -75,6 +76,103 @@ BAD_LINES = {
     "json": b"{broken", "utf8": b'{"a": "\xff"}', "long_integer": b'{"sequence": ' + b"9" * 5000 + b"}",
     "nesting": b"[" * 60_000, "not_an_object": b"[]", "contract": b'{"sequence": 3}',
 }
+
+
+def _records(run_dir: Path) -> tuple[Path, list[dict]]:
+    log = run_dir / "data" / "logs" / "pipeline.jsonl"
+    return log, [json.loads(line) for line in log.read_bytes().splitlines()]
+
+
+def _write(log: Path, records: list[dict | None]) -> None:
+    """Write the records with ``None`` as a damaged line; sequence numbers are the given ones."""
+    log.write_bytes(b"".join(b"{broken\n" if record is None else json.dumps(record).encode() + b"\n"
+                             for record in records))
+
+
+SECOND_ATTEMPT = {  # after the readable end of the first one
+    "damaged end": ((None,), "UNKNOWN"),
+    "damaged end, then other records": ((None, "GRAPH_NOTE"), "UNKNOWN"),
+    "damaged end, then an end without a status": ((None, "RUN_COMPLETED"), "UNKNOWN"),
+    "damaged record, then its end": ((None, "GRAPH_FAILED"), "FAILED"),
+    "lost end, then other records": (("LOST", "GRAPH_NOTE"), "UNKNOWN"),
+    "lost record, then its end": (("LOST", "GRAPH_FAILED"), "FAILED"),
+    "nothing damaged": (("GRAPH_NOTE",), "COMPLETED_WITH_GAPS"),
+}
+
+
+@pytest.mark.parametrize("case", sorted(SECOND_ATTEMPT))
+def test_a_run_end_is_unknown_when_records_after_it_are_missing(tmp_path: Path, case: str) -> None:
+    tail, expected = SECOND_ATTEMPT[case]
+    log, records = _records(build_telemetry_run(tmp_path))
+    end = records[-1]
+    for kind in ("GRAPH_STARTED", *tail):
+        records.append(kind and {**end, "sequence": len(records) + 1, "event_type": kind, "details": {},
+                                 "timestamp": "2026-10-21T11:00:00+00:00"})
+    _write(log, [record for record in records if record is None or record["event_type"] != "LOST"])
+    inputs = load_inputs(log.parents[2])
+    assert inputs.completion_status == expected
+    assert inputs.run_ended_at == (end["timestamp"] if case == "nothing damaged" else "2026-10-21T11:00:00+00:00")
+
+
+@pytest.mark.parametrize("lost", (False, True))
+@pytest.mark.parametrize("outcome", ("COMPLETED_WITH_GAPS", "FAILED"))
+def test_a_job_end_is_unknown_when_its_record_is_damaged(tmp_path: Path, outcome: str, lost: bool) -> None:
+    run_dir = build_telemetry_run(tmp_path, outcome=outcome)
+    clean = load_inputs(run_dir)
+    log, records = _records(run_dir)
+    at = next(i for i, record in enumerate(records) if record["event_type"] == "JOB_FAILED")
+    _write(log, records[:at] + ([] if lost else [None]) + records[at + 1:])
+    inputs = load_inputs(run_dir)
+    changed = [(old.job_id, old.status, new.status) for old, new in zip(clean.jobs, inputs.jobs, strict=True)
+               if old.status != new.status]
+    assert changed == [(JOBS[3], "FAILED", "UNKNOWN")]  # also when a later attempt succeeded: not CANCELLED
+    assert inputs.completion_status == clean.completion_status
+    text = render_latex(telemetry_document(run_dir))
+    assert "1 with an unknown end" in text and "0 still running" in text
+    assert "how it ended is unknown" in text and ("(end unknown)" in text) == (outcome == "FAILED")
+
+
+def test_a_job_started_after_the_damage_is_still_running(tmp_path: Path) -> None:
+    run_dir = build_telemetry_run(tmp_path, outcome="RUNNING")
+    log, records = _records(run_dir)
+    at = next(i for i, record in enumerate(records)
+              if record["event_type"] == "JOB_STARTED" and record["job_id"] == JOBS[2])
+    _write(log, records[:at - 1] + [None] + records[at:])
+    assert {job.job_id: job.status for job in load_inputs(run_dir).jobs}[JOBS[2]] == "RUNNING"
+    _write(log, records[:at] + [None] + records[at + 1:])
+    assert {job.job_id: job.status for job in load_inputs(run_dir).jobs}[JOBS[2]] == "UNKNOWN"
+
+
+@pytest.mark.parametrize("raw", (False, True))
+@pytest.mark.parametrize("field", ("job_id", "attempt_id", "message"))
+def test_a_record_that_is_not_encodable_is_invalid_and_the_report_is_made(
+        tmp_path: Path, field: str, raw: bool) -> None:
+    run_dir = build_telemetry_run(tmp_path)
+    log, records = _records(run_dir)
+    records[3][field] = "x\ud800"
+    _write(log, records)
+    if raw:
+        log.write_bytes(log.read_bytes().replace(b"\\ud800", b"\xed\xa0\x80"))
+    assert load_inputs(run_dir).named_gaps == ("pipeline_event_log_invalid_records_skipped:1",)
+    assert render_latex(telemetry_document(run_dir))
+
+
+def test_a_log_that_keeps_growing_is_read_to_its_size_at_open(tmp_path: Path) -> None:
+    log, records = _records(build_telemetry_run(tmp_path))
+    before = log.read_bytes()
+    log.write_bytes(before + b'{"half": ')
+    seen = []
+
+    def keep(record) -> bool:
+        seen.append(record)
+        assert len(seen) <= len(records), "the reader follows the writer"
+        with log.open("ab") as stream:
+            stream.write(before)
+        return True
+
+    result = _read_log(log, keep)
+    assert (len(result.kept), result.torn, result.invalid) == (len(records), True, 0)
+    assert result.sha256 == hashlib.sha256(before + b'{"half": ').hexdigest()
 
 
 @pytest.mark.parametrize("kind", sorted(BAD_LINES))
