@@ -816,6 +816,7 @@ as `appsec-review/producer-gap/1` records; see
 | `source_location_unavailable`, `run_owned_source_unavailable` | Relation/path lacks usable sealed build source. |
 | `source_file_bound_reached`, `source_byte_bound_reached`, `evidence_relation_bound_reached` | Source context is bounded, not whole-finding verification. |
 | `source_encoding_unsupported` | Named source is not usable UTF-8. |
+| `source_path_unsupported` | The patch format cannot name this path (for example, it contains a space), so this file is not read. The other findings are planned as usual. |
 
 Failed scope/hash verification is not manual-design success. Expected limitations must be recorded
 with their cost; no source retryability field implies no automatic advisory classification.
