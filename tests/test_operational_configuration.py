@@ -408,6 +408,17 @@ def test_a_run_frozen_without_the_first_check_continues_with_it_and_can_switch_i
     assert [item["category"] for item in operational_changes(after, switched)] == ["coverage"]
 
 
+def test_a_run_frozen_before_program_stores_were_a_job_continues_and_says_that_it_is_switched_on():
+    now = json.loads(load_config("appsec-review.toml").resolved_json)
+    frozen = deepcopy(now)
+    del frozen["jobs"]["job_program_reachability"]
+    assert operational_changes(frozen, now) == [{
+        "job_id": "job_program_reachability", "path": ["settings", "enabled"], "category": "coverage", "before": False, "after": True}]
+    settings = now["jobs"]["job_program_reachability"]["settings"]
+    settings["enabled"] = False
+    assert operational_changes(frozen, now) == []
+
+
 def test_a_run_frozen_without_the_score_before_vetting_continues_and_can_change_it():
     from pathlib import Path
 

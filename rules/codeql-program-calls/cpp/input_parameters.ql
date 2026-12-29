@@ -11,11 +11,13 @@ import semmle.code.cpp.ir.dataflow.DataFlow
 import semmle.code.cpp.ir.dataflow.TaintTracking
 import semmle.code.cpp.ir.dataflow.internal.DataFlowPrivate as Private
 import Inputs
+import Page
 import Program
 
 /** Untrusted data in `n` means that `f` handles it, because it arrives there in `place`. */
 predicate arrives(DataFlow::Node n, Function f, string place) {
   f = n.getFunction() and
+  Page::has(f) and
   Program::inSource(f.getFile()) and
   (
     exists(Parameter p |

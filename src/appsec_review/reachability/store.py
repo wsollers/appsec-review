@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from array import array
 from collections import Counter
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from functools import cached_property, lru_cache
 import hashlib
@@ -431,6 +431,14 @@ class Builder:
                                     detail, self._path(path), int(line))
                                    for key, kind, basis, source, detail, path, line in batch])
 
+    def has_roots(self) -> bool:
+        self._flush()
+        return self._stage.execute("SELECT 1 FROM roots LIMIT 1").fetchone() is not None
+
+    def has_input(self) -> bool:
+        self._flush()
+        return self._stage.execute("SELECT 1 FROM roots WHERE kind IN ('untrusted_input','local_input') LIMIT 1").fetchone() is not None
+
     def add_gaps(self, rows: Iterable[tuple[Any, ...]]) -> None:
         for batch in _batches(rows):
             self._insert("gaps", [(_known(kind, GAPS, "gap kind"), self._key(key) if key else "", self._path(path), name, detail,
@@ -444,9 +452,16 @@ class Builder:
         self._flush()
         self._stage.executemany(f"INSERT OR IGNORE INTO {table} VALUES({','.join('?' * len(rows[0]))})", rows)  # noqa: S608
 
-    def finish(self, *, complete: bool = False) -> dict[str, Any]:
-        """Publish the store. ``complete`` states that only the listed gaps are missing."""
+    def finish(self, *, complete: bool = False, unusable: Mapping[str, str] | None = None,
+               accepted_empty: Iterable[str] = ()) -> dict[str, Any]:
+        """Publish the store. ``complete`` states that only the listed gaps are missing. ``unusable``: the queries without a
+        usable result, and why. With one of them, no finding may be held back because of this store. ``accepted_empty``: the
+        tables that are empty with the operator's consent."""
         self._identity["complete"] = complete
+        if unusable is not None:
+            self._identity["unusable"] = dict(sorted(unusable.items()))
+        if accepted_empty := sorted(accepted_empty):
+            self._identity["accepted_empty"] = accepted_empty
         partial = self._folder / "program.sqlite"
         store = sqlite3.connect(partial, isolation_level=None)
         try:

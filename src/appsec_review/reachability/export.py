@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from .declared import declared_roots
+from .declared import UNMATCHED, declared_roots
 from .evidence import Evidence
 from .store import GAPS, UNRESOLVED, Builder, Edge, Function, Gap, Output, Progress, Root, Unresolved
 from .tables import KEY_VERSION
@@ -32,6 +32,7 @@ CALLS = {"direct": "direct_call", "constructor": "constructor_call", "destructor
          "function_pointer": "pointer_call",
          "lambda": "address_taken", "address_taken": "address_taken", "thread_start": "thread_start",
          "thread_start_possible": "thread_start_possible"}
+_NAMED = 5       # as many entries that match nothing are named in one message
 ROOTS = {"main": "main", "winmain": "main", "dllmain": "entry_point", "export": "export", "thread_start": "thread_start",
          "static_initializer": "static_initialiser", "address_in_global_data": "address_in_global_data"}
 # Any other source is input that nobody claims to be untrusted: what it reaches is unknown.
@@ -109,7 +110,35 @@ def load_export(directory: Path | str, store: Path | str, *, build: str, windows
                         for entry, reason, matched in found.problems]
         if facts.sources:
             facts.add(builder)
-        return {**builder.finish(complete=manifest.get("complete") is True), "declared_problems": problems}
+        # Without a place where the program starts, no route to anything exists, and that proves nothing.
+        starts = builder.has_roots()
+        if (unusable := manifest.get("unusable")) is None:
+            unusable = {"pointer_calls" if part == "pointer_targets" else part: "it did not finish"
+                        for part in OPTIONAL if part not in finished}
+        warnings = []
+        if not starts:
+            text = "no function is known where the program starts or gets input"
+            warnings.append(f"{text}, so nothing can be ruled out. {_what_to_declare(problems)}")
+            unusable = {**unusable, "roots": f"{text}. {_what_to_declare(problems)}"}
+        elif not builder.has_input() and "inputs" not in unusable:
+            text = "no function is known that gets input"
+            warnings.append(f"{text}, so no finding can be held back. {_what_to_declare(problems)}")
+            unusable = {**unusable, "inputs": f"{text}. {_what_to_declare(problems)}"}
+        elif "inputs" not in unusable and (manifest.get("rows") or {}).get("inputs") == 0:
+            warnings.append("the query inputs finished and found no function that reads outside data, so only the declared entry "
+                            "points count as input. Declare the others too, if CodeQL misses some")
+        return {**builder.finish(complete=manifest.get("complete") is True and starts, unusable=unusable,
+                                 accepted_empty=manifest.get("accepted_empty") or ()),
+                "declared_problems": problems, "warnings": warnings}
+
+
+def _what_to_declare(problems: Iterable[dict[str, Any]]) -> str:
+    text = ("Declare the functions that receive its input, with function and path under [[declared_entry_points.entries]] in the "
+            "host's private file (data/local-exclusions.toml), and restart the run. A restart alone doesn't change this")
+    if missing := [f"{row['function']} in {row['path']}" for row in problems if row["reason"] in UNMATCHED]:
+        text += f". Declared, but not found in this build: {', '.join(missing[:_NAMED])}"
+        text += f" and {len(missing) - _NAMED} more" if len(missing) > _NAMED else ""
+    return text
 
 
 def _edges(row: dict[str, Any]) -> tuple[Edge, ...]:

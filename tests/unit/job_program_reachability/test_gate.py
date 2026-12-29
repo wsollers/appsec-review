@@ -1,0 +1,266 @@
+"""What the gate before the paid vetting does with the store that the job made: a query without a result holds nothing back."""
+from __future__ import annotations
+
+import csv
+import json
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from appsec_review.config import VettingSettings
+from appsec_review.config.inference_review import ReachJudgmentSettings
+from appsec_review.jobs.job_program_reachability import container
+from appsec_review.reachability.published import published_stores
+from appsec_review.review.issue_gate import IssueGate, ScoredIssue
+from appsec_review.review.issue_stream import merge_records
+from appsec_review.review.lead_first_check import ReachabilityMissingError
+from appsec_review.review.line_owners import Node, ParsedFile
+from appsec_review.review.reach_judgments import judge_reachability, load_reach_judgment_guidance
+from appsec_review.runtime.artifacts import unseal_tree
+from tests.reachability.test_program_export import HEADERS, MAIN, PARSE, RUN, SOURCE, call, function
+from tests.unit.job_program_reachability.support import CLIENT, JOB, ROOT, SERVER, Run
+from tests.unit.review.test_issue_gate import HIGH, _no_call, outcomes
+from tests.unit.review.test_reach_outside_code import PROFILE
+
+PLACES = {"called": 3, "nobody-calls-it": 20}
+FUNCTIONS = SimpleNamespace(parsed=lambda path, *, name: ParsedFile({Node("function_definition", 1, 9, 0, 99),
+                                                                     Node("function_definition", 20, 25, 100, 199)}))
+
+
+@pytest.fixture(autouse=True)
+def _complete_build(tmp_path: Path, monkeypatch):
+    """The list of the files that the build compiled, so that only the case itself is missing."""
+    monkeypatch.setattr(container.Database, "compiled_files", lambda _self: [f"/workspace/{path}" for path in SOURCE])
+    yield
+    unseal_tree(tmp_path)
+
+
+def _never(*_args) -> None:
+    raise AssertionError("the gate must not wait")
+
+
+def vet(run: Run, folder: str = "vetting", *, go_on: bool = False) -> tuple[dict[str, str], list[str], tuple[str, ...]]:
+    """The outcome of each issue, the limits that the report shows, and the gaps of the stores.
+
+    A gap stops the review, unless it may ``go_on`` without reachability.
+    """
+    vetting, stores, root = VettingSettings(allow_missing_reachability=go_on), published_stores(run.root, run.metadata), run.root.parent / folder
+
+    def judge(stores, items, output):
+        summary = judge_reachability(stores, items, output, settings=ReachJudgmentSettings(enabled=True), profile=PROFILE,
+                                     infer=_no_call, guidance=load_reach_judgment_guidance(ROOT), schemas=None, sources=FUNCTIONS)
+        return {**summary, "items_without_a_function": 0, "outside": {}}
+
+    root.mkdir()
+    gate = IssueGate(root, vetting=vetting, stores=stores, judge=judge, pause=_never)
+    records = gate.settle("hunt", "p", [ScoredIssue(name, (), name, ({"path": "src/parse.cpp", "start_line": line},), HIGH)
+                                        for name, line in PLACES.items()])
+    return outcomes(records), merge_records(root, root / "out", vetting=vetting)["reachability_limits"], stores.gaps
+
+
+def empty(run: Run, *names: str) -> None:
+    """CodeQL finishes these result sets with only the names of the columns."""
+    for name in names:
+        path = run.containers.folder / "results" / f"{name}.csv"
+        path.write_text(path.read_text().splitlines()[0] + "\n")
+
+
+def add(run: Run, name: str, *rows: list[object]) -> None:
+    with (run.containers.folder / "results" / f"{name}.csv").open("a", newline="") as stream:
+        csv.writer(stream, lineterminator="\n").writerows(rows)
+
+
+def large(run: Run, functions: int) -> None:
+    """A program with this many functions with a body, in which every query finds something."""
+    keys = [f"k2|src/parse.cpp:{10 * number}:6:helper{number}()" for number in range(100, 96 + functions)]    # It has 4 already.
+    add(run, "functions.functions", *map(function, keys))
+    add(run, "shapes.shapes", *([key, 0, "false", ""] for key in keys))
+    for name, row in {"pointer_calls": call(MAIN, RUN, "function_pointer"),
+                      "input_returned": [MAIN, "return", "network", "true", "src/main.cpp", 2],
+                      "input_parameters": [PARSE, 0, "network", "src/parse.cpp", 3]}.items():
+        (run.containers.folder / "results" / f"{name}.{name}.csv").write_text(HEADERS[f"{name}.{name}"] + "\n")
+        add(run, f"{name}.{name}", row)
+
+
+def stops(run: Run, *texts: str) -> None:
+    """With the default settings, the review ends before its first model call and says why."""
+    with pytest.raises(ReachabilityMissingError, match="stopped before its first model call") as error:
+        vet(run, "stopped")
+    assert not [text for text in texts if text.removeprefix("reachability: ") not in str(error.value)], error.value
+
+
+def retry_required(run: Run) -> bool:
+    """``ResumePlanner`` runs a job again if this is set."""
+    return json.loads((run.root / "jobs" / JOB / "default" / "current" / "status.json").read_text())["retry_required"]
+
+
+def one_part_fails(run: Run) -> None:
+    run.containers.too_much = lambda name, number, count: name == "input_parameters" and (count == 1 or number % 8 == 3)
+
+
+CASES = {
+    "inputs": lambda run: run.containers.fail("inputs"),
+    "input_parameters": lambda run: run.containers.fail("input_parameters"),
+    "input_returned": lambda run: run.containers.fail("input_returned"),
+    "pointer_calls": lambda run: run.containers.fail("pointer_calls"),
+    "shapes": lambda run: run.containers.fail("shapes"),
+    "one part of input_parameters": one_part_fails,
+    "calls is empty": lambda run: empty(run, "calls.calls"),
+    "functions is empty": lambda run: empty(run, "functions.functions", "functions.same_function"),
+    "gaps is empty": lambda run: empty(run, "gaps.gaps", "gaps.files"),
+    "shapes is empty": lambda run: empty(run, "shapes.shapes"),
+    "roots and inputs are empty": lambda run: empty(run, "roots.roots", "inputs.inputs"),
+    "inputs is empty": lambda run: empty(run, "inputs.inputs"),
+}
+
+
+@pytest.mark.parametrize("case", sorted(CASES))
+def test_a_store_without_all_results_stops_the_review_and_holds_nothing_back(tmp_path: Path, monkeypatch, case: str) -> None:
+    run = Run(tmp_path, monkeypatch)
+    CASES[case](run)
+    run.go()
+    found, limits, gaps = vet(run, go_on=True)
+    assert set(found.values()) == {"passed"}
+    query = "roots" if "roots" in case else "input_parameters" if "part" in case else case.split()[0]
+    assert len(gaps) == 1 and gaps[0].startswith("reachability: ") and f" {query}: " in gaps[0], gaps
+    assert any(query in limit for limit in limits), limits
+    stops(run, gaps[0])
+
+
+@pytest.mark.parametrize("tables", [("inputs.inputs",), ("roots.roots", "inputs.inputs")], ids=["no input", "no start"])
+def test_a_program_without_known_input_says_what_to_declare_and_what_was_not_found(tmp_path: Path, monkeypatch, tables) -> None:
+    run = Run(tmp_path, monkeypatch, declared="src/gone.cpp:Gone::on_message")
+    empty(run, *tables)
+    run.go()
+    (gap,) = vet(run, go_on=True)[2]
+    stops(run, gap)
+    help_ = "Declare the functions that receive its input, with function and path under [[declared_entry_points.entries]]"
+    assert help_ in gap and "data/local-exclusions.toml" in gap and "A restart alone doesn't change this" in gap
+    assert gap.endswith("Declared, but not found in this build: Gone::on_message in src/gone.cpp")
+    assert any("the declared entry point Gone::on_message in src/gone.cpp matches no function: no function of this build" in text
+               for text in run.gaps())
+
+    # What the text asks for helps.
+    run = Run(tmp_path / "declared", monkeypatch, metadata=run.metadata, declared="src/parse.cpp:plugin_init")
+    empty(run, *tables)
+    run.go()
+    found, _limits, gaps = vet(run)
+    assert gaps == () and found["nobody-calls-it"] == "passed"
+
+
+@pytest.mark.parametrize("query", ["input_parameters", "input_returned", "pointer_calls"])
+def test_a_large_program_in_which_a_query_finds_nothing_holds_nothing_back(tmp_path: Path, monkeypatch, query: str) -> None:
+    run = Run(tmp_path, monkeypatch)
+    large(run, 1000)
+    empty(run, f"{query}.{query}")
+    (document,) = run.go()["databases"]
+    found, limits, gaps = vet(run, go_on=True)
+    assert set(found.values()) == {"passed"}
+    assert len(gaps) == 1 and gaps[0].startswith("reachability: ") and f" {query}: " in gaps[0], gaps
+    assert "is empty although the query finished and the program has 1000 functions with a body. That can be right" in gaps[0]
+    assert f'add "{SERVER}:{query}" to accepted_empty_tables' in gaps[0] and "a restart alone doesn't change it" in gaps[0]
+    assert any(query in limit for limit in limits), limits
+    assert document["rows"][query] == 0 and retry_required(run) is False
+    stops(run, gaps[0])
+
+    # Neither a restart nor the operator's consent runs a query again.
+    run.containers.runs.clear()
+    run.go()
+    assert vet(run, "restarted", go_on=True)[2] == gaps
+    assert run.containers.runs == []
+    run = Run(tmp_path / "accepted", monkeypatch, metadata=run.metadata, accepted_empty_tables=[f"{SERVER}:{query}"])
+    (document,) = run.go()["databases"]
+    assert run.containers.runs == [] and document["producer"]["accepted_empty"] == [query] and document["rows"][query] == 0
+    assert any(f"{query}.{query} is empty" in gap and "The operator accepted that for this database" in gap for gap in run.gaps())
+    found, _limits, gaps = vet(run, "accepted")
+    assert gaps == () and found["nobody-calls-it"] == "no_route_found"
+
+
+@pytest.mark.parametrize("entry", [f"{CLIENT}:input_parameters", f"{SERVER}:input_returned"], ids=["other database", "other table"])
+def test_an_accepted_table_covers_nothing_else(tmp_path: Path, monkeypatch, entry: str) -> None:
+    run = Run(tmp_path, monkeypatch, accepted_empty_tables=[entry])
+    large(run, 1000)
+    empty(run, "input_parameters.input_parameters")
+    (document,) = run.go()["databases"]
+    assert document["producer"]["accepted_empty"] == [] and document["producer"]["missing"] == ["input_parameters"]
+    if SERVER in entry:
+        assert any("names input_returned of this database without need: the table has rows" in gap for gap in run.gaps())
+    else:
+        assert run.events("PROGRAM_ACCEPTED_TABLES_UNUSED")[0]["entries"] == [entry]
+    stops(run, " input_parameters: ")
+
+
+@pytest.mark.parametrize("kind, stopped", [("command_line", False), ("ipc", True), (None, True)])
+def test_empty_tables_are_right_if_no_input_is_of_a_kind_that_is_followed(tmp_path: Path, monkeypatch, kind, stopped: bool) -> None:
+    run = Run(tmp_path, monkeypatch, declared="src/parse.cpp:plugin_init")
+    large(run, 1000)
+    empty(run, "inputs.inputs", "input_parameters.input_parameters", "input_returned.input_returned")
+    if kind:
+        add(run, "inputs.inputs", [MAIN, kind, "main", "parameter", "src/main.cpp", 2])
+    (document,) = run.go()["databases"]
+    assert document["rows"]["input_parameters"] == document["rows"]["input_returned"] == 0
+    if stopped:
+        stops(run, " input_parameters: ", " input_returned: ")
+    else:
+        assert vet(run)[2] == () and document["producer"]["missing"] == []
+
+
+def test_a_small_program_without_an_input_function_has_a_gap_that_stops_nothing(tmp_path: Path, monkeypatch) -> None:
+    run = Run(tmp_path, monkeypatch, declared="src/parse.cpp:plugin_init")
+    empty(run, "inputs.inputs")
+    (document,) = run.go()["databases"]
+    assert document["rows"]["inputs"] == 0 and vet(run)[2] == ()
+    assert sum("the query inputs finished and found no function that reads outside data" in gap for gap in run.gaps()) == 1
+
+
+@pytest.mark.parametrize("functions, empty_query", [(1000, ""), (999, "input_parameters")])
+def test_a_program_that_has_every_table_or_is_small_is_held_back(tmp_path: Path, monkeypatch, functions: int, empty_query: str) -> None:
+    run = Run(tmp_path, monkeypatch)
+    large(run, functions)
+    if empty_query:
+        empty(run, f"{empty_query}.{empty_query}")
+    run.go()
+    found, _limits, gaps = vet(run)
+    assert gaps == () and found == {"called": "passed", "nobody-calls-it": "no_route_found"}
+
+
+@pytest.mark.parametrize("query", ["calls", "functions", "gaps", "roots"])
+def test_without_a_required_query_there_is_no_store(tmp_path: Path, monkeypatch, query: str) -> None:
+    run = Run(tmp_path, monkeypatch)
+    run.containers.fail(query)
+    with pytest.raises(Exception, match=query):
+        run.go()
+    found, _limits, gaps = vet(run, go_on=True)
+    assert set(found.values()) == {"passed"} and len(gaps) == 1
+    stops(run, gaps[0])
+
+
+def test_compile_errors_and_unknown_calls_dont_stop_the_vetting(tmp_path: Path, monkeypatch) -> None:
+    run = Run(tmp_path, monkeypatch)
+    add(run, "gaps.gaps", ["compile_error", "src/main.cpp", 2, "expected a ;"], ["compile_error", "src/parse.cpp", 21, "unknown type"])
+    add(run, "calls.calls", call(MAIN, "", "unresolved_pointer"))
+    run.go()
+    found, _limits, gaps = vet(run)
+    assert gaps == () and found["called"] == "passed" and found["nobody-calls-it"] != "passed"
+
+
+def test_a_complete_store_holds_what_nobody_calls(tmp_path: Path, monkeypatch) -> None:
+    run = Run(tmp_path, monkeypatch)
+    run.go()
+    assert vet(run) == ({"called": "passed", "nobody-calls-it": "no_route_found"}, [], ())
+
+
+def test_a_restart_makes_only_the_failed_part_again_and_then_holds(tmp_path: Path, monkeypatch) -> None:
+    run = Run(tmp_path, monkeypatch)
+    one_part_fails(run)
+    run.go()
+    assert retry_required(run) is True
+    stops(run, "input_parameters")
+    run.containers.repair()
+    run.containers.too_much = lambda *_args: False
+    run.containers.pages.clear()
+    run.go()
+    assert run.containers.pages and all(page[0] % 8 == 3 for page in run.containers.pages), run.containers.pages
+    assert retry_required(run) is False
+    assert vet(run, "again")[0]["nobody-calls-it"] == "no_route_found"
