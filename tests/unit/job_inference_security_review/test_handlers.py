@@ -81,6 +81,7 @@ LATE_UNITS = (
     "publication.compare_approved_questions",
     "publication.publish_handoff",
 )
+from tests.conftest import open_lookups_in_process
 from tests.unit.review.test_line_owners import DEFINITION, node, shard
 
 
@@ -251,6 +252,7 @@ def _packages_template(tmp_path_factory, _index_template):
     with pytest.MonkeyPatch.context() as mp:
         mp.delenv("APPSEC_REVIEW_CONFIG_OVERLAY", raising=False)
         mp.setattr(os, "fsync", lambda _fd: None)
+        open_lookups_in_process(mp)
         with bounded_file_lock(session_root / "isr-unit-packages-template.lock", 60.0):
             if not ready.is_file():
                 shutil.rmtree(base, ignore_errors=True)
@@ -293,6 +295,7 @@ def _early_units_template(tmp_path_factory, _packages_template):
     with pytest.MonkeyPatch.context() as mp:
         mp.delenv("APPSEC_REVIEW_CONFIG_OVERLAY", raising=False)
         mp.setattr(os, "fsync", lambda _fd: None)
+        open_lookups_in_process(mp)
         with bounded_file_lock(session_root / "isr-unit-early-template.lock", 60.0):
             if not ready.is_file():
                 shutil.rmtree(base, ignore_errors=True)
@@ -417,6 +420,7 @@ def test_lane_units_execute_directly(_packages_template, tmp_path) -> None:
         assert outputs[uid]["terminal_status"] in {"SUCCEEDED", "COMPLETED_WITH_GAPS"}
 
 
+@pytest.mark.usefixtures("lookups_in_process")
 def test_merge_adjudicate_and_score_units_and_tamper_guards(_early_units_template, tmp_path) -> None:
     config_path, run_root = _clone_workspace(_early_units_template.base, _early_units_template.run_id, tmp_path)
     base_settings = load_config(config_path).job(JOB_ID).typed_settings
@@ -949,6 +953,7 @@ def test_an_admitted_lead_is_checked_first_and_stays_out_only_after_a_no(_index_
         ["reported_severity"]]
 
 
+@pytest.mark.usefixtures("lookups_in_process")
 def test_late_synthesis_and_publication_units_execute_directly(_early_units_template, tmp_path, monkeypatch) -> None:
     config_path, run_root = _clone_workspace(_early_units_template.base, _early_units_template.run_id, tmp_path)
     base_settings = load_config(config_path).job(JOB_ID).typed_settings
@@ -1013,6 +1018,7 @@ def test_late_synthesis_and_publication_units_execute_directly(_early_units_temp
         _run_unit(job, job_ctx, "completeness.audit", dup_chain_outputs)
 
 
+@pytest.mark.usefixtures("lookups_in_process")
 def test_audit_publish_rejects_disagreeing_lane_warrants_and_obligations(_early_units_template, tmp_path, monkeypatch) -> None:
     config_path, run_root = _clone_workspace(_early_units_template.base, _early_units_template.run_id, tmp_path)
     base_settings = load_config(config_path).job(JOB_ID).typed_settings
