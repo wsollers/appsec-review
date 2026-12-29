@@ -14,6 +14,7 @@ from appsec_review.jobs.job_program_reachability import container
 from appsec_review.reachability.published import published_stores
 from appsec_review.review.issue_gate import IssueGate, ScoredIssue
 from appsec_review.review.issue_stream import merge_records
+from appsec_review.review.lead_first_check import ReachabilityMissingError
 from appsec_review.review.line_owners import Node, ParsedFile
 from appsec_review.review.reach_judgments import judge_reachability, load_reach_judgment_guidance
 from appsec_review.runtime.artifacts import unseal_tree
@@ -39,9 +40,12 @@ def _never(*_args) -> None:
     raise AssertionError("the gate must not wait")
 
 
-def vet(run: Run, folder: str = "vetting") -> tuple[dict[str, str], list[str], tuple[str, ...]]:
-    """The outcome of each issue, the limits that the report shows, and the gaps of the stores."""
-    vetting, stores, root = VettingSettings(), published_stores(run.root, run.metadata), run.root.parent / folder
+def vet(run: Run, folder: str = "vetting", *, go_on: bool = False) -> tuple[dict[str, str], list[str], tuple[str, ...]]:
+    """The outcome of each issue, the limits that the report shows, and the gaps of the stores.
+
+    A gap stops the review, unless it may ``go_on`` without reachability.
+    """
+    vetting, stores, root = VettingSettings(allow_missing_reachability=go_on), published_stores(run.root, run.metadata), run.root.parent / folder
 
     def judge(stores, items, output):
         summary = judge_reachability(stores, items, output, settings=ReachJudgmentSettings(enabled=True), profile=PROFILE,
@@ -79,6 +83,13 @@ def large(run: Run, functions: int) -> None:
         add(run, f"{name}.{name}", row)
 
 
+def stops(run: Run, *texts: str) -> None:
+    """With the default settings, the review ends before its first model call and says why."""
+    with pytest.raises(ReachabilityMissingError, match="stopped before its first model call") as error:
+        vet(run, "stopped")
+    assert not [text for text in texts if text.removeprefix("reachability: ") not in str(error.value)], error.value
+
+
 def retry_required(run: Run) -> bool:
     """``ResumePlanner`` runs a job again if this is set."""
     return json.loads((run.root / "jobs" / JOB / "default" / "current" / "status.json").read_text())["retry_required"]
@@ -105,15 +116,16 @@ CASES = {
 
 
 @pytest.mark.parametrize("case", sorted(CASES))
-def test_a_store_without_all_results_holds_nothing_back(tmp_path: Path, monkeypatch, case: str) -> None:
+def test_a_store_without_all_results_stops_the_review_and_holds_nothing_back(tmp_path: Path, monkeypatch, case: str) -> None:
     run = Run(tmp_path, monkeypatch)
     CASES[case](run)
     run.go()
-    found, limits, gaps = vet(run)
+    found, limits, gaps = vet(run, go_on=True)
     assert set(found.values()) == {"passed"}
     query = "roots" if "roots" in case else "input_parameters" if "part" in case else case.split()[0]
     assert len(gaps) == 1 and gaps[0].startswith("reachability: ") and f" {query}: " in gaps[0], gaps
     assert any(query in limit for limit in limits), limits
+    stops(run, gaps[0])
 
 
 @pytest.mark.parametrize("tables", [("inputs.inputs",), ("roots.roots", "inputs.inputs")], ids=["no input", "no start"])
@@ -121,7 +133,7 @@ def test_a_program_without_known_input_says_what_to_declare_and_what_was_not_fou
     run = Run(tmp_path, monkeypatch, declared="src/gone.cpp:Gone::on_message")
     empty(run, *tables)
     run.go()
-    (gap,) = vet(run)[2]
+    (gap,) = vet(run, go_on=True)[2]
     help_ = "Declare the functions that receive its input, with function and path under [[declared_entry_points.entries]]"
     assert help_ in gap and "data/local-exclusions.toml" in gap and "A restart alone doesn't change this" in gap
     assert gap.endswith("Declared, but not found in this build: Gone::on_message in src/gone.cpp")
@@ -142,12 +154,13 @@ def test_a_large_program_in_which_a_query_finds_nothing_holds_nothing_back(tmp_p
     large(run, 1000)
     empty(run, f"{query}.{query}")
     (document,) = run.go()["databases"]
-    found, limits, gaps = vet(run)
+    found, limits, gaps = vet(run, go_on=True)
     assert set(found.values()) == {"passed"}
     assert len(gaps) == 1 and gaps[0].startswith("reachability: ") and f" {query}: " in gaps[0], gaps
     assert "is empty although the query finished and the program has 1000 functions with a body" in gaps[0]
     assert any(query in limit for limit in limits), limits
     assert document["rows"][query] == 0 and retry_required(run) is True
+    stops(run, gaps[0])
 
 
 @pytest.mark.parametrize("functions, empty_query", [(1000, ""), (999, "input_parameters")])
@@ -167,8 +180,9 @@ def test_without_a_required_query_there_is_no_store(tmp_path: Path, monkeypatch,
     run.containers.fail(query)
     with pytest.raises(Exception, match=query):
         run.go()
-    found, _limits, gaps = vet(run)
+    found, _limits, gaps = vet(run, go_on=True)
     assert set(found.values()) == {"passed"} and len(gaps) == 1
+    stops(run, gaps[0])
 
 
 def test_compile_errors_and_unknown_calls_dont_stop_the_vetting(tmp_path: Path, monkeypatch) -> None:
@@ -191,7 +205,7 @@ def test_a_restart_makes_only_the_failed_part_again_and_then_holds(tmp_path: Pat
     one_part_fails(run)
     run.go()
     assert retry_required(run) is True
-    assert set(vet(run)[0].values()) == {"passed"}
+    stops(run, "input_parameters")
     run.containers.repair()
     run.containers.too_much = lambda *_args: False
     run.containers.pages.clear()
