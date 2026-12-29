@@ -2,12 +2,13 @@
 
 An operation unit binds an original source site and its generated boundary context, when supplied.
 Fallback units retain stable sorted source ranges so seeded operations cannot hide unmodeled code.
-Units are ranked by ``review-unit-rank/5`` from the signals that are available: review
+Units are ranked by ``review-unit-rank/6`` from the signals that are available: review
 prioritization (LPS), source-history instability (SII), hotspots, distinct security-operation sites,
 lead hints weighted by effective severity (high, medium, low, info), and the reference context of the unit's
 dependency/artifact advisories:
 ``advisory_kev`` (``RankWeights.advisory_kev`` points when any advisory is KEV-listed) and
-``advisory_epss`` (the highest EPSS percentile times ``RankWeights.advisory_epss``). A missing signal,
+``advisory_epss`` (the highest EPSS percentile times ``RankWeights.advisory_epss``), and
+``model_check`` when the threat model names a line of the unit as an authentication or key step. A missing signal,
 including an advisory whose KEV or EPSS feed was unavailable, is recorded as ``unknown``; it is never
 read as zero. Every weight comes from :class:`~appsec_review.review.ranking.RankWeights`
 (``settings.ranking``); retained tag-density setting names now weight deduplicated operation sites.
@@ -38,10 +39,11 @@ from appsec_review.review.scope import AcceptedScope, ScopeGap
 from appsec_review.review.behavior import Operation, opportunity_sites
 
 
-RANK_RULE = "appsec-review/review-unit-rank/5"
+RANK_RULE = "appsec-review/review-unit-rank/6"
 # Effective severities that earn the ``lead_hint_high`` weight.
 _HIGH_HINTS = frozenset({"critical", "high"})
-SIGNALS = ("lps", "sii", "hotspot", "tag_density", "lead_hints", "advisory_kev", "advisory_epss", "facets")
+SIGNALS = ("lps", "sii", "hotspot", "tag_density", "lead_hints", "advisory_kev", "advisory_epss", "facets",
+           "model_check")
 # Collation facets (T-5008) that weight a unit: the file is reachable by clients or carries their data.
 FACET_SIGNAL_TAGS = {"exposure:client-facing": "facet_exposure", "trust:user-tainted": "facet_trust"}
 # Default reference-context weights (points of the 0-1000 signal scale), kept as names for callers.

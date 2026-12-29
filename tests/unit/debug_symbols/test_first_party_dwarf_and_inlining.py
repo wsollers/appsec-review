@@ -601,7 +601,7 @@ def test_package_view_and_hunt_club_pre_inline_compiled_debug_layouts(tmp_path: 
         "manifest_sha256": core.manifest_sha256,
         "target_snapshot": SNAPSHOT,
         "input_fingerprint": "3" * 64,
-        "assembly_rule": "appsec-review/assemble-review-packages/18",
+        "assembly_rule": "appsec-review/assemble-review-packages/19",
         "scope": {
             "component_id": "comp-camera",
             "trust_boundary_id": None,

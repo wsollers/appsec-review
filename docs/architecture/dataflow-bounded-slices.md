@@ -228,7 +228,7 @@ recorded file hash.
 
 ## Package, view and manifest
 
-**Assembly** (`review/packages.py`, `assemble-review-packages/18`) reads the slice inputs through
+**Assembly** (`review/packages.py`, `assemble-review-packages/19`) reads the slice inputs through
 `SliceSources`. `GraphContext.neighborhood` takes the lead's observation identity and picks the bound:
 
 - **`dataflow_path`:** `flows` are the lead's correlated paths, sorted by identity, at most
@@ -261,7 +261,7 @@ flows, ranges, guards, entries and sinks. The anchor floor protects relevant sin
 guards/ranges, entries and chain references until other material is exhausted; breaching it
 adds an explicit gap. Trimmed slice lines are counted in `omitted.lines`.
 
-**View** (`review/package_view.py`, `package-view/8`): under the `dataflow_path` bound, the `S` source
+**View** (`review/package_view.py`, `package-view/9`): under the `dataflow_path` bound, the `S` source
 section shows one `slice` row per slice function. Each row contains only the slice's lines, with
 `...| n line(s) elided` markers between runs and per-line `reasons`. The lead's line is always shown,
 and secret redaction applies as before.
@@ -297,7 +297,7 @@ Consumers never read a body with a reference raw. `packages.resolve_package_docu
 the referenced document at its pinned hash and size, validates it, and merges it back
 (`merge_unit_context`: the unit's `context`, `scope.source_ids`, and the sorted union of entity ids),
 so routing, the capability grant (`job.py` lane records take `Package.resolved()` entity ids), the
-coverage adapter and the evidence report see the resolved identities. The view (`package-view/8`)
+coverage adapter and the evidence report see the resolved identities. The view (`package-view/9`)
 shows the reference and its counts under `unit_context` and writes the entries to the
 hash-referenced `unit_context.jsonl` (listed under `files`, reachable with `expand`) instead of
 rendering them as `T` and `O` rows; the label table still knows every identity the resolved package
