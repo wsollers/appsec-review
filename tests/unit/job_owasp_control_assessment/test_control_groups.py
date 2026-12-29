@@ -158,6 +158,30 @@ def test_an_existing_run_admits_a_change(resolved):
         operational_changes(old, changed)
 
 
+def test_a_sample_always_asks_about_a_secret_in_a_log_call():
+    def question(number, argument):
+        return ({"obligation_id": f"o{number}", "supported": True, "evidence_ids": [f"e{number}"]},
+                {"evidence_id": f"e{number}", "source_subject": {"language": "c-cpp", "name": "Send"},
+                 "excerpt": f'void Send() {{\n  LOG_INFO("sent {{}}", {argument});\n}}'})
+
+    def package(control):
+        items, records = zip(question(1, "sessionId"), question(2, "packetCount"))
+        return {"row_id": "row", "control": {"id": control}, "proof_obligations": list(items),
+                "evidence_references": list(records)}
+
+    def asked(control, effort, share=0.0):
+        packages = [package(control)]
+        groups = ControlGroups(high_effort=effort, sample_share=share)
+        control_groups.leave_out(packages, groups)
+        return ([item["obligation_id"] for item in supported(packages[0])],
+                [item["obligation_id"] for item in control_groups.asked_beyond_sample(packages, groups)])
+
+    assert asked("V16.2.5", GroupEffort.SAMPLE) == (["o1"], ["o1"])
+    assert asked("V16.2.5", GroupEffort.SAMPLE, 1.0) == (["o1", "o2"], [])  # Drawn, so part of the random share.
+    assert asked("V16.5.3", GroupEffort.SAMPLE) == ([], [])
+    assert asked("V16.2.5", GroupEffort.OFF) == ([], [])
+
+
 def test_the_job_publishes_what_it_left_out_by_control(tmp_path):
     fixture = accepted_fixture(tmp_path)
     transport = ScriptedAssessment()
@@ -166,6 +190,7 @@ def test_the_job_publishes_what_it_left_out_by_control(tmp_path):
         encoding="utf-8"))
     coverage = published["coverage"]
     assert not transport.calls and coverage["assessed_rows"] == 0
+    assert coverage["questions_asked_beyond_sample"] == []
     assert coverage["questions_left_out_by_control_group"] == sum(coverage["questions_left_out_by_control"].values()) > 0
     assert any("the settings do not ask controls of the high group" in item["reason"]
                for item in published["non_dispatch_dispositions"])

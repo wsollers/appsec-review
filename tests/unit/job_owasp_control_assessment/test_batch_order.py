@@ -52,4 +52,15 @@ def test_a_question_that_is_not_asked_gives_a_batch_no_rank():
 
 def test_a_component_that_receives_requests_counts_for_all_its_functions():
     assert question_ranks(package("V8.2.2", {}, tags=("mechanism:networked-listener",))) == [0]
-    assert question_ranks(package("V8.2.2", {})) == [2]
+    assert question_ranks(package("V8.2.2", {})) == [3]
+
+
+def test_a_secret_in_a_log_call_comes_right_after_access_control_wherever_it_runs():
+    signalled = package("V16.2.5", {})
+    signalled["proof_obligations"][0]["evidence_ids"] = ["code"]
+    signalled["evidence_references"] = [{
+        "evidence_id": "code", "source_subject": {"language": "c-cpp", "name": "Check"},
+        "excerpt": 'void Check() {\n  if (a != b) LOG_WARN("wrong {}", authToken);\n}'}]
+    assert question_ranks(signalled) == [1]
+    assert order({"log": [package("V16.2.5", REMOTE)], "input": [package("V1.4.1", ENTRY)], "secret": [signalled],
+                  "access": [package("V8.2.2", REMOTE)]}) == ["access", "secret", "input", "log"]

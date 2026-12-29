@@ -20,6 +20,7 @@ from .build_files import NOT_COMPILED
 from .call_context import CallContext
 from .c_subjects import CRYPTOGRAPHY, INPUT_ENTRY, LOGIN_CHECK, REMOTE_REQUEST, of_family, only_apart
 from .guidance import assign, load_registry
+from .logged_secrets import logs_secret
 from .request_code import called_function
 from .standards import StandardCatalog, control_records, digest
 
@@ -657,7 +658,7 @@ def partition_work(rows: Sequence[Mapping[str, Any]], repository_root, *, max_ba
 
 
 _ACCESS_CONTROL, _LOGGING, _INPUT_HANDLING = "V8", "V16", frozenset({"V1", "V2", "V5"})
-_LOGGING_RANK = 3
+_LOGGING_RANK = 4
 
 
 def _takes_input(subject: Mapping[str, Any]) -> bool:
@@ -668,10 +669,13 @@ def _takes_input(subject: Mapping[str, Any]) -> bool:
 def question_ranks(package: Mapping[str, Any]) -> list[int]:
     """How early each question of this package is worth its money, 0 first.
 
-    0 is access control where requests arrive, 1 is input handling there, 2 is every other question, then
-    logging and error handling: 3 where requests arrive and 4 elsewhere.
+    0 is access control where requests arrive. 1 is the question about secrets in logs for a function that passes
+    one to a logging call, wherever it runs. 2 is input handling where requests arrive, 3 is every other question,
+    then logging and error handling: 4 where requests arrive and 5 elsewhere.
     """
-    chapter = chapter_of(str(package["control"]["id"]))
+    control = str(package["control"]["id"])
+    chapter = chapter_of(control)
+    records = {record["evidence_id"]: record for record in package.get("evidence_references") or ()}
     tags = {parsed[0] for parsed in map(_routing_tag, package.get("routing_context") or ()) if parsed}
     receives = _receives_requests(tags, package.get("graph_context") or ())
     ranks = []
@@ -679,9 +683,10 @@ def question_ranks(package: Mapping[str, Any]) -> list[int]:
         if not item.get("supported"):
             continue
         reached = receives or _takes_input((item.get("subject") or {}).get("source_subject") or {})
-        ranks.append((_LOGGING_RANK if reached else _LOGGING_RANK + 1) if chapter == _LOGGING
+        ranks.append(1 if logs_secret(control, item, records)
+                     else (_LOGGING_RANK if reached else _LOGGING_RANK + 1) if chapter == _LOGGING
                      else 0 if chapter == _ACCESS_CONTROL and reached
-                     else 1 if chapter in _INPUT_HANDLING and reached else 2)
+                     else 2 if chapter in _INPUT_HANDLING and reached else 3)
     return ranks
 
 
