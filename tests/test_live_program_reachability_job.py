@@ -6,6 +6,7 @@ The database is built once, with the Linux image: CodeQL reads it on both system
 """
 from __future__ import annotations
 
+import csv
 import json
 import os
 from pathlib import Path
@@ -17,12 +18,13 @@ import uuid
 
 import pytest
 
+from appsec_review.jobs.job_program_reachability import queries
 from appsec_review.reachability.pack import ORDER
-from appsec_review.reachability.published import published_stores
+from appsec_review.reachability.published import FOLDER as STORES, published_stores
 from appsec_review.reachability.query import query
 from appsec_review.runtime.artifacts import unseal_tree
 from tests.test_live_program_calls import codeql_image
-from tests.unit.job_program_reachability.support import Run
+from tests.unit.job_program_reachability.support import SERVER, Run
 
 RAM_MB = int(os.environ.get("APPSEC_LIVE_CODEQL_RAM_MB", "3000"))
 WINDOWS = os.environ.get("APPSEC_LIVE_WINDOWS_CODEQL")
@@ -34,15 +36,25 @@ struct Parser : Handler {
   void take(char *text) override { parse(text); }
 };
 void unused(char *text) { text[0] = 2; }
+void hooked(char *text) { text[0] = 3; }
+
+char *received() {
+  static char data[64];
+  recv(3, data, sizeof data, 0);
+  return data;
+}
 int main() {
   char buffer[64];
   recv(3, buffer, sizeof buffer, 0);
   Handler *handler = new Parser;
   handler->take(buffer);
+  void (*hook)(char *) = hooked;
+  hook(received());
   delete handler;
 }
 """}
-LINES = {"parse": 3, "take": 5, "unused": 7}
+PAGED = ("pointer_calls", "input_parameters", "input_returned")
+LINES = {"parse": 3, "take": 5, "unused": 7, "hooked": 8}
 
 
 @pytest.fixture(scope="module")
@@ -98,7 +110,44 @@ def test_live_the_job_builds_the_store_of_a_finished_database(tmp_path: Path, mo
         query(published_stores(run.root, run.metadata).paths,
               [{"item": name, "path": "main.cpp", "line": line} for name, line in LINES.items()], answers)
         states = {answer["item"]: answer["result"] for answer in map(json.loads, answers.read_text().splitlines())}
-        assert states == {"parse": "reachable", "take": "reachable", "unused": "not_reachable"}
+        assert states == {"parse": "reachable", "take": "reachable", "unused": "not_reachable",
+                          "hooked": "reachable"}
         print(json.dumps({entry["query"]: entry["seconds"] for entry in row["queries"]}))
+    finally:
+        unseal_tree(tmp_path)
+
+
+@pytest.mark.time_budget(1800, reason="builds a CodeQL database, and compiles the whole pack and its queries in parts")
+def test_live_the_parts_of_a_query_have_the_same_rows_as_the_whole(tmp_path: Path, monkeypatch, database: Path) -> None:
+    options = {"finished": database, "source": PROGRAM, "metadata": tmp_path / "metadata", "max_memory_mb": RAM_MB, "attempts": 1}
+    results = tmp_path / "metadata" / queries.FOLDER / SERVER
+
+    def rows() -> dict[str, list[list[str]]]:
+        return {path.name: sorted(csv.reader(path.read_text(encoding="utf-8").splitlines()))
+                for name in PAGED for path in results.glob(f"{name}-*/*.csv")}
+
+    try:
+        Run(tmp_path / "whole", monkeypatch, **options).go()
+        whole = rows()
+        assert len(whole) >= len(PAGED) and all(len(table) > 1 for table in whole.values()), whole
+        # Without its store and these results, the second run has to ask again. It keeps the other results.
+        for folder in (tmp_path / "metadata" / STORES, *(folder for name in PAGED for folder in results.glob(f"{name}-*"))):
+            unseal_tree(folder)
+            shutil.rmtree(folder)
+
+        original = queries._try
+
+        def too_much_for_the_whole(batch, page, *args):
+            if page == queries.WHOLE and batch[0].paged:
+                args[-1][batch[0].name, page] += 1
+                return [queries._Try(batch[0], True, "it ran out of memory", queries.MEMORY, 0)]
+            return original(batch, page, *args)
+
+        monkeypatch.setattr(queries, "_try", too_much_for_the_whole)
+        monkeypatch.setattr(queries, "_SPLIT", 2)
+        run = Run(tmp_path / "parts", monkeypatch, **options)
+        (row,) = run.go()["databases"]
+        assert {entry["query"]: entry["parts"] for entry in row["queries"] if entry["parts"] != 1} == dict.fromkeys(PAGED, 2)
+        assert rows() == whole
     finally:
         unseal_tree(tmp_path)
