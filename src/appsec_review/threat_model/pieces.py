@@ -721,9 +721,10 @@ def project_piece_documents(
             "boundary_ids": sorted(bid for bid in threats_by_id[tid]["boundary_ids"] if bid in kept_boundary_ids),
             # In order of relevance, not by id.
             "asset_ids": [aid for aid in threats_by_id[tid]["asset_ids"] if aid in kept_asset_ids],
-            "relevant_asset_count": sum(
+            **({"relevant_asset_count": sum(
                 aid in kept_asset_ids
-                for aid in threats_by_id[tid]["asset_ids"][:threats_by_id[tid]["relevant_asset_count"]]),
+                for aid in threats_by_id[tid]["asset_ids"][:threats_by_id[tid]["relevant_asset_count"]])}
+               if "relevant_asset_count" in threats_by_id[tid] else {}),
             "role_ids": sorted(rid for rid in threats_by_id[tid]["role_ids"] if rid in kept_role_ids),
             "assumption_ids": sorted(asid for asid in threats_by_id[tid]["assumption_ids"] if asid in final_assump_ids),
             "piece_ids": [piece_id],

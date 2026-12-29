@@ -754,6 +754,8 @@ class ControlAssessment:
 
 
 ASSETS_SHOWN = 10
+# Every new document has them; the first documents of this schema version do not.
+OPTIONAL_THREAT_FIELDS = frozenset({"priority_factors", "relevant_asset_count"})
 
 
 def priority_reasons(threat: Mapping[str, Any]) -> str:
@@ -787,6 +789,7 @@ class Threat:
 
     ``asset_ids`` starts with the ``relevant_asset_count`` assets that belong to this threat's own
     flow, store or files, the most sensitive first; the other assets its elements hold follow.
+    Older documents have neither that count nor ``priority_factors`` (``OPTIONAL_THREAT_FIELDS``).
     """
     id: str
     state: ThreatState

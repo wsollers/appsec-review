@@ -63,6 +63,14 @@ def test_original_anchor_join_retains_generated_authority_and_boundary():
     assert context["interaction"] == "network_receive"
 
 
+def test_a_model_from_before_the_priority_factors_still_gives_context():
+    docs = model_documents(threat_count=2)
+    for threat in docs[1]["threats"]:
+        del threat["priority_factors"], threat["relevant_asset_count"]
+    joined, gaps = project(docs)
+    assert not gaps and len(next(iter(joined.values()))) == 1
+
+
 def test_no_similarity_join_for_unrelated_original_identity():
     docs = model_documents()
     operations, _ = graph_operations(Scope(graph=[graph_row(identity="asr:sink_site:" + "8" * 64)]), limit=8)

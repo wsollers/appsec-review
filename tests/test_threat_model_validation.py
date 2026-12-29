@@ -12,6 +12,7 @@ from appsec_review.threat_model.assemble import Assembly
 from appsec_review.threat_model.contract import (
     Basis, ElementKind, EvidenceRef, Fact, FactKind, Interaction, Threat, UnknownKind, canonical, cite,
 )
+from appsec_review.threat_model.codec import threats_from_plain
 from appsec_review.threat_model.documents import build_documents
 from appsec_review.threat_model.threats import enumerate_threats
 from appsec_review.threat_model.validate import resolve_citations, validate_documents
@@ -157,6 +158,17 @@ def _published() -> list[dict[str, Any]]:
 
 def test_valid_documents_pass() -> None:
     validate_documents(*_published())
+
+
+def test_documents_from_before_the_priority_factors_are_still_read() -> None:
+    dfd, threat_model, *others = _published()
+    assert threat_model["threats"] and all(
+        {"priority_factors", "relevant_asset_count"} <= threat.keys() for threat in threat_model["threats"])
+    for threat in threat_model["threats"]:
+        del threat["priority_factors"], threat["relevant_asset_count"]
+    validate_documents(dfd, threat_model, *others)
+    for threat in threats_from_plain(threat_model["threats"]):
+        assert threat.priority_factors == () and threat.relevant_asset_count == 0
 
 
 def test_dangling_flow_endpoint_is_rejected() -> None:

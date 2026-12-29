@@ -14,6 +14,7 @@ from typing import Any, Callable, Mapping, Sequence, TypeVar
 
 from appsec_review.threat_model.assemble import Assembly
 from appsec_review.threat_model.contract import (
+    OPTIONAL_THREAT_FIELDS,
     Actor, Asset, AssetKind, AssetSensitivity, Assumption, AssumptionCategory, AssumptionState, Basis, Boundary,
     BoundaryKind, ControlAssessment, ControlAssessmentState, Element, ElementKind, EntryPoint, EvidenceRef,
     ExpectedControl, Fact, FactKind, Flow, InputLedgerRow, InputState,
@@ -25,12 +26,12 @@ from appsec_review.threat_model.contract import (
 T = TypeVar("T")
 
 
-def _object(value: Any, kind: type) -> Mapping[str, Any]:
+def _object(value: Any, kind: type, optional: frozenset[str] = frozenset()) -> Mapping[str, Any]:
     expected = {item.name for item in fields(kind)}
-    if not isinstance(value, Mapping) or set(value) != expected:
-        found = set(value) if isinstance(value, Mapping) else set()
+    found = set(value) if isinstance(value, Mapping) else set()
+    if not isinstance(value, Mapping) or found - expected or expected - found - optional:
         raise ValueError(f"{kind.__name__} record has the wrong keys: unknown={sorted(map(str, found - expected))}, "
-                         f"missing={sorted(expected - found)}")
+                         f"missing={sorted(expected - found - optional)}")
     return value
 
 
@@ -201,7 +202,7 @@ def _priority_factor(value: Any) -> PriorityFactor:
 
 
 def threat_from_plain(value: Any) -> Threat:
-    record = _object(value, Threat)
+    record = _object(value, Threat, OPTIONAL_THREAT_FIELDS)
     return Threat(
         record["id"], ThreatState(record["state"]), Stride(record["stride"]), record["template_id"],
         record["title"], record["question"], _texts(record["element_ids"], "element_ids"),
@@ -213,7 +214,8 @@ def threat_from_plain(value: Any) -> Threat:
         _texts(record["assumption_ids"], "assumption_ids"), _texts(record["piece_ids"], "piece_ids"),
         ThreatPriority(record["priority"]), record["precondition"], record["impact_summary"],
         _each(record["control_assessments"], "control_assessments", _assessment),
-        _each(record["priority_factors"], "priority_factors", _priority_factor), record["relevant_asset_count"],
+        _each(record.get("priority_factors", ()), "priority_factors", _priority_factor),
+        record.get("relevant_asset_count", 0),
     )
 
 

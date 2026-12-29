@@ -1011,9 +1011,7 @@
         "priority",
         "precondition",
         "impact_summary",
-        "control_assessments",
-        "priority_factors",
-        "relevant_asset_count"
+        "control_assessments"
       ],
       "properties": {
         "id": {

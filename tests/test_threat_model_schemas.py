@@ -15,6 +15,7 @@ from appsec_review.application_paths import application_asset
 from appsec_review.interchange import GapCode, producer_gap
 from appsec_review.threat_model import contract, schemas
 from appsec_review.threat_model.contract import (
+    OPTIONAL_THREAT_FIELDS,
     Actor, Asset, AssetKind, AssetSensitivity, Assumption, AssumptionCategory, AssumptionState, Basis, Boundary,
     BoundaryKind, DFD_SCHEMA, EVIDENCE_SCHEMA, Element, ElementKind, EntryPoint, EvidenceRef, Flow, InputLedgerRow,
     InputState, Interaction, Mitigation, MitigationState, NameBasis, Origin, PieceKind, PriorityFactor, PriorityFactorKind,
@@ -232,7 +233,9 @@ def test_schemas_are_closed_and_match_the_records(schema_id: str) -> None:
         body = definitions[kind.__name__]
         names = [item.name for item in fields(kind)]
         assert list(body["properties"]) == names, f"{kind.__name__} fields drifted from the contract"
-        assert body["required"] == names and body["additionalProperties"] is False
+        optional = OPTIONAL_THREAT_FIELDS if kind is Threat else frozenset()
+        assert body["required"] == [name for name in names if name not in optional]
+        assert body["additionalProperties"] is False
         for name, hint in get_type_hints(kind).items():
             found, entry = _classes(hint), body["properties"][name]
             for vocabulary in found & set(VOCABULARIES.values()):
