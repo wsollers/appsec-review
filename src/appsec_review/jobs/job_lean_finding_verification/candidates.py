@@ -70,6 +70,7 @@ class CandidateFinding:
     initial_proof_strength: str | None
     initial_correspondence_status: str | None
     initial_summary: str | None
+    source_gaps: tuple[str, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -94,6 +95,7 @@ class CandidateFinding:
             "initial_proof_strength": self.initial_proof_strength,
             "initial_correspondence_status": self.initial_correspondence_status,
             "initial_summary": self.initial_summary,
+            **({"source_gaps": list(self.source_gaps)} if self.source_gaps else {}),
         }
 
     @classmethod
@@ -136,10 +138,10 @@ class CandidateFinding:
                 for item in (raw.get("affected_files") or ())
                 for norm_p in (normalize_target_path(str(item)),)
                 if norm_p is not None
-            )[:64],
+            ),
             line_spans=spans_map,
             modeled=bool(raw.get("modeled", False)),
-            modeled_files=tuple(str(x) for x in (raw.get("modeled_files") or ()))[:64],
+            modeled_files=tuple(str(x) for x in (raw.get("modeled_files") or ())),
             lean_modules=tuple(str(x)[:128] for x in (raw.get("lean_modules") or ()))[:32],
             laws=tuple(str(x)[:64] for x in (raw.get("laws") or ()))[:32],
             initial_verdict=(
@@ -158,7 +160,17 @@ class CandidateFinding:
             initial_summary=(
                 str(raw["initial_summary"]) if raw.get("initial_summary") is not None else None
             ),
+            source_gaps=tuple(str(gap) for gap in raw.get("source_gaps") or ()),
         )
+
+
+def _named_files(files: Sequence[str], room: int = 1600) -> str:
+    """The files as one text for a result's summary (2,000 characters); the ones without room are counted."""
+    text = ", ".join(files)
+    if len(text) <= room:
+        return text
+    shown = max(1, text.count(", ", 0, room))
+    return f"{', '.join(files[:shown])} and {len(files) - shown} more"
 
 
 def normalize_target_path(raw: str | None) -> str | None:
@@ -954,11 +966,11 @@ def _build_candidates(
 
     scored_candidates: list[tuple[tuple[int, int, int, str], CandidateFinding]] = []
     for item in staged:
-        affected_files = tuple(sorted(item["paths_set"]))[:64]
+        affected_files = tuple(sorted(item["paths_set"]))
         line_spans = {
             path: tuple(sorted(spans))
             for path, spans in sorted(item["spans_by_path"].items())
-            if spans and path in affected_files
+            if spans and path in item["paths_set"]
         }
         has_any_line_spans = bool(line_spans)
         modeled_files: list[str] = []
@@ -1040,7 +1052,7 @@ def _build_candidates(
                 init_strength: str | None = LeanProofStrength.NONE.value
                 init_corr: str | None = LeanCorrespondenceStatus.UNMODELED.value
                 init_sum: str | None = (
-                    f"Affected files ({', '.join(affected_files)}) are outside modeled Lean coverage."
+                    f"Affected files ({_named_files(affected_files)}) are outside modeled Lean coverage."
                 )
                 is_modeled = False
             else:
@@ -1060,7 +1072,7 @@ def _build_candidates(
             init_verdict = LeanVerdict.UNMODELED_SCOPE.value
             init_strength = LeanProofStrength.NONE.value
             init_corr = LeanCorrespondenceStatus.UNMODELED.value
-            files_desc = ", ".join(affected_files) if affected_files else "unspecified paths"
+            files_desc = _named_files(affected_files) if affected_files else "unspecified paths"
             init_sum = (
                 f"Candidate touches only Excluded/Unsupported or unmodeled files/spans ({files_desc}); "
                 "passed through without refutation."

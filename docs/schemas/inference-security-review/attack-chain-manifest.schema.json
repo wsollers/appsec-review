@@ -19,7 +19,7 @@
       "$ref": "common.schema.json#/$defs/short_text"
     },
     "gaps": {
-      "$ref": "chain-records.schema.json#/$defs/texts"
+      "$ref": "chain-records.schema.json#/$defs/text_list"
     },
     "finding_paths": {
       "type": "array",
@@ -57,7 +57,7 @@
             }
           },
           "limitations": {
-            "$ref": "chain-records.schema.json#/$defs/texts"
+            "$ref": "chain-records.schema.json#/$defs/text_list"
           },
           "disposition": {
             "enum": [
@@ -73,7 +73,7 @@
           },
           "chain_boundary_crossings": {
             "type": "array",
-            "maxItems": 16,
+            "maxItems": 10000000,
             "items": {
               "$ref": "chain-records.schema.json#/$defs/boundary_crossing"
             }

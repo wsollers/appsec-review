@@ -138,9 +138,16 @@ load.verify_inputs -> plan.briefs -> write.poc_writer -> validate.policy -> comp
    that names no sink function, or identities that do not resolve is `insufficient_evidence`.
    Lookup continues past accepted workspaces that contain the same source but did not compile it.
    The complete canonical JSON brief (including declarations, source, gaps and its terminating newline)
-   must fit `brief.max_brief_bytes`. If it cannot, planning records `brief_byte_bound_exceeded` as
-   `insufficient_evidence`, commissions no writer and publishes no oversized brief. Evidence is not
-   silently trimmed to satisfy the budget; the writer independently rechecks it before consumption.
+   must fit `brief.max_brief_bytes`. If not everything fits, the room is filled in this order:
+   - the declarations of the sink and the layouts they name;
+   - the compiled facts and the Lean counterexample;
+   - the places on the call path, taken from both ends of the path, so that a cut is in its middle;
+   - the other prototypes, then the other layouts.
+
+   What is left out is counted and named in the brief's `gaps` and first in the candidate's gaps. Only if not even
+   one place and one declaration fit beside the rest of the brief does planning record `brief_byte_bound_exceeded` as
+   `insufficient_evidence`; it then commissions no writer and publishes no brief. The writer independently rechecks
+   the size before consumption.
 3. **`write.poc_writer`** runs the model (below).
 4. **`validate.policy`** assembles the file, runs the textual checks and then the AST validators in the build image.
 5. **`compile.build_check`** runs the compile check only when configured. Otherwise validated

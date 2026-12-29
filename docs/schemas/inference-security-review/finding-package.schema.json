@@ -213,7 +213,7 @@
     },
     "lead_severities": {
       "type": "array",
-      "maxItems": 32,
+      "maxItems": 10000000,
       "items": {
         "type": "object",
         "additionalProperties": false,
@@ -262,7 +262,7 @@
         "$ref": "common.schema.json#/$defs/package_id"
       },
       "minItems": 1,
-      "maxItems": 64,
+      "maxItems": 10000000,
       "uniqueItems": true
     },
     "statement_disagreement": {
@@ -556,7 +556,7 @@
             },
             "reference_cvss": {
               "type": "array",
-              "maxItems": 8,
+              "maxItems": 10000000,
               "items": {
                 "type": "object",
                 "additionalProperties": false,
