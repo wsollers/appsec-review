@@ -16,8 +16,8 @@ expensive work after that takes its issues from one place: the filtered issue st
 flowchart LR
   sast["SAST leads and hunt"] --> score["Severity score"]
   club["Review club"] --> score
-  score -->|"reaches the setting, claim without a score, or kept for its type"| reach["Reachability"]
-  score -->|"lead without a valid score"| held
+  score -->|"reaches the setting, kept for its type, or known to be exploited"| reach["Reachability"]
+  score -->|"no valid score"| held
   score -->|"below the setting"| aside["Set aside, listed in the reports"]
   reach -->|"reachable, or not known"| vet["Refutation, verification, judgment"]
   reach -->|"no route found, not ruled out"| held["Held, listed in the reports"]
@@ -33,15 +33,15 @@ rule, and `filtered_issues` is the only reader for the stages after it.
 
 ## What goes on
 
-Severity decides first, then reachability. A claim without a severity score goes on with a mark, a tool's lead without one
-is held. An issue whose reachability isn't known goes on with a mark, unless the reachability step can name why it
+Severity decides first, then reachability. An issue without a severity score is held, and only one that is known to be
+exploited goes on with a mark. An issue whose reachability isn't known goes on with a mark, unless the reachability step can name why it
 doesn't know.
 
 | What is known | Goes on? | Shown in the reports as |
 | --- | --- | --- |
 | The upper end of the severity range is below the setting | No | "not vetted" |
-| No valid severity score: a claim of the hunt, of a lead package or of the club | Yes | "severity not rated" |
-| No valid severity score after all tries: a lead of a tool | No, it is held | "not scored (no valid rating after all tries)" |
+| No valid severity score after all tries: a tool's lead, or a claim of the hunt, of a lead package or of the club | No, it is held | "not scored (no valid rating after all tries)" |
+| The same, but the issue is known to be exploited (KEV list) | Yes | "severity not rated" |
 | Only a model rated it below the setting, and its weakness type is usually critical (SAST claims only) | Yes | "rated below the setting, kept for its weakness type" |
 | The code shows a way from untrusted input to the issue | Yes | |
 | A model confirmed the steps that the code alone doesn't show | Yes | "reachable by model judgement" |
@@ -81,11 +81,16 @@ setting, and `goes_on` says whether it is kept for that. `cause` is a short code
 The leads of tools are scored before lead packages are built. A lead below the setting gets no package, so it
 never becomes a claim. It is still in the list and in the totals, with its score, place and tool.
 
-A lead that has no valid score after all tries gets no package either, whatever the cause: a refused or unusable answer,
-a missing second opinion, no source to show, or an advisory without a usable CVSS score. The outcome is `not_scored`, and
-nothing is asked about its reachability. The list shows the cause and the severity that its tool reported
-(`rating.reported`), which is no score. A restart asks the models again about each lead without an answer. With all five
-severities listed, no score is needed and such a lead goes on.
+An issue that has no valid score after all tries doesn't go on either, whatever the cause: a refused or unusable answer,
+a missing second opinion, no source to show, or an advisory without a usable CVSS score. A lead then gets no package, and a
+claim isn't vetted, also if its weakness type is usually critical. The outcome is `not_scored`, and nothing is asked about
+its reachability. The list shows the cause and, for a lead, the severity that its tool reported (`rating.reported`), which
+is no score. A restart asks the models again about each issue without an answer. An issue that is known to be exploited goes
+on without a score, because it is never rated below high. With all five severities listed, no score is needed and every
+issue goes on.
+
+If too many issues of a review have no usable answer,
+[the job stops](../operations/lead-severity-triage.md#when-too-many-answers-cant-be-used) instead of holding them all.
 
 ### Reachability
 
@@ -212,7 +217,8 @@ as soon as one of them does.
   for it. A function longer than `reach_judgments.max_function_lines` is shown in consecutive parts of that length, not cut. If
   one request can't hold them all, the parts with the evidence stay.
 - **Reachability** is checked only at the places the claim is about. A claim without a place stays `unknown` and goes on.
-- **A rating without source** never sets a claim aside, because a rating below the setting has to name a line it was shown.
+- **A rating without source** never counts as low, because a rating below the setting has to name a line it was shown. Such a
+  claim has no valid score and is held as `not_scored`.
 
 A proposition that is set aside gets no verifier and causes no gap. The club verification report lists it under `not_vetted`
 with its rating and reason. `counts.not_vetted` counts these, and `counts.propositions_total` includes them.
@@ -288,8 +294,8 @@ columns don't add up to the total.
 - `steps.severity` has the number per severity level, the unrated issues and those rated from a CVSS score.
   `usually_critical` counts, for each weakness type, the issues that were set aside although that type is usually
   critical. An issue that went on through another proposal isn't among them, so this is what the rule would have
-  kept. `not_scored` is the number of leads held without a score, and `not_scored_by_reported` has them by the severity
-  that their tool reported. Both are absent if all five severities are listed.
+  kept. `not_scored` is the number of issues held without a score, and `not_scored_by_reported` has them by the severity
+  that a tool reported (`not_rated` if none did). Both are absent if all five severities are listed.
 - `steps.reachability` has the number per state, the reasons for `unknown` and the questions still open. `held` has the
   held issues by severity for each reason. `missing_facts` counts the missing facts by name. An issue with two of them
   counts twice there.

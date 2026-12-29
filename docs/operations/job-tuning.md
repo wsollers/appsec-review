@@ -227,10 +227,10 @@ reported. Refutation, verification, judgment, attack chains, the judgment from s
 remediation and Lean only take issues from the [filtered issue stream](../architecture/filtered-issue-stream.md).
 An issue gets there in two steps:
 
-1. **Severity.** An issue whose range reaches a listed severity goes on (`low` to `high` with the default). So
-   does a claim without a valid score. It is never treated as low. A tool's lead that has no valid score after all tries
-   is held as "not scored" instead, and the report shows what its tool said. A SAST claim that only a model rated lower
-   also goes on if its weakness type is usually critical. All others stay in the report as "not vetted".
+1. **Severity.** An issue whose range reaches a listed severity goes on (`low` to `high` with the default). A SAST claim
+   that only a model rated lower also goes on if its weakness type is usually critical. An issue that has no valid score
+   after all tries is never treated as low: it is held as "not scored", and the report shows what a tool said of it. Only
+   one that is known to be exploited goes on without a score. All others stay in the report as "not vetted".
 2. **Reachability.** An issue that untrusted input can reach goes on. So does one for which this can't be decided,
    unless the analysis can name the fact that it lacks, no analysed build has the C or C++ file, or tree-sitter has no usable
    output for it. A missing fact doesn't stop an issue whose weakness type does harm without any input, such as a certificate that
@@ -271,7 +271,7 @@ The score comes from a cheap model before the vetting starts:
 | `pre_vetting.batch_size` | 20 | how many issues of one package go into one question; more are split, none is dropped |
 | `models.first_check.*` | Haiku; `gemini-4-hydrogen` in `copilot-dev` | provider, model, reasoning and limits, shared with the first check of the leads |
 | `first_check.outage_fallback_model` | empty; `claude-haiku-5.5` in `copilot-dev` | the model that takes over when the first one can't be reached; it also gives the second opinion |
-| `first_check.max_unusable_share` | `0.1` | the largest share of the asked leads that may stay without a usable answer; above it the job stops before vetting is paid for, see [when the job stops](lead-severity-triage.md#when-too-many-answers-cant-be-used) |
+| `first_check.max_unusable_share` | `0.1` | the largest share of the asked leads, and of the claims rated so far, that may stay without a usable answer; above it the job stops, see [when the job stops](lead-severity-triage.md#when-too-many-answers-cant-be-used) |
 | `first_check.admit_true_but_harmless` | `false` | only matters when all five levels are vetted, see [the first check](lead-severity-triage.md#configuration-and-recovery) |
 
 A continued run accepts changes to all of them. How the score works, and when it isn't used, is described in
@@ -284,8 +284,8 @@ score from its published CVSS base score. The first check of the leads uses it, 
 - From 9.0 it is `critical`, from 7.0 `high`, from 4.0 `medium`, below that `low`, and 0 is `info`. If sources
   disagree, the score is a range. If an advisory names several CVEs, the worst counts.
 - A vulnerability in the KEV list (known to be exploited) is at least `high`.
-- It has no valid score, and so is held as "not scored", without a usable CVSS score, when the advisory was withdrawn, or
-  when the record leaves out CVEs that could be worse.
+- It has no valid score without a usable CVSS score, when the advisory was withdrawn, or when the record leaves out CVEs
+  that could be worse. It is then held as "not scored", unless it is in the KEV list.
 - The score doesn't say whether this copy of the library has the flaw or whether an attacker can reach it.
 
 ## Global controls

@@ -73,16 +73,16 @@ def test_issues_that_go_on_without_a_fact_have_a_row_of_their_own(tmp_path: Path
     assert rows["a named fact is missing, kept for its weakness type"] == rows["Went on to vetting"] == (1, 0, 1, 2, 3)
 
 
-def test_leads_that_nobody_could_score_have_rows_of_their_own(tmp_path: Path) -> None:
+def test_issues_that_nobody_could_score_have_rows_of_their_own(tmp_path: Path) -> None:
     review = AcceptedReview(tmp_path / "2026-11-02-0001")
     review.gate(lead_record("one", rating=Rating(reported="high")), lead_record("two", rating=Rating(reported="critical")),
                 lead_record("three", rating=Rating()), gate_record("claim", lane="club", rating=Rating()))
     (box,) = boxes(json.loads(json.dumps(issue_gate_metrics(review.publish()))))
     table = next(item for item in box.items if isinstance(item, Table))
     rows = {row[0].text.replace("\u2013 ", ""): tuple(int(cell.text) for cell in row[1:]) for row in table.rows}
-    assert rows["severity not rated"] == (3, 0, 3, 1, 4) and rows["held: not scored"] == (3, 0, 3, 0, 3)
+    assert rows["severity not rated"] == rows["held: not scored"] == (3, 0, 3, 1, 4)
     assert rows["not scored, critical by the tool"] == rows["not scored, high by the tool"] == (1, 0, 1, 0, 1)
-    assert rows["Checked for reachability"] == rows["Went on to vetting"] == (0, 0, 0, 1, 1)
+    assert rows["Checked for reachability"] == rows["Went on to vetting"] == (0, 0, 0, 0, 0)
     details = {item.label: item.value for block in box.items if isinstance(block, Fields) for item in block.rows}
     assert details["\u2013 held, not scored"] == "3"
 

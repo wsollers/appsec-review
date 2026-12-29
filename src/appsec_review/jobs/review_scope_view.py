@@ -80,8 +80,8 @@ GROUPS: Mapping[str, tuple[str, str]] = {
         "Not vetted: severity below the setting", "Their score doesn't reach the severity that this review vets."),
     Outcome.NOT_SCORED.value: (
         "Held: not scored",
-        "These leads of the scanners have no valid score after all tries, so they wait. Each one names the severity that its "
-        "tool reported."),
+        "These issues have no valid score after all tries, so they wait. A lead of a scanner names the severity that its tool "
+        "reported."),
     Outcome.NOT_REACHABLE.value: (
         "Not reachable", "Nothing in the analysed builds leads from untrusted input to these functions."),
     Outcome.NO_INPUT_PATH.value: (
@@ -103,7 +103,9 @@ GROUPS: Mapping[str, tuple[str, str]] = {
         "tree-sitter has no usable output for their files, so nothing confirms which function their lines belong to. Input "
         "may still get there."),
     SEVERITY_NOT_RATED: (
-        "Vetted with severity not rated", "They have no valid score, so they went on."),
+        "Vetted with severity not rated",
+        "They have no valid score, but the rules of this review let them go on, for example because they are known to be "
+        "exploited."),
     KEPT_FOR_TYPE: (
         "Vetted although rated below the setting",
         "A model rated them below the setting, but their weakness type is usually critical. So they went on."),
@@ -236,7 +238,7 @@ def _held(counts: Mapping[str, Any]) -> Mapping[str, Mapping[str, int]]:
 
 
 def _not_scored(counts: Mapping[str, Any]) -> Mapping[str, int]:
-    """The leads held without a score, by the severity that their tool reported. Older summaries have none."""
+    """The issues held without a score, by the severity that a tool reported. Older summaries have none."""
     return counts["steps"]["severity"].get("not_scored_by_reported") or {}
 
 
@@ -264,12 +266,11 @@ def _notes(summary: Mapping[str, Any] | None, chains: int, records: str | None) 
         (Outcome.MISSING_FACT, "the program data lacks a named fact about it and its weakness type needs input"))
         if outcome.value in held)
     lines = [f"This review vets issues of severity {' or '.join(summary['severities'])} that untrusted input can reach. "
-             + ("A claim without a severity is vetted too, and so is an issue with unknown reachability"
-                + (f", unless {exceptions}." if exceptions else ".")), NOTE]
+             + "An issue with unknown reachability is vetted too" + (f", unless {exceptions}." if exceptions else "."), NOTE]
     if any(_not_scored(summary["total"]).values()):
         critical, high = _severe(_not_scored(summary["total"]))
-        lines.append(f"{sum(_not_scored(summary['total']).values()):,} leads of the scanners are held because they have no valid "
-                     f"score after all tries. Their tools report {critical:,} of them as critical and {high:,} as high.")
+        lines.append(f"{sum(_not_scored(summary['total']).values()):,} issues are held because they have no valid score after all "
+                     f"tries. The scanners report {critical:,} of them as critical and {high:,} as high.")
     if any(sum(levels.values()) for levels in held.values()):
         lines.append("Some issues are held: they were not vetted, although untrusted input may reach them. " + " ".join(
             f"{label.capitalize()}: {sum(held[outcome.value].values()):,}, of them {_severe(held[outcome.value])[0]:,} "

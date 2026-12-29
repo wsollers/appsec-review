@@ -104,7 +104,8 @@ def _issue(claim: _Claim, sources: Any, part_lines: int) -> ScoringIssue:
 
     When the request has no room for all of it, the scorer keeps the parts that show one of the issue's locations. A
     place that only names a long function by its first line therefore stands for the whole function, or gives way to the
-    places inside it. If the whole function doesn't fit then, the claim gets no source, and its rating can't set it aside.
+    places inside it. If the whole function doesn't fit then, the claim gets no source: a rating below the setting doesn't
+    count for it, and it is held as not scored.
     """
     whole = {place: _function(place, sources) for place in (*claim.affected, *claim.evidence)}
     shown = {place for place in whole.values()

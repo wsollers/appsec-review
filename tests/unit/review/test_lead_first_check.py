@@ -933,6 +933,17 @@ def test_second_look_reaches_the_source_and_an_unreadable_one_is_unchecked_not_u
     assert model.asked == []
 
 
+def test_source_that_cannot_be_read_does_not_count_against_the_model() -> None:
+    core = _Core({"src/a.c": ["void copy(char *to) {", "    to[9] = 1;", "}"]}, [], unreadable="indexed source is unavailable")
+    leads = [_lead(f"src/a.c#lead-{number}", path="src/a.c") for number in range(10)]
+    model = _Model(lambda *_args: "looks_real")
+
+    outcome = _run(leads, model, sources=AcceptedLookSources(core, settings=FirstCheckSettings(True), job_id="test"),
+                   vetting=SEVERE, max_unusable_share=0)
+
+    assert model.asked == [] and outcome.document["causes"] == {"first_check_failed:source_unreadable": 10}
+
+
 def _advisory(identifier: str, *, path: str | None = None, line: int | None = None) -> Lead:
     return replace(_lead(identifier, "medium"), family="dependency_advisory", scanner="native-advisory-lookup",
                    rule_id="CVE-2099-0001", rule_cwe=(), path=path, start_line=line,

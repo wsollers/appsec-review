@@ -102,10 +102,11 @@ def test_severity_comes_first_and_only_severe_issues_are_asked_about(tmp_path) -
     judge = Judge()
     records = gate(tmp_path, judge).settle("hunt", "package-1", [
         issue("low", "reachable", rating=LOW), issue("high", "reachable"), issue("dead", "not_reachable"),
-        issue("no-path", "set_aside_by_model"), issue("open", "elsewhere"), issue("unrated", "model_judged", rating=UNKNOWN_RATING),
+        issue("no-path", "set_aside_by_model"), issue("open", "elsewhere"), issue("unrated", "never_asked", rating=UNKNOWN_RATING),
+        issue("exploited", "model_judged", rating=Rating(goes_on=True)),
     ])
-    assert outcomes(records) == {"low": "below_severity", "high": "passed", "dead": "not_reachable",
-                                 "no-path": "set_aside_by_model", "open": "passed", "unrated": "passed"}
+    assert outcomes(records) == {"low": "below_severity", "high": "passed", "dead": "not_reachable", "no-path": "set_aside_by_model",
+                                 "open": "passed", "unrated": "not_scored", "exploited": "passed"}
     assert judge.asked == [["elsewhere.c:5", "model_judged.c:5", "not_reachable.c:5", "reachable.c:5", "set_aside_by_model.c:5"]]
 
 

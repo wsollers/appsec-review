@@ -166,7 +166,7 @@ leaves it open, a range:
 | --- | --- | --- |
 | `looks_real` | the evidence supports the report, and an effect on security or stability is plausible | admitted to lane A with the reason `first_check_looks_real`; reported and assessed severity stay as they are |
 | `rated_below_vetting` | the rating does not reach the vetting setting, whether admission takes the lead or not | `not_admitted`, `residual_coverage: first_check_rated_below_vetting`; no lead package |
-| `not_scored` | the lead would get a package, but has no valid rating after all tries, for whatever cause | `not_admitted`, `residual_coverage: first_check_not_scored`; the row keeps its earlier state as `first_check_state` and the cause in its `gap` or `score` |
+| `not_scored` | the lead would get a package and isn't KEV-listed, but has no valid rating after all tries, for whatever cause | `not_admitted`, `residual_coverage: first_check_not_scored`; the row keeps its earlier state as `first_check_state` and the cause in its `gap` or `score` |
 | `no_route_found` | the lead would get a package, but the reachability analysis found no route to its place in the program. This doesn't rule one out | `not_admitted`, `residual_coverage: first_check_no_route_found`; the row keeps its earlier state as `first_check_state` |
 | `missing_fact` | the lead would get a package, but every path to its place lacks a fact that the analysis can name. A lead whose weakness type does harm without any input goes on all the same | `not_admitted`, `residual_coverage: first_check_missing_fact`; the row's `reachability.reasons` has the names of the facts |
 | `file_not_built` | the lead would get a package, but no analysed build has its C or C++ file | `not_admitted`, `residual_coverage: first_check_file_not_built` |
@@ -187,7 +187,8 @@ leaves it open, a range:
 
 While `[vetting] severities` leaves a level out, only leads with a valid rating get a package. So `undecided`, `no_source`,
 `unchecked` and `admitted_unrated` are then what the first check itself says of a lead, and one without a rating ends as
-`not_scored`. That includes KEV-listed leads and the exploration reserve.
+`not_scored`. That includes the exploration reserve. Only a KEV-listed lead gets its package without a rating, because it
+is never rated below high.
 
 **Held leads.** `not_scored` means that nobody could say how bad the lead is. It waits with its tool's severity on record, and
 a restart asks again. `no_route_found`, `missing_fact`, `file_not_built` and `file_not_parsed` are not verdicts. The lead keeps
@@ -216,7 +217,8 @@ set a lead aside (`review/issue_scores.py`, shared with the
 - A known library vulnerability is rated by its published CVSS score, without a model. Without a usable score it is
   unrated. The two rules on cited lines and on a second answer don't apply to it.
 - A lead that is admitted because it is KEV-listed (`kev_listed`) or through the exploration reserve
-  (`exploration_reserve`) is rated for the record and keeps its admission, whatever the rating is. It needs one, though.
+  (`exploration_reserve`) is rated for the record and keeps its admission, whatever the rating is. A lead of the reserve
+  needs one, though; a KEV-listed lead doesn't.
 
 An admitted lead that `check_admitted` doesn't name never loses its package because the model doubts the report; only the
 rating and the reachability step can do that.
@@ -267,8 +269,14 @@ A held lead without a rating was judged by nobody. A few of them are the normal 
 `max_unusable_share` of the asked leads, and at least 10, have no usable answer after all tries, the job fails with
 `UnusableAnswersError` before a review package exists. The message gives the number, the share and the causes. Refused,
 invalid, missing and incomplete answers count, and so do single timeouts. "Undecided" is an answer and doesn't count.
-Neither do library vulnerabilities without a CVSS score, or leads that an outage left open. The limit applies while
-severity filters. When all five severities are vetted, such leads go to the full review anyway.
+Neither do causes that another answer wouldn't change: a library vulnerability without a CVSS score, source that can't be
+read or shown (`source_unreadable`, `no_source_line`), a spent budget, and leads that an outage left open. The limit applies
+while severity filters. When all five severities are vetted, such leads go to the full review anyway.
+
+The same limit holds for the claims of the hunt, the lead packages and the club, which `review/pre_vetting.py` rates
+([score before vetting](../architecture/inference-security-review.md#score-before-vetting)). Their number isn't known
+beforehand. So the job looks after each package, and the share is of all claims that this process has rated so far in the
+attempt. The message then says "scoring stopped" and names the claims.
 
 The share is `0.1` in `appsec-review.toml`. With one lead in ten open, the model or the prompt is at fault and not the
 leads, and a review that passes over a tenth of them looks more complete than it is. It is a share and not a number, so
@@ -324,11 +332,11 @@ the check admits:
   held as `not_scored` while severity filters.
 - `admit_not_real` (default `false`): `true` admits the leads that don't look real as well. The model's answer stays on
   record. With fewer than all levels vetted, the rating can still set such a lead aside.
-- `max_unusable_share` (`0.1` in `appsec-review.toml`): the largest share of the asked leads that may stay without a
-  usable answer, see [above](#when-too-many-answers-cant-be-used). `1` switches the limit off, and so does a
+- `max_unusable_share` (`0.1` in `appsec-review.toml`): the largest share of the asked leads, and of the claims rated so
+  far, that may stay without a usable answer, see [above](#when-too-many-answers-cant-be-used). `1` switches the limit off, and so does a
   configuration without it, as a run frozen before it existed has.
 - `outage_fallback_model` (default empty, no second model): the model that answers the remaining leads when the
-  profile's model can't be reached. It uses the same provider, reasoning and limits. `copilot-dev` asks
+  profile's model can't be reached or its rate limit never clears. It uses the same provider, reasoning and limits. `copilot-dev` asks
   `gemini-4-hydrogen` and falls back to `claude-haiku-5.5`.
 
 A profile can override each of them, for example with
@@ -365,8 +373,8 @@ For the first check, look at the rows of `first_check.leads` and these gaps:
 - `first_check_no_source`: the lead points at no source text, and its record did not settle it;
 - `first_check_undecided:not_admitted`: undecided and left out by `admit_undecided = false`; a person decides.
 
-Undecided leads that have a rating are treated by it. Leads without one are held as `not_scored`, or go to the full review
-when all five severities are vetted. The gap says that nobody judged them before.
+Undecided leads that have a rating are treated by it. Leads without one are held as `not_scored`, unless they are KEV-listed,
+or go to the full review when all five severities are vetted. The gap says that nobody judged them before.
 
 Cache entries are content-addressed by the lead input, rule table, model binding, prompt, and pinned
 reference context. A changed input is never silently reused.

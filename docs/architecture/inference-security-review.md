@@ -458,15 +458,17 @@ is vetted. A range whose upper end lies below its lower end is an invalid answer
 - A score with the basis `cvss`, the published score of a known library vulnerability, stands without cited lines and
   without a second answer.
 
-`issue_scores.in_scope` is the one test for whether an issue goes on: its rating reaches a vetted level, it is unscored,
-or its weakness type keeps it. The setting alone (`[vetting]`) doesn't know the last two.
+`issue_scores.in_scope` is the one test for whether a rating sets an issue aside. It doesn't if it reaches a vetted level, or
+if the issue's weakness type keeps it. The setting alone (`[vetting]`) doesn't know the second case. Whether the issue goes
+on is up to `issue_stream.decide`.
 
-An unscored issue is never treated as low: a claim stays in scope, and a tool's lead is
-[held as not scored](filtered-issue-stream.md#severity). Missing or invalid items are asked again in smaller
+An unscored issue is never treated as low: it is [held as not scored](filtered-issue-stream.md#severity), unless it is known
+to be exploited. Missing or invalid items are asked again in smaller
 batches and then left unscored. A rate limit is waited out. After a refusal the other model is asked once. When the
 configured model can't be reached, `first_check.outage_fallback_model` answers the rest; when neither can be reached the
 job stops with `LeadCheckOutageError`, because an outage says nothing about an issue. It stops with
-`UnusableAnswersError` when more than `first_check.max_unusable_share` of a tool's leads have no usable answer
+`UnusableAnswersError` when more than `first_check.max_unusable_share` of the tools' leads, or of the claims rated so far in
+the attempt, have no usable answer
 ([why](../operations/lead-severity-triage.md#when-too-many-answers-cant-be-used)). Two issues with one id are each
 rated, the higher rating counts for the id, and the run log names it (`PRE_VETTING_DUPLICATE_ISSUE`).
 
@@ -748,7 +750,7 @@ Lane B (hunt): ranked review units ─► hunt packages ─► configured panel 
   unassessed leads too. Every lead in scope then gets a
   [first check](../operations/lead-severity-triage.md#first-check-of-every-lead), which rates it. A rating below
   the vetting setting sets the lead aside (`first_check_rated_below_vetting`), also when these rules admit it for its
-  severity. A lead without a valid rating is held as `first_check_not_scored`, also when these rules admit it. The leads that would still get a package then pass the
+  severity. A lead without a valid rating is held as `first_check_not_scored`, also when these rules admit it, unless it is KEV-listed. The leads that would still get a package then pass the
   [reachability step](filtered-issue-stream.md) (`review/lead_gate.py`): one to which no route was found is held as
   `first_check_no_route_found`, one whose routes all lack a named fact as `first_check_missing_fact`, one
   whose C or C++ file no analysed build has as `first_check_file_not_built`, one whose file tree-sitter has no usable output for as `first_check_file_not_parsed`, and one for which a

@@ -152,7 +152,7 @@ def test_a_held_issue_is_listed_with_its_reason_and_never_called_unreachable(tmp
     assert re.search(r"\bsafe\b", said) is None
 
 
-def test_a_lead_that_nobody_could_score_is_listed_with_what_its_tool_reported(tmp_path: Path) -> None:
+def test_an_issue_that_nobody_could_score_is_listed_with_what_its_tool_reported(tmp_path: Path) -> None:
     review = AcceptedReview(tmp_path / "2026-11-02-0001")
     review.gate(lead_record("a_small_one", rating=Rating(cause="refused", reported="low")),
                 lead_record("the_worst", rating=Rating(cause="missing_item", reported="critical")),
@@ -160,17 +160,18 @@ def test_a_lead_that_nobody_could_score_is_listed_with_what_its_tool_reported(tm
     report = attached(review.publish())
     issues = report["review_scope"]["issues"]
     counts = {row["title"].removeprefix("\u2013 "): tuple(row["counts"].values()) for row in issues["totals"]}
-    assert counts["Held: not scored"] == (2, 0, 2, 0, 2) and counts["Went on to vetting"] == (1, 0, 1, 0, 1)
+    assert counts["Held: not scored"] == (3, 0, 3, 0, 3) and counts["Went on to vetting"] == (0, 0, 0, 0, 0)
     assert counts["not scored, critical or high by the tool"] == (1, 0, 1, 0, 1)
     group = next(group for group in issues["groups"] if group["group"] == "not_scored")
     assert [(row["issue_id"], row["why"]) for row in group["rows"]] == [
         (lead_id("the_worst"), "no valid severity: missing item; the tool reported critical"),
-        (lead_id("a_small_one"), "no valid severity: refused; the tool reported low")]
+        (lead_id("a_small_one"), "no valid severity: refused; the tool reported low"),
+        (claim_id("claim"), "no valid severity")]
     text = "\n".join(issue_markdown(report, str))
-    assert "### Held: not scored (2)" in text and "src/the_worst.c:3" in text
-    assert ("2 leads of the scanners are held because they have no valid score after all tries. Their tools report 1 of them "
-            "as critical and 0 as high.") in text
-    assert "2 not scored (no valid rating after all tries)" in summary_line(report)
+    assert "### Held: not scored (3)" in text and "src/the_worst.c:3" in text
+    assert ("3 issues are held because they have no valid score after all tries. The scanners report 1 of them as critical "
+            "and 0 as high.") in text
+    assert "3 not scored (no valid rating after all tries)" in summary_line(report)
 
 
 def test_every_report_shows_label_score_its_basis_the_lines_and_the_place(tmp_path: Path) -> None:

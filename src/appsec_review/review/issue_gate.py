@@ -29,7 +29,7 @@ from appsec_review.storage import atomic_json
 from appsec_review.storage.shared import publication_scope_for_owner
 
 from .issue_stream import (
-    REACHABILITY_STATES, IssueGateWriter, IssueRecord, Rating, Reachability, decide, record_reachability_limits, unscored_lead,
+    REACHABILITY_STATES, IssueGateWriter, IssueRecord, Rating, Reachability, decide, lacks_score, record_reachability_limits,
     start_records,
 )
 from .lead_first_check import (
@@ -266,7 +266,7 @@ class IssueGate:
         """Decide the issues of one scope, write their records in place of an earlier try's, and return them by id."""
         self.require_reachability()
         reached = self.reachability([issue for issue in issues if issue.rating.reaches(self.vetting)
-                                     and not unscored_lead(package_id, issue.rating, self.vetting)])
+                                     and not lacks_score(issue.rating, self.vetting)])
         writer = self.writer(lane)
         scope = scope or package_id
         writer.start(scope)

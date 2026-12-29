@@ -22,8 +22,8 @@ from appsec_review.review.issue_scores import SCORED, UNSCORED, PreVettingScore,
 from appsec_review.review.models import IntegrityError
 from appsec_review.runtime.artifacts import resolve_artifact_inputs
 from tests.issue_stream_support import (
-    FILE_NOT_BUILT, FILE_NOT_PARSED, HIGH_AND_ABOVE, KEPT, MISSING_FACT, MODEL_JUDGED, NO_PATH_BY_MODEL, NO_ROUTE_FOUND, NOT_REACHABLE,
-    REACHABLE, UNKNOWN, USUALLY_CRITICAL, AcceptedReview, claim_id, gate_record, lead_id, lead_record, rows,
+    EXPLOITED, FILE_NOT_BUILT, FILE_NOT_PARSED, HIGH_AND_ABOVE, KEPT, MISSING_FACT, MODEL_JUDGED, NO_PATH_BY_MODEL, NO_ROUTE_FOUND,
+    NOT_REACHABLE, REACHABLE, UNKNOWN, USUALLY_CRITICAL, AcceptedReview, claim_id, gate_record, lead_id, lead_record, rows,
 )
 
 LOW, MEDIUM_TO_HIGH, UNRATED = Rating("low", "medium"), Rating("medium", "high"), Rating("serious", None)
@@ -35,9 +35,11 @@ WITHOUT_FACT = Reachability("unknown", reasons=("missing_fact_kept_for_type", "w
     (Rating("high", "high"), REACHABLE, "passed", ()),
     (MEDIUM_TO_HIGH, REACHABLE, "passed", ()),
     (LOW, REACHABLE, "below_severity", ()),
-    (UNRATED, REACHABLE, "passed", (SEVERITY_NOT_RATED,)),
+    (UNRATED, REACHABLE, "not_scored", (SEVERITY_NOT_RATED,)),
+    (EXPLOITED, REACHABLE, "passed", (SEVERITY_NOT_RATED,)),
     (Rating("high"), NOT_REACHABLE, "not_reachable", ()),
-    (UNRATED, NOT_REACHABLE, "not_reachable", (SEVERITY_NOT_RATED,)),
+    (UNRATED, NOT_REACHABLE, "not_scored", (SEVERITY_NOT_RATED,)),
+    (EXPLOITED, NOT_REACHABLE, "not_reachable", (SEVERITY_NOT_RATED,)),
     (Rating("high"), NO_PATH_BY_MODEL, "set_aside_by_model", ()),
     (Rating("high"), MODEL_JUDGED, "passed", (REACHABLE_BY_MODEL,)),
     (Rating("high"), UNKNOWN, "passed", (REACHABILITY_UNKNOWN,)),
@@ -46,7 +48,7 @@ WITHOUT_FACT = Reachability("unknown", reasons=("missing_fact_kept_for_type", "w
     (KEPT, NOT_REACHABLE, "not_reachable", (KEPT_FOR_TYPE,)),
     (Rating("medium", "high", critical_type="CWE-787", goes_on=True), REACHABLE, "passed", ()),
     (USUALLY_CRITICAL, REACHABLE, "below_severity", ()),
-    (UNRATED, None, "passed", (SEVERITY_NOT_RATED, REACHABILITY_UNKNOWN)),
+    (EXPLOITED, None, "passed", (SEVERITY_NOT_RATED, REACHABILITY_UNKNOWN)),
     (Rating("high"), WITHOUT_FACT, "passed", (REACHABILITY_UNKNOWN, KEPT_WITHOUT_FACT)),
 ])
 def test_the_rule(rating, reachability, outcome, marks) -> None:
@@ -67,7 +69,9 @@ def test_a_rating_says_of_every_score_what_the_scorer_says() -> None:
         assert status == SCORED or (rating.floor, rating.ceiling, rating.critical_type) == (None, None, None)
         for vetting in settings:
             record = gate_record("a", rating=rating, vetting=vetting)
-            assert (record.outcome == "passed") is rating.reaches(vetting) is in_scope(score, vetting)
+            assert rating.reaches(vetting) is in_scope(score, vetting)
+            waits = vetting.rates and not goes_on and (status == UNSCORED or floor is ceiling is None)
+            assert record.outcome == ("not_scored" if waits else "passed" if rating.reaches(vetting) else "below_severity")
             by_range = status == UNSCORED or vetting.admits(floor, ceiling)
             for_type = goes_on and critical_type is not None and not by_range
             assert (KEPT_FOR_TYPE in record.marks) is (for_type and status == SCORED)
@@ -187,8 +191,8 @@ def test_an_issue_goes_on_if_one_of_its_proposals_does(tmp_path) -> None:
     record = IssueRecord.from_view(row)
     assert (record.outcome, record.rating.text, record.marks) == ("passed", "high", ())
     assert [(item["package_id"], item["outcome"]) for item in record.proposals] == [
-        ("package-3", "passed"), ("package-1", "below_severity"), ("package-2", "passed")]
-    assert summary["proposals"] == {"in": 3, "set_aside_but_passed_elsewhere": 1}
+        ("package-3", "passed"), ("package-1", "below_severity"), ("package-2", "not_scored")]
+    assert summary["proposals"] == {"in": 3, "set_aside_but_passed_elsewhere": 2}
     assert [summary["lanes"][lane]["in"] for lane in ("lead", "hunt", "club")] == [1, 1, 0]
     assert summary["sast"]["in"] == summary["total"]["in"] == 1
 
@@ -197,7 +201,7 @@ def test_every_total_adds_up_and_names_its_reasons(tmp_path) -> None:
     summary, found = _merge(
         tmp_path, gate_record("a"), gate_record("b", rating=LOW), gate_record("c", reachability=NOT_REACHABLE),
         gate_record("d", lane="hunt", reachability=NO_PATH_BY_MODEL),
-        gate_record("e", lane="hunt", rating=UNRATED, reachability=UNKNOWN),
+        gate_record("e", lane="hunt", rating=EXPLOITED, reachability=UNKNOWN),
         gate_record("f", lane="club", rating=LOW), gate_record("g", lane="club", reachability=MODEL_JUDGED),
         gate_record("h", reachability=NO_ROUTE_FOUND), gate_record("i", lane="club", reachability=MISSING_FACT),
         gate_record("j", lane="club", reachability=FILE_NOT_PARSED), lead_record("k", rating=UNRATED),
@@ -234,7 +238,7 @@ def test_held_issues_are_counted_by_reason_severity_and_step(tmp_path) -> None:
     critical = Rating("medium", "critical")
     summary, found = _merge(
         tmp_path, gate_record("a", rating=critical, reachability=NO_ROUTE_FOUND), gate_record("b", reachability=NO_ROUTE_FOUND),
-        gate_record("c", rating=UNRATED, reachability=NO_ROUTE_FOUND), gate_record("d", lane="hunt", reachability=MISSING_FACT),
+        gate_record("c", rating=EXPLOITED, reachability=NO_ROUTE_FOUND), gate_record("d", lane="hunt", reachability=MISSING_FACT),
         gate_record("e", lane="club", rating=critical, reachability=MISSING_FACT),
         # Held in one package and passed in another: it goes on.
         gate_record("f", reachability=NO_ROUTE_FOUND), gate_record("f", lane="hunt", package_id="package-2"))
@@ -290,22 +294,24 @@ def test_the_limits_of_a_review_say_how_many_issues_wait_for_a_file(tmp_path, pr
     assert (held["high"], sum(held.values())) == (2, 2)
 
 
-def test_only_a_tools_lead_without_a_score_waits_and_only_while_severity_filters(tmp_path) -> None:
+def test_an_issue_without_a_score_waits_only_while_severity_filters(tmp_path) -> None:
     unscored = Rating(cause="refused", reported="high")
     everything = VettingSettings(SEVERITY_LEVELS)
     assert [record.outcome for record in (
-        lead_record("a", rating=unscored), lead_record("a", rating=Rating("high")), gate_record("a", rating=unscored),
-        gate_record("a", lane="club", rating=unscored), lead_record("a", rating=unscored, vetting=everything))] == [
-        "not_scored", "passed", "passed", "passed", "passed"]
+        lead_record("a", rating=unscored), *(gate_record("a", lane=lane, rating=unscored) for lane in ("lead", "hunt", "club")))
+        ] == ["not_scored"] * 4
+    assert [record.outcome for record in (
+        lead_record("a", rating=EXPLOITED), gate_record("a", rating=EXPLOITED), lead_record("a", rating=unscored, vetting=everything),
+        gate_record("a", lane="club", rating=unscored, vetting=everything))] == ["passed"] * 4
 
     summary, found = _merge(
         tmp_path / "held", lead_record("a", rating=unscored), lead_record("b", rating=Rating()),
         gate_record("c", rating=unscored, leads=(lead_id("b"),)), lead_record("d"))
     assert {row["issue_id"]: (row["outcome"], row["rating"]["reported"]) for row in found} == {
-        lead_id("a"): ("not_scored", "high"), claim_id("c"): ("passed", "high"), lead_id("d"): ("below_severity", None)}
+        lead_id("a"): ("not_scored", "high"), claim_id("c"): ("not_scored", "high"), lead_id("d"): ("below_severity", None)}
     step = summary["total"]["steps"]["severity"]
-    assert (step["in"], step["passed"], step["below_severity"], step["not_scored"]) == (3, 1, 1, 1)
-    assert {level: count for level, count in step["not_scored_by_reported"].items() if count} == {"high": 1}
+    assert (step["in"], step["passed"], step["below_severity"], step["not_scored"]) == (3, 0, 1, 2)
+    assert {level: count for level, count in step["not_scored_by_reported"].items() if count} == {"high": 2}
 
     IssueGateWriter(tmp_path / "all", "lead").add(lead_record("a", rating=unscored, vetting=everything))
     summary = merge_records(tmp_path / "all", tmp_path / "all/out", vetting=everything)
@@ -476,7 +482,7 @@ def test_a_gate_that_did_not_run_leaves_no_files(tmp_path) -> None:
 def _review(tmp_path: Path) -> AcceptedReview:
     review = AcceptedReview(tmp_path / "run")
     review.gate(gate_record("passed", leads=(lead_id("later-a-claim"),)), gate_record("medium-now"), gate_record("range"), gate_record("unproved"),
-                gate_record("unrated", rating=UNRATED), gate_record("never-vetted"),
+                gate_record("unrated", rating=EXPLOITED), gate_record("never-vetted"),
                 gate_record("set-aside", reachability=NO_ROUTE_FOUND), gate_record("low", rating=LOW),
                 gate_record("club", lane="club"), gate_record("club-medium", lane="club"),
                 lead_record("lead-only"), lead_record("later-a-claim"))

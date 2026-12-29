@@ -191,8 +191,9 @@ reachability step let through, set aside and held. It has the numbers of the rev
   review's own type when there is none), the issues that a model's rating set aside although that type is usually
   critical. It differs from the first check's `critical_types_set_aside`. That one also has leads that were set aside
   for other reasons, and it counts a lead with two such CWEs under both.
-  `not_scored` counts the scanners' leads that are held because they have no valid score after all tries, and
-  `not_scored_by_reported` has them by the severity that their tool reported. Both are absent if every severity is vetted.
+  `not_scored` counts the issues that are held because they have no valid score after all tries, and
+  `not_scored_by_reported` has them by the severity that a tool reported (`not_rated` if none did, as for every claim). Both
+  are absent if every severity is vetted.
 - `steps.reachability`: issues per state, and why it stayed `unknown`. `held` counts the issues that weren't vetted and
   aren't ruled out, by severity: `no_route_found`, `missing_fact` if every route lacks a named fact, `file_not_built` if no analysed
   build has the C or C++ file, and `file_not_parsed` if tree-sitter has no usable output for the file. `missing_facts` counts the facts by name.

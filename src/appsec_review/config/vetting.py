@@ -2,13 +2,14 @@
 
 Every potential issue is identified, scored and reported. Refutation, verification, judgment and all later
 stages only take the ones whose severity reaches ``severities`` and, with ``reachable_only``, that untrusted input
-can lead to. A tool's lead that has no valid score after all tries is held. Until ``not_reachable_is_proof`` is set,
-an issue to which the analysis found no route, or for which it lacks a named fact, is held: it isn't vetted, and
-nothing says that input can't get there. Where reachability can't be decided at all, because a C++ database has no
-program store or nothing is parsed, the review stops before its first model call; ``allow_missing_reachability`` lets
-every issue that is severe enough go on instead. An issue in a C or C++ file that no analysed build has is held, too,
-unless ``allow_files_not_built`` is set. A configuration without the table, like that of a run frozen before
-it existed, isn't ``configured``: the review stops before it pays for anything.
+can lead to. One that has no valid score after all tries is held, unless it is known to be exploited. Until
+``not_reachable_is_proof`` is set, an issue to which the analysis found no route is held, and so is one for which it
+lacks a named fact, unless its weakness type does harm without any input: it isn't vetted, and nothing says that input
+can't get there. Where reachability can't be decided at all, because a C++ database has no program store or nothing is
+parsed, the review stops before its first model call; ``allow_missing_reachability`` lets every issue that is severe
+enough go on instead. An issue in a C or C++ file that no analysed build has is held, too, unless
+``allow_files_not_built`` is set. A configuration without the table, like that of a run frozen before it existed, isn't
+``configured``: the review stops before it pays for anything.
 """
 
 from __future__ import annotations
@@ -54,7 +55,7 @@ class VettingSettings:
 
     def admits(self, floor: object, ceiling: object = None) -> bool:
         """Whether an issue rated ``floor`` to ``ceiling`` is vetted; one without a valid rating counts as
-        if it did, and ``review.issue_stream`` holds the leads among those."""
+        if it did, and ``review.issue_stream`` holds it."""
         levels = [level for level in (severity_level(floor), severity_level(ceiling)) if level is not None]
         if not levels:
             return True

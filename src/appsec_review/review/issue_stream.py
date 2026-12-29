@@ -3,13 +3,13 @@
 Every potential issue from the SAST lanes and the review club is scored. An issue goes on when its severity
 reaches ``[vetting] severities`` and code that handles untrusted input can reach it. :func:`decide` holds that
 rule and :func:`filtered_issues` is the only source of work for the stages after it. An issue that doesn't go
-on is set aside: it keeps its score and place in the reports, and nothing says that it is false or safe. A lead of a
-tool that has no valid score after all tries is held, because nobody knows whether it is worth its price. The
-reachability step only holds an issue whose file tree-sitter has no usable output for, one in a C or C++ file that no
-analysed build has and, while ``[vetting] not_reachable_is_proof`` is off, one to which it found no route or for which it
-lacks a named fact: that issue doesn't go on either, and nothing says that input can't get there. A missing fact doesn't hold
-an issue whose weakness type does harm without any input; ``KEPT_WITHOUT_FACT`` marks it.
-``docs/architecture/filtered-issue-stream.md`` describes the whole path.
+on is set aside: it keeps its score and place in the reports, and nothing says that it is false or safe. An issue that
+has no valid score after all tries is held, because nobody knows whether it is worth its price; only one that is known to
+be exploited goes on without a score. The reachability step only holds an issue whose file tree-sitter has no usable
+output for, one in a C or C++ file that no analysed build has and, while ``[vetting] not_reachable_is_proof`` is off, one
+to which it found no route or for which it lacks a named fact: that issue doesn't go on either, and nothing says that
+input can't get there. A missing fact doesn't hold an issue whose weakness type does harm without any input;
+``KEPT_WITHOUT_FACT`` marks it. ``docs/architecture/filtered-issue-stream.md`` describes the whole path.
 """
 
 from __future__ import annotations
@@ -117,7 +117,8 @@ class Rating:
     ``reported`` the severity that the tool gave its lead. That is only shown, it isn't a rating.
 
     ``critical_type`` is the usually critical weakness type of an issue that a model rated below the setting.
-    ``goes_on``: vetted all the same, for that type or because a rule admits the lead whatever its severity.
+    ``goes_on``: vetted all the same, for that type, because a rule admits the lead whatever its severity, or without a
+    rating because the issue is known to be exploited.
     """
 
     floor: str | None = None
@@ -138,7 +139,7 @@ class Rating:
         return cls(
             floor=score.floor if scored else None, ceiling=score.ceiling if scored else None, model=score.model or "",
             reason=score.reason, lines=score.lines, basis=score.basis, cause=score.cause,
-            critical_type=score.critical_type if scored else None, goes_on=scored and score.goes_on)
+            critical_type=score.critical_type if scored else None, goes_on=score.goes_on)
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "floor", severity_level(self.floor))
@@ -165,7 +166,7 @@ class Rating:
 
     def reaches(self, vetting: VettingSettings) -> bool:
         """Whether severity lets the issue go on: its range reaches the setting, its weakness type keeps it, or it has no
-        range. A lead without one waits all the same (``unscored_lead``)."""
+        range. An issue without one waits all the same (``lacks_score``)."""
         return self.goes_on or vetting.admits(self.floor, self.ceiling)
 
     def kept_for_type(self, vetting: VettingSettings) -> bool:
@@ -329,9 +330,10 @@ class IssueRecord:
 # The rule
 
 
-def unscored_lead(package_id: str, rating: Rating, vetting: VettingSettings) -> bool:
-    """Whether this is a tool's lead that got no valid score although a score decides which leads are vetted."""
-    return not package_id and not rating.rated and vetting.rates
+def lacks_score(rating: Rating, vetting: VettingSettings) -> bool:
+    """Whether the issue got no valid score although a score decides what is vetted. One that is known to be exploited
+    goes on without it."""
+    return vetting.rates and not rating.rated and not rating.goes_on
 
 
 def decide(*, issue_id: str, lane: str, package_id: str, weaknesses: Iterable[str], statement: str,
@@ -339,8 +341,8 @@ def decide(*, issue_id: str, lane: str, package_id: str, weaknesses: Iterable[st
            tools: Iterable[str] = (), leads: Iterable[str] = (), vetting: VettingSettings) -> IssueRecord:
     """Whether an issue goes on. This is the only place with the rule.
 
-    Severity decides first, then the reachability step. A claim goes on, with a mark, when its severity isn't known; a
-    tool's lead without a package waits. An issue whose reachability isn't known goes on with a mark, unless the
+    Severity decides first, then the reachability step. An issue without a severity score waits, unless it is known to be
+    exploited; then it goes on with a mark. An issue whose reachability isn't known goes on with a mark, unless the
     reachability step holds it.
     """
     if lane not in LANES:
@@ -350,7 +352,7 @@ def decide(*, issue_id: str, lane: str, package_id: str, weaknesses: Iterable[st
     marks = [] if rating.rated else [SEVERITY_NOT_RATED]
     if not rating.reaches(vetting):
         outcome = Outcome.BELOW_SEVERITY
-    elif unscored_lead(package_id, rating, vetting):
+    elif lacks_score(rating, vetting):
         outcome = Outcome.NOT_SCORED
     else:
         state = reachability.state if reachability else "unknown"

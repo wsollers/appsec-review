@@ -95,7 +95,7 @@ def test_a_lead_below_the_setting_is_recorded_but_not_asked_about(tmp_path) -> N
 
 def test_a_lead_that_nobody_could_score_is_held_and_never_packaged(tmp_path) -> None:
     leads = [_lead("lead-0", path="src/reachable.c"), _lead("lead-1", "high", path="src/reachable.c"),
-             replace(_lead("lead-2", path="src/reachable.c"), advisory={
+             replace(_lead("lead-2", path="src/elsewhere.c"), advisory={
                  "advisories": [], "summary": {"cve_ids": [], "kev_listed": True, "epss_percentile": None, "max_cvss": None}}),
              _lead("lead-3", path="src/reachable.c")]
     outcome = _checked(leads, answer=lambda lead_id, _stage: "looks_real" if lead_id == "lead-3" else None,
@@ -105,19 +105,25 @@ def test_a_lead_that_nobody_could_score_is_held_and_never_packaged(tmp_path) -> 
 
     moved, records = _gated(tmp_path, leads, outcome, judge := Judge())
 
-    held = {"lead-0": "low", "lead-1": "high", "lead-2": "low"}
-    assert moved == Counter({"not_scored": 3}) and _states(outcome) == {**dict.fromkeys(held, "not_scored"), "lead-3": "looks_real"}
-    assert outcome.document["counts"]["not_scored"] == 3 and outcome.document["counts"]["unchecked"] == 0
+    held = {"lead-0": "low", "lead-1": "high"}
+    assert moved == Counter({"not_scored": 2}) and _states(outcome) == {
+        **dict.fromkeys(held, "not_scored"), "lead-2": "admitted_unrated", "lead-3": "looks_real"}
+    assert outcome.document["counts"]["not_scored"] == 2 and outcome.document["counts"]["unchecked"] == 0
     check_accounting(outcome.document, [lead.observation_id for lead in leads])
-    assert judge.asked == [["src/reachable.c:2"]] and judge.items[0]["statement"] == "message of lead-3"
+    # Lead 2 is known to be exploited, so it goes on without a score.
+    assert judge.asked == [["src/elsewhere.c:2", "src/reachable.c:2"]]
+    assert [item["statement"] for item in judge.items] == ["message of lead-2", "message of lead-3"]
+    assert records["lead-2"].goes_on and not records["lead-2"].rating.rated
     assert {name: (record.outcome, record.rating.reported, record.rating.cause) for name, record in records.items()
             if not record.goes_on} == {name: ("not_scored", level, "missing_item") for name, level in held.items()}
     policy = PackageSettings(exploration_enabled=True, exploration_reserve=5)
     assert [admission_reasons(replace(lead, first_check="not_scored"), policy) for lead in leads] == [[]] * 4
+    assert admission_reasons(replace(leads[2], first_check="admitted_unrated"), PackageSettings()) != []
     assert FIRST_CHECK_RESIDUALS["not_scored"] == "first_check_not_scored"
     assert first_check_gaps(outcome.document) == (
-        "lead_first_check: 3 of 4 checked leads have no decision (first_check_failed:missing_item)",
-        "lead_first_check: 3 of 4 checked leads have no valid rating after all tries and are held as not scored; "
+        "lead_first_check: 3 of 4 checked leads have no decision (first_check_failed:missing_item), "
+        "1 of them go to the full review",
+        "lead_first_check: 2 of 4 checked leads have no valid rating after all tries and are held as not scored; "
         "they weren't vetted")
 
 

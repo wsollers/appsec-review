@@ -142,17 +142,24 @@ def test_a_credential_that_lies_open_is_verified_even_if_nothing_calls_the_code(
     assert outcomes == {"CWE-522": "passed", "CWE-78": "not_reachable"}
 
 
-@pytest.mark.parametrize(("severity", "files", "gated", "rated"), [
-    ("high", None, True, 1),                                # severe, and nothing says whether input reaches it
-    ("low", {}, True, 1),                                   # its source couldn't be shown, so the rating settles nothing
-    ("low", None, False, 0),                                # no gate
+@pytest.mark.parametrize(("severity", "gated", "rated"), [
+    ("high", True, 1),                                      # severe, and nothing says whether input reaches it
+    ("low", False, 0),                                      # no gate
 ])
-def test_everything_else_is_verified(club, tmp_path, severity, files, gated, rated) -> None:
+def test_everything_else_is_verified(club, tmp_path, severity, gated, rated) -> None:
     model = Model(severity)
-    verified, report = _verify(club, model, gate(tmp_path / "gate", PathJudge({})) if gated else None, files)
+    verified, report = _verify(club, model, gate(tmp_path / "gate", PathJudge({})) if gated else None)
 
     assert (len(model.rated), model.verified) == (rated, [club["prop"].proposition_id])
     assert (verified.counts["supported"], verified.counts["not_vetted"], report["not_vetted"]) == (1, 0, [])
+
+
+def test_a_proposition_whose_low_rating_rests_on_no_shown_source_waits(club, tmp_path) -> None:
+    model = Model("low")
+    verified, report = _verify(club, model, gate(tmp_path / "gate", PathJudge({})), {})
+
+    assert (len(model.rated), model.verified, verified.counts["not_vetted"]) == (1, [], 1)
+    assert [row["outcome"] for row in report["not_vetted"]] == ["not_scored"]
 
 
 def test_only_what_goes_on_is_verified_and_all_of_it_is_counted(club, tmp_path) -> None:
@@ -234,8 +241,8 @@ def test_the_function_that_holds_the_evidence_is_shown_too(club, tmp_path, setti
 
 @pytest.mark.parametrize(("evidence", "shown", "outcome"), [
     ((IssueLocation(LONG, FLAW, FLAW),), ["401-800"], "below_severity"),             # the part with the evidence stays
-    ((), [], "passed"),                                                              # no part can stand for the rest
-    ((IssueLocation(LONG, 1, 1),), [], "passed"),                                    # neither can the first line
+    ((), [], "not_scored"),                                                          # no part can stand for the rest
+    ((IssueLocation(LONG, 1, 1),), [], "not_scored"),                                # neither can the first line
 ])
 def test_a_function_too_long_for_a_request_is_never_judged_by_its_start(
         club, tmp_path, settings, evidence, shown, outcome) -> None:  # noqa: F811
@@ -247,9 +254,10 @@ def test_a_function_too_long_for_a_request_is_never_judged_by_its_start(
     assert record.outcome == outcome
 
 
-def test_a_claim_without_a_place_goes_on(club, tmp_path, settings) -> None:  # noqa: F811
-    record = _gated(tmp_path, settings, Model("low"), ClaimPlaces(), {}, club["prop"])
-    assert (record.outcome, record.locations) == ("passed", ())
+@pytest.mark.parametrize(("severity", "outcome"), [("high", "passed"), ("low", "not_scored")])
+def test_a_claim_without_a_place_goes_on_only_if_it_is_rated_severe(club, tmp_path, settings, severity, outcome) -> None:  # noqa: F811
+    record = _gated(tmp_path, settings, Model(severity), ClaimPlaces(), {}, club["prop"])
+    assert (record.outcome, record.locations) == (outcome, ())
 
 
 def test_the_status_command_names_what_was_not_vetted() -> None:

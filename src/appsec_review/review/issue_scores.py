@@ -40,7 +40,7 @@ class PreVettingScore:
     basis: str = MODEL                          # MODEL or CVSS
     cause: str | None = None                    # short code of ``reason`` when unscored, for counting
     critical_type: str | None = None            # the usually critical weakness type of an issue rated below the setting
-    goes_on: bool = False                       # in scope all the same, because of that type
+    goes_on: bool = False                       # all the same: for that type, or known to be exploited without a score
 
     def __post_init__(self) -> None:
         if self.basis not in BASES:
@@ -59,7 +59,10 @@ def unscored(score: PreVettingScore, reason: str, **values: Any) -> PreVettingSc
 
 
 def in_scope(score: PreVettingScore, vetting: VettingSettings) -> bool:
-    """Whether the issue is vetted: its rating reaches ``vetting``, it has none, or its weakness type keeps it."""
+    """Whether no rating keeps the issue out: it reaches ``vetting``, there is none, or the weakness type keeps the issue.
+
+    ``issue_stream.decide`` holds one without a rating all the same, unless it is known to be exploited.
+    """
     return score.status != SCORED or score.goes_on or vetting.admits(score.floor, score.ceiling)
 
 
@@ -111,7 +114,7 @@ def settled(score: PreVettingScore, vetting: VettingSettings, *, reported: objec
 
     Every score: what is known to be exploited is never rated below high. Only a model's score, when it does not reach
     ``vetting``: it names source lines, and it was confirmed when ``needs_second_opinion`` says so. Without that the
-    issue is unscored: a claim then stays in scope, a tool's lead waits. A published CVSS score stands as it is.
+    issue is unscored and waits. A published CVSS score stands as it is.
     """
     if score.status != SCORED:
         return score
@@ -182,7 +185,7 @@ def score_counts(scores: Iterable[tuple[Any, PreVettingScore]]) -> dict[str, dic
         found["second_opinions"] += score.second_opinion is not None
         found["second_opinions_changed"] += score.second_opinion == RAISED
         found["second_opinions_missing"] += score.second_opinion == MISSING
-        if score.goes_on:
+        if score.goes_on and score.critical_type is not None:
             found["kept_critical_type"] += 1
         elif score.critical_type is not None:
             found["set_aside_critical_type"] += 1

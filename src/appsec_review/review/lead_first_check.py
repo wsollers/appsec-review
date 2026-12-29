@@ -7,12 +7,12 @@ The rating decides which leads get a package. Severity admission (``review.packa
 scanner's label and the weakness type. A lead it takes loses its package when the rating does not reach ``job.vetting``
 (``rated_below_vetting``), and a lead it leaves out gets one only when the rating reaches it. A lead without a usable
 rating counts as if it did here, but then ``review.lead_gate`` holds it as ``not_scored``: it gets no package until a
-restart brings a rating. A rated lead that is admitted for something else than its severity keeps its package. The
-conditions for a rating below the setting are in ``review.issue_scores``: it names source lines, and a second
-conversation agrees when a tool or the weakness type says critical or high. ``lead_score`` takes the rating of a known
-library vulnerability from its published CVSS score instead. A set-aside lead keeps its row with rating and reason. It
-is not called false, and the hunt still covers its code. When every severity is vetted, no rating decides anything and
-the leads that admission takes are not sent.
+restart brings a rating, unless it is known to be exploited. A rated lead that is admitted for something else than its
+severity keeps its package. The conditions for a rating below the setting are in ``review.issue_scores``: it names source
+lines, and a second conversation agrees when a tool or the weakness type says critical or high. ``lead_score`` takes the
+rating of a known library vulnerability from its published CVSS score instead. A set-aside lead keeps its row with rating
+and reason. It is not called false, and the hunt still covers its code. When every severity is vetted, no rating decides
+anything and the leads that admission takes are not sent.
 
 The answers to the first question, for a lead that admission leaves out:
 
@@ -36,7 +36,7 @@ The answers to the first question, for a lead that admission leaves out:
 * no valid answer: the batch is split and asked again, at the end each lead alone. After that the lead is
   ``unchecked`` with the cause. So is a lead whose source exists but could not be read; the model is not asked about
   it. A failure is never read as a rejection: when every severity is vetted, the lead is admitted with the reason
-  ``first_check_unchecked``, otherwise it is held without a rating. When the
+  ``first_check_unchecked``, otherwise it is held without a rating, unless it is known to be exploited. When the
   model is gone, at the start or partway, the model named by ``outage_fallback_model`` answers the remaining leads.
   Without one, or when that is gone too, the step fails (``LeadCheckOutageError``, ``check_reachable``). A rate limit
   that never clears counts as gone, one that passes does not.
@@ -70,8 +70,9 @@ from appsec_review.review import advisories as advisory_reference
 from appsec_review.review.budget import JobBudget
 from appsec_review.review.identity import sha256_hex
 from appsec_review.review.issue_scores import (
-    CONFIRMED, CVSS, MISSING, NO_CVSS, NO_SECOND_OPINION, SCORED, SECOND_COPY, UNDECIDED, UNSCORED, PreVettingScore,
-    combined, higher, needs_second_opinion, rating_of, reversed_range, score_counts, settled, with_second_opinion,
+    CONFIRMED, CVSS, MISSING, NO_CVSS, NO_LINE, NO_SECOND_OPINION, SCORED, SECOND_COPY, UNDECIDED, UNSCORED,
+    PreVettingScore, combined, higher, needs_second_opinion, rating_of, reversed_range, score_counts, settled,
+    with_second_opinion,
 )
 from appsec_review.review.lead_families import (
     ADVISORY_FAMILIES, FIRST_CHECK_ADMITTED, FIRST_CHECK_HARMLESS, FIRST_CHECK_HARMLESS_SET_ASIDE,
@@ -116,7 +117,10 @@ SECOND_LOOK_BATCH = 4               # second-look packets are large; more leads 
 MIN_TRIES = 2                       # no lead is given up after one conversation
 MAX_OUTAGE = 30                     # provider failures in a row, over all requests, that end the dispatch
 OUTAGE_LEADS = 50                   # a check with fewer unreached leads never fails the step
-UNUSABLE_LEADS = 10                 # neither do fewer leads without a usable answer, whatever their share is
+UNUSABLE_LEADS = 10                 # neither do fewer issues without a usable answer, whatever their share is
+# Causes that another answer of the model wouldn't change, so a restart would only meet them again (``check_usable``). An
+# answer without a source line gets this far only if there was no source to name.
+NOT_THE_MODELS = frozenset({UNDECIDED, NO_CVSS, NO_LINE, "budget", "stopped", "source_unreadable"})
 UNAVAILABLE = "provider_unavailable"
 MIN_MAIN_LINES = 8
 GAP_FAILED = "first_check_failed"
@@ -141,7 +145,7 @@ class LeadCheckOutageError(VettingStoppedError):
 
 
 class UnusableAnswersError(VettingStoppedError):
-    """The model answers, but too many of its answers can't be used, so too many leads would stay without a rating."""
+    """The model answers, but too many of its answers can't be used, so too many issues would stay without a rating."""
 
 
 class ReachabilityMissingError(VettingStoppedError):
@@ -746,7 +750,8 @@ def lead_score(lead: Lead, claim: PreVettingScore | None) -> PreVettingScore | N
     """The rating of one lead; ``claim`` is the model's, ``None`` when the model was not asked.
 
     A known library vulnerability is rated by its published CVSS score. Without a usable one it is unscored, so it is
-    held while severity filters. A lead that also makes a claim about own code gets the higher of the two ratings.
+    held while severity filters, unless it is known to be exploited. A lead that also makes a claim about own code gets
+    the higher of the two ratings.
     """
     if not isinstance(lead.advisory, Mapping):
         return claim
@@ -1150,25 +1155,28 @@ def check_reachable(causes: Mapping[str, int], *, checked: int, stopped: str | N
             "without a rating. The answers so far are stored; restart the job when a model answers again.")
 
 
-def check_usable(causes: Iterable[str | None], *, checked: int, stopped: str | None, limit: float,
-                 profiles: Sequence[Any]) -> None:
-    """Raise when more than ``limit`` of the ``checked`` leads have no usable answer after all tries.
+def check_usable(causes: Iterable[str | None] | Mapping[str | None, int], *, checked: int, stopped: str | None,
+                 limit: float, profiles: Sequence[Any], step: str = "first check", what: str = "leads",
+                 model: str = "models.first_check") -> None:
+    """Raise when more than ``limit`` of the ``checked`` issues have no usable answer after all tries.
 
-    ``causes`` are those of the leads without a rating. "Undecided" is an answer, and a missing CVSS score or a spent
-    budget isn't the model's. Leads that a model gone for good left open are ``check_reachable``'s.
+    ``causes`` are those of the issues without a rating, or how often each one occurs. Those in ``NOT_THE_MODELS`` don't
+    count: "undecided" is an answer, and a missing CVSS score, a spent budget or source that can't be read isn't the
+    model's. Leads that a model gone for good left open are ``check_reachable``'s.
     """
-    missing = Counter(cause for cause in causes if cause not in {None, UNDECIDED, NO_CVSS, "budget"}
-                      and not (stopped and (unreached(cause, stopped) or cause == NO_SECOND_OPINION)))
-    total = missing.total()
+    missing = {cause: count for cause, count in Counter(causes).items()
+               if count and cause is not None and cause not in NOT_THE_MODELS
+               and not (stopped and (unreached(cause, stopped) or cause == NO_SECOND_OPINION))}
+    total = sum(missing.values())
     if total >= UNUSABLE_LEADS and total > limit * checked:
         names = ", ".join(f"{profile.provider}/{profile.model}" for profile in profiles)
         raise UnusableAnswersError(
-            f"first check stopped: {total} of {checked} leads have no usable answer from {names} after all tries "
+            f"{step} stopped: {total} of {checked} {what} have no usable answer from {names} after all tries "
             f"({', '.join(f'{cause}: {count}' for cause, count in sorted(missing.items()))}), more than the share of "
             f"{limit:g} that first_check.max_unusable_share allows. They would all be held without a rating. The "
-            "answers so far are stored, so a restart with the same model asks only about the open leads. Restart as it "
-            "is, raise the share to go on without them, or set another model in models.first_check, which is then "
-            "asked about all leads.")
+            f"answers so far are stored, so a restart with the same model asks only about the open {what}. Restart as it "
+            f"is, raise the share to go on without them, or set another model in {model}, which is then asked about all "
+            f"{what}.")
 
 
 def first_check_gaps(document: Mapping[str, Any]) -> tuple[str, ...]:

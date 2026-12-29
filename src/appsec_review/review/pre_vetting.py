@@ -5,9 +5,10 @@ candidate is true. Which ratings are vetted is ``job.vetting``'s decision (``con
 issue out has to meet more conditions (``review.issue_scores``): it names shown source lines, and where a tool reported
 critical or high or the weakness type usually is, a second conversation that knows nothing of the first one agrees.
 
-An issue without a valid answer is ``unscored`` with the cause and never reads as harmless. What one model refuses, the
-other one is asked. When no configured model can be reached any more, the call raises ``LeadCheckOutageError`` and the
-job stops. A rate limit is waited for.
+An issue without a valid answer is ``unscored`` with the cause and never reads as harmless. ``issue_stream.decide`` holds
+it, unless it is known to be exploited. What one model refuses, the other one is asked. When no configured model can be
+reached any more, the call raises ``LeadCheckOutageError`` and the job stops. A rate limit is waited for. The job also
+stops when too large a share of the attempt's issues has no usable answer (``check_usable``).
 
 One request holds issues of one scope (a review package) only. Everything in it follows from the issues themselves: no
 run or attempt id, no time, no running number. A restarted attempt that finds the same candidates therefore sends the
@@ -33,7 +34,9 @@ from appsec_review.review.issue_scores import (
     in_scope, needs_second_opinion, rating_of, reversed_range, score_counts, settled, with_critical_type,
     with_second_opinion,
 )
-from appsec_review.review.lead_first_check import LeadCheckOutageError, REACHED, failure_cause
+from appsec_review.review.lead_first_check import (
+    NOT_THE_MODELS, LeadCheckOutageError, REACHED, check_usable, failure_cause,
+)
 from appsec_review.review.lead_triage import (
     BUSY, RateLimitWatch, TriageGuidance, _batch_record, _converse, _limit_delays, _TriageCallAccounting, cache_read,
     cache_write, estimated_tokens, load_triage_guidance, request_sha256, run_queue,
@@ -362,6 +365,8 @@ class _Reach:
     limits: RateLimitWatch = field(default_factory=RateLimitWatch)
     late: int = 0                               # questions since the last answer that every model let time out
     _failures: Counter[int] = field(default_factory=Counter)    # per model, conversations in a row without an answer
+    _ended: dict[tuple[str, str, str], str | None] = field(default_factory=dict)    # per issue, why it has no rating
+    _causes: Counter[str | None] = field(default_factory=Counter)
     _lock: Any = field(default_factory=threading.Lock)
 
     def order(self, wanted: Sequence[int]) -> list[int]:
@@ -376,9 +381,25 @@ class _Reach:
         with self._lock:
             self.late = self.late + 1 if cause == "timeout" else 0
 
+    def rated(self, lane: str, scope_id: str, causes: Mapping[str, str | None]) -> Counter[str | None]:
+        """Note how the issues of one scope ended, ``None`` for a rating. Returns the counts over the whole attempt."""
+        with self._lock:
+            for issue_id, cause in causes.items():
+                key = lane, scope_id, issue_id
+                if key in self._ended:          # rated again in the same attempt
+                    self._causes[self._ended[key]] -= 1
+                self._ended[key] = cause
+                self._causes[cause] += 1
+            return Counter(self._causes)
+
 
 _reaches: dict[tuple[str, str], _Reach] = {}
 _reaches_lock = threading.Lock()
+
+
+def _reach_of(context: Any) -> _Reach:
+    with _reaches_lock:
+        return _reaches.setdefault((str(context.run_root), str(context.attempt_id)), _Reach())
 
 
 class _Accounting(_TriageCallAccounting):
@@ -598,6 +619,13 @@ def _reference(run_root: Path) -> CweReference:
         return _loaded_reference(run_root)
 
 
+def _profiles(settings: Any) -> list[Any]:
+    """The configured model, then the one for its outage if there is one."""
+    profile = settings.models[settings.pre_vetting.model_profile]
+    fallback = settings.first_check.outage_fallback_model
+    return [profile] + ([replace(profile, model=fallback)] if fallback and fallback != profile.model else [])
+
+
 def _ask(context: Any, settings: Any, kind: _Kind, *, scope_id: str, lane: str, entries: Sequence[_Entry],
          vetting: VettingSettings, stop: Callable[[], bool] | None, not_first: int | None = None,
          announce: Callable[[], None] | None = None) -> None:
@@ -607,11 +635,7 @@ def _ask(context: Any, settings: Any, kind: _Kind, *, scope_id: str, lane: str, 
     """
     if not entries:
         return
-    profile = settings.models[settings.pre_vetting.model_profile]
-    fallback = settings.first_check.outage_fallback_model
-    profiles = [profile] + ([replace(profile, model=fallback)] if fallback and fallback != profile.model else [])
-    with _reaches_lock:
-        reach = _reaches.setdefault((str(context.run_root), str(context.attempt_id)), _Reach())
+    profiles, reach = _profiles(settings), _reach_of(context)
     shared = SharedArtifacts(Path(context.run_root), Path(getattr(context, "attempt_root", None) or context.run_root), {
         "run_id": context.run_id, "job_id": JOB, "attempt_id": context.attempt_id})
     accounting = _Accounting(context, stop)
@@ -686,9 +710,12 @@ def score_issues(context: Any, settings: Any, *, scope_id: str, lane: Any, issue
     later attempt of the run asks only about new or changed issues. Safe to call from many threads; no lock is held
     during a call.
 
-    Use ``issue_scores.in_scope`` to decide which issues go on. An issue of the hunt or of a lead package whose weakness
-    type usually has a critical impact does so whatever the models rate it; its rating stays. For another ``lane`` such
-    as the club the run log counts what that would have kept.
+    ``issue_stream.decide`` says which issues go on. One without a rating waits, unless it is known to be exploited. An
+    issue of the hunt or of a lead package whose weakness type usually has a critical impact goes on whatever the models
+    rate it; its rating stays. For another ``lane`` such as the club the run log counts what that would have kept.
+
+    Raises ``UnusableAnswersError`` when more than ``first_check.max_unusable_share`` of all issues that this process has
+    rated for the attempt so far have no usable answer.
 
     An id that comes twice is rated once, or once per content when the rows differ; the higher rating then counts. The
     log names such an id.
@@ -711,6 +738,7 @@ def score_issues(context: Any, settings: Any, *, scope_id: str, lane: Any, issue
                                                  **_estimate(settings, len(rows), entries)))
     scores: dict[str, PreVettingScore] = {}
     doubted: dict[int, list[_Entry]] = {}
+    not_asked: dict[str, str] = {}              # issues whose second opinion is missing, but not because of the model
     for entry in entries:
         score = scores[entry.observation_id] = _score(entry)
         if needs_second_opinion(entry.issue.reported, entry.usual_impact) and score.status == SCORED:
@@ -723,6 +751,8 @@ def score_issues(context: Any, settings: Any, *, scope_id: str, lane: Any, issue
         for entry in again:
             second = settled(_score(entry), vetting, known_exploited=entry.issue.known_exploited)
             scores[entry.observation_id] = with_second_opinion(scores[entry.observation_id], second, vetting)
+            if second.cause in NOT_THE_MODELS:
+                not_asked[entry.issue.issue_id] = second.cause
     for entry in entries:
         scores[entry.observation_id] = settled(
             scores[entry.observation_id], vetting, reported=entry.issue.reported, usual_impact=entry.usual_impact,
@@ -733,8 +763,18 @@ def score_issues(context: Any, settings: Any, *, scope_id: str, lane: Any, issue
                  replace(reduce(combined, (scores[key] for key in contents)), issue_id=issue_id), vetting,
                  next((critical[key] for key in contents if key in critical), None), goes_on=lane in CLAIM_LANES)
              for issue_id, contents in rows.items()}
+    for issue_id, score in found.items():
+        if score.status != SCORED and any(issue.known_exploited for issue in rows[issue_id].values()):
+            found[issue_id] = replace(score, goes_on=True)
     _event(context, SCORED_EVENT, scope_id, lane, duplicate_ids=len(duplicates),
            **score_counts((lane, score) for score in found.values())[lane])
+    if vetting.rates:
+        causes = _reach_of(context).rated(lane, scope_id, {
+            issue_id: None if score.status == SCORED else not_asked.get(issue_id, score.cause or INVALID)
+            for issue_id, score in found.items()})
+        check_usable(causes, checked=causes.total(), stopped=None, limit=settings.first_check.max_unusable_share,
+                     profiles=_profiles(settings), step="scoring", what="claims",
+                     model=f"models.{settings.pre_vetting.model_profile}")
     return found
 
 
