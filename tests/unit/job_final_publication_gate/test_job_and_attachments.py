@@ -13,20 +13,14 @@ from appsec_review.jobs import completion_contracts as contracts
 from appsec_review.jobs.job_final_publication_gate import attachments as intake
 from appsec_review.jobs.job_final_publication_gate import job as gate_job
 from appsec_review.review.models import IntegrityError
-from tests.issue_stream_support import AcceptedReview, NOT_REACHABLE, gate_record
+from tests.handoff_fixture import write_claimed_handoffs
+from tests.issue_stream_support import AcceptedReview, NOT_REACHABLE, gate_record, publish_vetted
 from tests.test_completion_publication import CLAIM, Fixture, ROOT
-from collections.abc import Mapping
-from dataclasses import dataclass, field
 from appsec_review.config import JobConfig
-from appsec_review.jobs.accepted_review import REVIEW_JOB
+from appsec_review.jobs.accepted_review import REVIEW_JOB, VerifiedReview
 from appsec_review.runtime import JobContext, UnitContext
 from appsec_review.runtime.artifacts import unit_step_dir
 from tests.unit.review_decision_audit_wiring.helpers import AUDIT_DIR, HASH, ReadReceipt, audit_fixture, events, put, verified_document
-
-
-@dataclass(frozen=True)
-class _PinnedJobContext(JobContext):
-    upstream_handoffs: Mapping[str, str] = field(default_factory=dict)
 
 
 def gate_fixture(tmp_path: Path, *, reason: str | None = None) -> SimpleNamespace:
@@ -55,9 +49,11 @@ def gate_fixture(tmp_path: Path, *, reason: str | None = None) -> SimpleNamespac
     config = JobConfig("job_final_publication_gate", "final_publication_gate", 1, None, {"enabled": True, "max_packages": 10}, {})
     attempt = root / "jobs" / "job_final_publication_gate" / "default" / "attempt_0001"
     attempt.mkdir(parents=True, exist_ok=True)
-    job = _PinnedJobContext(
+    publish_vetted(root, ())
+    write_claimed_handoffs(attempt, {REVIEW_JOB: audit.accepted_handoff_sha256})
+    job = JobContext(
         root.name, "attempt_0001", "unit-fixture", ROOT, root, attempt, root / "metadata", {}, config, events(),
-        produces=gate_job.PRODUCES, consumes=gate_job.CONSUMES, upstream_handoffs={REVIEW_JOB: audit.accepted_handoff_sha256},
+        produces=gate_job.PRODUCES, consumes=gate_job.CONSUMES,
     )
 
     def unit(name: str, outputs=None) -> UnitContext:
@@ -75,14 +71,12 @@ def test_verify_unit_enforces_review_and_optional_producer_upstream_pins(
     fx = gate_fixture(tmp_path)
     monkeypatch.setattr(
         gate_job, "load_accepted_review",
-        lambda *_args, **_kw: SimpleNamespace(document=deepcopy(fx.document), decision_audit=fx.audit),
+        lambda *_args, **_kw: VerifiedReview(deepcopy(fx.document), fx.audit),
     )
 
-    mismatched_review_job = replace(
-        fx.job, upstream_handoffs={"job_inference_security_review": "f" * 64}
-    )
+    write_claimed_handoffs(fx.job.attempt_root, {"job_inference_security_review": "f" * 64})
     unit_bad_review = SimpleNamespace(
-        job=mismatched_review_job, unit_root=fx.root / "attempt/verify",
+        job=fx.job, unit_root=fx.root / "attempt/verify",
     )
     with pytest.raises(IntegrityError, match="accepted review differs from the gate attempt's upstream identity"):
         gate_job.build_job(repository_root=ROOT).units[0].handler(unit_bad_review)
@@ -99,15 +93,12 @@ def test_verify_unit_enforces_review_and_optional_producer_upstream_pins(
     fx.document["bindings"] = [
         ref for ref in fx.document["bindings"] if ref["path"] != "data/configuration/resolved.json"
     ]
-    mismatched_optional_job = replace(
-        fx.job,
-        upstream_handoffs={
-            "job_inference_security_review": fx.audit.accepted_handoff_sha256,
-            "job_remediation_planning": "e" * 64,
-        },
-    )
+    write_claimed_handoffs(fx.job.attempt_root, {
+        "job_inference_security_review": fx.audit.accepted_handoff_sha256,
+        "job_remediation_planning": "e" * 64,
+    })
     unit_bad_optional = SimpleNamespace(
-        job=mismatched_optional_job, unit_root=fx.root / "attempt/verify2",
+        job=fx.job, unit_root=fx.root / "attempt/verify2",
     )
     with pytest.raises(IntegrityError, match="accepted job_remediation_planning differs from the gate attempt"):
         gate_job.build_job(repository_root=ROOT).units[0].handler(unit_bad_optional)
@@ -119,7 +110,7 @@ def test_publish_unit_rejects_schema_errors_and_inexact_package_accounting(
     fx = gate_fixture(tmp_path)
     monkeypatch.setattr(
         gate_job, "load_accepted_review",
-        lambda *_args, **_kw: SimpleNamespace(document=deepcopy(fx.document), decision_audit=fx.audit),
+        lambda *_args, **_kw: VerifiedReview(deepcopy(fx.document), fx.audit),
     )
     monkeypatch.setattr(gate_job, "reverify_snapshot", lambda *_args, **_kw: None)
     built = gate_job.build_job(repository_root=ROOT)
