@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+from appsec_review.config.limits import ALL, CountLimit
 from appsec_review.graph.contract import GRAPH_FACT_SCHEMA, SinkClass, SourceClass, ineligibility_reasons
 from appsec_review.review.identity import sha256_hex
 from appsec_review.review.models import IntegrityError
@@ -29,6 +30,7 @@ QUESTIONS = {
     "server_side_request": "Can an attacker select a forbidden destination across redirects or resolution?",
     "crypto_misuse": "Does the primitive and its key lifecycle protect the intended data?",
 }
+_EVERY_ROW = 2**53
 DEFAULT_QUESTION = "Which input can reach this operation, and which effective control preserves its invariant?"
 
 
@@ -66,9 +68,14 @@ class Operation:
         }
 
 
-def graph_operations(scope: AcceptedScope, *, limit: int) -> tuple[tuple[Operation, ...], tuple[ScopeGap, ...]]:
-    """Group original entry/sink facts by their physical site, independent of tags or producer count."""
-    if type(limit) is not int or limit < 1:
+def graph_operations(scope: AcceptedScope, *,
+                     limit: CountLimit) -> tuple[tuple[Operation, ...], tuple[ScopeGap, ...]]:
+    """Group original entry/sink facts by their physical site, independent of tags or producer count.
+
+    An operation belongs to the review unit of its file. The build unit a fact declares is the one that compiled
+    the file; it owns the fact when its root contains the file, also when another build unit has the same root.
+    """
+    if limit != ALL and (type(limit) is not int or limit < 1):
         raise ValueError("operation discovery limit must be positive")
     shards = scope.producer("code_graph").shards
     if not shards:
@@ -76,11 +83,14 @@ def graph_operations(scope: AcceptedScope, *, limit: int) -> tuple[tuple[Operati
     groups: dict[tuple[Any, ...], list[Mapping[str, Any]]] = defaultdict(list)
     gaps: list[ScopeGap] = []
     excluded: dict[str, int] = {}
-    for number, row in enumerate(scope.store.entities(shards, kinds=("entry_point", "sink_site"), limit=limit + 1)):
-        if number == limit:
-            gaps.append(ScopeGap("behavior", "run", "truncated",
-                                 f"operation discovery reached {limit} records; path fallback retained"))
-            break
+    unread = 0
+    # A limited read returns first-party rows before third-party ones, so a small limit is spent on the target.
+    rows_in_order = scope.store.entities(shards, kinds=("entry_point", "sink_site"),
+                                         limit=None if limit == ALL else _EVERY_ROW)
+    for number, row in enumerate(rows_in_order):
+        if limit != ALL and number >= limit:
+            unread += 1
+            continue
         identity = row["identity"]
         payload, location = row["payload"], row.get("location")
         kind = row["kind"]
@@ -99,7 +109,8 @@ def graph_operations(scope: AcceptedScope, *, limit: int) -> tuple[tuple[Operati
         declared = payload.get("scope") or {}
         if (source is None or component is None
                 or not (declared.get("component_id") is None or scope.owns(declared["component_id"], path))
-                or declared.get("build_unit_id") not in (None, build.build_unit_id if build else None)):
+                or (declared.get("build_unit_id") is not None
+                    and declared["build_unit_id"] not in scope.build_unit_ids_for(path))):
             gaps.append(ScopeGap("behavior", identity, "ambiguous", "operation source/component/build ownership unresolved"))
             continue
         if source.disposition != FIRST_PARTY:
@@ -116,6 +127,10 @@ def graph_operations(scope: AcceptedScope, *, limit: int) -> tuple[tuple[Operati
                location["file_sha256"], first, last, location.get("start_byte"), location.get("end_byte"))
         groups[key].append({"identity": identity, "role": "entry_point" if kind == "entry_point" else "sink",
                             "class": classification})
+    if unread:
+        gaps.append(ScopeGap("behavior", "run", "truncated",
+                             f"operation discovery reached {limit} records; {unread} more entry point and sink "
+                             "records are not reviewed as operations; path fallback retained"))
     for disposition in sorted(excluded):
         gaps.append(ScopeGap("behavior", "run", "skipped",
                              f"{excluded[disposition]} operation facts in {disposition} sources are not "
@@ -173,6 +188,11 @@ def project_model(dfd: Mapping[str, Any], model: Mapping[str, Any], evidence: Ma
     by_anchor: dict[str, list[dict[str, Any]]] = defaultdict(list)
     checked: set[str] = set()
     gaps: list[ScopeGap] = []
+    threats_of: dict[str, list[str]] = defaultdict(list)
+    for threat in model["threats"]:
+        for flow_id in dict.fromkeys(threat["flow_ids"]):
+            threats_of[flow_id].append(threat["id"])
+    beyond_limit: dict[str, int] = defaultdict(int)
     for flow in dfd["flows"]:
         anchors = []
         for inline in flow["evidence"]:
@@ -189,10 +209,10 @@ def project_model(dfd: Mapping[str, Any], model: Mapping[str, Any], evidence: Ma
             anchors.append(ref["entity_id"])
         if not anchors:
             continue
-        threats = sorted(item["id"] for item in model["threats"] if flow["id"] in item["flow_ids"])
+        threats = sorted(threats_of.get(flow["id"], ()))
         if len(threats) > limit:
             gaps.append(ScopeGap("behavior_model", flow["id"], "truncated",
-                                 f"{len(threats) - limit} candidate threat references omitted"))
+                                 f"{limit} of {len(threats)} candidate threat references shown"))
         context = {"flow_id": flow["id"], "interaction": flow["interaction"], "basis": flow["basis"],
                    "boundary_ids": sorted(flow["crosses"]),
                    "threat_ids": threats[:limit],
@@ -201,14 +221,17 @@ def project_model(dfd: Mapping[str, Any], model: Mapping[str, Any], evidence: Ma
             if len(by_anchor[anchor]) < limit:
                 by_anchor[anchor].append(context)
             else:
-                gaps.append(ScopeGap("behavior_model", anchor, "truncated", "generated context limit reached"))
+                beyond_limit[anchor] += 1
+    gaps.extend(ScopeGap("behavior_model", anchor, "truncated",
+                         f"{limit} of {limit + count} generated contexts of this operation fact used")
+                for anchor, count in sorted(beyond_limit.items()))
     joined = {}
     for operation in operations:
         records = {sha256_hex(row): row for identity, _ in operation.anchors for row in by_anchor[identity]}
         kept = [records[key] for key in sorted(records)]
         if len(kept) > limit:
             gaps.append(ScopeGap("behavior_model", operation.operation_id, "truncated",
-                                 f"{len(kept) - limit} generated contexts omitted"))
+                                 f"{limit} of {len(kept)} generated contexts shown"))
         joined[operation.operation_id] = tuple(kept[:limit])
     if result["gaps"] or dfd["unknowns"] or model["unknowns"]:
         gaps.append(ScopeGap("behavior_model", "run", "partial",
@@ -216,14 +239,14 @@ def project_model(dfd: Mapping[str, Any], model: Mapping[str, Any], evidence: Ma
     return joined, tuple(gaps)
 
 
-def _over_budget(size: int, limit: int, *, at_least: bool = False) -> ScopeGap:
+def _over_budget(size: int, limit: CountLimit, *, at_least: bool = False) -> ScopeGap:
     return ScopeGap("behavior_model", "run", "truncated",
                     f"generated-model artifacts exceed max_behavior_artifact_bytes: {'at least ' if at_least else ''}"
                     f"{size} bytes, limit {limit}; no package has generated-model context")
 
 
 def load_model(scope: AcceptedScope, operations: Sequence[Operation], *, core: Any,
-               max_bytes: int, limit: int) -> tuple[dict[str, tuple[dict[str, Any], ...]], tuple[ScopeGap, ...],
+               max_bytes: CountLimit, limit: int) -> tuple[dict[str, tuple[dict[str, Any], ...]], tuple[ScopeGap, ...],
                                                   Mapping[str, Any] | None]:
     from appsec_review.indexing.store import accepted_handoff
     from appsec_review.jobs.artifacts import (
@@ -266,7 +289,7 @@ def load_model(scope: AcceptedScope, operations: Sequence[Operation], *, core: A
         if picked_docs and picked_dfd and picked_model and picked_ev:
             paths = [picked[1] for picked in (picked_docs, picked_dfd, picked_model, picked_ev)]
             total = sum(path.stat().st_size for path in paths)
-            if total > max_bytes:
+            if max_bytes != ALL and total > max_bytes:
                 return {}, (_over_budget(total, max_bytes),), None
             result, dfd, model, evidence = (json.loads(path.read_bytes()) for path in paths)
             accepted_syn = accepted_handoff(scope.run_root, MODEL_JOB)
@@ -306,7 +329,7 @@ def load_model(scope: AcceptedScope, operations: Sequence[Operation], *, core: A
         if (reference["path"], reference["sha256"]) not in bound:
             raise IntegrityError("generated-model artifact is not bound to the admitted handoff")
         path = safe_path(scope.run_root, reference["path"])
-        if used + path.stat().st_size > max_bytes:
+        if max_bytes != ALL and used + path.stat().st_size > max_bytes:
             raise DiscoveryBound(used + path.stat().st_size)
         used += path.stat().st_size
         return json.loads(verify_reference(scope.run_root, reference).read_bytes())

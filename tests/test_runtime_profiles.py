@@ -111,7 +111,7 @@ def test_dev_is_the_default_and_keeps_todays_values(monkeypatch) -> None:
     assert review.models["verifier"].model == "claude-sonnet-5-5"
     assert review.models["verifier"].model != review.models["default"].model
     assert review.models["planner"].model == "claude-sonnet-5-5"
-    assert review.budgets.max_model_turns == 12000
+    assert review.budgets.max_model_turns == "all"
     assert (review.budgets.timeout_seconds, review.budgets.stage_stall_seconds) == (0, 7200)
 
 
@@ -357,6 +357,10 @@ BAD = [
     (f"[jobs.{JOB}.settings.first_check]\nadmit_everything = true\n", "first_check.*admit_everything"),
     (f"[jobs.{JOB}.settings.first_check]\nadmit_not_real = 'yes'\n", "first_check.*admit_not_real"),
     (f"[jobs.{JOB}.settings.first_check]\noutage_fallback_model = 'two words'\n", "first_check.*outage_fallback_model"),
+    (f"[jobs.{JOB}.settings.first_check]\nmax_unusable_share = 10\n", "first_check.*max_unusable_share"),
+    (f"[jobs.{JOB}.settings.pre_vetting]\nbatch_size = 0\n", "pre_vetting.*batch_size"),
+    (f"[jobs.{JOB}.settings.pre_vetting]\nmodel_profile = 'no_such_profile'\n", "pre_vetting.*model_profile"),
+    (f"[jobs.{JOB}.settings.pre_vetting]\nmax_issues = 5\n", "pre_vetting.*max_issues"),
     (f"[jobs.{JOB}.settings.first_check]\ncheck_admitted = 'most'\n", "first_check.*check_admitted"),
     (f"[jobs.{JOB}.settings.budgets]\n", "non-empty table"),
     ("", "non-empty table"),
@@ -428,14 +432,14 @@ def test_profile_team_capacity_is_overridable_without_changing_claim_policy(tmp_
 def test_a_profile_sets_what_the_first_check_admits_and_its_second_model(tmp_path) -> None:
     from appsec_review.config import semantic_settings_sha256, semantic_settings_view
 
-    path = _checkout(tmp_path, profile_text=f"[jobs.{JOB}.settings.first_check]\nadmit_true_but_harmless = false\n"
+    path = _checkout(tmp_path, profile_text=f"[jobs.{JOB}.settings.first_check]\nadmit_true_but_harmless = true\n"
                                             "admit_not_real = true\noutage_fallback_model = 'model-b'\n")
     dev, changed = _review(load_config(path, profile="dev")), _review(load_config(path, profile="prod"))
 
     assert (dev.first_check.admit_true_but_harmless, dev.first_check.admit_not_real,
-            dev.first_check.outage_fallback_model) == (True, False, "")
+            dev.first_check.outage_fallback_model) == (False, False, "")
     assert changed == replace(dev, first_check=replace(
-        dev.first_check, admit_true_but_harmless=False, admit_not_real=True, outage_fallback_model="model-b"))
+        dev.first_check, admit_true_but_harmless=True, admit_not_real=True, outage_fallback_model="model-b"))
     # The defaults leave the hash of the settings as it was before these existed.
     assert not {"admit_not_real", "outage_fallback_model"} & set(semantic_settings_view(dev)["settings"]["first_check"])
     assert semantic_settings_sha256(dev) != semantic_settings_sha256(changed)
@@ -447,8 +451,22 @@ def test_a_profile_sets_what_the_first_check_admits_and_its_second_model(tmp_pat
     assert neon == replace(dev.first_check, admit_true_but_harmless=False)
 
     copilot = _review(load_config(ROOT / "appsec-review.toml", profile="copilot-dev"))
-    assert (copilot.models["first_check"].model, copilot.first_check.outage_fallback_model) == (
-        "gemini-4-hydrogen", "claude-haiku-5.5")
+    assert (copilot.models["first_check"].model, copilot.first_check.outage_fallback_model,
+            copilot.reach_judgments.outage_fallback_model) == ("gemini-4-hydrogen", *["claude-haiku-5.5"] * 2)
+
+
+def test_a_profile_sets_the_batches_and_the_model_of_the_score_before_vetting(tmp_path) -> None:
+    from appsec_review.config import semantic_settings_sha256, semantic_settings_view
+
+    path = _checkout(tmp_path, profile_text=f"[jobs.{JOB}.settings.pre_vetting]\nbatch_size = 5\n"
+                                            "model_profile = 'planner'\n")
+    dev, changed = _review(load_config(path, profile="dev")), _review(load_config(path, profile="prod"))
+
+    assert (dev.pre_vetting.batch_size, dev.pre_vetting.model_profile) == (20, "first_check")
+    assert changed == replace(dev, pre_vetting=replace(dev.pre_vetting, batch_size=5, model_profile="planner"))
+    # The defaults leave the hash of the settings as it was before the score existed.
+    assert "pre_vetting" not in semantic_settings_view(dev)["settings"]
+    assert semantic_settings_sha256(dev) != semantic_settings_sha256(changed)
 
 
 @pytest.mark.parametrize("value,expected", [('"all"', "all"), ("1", 1), ("599", 599)])
@@ -462,6 +480,21 @@ def test_profile_rejects_invalid_package_budget(tmp_path, value) -> None:
     path = _checkout(tmp_path, profile_text=f"[jobs.{JOB}.settings.budgets]\nbudget_team_packages = {value}\n")
     with pytest.raises(ValueError, match="budgets.budget_team_packages"):
         load_config(path, profile="prod")
+
+
+@pytest.mark.parametrize("name", ["max_model_turns", "max_input_tokens", "max_output_tokens", "max_retrieval_queries"])
+def test_profile_budget_counts_take_a_ceiling_or_all(tmp_path, name) -> None:
+    path = _checkout(tmp_path)
+
+    def budget(value: str):
+        (tmp_path / "profiles" / "prod.toml").write_text(f"[jobs.{JOB}.settings.budgets]\n{name} = {value}\n",
+                                                         encoding="utf-8")
+        return getattr(_review(load_config(path, profile="prod")).budgets, name)
+
+    assert (budget('"all"'), budget("5000000")) == ("all", 5000000)
+    for value in ('"ALL"', "true", "0", "-1"):
+        with pytest.raises(ValueError, match=name):
+            budget(value)
 
 
 def test_typed_validation_still_runs_after_the_merge(tmp_path: Path) -> None:

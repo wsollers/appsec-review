@@ -36,6 +36,11 @@ separates publishable confirmed findings, verification backlog, withheld package
 completion limitations. It does not reassess vulnerabilities, upgrade assurance, resolve findings
 from build checks or turn a publication status into permission to ship.
 
+Markdown, HTML and PDF also show the certified
+[`review_scope`](../../architecture/filtered-issue-stream.md#what-the-reports-show): totals and excerpts of the
+issues that weren't examined further, and how many OWASP controls have a result. If no control was assessed, they
+say so. `final-report.json` and `findings.sarif` don't contain this.
+
 ---
 
 ## 1. Macro Architecture & Trust Boundaries
@@ -163,6 +168,7 @@ flowchart LR
 3. In `report.render`, render Markdown from that JSON and the gate-certified private format
    references using configured evidence/gap display bounds. Load only the gate-certified dossier
    JSON for executive HTML's bounded narratives, using the same projection as executive LaTeX.
+   Add the issue lists and the OWASP statement from the certified `review_scope`.
    Require repeat rendering to produce identical text.
 4. In `report.render_pdf`, render the executive LaTeX source with gate-bound dossiers and, when
    configured, invoke the pinned PDF tool. Unknown metrics remain N/A in the source; the receipt

@@ -688,6 +688,7 @@ def build_findings_summary(
             "insufficient_evidence": club.insufficient_evidence,
             "novel": club.novel,
             "overlapping": club.overlapping,
+            "not_vetted": club.not_vetted,
         }
         if club is not None
         else None
@@ -789,7 +790,9 @@ def render_findings_summary_markdown(summary: Mapping[str, Any]) -> str:
             f"| **SAST-Blind Independent Club** | Evaluated `{club.get('evaluated', 0)}` \\| "
             f"Confirmed `{club.get('confirmed', 0)}` \\| Supported `{club.get('supported', 0)}` \\| "
             f"Contradicted `{club.get('contradicted', 0)}` \\| "
-            f"Novel `{club.get('novel', 0)}` vs Overlapping `{club.get('overlapping', 0)}` |"
+            f"Novel `{club.get('novel', 0)}` vs Overlapping `{club.get('overlapping', 0)}`"
+            + (f" \\| Not vetted `{club['not_vetted']}`" if club.get("not_vetted") else "")
+            + " |"
         )
     lines.extend([
         "",

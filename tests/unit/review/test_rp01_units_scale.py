@@ -28,7 +28,7 @@ from appsec_review.retrieval import (
 )
 from appsec_review.review.lead_families import LeadCollection
 from appsec_review.review.ranking import MAX_SIGNAL_POINTS, RankWeights
-from appsec_review.review.scope import SourceFile as ReviewSourceFile, accept_manifest
+from appsec_review.review.scope import AcceptedScope, BuildUnit, Component, SourceFile as ReviewSourceFile, accept_manifest
 from appsec_review.review.units import (
     HOTSPOT_ENTRY_SCHEMA,
     SII_SCORE_IDENTITY,
@@ -351,3 +351,37 @@ def test_rp01_real_source_history_sii_and_hotspot_scores_crossing_one_stay_monot
     assert by_path["src/higher_churn.c"]["hotspot"] == 11
     ranked = rank_units(units)
     assert [r.unit.paths[0] for r in ranked] == ["src/higher_churn.c", "src/low_churn.c"]
+
+
+def test_the_place_of_a_path_is_looked_up_without_reading_the_whole_catalog_again() -> None:
+    """Every lead and file of a review asks for its place, so a scan per question grows with files times leads."""
+    class Catalog(tuple):
+        reads = 0
+
+        def __iter__(self):
+            self.reads += 1
+            return super().__iter__()
+
+    components = Catalog((
+        Component("top", ".", "i9"), Component("engine", "engine", "i2"), Component("net-b", "engine/net", "i7"),
+        Component("net-a", "engine/net", "i1"), Component("near", "engine/ne", "i0")))
+    units = (BuildUnit("client", "engine", "b1", ("cpp",)),)
+    files = Catalog((ReviewSourceFile("engine/net/a.c", "first", "cpp"), ReviewSourceFile("engine/net/a.c", "second", "cpp"),
+                     ReviewSourceFile("vendor/z.c", "z", "cpp", "vendored")))
+    scope = AcceptedScope("run", Path(), Path(), "0" * 64, "snapshot", (), components, units, files, (), {}, ())
+
+    for _again in range(20):
+        found = {path: (getattr(scope.component_for(path), "component_id", None),
+                        getattr(scope.build_unit_for(path), "build_unit_id", None),
+                        getattr(scope.source_for(path), "identity", None), scope.disposition_for(path))
+                 for path in ("engine/net/a.c", "engine/net", "engine/network/a.c", "tools/b.c", "vendor/z.c")}
+        assert scope.component_for(None) is scope.build_unit_for(None) is scope.source_for(None) is None
+    assert found == {
+        "engine/net/a.c": ("net-a", "client", "first", "first_party"),
+        "engine/net": ("net-a", "client", None, "first_party"),
+        "engine/network/a.c": ("engine", "client", None, "first_party"),
+        "tools/b.c": ("top", None, None, "first_party"),
+        "vendor/z.c": ("top", None, "z", "vendored")}
+    assert (components.reads, files.reads) == (1, 1)
+    moved = replace(scope, components=(Component("only", "engine", "i"),))
+    assert moved.component_for("engine/net/a.c").component_id == "only" and moved.component_for("tools/b.c") is None

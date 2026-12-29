@@ -17,6 +17,11 @@ separates publishable confirmed findings, verification backlog, withheld package
 completion limitations. It does not reassess vulnerabilities, upgrade assurance, resolve findings
 from build checks or turn a publication status into permission to ship.
 
+Markdown, HTML and PDF also show the certified
+[`review_scope`](../architecture/filtered-issue-stream.md#what-the-reports-show): totals and excerpts of the
+issues that weren't examined further, and how many OWASP controls have a result. If no control was assessed, they
+say so. `final-report.json` and `findings.sarif` don't contain this.
+
 <!-- generated:begin job=job_final_report_publication -->
 <!-- generated from: appsec-review.toml, containers/catalog.toml, pipeline/guidance/registry.json, tests/job-test-map.json, src/appsec_review/runtime/registry.py, src/appsec_review/runtime/contracts.py, src/appsec_review/runtime/artifacts.py, src/appsec_review/jobs/artifacts.py, src/appsec_review/guidance/workers.py, src/appsec_review/mcp/schema.py, src/appsec_review/orchestration/topology.py, src/appsec_review/orchestration/dagster/adapter.py by scripts/generate-docs.py; do not edit -->
 ## Declared job contract
@@ -30,11 +35,11 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `acceptance` | `acceptance.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_final_report_publication/job.py#L1076) |
-| `load` | `load.accepted_gate` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_final_report_publication/job.py#L755) |
-| `report` | `report.assemble` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_final_report_publication/job.py#L770) |
-| `report` | `report.render` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_final_report_publication/job.py#L833) |
-| `report` | `report.render_pdf` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_final_report_publication/job.py#L955) |
+| `acceptance` | `acceptance.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_final_report_publication/job.py#L1081) |
+| `load` | `load.accepted_gate` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_final_report_publication/job.py#L756) |
+| `report` | `report.assemble` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_final_report_publication/job.py#L771) |
+| `report` | `report.render` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_final_report_publication/job.py#L834) |
+| `report` | `report.render_pdf` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_final_report_publication/job.py#L958) |
 
 ### Accepted input declarations
 
@@ -127,6 +132,7 @@ The [handler](../../src/appsec_review/jobs/job_final_report_publication/job.py) 
 3. In `report.render`, render Markdown from that JSON and the gate-certified private format
    references using configured evidence/gap display bounds. Load only the gate-certified dossier
    JSON for executive HTML's bounded narratives, using the same projection as executive LaTeX.
+   Add the issue lists and the OWASP statement from the certified `review_scope`.
    Require repeat rendering to produce identical text.
 4. In `report.render_pdf`, render the executive LaTeX source with gate-bound dossiers and, when
    configured, invoke the pinned PDF tool. Unknown metrics remain N/A in the source; the receipt

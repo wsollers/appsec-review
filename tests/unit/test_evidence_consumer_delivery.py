@@ -391,7 +391,11 @@ def test_document_producer_publishes_queryable_late_input(tmp_path):
     assert mappings and all(row["state"] == "insufficient_evidence" for row in mappings)
     assert any(row["document_evidence"] and row["source_evidence"] for row in mappings)
     bounded = assemble_packages(scope, replace(PackageSettings(), max_context_entries=1), document_navigation=True)
-    assert any("provisional document records not admitted" in gap.reason for gap in bounded.gaps)
+    records = {entry["id"] for package in assembly.packages for entry in package.resolved()["context"]}
+    # The bound decides what a package embeds; the unit's listing still holds every record, so none is left out.
+    assert records == {entry["id"] for package in bounded.packages for entry in package.resolved()["context"]}
+    assert any("1 of 2 context entries shown (max_context_entries=1)" in gap.reason for gap in bounded.gaps)
+    assert not any("provisional document records not admitted" in gap.reason for gap in bounded.gaps)
 
 
 @pytest.mark.parametrize("missing", [False, True])

@@ -14,7 +14,7 @@ import json
 import math
 import re
 from types import MappingProxyType
-from typing import Any, Literal, Mapping
+from typing import Any, Mapping
 
 from appsec_review.review.bounded_club import ClubNomination, ClubQuestion, ClubRegister
 from appsec_review.review.bounded_club_settings import parse_club_register
@@ -24,14 +24,15 @@ from appsec_review.review.lead_families import FAMILIES as LEAD_FAMILIES
 from appsec_review.review.dispositions import SourceDispositions
 from appsec_review.review.lead_filters import LeadFilters
 from appsec_review.review.hunt_plan_settings import HuntingSettings
-from appsec_review.review.lead_triage_settings import FirstCheckSettings, TriageSettings
+from appsec_review.review.lead_triage_settings import FirstCheckSettings, PreVettingSettings, TriageSettings
+from appsec_review.review.reach_judgment_settings import ReachJudgmentSettings
 from appsec_review.review.red_discovery import LEAD_ACCOUNTING_CEILING, RED_ROLES, RedOutputLimits
 from appsec_review.review.scoring.cwe_impact import MAX_REASON_CHARS as MAX_OVERRIDE_REASON, ImpactOverride
 from appsec_review.review.scoring.risk_model import DEFAULT_MODEL_DOCUMENT, DimensionModel, RiskModel
 from appsec_review.review.ship_block import ShipBlockSettings
 from appsec_review.review.slicing.registry import validate_names as validate_slice_strategies
 from appsec_review.config.attack_chains import AttackChainSettings
-from appsec_review.config.limits import CountOrAuto, parse_count_or_auto
+from appsec_review.config.limits import CountLimit, CountOrAuto, parse_count_limit, parse_count_or_auto
 
 
 JOB_ID = "job_inference_security_review"
@@ -40,7 +41,7 @@ RESULT_CACHE_KEY = f"jobs.{JOB_ID}.settings.result_cache.*"
 POOLS_KEY = "orchestration.dagster.pools.*"
 CAPACITY_KEYS: tuple[str, ...] = (REVIEW_TEAMS_KEY, RESULT_CACHE_KEY, POOLS_KEY, "review_policy.resources.*")
 SEMANTIC_VIEW_SCHEMA = "appsec-review/inference-review-semantic-settings/1"
-TeamPackageBudget = int | Literal["all"]
+TeamPackageBudget = CountLimit
 
 REPORTED_SEVERITIES = ("critical", "high", "medium", "low", "info", "unknown")
 # lanes.lead_admission_basis: which severity of a lead is weighed against lanes.lead_admission.
@@ -81,11 +82,7 @@ def _int(value: object, field: str, low: int = 1, high: int = 2**53) -> int:
 
 
 def parse_team_package_budget(value: object, field: str) -> TeamPackageBudget:
-    if value == "all":
-        return "all"
-    if type(value) is int and 1 <= value <= 2**53:
-        return value
-    raise ValueError(f"{field} must be an integer between 1 and {2**53} or 'all'")
+    return parse_count_limit(value, field)
 
 
 def _ratio(value: object, field: str) -> float:
@@ -121,7 +118,8 @@ class RoundSettings:
     max_rounds: int
     stable_rounds_required: int
     max_active_claims: int
-    max_attack_chains: int
+    #: Attack-chain candidates whose edges are challenged; ``"all"``: every candidate, 0 composes none.
+    max_attack_chains: CountLimit
     selective_followup_enabled: bool = False
     max_reanalysis_bounces: int = 0
 
@@ -145,7 +143,7 @@ class LaneSettings:
     lead_admission: tuple[str, ...]
     lead_budget_share: float
     lead_max_claims_per_package: int
-    hunt_max_units: int
+    hunt_max_units: CountLimit
     hunt_max_claims_per_package: int
     hunt_panel_rule: str
     incomplete_gap_ratio: float
@@ -190,7 +188,6 @@ class PackageAssemblySettings:
     """Package assembly bounds (review-package contract gates 3-6); admission and the hunt cutoff
     come from ``lanes.lead_admission`` and ``lanes.hunt_max_units``."""
 
-    hunt_menu_partition_size: int
     unit_max_files: int
     max_context_entries: int
     max_package_bytes: int
@@ -210,22 +207,25 @@ class PackageAssemblySettings:
     max_view_bytes: int
     max_view_source_lines: int
     max_view_type_declarations: int
-    max_operation_records: int = 2000
-    max_behavior_artifact_bytes: int = 32 * 1024 * 1024
+    max_operation_records: CountLimit = 2000
+    max_behavior_artifact_bytes: CountLimit = 32 * 1024 * 1024
     # Lane A leads of one defect site share a package (review.packages.cluster_leads); 0 keeps one lead per package.
     lead_cluster_lines: int = 8
     max_leads_per_package: int = 16
     max_operations_per_hunt_package: int = 10
-    hunt_max_menu_partitions: int = 1
+
+
+#: Job totals that follow the queued work when they are ``"all"``; an integer is an explicit cost ceiling.
+BUDGET_COUNTS = ("max_model_turns", "max_input_tokens", "max_output_tokens", "max_retrieval_queries")
 
 
 @dataclass(frozen=True, slots=True)
 class BudgetSettings:
     budget_team_packages: TeamPackageBudget
-    max_model_turns: int
-    max_input_tokens: int
-    max_output_tokens: int
-    max_retrieval_queries: int
+    max_model_turns: CountLimit
+    max_input_tokens: CountLimit
+    max_output_tokens: CountLimit
+    max_retrieval_queries: CountLimit
     timeout_seconds: int
     min_requests_per_turn: int = 1
     max_requests_per_turn: int = 32
@@ -484,8 +484,8 @@ class DecisionAuditSettings:
     """Publication-only bounds; an absent table preserves historical audit unavailability."""
 
     enabled: bool = False
-    max_input_bytes: int = 256 * 1024 * 1024
-    max_records: int = 100_000
+    max_input_bytes: int = 1 << 36
+    max_records: int = 100_000_000
     shard_records: int = 5000
     shard_bytes: int = 8 * 1024 * 1024
     page_size: int = 50
@@ -502,8 +502,8 @@ class DecisionAuditSettings:
         result = cls(
             enabled=_bool(table["enabled"], f"{field}.enabled"),
             max_input_bytes=_int(table["max_input_bytes"], f"{field}.max_input_bytes",
-                                 4096, 512 * 1024 * 1024),
-            max_records=_int(table["max_records"], f"{field}.max_records", 1, 1_000_000),
+                                 4096, 1 << 40),
+            max_records=_int(table["max_records"], f"{field}.max_records", 1, 1_000_000_000),
             shard_records=_int(table["shard_records"], f"{field}.shard_records", 1, 5000),
             shard_bytes=_int(table["shard_bytes"], f"{field}.shard_bytes", 4096, 8 * 1024 * 1024),
             page_size=_int(table["page_size"], f"{field}.page_size", 1, 200),
@@ -542,6 +542,11 @@ class InferenceSecurityReviewSettings:
     # First check of leads before the full review (``settings.first_check``, review/lead_first_check.py);
     # semantic. Absent means off.
     first_check: FirstCheckSettings = FirstCheckSettings()
+    # Quick rating of the candidate issues before they are vetted (``settings.pre_vetting``, review/pre_vetting.py).
+    pre_vetting: PreVettingSettings = PreVettingSettings()
+    # Model answers about unknown reachability (``settings.reach_judgments``, review/reach_judgments.py); semantic.
+    # Absent means off.
+    reach_judgments: ReachJudgmentSettings = ReachJudgmentSettings()
     # Hunting campaign planner (``settings.hunting``, review/hunt_plan.py; T-5030 first piece); semantic. Absent
     # means the deterministic rank selects hunt units.
     hunting: HuntingSettings = HuntingSettings()
@@ -610,6 +615,10 @@ class InferenceSecurityReviewSettings:
             del document["bounded_club"]  # Keep pre-register configuration and semantic identities unchanged.
         if self.first_check == FirstCheckSettings():
             del document["first_check"]  # Same: a configuration without the section keeps its identities.
+        if self.pre_vetting == PreVettingSettings():
+            del document["pre_vetting"]
+        if self.reach_judgments == ReachJudgmentSettings():
+            del document["reach_judgments"]
         return document
 
 
@@ -651,11 +660,10 @@ def semantic_settings_view(settings: InferenceSecurityReviewSettings) -> dict[st
         document["packages"].pop("max_leads_per_package", None)
     if settings.packages.max_operations_per_hunt_package == 10:
         document["packages"].pop("max_operations_per_hunt_package", None)
-    if settings.packages.hunt_max_menu_partitions == 1:
-        document["packages"].pop("hunt_max_menu_partitions", None)
     if not settings.scoring.assume_real:
         document["scoring"].pop("assume_real", None)
     if "first_check" in document:
+        del document["first_check"]["max_unusable_share"]       # it stops the job, and changes no result
         for name in ("admit_not_real", "outage_fallback_model"):
             if not getattr(settings.first_check, name):
                 del document["first_check"][name]
@@ -873,24 +881,25 @@ def _poc(value: object, enabled_providers: tuple[str, ...]) -> PocSettings:
     )
 
 
-_RETIRED_ATTACK_CHAIN_KEYS: dict[str, bool] = {
-    "max_challenge_cells": False,
-    "max_queries": True,
-    "max_turns": True,
+# Settings that only frozen snapshots still have, by table; the value says whether 0 is refused.
+_RETIRED_KEYS: dict[str, dict[str, bool]] = {
+    "attack_chains": {"max_challenge_cells": False, "max_queries": True, "max_turns": True},
+    "packages": {"hunt_max_menu_partitions": False, "hunt_menu_partition_size": True},
 }
 
 
 def parse_frozen_inference_review_settings(value: Mapping[str, Any]) -> InferenceSecurityReviewSettings:
-    """Parse frozen run-snapshot inference settings, stripping valid retired pre-8a016cff operational keys."""
-    if isinstance(value, Mapping):
-        chains = value.get("attack_chains")
-        if isinstance(chains, Mapping) and (set(chains) & set(_RETIRED_ATTACK_CHAIN_KEYS)):
-            for key, strictly_positive in _RETIRED_ATTACK_CHAIN_KEYS.items():
-                if key in chains:
-                    item = chains[key]
-                    if type(item) is not int or (item <= 0 if strictly_positive else item < 0):
-                        raise ValueError(f"jobs.job_inference_security_review.settings.attack_chains.{key} is invalid")
-            value = {**value, "attack_chains": {k: v for k, v in chains.items() if k not in _RETIRED_ATTACK_CHAIN_KEYS}}
+    """Parse frozen run-snapshot inference settings, stripping valid retired operational keys."""
+    for name, retired in _RETIRED_KEYS.items() if isinstance(value, Mapping) else ():
+        table = value.get(name)
+        if not isinstance(table, Mapping) or retired.keys().isdisjoint(table):
+            continue
+        for key, strictly_positive in retired.items():
+            if key in table:
+                item = table[key]
+                if type(item) is not int or (item <= 0 if strictly_positive else item < 0):
+                    raise ValueError(f"jobs.job_inference_security_review.settings.{name}.{key} is invalid")
+        value = {**value, name: {key: item for key, item in table.items() if key not in retired}}
     return parse_inference_review_settings(value)
 
 
@@ -900,7 +909,8 @@ def parse_inference_review_settings(value: Mapping[str, Any]) -> InferenceSecuri
                                        "roles", "routing", "scoring", "poc"},
                       {"ranking", "red_output", "ship_block", "verification", "triage", "poc_candidates",
                        "attack_chains", "result_cache", "decision_audit", "source_dispositions",
-                       "lead_filters", "warrant_policy", "hunting", "bounded_club", "first_check"})
+                       "lead_filters", "warrant_policy", "hunting", "bounded_club", "first_check",
+                       "pre_vetting", "reach_judgments"})
 
     field = f"{_PREFIX}.rounds"
     rounds_value = _table(settings["rounds"], field, {"max_rounds", "stable_rounds_required",
@@ -911,7 +921,7 @@ def parse_inference_review_settings(value: Mapping[str, Any]) -> InferenceSecuri
         stable_rounds_required=_int(rounds_value["stable_rounds_required"],
                                     f"{field}.stable_rounds_required", 1, 16),
         max_active_claims=_int(rounds_value["max_active_claims"], f"{field}.max_active_claims", 1, 100_000),
-        max_attack_chains=_int(rounds_value["max_attack_chains"], f"{field}.max_attack_chains", 0, 10_000),
+        max_attack_chains=parse_count_limit(rounds_value["max_attack_chains"], f"{field}.max_attack_chains", 0),
         selective_followup_enabled=_bool(rounds_value.get("selective_followup_enabled", False),
                                          f"{field}.selective_followup_enabled"),
         max_reanalysis_bounces=_int(rounds_value.get("max_reanalysis_bounces", 0),
@@ -945,7 +955,7 @@ def parse_inference_review_settings(value: Mapping[str, Any]) -> InferenceSecuri
         lead_budget_share=_ratio(lanes_value["lead_budget_share"], f"{field}.lead_budget_share"),
         lead_max_claims_per_package=_int(lanes_value["lead_max_claims_per_package"],
                                          f"{field}.lead_max_claims_per_package", 1, 100),
-        hunt_max_units=_int(lanes_value["hunt_max_units"], f"{field}.hunt_max_units", 0, 100_000),
+        hunt_max_units=parse_count_limit(lanes_value["hunt_max_units"], f"{field}.hunt_max_units", 0, 100_000),
         hunt_max_claims_per_package=_int(lanes_value["hunt_max_claims_per_package"],
                                          f"{field}.hunt_max_claims_per_package", 1, 100),
         hunt_panel_rule=_str(lanes_value["hunt_panel_rule"], f"{field}.hunt_panel_rule", _RULE_ID),
@@ -960,19 +970,17 @@ def parse_inference_review_settings(value: Mapping[str, Any]) -> InferenceSecuri
 
     field = f"{_PREFIX}.packages"
     packages_value = _table(settings["packages"], field, {
-        "hunt_menu_partition_size", "unit_max_files", "max_context_entries", "max_package_bytes",
+        "unit_max_files", "max_context_entries", "max_package_bytes",
         "max_page_size", "max_pages", "max_depth", "max_memory_context_entries", "max_callers", "caller_depth",
         "max_view_bytes", "max_view_source_lines", "max_view_type_declarations",
         "slice_strategies", "max_slice_lines", "max_slice_lines_per_function"},
         {"max_operation_records", "max_behavior_artifact_bytes", "lead_cluster_lines",
-         "max_leads_per_package", "max_operations_per_hunt_package", "hunt_max_menu_partitions"})
+         "max_leads_per_package", "max_operations_per_hunt_package"})
     slice_strategies = packages_value["slice_strategies"]
     if not isinstance(slice_strategies, list):
         raise ValueError(f"{field}.slice_strategies must be an array of strategy names")
     max_slice_lines = _int(packages_value["max_slice_lines"], f"{field}.max_slice_lines", 1, 2000)
     packages = PackageAssemblySettings(
-        hunt_menu_partition_size=_int(packages_value["hunt_menu_partition_size"],
-                                      f"{field}.hunt_menu_partition_size", 1, 10_000),
         unit_max_files=_int(packages_value["unit_max_files"], f"{field}.unit_max_files", 1, 100_000),
         max_context_entries=_int(packages_value["max_context_entries"], f"{field}.max_context_entries", 1, 10_000),
         max_package_bytes=_int(packages_value["max_package_bytes"], f"{field}.max_package_bytes", 1, 16 * 1024 * 1024),
@@ -991,22 +999,16 @@ def parse_inference_review_settings(value: Mapping[str, Any]) -> InferenceSecuri
         max_view_source_lines=_int(packages_value["max_view_source_lines"], f"{field}.max_view_source_lines", 10, 2000),
         max_view_type_declarations=_int(packages_value["max_view_type_declarations"],
                                         f"{field}.max_view_type_declarations", 0, 32),
-        max_operation_records=_int(packages_value.get("max_operation_records", 2000),
+        max_operation_records=parse_count_limit(packages_value.get("max_operation_records", 2000),
                                    f"{field}.max_operation_records", 1, 100_000),
-        max_behavior_artifact_bytes=_int(packages_value.get("max_behavior_artifact_bytes", 32 * 1024 * 1024),
+        max_behavior_artifact_bytes=parse_count_limit(packages_value.get("max_behavior_artifact_bytes", 32 * 1024 * 1024),
                                          f"{field}.max_behavior_artifact_bytes", 1, 64 * 1024 * 1024),
         lead_cluster_lines=_int(packages_value.get("lead_cluster_lines", 8), f"{field}.lead_cluster_lines", 0, 500),
         max_leads_per_package=_int(packages_value.get("max_leads_per_package", 16),
                                    f"{field}.max_leads_per_package", 1, LEAD_ACCOUNTING_CEILING),
         max_operations_per_hunt_package=_int(packages_value.get("max_operations_per_hunt_package", 10),
                                              f"{field}.max_operations_per_hunt_package", 1, 256),
-        hunt_max_menu_partitions=_int(packages_value.get("hunt_max_menu_partitions", 1),
-                                      f"{field}.hunt_max_menu_partitions", 0, 10_000),
     )
-    if packages.hunt_menu_partition_size > LEAD_ACCOUNTING_CEILING:
-        raise ValueError(f"{field}.hunt_menu_partition_size must not exceed {LEAD_ACCOUNTING_CEILING}: every lead "
-                         "of a package needs one red-discovery-result/1 lead accounting entry")
-
     field = f"{_PREFIX}.budgets"
     if isinstance(settings["budgets"], Mapping) and "max_cost_usd" in settings["budgets"]:
         raise ValueError(f"{field}.max_cost_usd is not supported: model results report tokens, not cost; "
@@ -1038,10 +1040,7 @@ def parse_inference_review_settings(value: Mapping[str, Any]) -> InferenceSecuri
     budgets = BudgetSettings(
         budget_team_packages=parse_team_package_budget(budgets_value["budget_team_packages"],
                                                        f"{field}.budget_team_packages"),
-        max_model_turns=_int(budgets_value["max_model_turns"], f"{field}.max_model_turns"),
-        max_input_tokens=_int(budgets_value["max_input_tokens"], f"{field}.max_input_tokens"),
-        max_output_tokens=_int(budgets_value["max_output_tokens"], f"{field}.max_output_tokens"),
-        max_retrieval_queries=_int(budgets_value["max_retrieval_queries"], f"{field}.max_retrieval_queries"),
+        **{name: parse_count_limit(budgets_value[name], f"{field}.{name}") for name in BUDGET_COUNTS},
         timeout_seconds=_int(budgets_value["timeout_seconds"], f"{field}.timeout_seconds", 0),
         min_requests_per_turn=min_requests_per_turn,
         max_requests_per_turn=max_requests_per_turn,
@@ -1103,6 +1102,21 @@ def parse_inference_review_settings(value: Mapping[str, Any]) -> InferenceSecuri
     if first_check.enabled and models[first_check.model_profile].max_queries != 0:
         raise ValueError(f"{_PREFIX}.models.{first_check.model_profile}.max_queries must be 0: the first check "
                          "grants no retrieval")
+    pre_vetting = PreVettingSettings.from_mapping(settings.get("pre_vetting"), f"{_PREFIX}.pre_vetting")
+    if "pre_vetting" in settings:
+        if pre_vetting.model_profile not in models:
+            raise ValueError(f"{_PREFIX}.pre_vetting.model_profile names an unconfigured model profile: "
+                             f"{pre_vetting.model_profile}")
+        if models[pre_vetting.model_profile].max_queries != 0:
+            raise ValueError(f"{_PREFIX}.models.{pre_vetting.model_profile}.max_queries must be 0: the rating before "
+                             "vetting grants no retrieval")
+    reach_judgments = ReachJudgmentSettings.from_mapping(settings.get("reach_judgments"), f"{_PREFIX}.reach_judgments")
+    if reach_judgments.enabled and reach_judgments.model_profile not in models:
+        raise ValueError(f"{_PREFIX}.reach_judgments.model_profile names an unconfigured model profile: "
+                         f"{reach_judgments.model_profile}")
+    if reach_judgments.enabled and models[reach_judgments.model_profile].max_queries != 0:
+        raise ValueError(f"{_PREFIX}.models.{reach_judgments.model_profile}.max_queries must be 0: the reachability "
+                         "questions grant no retrieval")
     hunting = HuntingSettings.from_mapping(settings.get("hunting"), f"{_PREFIX}.hunting")
     if hunting.enabled and hunting.planner_profile not in models:
         raise ValueError(f"{_PREFIX}.hunting.planner_profile names an unconfigured model profile: "
@@ -1121,6 +1135,8 @@ def parse_inference_review_settings(value: Mapping[str, Any]) -> InferenceSecuri
         verification=VerificationSettings.from_mapping(settings.get("verification"), f"{_PREFIX}.verification"),
         triage=triage,
         first_check=first_check,
+        pre_vetting=pre_vetting,
+        reach_judgments=reach_judgments,
         hunting=hunting,
         poc_candidates=PocCandidateSettings.from_mapping(settings.get("poc_candidates"), f"{_PREFIX}.poc_candidates"),
         attack_chains=AttackChainSettings.from_mapping(settings.get("attack_chains")),

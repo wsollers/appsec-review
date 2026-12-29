@@ -134,7 +134,7 @@ _BUILTIN_TYPES = frozenset({
     "str", "bytes", "dict", "list", "object", "String", "Object", "Integer"})
 
 
-def type_names(lines: Sequence[str], first: int, last: int, *, limit: int = 8) -> list[str]:
+def type_names(lines: Sequence[str], first: int, last: int, *, limit: int | None = 8) -> list[str]:
     """Candidate user type names mentioned in a function's signature and body, in order of appearance.
 
     Heuristic and deterministic: ``struct|class|union|enum NAME`` mentions, and the type tokens of the

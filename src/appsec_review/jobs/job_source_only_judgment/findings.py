@@ -2,7 +2,8 @@
 
 A finding has two halves that never meet before the answers are in: the brief (its text and its
 places in the source), which goes to the agent, and what the review itself concluded, which only
-the publishing step reads.
+the publishing step reads. The filtered issue stream decides which findings are judged; the severity and
+the reachability it goes by aren't part of the brief.
 """
 
 from __future__ import annotations
@@ -17,6 +18,8 @@ from appsec_review.config.timeouts import retrieval_limits
 from appsec_review.jobs.accepted_review import open_source_context_core
 from appsec_review.jobs.artifacts import CLAIM_LEDGER, INDEPENDENT_CLUB_VERIFICATION, REVIEW_INDEX_MANIFEST
 from appsec_review.jobs.job_lean_finding_verification.candidates import normalize_target_path, parse_locator
+from appsec_review.review.issue_stream import filtered_issues
+from appsec_review.review.models import IntegrityError
 from appsec_review.runtime.job import JobContext
 
 MAX_LOCATIONS = 24
@@ -24,6 +27,8 @@ WITHHELD = "[withheld]"
 
 #: Not findings about the target, or already judged under another identity.
 NOT_JUDGED_STATES = frozenset({"duplicate", "out_of_scope", "coverage_gap"})
+#: The count, beside those states, of the findings that don't go on to the later stages.
+NOT_IN_STREAM = "not_in_filtered_stream"
 
 _TOOLS = (
     "actionlint", "addresssanitizer", "bandit", "cbmc", "checkov", "clang-static-analyzer", "clang static analyzer",
@@ -273,16 +278,26 @@ def _brief(draft: _Draft, places: Iterable[tuple[str, tuple[int, int] | None]],
     }, hidden
 
 
+def _that_go_on(job: JobContext, gap: Callable[[str], None]) -> set[str]:
+    try:
+        return {issue.issue_id for issue in filtered_issues(job)}
+    except (IntegrityError, KeyError, OSError, TypeError, ValueError) as exc:
+        gap(f"no finding was judged: the filtered issue stream could not be read: {type(exc).__name__}: {exc}")
+        return set()
+
+
 def load_findings(job: JobContext, gap: Callable[[str], None]) -> tuple[list[Finding], dict[str, int]]:
-    """Every finding the review states, and how many were left out for which state."""
+    """The findings that go on to the later stages, one per claim, and how many were left out for which reason."""
     drafts: dict[str, _Draft] = {}
     _read_ledger(job, drafts, gap)
     _read_club(job, drafts, gap)
+    goes_on = _that_go_on(job, gap) if drafts else set()
     left_out: dict[str, int] = {}
     for claim_id, draft in list(drafts.items()):
         state = draft.ledger_state or draft.club_state or "proposed"
-        if state in NOT_JUDGED_STATES:
-            left_out[state] = left_out.get(state, 0) + 1
+        if state in NOT_JUDGED_STATES or claim_id not in goes_on:
+            reason = state if state in NOT_JUDGED_STATES else NOT_IN_STREAM
+            left_out[reason] = left_out.get(reason, 0) + 1
             del drafts[claim_id]
     located = _entity_places(job, drafts, gap)
     findings = []

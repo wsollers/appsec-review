@@ -12,6 +12,7 @@ from appsec_review.retrieval import (
     write_manifest,
 )
 from appsec_review.retrieval.core import RetrievalCore
+from appsec_review.review.artifact_context import ArtifactContext
 from appsec_review.review.lead_families import collect_leads
 from appsec_review.review.package_view import ViewLimits, build_view
 from appsec_review.review.packages import PackageSettings, assemble_packages, publish_packages
@@ -138,6 +139,32 @@ def test_scanner_gap_is_artifact_local_and_global_coverage_is_preserved(artifact
     publish_packages(assembly, fixture.run_root / "package-test-output")
 
 
+def test_an_artifact_of_a_large_build_fits_its_package(artifact_run, monkeypatch):
+    """The one action of a whole build lists many long commands; they are cut and named, and the lead is kept."""
+    _fixture, scope, ids, _unrelated = artifact_run
+    load = ArtifactContext.__init__
+
+    def large_build(self, accepted):
+        load(self, accepted)
+        fact, = self.commands[ids["compile"]]
+        self.commands[ids["compile"]] = [{**fact, "payload": {**fact["payload"], "result": {
+            **fact["payload"]["result"], "command_facts": [
+                {"ordered_tokens": [{"safe_value": f"command-{number}-" + "x" * 1100}]} for number in range(64)]}}}]
+
+    monkeypatch.setattr(ArtifactContext, "__init__", large_build)
+    settings = replace(PackageSettings(), max_package_bytes=65536)
+    assembly = assemble_packages(scope, settings=settings, collection=collect_leads(scope))
+    package = next(p for p in assembly.packages if p.lead_ids == (ids["blint"],))
+    doc = package.document()
+    artifact, = doc["lead_menu"][0]["artifacts"]
+    commands = [len(row["commands"]) for row in artifact["provenance"]]
+    assert len(package.body) <= 65536
+    assert [row["relation"] for row in artifact["provenance"]] == ["GENERATED_FROM", "LINKS_INTO"]
+    assert commands == [32, 0] and artifact["provenance"][0]["commands"][0]["text"].startswith("command-0-")
+    assert any(gap["producer"] == "artifact_provenance" and gap["state"] == "truncated"
+               and "32 commands" in gap["reason"] for gap in doc["coverage_gaps"])
+
+
 def test_dll_identity_safe_commands_and_ambiguous_mapping_reach_view(artifact_run):
     _, scope, ids, _ = artifact_run
     assembly = assemble_packages(scope)
@@ -174,30 +201,51 @@ def test_missing_link_provenance_is_unknown_not_unused(artifact_run):
     assert any("build command is unknown" in gap.reason for gap in gaps)
 
 
-def test_hunt_size_probe_includes_continuation_and_partition_local_artifacts(artifact_run, monkeypatch):
-    from appsec_review.review.packages import _Assembler
+def test_a_gap_that_holds_for_many_build_records_is_one_gap_with_their_number(artifact_run) -> None:
     _, scope, ids, _ = artifact_run
-    build = _Assembler._build
-    probes = []
+    lead = next(lead for lead in collect_leads(scope).leads if lead.observation_id == ids["blint"])
+    context = ArtifactContext(scope)
+    fact, = context.commands[ids["compile"]]
+    action = context.entities[ids["compile"]]
+    producing = next(row for row in context.relations[ids["dll"]] if row["kind"] == "GENERATED_FROM")
+    many = [f"asr:build_action:{number:064x}" for number in range(100)]
+    for number, identity in enumerate(many[:90]):          # the last ten are not in the index
+        context.entities[identity] = {**action, "identity": identity}
+        if number >= 30:
+            context.commands[identity] = [{**fact, "identity": f"asr:precomputed_fact:{number:064x}", "payload": {
+                **fact["payload"], "gaps": ["response file was not recorded"]}}]
+    context.relations[ids["dll"]] = [{**producing, "target_id": identity} for identity in many]
 
-    def checked(self, **kwargs):
-        if kwargs["kind"] == "hunt" and kwargs["partition"][1] == 99_999:
-            probes.append(kwargs["truncation"]["next_partition"])
-        return build(self, **kwargs)
+    [record], entries, gaps = context.for_lead(lead, limit=64)
+    reasons = {(gap.state, gap.reason) for gap in gaps if gap.producer == "artifact_provenance"}
+    assert len(record["provenance"]) + record["provenance_omitted"] == 100
+    assert {*many[:90], *(f"asr:precomputed_fact:{number:064x}" for number in range(30, 90))} <= {e.id for e in entries}
+    assert {reason for reason in reasons if "of 100 related" in reason[1]} == {
+        ("ambiguous", "producer mapping is ambiguous (90 of 100 related build/link records)"),
+        ("partial", "response file was not recorded (60 of 100 related build/link records)"),
+        ("unavailable", f"accepted GENERATED_FROM endpoints are unavailable, the first is {many[90]} "
+                        "(10 of 100 related build/link records)"),
+        ("unavailable", "safe command tokens unavailable for accepted build actions; the context entries with role "
+                        "build name them (30 of 100 related build/link records)")}
+    assert len(reasons) == 6          # these four, the omitted records and the missing link use
 
-    monkeypatch.setattr(_Assembler, "_build", checked)
-    assembly = assemble_packages(scope, PackageSettings(hunt_menu_partition_size=1))
-    assert probes and all(probes)
-    for package in assembly.packages:
-        if package.kind != "hunt":
-            continue
-        doc = package.document()
-        if ids["blint"] not in package.lead_ids:
-            assert ids["dll"] not in doc["scope"]["artifact_ids"]
-            assert ids["dll"] not in doc["retrieval"]["entity_ids"]
-        else:
-            artifact = doc["lead_menu"][0]["artifacts"][0]
-            assert artifact["provenance"] == [] and artifact["provenance_omitted"] == 2
+
+def test_a_hunt_package_names_only_the_artifacts_of_the_leads_it_shows(artifact_run):
+    _, scope, ids, _ = artifact_run
+    shown = []
+    for limit in (65_536, 600):          # at 600 bytes one lead is listed and the others are paged
+        for package in assemble_packages(scope, PackageSettings(max_package_bytes=limit)).packages:
+            if package.kind != "hunt":
+                continue
+            document = package.document()
+            rows = {row["observation_id"]: row for row in document["lead_menu"]}
+            assert (ids["dll"] in document["scope"]["artifact_ids"]) == (ids["blint"] in rows)
+            assert (ids["dll"] in document["retrieval"]["entity_ids"]) == (ids["blint"] in rows)
+            if ids["blint"] in rows:
+                shown.append((limit, len(rows)))
+                [artifact] = rows[ids["blint"]]["artifacts"]
+                assert artifact["provenance"] == [] and artifact["provenance_omitted"] == 2
+    assert [limit for limit, _ in shown] == [65_536]
 
 
 def test_own_scan_gap_and_provenance_truncation_remain_explicit(artifact_run):

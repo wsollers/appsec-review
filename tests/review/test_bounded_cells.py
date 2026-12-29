@@ -72,7 +72,8 @@ def test_oversized_first_scoped_row_is_diagnosed_without_leaking_its_bytes():
     row = {"identity": LEAD, "name": "private-row-value" * 500}
     cap = capability(max_result_bytes=640)
     result, withheld = _bound("find", {"results": [row], "pagination": {"next_cursor": "past-row"}}, cap)
-    assert not withheld and result["truncated"] and result["results"] == [] and result["next_cursor"] is None
+    assert not withheld and result["truncated"] and result["results"] == [] and result["next_cursor"] == "past-row"
+    assert result["list_complete"] is False
     diagnostic = result["oversized_item"]
     assert diagnostic["item_bytes"] == len(json.dumps(row, sort_keys=True).encode())
     assert diagnostic["limit_bytes"] == 640 and diagnostic["hint"]

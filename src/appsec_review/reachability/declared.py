@@ -111,6 +111,28 @@ def split_name(text: str) -> tuple[tuple[str, ...], str | None]:
     return (*parts, part), None
 
 
+def special_member(name: str) -> bool:
+    """Whether this is a constructor, a destructor or an assignment operator."""
+    if name.endswith(("::operator=", "::(unnamed constructor)")):
+        return True
+    parts = split_name(name)[0]
+    if parts:
+        return len(parts) > 1 and (parts[-1].startswith("~") or parts[-1] == parts[-2])
+    last = name.rpartition("::")[2]     # split_name doesn't take a name apart that has an operator in it
+    return last.startswith("~") or re.search(rf"\b{re.escape(last)}(<.*>)?::{re.escape(last)}$", name) is not None
+
+
+def plain_name(name: str) -> str:
+    """A qualified name without template arguments, because one type can be written in several ways."""
+    if parts := split_name(name)[0]:
+        return "::".join(parts)
+    scope, operator, symbol = name.rpartition("operator")
+    if not operator:
+        return name
+    found = re.match(r"\s*(<=>|<<=|<<|<=|<|[^\w\s<]+|[\w: ]+)", symbol)
+    return "::".join((*split_name(scope.removesuffix("::"))[0], f"operator{found[1].strip() if found else symbol}"))
+
+
 def _close(text: str, at: int) -> int:
     """The position after the bracket that closes the one at ``at``."""
     depth = 0
@@ -159,7 +181,7 @@ def _match(entries: list[DeclaredEntryPoint], functions: Iterable[Function], win
             fixed[path.lower() if windows_paths else path] += by_path[path]
     patterns = [numbers for path, numbers in by_path.items() if "*" in path]
     files: dict[str, _Candidates | None] = {}
-    for key, name, path, line, _, has_body, _ in functions:
+    for key, name, path, line, _, has_body, *_ in functions:
         if path not in files:
             clean = clean_path(path)
             numbers = [*fixed.get(clean.lower() if windows_paths else clean, ()),

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
+import ctypes
 from dataclasses import dataclass, replace as dc_replace
 import errno
 import gc
@@ -50,6 +51,7 @@ DEFAULT_QUIESCE_MAX_WAIT_SECONDS = 12.0
 DEFAULT_QUIESCE_POLL_INTERVAL_SECONDS = 1.0
 MEMORY_PRESSURE_RATIO_THRESHOLD = 0.75
 MIN_STABLE_MEM_AVAILABLE_BYTES = 256 * 1024 * 1024
+_M_ARENA_MAX = -8  # malloc.h
 
 _RESOURCE_ERRNOS = frozenset({
     errno.ENOMEM,
@@ -73,6 +75,9 @@ _FAIL_CLOSED_CLASS_SUFFIXES = (
     "PackageAssemblyError",
     "SecurityTaggingError",
     "LeadCheckOutageError",
+    "ReachabilityMissingError",
+    "UnusableAnswersError",
+    "VettingNotConfiguredError",
     "OwaspAssessmentError",
 )
 
@@ -606,6 +611,18 @@ def apply_child_oom_score_adj(
         return False
 
 
+def limit_malloc_arenas(count: int) -> bool:
+    """Let all threads of this process share ``count`` C heaps; each heap keeps its own free memory.
+
+    A worker is forked, so ``MALLOC_ARENA_MAX`` in its environment only reaches programs it starts.
+    Call it before the threads start: the C library no longer changes its limit once it has over eight heaps.
+    """
+    try:
+        return bool(ctypes.CDLL(None).mallopt(_M_ARENA_MAX, count))
+    except (AttributeError, OSError, TypeError):
+        return False
+
+
 def retry_environment_overrides(sqlite_tmpdir: Path, *, memory_fault: bool = True) -> dict[str, str]:
     sqlite_tmpdir.mkdir(parents=True, exist_ok=True)
     try:
@@ -682,6 +699,8 @@ def _isolated_worker_entry(
     apply_child_oom_score_adj(None, oom_score_adj)
     for key, val in env_overrides.items():
         os.environ[str(key)] = str(val)
+    if "MALLOC_ARENA_MAX" in env_overrides:
+        limit_malloc_arenas(int(env_overrides["MALLOC_ARENA_MAX"]))
     if env_overrides.get(REDUCED_CONCURRENCY_ENV) == "1":
         try:
             gc.set_threshold(400, 5, 5)
@@ -1081,6 +1100,8 @@ def run_in_isolated_worker(
 
             restored_exc = _reconstruct_exception(payload)
             if payload.get("fail_closed") or is_fail_closed_exception(restored_exc):
+                if payload.get("traceback"):    # its cause and its lines exist only in the worker
+                    restored_exc.add_note(f"in the isolated worker {worker_pid}:\n{payload['traceback']}")
                 raise restored_exc
 
             fault = classify_exception(

@@ -126,8 +126,10 @@ load.verify_inputs -> plan.briefs -> write.poc_writer -> validate.policy -> comp
 ```
 
 1. **`load.verify_inputs`** re-verifies the accepted review directly with the shared reader and reads
-   `poc_candidates`. Confirmed claims are attempted first, in claim-id order. With a numeric `max_candidates` the rest are named
-   in the gap `candidate_bound_reached`.
+   `poc_candidates`. It keeps those in the [filtered issue stream](../architecture/filtered-issue-stream.md), one
+   per claim. Confirmed claims are attempted first, in claim-id order, all of them with
+   `max_candidates = "all"`. Beyond an integer the rest are named in the gap `candidate_bound_reached` and count as
+   waiting in the summary's `work_accounting`.
 2. **`plan.briefs`** decides what can be attempted and builds each brief from the finding package, the `poc_basis` with
    its entity identities resolved in the labelled package view, the declarations at the sink, the safe build facts of the
    translation unit that contains the sink and the closed limits the validators enforce. A candidate that cannot be
@@ -238,7 +240,13 @@ This offline C/C++ object and sanitizer replay is enabled by default in the ship
 function with Clang in the build image and records `artifact_generated` (not compile or runtime
 verification). The steps below describe `build.compile_check = true`.
 
-`build.workspace_file_limit` and `build.workspace_bytes_limit` bound the accepted workspace copy.
+`build.workspace_file_limit` bounds the number of files in the accepted workspace copy. Its size has no limit of its
+own. Before a copy starts, it reserves its bytes in `runs/metadata/workspace-copies/<disk>/`; copies of all workers,
+jobs and runs on the same disk count against its free space there. A copy that fits only without the copies already
+under way waits until they are removed (`WORKSPACE_COPY_WAITS_FOR_DISK` once, with the byte counts). It is refused
+only when it would not fit with no other copy present. The reservation is a held lock file, so a process that dies
+gives its room back. The check sees the free space of the file system that holds `runs/`, not that of a host disk
+below it, such as the Windows drive that stores a WSL disk image.
 `build.object_limit` admits one deterministic path-sorted prefix across object/static-library and
 shared-library outputs, before chunking symbol-reader commands. Omitted outputs are counted explicitly.
 
@@ -320,7 +328,7 @@ bound by an earlier accepted attempt.
 | --- | --- |
 | `enabled` | membership in the automatic graph; `true` for new configurations |
 | `workers` | validations and compile checks at the same time; the [shared dispatcher](job-tuning.md#how-many-calls-and-workers-run-at-once) decides how many writers run |
-| `max_candidates` | candidates attempted per run: `"all"` (default) or a number |
+| `max_candidates` | candidates attempted per run: `"all"` or a positive integer |
 | `accepted_judge_verdicts` | verdicts a candidate may carry; `["red_correct", "not_convened", "partly", "unresolved"]` |
 | `models.<profile>`, `roles.poc_writer.model_profile` | provider, model, reasoning, token, query, turn and timeout limits of the writer |
 | `retry` | `max_attempts` and which failures are retried |
@@ -335,8 +343,8 @@ to the preflight. Change `models.default` (or add a profile and point `roles.poc
 
 ## Process telemetry
 
-`POC_GENERATION_INPUTS_VERIFIED`, `POC_WRITER_COMPLETED`, `POC_COMPILE_CHECKED` and
-`POC_GENERATION_PUBLISHED` record bounded candidate/omission/outcome counts, policy/build failures,
+`POC_GENERATION_INPUTS_VERIFIED`, `POC_WRITER_COMPLETED`, `POC_COMPILE_CHECKED`,
+`WORKSPACE_COPY_WAITS_FOR_DISK` and `POC_GENERATION_PUBLISHED` record bounded candidate/omission/outcome counts, policy/build failures,
 duration where emitted and nonexecution. `completion.lanes.poc_generation` retains all seven
 real statuses; source/functions/prompts/diagnostics do not become event payloads. Stage/retry
 work is not the number of unique accepted candidates, and missing model usage is not zero.
@@ -389,9 +397,8 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 | `settings.build.command_timeout_seconds` | `"quick_tool"` (300) | execution | a [shared timeout](job-tuning.md#shared-timeouts) or a positive integer; exact parser/cross-field bounds† |
 | `settings.build.object_limit` | `512` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.build.output_bytes` | `8388608` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.build.workspace_bytes_limit` | `1073741824` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.build.workspace_file_limit` | `20000` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.max_candidates` | `"all"` | coverage | positive integer or `"all"`; exact parser/cross-field bounds† |
+| `settings.max_candidates` | `"all"` | coverage | `"all"` or a positive integer; exact parser/cross-field bounds† |
 | `settings.models.default.max_input_tokens` | `32000` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.models.default.max_output_tokens` | `8000` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.models.default.max_queries` | `8` | coverage | integer >=0; exact parser/cross-field bounds† |

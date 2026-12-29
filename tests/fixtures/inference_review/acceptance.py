@@ -57,7 +57,10 @@ def job_tables(overrides: Mapping[str, Any] | None = None) -> str:
 
 def write_config(directory: Path, runs_dir: Path, *, overrides: Mapping[str, Any] | None = None,
                  extra: str = "") -> Path:
-    """``extra`` is appended TOML (for example an additional model profile table)."""
+    """``extra`` is appended TOML (for example an additional model profile table).
+
+    The fixture's run has C files but neither a CodeQL result nor tree-sitter output, so it goes on without reachability.
+    """
     path = Path(directory) / "appsec-review.toml"
     path.write_text(f"""[runtime]
 runs_dir = "{Path(runs_dir).as_posix()}"
@@ -73,6 +76,9 @@ lifecycle = 1
 application = 4
 inference_teams = 2
 inference_score = 1
+
+[vetting]
+allow_missing_reachability = true
 
 {job_tables(overrides)}
 {repository_job_tables(UPSTREAM)}

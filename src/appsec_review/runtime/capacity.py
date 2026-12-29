@@ -142,6 +142,7 @@ class Machine:
         self._sleep = sleep
         self._lock = threading.Lock()
         self._sampling = threading.Lock()
+        self._room: Room | None = None
         self._memory: int | None = None
         self._tasks: int | None = None
         self._read_at: float | None = None
@@ -153,15 +154,25 @@ class Machine:
         self._worker_bytes = _COPILOT_WORKER_START_BYTES
         self._worker_tasks = _COPILOT_WORKER_START_TASKS
         self._worker_at: float | None = None
+        self._worker_lock = threading.Lock()
 
     def read(self) -> Room:
-        with self._lock:
+        """The last reading, also while another thread takes a new one. Only the first is waited for."""
+        last = self._room
+        if last is None:
+            self._lock.acquire()
+        elif not self._lock.acquire(blocking=False):
+            return last
+        try:
             now = self._clock()
             if not _is_recent(self._read_at, now, _READING_SECONDS):
                 self._read_at, self._memory, self._tasks = now, self._free_memory(), self._free_tasks()
             if not _is_recent(self._cpu_at, now, _READING_SECONDS):
                 self._processors = self._free_processors(now)
-            return Room(self._memory, self._processors, self._tasks)
+            self._room = Room(self._memory, self._processors, self._tasks)
+            return self._room
+        finally:
+            self._lock.release()
 
     def sample(self) -> None:
         """Have the next reading show the processor use of the last few seconds, not of a long step before.
@@ -182,11 +193,13 @@ class Machine:
                 # Half the time is enough: a sleep may end a little early, and another caller may have read since.
                 if not _is_recent(self._cpu_at, now, _READING_SECONDS / 2):
                     self._processors = self._free_processors(now)
+                    if self._room is not None:
+                        self._room = Room(self._memory, self._processors, self._tasks)
 
     def forget(self) -> None:
         """Measure free memory and tasks again at the next reading, however recent the last one is."""
         with self._lock:
-            self._read_at = None
+            self._read_at = self._room = None  # Without a last reading, the next caller waits for the new one.
 
     def _free_memory(self) -> int | None:
         from appsec_review.runtime.oom_guard import reclaimable_file_cache_bytes, sample_memory_telemetry
@@ -255,7 +268,7 @@ class Machine:
 
     def copilot_worker_bytes(self) -> int:
         """What one Copilot daemon really holds: the largest running one plus a quarter."""
-        with self._lock:
+        with self._worker_lock:
             self._measure_worker()
             return self._worker_bytes
 
@@ -883,6 +896,7 @@ class Dispatcher:
             starved = is_start_refusal(failure)
             self._settle(ticket, seconds=max(0.0, elapsed - in_worker_queue), error=failure, refused=refused,
                          starved=starved, tokens=getattr(result, "output_tokens", None), role=str(getattr(request, "role", "")))
+            _release_spare_daemons()
             now = self._clock()
             if refused or starved:
                 refused_at = now if refused_at is None else refused_at
@@ -1048,6 +1062,8 @@ class Dispatcher:
             if granted:
                 self._cond.notify_all()
         self._emit(events)
+        if blocked_by_memory:
+            _release_spare_daemons()
 
     def _copilot_held_locked(self) -> int:
         return sum(lane.own for lane in self._lanes.values() if _is_copilot(lane.provider))
@@ -1444,6 +1460,14 @@ def _live_daemons() -> int:
         return int(module.copilot_worker_pool_stats().get("live", 0))
     except Exception:
         return 0
+
+
+def _release_spare_daemons() -> None:
+    """Close idle daemons above the wanted number; while memory is short no new call starts that would do it."""
+    module = sys.modules.get("appsec_review.inference._copilot_worker")
+    if module is not None:
+        with suppress(Exception):
+            module.release_spare_copilot_workers()
 
 
 def _lookup_worker_bytes() -> int:

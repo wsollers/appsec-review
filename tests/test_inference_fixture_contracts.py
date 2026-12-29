@@ -1,5 +1,6 @@
 """Admission/scope checks for the accepted-index fixture, without executing review rounds."""
 import json
+from pathlib import Path
 
 import pytest
 
@@ -10,6 +11,8 @@ from appsec_review.runtime import JobRunner
 from tests.fixtures.inference_review.acceptance import write_config
 from tests.fixtures.inference_review.builder import FEEDS, SHARDS, build_accepted_index_set, shard_path
 from tests.release_support import write_release
+
+ROOT = Path(__file__).resolve().parents[1]
 
 
 def prepared(tmp_path, *, full=False):
@@ -30,7 +33,8 @@ def test_indexing_fixture_admits_current_review_contract(tmp_path, full):
     def forbidden_model(*args, **kwargs):
         pytest.fail("admission and scope must not dispatch a model")
 
-    job = build_job(infer=forbidden_model)
+    # Accepting the inputs opens the issue gate, which reads the checked-in schemas.
+    job = build_job(infer=forbidden_model, repository_root=ROOT)
     claim = runner.begin_attempt(job, run_id=fixture.run_id)
     assert claim["schema"] == "appsec-review/attempt-claim/2"
     assert {"job_review_data_indexing", "job_review_package_assembly"} <= set(claim["upstream_attempts"])

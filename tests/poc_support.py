@@ -71,7 +71,7 @@ def relay_workspace(destination: Path, *, with_objects: bool = True) -> tuple[Pa
     return destination, manifest_of(destination)
 
 
-def builds(unit: BuildUnit, *, byte_limit: int = 10**9) -> AcceptedBuilds:
+def builds(unit: BuildUnit) -> AcceptedBuilds:
     """An ``AcceptedBuilds`` whose lookup always finds ``unit`` (only its workspace copy is used)."""
     found = AcceptedBuilds(unit.workspace.parent, loader=lambda _root: {"receipts": []})
     found.locate = lambda path: SimpleNamespace(unit=unit, reason="", code="found")  # type: ignore[method-assign]

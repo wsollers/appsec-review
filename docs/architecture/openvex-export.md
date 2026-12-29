@@ -527,9 +527,9 @@ role = "Automated local application-security review"
 action_statement = "Review and remediate the confirmed findings using the accompanying evidence; validate any fix before relying on it."
 repository_iri = ""
 max_packages = 100000
-max_bindings = 300000
-max_document_bytes = 33554432
-max_manifest_bytes = 134217728
+max_bindings = 3000000
+max_document_bytes = 536870912
+max_manifest_bytes = 1073741824
 max_action_bytes = 8192
 max_identifier_bytes = 2048
 timeout_seconds = "long_tool"   # a shared timeout, 1800 s
@@ -563,7 +563,8 @@ No silent truncation. Enforce fixed local JSON depth <= 32 and reject duplicate 
 values in new documents.
 Existing upstream readers remain the authority for their established schemas.
 
-Use monotonic deadlines checked between bounded reads/validation/assembly phases and existing
+Limit the monotonic time between two checks (bounded reads/validation/assembly phases), never the
+total, leave the accepted review's and gate's own verification out of it, and use existing
 resource admission where applicable. No retry loop for bad evidence. Use the central declared
 exporter component release (or established platform release convention), schema and validation
 identity in existing resume contracts; missing declarations must not silently allow reuse.
@@ -879,11 +880,11 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 | Exact path relative to this job (unless global) | Base default | Category | Bounds |
 | --- | --- | --- | --- |
 | `settings.max_action_bytes` | `8192` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.max_bindings` | `300000` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.max_document_bytes` | `33554432` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_bindings` | `3000000` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_document_bytes` | `536870912` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.max_identifier_bytes` | `2048` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.max_manifest_bytes` | `134217728` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.max_packages` | `100000` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_manifest_bytes` | `1073741824` | coverage | positive integer; exact parser/cross-field bounds� |
+| `settings.max_packages` | `100000` | coverage | positive integer; exact parser/cross-field bounds� |
 | `settings.timeout_seconds` | `"long_tool"` (1800) | execution | a [shared timeout](../operations/job-tuning.md#shared-timeouts) or a positive integer; exact parser/cross-field bounds† |
 
 † The [executing job/parser](../../src/appsec_review/jobs/job_openvex_export/contracts.py) remains the bounds authority, including hard maxima, numeric types and cross-field checks; compatibility never widens it. A type-only range in this table is not permission to bypass stricter parser limits.

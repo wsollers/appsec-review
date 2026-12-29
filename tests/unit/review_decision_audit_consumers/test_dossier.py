@@ -113,6 +113,28 @@ def test_no_audit_keeps_historical_excerpt_selection(tmp_path):
     assert len(gaps) == 2
 
 
+def test_the_dossier_looks_records_up_instead_of_computing_every_id(tmp_path, monkeypatch):
+    fixture = Fixture(tmp_path)
+    audit = fixture.load()
+    others = tuple(replace(fixture.decision, context=replace(fixture.context, explanation=c.Explanation(
+        f"another finding {number}", None, fixture.context.explanation.redaction_reason))) for number in range(20))
+    crowded = replace(audit, records=(*others, *audit.records))
+    computed, compute = [], c.DecisionRecord.record_id.fget
+    monkeypatch.setattr(c.DecisionRecord, "record_id", property(lambda row: computed.append(row) or compute(row)))
+    basis = build_dossier(**fixture.dossier(), decision_audit=crowded)["decision_basis"]
+    assert basis == build_dossier(**fixture.dossier(), decision_audit=audit)["decision_basis"]
+    assert basis["decisions"] and basis["verification"] is not None
+    assert not [row for row in computed if row in others]
+
+
+def test_a_basis_whose_verification_is_not_in_the_audit_is_refused(tmp_path):
+    fixture = Fixture(tmp_path)
+    audit = fixture.load()
+    without = replace(audit, records=tuple(row for row in audit.records if not isinstance(row, c.VerificationRecord)))
+    with pytest.raises(IntegrityError, match="verification that is not in the accepted audit"):
+        build_dossier(**fixture.dossier(), decision_audit=without)
+
+
 def test_verification_absence_and_explanation_bounds_remain_explicit(tmp_path):
     fixture = Fixture(tmp_path)
     decision = replace(fixture.decision, context=replace(fixture.context, explanation=c.Explanation(

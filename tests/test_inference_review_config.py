@@ -56,10 +56,10 @@ def test_repository_defaults_load_as_typed_frozen_settings() -> None:
     assert settings.lanes.lead_admission == ("critical", "high")
     assert settings.lanes.lead_admission_basis == "either"
     assert (settings.lanes.lead_max_claims_per_package, settings.lanes.hunt_max_units,
-            settings.lanes.hunt_max_claims_per_package) == (3, 256, 5)
+            settings.lanes.hunt_max_claims_per_package) == (3, "all", 5)
     assert settings.budgets.budget_team_packages == 200
-    assert settings.budgets.max_model_turns == 12000
-    assert (settings.budgets.max_input_tokens, settings.budgets.max_output_tokens) == (480_000_000, 48_000_000)
+    assert {settings.budgets.max_model_turns, settings.budgets.max_input_tokens, settings.budgets.max_output_tokens,
+            settings.budgets.max_retrieval_queries} == {"all"}
     assert settings.retry.backoff_seconds == (2, 10)
     assert settings.rounds.max_rounds == 1
     assert settings.models["default"].max_queries == 40
@@ -103,7 +103,7 @@ def test_registered_job_is_resolved_with_the_registry_set_and_package_bounds() -
     from appsec_review.review.packages import PackageSettings
     packages = PackageSettings.from_review_settings(_settings(config))
     assert packages.admit_severities == ("critical", "high")
-    assert (packages.hunt_max_units, packages.hunt_menu_partition_size, packages.max_package_bytes) == (256, 25, 65536)
+    assert (packages.hunt_max_units, packages.max_package_bytes) == ("all", 65536)
 
 
 def test_all_package_budget_is_typed_serialized_and_semantic(tmp_path: Path) -> None:
@@ -142,7 +142,7 @@ def test_unknown_and_legacy_keys_are_rejected_at_every_level(tmp_path: Path, rep
     ("review_teams = 3", "review_teams = 0", "review_teams must be an integer"),
     ("red_per_team = 1", "red_per_team = 0", "red_per_team must be an integer"),
     ("budget_team_packages = 200", "budget_team_packages = 0", "budget_team_packages must be an integer"),
-    ("max_model_turns = 12000", "max_model_turns = true", "max_model_turns must be an integer"),
+    ('max_model_turns = "all"', "max_model_turns = true", "max_model_turns must be an integer"),
     ('lead_admission = ["critical", "high"]', 'lead_admission = ["critical"]',
      "must admit critical and high severity"),
     ('lead_admission = ["critical", "high"]', 'lead_admission = ["critical", "severe", "high"]',
@@ -704,10 +704,11 @@ def test_ship_block_and_verification_default_to_the_recorded_decisions(tmp_path:
     assert record["distinct"] is True and record["warning"] is None
     # Omitting both tables keeps the same defaults.
     source = (ROOT / "appsec-review.toml").read_text(encoding="utf-8")
-    start = source.index(f"{SECTION}.verification]")
-    end = source.index(f"{SECTION}.routing]")
-    assert source.index(f"{SECTION}.ship_block]") < end
-    omitted = _settings(_variant(tmp_path / "omitted", (source[start:end], "")))
+    tables = []
+    for name in ("verification", "ship_block"):
+        start = source.index(f"{SECTION}.{name}]")
+        tables.append((source[start:source.index("\n[", start) + 1], ""))
+    omitted = _settings(_variant(tmp_path / "omitted", *tables))
     assert omitted.ship_block == settings.ship_block and omitted.verification == settings.verification
 
 
@@ -856,14 +857,14 @@ def test_hunting_settings_are_typed_semantic_and_bound_to_a_tool_free_planner_pr
     """settings.hunting (T-5030 first piece): the planner's budget, area cap, profile and brief bounds."""
     from appsec_review.review.hunt_plan_settings import HuntingSettings
     settings = _settings(load_config(ROOT / "appsec-review.toml"))
-    assert settings.hunting == HuntingSettings(enabled=True, agents=4, max_areas=128, planner_profile="planner")
+    assert settings.hunting == HuntingSettings(enabled=True, agents=4, max_areas="all", planner_profile="planner")
     assert (settings.hunting.brief_bounds.max_functions, settings.hunting.brief_bounds.max_files,
             settings.hunting.brief_bounds.max_leads) == (400, 120, 60)
     planner = settings.models["planner"]
     assert (planner.model, planner.max_queries, planner.max_turns) == ("claude-sonnet-5-5", 0, 2)
     assert settings.as_document()["hunting"]["brief_bounds"]["max_files"] == 120
-    fewer = _settings(_variant(tmp_path / "fewer", ("agents = 4\nmax_areas = 128", "agents = 2\nmax_areas = 128")))
-    assert fewer.hunting.agents == 2
+    fewer = _settings(_variant(tmp_path / "fewer", ("agents = 4\nmax_areas = \"all\"", "agents = 2\nmax_areas = 128")))
+    assert (fewer.hunting.agents, fewer.hunting.max_areas) == (2, 128)
     assert semantic_settings_sha256(fewer) != semantic_settings_sha256(settings)
     omitted = _settings(_variant(tmp_path / "omitted", (
         "[jobs.job_inference_security_review.settings.hunting]\nenabled = true", "[jobs.job_inference_security_review.settings.hunting]\nenabled = false")))
@@ -874,7 +875,7 @@ def test_hunting_settings_are_typed_semantic_and_bound_to_a_tool_free_planner_pr
         _variant(tmp_path / "queries", ('max_queries = 0\nmax_turns = 2\ntimeout_seconds = "detailed_model"',
                                         'max_queries = 4\nmax_turns = 2\ntimeout_seconds = "detailed_model"'))
     with pytest.raises(ValueError, match="hunting has unknown settings: deadline_minutes"):
-        _variant(tmp_path / "unknown", ("agents = 4\nmax_areas = 128", "agents = 4\nmax_areas = 128\ndeadline_minutes = 30"))
+        _variant(tmp_path / "unknown", ("agents = 4\n", "agents = 4\ndeadline_minutes = 30\n"))
     prod = load_config(ROOT / "appsec-review.toml", profile="prod")
     assert _settings(prod).models["planner"].model == "claude-fable-5-2"
     assert _settings(prod).models["planner"].max_queries == 0

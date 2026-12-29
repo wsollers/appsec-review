@@ -61,8 +61,8 @@ class FileLock:
 
 
 @contextmanager
-def bounded_file_lock(path: Path, timeout_seconds: int):
-    """Wait for a kernel lock for at most ``timeout_seconds``."""
+def bounded_file_lock(path: Path, timeout_seconds: float):
+    """Wait for a kernel lock for at most ``timeout_seconds`` (``math.inf``: until its holder ends)."""
     lock = FileLock(path)
     deadline = time.monotonic() + timeout_seconds
     while True:

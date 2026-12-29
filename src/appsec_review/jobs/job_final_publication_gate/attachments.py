@@ -26,6 +26,8 @@ from appsec_review.jobs.job_inference_security_review.independent_club_bridge im
 )
 from appsec_review.jobs.job_inference_security_review.schemas import SchemaSet
 from appsec_review.jobs.job_poc_generation.candidates import read_candidates
+from appsec_review.jobs.job_poc_generation.inputs import candidates_that_go_on
+from appsec_review.jobs.job_remediation_planning.inputs import findings_that_go_on
 from appsec_review.review.independent_club import (
     BOARD_SCHEMA as CLUB_BOARD_SCHEMA,
     COHORT_ACCOUNTING_SCHEMA as CLUB_ACCOUNTING_SCHEMA,
@@ -105,58 +107,6 @@ def capability(enabled: bool, *, handoff: dict[str, str] | None = None,
     return record
 
 
-def _is_remediation_admitted_finding(
-    run_root: Path,
-    finding: Mapping[str, Any],
-    *,
-    promoted: PromotedClubFindings | None = None,
-) -> bool:
-    if finding.get("state") == "confirmed":
-        return True
-    if finding.get("state") != "supported":
-        return False
-    from appsec_review.jobs.job_remediation_planning.inputs import _admitted_supported_severity
-    fid = str(finding.get("finding_package_id") or "")
-    extra_fields: dict[str, Any] = {}
-    raw_club = promoted.findings.get(fid) if promoted is not None and promoted.findings else None
-    if isinstance(raw_club, Mapping):
-        for k in ("severity", "technical_severity", "standalone_severity", "severity_floor", "composed_severity"):
-            if k not in finding and isinstance(raw_club.get(k), str) and raw_club[k].strip():
-                extra_fields[k] = raw_club[k]
-        if "lead_severities" not in finding and isinstance(raw_club.get("lead_severities"), list):
-            extra_fields["lead_severities"] = list(raw_club["lead_severities"])
-    if (
-        ("lead_severities" not in finding or "composed_severity" not in finding)
-        and isinstance(finding.get("path"), str)
-        and isinstance(finding.get("sha256"), str)
-    ):
-        resolved_run = Path(run_root).resolve()
-        pkg_disk = resolved_run / str(finding["path"])
-        if pkg_disk.is_file():
-            try:
-                raw_pkg_doc = read_bound_json(
-                    resolved_run,
-                    {"path": str(finding["path"]), "sha256": str(finding["sha256"])},
-                )
-            except ValueError:
-                raw_pkg_doc = None
-            if isinstance(raw_pkg_doc, Mapping):
-                if (
-                    "lead_severities" not in finding
-                    and "lead_severities" not in extra_fields
-                    and isinstance(raw_pkg_doc.get("lead_severities"), list)
-                ):
-                    extra_fields["lead_severities"] = list(raw_pkg_doc["lead_severities"])
-                if (
-                    "composed_severity" not in finding
-                    and "composed_severity" not in extra_fields
-                    and isinstance(raw_pkg_doc.get("composed_severity"), str)
-                ):
-                    extra_fields["composed_severity"] = raw_pkg_doc["composed_severity"]
-    enriched = {**finding, **extra_fields} if extra_fields else finding
-    return _admitted_supported_severity(enriched) in {"critical", "high"}
-
-
 def _finding(binding: Any, findings: Mapping[str, Mapping[str, Any]], *, confirmed: bool = False,
              remediation_admitted: frozenset[str] | None = None) -> dict[str, str]:
     parsed = contracts.FindingBinding.from_mapping(binding)
@@ -165,7 +115,7 @@ def _finding(binding: Any, findings: Mapping[str, Mapping[str, Any]], *, confirm
             "attachment belongs to a different finding or review")
     require(not confirmed or finding["state"] == "confirmed", "remediation requires a confirmed finding")
     require(remediation_admitted is None or parsed.finding_package_id in remediation_admitted,
-            "remediation requires a confirmed finding")
+            "remediation requires a finding that goes on to remediation")
     return parsed.as_dict()
 
 
@@ -221,22 +171,19 @@ def _poc(run_root: Path, document: Mapping[str, Any], review: Mapping[str, Any],
     else:
         candidates = read_candidates(source)
         require(candidates is not None, "accepted review has no supported PoC candidate contract")
-    expected = {item.claim_id: item for item in candidates}
     loaded_promoted = load_promoted_club_findings(run_root) if promoted is None else promoted
-    if loaded_promoted.poc_candidates:
-        added_cand = False
-        for cand in loaded_promoted.poc_candidates:
-            if cand.claim_id not in expected:
-                expected[cand.claim_id] = cand
-                added_cand = True
-                if cand.package_id in loaded_promoted.package_records:
-                    pkg_rec = loaded_promoted.package_records[cand.package_id]
-                    bindings.append({"path": str(pkg_rec["path"]), "sha256": str(pkg_rec["sha256"])})
-                if cand.finding_package_id in loaded_promoted.findings:
-                    f_proj = loaded_promoted.findings[cand.finding_package_id]
-                    bindings.append({"path": str(f_proj["path"]), "sha256": str(f_proj["sha256"])})
-        if added_cand and loaded_promoted.manifest_ref is not None:
-            bindings.append(reference(loaded_promoted.manifest_ref))
+    expected = {item.claim_id: item for item in candidates_that_go_on(
+        run_root, (*candidates, *loaded_promoted.poc_candidates))}
+    from_club = expected.keys() - {item.claim_id for item in candidates}
+    for cand in (expected[claim_id] for claim_id in sorted(from_club)):
+        if cand.package_id in loaded_promoted.package_records:
+            pkg_rec = loaded_promoted.package_records[cand.package_id]
+            bindings.append({"path": str(pkg_rec["path"]), "sha256": str(pkg_rec["sha256"])})
+        if cand.finding_package_id in loaded_promoted.findings:
+            f_proj = loaded_promoted.findings[cand.finding_package_id]
+            bindings.append({"path": str(f_proj["path"]), "sha256": str(f_proj["sha256"])})
+    if from_club and loaded_promoted.manifest_ref is not None:
+        bindings.append(reference(loaded_promoted.manifest_ref))
     rows = document["candidates"]
     claims = [row["claim_id"] for row in rows]
     omitted = document["omitted_claims"]
@@ -292,11 +239,8 @@ def _remediation(run_root: Path, name: str, document: Mapping[str, Any], finding
                  promoted: PromotedClubFindings | None = None) -> list[dict[str, Any]]:
     effective_findings = _merge_promoted_findings(run_root, findings, bindings, promoted=promoted)
     key = "plan" if name == "remediation_planning" else "validation"
-    admitted_ids = frozenset(
-        identity
-        for identity, item in effective_findings.items()
-        if _is_remediation_admitted_finding(run_root, item, promoted=promoted)
-    )
+    admitted_ids = frozenset(item["finding_package_id"] for item in findings_that_go_on(
+        run_root, effective_findings.values(), promoted=promoted))
     expected_schema = contracts.REMEDIATION_PLAN_SCHEMA if key == "plan" else contracts.REMEDIATION_VALIDATION_SCHEMA
     result = []
     for row in document["items"]:
@@ -330,7 +274,7 @@ def _remediation(run_root: Path, name: str, document: Mapping[str, Any], finding
                        "gap_ids": list(row["gap_ids"]), **contracts.nonexecution_assurance()})
     ids = [row["finding"]["finding_package_id"] for row in result]
     require(len(ids) == len(set(ids)) and set(ids) == admitted_ids,
-        f"{name} does not exactly account for the confirmed finding intake")
+        f"{name} does not exactly account for the findings that go on to remediation")
     return sorted(result, key=lambda row: row["finding"]["finding_package_id"])
 
 
@@ -495,6 +439,10 @@ def verify_attachments(run_root: Path, review: Mapping[str, Any], *, repository_
             for item in exploration["frontier"]), "attack chain exploration is unbounded or belongs to another review")
         identities = set()
         projected = []
+        members: dict[str, list[str]] = {}
+        for package in findings.values():
+            for chain_id in package["attack_chains"]:
+                members.setdefault(chain_id, []).append(package["claim_id"])
         for row in rows:
             require(row["chain_id"] not in identities and set(row["component_claim_ids"]) <= claim_ids and
                     len(row["component_claim_ids"]) >= 2, "attack chain components or identity are inconsistent")
@@ -508,9 +456,8 @@ def verify_attachments(run_root: Path, review: Mapping[str, Any], *, repository_
                     and [item["claim_id"] for item in artifact["proposal"]["components"]] == row["component_claim_ids"],
                     "attack chain artifact disagrees with manifest")
             bind_tree(run_root, artifact, bindings)
-            for package in findings.values():
-                if row["chain_id"] in package["attack_chains"]:
-                    require(package["claim_id"] in row["component_claim_ids"], "finding asserts unrelated chain membership")
+            require(all(claim_id in row["component_claim_ids"] for claim_id in members.get(row["chain_id"], ())),
+                    "finding asserts unrelated chain membership")
             projected.append({key: row[key] for key in ("chain_id", "status", "component_claim_ids", "artifact", "disposition")}
                              | {"gap_count": len(row["limitations"])})
         bind_tree(run_root, manifest, bindings)

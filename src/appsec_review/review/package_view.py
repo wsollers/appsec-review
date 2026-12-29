@@ -1,4 +1,4 @@
-"""The model-facing view of a review package (``package-view/7``, review-protocol-v2.md section 4).
+"""The model-facing view of a review package (``package-view/8``, review-protocol-v2.md section 4).
 
 The stored package is hash-pinned and keeps every identity and every gap. A review cell is shown a *view* of
 it, built at cell time and never stored as an identity: labelled sections (``L`` lead, ``S`` source, ``K`` sink,
@@ -12,17 +12,23 @@ application assigns in a fixed order, so one package always yields the same labe
   that cannot be located is a named gap, never silently absent. When the neighborhood is bounded by a dataflow
   path (``bound.kind == "dataflow_path"``) and carries a slice, only the slice's lines are shown, one ``slice``
   row per function, with ``...| n line(s) elided`` markers and per-line ``reasons``; the lead's line is always
-  shown. A call-depth bound keeps the whole function extent.
+  shown. A call-depth bound keeps the whole function extent. What the view does not show of the lead's own
+  function is written to ``function_source.jsonl`` (counted under ``files``, reachable with ``expand``).
+* A hunt package shows the source windows it is assigned (``scope.source_windows``, ``review.source_windows``), one
+  ``unit`` row each. Together a unit's packages show every line of its program source.
 * Coverage gaps that do not bear on the lead stay in the stored package and are written once to a
   hash-referenced ``gaps.jsonl`` (counted under ``files``); only gaps whose scope is the package, its function,
-  build unit, file or sink are shown inline as ``X`` labels. Every stored gap is accounted: inline plus file.
+  build unit, file or sink are shown inline as ``X`` labels, what the package itself cut first and equal texts as
+  one row with their number. Every stored gap is accounted: inline plus file.
 * The view has a byte budget. Rows are dropped from the least valuable section first, counted in ``omitted`` and
-  named by a ``truncated`` ``X`` label; ``expand`` (or the typed tools) reaches whatever was omitted.
+  named by a ``truncated`` ``X`` label. Every dropped row goes to ``omitted_rows.jsonl`` with its identity, as do
+  the campaign functions and entry points a hunt partition has no room for; ``expand`` pages through the file.
 * A hunt package references its unit's context once (``unit_context``, schema v7, T-5000) instead of embedding it.
   The view shows that reference (schema, hash, size and counts) under ``unit_context`` and writes the entries to
   the hash-referenced ``unit_context.jsonl`` (counted under ``files``, reachable with ``expand``) rather than
   rendering them as ``T`` and ``O`` rows. The identities stay citable: the label table knows every identity the
-  resolved package names.
+  resolved package names. A finding-lead package that had to leave context entries out references its complete
+  list the same way: the entries its body embeds are rows, and ``unit_context.jsonl`` lists all of them.
 
 Guard rows repeat what a ``guard_fact`` states (``review.fact_summary``); a view never says a guard is adequate.
 """
@@ -45,6 +51,8 @@ from appsec_review.debug_symbols.inlining import (
     build_compiled_debug_layouts,
 )
 from appsec_review.graph.bounds import compiled_function_has_no_guard
+from appsec_review.retrieval.short_rows import CONTEXT, line_bytes
+from appsec_review.review.context_rows import OwnLines, list_context
 from appsec_review.review.identity import sha256_hex
 from appsec_review.review.models import IntegrityError
 from appsec_review.review.labels import LabelTable
@@ -54,21 +62,25 @@ from appsec_review.review.artifact_context import (
     normalize_security_properties,
 )
 from appsec_review.review.neighborhood import function_extent, type_names
-from appsec_review.review.packages import MAX_CONTROL_ASSESSMENT_TIER, compact_control_assessment
+from appsec_review.review.packages import (
+    CALLER_PRODUCER, GRAPH_MISSES, MAX_CONTROL_ASSESSMENT_TIER, MAX_INLINE_GAP, compact_control_assessment,
+)
 from appsec_review.review.schemas import VIEW_SCHEMA_FILE, validate as validate_schema
 from appsec_review.review.scope import ScopeGap
-from appsec_review.review.secret_redaction import redact_source_line
+from appsec_review.review.secret_redaction import redact_source_line, redact_source_text
 from appsec_review.review.slicing.contract import GAP_PATH_UNAVAILABLE, SLICE_PRODUCER
-from appsec_review.review.slicing.spans import macro_extent
+from appsec_review.review.slicing.spans import function_extents, macro_extent
+from appsec_review.review.source_windows import (
+    EVALUATOR_ROOTS, TARGET_GUIDANCE_RE, SourceWindow, merge_ranges, shown_bytes, shown_line, windows_of,
+)
 from appsec_review.review.tool_paths import GAP_PREFIX as TOOL_PATH_GAP_PREFIX, MAX_PATHS, MAX_STEPS, reduce_tool_path
 
 VIEW_SCHEMA = "appsec-review/review-package-view/1"
-VIEW_RULE = "appsec-review/package-view/7"
+VIEW_RULE = "appsec-review/package-view/8"
 GAP_VIEW_RULE = "appsec-review/package-gap-view/1"
 PROTOCOL = "review-protocol/2"
 MAX_INLINE_GAPS = 12
 MAX_INLINE_CORROBORATION = 5
-MAX_LINE_CHARS = 200
 # Byte-budget tiers of a tool path: (lines around a step, or None for no code; paths; steps per path).
 TOOL_PATH_TIERS: tuple[tuple[int | None, int, int], ...] = (
     (1, MAX_PATHS, MAX_STEPS), (0, MAX_PATHS, MAX_STEPS), (None, MAX_PATHS, MAX_STEPS), (None, MAX_PATHS, 6),
@@ -82,11 +94,18 @@ MAX_TYPE_LINES = 30
 SANITIZED_KEYS = frozenset({"package_id", "manifest_sha256", "input_fingerprint", "run_id"})
 DECLARATION_KINDS = frozenset({"CXXRecordDecl", "RecordDecl", "EnumDecl", "TypedefDecl", "TypeAliasDecl",
                                "ClassTemplateDecl", "ClassDecl", "StructDecl"})
-# Sections trimmed first when the view exceeds its byte budget; the lead, source and sinks are never trimmed.
+# Sections trimmed first when the view exceeds its byte budget. Source and sinks are never trimmed, nor is the lead of
+# a finding-lead package; the scanner leads of a hunt package go last of all.
 TRIM_ORDER = ("other", "tags", "model", "memory", "corroboration", "callees", "callers", "flows", "entries", "guards",
               "ranges")
 UNIT_CONTEXT_FILE = "unit_context.jsonl"
-_FILE_ROWS = ("gaps.jsonl", "corroborating_findings.jsonl", UNIT_CONTEXT_FILE)
+FUNCTION_SOURCE_FILE = "function_source.jsonl"
+OMITTED_ROWS_FILE = "omitted_rows.jsonl"
+# What only the package records about a context entry; its other fields are on the line and in the index.
+_RECORDED_ONLY_HERE = frozenset({"control_assessment", "document_navigation", "bounded_analysis"})
+_ROW_LABEL_BYTES = len('"label": "F12345", ') + len(", ")
+FUNCTION_SOURCE_LINES = 40
+_FILE_ROWS = ("gaps.jsonl", "corroborating_findings.jsonl", UNIT_CONTEXT_FILE, FUNCTION_SOURCE_FILE, OMITTED_ROWS_FILE)
 PEELF_DISSECTION_PRODUCER = "tool-exe-viewer:peelf_dissection/1"
 PEELF_DISSECTION_ROLE = "peelf_dissection"
 COMPILED_DEBUG_LAYOUT_ROLE = "compiled_debug_layout"
@@ -104,11 +123,6 @@ MAX_CONTRACT_SUMMARY_CHARS = 240
 _VIEW_API_ROUTE_RE = re.compile(
     r"""(?:https?://[^\s"'`/]+|(?<![A-Za-z0-9_.-]))(?P<route>/(?:api|v[1-9][0-9]*)/[A-Za-z0-9_./<>:{}-]+)"""
 )
-_VIEW_TARGET_GUIDANCE_RE = re.compile(
-    r"(?i)(^|/)(agents\.md|claude\.md|gemini\.md|\.cursorrules|\.windsurfrules|\.clinerules|"
-    r"copilot-instructions\.md)$|(^|/)\.cursor/rules/|(^|/)\.github/instructions/|(^|/)[.](?:cl[a]ude|ag[e]nts|codex|gemini)/"
-)
-_VIEW_EVALUATOR_ROOTS = frozenset({"appsec-multi-vuln-guide", "appsec-review-smoke-guide"})
 _NATIVE_SOURCE_SUFFIXES = frozenset({
     ".c", ".cc", ".cpp", ".cxx", ".c++", ".h", ".hh", ".hpp", ".hxx", ".inl", ".ipp", ".tcc",
     ".s", ".asm", ".m", ".mm", ".rs", ".go",
@@ -138,6 +152,10 @@ class PackageView:
     texts: Mapping[str, str] = field(default_factory=dict)   # X label -> the material gap it names
     compiled_debug_layouts: tuple[Mapping[str, Any], ...] = ()
     lookup_gaps: tuple[str, ...] = ()                    # evidence lookups that failed; for the job, not the model
+    own_lines: OwnLines = field(default_factory=dict)    # what the package is about: lists start with what is on it
+    # How ``unit_context.jsonl`` is listed (review/context_rows.py): one line per entry or group, and what there is.
+    context_lines: tuple[Mapping[str, Any], ...] = ()
+    context_totals: Mapping[str, Any] = field(default_factory=dict)
 
     def table(self, extra_known: Iterable[str] = ()) -> LabelTable:
         return LabelTable(self.labels, known=(*self.packaged_refs, *extra_known), texts=self.texts)
@@ -168,13 +186,76 @@ class PackageView:
     def view_sha256(self) -> str:
         return sha256_hex(dict(self.document))
 
-    def file_page(self, name: str, offset: int, limit: int) -> dict[str, Any] | None:
-        rows = self.files.get(name)
-        if rows is None:
-            return None
-        page = rows[offset:offset + limit]
-        return {"file": name, "offset": offset, "count": len(rows), "rows": list(page),
-                "next_offset": offset + len(page) if offset + len(page) < len(rows) else None}
+
+def page_of_rows(files: Mapping[str, Sequence[Mapping[str, Any]]], name: str, offset: int,
+                 max_bytes: int) -> dict[str, Any] | None:
+    """The rows of a package file from ``offset`` that fit ``max_bytes``, at least one; None for an unknown file."""
+    rows = files.get(name)
+    if rows is None:
+        return None
+    end, used = offset, 0
+    while end < len(rows):
+        used += len(file_bytes(rows[end:end + 1])) + 1
+        if used > max_bytes and end > offset:
+            break
+        end += 1
+    return {"file": name, "offset": offset, "count": len(rows), "rows": list(rows[offset:end]),
+            "next_offset": end if end < len(rows) else None}
+
+
+def context_lines_of(view: Any, name: Any) -> Sequence[Mapping[str, Any]] | None:
+    """The lines of the unit context, or the entries behind one of its group labels; None for anything else."""
+    lines = getattr(view, "context_lines", ())
+    if not lines or not isinstance(name, str):
+        return None
+    if name == UNIT_CONTEXT_FILE:
+        return lines
+    group = next((line for line in lines if "count" in line and line["label"] == name), None)
+    return None if group is None else \
+        view.files[UNIT_CONTEXT_FILE][group["start"]:group["start"] + group["count"]]
+
+
+def is_context_group(view: Any, name: Any) -> bool:
+    return name != UNIT_CONTEXT_FILE and context_lines_of(view, name) is not None
+
+
+def context_page(view: Any, name: str, offset: int, max_bytes: int) -> dict[str, Any] | None:
+    """The lines of such a list from ``offset`` that fit ``max_bytes`` as they are shown, at least one."""
+    lines = context_lines_of(view, name)
+    if lines is None:
+        return None
+    end, used = offset, 0
+    while end < len(lines):
+        used += line_bytes(lines[end], CONTEXT)
+        if used > max_bytes and end > offset:
+            break
+        end += 1
+    totals = view.context_totals if name == UNIT_CONTEXT_FILE else {"entries": len(lines)}
+    return {"file": name, "offset": offset, "count": len(lines), "rows": list(lines[offset:end]),
+            "next_offset": end if end < len(lines) else None,
+            "totals": dict(totals) if not offset else {key: totals[key] for key in ("entries", "lines") if key in totals}}
+
+
+def context_record(view: Any, ref: str) -> Mapping[str, Any] | None:
+    """The package's own record of a context entry, if it says more than the index and the entry's line do."""
+    rows = (getattr(view, "files", None) or {}).get(UNIT_CONTEXT_FILE, ())
+    return next((row for row in rows if row["ref"] == ref and not _RECORDED_ONLY_HERE.isdisjoint(row)), None)
+
+
+def own_lines_of(package: Mapping[str, Any], source: Iterable[Mapping[str, Any]],
+                 leads: Iterable[Mapping[str, Any]]) -> dict[str, tuple[tuple[int, int], ...]]:
+    """What a package is about, by file: the source it shows, its leads, the functions and entry points of its area."""
+    ranges: dict[str, list[tuple[int, int]]] = {}
+    for row in source:
+        first, _, last = str(row["lines"]).partition("-")
+        ranges.setdefault(str(row["path"]), []).append((int(first), int(last or first)))
+    area = package.get("campaign_listing") or package.get("campaign_area") or {}
+    for place in (*(lead["where"] for lead in leads), *area.get("functions", ()), *area.get("entry_points", ())):
+        if place.get("path"):
+            lines = ranges.setdefault(str(place["path"]), [])
+            if place.get("line"):
+                lines.append((int(place["line"]), int(place["line"])))
+    return {path: tuple(merge_ranges(lines)) for path, lines in sorted(ranges.items())}
 
 
 def file_bytes(rows: Sequence[Mapping[str, Any]]) -> bytes:
@@ -203,9 +284,11 @@ class _Builder:
         self._lines: dict[str, tuple[Mapping[str, Any] | None, str | None]] = {}
         self._names: dict[str, str | None] = {}
         self.lookup_gaps: list[str] = []
+        self.function_source: list[dict[str, Any]] = []
         self.locator_paths: set[str] = set()
         self._rendered_source_rows: tuple[Mapping[str, Any], ...] = ()
         self._sca_cache: tuple[list[dict[str, Any]], dict[str, dict[str, Any]], list[tuple[str, str, int]], frozenset[str]] | None = None
+        self._sca_unlisted_sites = 0
         self._artifact_sec_cache: tuple[dict[str, dict[str, Any]], list[str], list[dict[str, Any]]] | None = None
         # path -> (start, end) lines of ``secret`` leads: the literal there never reaches the model (secret-redaction/1)
         self.secret_lines: dict[str, list[tuple[int, int]]] = {}
@@ -251,10 +334,8 @@ class _Builder:
                      "function": function.get("name") if number == 0 else None}
             if location.get("path"):
                 self.locator_paths.add(str(location["path"]))
-                if lead.get("lead_family") == "secret" and location.get("start_line"):
-                    start = int(location["start_line"])
-                    self.secret_lines.setdefault(str(location["path"]), []).append(
-                        (start, max(start, int(location.get("end_line") or start))))
+                if lead.get("lead_family") == "secret":
+                    self._hide_secret(location)
             row = {"ref": ref, "family": lead.get("lead_family"), "scanner": lead.get("scanner"),
                    "rule": lead.get("rule_id"), "severity": lead.get("reported_severity"),
                    "native_severity": lead.get("native_severity"), "message": lead.get("message"),
@@ -297,6 +378,30 @@ class _Builder:
             rows.append(row)
         return rows
 
+    def _hide_secret(self, location: Mapping[str, Any]) -> None:
+        if location.get("path") and location.get("start_line"):
+            start = int(location["start_line"])
+            self.secret_lines.setdefault(str(location["path"]), []).append(
+                (start, max(start, int(location.get("end_line") or start))))
+
+    def paged_leads(self) -> list[dict[str, Any]]:
+        """The scanner leads at a hunt package's source that its menu has no room for."""
+        listed = {str(lead["observation_id"]) for lead in self.package.get("lead_menu", ())}
+        rows = []
+        for lead in self.package.get("lead_listing", ()):
+            if lead["observation_id"] in listed:
+                continue
+            path = lead.get("path")
+            if path:
+                self.locator_paths.add(str(path))
+            if lead["lead_family"] == "secret":
+                self._hide_secret(self.location(str(lead["observation_id"])) or {})
+            rows.append({"section": "leads", "ref": lead["observation_id"], "family": lead["lead_family"],
+                         "scanner": lead.get("scanner"), "rule": lead.get("rule_id"),
+                         "severity": lead.get("reported_severity"), "message": lead.get("message"),
+                         "cwe": list(lead.get("rule_cwe", ())), "where": {"path": path, "line": lead.get("line")}})
+        return rows
+
     def source_rows(self, leads: Sequence[Mapping[str, Any]]) -> tuple[list[dict[str, Any]], list[str]]:
         rows, gaps = self._build_source_rows(leads)
         self._rendered_source_rows = tuple(rows)
@@ -311,18 +416,21 @@ class _Builder:
         outside the shown span gets a ``member`` window of its own. Run 2026-11-16-0005 rendered no source at all
         for six of eight clustered packages and reported no gap; unavailable source is now a named local gap.
         """
-        operation = (self.package.get("scope") or {}).get("operation")
-        if self.package.get("kind") == "hunt" and operation:
-            return self.operation_source_rows(operation)
+        scope = self.package.get("scope") or {}
+        if self.package.get("kind") == "hunt":
+            if (windows := windows_of(scope)) is not None:
+                return self.unit_source_rows(windows)
+            if scope.get("operation"):
+                return self.operation_source_rows(scope["operation"])
         if self.package.get("kind") != "finding_lead" or not leads:
             return [], []
         lead, members = leads[0], list(leads[1:])
         if lead.get("control_assessment"):
             return self.control_source_rows(lead["control_assessment"])
         if lead.get("family") == "dependency_advisory" and not lead["where"].get("path"):
-            sca_src_rows = self._dependency_sca_source_rows()
+            sca_src_rows, sca_gaps = self._dependency_sca_source_rows()
             if sca_src_rows:
-                return sca_src_rows, []
+                return sca_src_rows, sca_gaps
         if lead.get("artifacts") and not lead["where"].get("path"):
             return [], []
         gaps: list[str] = []
@@ -330,9 +438,9 @@ class _Builder:
         located, reason = self.source(lead["ref"])
         if located is None:
             if lead.get("family") == "dependency_advisory":
-                sca_src_rows = self._dependency_sca_source_rows()
+                sca_src_rows, sca_gaps = self._dependency_sca_source_rows()
                 if sca_src_rows:
-                    return sca_src_rows, []
+                    return sca_src_rows, sca_gaps
             return [], [f"no source text for the lead: {reason}"]
         location, lines = located["location"], located["lines"]
         path, line = str(location["path"]), int(location["start_line"])
@@ -346,41 +454,137 @@ class _Builder:
                 self.locator_paths.add(path)
                 shown = [int(number) for row in rows if row["path"] == path for number in row["reasons"]]
                 if shown:
-                    for name in type_names(lines, min(shown), max(shown), limit=self.limits.max_type_declarations):
-                        row, gap = self._declaration(name, path, lines, rows[0]["ref"])
-                        if row is not None:
-                            rows.append(row)
-                        if gap:
-                            gaps.append(gap)
+                    rows.extend(self._type_rows(path, lines, min(shown), max(shown), rows[0]["ref"], gaps))
+                if function and function.get("path") == path \
+                        and function.get("file_sha256") in (None, location["file_sha256"]):
+                    first, last, _open = self._extent(lines, function, path)
+                    self._continue(function, path, location["file_sha256"], lines, first, last, shown, gaps)
                 rows.extend(self.member_rows(members, path, shown, gaps))
                 return rows, gaps
 
         if function and function.get("path") == path and function.get("file_sha256") not in (None, location["file_sha256"]):
             gaps.append("the function's file changed after package assembly; its extent is not shown")
             function = None
+        if not function:
+            around = [item for item in function_extents(lines, path) if item[0] <= line <= item[1]]
+            if around:
+                start, _end, name = min(around, key=lambda item: item[1] - item[0])
+                macro = macro_extent(lines, line, path)
+                if macro is not None:
+                    start, name = macro.first, macro.name
+                function = {"symbol": lead["ref"], "name": name, "path": path, "start_line": start}
+                gaps.append("no graph symbol places the lead in a known function; " + (
+                    "the function found around the lead line in the source text is shown" if macro is None else
+                    f"the macro-style definition {name} is shown, found by text and therefore less certain"))
         if function and function.get("path") == path:
-            first, last, truncated = function_extent(lines, int(function["start_line"]), path,
-                                                     max_lines=self.limits.max_source_lines)
+            first, last, truncated = self._extent(lines, function, path)
             ref, extent = str(function["symbol"]), f"{first}-{last}"
             if not first <= line <= last:
                 first, last, truncated, shown = self._outside_function(lines, line, path)
                 gaps.append(f"the lead's line {line} lies outside the {function['name']} extent {extent}; {shown}")
                 ref = lead["ref"]
-            elif truncated:
-                gaps.append(f"the {function['name']} extent was cut at {self.limits.max_source_lines} lines")
+            else:
+                if truncated:
+                    gaps.append(f"the end of {function['name']} was not found in its file; lines {first}-{last} are "
+                                "shown")
+                whole = first, last
+                first, last = self._lead_window(path, lines, first, last, line)
+                truncated = truncated or whole != (first, last)
+                self._continue(function, path, location["file_sha256"], lines, *whole, range(first, last + 1), gaps)
         else:
             first, last, truncated, shown = self._outside_function(lines, line, path)
             gaps.append(f"no graph symbol places the lead in a known function; {shown}")
             ref = lead["ref"]
         rows = [self._span(ref, path, location["file_sha256"], lines, first, last, "function", truncated)]
         self.locator_paths.add(path)
-        for name in type_names(lines, first, last, limit=self.limits.max_type_declarations):
+        rows.extend(self._type_rows(path, lines, first, last, ref, gaps))
+        rows.extend(self.member_rows(members, path, list(range(first, last + 1)), gaps))
+        return rows, gaps
+
+    def _extent(self, lines: Sequence[str], function: Mapping[str, Any], path: str) -> tuple[int, int, bool]:
+        """The whole function; when its end cannot be found, as much of it as one view shows."""
+        start = int(function["start_line"])
+        first, last, open_end = function_extent(lines, start, path, max_lines=max(1, len(lines)))
+        return function_extent(lines, start, path, max_lines=self.limits.max_source_lines) if open_end else (
+            first, last, False)
+
+    def _lead_window(self, path: str, lines: Sequence[str], first: int, last: int, line: int) -> tuple[int, int]:
+        """The part of the lead's function the view has room for: from its start when that reaches the lead's line,
+        else the lines around the lead's line. Half of the byte budget is left to the facts."""
+        room = self.limits.max_bytes // 2
+
+        def end_from(start: int) -> int:
+            used, end = 0, start
+            for number in range(start, min(last, start + self.limits.max_source_lines - 1) + 1):
+                used += shown_bytes(number, self._line(path, number, lines[number - 1].rstrip()))
+                if used > room and number > start:
+                    break
+                end = number
+            return end
+
+        end = end_from(first)
+        if end < min(last, line + WINDOW_LINES) and line > first:
+            first = max(first, line - self.limits.max_source_lines // 2)
+            while (end := end_from(first)) < min(last, line + WINDOW_LINES) and first < line:
+                first += max(1, (line - first) // 2)
+        return first, end
+
+    def _continue(self, function: Mapping[str, Any], path: str, file_sha: str, lines: Sequence[str], first: int,
+                  last: int, shown: Iterable[int], gaps: list[str]) -> None:
+        """Write the lines of the lead's function the view does not show to ``function_source.jsonl``."""
+        visible = set(shown)
+        missing = [number for number in range(first, last + 1) if number not in visible]
+        if not missing:
+            return
+        ranges = merge_ranges((number, number) for number in missing)
+        for start, end in ranges:
+            for offset in range(start, end + 1, FUNCTION_SOURCE_LINES):
+                stop = min(end, offset + FUNCTION_SOURCE_LINES - 1)
+                self.function_source.append({
+                    "ref": str(function["symbol"]), "path": path, "lines": f"{offset}-{stop}", "file_sha256": file_sha,
+                    "text": [shown_line(number, self._line(path, number, lines[number - 1].rstrip()))
+                             for number in range(offset, stop + 1)]})
+        named = ", ".join(f"{start}-{end}" for start, end in ranges[:6])
+        more = f" and {len(ranges) - 6} more ranges" if len(ranges) > 6 else ""
+        gaps.append(f"{len(missing)} of {last - first + 1} lines of {function['name']} are not shown here (lines "
+                    f"{named}{more}); expand files={FUNCTION_SOURCE_FILE} pages through them")
+
+    def _type_rows(self, path: str, lines: Sequence[str], first: int, last: int, ref: str, gaps: list[str]
+                   ) -> list[dict[str, Any]]:
+        rows = []
+        names = type_names(lines, first, last, limit=None)
+        shown = names[:self.limits.max_type_declarations]
+        for name in shown:
             row, gap = self._declaration(name, path, lines, ref)
             if row is not None:
                 rows.append(row)
             if gap:
                 gaps.append(gap)
-        rows.extend(self.member_rows(members, path, list(range(first, last + 1)), gaps))
+        if len(names) > len(shown):
+            gaps.append(f"{len(shown)} of {len(names)} types the shown source names were looked up; not looked up: "
+                        + ", ".join(names[len(shown):][:12])
+                        + (f" and {len(names) - len(shown) - 12} more" if len(names) - len(shown) > 12 else ""))
+        return rows
+
+    def unit_source_rows(self, windows: Sequence[SourceWindow]) -> tuple[list[dict[str, Any]], list[str]]:
+        """The source windows of a hunt package. Credentials are removed, whichever scanner missed them."""
+        rows: list[dict[str, Any]] = []
+        gaps: list[str] = []
+        texts: dict[str, list[str]] = {}
+        for window in windows:
+            ref, path, first, last = window.source_id, window.path, window.start_line, window.end_line
+            located, reason = self.source(ref)
+            if located is None or located["location"].get("path") != path or last > len(located["lines"]):
+                gaps.append(f"lines {first}-{last} of {path} are assigned to this package but not shown: "
+                            f"{reason or 'the accepted source differs'}")
+                continue
+            if ref not in texts:
+                # One source line stays one line for the redaction, whatever separators it contains.
+                text = "\n".join(" ".join(line.splitlines()) for line in located["lines"])
+                texts[ref] = redact_source_text(text)[0].split("\n")
+            rows.append(self._span(ref, path, located["location"]["file_sha256"], texts[ref], first, last, "unit",
+                                   False))
+            self.locator_paths.add(path)
         return rows, gaps
 
     def _outside_function(self, lines: Sequence[str], line: int, path: str) -> tuple[int, int, bool, str]:
@@ -432,7 +636,11 @@ class _Builder:
         row = self._span(operation["source_id"], operation["path"], operation["file_sha256"], lines,
                          start, end, "cited_source", end < last)
         self.locator_paths.add(operation["path"])
-        return [row], ["Operation source is a bounded display window, not complete control or whole-file proof."]
+        gaps = ["Operation source is a bounded display window, not complete control or whole-file proof."]
+        if end < last:
+            gaps.append(f"{end - first + 1} of {last - first + 1} lines of the operation are shown; read_excerpt "
+                        f"reads lines {end + 1}-{last} of {operation['path']}")
+        return [row], gaps
 
     def control_source_rows(self, assessment: Mapping[str, Any]) -> tuple[list[dict[str, Any]], list[str]]:
         """Cited source is context for an OWASP interpretation, never a location of the conclusion."""
@@ -440,6 +648,7 @@ class _Builder:
 
         rows, gaps, seen = [], [], set()
         remaining = self.limits.max_source_lines
+        unshown = 0
         for evidence in assessment.get("evidence", ()):
             locator = evidence.get("locator") or {}
             if evidence.get("resolved") is not True or locator.get("kind") != "source":
@@ -459,8 +668,8 @@ class _Builder:
                 gaps.append("OWASP underlying citation differs from accepted source; no excerpt is shown")
                 continue
             if remaining <= 0:
-                gaps.append("OWASP source evidence exceeds the view line budget; expand the underlying references")
-                break
+                unshown += 1
+                continue
             last = min(span[1], span[0] + remaining - 1)
             safe_lines = redact("\n".join(lines) + "\n")[0].splitlines()
             rows.append(self._span(ref, locator["path"], locator["file_sha256"], safe_lines,
@@ -468,7 +677,11 @@ class _Builder:
             self.locator_paths.add(locator["path"])
             remaining -= last - span[0] + 1
             if last < span[1]:
-                gaps.append("OWASP cited source span was cut by the view line budget")
+                gaps.append(f"OWASP cited source span was cut by the view line budget: {last - span[0] + 1} of "
+                            f"{span[1] - span[0] + 1} lines of {locator['path']}:{span[0]}-{span[1]} are shown")
+        if unshown:
+            gaps.append(f"{unshown} further OWASP source evidence spans exceed the view line budget and are not shown; "
+                        "expand the underlying references")
         return rows, gaps
 
     def slice_rows(self, lead_ref: str, location: Mapping[str, Any], lines: Sequence[str],
@@ -513,14 +726,16 @@ class _Builder:
             numbers = sorted(number for number in reasons if 1 <= number <= len(file_lines))
             if remaining <= 0 or not numbers:
                 if numbers:
-                    gaps.append(f"dataflow slice lines in {fpath} exceed the view line budget; expand the path")
+                    gaps.append(f"{len(numbers)} dataflow slice lines in {fpath} exceed the view line budget and are "
+                                "not shown; expand the path")
                 continue
             truncated = bool(function.get("truncated")) or len(numbers) > remaining
             if len(numbers) > remaining:
                 keep = [line] if line in numbers else []
                 keep += [number for number in numbers if number != line][:remaining - len(keep)]
+                gaps.append(f"{len(keep)} of {len(numbers)} dataflow slice lines in {fpath} are shown, the view line "
+                            "budget holds no more; expand the path")
                 numbers = sorted(keep)
-                gaps.append(f"dataflow slice lines in {fpath} were cut at the view line budget")
             remaining -= len(numbers)
             rows.append(self._slice_span(str(symbol or lead_ref), fpath, fsha, file_lines, numbers,
                                          int(function["first"]), int(function["last"]),
@@ -537,7 +752,7 @@ class _Builder:
         for number in numbers:
             if number > previous + 1:
                 text.append(f"...| {number - previous - 1} line(s) elided")
-            text.append(f"{number}| {self._line(path, number, lines[number - 1].rstrip())[:MAX_LINE_CHARS]}")
+            text.append(shown_line(number, self._line(path, number, lines[number - 1].rstrip())))
             previous = number
         if last > previous:
             text.append(f"...| {last - previous} line(s) elided")
@@ -575,7 +790,7 @@ class _Builder:
                         unread += 1
                     else:
                         lines = found["lines"]
-                        code = [f"{at}| {self._line(path, at, lines[at - 1].rstrip())[:MAX_LINE_CHARS]}"
+                        code = [shown_line(at, self._line(path, at, lines[at - 1].rstrip()))
                                 for at in range(max(1, number - context), min(len(lines), number + context) + 1)
                                 if (path, at) not in shown]
                         shown.update((path, at) for at in range(number - context, number + context + 1))
@@ -590,7 +805,7 @@ class _Builder:
 
     def _span(self, ref: str, path: str, file_sha: str, lines: Sequence[str], first: int, last: int, role: str,
               truncated: bool) -> dict[str, Any]:
-        text = [f"{number}| {self._line(path, number, lines[number - 1].rstrip())[:MAX_LINE_CHARS]}"
+        text = [shown_line(number, self._line(path, number, lines[number - 1].rstrip()))
                 for number in range(first, last + 1)]
         return {"ref": ref, "role": role, "path": path, "lines": f"{first}-{last}", "file_sha256": file_sha,
                 "truncated": truncated, "text": text}
@@ -610,21 +825,27 @@ class _Builder:
             if located is None:
                 continue
             location = located["location"]
-            first = int(location["start_line"])
-            last = min(int(location["end_line"]), first + MAX_TYPE_LINES - 1)
+            first, end = int(location["start_line"]), int(location["end_line"])
+            last = min(end, first + MAX_TYPE_LINES - 1)
             self.locator_paths.add(str(location["path"]))
             ref = item["identity"] if item["identity"] in entities else fallback_ref
             return self._span(ref, str(location["path"]), location["file_sha256"], located["lines"], first, last,
-                              f"type:{name}", int(location["end_line"]) > last), None
+                              f"type:{name}", end > last), self._type_gap(name, first, last, end)
         pattern = re.compile(rf"^\s*(?:typedef\s+)?(?:struct|class|union|enum)\s+{re.escape(name)}\b[^;]*$")
         for index, text in enumerate(lead_lines, start=1):
             if pattern.match(text):
-                first, last, truncated = function_extent(lead_lines, index, lead_path, max_lines=MAX_TYPE_LINES)
+                first, end, _open = function_extent(lead_lines, index, lead_path, max_lines=len(lead_lines))
+                last = min(end, first + MAX_TYPE_LINES - 1)
                 span = self._span(fallback_ref, lead_path, self._file_sha(lead_path, fallback_ref), lead_lines, first,
-                                  last, f"type:{name}", truncated)
-                return span, None
+                                  last, f"type:{name}", end > last)
+                return span, self._type_gap(name, first, last, end)
         return None, (f"the declaration of type {name} was not found in the accepted index or the lead's file; "
                       "sizes of its fields are unknown")
+
+    @staticmethod
+    def _type_gap(name: str, first: int, last: int, end: int) -> str | None:
+        return (f"{last - first + 1} of {end - first + 1} lines of the declaration of type {name} are shown"
+                if end > last else None)
 
     def _file_sha(self, path: str, ref: str) -> str:
         located, _reason = self.source(ref)
@@ -674,7 +895,7 @@ class _Builder:
                 if isinstance(item, Mapping):
                     _collect(item.get("path"))
         if not collected:
-            for sid in (scope.get("source_ids") or ())[:16]:
+            for sid in scope.get("source_ids") or ():
                 if isinstance(sid, str):
                     loc = self.location(sid)
                     if isinstance(loc, Mapping):
@@ -986,6 +1207,7 @@ class _Builder:
                         raw_signals.setdefault(rid_ent, res)
 
         call_windows: list[tuple[str, str, int]] = []
+        unlisted_sites = 0
         seen_windows: set[tuple[str, int]] = set()
         sca_rows: list[dict[str, Any]] = []
         use_idx = _core_supports_indexes(self.core) if self.core is not None else False
@@ -1013,7 +1235,9 @@ class _Builder:
 
             header_includes: list[dict[str, Any]] = []
             bounded_calls: list[dict[str, Any]] = []
-            for cs in (res.get("call_sites") or ())[:6]:
+            call_sites = res.get("call_sites") or ()
+            unlisted_sites += len(call_sites[6:])
+            for cs in call_sites[:6]:
                 if not isinstance(cs, Mapping):
                     continue
                 raw_cp = str(cs.get("path") or "").strip()
@@ -1040,7 +1264,7 @@ class _Builder:
                 if src_ref:
                     citable_refs.add(src_ref)
                     ev_refs.add(src_ref)
-                    if (clean_cp, ln) not in seen_windows and len(call_windows) < MAX_MEMBER_WINDOWS:
+                    if (clean_cp, ln) not in seen_windows:
                         seen_windows.add((clean_cp, ln))
                         call_windows.append((src_ref, clean_cp, ln))
                 cs_entry: dict[str, Any] = {"path": clean_cp, "line": ln, "symbol": sym}
@@ -1123,12 +1347,18 @@ class _Builder:
                     if k in matched_row
                 }
 
+        self._sca_unlisted_sites = unlisted_sites
         self._sca_cache = (sca_rows, sca_by_lead, call_windows, frozenset(citable_refs))
         return self._sca_cache
 
-    def _dependency_sca_source_rows(self) -> list[dict[str, Any]]:
+    def _dependency_sca_source_rows(self) -> tuple[list[dict[str, Any]], list[str]]:
         _, _, call_windows, _ = self.sca_reachability_info()
         rows: list[dict[str, Any]] = []
+        gaps: list[str] = []
+        sites = len(call_windows) + self._sca_unlisted_sites
+        if sites > min(len(call_windows), MAX_MEMBER_WINDOWS):
+            gaps.append(f"{min(len(call_windows), MAX_MEMBER_WINDOWS)} of {sites} call sites of the dependency are "
+                        "shown; the advisory's sca_reachability row lists up to 6, its reference leads to all of them")
         shown_refs: set[str] = set()
         for src_ref, _clean_p, ln in call_windows[:MAX_MEMBER_WINDOWS]:
             located, _reason = self.source(src_ref)
@@ -1142,8 +1372,13 @@ class _Builder:
             self.locator_paths.add(path)
             shown_refs.add(src_ref)
         scope = self.package.get("scope") if isinstance(self.package.get("scope"), Mapping) else {}
-        for sid in (scope.get("source_ids") or ())[:4]:
-            if not isinstance(sid, str) or sid in shown_refs or len(rows) >= MAX_MEMBER_WINDOWS:
+        pending = [sid for sid in scope.get("source_ids") or () if isinstance(sid, str) and sid not in shown_refs]
+        for index, sid in enumerate(pending):
+            if len(rows) >= MAX_MEMBER_WINDOWS:
+                gaps.append(f"{len(pending) - index} further source files of the package are not shown; build files "
+                            "among them can be read with read_excerpt")
+                break
+            if sid in shown_refs:
                 continue
             located, _ = self.source(sid)
             if located is None:
@@ -1153,9 +1388,12 @@ class _Builder:
             if PurePosixPath(path).name.lower() in {"cmakelists.txt", "makefile", "meson.build", "conanfile.txt", "vcpkg.json", "package.json", "cargo.toml", "pyproject.toml"}:
                 first, last = 1, min(len(lines), max(24, WINDOW_LINES * 2))
                 rows.append(self._span(sid, path, location["file_sha256"], lines, first, last, "cited_source", len(lines) > last))
+                if len(lines) > last:
+                    gaps.append(f"{last} of {len(lines)} lines of the build file {path} are shown; read_excerpt reads "
+                                "the rest")
                 self.locator_paths.add(path)
                 shown_refs.add(sid)
-        return rows
+        return rows, gaps
 
     def compiled_debug_layouts(
         self,
@@ -1239,7 +1477,7 @@ class _Builder:
             for item in campaign.get("entry_points") or ():
                 if isinstance(item, Mapping):
                     _add_path(item.get("path"))
-        for sid in source_ids[:16]:
+        for sid in source_ids:
             loc = self.location(sid)
             if isinstance(loc, Mapping):
                 _add_path(loc.get("path"))
@@ -1279,7 +1517,7 @@ class _Builder:
                     _add_type(cand)
 
         if not eff_source_rows and source_ids:
-            for sid in source_ids[:4]:
+            for sid in source_ids:
                 located, _ = self.source(sid)
                 if isinstance(located, Mapping):
                     loc_obj = located.get("location") if isinstance(located.get("location"), Mapping) else {}
@@ -1391,9 +1629,9 @@ class _Builder:
             norm = raw_p.replace("\\", "/").strip().strip("/")
             if not norm or norm == "." or ".." in PurePosixPath(norm).parts:
                 return None
-            if _VIEW_TARGET_GUIDANCE_RE.search(norm):
+            if TARGET_GUIDANCE_RE.search(norm):
                 return None
-            if any(part.lower() in _VIEW_EVALUATOR_ROOTS for part in PurePosixPath(norm).parts):
+            if any(part.lower() in EVALUATOR_ROOTS for part in PurePosixPath(norm).parts):
                 return None
             return norm
 
@@ -1430,7 +1668,7 @@ class _Builder:
                     doc_path = _clean_rel_path(loc.get("path") or payload.get("path") or item.get("path"))
                     if doc_path is None or doc_path in own_paths:
                         continue
-                    if isinstance(item.get("name"), str) and _VIEW_TARGET_GUIDANCE_RE.search(item["name"]):
+                    if isinstance(item.get("name"), str) and TARGET_GUIDANCE_RE.search(item["name"]):
                         continue
                     seen_refs.add(ref)
                     raw_txt = str(item.get("text") or item.get("name") or rtok).strip()
@@ -1677,24 +1915,82 @@ def _compiled_debug_view_fields(rec: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _gap_text(gap: Mapping[str, Any]) -> str:
-    return f"{gap.get('producer')}: {gap.get('state')}: {gap.get('reason')}"[:300]
+    return f"{gap.get('producer')}: {gap.get('state')}: {gap.get('reason')}"
 
 
-def campaign_view(campaign: Any) -> dict[str, Any] | None:
-    """The bounded view of a package's ``campaign_area``: names, paths and lines, never identities or prose beyond
-    the planner's mission."""
+def _calls_note(package: Mapping[str, Any]) -> str | None:
+    """What a hunt view states in place of two empty lists: assembly looks up the calls of a lead's function only, so
+    here empty lists would read as "nothing calls it"."""
+    nb = package.get("neighborhood") or {}
+    if package.get("kind") != "hunt" or nb.get("call_depth") is None or nb.get("callers") or nb.get("callees"):
+        return None
+    if "graph" not in ((package.get("retrieval") or {}).get("indexes") or ()):
+        return "not looked up: there is no code graph"
+    return ("not looked up: find (indexes graph, kind symbol, definition line), then query_code_graph callers or "
+            f"callees; {GRAPH_MISSES}")
+
+
+def _inline_gap_text(gap: Mapping[str, Any]) -> tuple[str, bool]:
+    """The gap as the document states it, and whether that is all of it. What the package itself cut keeps its
+    whole text, because the text ends with the way to the rest."""
+    text = _gap_text(gap)
+    if len(text) <= MAX_INLINE_GAP or gap.get("state") == "truncated":
+        return text, True
+    return f"{text[:MAX_INLINE_GAP]} ... (whole text in gaps.jsonl)", False
+
+
+def campaign_view(campaign: Any, *, complete: bool = False) -> dict[str, Any] | None:
+    """The view of a package's ``campaign_area``: names, paths and lines, never identities or prose beyond the
+    planner's mission. The two lists are bounded unless ``complete``."""
     if not isinstance(campaign, Mapping):
         return None
+    bound = None if complete else 400
     return {"rule": str(campaign.get("rule", "")), "authority": "routing_context",
             "plan_id": str(campaign.get("plan_id", "")), "area_id": str(campaign.get("area_id", "")),
             "title": str(campaign.get("title", ""))[:120], "mission": str(campaign.get("mission", ""))[:1000],
             "weakness_classes": [str(item) for item in campaign.get("weakness_classes", ())][:8],
             "priority": int(campaign.get("priority", 0)), "agents": int(campaign.get("agents", 0)),
             "functions": [{"name": str(item.get("name", ""))[:160], "path": str(item.get("path", "")),
-                           "line": item.get("line")} for item in campaign.get("functions", ())][:400],
+                           "line": item.get("line")} for item in campaign.get("functions", ())][:bound],
             "entry_points": [{"path": item.get("path"), "line": item.get("line"),
                               "display": str(item.get("display", ""))[:120]}
-                             for item in campaign.get("entry_points", ())][:400]}
+                             for item in campaign.get("entry_points", ())][:bound]}
+
+
+def campaign_paths(package: Mapping[str, Any]) -> set[str]:
+    """The files of the campaign area, which a hunter may name in a locator whether or not a window shows them."""
+    area = package.get("campaign_listing") or package.get("campaign_area")
+    return {item["path"] for section in ("functions", "entry_points")
+            for item in (area.get(section, ()) if isinstance(area, Mapping) else ())
+            if isinstance(item.get("path"), str) and item["path"]}
+
+
+def campaign_rows_left_out(package: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """The functions and entry points of the campaign area that ``campaign_view`` doesn't show."""
+    area = package.get("campaign_area")
+    if not isinstance(area, Mapping):
+        return []
+    listing = package.get("campaign_listing") or area
+    shown = campaign_view(area) or {}
+    left_out: list[dict[str, Any]] = []
+    for section, name in (("functions", "name"), ("entry_points", "display")):
+        items = listing.get(section, ())
+        inline = {(item.get("identity"), row["path"], row["line"], row[name])
+                  for item, row in zip(area.get(section, ()), shown[section])}
+        whole = campaign_view({**area, section: items}, complete=True) or {}
+        left_out.extend(
+            {"section": f"campaign_{section}", **({"ref": item["identity"]} if item.get("identity") else {}), **row}
+            for item, row in zip(items, whole[section])
+            if (item.get("identity"), row["path"], row["line"], row[name]) not in inline)
+    return left_out
+
+
+def neighborhood_rows_left_out(package: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """The sinks and entry points of a hunted unit that the package's body has no room for."""
+    neighborhood = package.get("neighborhood") or {}
+    return [{"section": section, **row} for section, rows in (package.get("neighborhood_listing") or {}).items()
+            for shown in [{item["ref"] for item in neighborhood.get(section, ())}]
+            for row in rows if row["ref"] not in shown]
 
 
 _TOOL_OBS_PREFIX = "asr:tool_observation:"
@@ -1716,6 +2012,12 @@ def _has_tool_observation_ref(value: Any) -> bool:
     if isinstance(value, Sequence) and not isinstance(value, (bytes, bytearray)):
         return any(_has_tool_observation_ref(item) for item in value)
     return False
+
+
+def _without_scanner_route(gap: Mapping[str, Any]) -> dict[str, Any]:
+    """The gap without the clauses that send the reader to a scanner lookup."""
+    clauses = [clause for clause in str(gap.get("reason", "")).split("; ") if "tool_observation" not in clause]
+    return {**gap, "reason": "; ".join(clauses)}
 
 
 def _blind_tool_path_gaps(gaps: Sequence[Any], neighborhood: Any) -> list[Any]:
@@ -1741,6 +2043,7 @@ def _blind_tool_path_gaps(gaps: Sequence[Any], neighborhood: Any) -> list[Any]:
 def _sanitize_package_for_blind_view(package: Mapping[str, Any]) -> dict[str, Any]:
     sanitized = dict(package)
     sanitized["lead_menu"] = []
+    sanitized.pop("lead_listing", None)
     sanitized["lead_family"] = None
     if "rule_predicates" in sanitized:
         sanitized["rule_predicates"] = []
@@ -1779,6 +2082,12 @@ def _sanitize_package_for_blind_view(package: Mapping[str, Any]) -> dict[str, An
             }
             clean_context.append(clean_entry)
         sanitized["context"] = clean_context
+    if "embedded_context" in sanitized:
+        sanitized["embedded_context"] = [
+            item for item in sanitized["embedded_context"] if not _has_tool_observation_ref(item)]
+    if "coverage_gaps" in sanitized:
+        sanitized["coverage_gaps"] = [
+            gap for gap in map(_without_scanner_route, sanitized["coverage_gaps"]) if gap["reason"]]
     if isinstance(sanitized.get("neighborhood"), Mapping):
         nb = dict(sanitized["neighborhood"])
         nb["corroboration"] = []
@@ -1852,9 +2161,14 @@ def build_view(
     granted_entity_ids = set((raw_package.get("retrieval") or {}).get("entity_ids") or ())
     if scanner_blind:
         package = _sanitize_package_for_blind_view(package)
+    listed = package.get("context", ())
+    embedded = ({(role, ref) for role, ref in package["embedded_context"]} if "embedded_context" in package else None)
+    if embedded is not None:
+        package = {**package, "context": [entry for entry in listed if (entry["role"], entry["id"]) in embedded]}
     builder = _Builder(package, core, limits)
     nb = builder.neighborhood
     leads = builder.leads()
+    paged = builder.paged_leads()
     source, source_gaps = builder.source_rows(leads)
     scope = package.get("scope", {})
     partition_key = str(scope.get("partition_key", ""))
@@ -1865,11 +2179,13 @@ def build_view(
     neighborhood_refs |= {nb["build"]["ref"]} if nb.get("build") else set()
     neighborhood_refs |= {nb["function"]["symbol"]} if nb.get("function") else set()
     lead_refs = {lead["ref"] for lead in leads}
-    # A hunt package's context is unit-wide and referenced once (T-5000): it goes to a file, not into rows.
+    # A hunt package's context is unit-wide and referenced once (T-5000): it goes to a file, not into rows. Of a
+    # lead package's complete list, the entries the body embeds are rows as well.
     unit_reference = package.get("unit_context") if isinstance(package.get("unit_context"), Mapping) else None
     unit_facets = package.get("unit_facets") if isinstance(package.get("unit_facets"), Mapping) else None
+    tag_names = {identity: row["tag"] for row in (unit_facets or {}).get("tags", ()) for identity in row["entity_ids"]}
     tag_refs, memory, other, unit_rows = [], [], [], []
-    for entry in package.get("context", ()):
+    for entry in listed:
         ref, role = entry["id"], entry["role"]
         if ref in neighborhood_refs or ref in lead_refs:
             continue
@@ -1893,11 +2209,15 @@ def build_view(
                 raise IntegrityError("CBMC package context no longer resolves to its accepted result")
             bounded = {"bounded_analysis": bounded_summary(found[0]["payload"])}
         if unit_reference is not None:
-            unit_rows.append({"ref": ref, "role": role, "kind": entry["kind"],
+            tag = entry.get("tag") or tag_names.get(ref)
+            unit_rows.append({"ref": ref, "role": role, "kind": entry["kind"], **({"tag": tag} if tag else {}),
+                              **{key: entry[key] for key in ("name", "path", "line", "end_line") if key in entry},
                               **navigation, **bounded,
                               **({"control_assessment": entry["control_assessment"]}
                                  if entry.get("control_assessment") is not None else {})})
-        elif entry["kind"] == "tag_assignment":
+            if embedded is None or (role, ref) not in embedded:
+                continue
+        if entry["kind"] == "tag_assignment":
             tag_refs.append(ref)
         elif role in {"points_to", "indirect_call", "memory_object"}:
             memory.append({"ref": ref, "role": role, "kind": entry["kind"]})
@@ -1907,6 +2227,9 @@ def build_view(
                           **({"control_assessment": entry["control_assessment"]}
                              if entry.get("control_assessment") is not None else {})})
 
+    own_lines = own_lines_of(package, source, [*leads, *paged])
+    context_listing = list_context(unit_rows, own_lines)
+    unit_rows = list(context_listing.rows)
     if scanner_blind and unit_reference is not None:
         if not unit_rows:
             unit_reference = None
@@ -2024,14 +2347,38 @@ def build_view(
     for gap in package.get("coverage_gaps", ()):
         (material if is_material_gap(gap, partition_key=partition_key, unit_key=unit_key, terms=terms)
          else file_gaps).append(gap)
-    inline_gaps = [_gap_text(gap) for gap in material[:MAX_INLINE_GAPS]]
-    file_gaps.extend(material[MAX_INLINE_GAPS:])
+    # What the package itself cut comes first, then what qualifies the callers, because a list without callers reads
+    # as "nothing calls it"; gaps that say the same about different scopes share one row.
+    alike: dict[str, list[Mapping[str, Any]]] = {}
+    for gap in sorted(material, key=lambda gap: (gap.get("state") != "truncated",
+                                                 gap.get("producer") != CALLER_PRODUCER)):
+        alike.setdefault(_gap_text(gap), []).append(gap)
+    stated = list(alike.values())
+    inline_gaps = [_inline_gap_text(gaps[0])[0] + (f" (x{len(gaps)}, scopes in gaps.jsonl)" if len(gaps) > 1 else "")
+                   for gaps in stated[:MAX_INLINE_GAPS]]
+    inline_count = sum(map(len, stated[:MAX_INLINE_GAPS]))
+    file_gaps.extend(gap for gaps in stated[MAX_INLINE_GAPS:] for gap in gaps)
+    clipped_gaps = [gap for gaps in stated[:MAX_INLINE_GAPS] if len(gaps) > 1 or not _inline_gap_text(gaps[0])[1]
+                    for gap in gaps]
     local_gaps = list(source_gaps)
     if nb.get("build") is None and package.get("kind") == "finding_lead":
         pass                                      # a missing build summary is already a stored build_provenance gap
     omitted: dict[str, int] = {}
+    omitted_rows = [*paged, *neighborhood_rows_left_out(package), *campaign_rows_left_out(package)]
+    campaign = campaign_view(package.get("campaign_area"))
 
     texts: dict[str, str] = {}
+
+    def side_file(items: Sequence[Mapping[str, Any]]) -> tuple[tuple[Mapping[str, Any], ...], dict[str, Any]]:
+        data = file_bytes(items)
+        return tuple(items), {"count": len(items), "bytes": len(data), "sha256": sha256_hex(data.decode("utf-8"))}
+
+    # Rows taken out of the view go to omitted_rows.jsonl; these files stay the same whatever is taken out.
+    unchanged = {name: side_file(items) for name, items in (
+        ("gaps.jsonl", [*clipped_gaps, *file_gaps]), (UNIT_CONTEXT_FILE, unit_rows),
+        (FUNCTION_SOURCE_FILE, builder.function_source)) if items}
+    if UNIT_CONTEXT_FILE in unchanged:
+        unchanged[UNIT_CONTEXT_FILE][1]["lines"] = len(context_listing.lines)
 
     def render() -> tuple[dict[str, Any], dict[str, str], dict[str, tuple[Mapping[str, Any], ...]]]:
         labels: dict[str, str] = {}
@@ -2072,6 +2419,7 @@ def build_view(
         chain_view = {"reached": bool(chain.get("reached")), "depth_limit": chain.get("depth_limit"),
                       "hops": labelled("F", chain.get("hops", ())), "entries": labelled("E", chain.get("entries", ()))}
         slice_record = nb.get("slice") if isinstance(nb.get("slice"), Mapping) else None
+        calls_note = _calls_note(package)
         neighborhood = {
             "rule": nb.get("rule"), "call_depth": nb.get("call_depth"), "chain": chain_view,
             "bound": dict(nb["bound"]) if isinstance(nb.get("bound"), Mapping) else None,
@@ -2085,7 +2433,8 @@ def build_view(
                          if nb.get("function") else None),
             "sinks": labelled("K", rows["sinks"]), "ranges": labelled("R", rows["ranges"]),
             "guards": labelled("G", rows["guards"]),
-            "callers": labelled("F", rows["callers"]), "callees": labelled("F", rows["callees"]),
+            **({"callers_and_callees": calls_note} if calls_note else
+               {"callers": labelled("F", rows["callers"]), "callees": labelled("F", rows["callees"])}),
             "flows": labelled("P", rows["flows"]), "entries": labelled("E", rows["entries"]),
             "memory": labelled("M", rows["memory"]),
         }
@@ -2151,21 +2500,23 @@ def build_view(
         dropped = {key: value for key, value in omitted.items() if value}
         if dropped:
             gap_texts.append("view byte budget: omitted " + ", ".join(f"{key}={value}" for key, value in sorted(dropped.items()))
-                         + "; evidence rows remain reachable with expand; routing context remains in the stored package")
+                         + ("; omitted_rows.jsonl lists them" if set(dropped) - {"control_assessment", "tool_path_code"} else ""))
         material_rows = []
         for item in gap_texts:
             marker = label("X", None)
             texts[marker] = item
             material_rows.append({"label": marker, "text": item})
         corroborating_rows = [dict(item) for item in inline_rest]
+        tool_path_rows = [{"section": "tool_path_steps", "ref": item["ref"], "tool": item["tool"], **step}
+                          for item in nb["tool_path"]["paths"] for step in item["steps"]
+                          ] if omitted.get("tool_path_steps") else []
         files: dict[str, tuple[Mapping[str, Any], ...]] = {}
         file_index: dict[str, Any] = {}
-        for name, items in (("gaps.jsonl", file_gaps), ("corroborating_findings.jsonl", corroborating_rows),
-                            (UNIT_CONTEXT_FILE, unit_rows)):
-            if items:
-                files[name] = tuple(items)
-                data = file_bytes(items)
-                file_index[name] = {"count": len(items), "bytes": len(data), "sha256": sha256_hex(data.decode("utf-8"))}
+        changing = {name: side_file(items) for name, items in (
+            ("corroborating_findings.jsonl", corroborating_rows),
+            (OMITTED_ROWS_FILE, [*tool_path_rows, *omitted_rows])) if items}
+        for name, (items, entry) in (unchanged | changing).items():
+            files[name], file_index[name] = items, entry
         document: dict[str, Any] = {
             "schema": VIEW_SCHEMA, "rule": VIEW_RULE, "protocol": PROTOCOL, "kind": package.get("kind"),
             "lane": package.get("lane"), "lead_family": package.get("lead_family"),
@@ -2176,7 +2527,7 @@ def build_view(
             "leads": view_leads, "source": view_source, "neighborhood": neighborhood, "build": build,
             "corroboration": corroboration, "tags": tags, "other_context": other_rows,
             "material_gaps": material_rows, "gap_counts": {
-                "stored": len(package.get("coverage_gaps", ())), "inline": len(inline_gaps), "file": len(file_gaps)},
+                "stored": len(package.get("coverage_gaps", ())), "inline": inline_count, "file": len(file_gaps)},
             "files": file_index, "omitted": dropped,
             "proof_obligations": list(package.get("proof_obligations", ())),
             "graph_families": list((package.get("retrieval") or {}).get("graph_families", ())),
@@ -2190,11 +2541,11 @@ def build_view(
                         "target_classes": list(unit_facets.get("target_classes", ())),
                         "obligations": [{"obligation": item["obligation"], "basis_tags": list(item["basis_tags"])}
                                         for item in unit_facets.get("obligations", ())]}
-                       if unit_facets else None),
+                       if unit_facets and package.get("kind") == "hunt" else None),
             # The hunting campaign plan's area record of a hunt package (hunting-campaign/1, review/hunt_plan.py):
             # the mission and weakness classes the planner set and the functions and entry points of this unit it
             # assigned. Routing context, never evidence; null on a finding-lead view or a rank-selected unit.
-            "campaign_area": campaign_view(package.get("campaign_area")),
+            "campaign_area": campaign,
         }
         operation = scope.get("operation")
         if operation is not None:
@@ -2206,6 +2557,36 @@ def build_view(
             }
         return document, labels, files
 
+    def take_out(excess: int) -> bool:
+        """Take rows out, the section least needed first, until they are worth ``excess`` bytes of the view.
+
+        A row counts with at least what it takes in the view, so that none is taken out that could have stayed.
+        """
+        taken: list[dict[str, Any]] = []
+        while excess > 0:
+            section = next((name for name in TRIM_ORDER
+                            if rows[name] or (name == "memory" and build_debug_items)), None)
+            routed = next((name for name in ("functions", "entry_points") if campaign and campaign[name]), None)
+            if section is None and routed:
+                section, item = f"campaign_{routed}", campaign[routed].pop()
+                identity = package["campaign_area"][routed][len(campaign[routed])].get("identity")
+                item = {**({"ref": identity} if identity else {}), **item}
+            elif section is None and package.get("kind") == "hunt" and leads:
+                section, item = "leads", leads.pop()
+            elif section is None:
+                break
+            elif section == "memory" and build_debug_items:
+                ref, fields = build_debug_items.pop()
+                section, item = "compiled_debug_layouts", {"ref": ref, **fields}
+            else:
+                last = rows[section].pop()
+                item = last if isinstance(last, Mapping) else {"ref": last}
+            taken.append({"section": section, **item})
+            omitted[section] = omitted.get(section, 0) + 1
+            excess -= len(json.dumps(item, ensure_ascii=False).encode("utf-8")) + _ROW_LABEL_BYTES
+        omitted_rows[:0] = reversed(taken)
+        return bool(taken)
+
     control_tier = 0
     # The tool's path shrinks before any other row goes; only a view with nothing else to drop leaves it out.
     tool_path = nb.get("tool_path")
@@ -2216,7 +2597,8 @@ def build_view(
     )
     while True:
         document, labels, files = render()
-        if len(json.dumps(document, sort_keys=True, ensure_ascii=False).encode("utf-8")) <= limits.max_bytes:
+        excess = len(json.dumps(document, sort_keys=True, ensure_ascii=False).encode("utf-8")) - limits.max_bytes
+        if excess <= 0:
             break
         if tool_path is not None and tool_tier < len(TOOL_PATH_TIERS) - 1:
             tool_tier += 1
@@ -2225,24 +2607,12 @@ def build_view(
             control_tier += 1
             omitted["control_assessment"] = control_tier
             continue
-        for section in TRIM_ORDER:
-            if section == "memory" and build_debug_items:
-                build_debug_items.pop()
-                omitted["compiled_debug_layouts"] = omitted.get("compiled_debug_layouts", 0) + 1
-                break
-            if rows[section]:
-                rows[section].pop()
-                omitted[section] = omitted.get(section, 0) + 1
-                break
+        if take_out(excess):
+            continue
+        if tool_path is not None:
+            omitted["tool_path_steps"] = sum(len(item["steps"]) for item in tool_path["paths"])
+            tool_path = None
         else:
-            if has_lead_control and control_tier < MAX_CONTROL_ASSESSMENT_TIER:
-                control_tier += 1
-                omitted["control_assessment"] = control_tier
-                continue
-            if tool_path is not None:
-                omitted["tool_path_steps"] = sum(len(item["steps"]) for item in tool_path["paths"])
-                tool_path = None
-                continue
             document["omitted"] = {**document["omitted"], "view_over_budget": True}
             break
     if tool_path is not None:
@@ -2252,7 +2622,8 @@ def build_view(
                                      and step["at"].rpartition(":")[0] in tool_path["files"])
     validate_schema(VIEW_SCHEMA_FILE, document, "package view")
     return PackageView(
-        document=document, labels=labels, files=files, locator_paths=frozenset(builder.locator_paths),
+        document=document, labels=labels, files=files,
+        locator_paths=frozenset(builder.locator_paths | campaign_paths(package)),
         lead_refs=tuple(lead["ref"] for lead in leads), texts=dict(texts),
         packaged_refs=frozenset({
             *(package.get("retrieval") or {}).get("entity_ids", ()),
@@ -2264,6 +2635,7 @@ def build_view(
         }),
         compiled_debug_layouts=tuple(compiled_layouts),
         lookup_gaps=tuple(dict.fromkeys(builder.lookup_gaps)),
+        own_lines=own_lines, context_lines=context_listing.lines, context_totals=context_listing.totals,
     )
 
 
@@ -2297,7 +2669,7 @@ def _audit_document_leaks(value: Any, prefix: str, leaks: set[str], *, is_view: 
             field_path = _join_audit_path(prefix, key)
             if key.startswith(_TOOL_OBS_PREFIX):
                 leaks.add(field_path)
-            if key == "lead_menu" and item:
+            if key in {"lead_menu", "lead_listing", "scanner_leads"} and item:
                 leaks.add(field_path)
             elif is_view and prefix in {"view", ""} and key == "leads" and item:
                 leaks.add(field_path)
@@ -2338,6 +2710,7 @@ __all__ = [
     "COMPILED_INLINE_FRAME_ROLE",
     "CONTRACT_CHUNK_ROLE",
     "DFD_PEER_ROUTE_ROLE",
+    "FUNCTION_SOURCE_FILE",
     "GAP_VIEW_RULE",
     "PEELF_DISSECTION_PRODUCER",
     "PEELF_DISSECTION_ROLE",

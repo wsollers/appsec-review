@@ -321,6 +321,30 @@ long_tool_seconds = 1800         # one report rendering or export
 network_seconds = 60             # one request to another host that is not a model call
 stage_stall_seconds = 7200       # a review stage ends when none of its work has finished for this long
 
+# Every potential issue is found, scored and reported. Only the severities listed here go on to refutation,
+# verification, judgment, attack chains, proofs of concept, remediation and Lean. An issue whose range reaches one
+# of them goes on. The others stay in the report as "not vetted". An issue that has no valid score after all tries is held
+# as "not scored", unless it is known to be exploited; the report also shows what a tool said of it.
+# With reachable_only, an issue also stays there when no untrusted input leads to its code. Where that is unknown, the
+# issue goes on (docs/architecture/filtered-issue-stream.md).
+# not_reachable_is_proof = false: the reachability analysis isn't confirmed yet. Where it finds no route, or lacks a named
+# fact that every route needs, the issue is held: it stays in the report with its score as "no route found, not ruled out",
+# it isn't vetted, and no model is asked about the missing fact. With true, no route means "not reachable", and a model
+# judges what a missing fact leaves open.
+# allow_missing_reachability = false: when a C++ database of the run has no usable program store, or the run has no
+# tree-sitter output, the review stops before its first model call and names what is missing. The same happens when the
+# target has C or C++ files and the run has no C++ database. With true, every C++ issue that is severe enough is vetted
+# instead.
+# allow_files_not_built = false: an issue in a C or C++ file, source or header, that no analysed build has is held with that
+# reason, and no model is asked about it. With true, it gets one question and may go on.
+# Without this table the review stops before its first model call: a run that was frozen before it existed would vet everything.
+[vetting]
+severities = ["critical", "high"]
+reachable_only = true
+not_reachable_is_proof = false
+allow_missing_reachability = false
+allow_files_not_built = false
+
 # A request that a Copilot model refuses goes unchanged to these models, one call each, in this
 # order, until one answers. The model that refused is skipped. An empty list switches this off,
 # for example to compare models. Other providers and other errors are not affected.
@@ -3326,8 +3350,9 @@ workers = 8
 # Model-free protected projection. Frozen configurations without this table remain audit-unavailable.
 [jobs.job_inference_security_review.settings.decision_audit]
 enabled = true
-max_input_bytes = 268435456
-max_records = 100000
+# These two only stop a damaged input. The audit of a large target has several gigabytes and millions of records.
+max_input_bytes = 68719476736
+max_records = 100000000
 shard_records = 5000
 shard_bytes = 8388608
 page_size = 50
@@ -3342,8 +3367,12 @@ enabled = false
 # Review protocol v3 (D10, D11; T-5033): one round; a bounded second pass for fulfilled evidence requests is M2 work.
 max_rounds = 1
 stable_rounds_required = 1
+# Claims a lane may hold open while it judges them: with this many open, no new package is started until some are
+# judged. It never refuses a claim.
 max_active_claims = 10000
-max_attack_chains = 50
+# How many composed attack-chain candidates are assessed: "all", or an integer for a deliberately small run (the
+# others are published as capped, with a gap). 0 disables the stage.
+max_attack_chains = "all"
 
 [jobs.job_inference_security_review.settings.teams]
 review_teams = 3
@@ -3374,11 +3403,15 @@ lead_admission_kev = true
 exploration_enabled = false
 exploration_reserve = 1
 lead_budget_share = 0.5
+# Claims of one package that are judged in its first batch, the best supported ones first; the next ones follow in
+# further batches of this size, behind the first batches of the other packages.
 lead_max_claims_per_package = 3
-# Hunt package cap: with settings.hunting enabled the campaign plan selects and orders the hunt units and this caps
-# the packages after the plan (units beyond it are beyond_hunt_max_units gaps); with it disabled the top units by
-# rank are hunted (T-5030: run 0005 hunted 50 of 53 units for 45% of the tokens). Ten covers the smoke target.
-hunt_max_units = 256
+# How many hunt units are hunted: "all", or an integer for a deliberately small run. The campaign plan
+# (settings.hunting) orders the units, the ones it does not pick follow in rank order; with the plan disabled the
+# rank alone orders them. Under an integer every unit beyond it is a named beyond_hunt_max_units or
+# below_hunt_cutoff gap.
+hunt_max_units = "all"
+# As lead_max_claims_per_package.
 hunt_max_claims_per_package = 5
 hunt_panel_rule = "hunt-panel/1"
 incomplete_gap_ratio = 0.25
@@ -3420,10 +3453,10 @@ facet_trust = 50                     # T-5008: a file of the unit is trust:user-
 
 # Package assembly bounds; admission and the hunt cutoff are lanes.lead_admission and lanes.hunt_max_units.
 [jobs.job_inference_security_review.settings.packages]
-hunt_menu_partition_size = 25
 unit_max_files = 2000
-max_operation_records = 2000
-max_behavior_artifact_bytes = 33554432
+# "all", or an integer; records and generated-model documents beyond an integer are counted in a gap.
+max_operation_records = "all"
+max_behavior_artifact_bytes = "all"
 max_context_entries = 64
 max_package_bytes = 65536
 max_page_size = 20
@@ -3443,9 +3476,12 @@ slice_strategies = ["llvm_ir_def_use", "svf_points_to", "tree_sitter_references"
 max_slice_lines = 120
 max_slice_lines_per_function = 40
 # Model-facing package view (docs/architecture/review-protocol-v2.md section 4): the view of one package is
-# trimmed to this byte budget, with omitted counts and a truncated gap.
-max_view_bytes = 49152
-max_view_source_lines = 160
+# trimmed to this byte budget, with omitted counts and a truncated gap. Both bound one prompt, not the review: the
+# program source of a hunted unit is split at function boundaries into as many packages of max_view_source_lines
+# lines (and half of max_view_bytes) as it needs (review.source_windows), and what a lead's view does not show of
+# the lead's function is in its function_source.jsonl. Smaller values mean more hunt packages.
+max_view_bytes = 73728
+max_view_source_lines = 800
 max_view_type_declarations = 6
 
 # Source dispositions (T-165; review/dispositions.py). Every accepted source file is first_party unless a glob
@@ -3479,13 +3515,12 @@ reason = "cppcheck style, performance, portability and information checks (unuse
 
 [jobs.job_inference_security_review.settings.budgets]
 budget_team_packages = 200
-max_model_turns = 12000
-# Sized for the per-call limits in models.default (128000 in / 32000 out): smoke-cpp run 2026-11-15-0003
-# launched 496 cells, spent 5.1M output tokens in 686 turns (about 7.4k per turn, mostly thinking) and the
-# 6M output ceiling then refused 405 cell launches. 48M output covers 496 cells x 12 turns x 8k tokens.
-max_input_tokens = 480000000
-max_output_tokens = 48000000
-max_retrieval_queries = 40000
+# "all": these totals follow the queued work and never end the stage. An integer is an explicit cost ceiling;
+# what it leaves unreviewed is recorded as waiting and the job completes with gaps.
+max_model_turns = "all"
+max_input_tokens = "all"
+max_output_tokens = "all"
+max_retrieval_queries = "all"
 timeout_seconds = 0           # 0: no limit on the total time, only the stall limit
 stage_stall_seconds = "stage_stall"
 min_requests_per_turn = 1
@@ -3631,7 +3666,11 @@ connect_timeout_seconds = 0.5
 
 [jobs.job_inference_security_review.settings.attack_chains]
 max_links = 6
-max_expansions = 100
+# Ordered pairs of findings the composer works through, in batches, highest risk first: "all", or a ceiling for a
+# deliberately small run, whose remaining pairs are counted as waiting, with a gap. Only findings that evidence links
+# are paired: about 4 pairs per high or critical finding on a large game (about 7 model calls per 25 pairs).
+max_expansions = "all"
+# Size of one composer reply (about 25 pairs per request, 50 at most); a full reply is a gap.
 max_candidates_per_composition = 8
 max_evidence_per_obligation = 8
 max_result_bytes = 65536
@@ -3654,22 +3693,24 @@ derived_continuity = ["same_native_executable"]
 # Every lead the table and the catalog leave undecided gets a model turn, highest risk first; there is no lead
 # limit (triage.max_leads is retired: accepted in frozen configurations, without effect).
 # Hunting campaign plan (review protocol v3 section 4, D20 to D25; T-5030 first piece; review/hunt_plan.py). A
-# hunt_planner cell on models.<planner_profile> receives one bounded, deterministic attack-surface brief (components
+# hunt_planner cell on models.<planner_profile> receives bounded, deterministic attack-surface briefs, as many as it
+# takes to list everything, one planner request each and highest risk first (components
 # and stack, first-party files with complexity points, lead density and facets, the function inventory, entry
 # points, the units the rank would hunt) and answers a hunting-campaign-plan/1: areas with a mission, closed
 # weakness classes, a priority, an agent count and the files, functions and entry points assigned. The
-# application keeps the partition honest: every function and entry point of the brief is in exactly one area or
+# application keeps the partition honest: every function and entry point of a brief is in exactly one area or
 # unassigned with a reason; unknown ids are refused then dropped; agents are clamped to `agents`; areas beyond the
-# budget or `max_areas` are kept as not_reached; an empty or twice-invalid plan falls back to the rank with the
-# gap hunt_plan_unavailable:<code>. Hunt units are then selected and ordered by the plan (lanes.hunt_max_units caps
-# the packages after the plan) and each hunt package carries its area's mission as campaign_area. Coverage stays
-# derived from cells and receipts, never from the plan. brief_bounds cap what the brief lists; beyond them the
-# brief counts omissions. The campaign cell runtime (wall deadline and token budget, incremental filing, coverage
+# budget or an integer `max_areas` (over all briefs) are kept as not_reached; an empty or twice-invalid plan falls
+# back to the rank with the gap hunt_plan_unavailable:<code>, for one of several briefs hunt_plan_incomplete. The
+# plan orders the hunt units and never leaves one out: units outside every reached area are hunted after it
+# (lanes.hunt_max_units is the only cut), and each planned hunt package carries its area's mission as
+# campaign_area. Coverage stays derived from cells and receipts, never from the plan. brief_bounds is the size of
+# one brief, not of the surface. The campaign cell runtime (wall deadline and token budget, incremental filing, coverage
 # ledger) is the follow-on and is not configured here. Semantic: a change here changes the plan fingerprint.
 [jobs.job_inference_security_review.settings.hunting]
 enabled = true
 agents = 4
-max_areas = 128
+max_areas = "all"
 planner_profile = "planner"
 max_mission_chars = 2000
 max_text_chars = 2400
@@ -3678,37 +3719,74 @@ max_functions = 400
 max_files = 120
 max_leads = 60
 
-# First check (docs/operations/lead-severity-triage.md, review/lead_first_check.py). Every in-scope lead that
-# lead_admission, the KEV rule and the exploration reserve leave out gets one cheap look before it is set aside:
-# looks_real (admitted with the reason first_check_looks_real), true_but_harmless (admitted with the reason
-# first_check_true_but_harmless), does_not_look_real (stays out), or needs_more_context, which gets one second look
-# at more accepted source. A lead that stays undecided is admitted
+# First check (docs/operations/lead-severity-triage.md, review/lead_first_check.py). Every in-scope lead gets one cheap
+# look before the packages are built: does the report hold, and how bad is it if it is true. A lead rated below
+# job.vetting gets no package and keeps a row with its rating; a lead without a usable rating is held as not_scored,
+# also one that the rules below admit, unless it is KEV-listed or job.vetting holds every severity. The rating also
+# decides about the leads that lead_admission takes by severity, but not about those of the KEV rule and the
+# exploration reserve.
+# With vetting.reachable_only, a lead that would get a package but that no untrusted input reaches gets none either, and
+# neither does one that vetting.not_reachable_is_proof = false holds.
+# Among the leads they all leave out, looks_real is admitted with the reason first_check_looks_real, true_but_harmless
+# stays out unless it is rated at a vetted level, does_not_look_real stays out, and needs_more_context
+# gets one second look at more accepted source. A lead that stays undecided is admitted
 # with the reason first_check_undecided, or first_check_no_source when it points at no source text. A failed or
 # missing answer is asked again in smaller batches and then recorded as unchecked, never as rejected. There is no
 # lead limit: the queue (KEV-listed, then severity) is worked through in batches until it is empty. The line bounds
 # limit one lead's evidence; a shortened excerpt is a named gap. The model is the profile "first_check".
-# admit_true_but_harmless = false keeps the harmless leads out, with that reason on record.
+# admit_true_but_harmless decides only where job.vetting holds every severity: true admits the harmless leads with the
+# reason first_check_true_but_harmless, false keeps them out with that reason on record.
 # admit_undecided = false keeps out the undecided leads whose own code was shown whole; undecided leads without
-# source, or with only a part of it, are always admitted. admit_not_real = true admits the does_not_look_real leads
-# too, with the reason first_check_does_not_look_real. enabled = false leaves all those leads out unseen, as before.
-# check_admitted names the leads that admission takes and that get the same look first: "assessed" = those admitted only
-# by their assessed severity (a rule table or CWE class) although their scanner reported a known, lower one; "all" =
-# every admitted lead that is not KEV-listed; "none" = none of them. The answer decides as for the others, and
-# would_admit in their row keeps the reasons for which admission would have taken them.
-# outage_fallback_model answers the remaining leads when the profile's model cannot be reached any more; a refusal or
-# a rate limit is no outage. "" = none: the job stops, and a restart asks only for the leads without an answer.
+# source, or with only a part of it, are always admitted. admit_not_real = true treats the does_not_look_real leads
+# like the others, with the reason first_check_does_not_look_real. enabled = false: no look and no rating, so
+# lead_admission alone decides. The configuration refuses that while [vetting] filters by severity or reachability.
+# check_admitted names the leads that admission takes and whose answer decides as for the left-out ones: "assessed" =
+# those admitted only by their assessed severity (a rule table or CWE class) although their scanner reported a known,
+# lower one; "all" = every admitted lead that is not KEV-listed; "none" = none of them, their rating alone can keep them
+# out. would_admit in their row keeps the reasons for which admission would have taken them.
+# outage_fallback_model answers the remaining leads when the profile's model cannot be reached any more or its rate limit
+# never clears; a refusal, or a limit that passes, is no outage. "" = none. When no model is left and 50 or more leads are
+# open, the job stops, and a restart asks only about those. Fewer open leads are held as not_scored.
+# max_unusable_share: when more than this share of the asked leads (and at least 10) has no usable answer after all
+# tries (refused, invalid, missing, timed out), the job stops before vetting is paid for instead of holding them all
+# without a rating. 1 = never. A restart asks only about the open leads. A lead whose source can't be read doesn't count.
+# The same share holds for the claims that pre_vetting below rates, out of all that the attempt has rated so far.
 [jobs.job_inference_security_review.settings.first_check]
 enabled = true
-admit_true_but_harmless = true
+admit_true_but_harmless = false
 admit_undecided = true
 admit_not_real = false
 outage_fallback_model = ""
+max_unusable_share = 0.1
 check_admitted = "assessed"
 batch_size = 10
 model_profile = "first_check"
 max_function_lines = 160
 max_excerpt_lines = 80
 max_context_lines = 400
+
+# Rating before vetting (review/pre_vetting.py). Every candidate issue of a review package gets one quick rating of how
+# bad it is if it is true, before refutation, verification and judgment. [vetting] severities decides which ratings are
+# vetted; one without a valid rating is held as not_scored unless it is known to be exploited. One request holds up to
+# batch_size issues of one package. The model is the profile named here, and first_check.outage_fallback_model stands in
+# when it cannot be reached. first_check.max_unusable_share limits how many may stay without a rating.
+[jobs.job_inference_security_review.settings.pre_vetting]
+model_profile = "first_check"
+batch_size = 20
+
+# Questions to the small model about reachability answers that stayed "unknown" (review/reach_judgments.py), for items in
+# scope only: does this function hand untrusted input on, can this call happen. A yes keeps an item in with the basis
+# "model_judged". A no counts only when a second, independent answer agrees and both cite source lines; everything else
+# leaves the item unknown and in scope. max_function_lines: a longer function is shown in part, and a no about it doesn't
+# count. The rating of the club's propositions shows such a function in parts of this length instead. A single unanswered
+# question leaves its items in scope. outage_fallback_model as above: when no model can be reached, the job stops instead of
+# vetting everything. enabled = false: no questions, only the program store decides.
+[jobs.job_inference_security_review.settings.reach_judgments]
+enabled = true
+batch_size = 10
+model_profile = "first_check"
+max_function_lines = 400
+outage_fallback_model = ""
 
 [jobs.job_inference_security_review.settings.triage]
 enabled = true
@@ -3785,7 +3863,7 @@ kev_dependency_blocks = true
 dependency_lead_families = ["dependency_advisory", "artifact_scanner"]
 
 [jobs.job_inference_security_review.settings.routing]
-persona_rule = "persona-routing/1"
+persona_rule = "persona-routing/2"
 stack_rule = "stack-routing/1"
 
 [jobs.job_inference_security_review.settings.scoring]
@@ -3966,9 +4044,10 @@ role = "Automated local application-security review"
 action_statement = "Review and remediate the confirmed findings using the accompanying evidence; validate any fix before relying on it."
 repository_iri = ""
 max_packages = 100000
-max_bindings = 300000
-max_document_bytes = 33554432
-max_manifest_bytes = 134217728
+# Both grow with the findings and with every accepted attack chain.
+max_bindings = 3000000
+max_document_bytes = 536870912
+max_manifest_bytes = 1073741824
 max_action_bytes = 8192
 max_identifier_bytes = 2048
 timeout_seconds = "long_tool"
@@ -3996,9 +4075,9 @@ workers = 1
 # still run manually with `appsec-review run job_poc_generation --run-id <id> --upstream-from-run`.
 # Its output is admitted into a disabled lane only by rerunning the gate with --admit-manual-poc.
 #
-# max_candidates bounds the candidates attempted (confirmed claims first); "all" attempts every one.
-# workers sizes the validation and compile checks; the shared dispatcher decides how many writers run.
-# accepted_judge_verdicts are the
+# max_candidates = "all" attempts every candidate, confirmed claims first; an integer leaves the rest recorded as
+# waiting (omitted_claims, work_accounting, a gap). workers sizes the validation and compile checks; the shared
+# dispatcher decides how many writers run. accepted_judge_verdicts are the
 # judge verdicts a candidate may carry. bounds, policy and build are the closed lists and numbers the
 # validators and the compile check enforce; the allowlist wins over the denylist, and a call that is on
 # neither is refused. Model, reasoning and budgets for the poc_writer role live in settings.models.
@@ -4106,7 +4185,6 @@ compile_check = true
 command_timeout_seconds = "quick_tool"
 output_bytes = 8388608
 workspace_file_limit = 20000
-workspace_bytes_limit = 1073741824
 debug_flags = ["-g", "-O0"]
 sanitizer_flags = ["-fsanitize=address,undefined", "-fno-omit-frame-pointer"]
 # Libraries whose exported symbols may satisfy the object's undefined symbols (read with nm -D in the
@@ -4213,6 +4291,7 @@ enabled = true
 tool_id = "tool-lean"
 workers = 2
 formulation_workers = 6
+# "all" checks every finding, modelled ones first; an integer leaves the rest recorded as waiting.
 max_candidates = "all"
 max_excerpt_lines = 240
 max_lean_module_bytes = 65536
@@ -4268,6 +4347,7 @@ workers = 1
 enabled = true
 
 [jobs.job_remediation_planning.settings.bounds]
+# "all" ranks and plans every candidate; an integer leaves the rest as rows with status "capped" and a gap.
 max_candidates = "all"
 max_packages = 100000
 max_source_files = 8
@@ -4279,7 +4359,6 @@ max_edits = 32
 max_list_items = 32
 max_text_chars = 4000
 max_workspace_files = 100000
-max_workspace_bytes = 1073741824
 min_requests_per_turn = 1
 max_requests_per_turn = 8
 max_window_lines = 240
@@ -4331,7 +4410,6 @@ max_edits = 32
 max_list_items = 32
 max_text_chars = 4000
 max_workspace_files = 100000
-max_workspace_bytes = 1073741824
 min_requests_per_turn = 1
 max_requests_per_turn = 8
 max_window_lines = 240
@@ -4370,7 +4448,8 @@ enabled = true
 render_pdf = true
 max_packages = 100000
 max_dossiers = 200000
-max_artifact_bytes = 134217728
+# Only stops a damaged input: the accepted claim projection grows with the findings and the attack chains.
+max_artifact_bytes = 68719476736
 max_source_excerpts = 4
 max_evidence_rows = 24
 max_text_chars = 1800

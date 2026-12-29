@@ -1,6 +1,7 @@
 """Wave-4 Stream 1 unit regressions: M2-12, M2-14, M2-15, and M2-10."""
 from __future__ import annotations
 
+from dataclasses import replace
 import hashlib
 import json
 from pathlib import Path
@@ -58,6 +59,7 @@ from appsec_review.review.scoring.factors import (
     default_factor_registry,
 )
 from appsec_review.storage import atomic_json, canonical_json, file_sha256
+from tests.issue_stream_support import publish_vetted
 
 ROOT = Path(__file__).resolve().parents[3]
 SCHEMAS = SchemaSet(ROOT / SCHEMA_DIRECTORY)
@@ -183,16 +185,37 @@ def test_m2_12_poc_candidate_schema_and_source_defaults_accept_unresolved(tmp_pa
     adj_rec = stages.adjudication_json(adjudicate(claim, rels, verifier_independent=True, scope_entities={sym}))
     findings_dir = tmp_path / "findings"
     findings_dir.mkdir()
+    verification = {"independence": {claim.claim_id: [{"independent": True, "provider_distinct": True, "verifier_model_distinct": True, "review_id": "review-" + "4" * 64}]}}
     findings = stages.finding_packages(
         proj,
         [adj_rec],
-        {"independence": {claim.claim_id: [{"independent": True, "provider_distinct": True, "verifier_model_distinct": True, "review_id": "review-" + "4" * 64}]}},
+        verification,
         [],
         manifest_sha256="a" * 64,
         out_dir=findings_dir,
         schemas=SCHEMAS,
     )
     assert len(findings) == 1 and findings[0]["judge_verdict"] == "unresolved"
+
+    status = SimpleNamespace(status=SimpleNamespace(value="confirmed"))
+    chains_of_claim = {f"chain-{number:064x}": SimpleNamespace(
+        decision=status, proposal=SimpleNamespace(components=(SimpleNamespace(claim_id=claim.claim_id),)))
+        for number in range(40)}
+    crossing = {"edge_index": 0, "crossing_kind": "cross_unit", "from_scope": "a", "to_scope": "b",
+                "from_claim_id": claim.claim_id, "to_claim_id": "claim-" + "7" * 64}
+    records = [{"chain_id": chain_id, "component_claim_ids": [claim.claim_id, crossing["to_claim_id"]],
+                "status": "confirmed", "composed_severity": "high", "chain_boundary_crossings": [crossing]}
+               for chain_id in chains_of_claim]
+    records[1]["composed_severity"], records[2]["composed_severity"] = "medium", "critical"
+    chained_dir = tmp_path / "chained"
+    chained_dir.mkdir()
+    (chained,) = stages.finding_packages(
+        replace(proj, attack_chains=chains_of_claim), [adj_rec], verification, [],
+        manifest_sha256="a" * 64, out_dir=chained_dir, schemas=SCHEMAS, chain_records=records)
+    package = json.loads((chained_dir / chained["file"]).read_text(encoding="utf-8"))
+    assert package["attack_chains"] == sorted(chains_of_claim)
+    assert package["composed_severity"] == chained["composed_severity"] == "critical"
+    assert "cross_unit" not in json.dumps([package, chained])  # each chain's own file says what it crosses
 
     cands = stages.poc_candidates(
         findings,
@@ -598,7 +621,8 @@ def test_m2_15_remediation_admits_r6_supported_lead_severities_and_promoted_club
         "bindings": [],
     }
     merged_review = rp_inputs.merge_promoted_club_review(tmp_path, verified_doc)
-    admitted = rp_inputs.confirmed_findings(merged_review)
+    publish_vetted(tmp_path, merged_review["packages"])
+    admitted = rp_inputs.confirmed_findings(tmp_path, merged_review)
     admitted_ids = [item["finding_package_id"] for item in admitted]
     assert admitted_ids[0] == isr_crit["finding_package_id"]
     assert set(admitted_ids) == {isr_crit["finding_package_id"], isr_high_orig["finding_package_id"], club_high["finding_package_id"]}

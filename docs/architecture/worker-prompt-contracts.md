@@ -30,7 +30,10 @@ guidance. The same selected content is verified before rendering and pinned unde
 | Review judge: `adjudication_judge` | Generalist skeptical view with hand-offs withheld; conflict-resolution task/procedure | `judge-result-compact`, labelled sides A/B and resolvable citations | Application mediates the same bounded evidence tools; no role names or private deliberation are injected into the side comparison. |
 | Chain composition / challenge | `attack_chain_analyst`, `blue_team_refuter`, `independent_verifier`; `chain_composer`, `chain_refuter`, `chain_weakest_link_verifier` | Chain schemas in `jobs/job_inference_security_review/chains.py`, for example `chain-composer-result`; the step also publishes `finding_paths` over cited `dataflow_path` facts without model calls | Bounded cell machinery. The composer is called only when at least two scored claims exist and a pair can be linked: with the shipped settings, when both source files build into the same native executable. Otherwise the step makes no model call. |
 | Lead prioritization: `lead_triager` | Lean governing/role/`lead_severity` contract, not a full persona panel | `lead-triage-result`; exact supplied lead ID and that lead's tool-fact ID | No retrieval. Missing basis leaves unresolved priority; this worker does not verify a vulnerability. |
-| First check of leads left out: `lead_triager` with the `lead_first_checker` guidance | Lean governing/role/`lead_first_check` contract, not a persona panel | `lead-first-check-result`; every supplied lead ID once, with the labels of the evidence used | No retrieval; the application adds source for one second look. A missing or unusable item leaves the lead unchecked, never rejected. |
+| First check of every lead: `lead_triager` with the `lead_first_checker` guidance | Lean governing/role/`lead_first_check` contract, not a persona panel | `lead-first-check-result`; every supplied lead ID once, with the labels of the evidence used, a severity and the source lines it rests on | No retrieval; the application adds source for one second look. A missing or unusable item leaves the lead unchecked, never rejected or rated low. |
+| [Score before vetting](inference-security-review.md#score-before-vetting): `lead_triager` with the `pre_vetting_scorer` guidance | Lean governing/role/`pre_vetting_score` contract, not a persona panel | `pre-vetting-score-result`; every supplied issue once, with a severity, a range only if the evidence leaves it open, and the source lines it rests on | No retrieval. The worker assumes that the issue is real and does not judge whether it is. A missing or unusable item leaves the issue unscored, never rated low. |
+| Unknown reachability: `lead_triager` with the `reach_judge` guidance | Lean governing/role/`judge_reachability_step` contract, not a persona panel | `reach-judgment-result`; every supplied question ID once, with cited lines of its own sources | No retrieval; a no is asked again without mention of the first answer. A missing, uncited or disputed answer leaves the item in scope. |
+| [Reachability outside functions](reachability-core.md#issues-outside-functions): `lead_triager` with the `reach_judge` guidance | Lean governing/role/`judge_outside_code` contract, not a persona panel | `reach-judgment-result`; every supplied question ID once, with cited lines of its own sources | No retrieval; the application finds every place that names the subject, and asks nothing if it can't show them all. A no is asked again without mention of the first answer. A missing, uncited or disputed answer leaves the issue in scope. |
 | Hunt planning: `hunt_planner` | Lean governing/role/`hunt_campaign_plan` contract over one bounded attack-surface brief (files, functions, entry points, lead density and complexity under short ids), not a persona panel | `hunting-campaign-plan`; areas reference the brief's F/N/E ids only; every function and entry point in exactly one area or unassigned with a reason | No retrieval. Unknown ids are refused then dropped with a record; an empty or twice-invalid plan falls back to the rank with `hunt_plan_unavailable:<code>`. The plan orders hunting; coverage is derived from cells and receipts, never from it. |
 | OWASP: `control_assessor`, `independent_reviewer` | Domain persona, verification procedure and named proof obligations; [staged or direct assessment](../operations/owasp-control-assessment.md#assessment-flow) | Staged: `owasp-review-stage/1` public work products. Both flows conclude with `owasp-assessment-turn/1` and **complete typed references**, including original source identity, publication and locator | Application-mediated accepted-component expansion through `EvidenceResolver`; `cannot_verify` for unsupported obligations. No assessor work products, transcript or conclusion enter the independent reviewer context. |
 | Build planning: `build_engineer_{family}` | DevOps persona plus native, Rust, Go, Java, Node, .NET, Python, PHP or Wasm role; `target-analysis-planning` | `target-analysis-proposal/3`; one recipe or abstention per unit. Evidence requests copy exact inventory `path`, `sha256`, `reason` | No direct tools. The existing bounded planning feedback loop reads admitted inventory documents. Omitted inventory and ambiguity require abstention, not guessed layouts. |
@@ -113,9 +116,15 @@ outputs and opposing-role reasoning are not card fields. Cards cannot authorize 
 OWASP's direct workbench tool remains MCP-only, not a cell grant; accepted `control_evidence`
 projections remain available through their existing admitted retrieval surface.
 
+The prompt lists the granted ids of source files and the component only. `entities_not_listed` counts
+the other granted entities by kind; a worker takes their ids from the package or from returned rows.
+The request object, the card's `entities_count` and `entities_sha256`, and authorization keep every
+granted id. A large unit grants over 16,000, which as a list took more tokens per turn than the model accepts.
+
 The common catalog renderer preserves cell parameter schemas, including locator and `expand`
-forms. Existing `remaining_queries`, `remaining_turns`, and `final_required` are copied only from
-application turns, not recalculated from a second counter or accepted from worker prose.
+forms. Existing `remaining_queries`, `remaining_turns`, `final_required`, `open_lists` and
+`continuations_only` are copied only from application turns, not recalculated from a second counter or
+accepted from worker prose.
 Specialized protocol bounds remain those already supplied by the owning job.
 
 ### Using the reported-issue evidence directory
@@ -143,13 +152,31 @@ The reviewer chooses the question, tool and stopping point. To use the directory
 
 1. If the labelled package already settles the predicate, cite that evidence and finish. Otherwise
    consult the granted tool's `turn_protocol.tool_catalog` entry. For `find`, use an exact `identity`,
-   `name`, measured `kind`, or a package `locator` with `path` and `line`. `indexes`, `cursor` and
-   `limit` alone are not selectors. For example, **if** `index/build` lists `compile_unit` and
-   grants `find`, one request is `{"tool":"find","parameters":{"indexes":["build"],"kind":"compile_unit","limit":1}}`.
+   `name`, measured `kind`, or a package `locator` with `path` and `line` (only the rows on that line;
+   `path` alone is the whole file). `indexes` and `cursor` alone are not selectors. For example, **if**
+   `index/build` lists `compile_unit` and grants `find`, one request is
+   `{"tool":"find","parameters":{"indexes":["build"],"kind":"compile_unit"}}`.
    Put it in the `requests` list of a `retrieve` turn and respect the current batch bounds.
-2. Set `limit` within the displayed maximum. Page by copying `next_cursor` into `cursor` on the
-   **same** tool with the same filters and limit. `expand` on a listed package file uses `next_offset`
-   instead. With no continuation, a clipped or withheld page is not exhaustive. Narrow it or stop.
+2. A page holds what fits in the turn, in bytes, and at least one row; the review cells' tool cards name
+   no `limit`. A page of full rows has at most 20 KB for `find`, `search` and `expand`, and 32 KB for the other
+   list tools, also when it is all that a cell asks for first. A row larger than that comes alone on its page and
+   whole, as long as the turn's other requests and the next turn keep their room. Otherwise the row carries
+   `shortened`: its whole size, what was cut and how much of it is shown (`cut`), and the request that brings
+   it whole (`rest`). When no request can, `rest` says so and the cell records the gap `row_not_shown_whole`.
+   Page by copying `next_cursor` into `cursor` on the **same** tool with the same filters. `expand` on a
+   listed package file uses `next_offset` instead, and `expand` on a label gives its open
+   lists as ready requests in `continue_with`. `list_complete: true` means that nothing is left. Reading on
+   costs no query, and a turn that only reads on costs no turn; when `continuations_only` is true, nothing
+   else is answered. Without any continuation, a clipped page is not exhaustive. Narrow it or stop.
+   `withheld_out_of_scope` counts the rows of a page about code outside the package.
+   Callers, callees, flows, sinks and tool results come as one short line per row (`retrieval/short_rows.py`):
+   label, name, `path:line`, depth, and `certain`, `possible` or `unknown` from the edge's own evidence;
+   `columns` explains the line. The nearest rows come first, and `totals` counts the whole list, by depth where
+   the list has one. `expand` on the label gives the full row, once per line without using a query.
+   A list of callers holds the calls that concern the function. Calls with an unknown target are the same for every
+   function of a program, so the answer only counts them: `not_listed` says how many there are and that any of them
+   might call the function, and the request with `unknown_target_cursor` as its `cursor` lists them. They don't make
+   the list incomplete. `not_listed` also says what the graph can miss when it records no call of the function.
 3. If a body matters and `read_excerpt` is granted, copy the exact identity of the relevant
    source-mapped row into `parameters.identity`. Inspect the returned excerpt and lines, not just
    a symbol, call, declaration or file name. Cite a supplied or returned cell-local label in the

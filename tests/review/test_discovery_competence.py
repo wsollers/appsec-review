@@ -57,18 +57,19 @@ def execute(tmp_path, case, role, script="retrieve_then_resolve", *, settings=SE
 @pytest.mark.parametrize("role", DISCOVERY, ids=lambda role: role.value)
 def test_discovery_retrieves_decisive_later_page_and_admits_real_proposal(tmp_path, role):
     corpus, result = execute(tmp_path, STATEFUL[0], role, "paging",
-                             page_size=1, max_turns=4, max_queries=4)
+                             page_size=1, max_turns=4, max_queries=3)
     assert result.outcome.record.status is CellStatus.SUCCEEDED
     assert result.row["correct"] and result.row["grounded"]
     assert result.outcome.result["role"] == role.value
     assert result.outcome.result["round_id"] == "0"
-    assert result.outcome.counts["turns"] == 4 and result.outcome.counts["queries"] == 4
+    assert result.outcome.counts["turns"] == 4 and result.outcome.counts["queries"] == 3
     second_page = result.requests[2].transcript[-1]["responses"][0]
     first_page = result.requests[1].transcript[-1]["responses"][0]
     decisive = {corpus.labels[label] for label in STATEFUL[0]["decisive_labels"]}
     assert second_page["results"][0]["identity"] in decisive
     assert not decisive <= {first_page["results"][0]["identity"]}
-    assert not second_page["next_cursor"]
+    assert not first_page["list_complete"]
+    assert not second_page["next_cursor"] and second_page["list_complete"]
     assert result.requests[-1].transcript[-1]["final_required"]
     prompt = review_prompt(result.requests[0], include_guidance=True)
     encoded = json.dumps(prompt)

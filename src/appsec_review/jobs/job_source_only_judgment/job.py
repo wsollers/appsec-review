@@ -24,8 +24,8 @@ from appsec_review.inference.usage import total_reported
 from appsec_review.interchange import GapCode, ProducerStatus
 from appsec_review.jobs.accepted_review import SOURCE_CONTEXT_ARTIFACTS, dedup_artifacts
 from appsec_review.jobs.artifacts import (
-    CLAIM_LEDGER, INDEPENDENT_CLUB_VERIFICATION, REVIEW_ACCEPTED_SCOPE, SOURCE_ONLY_JUDGMENT_SUMMARY,
-    SOURCE_ONLY_JUDGMENTS,
+    CLAIM_LEDGER, INDEPENDENT_CLUB_VERIFICATION, ISSUE_GATE, REVIEW_ACCEPTED_SCOPE, SCORES_AND_FINDINGS,
+    SOURCE_ONLY_JUDGMENT_SUMMARY, SOURCE_ONLY_JUDGMENTS,
 )
 from appsec_review.jobs.job_lean_finding_verification.candidates import run_relative_ref
 from appsec_review.jobs.source_only_view import SUMMARY_SCHEMA
@@ -50,7 +50,7 @@ WORKER = "source_only_judge"
 LOAD, JUDGE, PUBLISH = "load.select_findings", "judge.judge_findings", "acceptance.publish_handoff"
 
 CONSUMES = dedup_artifacts(*SOURCE_CONTEXT_ARTIFACTS, REVIEW_ACCEPTED_SCOPE, CLAIM_LEDGER,
-                           INDEPENDENT_CLUB_VERIFICATION)
+                           INDEPENDENT_CLUB_VERIFICATION, SCORES_AND_FINDINGS, ISSUE_GATE)
 PRODUCES = (SOURCE_ONLY_JUDGMENT_SUMMARY, SOURCE_ONLY_JUDGMENTS)
 
 #: What the review's own states say about the question this job asks. Any other state leaves it open.

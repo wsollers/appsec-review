@@ -1,6 +1,6 @@
 ---
 id: chain_composer
-version: 2
+version: 3
 roles: ["attack_chain_analyst"]
 requests_tools: ["find", "query_call_paths", "query_cpg_slice", "query_doc_drift", "query_threat_boundaries", "read_excerpt", "resolve_evidence", "trace"]
 max_tokens: 700
@@ -8,8 +8,8 @@ max_tokens: 700
 ## Question
 Which ordered multi-step paths (up to six steps) through the supplied component claims achieve a
 higher-impact objective across units or trust boundaries in this observed environment? Compose from
-seed hints first, then admitted pairs whose predicates chain?explicitly including standalone moderate
-claims (such as `info_disclosure`, `ssrf`, spec-versus-handler drift, or `authn_bypass`/`authz_bypass`)
+seed hints first, then admitted pairs whose predicates chain; `links` say what connects each pair.
+Include claims (such as `info_disclosure`, `ssrf`, spec-versus-handler drift, or `authn_bypass`/`authz_bypass`)
 whose output state enables a downstream sink or privilege boundary crossing. Name exact
 `output_entity` and `input_entity` ids from the components' `affected_entities`. Retrieve only to
 settle one specific doubt about an edge; continuity is verified deterministically after you answer.

@@ -97,6 +97,21 @@ def test_an_omitted_lead_is_a_named_gap_never_a_clean_lead() -> None:
     assert [entry["outcome"] for entry in declared["lead_accounting"]] == ["no_proposal", "blocked"]
 
 
+def test_a_lead_the_view_had_no_room_for_is_blocked_with_that_reason_and_not_asked_again() -> None:
+    labels = LabelTable({"L1": LEAD, "K1": SINK, "G1": GUARD, "E1": ENTRY, "S1": FUNCTION},
+                        texts={"X1": "build_provenance: unavailable"})
+    expansion = red({"claims": [claim()]}, LEAD, OTHER_LEAD, labels=labels)
+    result = assert_admitted(expansion, LEAD, OTHER_LEAD)
+    [row] = [row for row in result["lead_accounting"] if row["observation_id"] == OTHER_LEAD]
+    assert row["outcome"] == "blocked" and "no room" in row["reason"] and "did not account" not in row["reason"]
+    assert expansion.unanswered == ()
+
+    labels.add_retrieved(OTHER_LEAD)
+    opened = red({"claims": [claim()]}, LEAD, OTHER_LEAD, labels=labels)
+    [row] = [row for row in opened.result["lead_accounting"] if row["observation_id"] == OTHER_LEAD]
+    assert row["reason"] == "the answer did not account for this lead" and opened.unanswered == ("Q1",)
+
+
 def test_a_label_that_does_not_resolve_is_dropped_with_feedback_and_the_claim_loses_that_support() -> None:
     answer = {"claims": [claim(support={"affected_construct": ["K1", "K99", _id("sink_site", "9")]})]}
     expansion = red(answer)

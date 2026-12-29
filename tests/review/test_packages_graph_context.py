@@ -319,13 +319,14 @@ def test_hunt_graph_context_is_bounded_round_robin_by_class(graph_fixture) -> No
     non_graph = len(wide["context"]) - len(every)
     bound = non_graph + 3
     narrow = _native_hunt(assemble_packages(scope, PackageSettings(lead_cluster_lines=0, max_context_entries=bound)))
-    chosen = _graph_entries(narrow)
-    assert len(narrow["context"]) == bound and len(chosen) == 3
+    # The unit context lists everything, the entries a package embeds first.
+    chosen = [entry for entry in narrow["context"][:bound] if entry in _graph_entries(narrow)]
+    assert len(narrow["context"]) == len(wide["context"]) and len(chosen) == 3
     # Buckets in (role, class) order: entry_point/argv, entry_point/remote, sink/integer_conversion, ...
     assert {entry["id"] for entry in chosen} == {ids["entry_n"], ids["entry_s"], ids["sink_multiply"]}
-    assert narrow["truncation"]["omitted_context"] == len(every) - 3
-    truncated = [gap for gap in narrow["coverage_gaps"] if gap["producer"] == "code_graph" and gap["state"] == "truncated"]
-    assert len(truncated) == 1 and f"{len(every) - 3} graph context entries" in truncated[0]["reason"]
+    assert narrow["truncation"]["omitted_context"] == 0
+    [truncated] = [gap for gap in narrow["coverage_gaps"] if "context entries shown" in gap["reason"]]
+    assert truncated["reason"].startswith(f"{bound} of {len(wide['context'])} context entries shown")
     again = _native_hunt(assemble_packages(scope, PackageSettings(lead_cluster_lines=0, max_context_entries=bound)))
     assert again == narrow
 

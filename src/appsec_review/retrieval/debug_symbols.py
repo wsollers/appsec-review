@@ -15,6 +15,7 @@ from appsec_review.debug_symbols.filtering import (
     strip_type_decorators,
 )
 from appsec_review.graph.contract import FAMILY_KINDS
+from appsec_review.retrieval._query_work import RequestError
 from appsec_review.retrieval.debug_symbol_index import ARTIFACT_KINDS, address_prefixes
 from appsec_review.retrieval.model import EntityKind, LogicalIdentity
 
@@ -412,9 +413,9 @@ def query_debug_symbols(core, *, mode: str, artifact_identity: str | None = None
     parameters = dict(mode=mode, artifact_identity=artifact_identity, subject=subject,
                       address=address, limit=limit, cursor=cursor)
     if error := request_error(parameters):
-        raise ValueError(error)
+        raise RequestError(error)
     if limit > core.limits.max_results:
-        raise ValueError("limit exceeds retrieval result bound")
+        raise RequestError("limit exceeds retrieval result bound")
     query_mode = QueryMode(mode)
     subject_kind: EntityKind | None = None
     subject_name: str | None = None
@@ -423,7 +424,7 @@ def query_debug_symbols(core, *, mode: str, artifact_identity: str | None = None
     request_hash = core._request_hash(QUERY_TOOL, parameters)
     offset = core._offset(cursor, request_hash)
     if offset > MAX_OFFSET:
-        raise ValueError("debug-symbol cursor exceeds maximum page traversal")
+        raise RequestError("debug-symbol cursor exceeds maximum page traversal")
     targets = {(shard.get("producer") or {}).get("compiler_target")
                for shard in core.indexes.get(INDEX_NAME, ())
                if (shard.get("producer") or {}).get("compiler_target") in {"clang", "msvc"}}

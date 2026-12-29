@@ -287,7 +287,7 @@ def test_reported_issue_worker_can_page_and_cite_a_body_using_its_wire(accepted,
     core = RetrievalCore(fixture.runs_dir, fixture.run_id, limits=RetrievalLimits(max_results=2))
     cap = capability(role=role, indexes=("source", "graph"), entities=(), tools=("find", "read_excerpt"),
                      run_id=fixture.run_id, manifest_sha256=core.manifest_sha256, read_view_sha256=core.read_view_sha256,
-                     page_size=4, max_queries=3, max_turns=4)
+                     page_size=4, max_queries=2, max_turns=4)
     claim = "claim-" + "a" * 64
     schemas = SchemaSet(Path(__file__).resolve().parents[1] / SCHEMA_DIRECTORY)
     blue = role == "blue_team_refuter"
@@ -315,24 +315,30 @@ def test_reported_issue_worker_can_page_and_cite_a_body_using_its_wire(accepted,
         if not pages:
             assert catalog_digest(protocol["tool_catalog"]) == card["catalog_sha256"]
             fields = catalog["find"]["parameters"]["properties"]
-            assert fields["limit"]["maximum"] == 2 and "path" not in fields
+            assert "path" not in fields
+            # A page holds what fits, so nothing the worker reads names a size to choose.
+            assert not any("limit" in op["parameters"]["properties"] for op in catalog.values())
+            assert "limit" not in json.dumps([card["reviewer_directory"], protocol["request_example"]])
             assert fields["indexes"]["items"]["enum"] == list(cap.indexes)
             lookup = protocol["request_example"]
             pages.append(lookup)
         else:
             assert protocol["catalog_format"] == "typed_signatures"
-            assert catalog["find"]["fields"]["limit"] == "integer[1..2]"
+            assert "limit" not in catalog["find"]["fields"]
             response, = wire["transcript"][-1]["responses"]
-            row, = response["results"]
+            *_, row = response["results"]
             if len(pages) == 1:
                 assert response["next_cursor"]
                 lookup = {**pages[0], "parameters": {**pages[0]["parameters"], "cursor": response["next_cursor"]}}
             elif len(pages) == 2:
+                assert card["remaining"]["remaining_queries"] == 1  # Reading on didn't use up a lookup.
                 addresses.append(row["identity"])
                 lookup = {"tool": "read_excerpt", "parameters": {"identity": row["identity"]}}
             else:
                 assert response["tool"] == "read_excerpt" and row["excerpt"] and row["identity"] == addresses[0]
-                assert card["remaining"]["final_required"] and protocol["actions"] == ["final"]
+                # No lookup is left, but the list isn't read to its end: the worker may go on or answer.
+                assert card["remaining"]["remaining_queries"] == 0 and card["remaining"]["open_lists"] == 1
+                assert not card["remaining"]["final_required"] and set(protocol["actions"]) == {"retrieve", "final"}
                 position = {"stance": "qualifies", "cites": [row["label"]], "why": "Only this source span was read."}
                 answer = ({"predicate": "affected_construct", **position} if blue else
                           {"disposition": "insufficient_evidence", "per_predicate": {"affected_construct": position}})

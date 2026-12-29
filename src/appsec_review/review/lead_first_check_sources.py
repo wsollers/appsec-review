@@ -27,6 +27,7 @@ import sys
 import threading
 from typing import Any
 
+from appsec_review.review.fact_summary import is_own_declaration
 from appsec_review.review.lead_evidence_record import evidence_record
 from appsec_review.review.lead_families import Lead
 from appsec_review.review.lead_triage import (
@@ -38,6 +39,7 @@ from appsec_review.review.neighborhood import function_extent, type_names
 from appsec_review.review.secret_redaction import redact_source_line
 from appsec_review.review.slicing import spans
 from appsec_review.retrieval.core import RetrievalIntegrityError, retrieval_caller
+from appsec_review.retrieval.short_rows import GRAPH_MISSES
 from appsec_review.runtime.oom_guard import sample_memory_telemetry
 from appsec_review.storage.verify import ArtifactIntegrityError
 
@@ -66,7 +68,6 @@ SOURCE_MEMORY_UNKNOWN = 64 << 20    # bytes, where neither can be read
 PAGE = 100
 CALLEE_PAGES = 10
 CALLER_PAGES = 3
-CANDIDATE = "unresolved_indirect_candidate"
 # Why a section has no block for a name although one may exist.
 UNANSWERED = "with lookup unanswered"
 UNREADABLE = "whose source could not be read"
@@ -538,19 +539,31 @@ class AcceptedLookSources:
         return tuple(dict.fromkeys(identity for line, identity in inside if line == inside[0][0])), cut
 
     def _calls(self, mode: str, subjects: Sequence[str], pages: int, cut: str | None
-               ) -> tuple[list[Mapping[str, Any]], str | None]:
-        """The call sites of a function; its identities are tried until one has proven calls."""
+               ) -> tuple[list[Mapping[str, Any]], int, str | None]:
+        """The call sites of a function; its identities are tried until one has any.
+
+        Second, the number of calls with an unknown target, which are the same for every function and are not read.
+        """
         rows: dict[str, Mapping[str, Any]] = {}
+        unknown = 0
+
+        def query(**parameters: Any) -> Mapping[str, Any]:
+            nonlocal unknown
+            answer = self.core.query_code_graph(**parameters, _cell_rows=PAGE)
+            unknown = max(unknown, (answer.get("list_totals") or {}).get("unknown_target", 0))
+            return answer
+
         for subject in subjects:
-            found, reason = self._rows(self.core.query_code_graph, pages=pages, mode=mode, subject=subject)
-            rows.update((row["identity"], row) for row in found if (row.get("location") or {}).get("start_line"))
+            found, reason = self._rows(query, pages=pages, mode=mode, subject=subject)
+            rows.update((row["identity"], row) for row in found if (row.get("location") or {}).get("start_line")
+                        and not is_own_declaration(row.get("payload")))
             cut = cut or reason
-            if any(row.get("closure_role") != CANDIDATE for row in rows.values()):
+            if rows:
                 break
-        return list(rows.values()), cut
+        return list(rows.values()), unknown, cut
 
     def _callees(self, packet: "_Packet", subjects: Sequence[str], line: int, cut: str | None) -> None:
-        calls, cut = self._calls("callees", subjects, CALLEE_PAGES, cut)
+        calls, _, cut = self._calls("callees", subjects, CALLEE_PAGES, cut)
         section = _Section("called functions", MAX_CALLEES, "without an accepted definition")
         seen = set()
         for call in sorted(calls, key=lambda row: (abs(int(row["location"]["start_line"]) - line), row["identity"])):
@@ -599,25 +612,23 @@ class AcceptedLookSources:
                            partial=f"the first {MAX_CALLEE_LINES} lines of the function" if truncated else None), None
 
     def _callers(self, packet: "_Packet", subjects: Sequence[str], path: str, cut: str | None) -> None:
-        calls, cut = self._calls("callers", subjects, CALLER_PAGES, cut)
+        calls, unknown, cut = self._calls("callers", subjects, CALLER_PAGES, cut)
         sites: dict[tuple[str, int], Mapping[str, Any]] = {}
         for call in sorted(calls, key=lambda row: row["identity"]):
-            if call.get("closure_role") != CANDIDATE:
-                sites.setdefault((str(call["location"]["path"]), int(call["location"]["start_line"])), call)
+            sites.setdefault((str(call["location"]["path"]), int(call["location"]["start_line"])), call)
         section = _Section("call sites of the enclosing function", MAX_CALLERS, "without readable source")
         for site in sorted(sites, key=lambda site: (site[0] != path, site)):
             if section.full:
                 section.further += 1
             else:
                 packet.take(section, f"{site[0]}:{site[1]}", self._caller_block(sites[site]))
-        candidates = sum(1 for call in calls if call.get("closure_role") == CANDIDATE)
         by_name = sum(1 for call in calls if (call.get("matched_symbol") or {}).get("exact") is False)
         if not sites and cut is None:
-            section.extra.append("none in the accepted code graph")
+            section.extra.append(f"none in the accepted code graph; {GRAPH_MISSES}")
         if by_name:
             section.extra.append(f"{by_name} found by name only and may call another function of that name")
-        if candidates:
-            section.extra.append(f"{candidates} indirect calls with an unknown target may reach it too")
+        if unknown:
+            section.extra.append(f"{unknown} indirect calls with an unknown target may reach it too")
         packet.close(section, cut)
 
     def _caller_block(self, call: Mapping[str, Any]) -> SourceBlock | None:

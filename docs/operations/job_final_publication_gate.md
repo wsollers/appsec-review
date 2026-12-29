@@ -16,6 +16,9 @@ artifacts. Confirmed findings may be publishable, supported findings remain an u
 verification backlog, and unverifiable referenced outcome classes are withheld. The gate does
 not re-adjudicate claims, recompute scores, change shipment decisions or certify runtime proof.
 
+It also writes `review_scope`: what the reports say about the issues that weren't examined further, and about the
+OWASP controls. This is only shown. It changes no decision of the gate.
+
 <!-- generated:begin job=job_final_publication_gate -->
 <!-- generated from: appsec-review.toml, containers/catalog.toml, pipeline/guidance/registry.json, tests/job-test-map.json, src/appsec_review/runtime/registry.py, src/appsec_review/runtime/contracts.py, src/appsec_review/runtime/artifacts.py, src/appsec_review/jobs/artifacts.py, src/appsec_review/guidance/workers.py, src/appsec_review/mcp/schema.py, src/appsec_review/orchestration/topology.py, src/appsec_review/orchestration/dagster/adapter.py by scripts/generate-docs.py; do not edit -->
 ## Declared job contract
@@ -29,9 +32,9 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `acceptance` | `acceptance.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_final_publication_gate/job.py#L283) |
-| `gate` | `gate.classify` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_final_publication_gate/job.py#L276) |
-| `load` | `load.verify_review` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_final_publication_gate/job.py#L151) |
+| `acceptance` | `acceptance.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_final_publication_gate/job.py#L292) |
+| `gate` | `gate.classify` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_final_publication_gate/job.py#L285) |
+| `load` | `load.verify_review` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_final_publication_gate/job.py#L157) |
 
 ### Accepted input declarations
 
@@ -56,6 +59,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 | `job_inference_security_review` | `claim_ledger` | `appsec-review/ledger-event/1` | current_out | required | reject |
 | `job_inference_security_review` | `attack_chains` | `appsec-review/attack-chain-manifest/1` | current_out | optional | gap |
 | `job_inference_security_review` | `scores_and_findings` | `appsec-review/finding-package/2` | current_out | required | reject |
+| `job_inference_security_review` | `issue_gate` | `appsec-review/issue-gate/1` | current_out | optional | gap |
 | `job_inference_security_review` | `review_audit_metadata` | `appsec-review/review-audit-publication/1` | current_out | optional | gap |
 | `job_inference_security_review` | `review_decision_audit` | `appsec-review/review-audit-manifest/1` | current_out | optional | gap |
 | `job_inference_security_review` | `review_decisions` | `appsec-review/review-decision/1` | current_out | required | reject |
@@ -83,12 +87,14 @@ Declarations describe possible work, not successful execution or consumed eviden
 | `job_source_only_judgment` | `source_only_judgment_summary` | `appsec-review/source-only-judgment-summary/1` | current_out | optional | gap |
 | `job_library_reachability` | `library_reachability_summary` | `appsec-review/library-reachability/1` | current_out | optional | gap |
 | `job_library_reachability` | `library_vulnerabilities` | `appsec-review/library-vulnerability/1` | current_out | optional | gap |
+| `job_owasp_control_assessment` | `owasp_documents` | `appsec-review/owasp-workbench-result/1` | current_out | required | reject |
 
 ### Published dataset declarations
 
 | Dataset | Step | Schema | Stage | Indexes | MCP route |
 | --- | --- | --- | --- | --- | --- |
 | `publication_gate_decisions` | `acceptance` | `appsec-review/final-publication-gate/2` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
+| `review_scope` | `acceptance` | `appsec-review/review-scope/1` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
 
 Protected and artifact-only routes expose sanitized metadata, not payload access.
 
@@ -212,144 +218,158 @@ flowchart LR
   producer18 --> input18 --> job
   input18 -. schema .-> input_schema18
   producer19["job_inference_security_review"]
-  input19["review_audit_metadata"]
-  input_schema19["appsec-review/review-audit-publication/1"]
+  input19["issue_gate"]
+  input_schema19["appsec-review/issue-gate/1"]
   producer19 --> input19 --> job
   input19 -. schema .-> input_schema19
   producer20["job_inference_security_review"]
-  input20["review_decision_audit"]
-  input_schema20["appsec-review/review-audit-manifest/1"]
+  input20["review_audit_metadata"]
+  input_schema20["appsec-review/review-audit-publication/1"]
   producer20 --> input20 --> job
   input20 -. schema .-> input_schema20
   producer21["job_inference_security_review"]
-  input21["review_decisions"]
-  input_schema21["appsec-review/review-decision/1"]
+  input21["review_decision_audit"]
+  input_schema21["appsec-review/review-audit-manifest/1"]
   producer21 --> input21 --> job
   input21 -. schema .-> input_schema21
   producer22["job_inference_security_review"]
-  input22["review_verification_coverage"]
-  input_schema22["appsec-review/verification-coverage/1"]
+  input22["review_decisions"]
+  input_schema22["appsec-review/review-decision/1"]
   producer22 --> input22 --> job
   input22 -. schema .-> input_schema22
   producer23["job_inference_security_review"]
-  input23["review_decision_bases"]
-  input_schema23["appsec-review/decision-basis/1"]
+  input23["review_verification_coverage"]
+  input_schema23["appsec-review/verification-coverage/1"]
   producer23 --> input23 --> job
   input23 -. schema .-> input_schema23
   producer24["job_inference_security_review"]
-  input24["review_audit_continuations"]
-  input_schema24["application/x-ndjson"]
+  input24["review_decision_bases"]
+  input_schema24["appsec-review/decision-basis/1"]
   producer24 --> input24 --> job
   input24 -. schema .-> input_schema24
   producer25["job_inference_security_review"]
-  input25["independent_club_verification"]
-  input_schema25["appsec-review/independent-club-verification/1"]
+  input25["review_audit_continuations"]
+  input_schema25["application/x-ndjson"]
   producer25 --> input25 --> job
   input25 -. schema .-> input_schema25
-  producer26["job_independent_review_club"]
-  input26["club_board_and_coverage"]
-  input_schema26["appsec-review/independent-club-board/1"]
+  producer26["job_inference_security_review"]
+  input26["independent_club_verification"]
+  input_schema26["appsec-review/independent-club-verification/1"]
   producer26 --> input26 --> job
   input26 -. schema .-> input_schema26
   producer27["job_independent_review_club"]
-  input27["autonomous_followup_ledger"]
-  input_schema27["appsec-review/independent-club-followup-ledger/1"]
+  input27["club_board_and_coverage"]
+  input_schema27["appsec-review/independent-club-board/1"]
   producer27 --> input27 --> job
   input27 -. schema .-> input_schema27
   producer28["job_independent_review_club"]
-  input28["verifier_handoffs"]
-  input_schema28["appsec-review/independent-club-verifier-handoff/1"]
+  input28["autonomous_followup_ledger"]
+  input_schema28["appsec-review/independent-club-followup-ledger/1"]
   producer28 --> input28 --> job
   input28 -. schema .-> input_schema28
   producer29["job_independent_review_club"]
-  input29["club_accounting_and_metrics"]
-  input_schema29["appsec-review/independent-club-accounting/1"]
+  input29["verifier_handoffs"]
+  input_schema29["appsec-review/independent-club-verifier-handoff/1"]
   producer29 --> input29 --> job
   input29 -. schema .-> input_schema29
-  producer30["job_poc_generation"]
-  input30["poc_generation_summary"]
-  input_schema30["appsec-review/poc-generation-handoff/2"]
+  producer30["job_independent_review_club"]
+  input30["club_accounting_and_metrics"]
+  input_schema30["appsec-review/independent-club-accounting/1"]
   producer30 --> input30 --> job
   input30 -. schema .-> input_schema30
   producer31["job_poc_generation"]
-  input31["poc_writer_cells"]
-  input_schema31["appsec-review/poc-writer-receipt/1"]
+  input31["poc_generation_summary"]
+  input_schema31["appsec-review/poc-generation-handoff/2"]
   producer31 --> input31 --> job
   input31 -. schema .-> input_schema31
   producer32["job_poc_generation"]
-  input32["poc_reproducers"]
-  input_schema32["appsec-review/poc-provenance/2"]
+  input32["poc_writer_cells"]
+  input_schema32["appsec-review/poc-writer-receipt/1"]
   producer32 --> input32 --> job
   input32 -. schema .-> input_schema32
-  producer33["job_language_build"]
-  input33["language_build_receipts"]
-  input_schema33["appsec-review/language-build-handoff/2"]
+  producer33["job_poc_generation"]
+  input33["poc_reproducers"]
+  input_schema33["appsec-review/poc-provenance/2"]
   producer33 --> input33 --> job
   input33 -. schema .-> input_schema33
-  producer34["job_remediation_planning"]
-  input34["remediation_planning_summary"]
-  input_schema34["appsec-review/remediation-planning/1"]
+  producer34["job_language_build"]
+  input34["language_build_receipts"]
+  input_schema34["appsec-review/language-build-handoff/2"]
   producer34 --> input34 --> job
   input34 -. schema .-> input_schema34
   producer35["job_remediation_planning"]
-  input35["remediation_proposals"]
-  input_schema35["appsec-review/remediation-plan/1"]
+  input35["remediation_planning_summary"]
+  input_schema35["appsec-review/remediation-planning/1"]
   producer35 --> input35 --> job
   input35 -. schema .-> input_schema35
-  producer36["job_remediation_validation"]
-  input36["remediation_validation_summary"]
-  input_schema36["appsec-review/remediation-validations/1"]
+  producer36["job_remediation_planning"]
+  input36["remediation_proposals"]
+  input_schema36["appsec-review/remediation-plan/1"]
   producer36 --> input36 --> job
   input36 -. schema .-> input_schema36
   producer37["job_remediation_validation"]
-  input37["remediation_validation_receipts"]
-  input_schema37["appsec-review/remediation-validation/1"]
+  input37["remediation_validation_summary"]
+  input_schema37["appsec-review/remediation-validations/1"]
   producer37 --> input37 --> job
   input37 -. schema .-> input_schema37
-  producer38["job_dossier_publication"]
-  input38["dossier_publications"]
-  input_schema38["appsec-review/dossier-publication/1"]
+  producer38["job_remediation_validation"]
+  input38["remediation_validation_receipts"]
+  input_schema38["appsec-review/remediation-validation/1"]
   producer38 --> input38 --> job
   input38 -. schema .-> input_schema38
-  producer39["job_lean_formalization"]
-  input39["lean_formalization_summary"]
-  input_schema39["appsec-review/lean-formalization-summary/1"]
+  producer39["job_dossier_publication"]
+  input39["dossier_publications"]
+  input_schema39["appsec-review/dossier-publication/1"]
   producer39 --> input39 --> job
   input39 -. schema .-> input_schema39
-  producer40["job_lean_finding_verification"]
-  input40["lean_finding_verification_summary"]
-  input_schema40["appsec-review/lean-finding-verification-summary/1"]
+  producer40["job_lean_formalization"]
+  input40["lean_formalization_summary"]
+  input_schema40["appsec-review/lean-formalization-summary/1"]
   producer40 --> input40 --> job
   input40 -. schema .-> input_schema40
   producer41["job_lean_finding_verification"]
-  input41["lean_finding_results"]
-  input_schema41["appsec-review/lean-finding-result/1"]
+  input41["lean_finding_verification_summary"]
+  input_schema41["appsec-review/lean-finding-verification-summary/1"]
   producer41 --> input41 --> job
   input41 -. schema .-> input_schema41
   producer42["job_lean_finding_verification"]
-  input42["lean_finding_witnesses"]
-  input_schema42["appsec-review/lean-counterexample-witness/1"]
+  input42["lean_finding_results"]
+  input_schema42["appsec-review/lean-finding-result/1"]
   producer42 --> input42 --> job
   input42 -. schema .-> input_schema42
-  producer43["job_source_only_judgment"]
-  input43["source_only_judgment_summary"]
-  input_schema43["appsec-review/source-only-judgment-summary/1"]
+  producer43["job_lean_finding_verification"]
+  input43["lean_finding_witnesses"]
+  input_schema43["appsec-review/lean-counterexample-witness/1"]
   producer43 --> input43 --> job
   input43 -. schema .-> input_schema43
-  producer44["job_library_reachability"]
-  input44["library_reachability_summary"]
-  input_schema44["appsec-review/library-reachability/1"]
+  producer44["job_source_only_judgment"]
+  input44["source_only_judgment_summary"]
+  input_schema44["appsec-review/source-only-judgment-summary/1"]
   producer44 --> input44 --> job
   input44 -. schema .-> input_schema44
   producer45["job_library_reachability"]
-  input45["library_vulnerabilities"]
-  input_schema45["appsec-review/library-vulnerability/1"]
+  input45["library_reachability_summary"]
+  input_schema45["appsec-review/library-reachability/1"]
   producer45 --> input45 --> job
   input45 -. schema .-> input_schema45
+  producer46["job_library_reachability"]
+  input46["library_vulnerabilities"]
+  input_schema46["appsec-review/library-vulnerability/1"]
+  producer46 --> input46 --> job
+  input46 -. schema .-> input_schema46
+  producer47["job_owasp_control_assessment"]
+  input47["owasp_documents"]
+  input_schema47["appsec-review/owasp-workbench-result/1"]
+  producer47 --> input47 --> job
+  input47 -. schema .-> input_schema47
   output0["publication_gate_decisions"]
   output_schema0["appsec-review/final-publication-gate/2"]
   job --> output0
   output0 -. schema .-> output_schema0
+  output1["review_scope"]
+  output_schema1["appsec-review/review-scope/1"]
+  job --> output1
+  output1 -. schema .-> output_schema1
 ```
 
 <!-- generated:end -->
@@ -365,8 +385,8 @@ See the [handler](../../src/appsec_review/jobs/job_final_publication_gate/job.py
 1. In `load.verify_review`, resolve `job_inference_security_review` outputs via `Job.consumes`
    (`ctx.inputs(...)` / `ctx.read_json_inputs(...)`) from
    `jobs/job_inference_security_review/*/current/out/` and reverify the review from bound bytes,
-   including ledger, projection, packages, scores, evidence and coverage; enforce the package
-   bound. Retain each verified package-manifest unit context as a run-relative path/hash binding,
+   including ledger, projection, packages, scores, evidence and coverage; check every attack chain in
+   full, whatever check the review recorded (`full_chain_check`); enforce the package bound. Retain each verified package-manifest unit context as a run-relative path/hash binding,
    including contexts shared across packages; do not inline its contents. Explicitly verify the
    decision audit and its declared original scanner/control sources, retaining all certified pins.
    A review from before the audit existed is `legacy_unrecorded`; a present wrong schema/authority
@@ -378,11 +398,15 @@ See the [handler](../../src/appsec_review/jobs/job_final_publication_gate/job.py
    `job_remediation_validation`) from `jobs/<upstream>/*/current/out/` and their exact
    review/finding identities. Reject missing enabled producer artifacts under `Job.consumes` and
    reject corrupt, mismatched or unbound attachments. Disabled producers are not silently
-   discovered as evidence. Bind the results of
+   discovered as evidence. PoC candidates and planned findings must be the ones in the
+   [filtered issue stream](../architecture/filtered-issue-stream.md). Bind the results of
    [`job_lean_finding_verification`](job_lean_finding_verification.md) and
    [`job_source_only_judgment`](job_source_only_judgment.md) as well, so the reports can show them. No
    gate decision reads their verdicts.
-4. Write the verified snapshot inside `jobs/job_final_publication_gate/default/attempt_<NNNN>/`
+4. Build `review-scope.json` from the review's `issue_gate`, its vetted issues and the results of
+   [`job_owasp_control_assessment`](job_owasp_control_assessment.md), publish it as `review_scope` and bind it
+   ([what it contains](../architecture/filtered-issue-stream.md#what-the-reports-show)).
+5. Write the verified snapshot inside `jobs/job_final_publication_gate/default/attempt_<NNNN>/`
    with capabilities, attachments, every binding and only a sanitized audit availability/population
    summary. Add the frozen-configuration binding idempotently; conflicting hashes fail rather than
    being overwritten.
@@ -421,6 +445,8 @@ flowchart LR
   contexts["Package-manifest unit contexts / exact byte pins"] --> load
   audit["decision_audit + declared original source pins"] --> load
   artifacts["jobs/job_dossier_publication/*/current/out/dossier_publications/"] --> load
+  scope["issue_gate + owasp_documents"] --> load
+  load -. "display only" .-> view["out/review_scope/review-scope.json"]
   load --> classify["gate.classify"]
   classify --> buckets["publishable / verification_backlog / withheld"]
   buckets --> accept["acceptance.publish_handoff -> out/publication_gate_decisions/"]

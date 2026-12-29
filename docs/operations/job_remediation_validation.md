@@ -37,9 +37,9 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `acceptance` | `acceptance.publish_handoff` | 1 | `lifecycle` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_remediation_validation/job.py#L803) |
-| `assess` | `assess.validate` | 1 | `inference_teams` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_remediation_validation/job.py#L667) |
-| `load` | `load.verify_inputs` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_remediation_validation/job.py#L251) |
+| `acceptance` | `acceptance.publish_handoff` | 1 | `lifecycle` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_remediation_validation/job.py#L837) |
+| `assess` | `assess.validate` | 1 | `inference_teams` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_remediation_validation/job.py#L701) |
+| `load` | `load.verify_inputs` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_remediation_validation/job.py#L255) |
 
 ### Accepted input declarations
 
@@ -52,6 +52,8 @@ Declarations describe possible work, not successful execution or consumed eviden
 | `job_inference_security_review` | `claim_ledger` | `appsec-review/ledger-event/1` | current_out | required | reject |
 | `job_inference_security_review` | `attack_chains` | `appsec-review/attack-chain-manifest/1` | current_out | optional | gap |
 | `job_inference_security_review` | `scores_and_findings` | `appsec-review/finding-package/2` | current_out | required | reject |
+| `job_inference_security_review` | `independent_club_verification` | `appsec-review/independent-club-verification/1` | current_out | optional | gap |
+| `job_inference_security_review` | `issue_gate` | `appsec-review/issue-gate/1` | current_out | optional | gap |
 | `job_language_build` | `topology_refinement_inputs` | `appsec-review/build-topology-refinement/1` | current_out | required | reject |
 | `job_language_build` | `build_actions` | `appsec-review/retrieval-index/2` | current_out | required | reject |
 | `job_language_build` | `jvm_build_actions` | `appsec-review/retrieval-index/2` | current_out | optional | gap |
@@ -138,51 +140,61 @@ flowchart LR
   input_schema6["appsec-review/finding-package/2"]
   producer6 --> input6 --> job
   input6 -. schema .-> input_schema6
-  producer7["job_language_build"]
-  input7["topology_refinement_inputs"]
-  input_schema7["appsec-review/build-topology-refinement/1"]
+  producer7["job_inference_security_review"]
+  input7["independent_club_verification"]
+  input_schema7["appsec-review/independent-club-verification/1"]
   producer7 --> input7 --> job
   input7 -. schema .-> input_schema7
-  producer8["job_language_build"]
-  input8["build_actions"]
-  input_schema8["appsec-review/retrieval-index/2"]
+  producer8["job_inference_security_review"]
+  input8["issue_gate"]
+  input_schema8["appsec-review/issue-gate/1"]
   producer8 --> input8 --> job
   input8 -. schema .-> input_schema8
   producer9["job_language_build"]
-  input9["jvm_build_actions"]
-  input_schema9["appsec-review/retrieval-index/2"]
+  input9["topology_refinement_inputs"]
+  input_schema9["appsec-review/build-topology-refinement/1"]
   producer9 --> input9 --> job
   input9 -. schema .-> input_schema9
   producer10["job_language_build"]
-  input10["language_build_receipts"]
-  input_schema10["appsec-review/language-build-handoff/2"]
+  input10["build_actions"]
+  input_schema10["appsec-review/retrieval-index/2"]
   producer10 --> input10 --> job
   input10 -. schema .-> input_schema10
   producer11["job_language_build"]
-  input11["build_workspaces"]
-  input_schema11["application/octet-stream"]
+  input11["jvm_build_actions"]
+  input_schema11["appsec-review/retrieval-index/2"]
   producer11 --> input11 --> job
   input11 -. schema .-> input_schema11
-  producer12["job_poc_generation"]
-  input12["poc_generation_summary"]
-  input_schema12["appsec-review/poc-generation-handoff/2"]
+  producer12["job_language_build"]
+  input12["language_build_receipts"]
+  input_schema12["appsec-review/language-build-handoff/2"]
   producer12 --> input12 --> job
   input12 -. schema .-> input_schema12
-  producer13["job_poc_generation"]
-  input13["poc_reproducers"]
-  input_schema13["appsec-review/poc-provenance/2"]
+  producer13["job_language_build"]
+  input13["build_workspaces"]
+  input_schema13["application/octet-stream"]
   producer13 --> input13 --> job
   input13 -. schema .-> input_schema13
-  producer14["job_remediation_planning"]
-  input14["remediation_planning_summary"]
-  input_schema14["appsec-review/remediation-planning/1"]
+  producer14["job_poc_generation"]
+  input14["poc_generation_summary"]
+  input_schema14["appsec-review/poc-generation-handoff/2"]
   producer14 --> input14 --> job
   input14 -. schema .-> input_schema14
-  producer15["job_remediation_planning"]
-  input15["remediation_proposals"]
-  input_schema15["appsec-review/remediation-plan/1"]
+  producer15["job_poc_generation"]
+  input15["poc_reproducers"]
+  input_schema15["appsec-review/poc-provenance/2"]
   producer15 --> input15 --> job
   input15 -. schema .-> input_schema15
+  producer16["job_remediation_planning"]
+  input16["remediation_planning_summary"]
+  input_schema16["appsec-review/remediation-planning/1"]
+  producer16 --> input16 --> job
+  input16 -. schema .-> input_schema16
+  producer17["job_remediation_planning"]
+  input17["remediation_proposals"]
+  input_schema17["appsec-review/remediation-plan/1"]
+  producer17 --> input17 --> job
+  input17 -. schema .-> input_schema17
   output0["remediation_validation_receipts"]
   output_schema0["appsec-review/remediation-validation/1"]
   job --> output0
@@ -208,7 +220,8 @@ See the [handler](../../src/appsec_review/jobs/job_remediation_validation/job.py
    `SCORES_AND_FINDINGS` from `job_inference_security_review`, and optional `BUILD_WORKSPACES`
    `kind="dir"` clumps from `job_language_build`) via `ctx.inputs(...)`,
    `ctx.read_json_inputs(...)`, and `ctx.dir_inputs(...)` under `jobs/<upstream>/*/current/out/<artifact>/`,
-   verifying exact confirmed-finding partition and planning-to-review identity.
+   verifying planning-to-review identity and that planning worked on exactly the findings in the
+   [filtered issue stream](../architecture/filtered-issue-stream.md).
 2. Record bounded candidate/proposal counts and write an immutable `inputs.json` snapshot.
    Missing required upstream `Artifact`s or incompatible schemas fail the attempt.
 

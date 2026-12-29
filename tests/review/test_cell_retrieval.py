@@ -20,12 +20,12 @@ GUARD = "asr:guard_fact:" + "5" * 64
 OBSERVATION = "asr:tool_observation:" + "6" * 64
 
 
-def capability() -> CellCapability:
+def capability(*more_tools: str) -> CellCapability:
     return CellCapability.issue(
         run_id="2026-10-12-0001", manifest_sha256="1" * 64, package_id="p", package_sha256="2" * 64,
         role="red_team_analyst", round=0, tools=("find", "expand", "query_observations", "query_codeql",
-                                                 "query_code_graph", "search"),
-        indexes=("source", "observations", "graph", "precomputed"), entities=(SYMBOL, CALL, SINK, GUARD, OBSERVATION),
+                                                 "query_code_graph", "search", *more_tools),
+        indexes=("source", "observations", "graph", "precomputed", *(("analysis",) if more_tools else ())), entities=(SYMBOL, CALL, SINK, GUARD, OBSERVATION),
         max_queries=8, max_turns=4, page_size=10, max_depth=3, max_result_bytes=16384)
 
 
@@ -52,7 +52,7 @@ def test_a_locator_is_resolved_only_inside_the_package_scope() -> None:
     cases = {
         "entity_out_of_scope": {"locator": {"path": "src/b.c", "line": 1}},
         "path_like_value": {"locator": {"path": "../etc/passwd", "line": 1}},
-        "invalid_locator": {"locator": {"path": "src/a.c"}},
+        "invalid_locator": {"locator": {"path": "src/a.c", "line": 0}},
     }
     for code, parameters in cases.items():
         decision = authorize({"tool": "find", "parameters": parameters}, locator_paths=paths)
@@ -60,6 +60,20 @@ def test_a_locator_is_resolved_only_inside_the_package_scope() -> None:
     assert authorize({"tool": "search", "parameters": {"query": "x", "locator": {"path": "src/a.c", "line": 1}}},
                      locator_paths=paths).code == "schema_violation"
     assert authorize({"tool": "find", "parameters": {"locator": {"path": "src/a.c", "line": 1}}}).code == "entity_out_of_scope"
+
+
+def test_a_locator_without_a_line_names_the_whole_file() -> None:
+    whole = {"locator": {"path": "src/a.c"}}
+    for tool in ("find", "query_observations", "query_codeql"):
+        ok = authorize({"tool": tool, "parameters": whole}, locator_paths={"src/a.c"})
+        assert isinstance(ok, Authorized) and ok.line is None and ok.parameters["path"] == "src/a.c"
+        assert not {"start_line", "end_line", "line"} & set(ok.parameters)
+        assert authorize({"tool": tool, "parameters": whole}).code == "entity_out_of_scope"
+    for tool in ("query_cfg_function", "query_guard_dominators", "query_cpg_slice"):
+        decision = capability(tool).authorize({"tool": tool, "parameters": whole}, locator_paths={"src/a.c"})
+        assert isinstance(decision, AuthorityDenied) and decision.code == "invalid_locator"
+        shape = corrected_shape({"tool": tool, "parameters": whole}, "invalid_locator", (tool,))
+        assert set(shape["parameters"]["locator"]) == {"path", "line"} and "note" not in shape
 
 
 def test_expand_takes_exactly_one_of_label_ref_or_files() -> None:
@@ -75,7 +89,8 @@ def test_expand_takes_exactly_one_of_label_ref_or_files() -> None:
 
 def test_corrected_shapes_name_a_well_formed_request() -> None:
     assert corrected_shape({"tool": "find", "parameters": {"path": "src/a.c"}}, "forbidden_parameter", ("find",)) == {
-        "tool": "find", "parameters": {"locator": {"path": "src/a.c", "line": "<line number>"}}}
+        "tool": "find", "parameters": {"locator": {"path": "src/a.c", "line": "<line number>"}},
+        "note": "leave out line for the whole file"}
     assert corrected_shape({"tool": "shell"}, "unknown_tool", ("find", "expand"))["use_one_of"] == ["expand", "find"]
     shape = corrected_shape({"tool": "query_code_graph", "parameters": {"mode": "guards", "subject": CALL}},
                             "schema_violation", ("query_code_graph",))

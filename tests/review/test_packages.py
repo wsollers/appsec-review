@@ -12,7 +12,7 @@ import pytest
 from appsec_review.review.lead_families import FAMILIES, Lead, collect_leads
 from appsec_review.review.models import IntegrityError
 from appsec_review.review.packages import (
-    PackageSettings, assemble_packages, audit_membership, publish_packages, verify_package_manifest,
+    PackageSettings, assemble_packages, audit_membership, largest_part, publish_packages, verify_package_manifest,
 )
 from appsec_review.review.scope import accept_manifest
 from tests.fixtures.inference_review.builder import build_accepted_index_set
@@ -213,13 +213,15 @@ def test_manifest_lists_every_package_hash_input_gap_and_count(tmp_path: Path, f
         publish_packages(assembly, out)
 
 
-def test_partitioned_hunt_menus_cover_every_lead_exactly_once(fixture) -> None:
+def test_a_unit_has_one_hunt_package_per_share_of_its_source_with_every_lead_on_it(fixture) -> None:
     scope = accept_manifest(fixture.run_root)
-    assembly = assemble_packages(scope, PackageSettings(hunt_menu_partition_size=2))
+    assembly = assemble_packages(scope, PackageSettings(max_view_source_lines=5))
     native = [item.document() for item in assembly.packages
               if item.kind == "hunt" and item.unit_key == "unit:component:0002:-:native-main:r0000"]
     native.sort(key=lambda item: item["partition"]["number"])
-    assert [item["partition"] for item in native] == [{"number": number, "count": 3} for number in range(3)]
+    assert [item["partition"] for item in native] == [{"number": number, "count": 2} for number in range(2)]
+    assert [[window["path"] for window in item["scope"]["source_windows"]] for item in native] == [
+        ["native/src/parse.c"], ["native/src/io.c"]]
     keys = [item["scope"]["partition_key"] for item in native]
     assert [item["truncation"]["next_partition"] for item in native] == [*keys[1:], None]
     listed = [lead["observation_id"] for item in native for lead in item["lead_menu"]]
@@ -227,15 +229,19 @@ def test_partitioned_hunt_menus_cover_every_lead_exactly_once(fixture) -> None:
                                              "codeql_high")}
     assert sorted(listed) == sorted(expected) and len(listed) == len(set(listed))
     assert all(item["truncation"]["omitted_leads"] == 0 for item in native)
-    severities = [lead["reported_severity"] for item in native for lead in item["lead_menu"]]
-    assert severities[0] == "critical" and severities[-1] == "unknown"
+    paths = {lead.observation_id: lead.path for lead in collect_leads(scope).leads}
+    for item in native:
+        assert {paths[lead["observation_id"]] for lead in item["lead_menu"]} == {
+            window["path"] for window in item["scope"]["source_windows"]}
 
 
 def test_context_and_byte_bounds_create_truncation_gaps_or_split_partitions(scope, assembly) -> None:
     capped = assemble_packages(scope, PackageSettings(max_context_entries=1))
-    truncated = [item.resolved() for item in capped.packages if item.document()["truncation"]["omitted_context"]]
+    truncated = [item for item in capped.packages if item.document()["truncation"]["omitted_context"]]
     assert truncated
-    for document in truncated:
+    for package in truncated:
+        # A lead package's body embeds the capped entries, a hunt package only references its unit's.
+        document = package.resolved() if package.kind == "hunt" else package.document()
         # Neighborhood rows are bounded by the code-graph settings, not by ``max_context_entries``.
         neighborhood = document["neighborhood"]
         refs = {row["ref"] for name in ("sinks", "ranges", "guards", "callers", "callees", "flows", "entries",
@@ -250,10 +256,49 @@ def test_context_and_byte_bounds_create_truncation_gaps_or_split_partitions(scop
     largest = max(len(item.body) for item in assembly.packages if item.kind == "hunt")
     split = assemble_packages(scope, PackageSettings(max_package_bytes=largest - 1))
     assert all(len(item.body) < largest for item in split.packages)
-    assert split.manifest["counts"]["packages"]["hunt"] > 4
+    assert split.manifest["counts"]["packages"]["hunt"] == assembly.manifest["counts"]["packages"]["hunt"]
+    assert any(gap["scope"].endswith("#00000") and "omitted_rows.jsonl" in gap["reason"]
+               for gap in split.manifest["gaps"])
     assert split.manifest["audit"]["lane_b"]["status"] == "passed"
-    with pytest.raises(IntegrityError, match="cannot be partitioned"):
-        assemble_packages(scope, PackageSettings(max_package_bytes=600))
+
+
+def test_a_lead_whose_package_cannot_be_cut_to_the_limit_gets_it_at_its_size_with_a_mark(fixture, scope) -> None:
+    collection, cluster = collect_leads(scope), {fixture.ids[key] for key in CLUSTER}
+    tiny = assemble_packages(scope, PackageSettings(max_package_bytes=600), collection=replace(
+        collection, leads=tuple(lead for lead in collection.leads if lead.observation_id in cluster)))
+    assert tiny.manifest["audit"]["lane_a"]["status"] == tiny.manifest["audit"]["lane_b"]["status"] == "passed"
+    for kind, producer in (("finding_lead", "package_size"), ("hunt", "lane_b_hunt")):
+        packages = [item for item in tiny.packages if item.kind == kind]
+        named = [lead for item in packages for lead in item.lead_ids]
+        if kind == "finding_lead":
+            assert sorted(named) == sorted(cluster) and all(len(item.lead_ids) == 1 for item in packages)
+        else:                                             # one hint beside the source, the others on the list
+            [lead] = named
+            [item] = [item for item in packages if item.lead_ids]
+            assert item.document()["truncation"]["omitted_leads"] == len(cluster) - 1
+            assert {row["observation_id"] for row in item.resolved()["lead_listing"]} == cluster
+        for item in packages:
+            document = item.document()
+            jsonschema.validate(document, SCHEMA)
+            [mark] = [gap for gap in document["coverage_gaps"] if "above max_package_bytes (600)" in gap["reason"]]
+            assert (mark["producer"], mark["scope"], mark["state"]) == (producer, item.partition_key, "partial")
+            assert mark in tiny.manifest["gaps"]
+            part, size = largest_part(item.body)
+            assert part.split(".")[0].split("[")[0] in document and 0 < size < len(item.body)
+
+
+def test_only_the_lead_that_is_too_big_stays_above_the_limit(fixture, scope) -> None:
+    collection = collect_leads(scope)
+    big = fixture.ids["sast_critical"]
+    leads = tuple(replace(lead, message="m" * 20_000) if lead.observation_id == big else lead for lead in collection.leads)
+    built = assemble_packages(scope, PackageSettings(max_package_bytes=16_000),
+                              collection=replace(collection, leads=leads))
+    above = [item for item in built.packages if len(item.body) > 16_000]
+    assert {item.lane for item in above} == {"lead", "hunt"} and all(item.lead_ids == (big,) for item in above)
+    for item in above:
+        assert largest_part(item.body) == ("lead_menu[0].message", 20_002)
+        [mark] = [gap for gap in item.document()["coverage_gaps"] if "above max_package_bytes" in gap["reason"]]
+        assert mark["reason"].endswith("Largest part: lead_menu[0].message, 20002 bytes")
 
 
 def test_missing_scanner_correlation_recomputes_duplicates_and_marks_suppression_unknown(tmp_path: Path) -> None:
@@ -469,6 +514,11 @@ def test_check_admitted_names_the_leads_that_are_checked_before_their_review(lea
     ("unchecked", ["assessed_severity", "first_check_unchecked"], "review_pending"),
     ("does_not_look_real", [], "first_check_does_not_look_real"),
     ("true_but_harmless_not_admitted", [], "first_check_true_but_harmless"),
+    ("not_scored", [], "first_check_not_scored"),
+    ("no_route_found", [], "first_check_no_route_found"),
+    ("missing_fact", [], "first_check_missing_fact"),
+    ("file_not_built", [], "first_check_file_not_built"),
+    ("file_not_parsed", [], "first_check_file_not_parsed"),
 ])
 def test_the_first_check_decides_about_a_lead_that_only_its_assessed_severity_admits(
     fixture, scope, state, reasons, residual,
@@ -628,7 +678,7 @@ def test_a_constant_banned_function_call_is_not_admitted_while_an_attacker_reach
 
 # -- DEFECT-03 (run 2026-11-27-0001): hunt partition bounded_analysis gaps & single-lead byte resilience ----------
 
-def test_hunt_partitions_scope_per_lead_bounded_analysis_gaps_while_manifest_retains_unit_union(
+def test_a_hunt_package_holds_the_analysis_gaps_of_the_leads_it_shows_and_lists_the_other_leads(
     scope, fixture, tmp_path: Path,
 ) -> None:
     """Run 2026-11-27-0001: a hunted C/C++ unit with 235+ leads generated 249 per-lead bounded_analysis gaps
@@ -669,52 +719,46 @@ def test_hunt_partitions_scope_per_lead_bounded_analysis_gaps_while_manifest_ret
         "premise: unit-wide bounded_analysis gaps alone exceed max_package_bytes=65,536"
     )
 
-    settings = PackageSettings(hunt_menu_partition_size=25, max_package_bytes=65_536)
-    built = assemble_packages(scope, settings, collection=collection)
+    built = assemble_packages(scope, PackageSettings(max_package_bytes=65_536), collection=collection)
     assert built.manifest["audit"]["lane_a"]["status"] == "passed"
     assert built.manifest["audit"]["lane_b"]["status"] == "passed"
 
-    hunts = sorted(
-        (pkg for pkg in built.packages if pkg.kind == "hunt" and pkg.unit_key == native_unit),
-        key=lambda pkg: pkg.document()["partition"]["number"],
-    )
-    assert [len(pkg.lead_ids) for pkg in hunts] == [25] * 9 + [20]
+    [hunt] = [pkg for pkg in built.packages if pkg.kind == "hunt" and pkg.unit_key == native_unit]
     assert all(len(pkg.body) <= 65_536 for pkg in built.packages)
+    listing = {row["observation_id"] for row in hunt.resolved()["lead_listing"]}
+    assert len(listing) == 245 and set(hunt.lead_ids) <= listing
+    # More than the 25 of the former fixed size fit beside the source; one more would not.
+    assert 25 < len(hunt.lead_ids) < 245 and 65_536 - len(hunt.body) < 3_000
+    assert hunt.document()["truncation"]["omitted_leads"] == 245 - len(hunt.lead_ids)
+    [menu_gap] = [gap for gap in hunt.document()["coverage_gaps"] if "tool_observation" in gap["reason"]]
+    assert menu_gap["reason"].startswith(f"{len(hunt.lead_ids)} of 245 leads") and menu_gap in built.manifest["gaps"]
 
-    hunted_leads = [lead for lead in collection.leads if lead.observation_id in {lid for p in hunts for lid in p.lead_ids}]
-    _, expected_unit_ba_gaps = ba.for_leads(hunted_leads)
+    _, expected_unit_ba_gaps = ba.for_leads([lead for lead in collection.leads if lead.observation_id in listing])
     expected_unit_ba_ids = {gap.gap_id for gap in expected_unit_ba_gaps}
     assert len(expected_unit_ba_ids) == 245
 
-    partition_ba_union: set[str] = set()
-    for pkg in hunts:
-        doc = pkg.document()
-        jsonschema.validate(doc, SCHEMA)
-        part_ba = [gap for gap in doc["coverage_gaps"] if gap["producer"] == "bounded_analysis"]
-        assert {gap["scope"] for gap in part_ba} == set(pkg.lead_ids)
-        partition_ba_union.update(gap["gap_id"] for gap in part_ba)
-
-    assert partition_ba_union == expected_unit_ba_ids
+    jsonschema.validate(hunt.document(), SCHEMA)
+    shown_ba = [gap for gap in hunt.document()["coverage_gaps"] if gap["producer"] == "bounded_analysis"]
+    assert {gap["scope"] for gap in shown_ba} == set(hunt.lead_ids)
+    assert expected_unit_ba_ids <= {gap["gap_id"] for gap in hunt.resolved()["coverage_gaps"]}
     manifest_ba_ids = {gap["gap_id"] for gap in built.manifest["gaps"] if gap["producer"] == "bounded_analysis"}
     assert expected_unit_ba_ids <= manifest_ba_ids
 
     out = tmp_path / "assembly"
     manifest_path = publish_packages(built, out)
     verify_package_manifest(manifest_path)
-    assert resolve_package_document(out / "packages" / f"{hunts[0].package_id}.json") == hunts[0].resolved()
+    assert resolve_package_document(out / "packages" / f"{hunt.package_id}.json") == hunt.resolved()
 
 
-def test_single_lead_hunt_partition_trims_oversized_campaign_area_within_byte_cap(scope, fixture) -> None:
-    """When a 1-lead hunt partition still exceeds max_package_bytes because of unit-wide routing metadata
-    (neighborhood / campaign_area), _Assembler.hunts trims partition-local copies deterministically and records
-    explicit truncation gaps in both partition coverage_gaps and manifest['gaps']."""
+def test_a_hunt_package_drops_routing_rows_before_leads_and_only_as_many_as_needed(scope, fixture) -> None:
+    """Unit-wide routing rows (neighborhood / campaign_area) go first, with a truncation gap in the package and in
+    manifest['gaps']; every lead stays with the source it points at."""
     from appsec_review.review import hunt_plan
     from appsec_review.review.hunt_plan import ARTIFACT_SCHEMA, CAMPAIGN_RULE, HuntSelection
 
     native_unit = "unit:component:0002:-:native-main:r0000"
-    baseline = assemble_packages(scope, PackageSettings(hunt_menu_partition_size=1))
-    max_finding_bytes = max(len(pkg.body) for pkg in baseline.packages if pkg.kind == "finding_lead")
-    max_plain_1lead_hunt = max(len(pkg.body) for pkg in baseline.packages if pkg.kind == "hunt")
+    baseline = assemble_packages(scope)
+    largest_plain = max(len(pkg.body) for pkg in baseline.packages)
 
     plan_doc = {
         "schema": ARTIFACT_SCHEMA,
@@ -755,30 +799,30 @@ def test_single_lead_hunt_partition_trims_oversized_campaign_area_within_byte_ca
         },
     }
     selection = HuntSelection(plan_doc)
-    untrimmed = assemble_packages(scope, PackageSettings(hunt_menu_partition_size=25), hunt_selection=selection)
+    untrimmed = assemble_packages(scope, hunt_selection=selection)
     untrimmed_hunt_bytes = max(
         len(pkg.body) for pkg in untrimmed.packages if pkg.kind == "hunt" and pkg.unit_key == native_unit
     )
-    cap = max(max_finding_bytes, max_plain_1lead_hunt) + 1_500
-    assert cap < untrimmed_hunt_bytes, "premise: untrimmed campaign_area pushes 1-lead partitions over cap"
+    cap = largest_plain + 1_500
+    assert cap < untrimmed_hunt_bytes, "premise: the campaign_area pushes the package over the cap"
 
-    trimmed = assemble_packages(
-        scope,
-        PackageSettings(hunt_menu_partition_size=25, max_package_bytes=cap),
-        hunt_selection=selection,
-    )
+    trimmed = assemble_packages(scope, PackageSettings(max_package_bytes=cap), hunt_selection=selection)
     assert trimmed.manifest["audit"]["lane_a"]["status"] == "passed"
     assert trimmed.manifest["audit"]["lane_b"]["status"] == "passed"
     assert all(len(pkg.body) <= cap for pkg in trimmed.packages)
 
-    native_hunts = [pkg for pkg in trimmed.packages if pkg.kind == "hunt" and pkg.unit_key == native_unit]
-    assert len(native_hunts) == 5
-    manifest_campaign_gaps = [g for g in trimmed.manifest["gaps"] if g["producer"] == "hunting_campaign"]
-    assert len(manifest_campaign_gaps) == len(native_hunts)
-    for pkg in native_hunts:
-        doc = pkg.document()
-        jsonschema.validate(doc, SCHEMA)
-        assert doc["campaign_area"]["rule"] == CAMPAIGN_RULE
-        part_campaign_gaps = [g for g in doc["coverage_gaps"] if g["producer"] == "hunting_campaign"]
-        assert len(part_campaign_gaps) == 1 and part_campaign_gaps[0]["state"] == "truncated"
-        assert part_campaign_gaps[0]["scope"] == pkg.partition_key
+    planned = plan_doc["plan"]["areas"][0]
+    room = untrimmed_hunt_bytes - 5_000
+    for limit, assembly in ((cap, trimmed), (room, assemble_packages(
+            scope, PackageSettings(max_package_bytes=room), hunt_selection=selection))):
+        [hunt] = [pkg for pkg in assembly.packages if pkg.kind == "hunt" and pkg.unit_key == native_unit]
+        document = hunt.document()
+        jsonschema.validate(document, SCHEMA)
+        assert len(hunt.lead_ids) == 5 and document["truncation"]["omitted_leads"] == 0
+        assert limit - 1_000 < len(hunt.body) <= limit
+        area = document["campaign_area"]
+        assert area["rule"] == CAMPAIGN_RULE
+        dropped = sum(len(planned[name]) - len(area[name]) for name in ("functions", "entry_points"))
+        [gap] = [gap for gap in document["coverage_gaps"] if gap["producer"] == "hunting_campaign"]
+        assert gap["reason"].split()[0] == str(dropped) and gap["scope"] == hunt.partition_key
+        assert gap["state"] == "truncated" and gap in assembly.manifest["gaps"]

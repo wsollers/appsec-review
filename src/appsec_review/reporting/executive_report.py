@@ -30,6 +30,7 @@ from .executive_candidates import (
 from .executive_posture import SUPPLY_CHAIN_REACHABILITY_REASON, build_attack_chain_cards, build_named_coverage_gaps
 from .html import render_html
 from .model import Box, Bullets, Cell, Document, Field, Fields, Heading, Para, Table
+from .review_scope import issue_box, owasp_box, summary_line
 from .technical_evidence import attack_path, citations, provider_scores, source_location, standards
 from .text import clean, metric_text
 from .tokens import BoxKind, STATUS_TONES
@@ -41,6 +42,7 @@ RENDERER = "appsec-review/executive-report/1"
 TITLE = "Application security review"
 SUBTITLE = "Technical report"
 NOT_CLEAN = "This is a limit of the review, never evidence that the target is clean."
+MAX_PRINTED_GAP_IDS = 10_000
 POLICY_STATEMENT = (
     "Generated proof-of-concept code and regression tests were compiled only and never executed. "
     "Compilation is not runtime proof; a failed or missing PoC does not contradict a finding, "
@@ -457,6 +459,7 @@ def _summary_blocks(
         Para(f"{counts['total']} finding packages: {counts['publishable']} publishable confirmed findings; "
              f"{counts['verification_backlog']} verification backlog; {counts['withheld']} withheld. "
              "Support alone does not establish a finding. Withholding is not a refutation."),
+        *([Para(f"Before vetting: {before}.")] if (before := summary_line(report)) else ()),
         Para(f"Selected outcomes across {accounting.get('claims_total', 'N/A')} recorded claims. "
              f"Insufficient evidence: {states.get('insufficient_evidence', 'N/A')}. "
              f"Explicit negatives (reviewed scope only) — contradicted: {states.get('contradicted', 'N/A')}; "
@@ -470,6 +473,7 @@ def _summary_blocks(
             f"{club.confirmed} confirmed, {club.supported} supported, {club.contradicted} contradicted, "
             f"{club.insufficient_evidence} insufficient evidence "
             f"({club.novel} novel with no primary-lane overlap; {club.overlapping} overlapping with primary lanes)."
+            + (f" {club.not_vetted_text}" if club.not_vetted else "")
         ))
     scope_items.append(
         _table(
@@ -572,6 +576,7 @@ def _attachment_blocks(report: Mapping[str, Any]) -> list[Any]:
             _fields((
                 ("SAST-blind isolation", "yes" if club.sast_blind else "unknown"),
                 ("Propositions evaluated", str(club.evaluated)),
+                *((("Not vetted", str(club.not_vetted)),) if club.not_vetted else ()),
                 (
                     "Adjudicated outcomes",
                     f"{club.confirmed} confirmed, {club.supported} supported, "
@@ -672,7 +677,10 @@ def _coverage_blocks(report: Mapping[str, Any], dossiers: Sequence[BoundDossier]
         if row["limitation_id"] == "compile_only_nonexecution" else row["statement"]))
               for row in report["limitations"]
               if row["kind"] == "notice"]
-    items.append(Para("Recorded gap identifiers: " + (", ".join(report.get("gap_ids") or ()) or "none")))
+    gap_ids = list(report.get("gap_ids") or ())
+    items.append(Para("Recorded gap identifiers: " + (", ".join(gap_ids[:MAX_PRINTED_GAP_IDS]) or "none") + (
+        f" (the first {MAX_PRINTED_GAP_IDS} of {len(gap_ids)}; all of them are in final-report.json)"
+        if len(gap_ids) > MAX_PRINTED_GAP_IDS else "")))
     items.append(Para(f"{sum(row.document is not None for row in dossiers)} of {len(dossiers)} "
                       "gate-certified dossier documents verified against the gate's hashes and were read."))
     items += [Para(row.gap) for row in dossiers if row.gap]
@@ -710,7 +718,7 @@ def _coverage_blocks(report: Mapping[str, Any], dossiers: Sequence[BoundDossier]
     if reachable is None:
         items.append(Para(SUPPLY_CHAIN_REACHABILITY_REASON, muted=True))
     return [Heading(1, "Coverage and limitations", "limitations"),
-            Box(BoxKind.GAP, "Accepted coverage", items=tuple(items))]
+            Box(BoxKind.GAP, "Accepted coverage", items=tuple(items)), *issue_box(report), *owasp_box(report)]
 
 
 def _reference_blocks(report: Mapping[str, Any], dossiers: Sequence[BoundDossier]) -> list[Any]:

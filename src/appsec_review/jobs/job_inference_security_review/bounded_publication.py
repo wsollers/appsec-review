@@ -13,8 +13,8 @@ from appsec_review.jobs.bound_artifacts import read_bound_json
 from appsec_review.review.bounded_club import ClubNomination, ClubQuestion, ClubRegister
 from appsec_review.review.identity import sha256_hex
 from appsec_review.review.models import IntegrityError, Lane
-from appsec_review.review.package_view import MAX_LINE_CHARS
 from appsec_review.review.scope import AcceptedScope
+from appsec_review.review.source_windows import MAX_LINE_CHARS
 from appsec_review.review.teams import TeamUnavailable
 from appsec_review.storage import file_sha256
 from appsec_review.storage.atomic import protected_json

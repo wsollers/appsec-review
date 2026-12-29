@@ -11,11 +11,12 @@ from appsec_review.interchange import (
     CoverageDisposition, ExecutionStatus, GapCode, INTERCHANGE_METRICS_SCHEMA,
     artifact_reference_from_mapping, decode_handoff,
 )
-from appsec_review.observability.events import PipelineLog
-from appsec_review.observability.completion import completion_metrics
+from appsec_review.observability.events import LOOKUP_EVENTS, PipelineLog
+from appsec_review.observability.completion import LANES, completion_metrics
 from appsec_review.storage import atomic_json, canonical_json
 from appsec_review.storage import file_sha256
 from appsec_review.observability.debug_symbols import debug_symbol_metrics
+from appsec_review.observability.issue_gate import issue_gate_metrics
 from appsec_review.observability.library_reachability import library_reachability_metrics
 from appsec_review.observability.source_only_judgment import source_only_judgment_metrics
 from appsec_review.observability.triage_reduction import triage_reduction_metrics
@@ -1821,19 +1822,6 @@ def _aggregate_run_metrics(run_root: Path) -> Mapping[str, Any]:
     from appsec_review.observability.costs import account_calls
     from appsec_review.observability.diagnostics import execution_category
 
-    records, torn = PipelineLog(run_root).read()
-    accounting_records = records
-    for record in records:
-        validate_event(record)
-    openvex = aggregate_openvex_metrics(Path(run_root), records)
-    tree_sitter = _tree_sitter_metrics(Path(run_root), records)
-    native_sbom = _native_sbom_metrics(Path(run_root), records)
-    raw_event_count = len(records)
-    raw_event_counts = Counter(str(record["event_type"]) for record in records)
-    unique_records = []
-    seen_invocations: dict[tuple[str, ...], Mapping[str, Any]] = {}
-    duplicate_lifecycle_records = 0
-    lifecycle_conflicts = []
     retrieval_queries: dict[str, Any] = {"count": 0, "route_hits": 0, "route_lookups": 0}
     retrieval_failures: Counter[str] = Counter()
     # A null subtotal denotes no measurement, not zero opens on legacy events.
@@ -1841,32 +1829,6 @@ def _aggregate_run_metrics(run_root: Path) -> Mapping[str, Any]:
     for key in shard_metrics:
         retrieval_queries[key] = None
         retrieval_queries[key + "_measured_queries"] = 0
-    for record in records:
-        details = record.get("details", {})
-        invocation = (details.get("span_id") or details.get("model_invocation_id")
-                      or details.get("tool_invocation_id") or details.get("invocation_id"))
-        event = str(record["event_type"])
-        if invocation:
-            phase = "start" if event.endswith("STARTED") else "terminal" if event.endswith(
-                ("COMPLETED", "SUCCEEDED", "FAILED", "COMPLETED_WITH_GAPS", "CANCELLED", "TIMED_OUT")) else event
-            if event == "OPERATION_PROGRESS":
-                # Heartbeats share their span's identity; only a repeated sequence is a duplicate.
-                phase = f"progress:{details.get('progress_sequence')}"
-            key = (str(record["run_id"]), str(record["job_id"]), str(record["attempt_id"]),
-                   event.split("_", 1)[0], str(invocation), phase)
-            if key in seen_invocations:
-                duplicate_lifecycle_records += 1
-                prior = seen_invocations[key]
-                if prior["event_type"] != event or prior.get("details", {}) != details:
-                    lifecycle_conflicts.append({
-                        "job_id": record["job_id"], "attempt_id": record["attempt_id"],
-                        "invocation_id": str(invocation), "phase": phase,
-                        "reason": "conflicting_lifecycle_records"})
-                continue
-            seen_invocations[key] = record
-        unique_records.append(record)
-    records = unique_records
-    event_counts = Counter(str(record["event_type"]) for record in records)
     dispositions = Counter()
     tool_calls = Counter()
     finding_states = Counter()
@@ -1877,7 +1839,7 @@ def _aggregate_run_metrics(run_root: Path) -> Mapping[str, Any]:
     operation_durations: dict[str, list[int]] = {}
     task_intervals: list[tuple[datetime, datetime, str, int]] = []
     starts: dict[tuple[str, ...], list[datetime]] = {}
-    job_bounds: dict[str, list[datetime]] = {}
+    job_bounds: dict[str, tuple[datetime, datetime]] = {}
     queue_delays: list[int] = []
     reuse = Counter()
     work = Counter()
@@ -1889,12 +1851,8 @@ def _aggregate_run_metrics(run_root: Path) -> Mapping[str, Any]:
     model_usage = []
     lifecycle_gaps = []
     ambiguous_pairs = set()
-    closed_attempts = {
-        (str(record["job_id"]), str(record["attempt_id"])) for record in records
-        if record["event_type"] in {"JOB_SUCCEEDED", "JOB_COMPLETED_WITH_GAPS", "JOB_FAILED",
-                                   "JOB_CANCELLED", "JOB_CANCELED", "JOB_TIMED_OUT"}
-    }
-    for record in records:
+
+    def account(record: Mapping[str, Any]) -> None:
         details = record.get("details", {})
         span_key = (str(record["run_id"]), str(record["job_id"]), str(record["attempt_id"]),
                     str(details.get("span_id")))
@@ -2011,7 +1969,8 @@ def _aggregate_run_metrics(run_root: Path) -> Mapping[str, Any]:
                 throughput_counts[key] += details[key]
         timestamp = datetime.fromisoformat(str(record["timestamp"]))
         job = str(record.get("job_id", "-"))
-        job_bounds.setdefault(job, []).append(timestamp)
+        first, last = job_bounds.get(job, (timestamp, timestamp))
+        job_bounds[job] = (min(first, timestamp), max(last, timestamp))
         event = str(record["event_type"])
         image_preparation = event in {
             "PROJECT_IMAGE_BUILD_STARTED", "PROJECT_IMAGE_BUILD_FAILED", "PROJECT_IMAGE_BUILT",
@@ -2028,7 +1987,7 @@ def _aggregate_run_metrics(run_root: Path) -> Mapping[str, Any]:
                               "CANCELED", "CANCELLED", "TIMED_OUT"))
               or image_preparation and event.endswith(("BUILT", "REUSED"))):
             if key in ambiguous_pairs:
-                continue
+                return
             pending = starts.get(key, [])
             if pending:
                 if family in {"TOOL", "MODEL", "MCP"} and key[-1] == "-" and len(pending) > 1:
@@ -2037,7 +1996,7 @@ def _aggregate_run_metrics(run_root: Path) -> Mapping[str, Any]:
                         "invocation_id": None, "reason": "ambiguous_legacy_invocation_pairing"})
                     ambiguous_pairs.add(key)
                     starts.pop(key, None)
-                    continue
+                    return
                 begun = pending.pop(0)
                 if family == "TASK":
                     task_intervals.append((begun, timestamp, _operation_identity(record),
@@ -2046,7 +2005,68 @@ def _aggregate_run_metrics(run_root: Path) -> Mapping[str, Any]:
                 lifecycle_gaps.append({
                     "family": family, "job_id": job, "attempt_id": key[4],
                     "invocation_id": None if key[-1] == "-" else key[-1], "reason": "missing_start"})
-    timestamps = [datetime.fromisoformat(str(item["timestamp"])) for item in records]
+
+    raw_event_counts: Counter[str] = Counter()
+    event_counts: Counter[str] = Counter()
+
+    def invocation_of(details: Mapping[str, Any]) -> Any:
+        return (details.get("span_id") or details.get("model_invocation_id")
+                or details.get("tool_invocation_id") or details.get("invocation_id"))
+
+    def keep(record: Mapping[str, Any]) -> bool:
+        """Account a lookup while the log is read; there are too many to hold (3-4 GB for a large review)."""
+        validate_event(record)
+        event = str(record["event_type"])
+        raw_event_counts[event] += 1
+        if (event not in LOOKUP_EVENTS or record.get("job_id") in LANES  # completion_metrics counts those
+                or invocation_of(record.get("details", {}))):  # it may repeat an earlier record
+            return True
+        event_counts[event] += 1
+        account(record)
+        return False
+
+    records, torn = PipelineLog(run_root).read(keep)
+    accounting_records = records
+    openvex = aggregate_openvex_metrics(Path(run_root), records)
+    tree_sitter = _tree_sitter_metrics(Path(run_root), records)
+    native_sbom = _native_sbom_metrics(Path(run_root), records)
+    unique_records = []
+    seen_invocations: dict[tuple[str, ...], Mapping[str, Any]] = {}
+    duplicate_lifecycle_records = 0
+    lifecycle_conflicts = []
+    for record in records:
+        details = record.get("details", {})
+        invocation = invocation_of(details)
+        event = str(record["event_type"])
+        if invocation:
+            phase = "start" if event.endswith("STARTED") else "terminal" if event.endswith(
+                ("COMPLETED", "SUCCEEDED", "FAILED", "COMPLETED_WITH_GAPS", "CANCELLED", "TIMED_OUT")) else event
+            if event == "OPERATION_PROGRESS":
+                # Heartbeats share their span's identity; only a repeated sequence is a duplicate.
+                phase = f"progress:{details.get('progress_sequence')}"
+            key = (str(record["run_id"]), str(record["job_id"]), str(record["attempt_id"]),
+                   event.split("_", 1)[0], str(invocation), phase)
+            if key in seen_invocations:
+                duplicate_lifecycle_records += 1
+                prior = seen_invocations[key]
+                if prior["event_type"] != event or prior.get("details", {}) != details:
+                    lifecycle_conflicts.append({
+                        "job_id": record["job_id"], "attempt_id": record["attempt_id"],
+                        "invocation_id": str(invocation), "phase": phase,
+                        "reason": "conflicting_lifecycle_records"})
+                continue
+            seen_invocations[key] = record
+        unique_records.append(record)
+    records = unique_records
+    event_counts.update(str(record["event_type"]) for record in records)
+    closed_attempts = {
+        (str(record["job_id"]), str(record["attempt_id"])) for record in records
+        if record["event_type"] in {"JOB_SUCCEEDED", "JOB_COMPLETED_WITH_GAPS", "JOB_FAILED",
+                                   "JOB_CANCELLED", "JOB_CANCELED", "JOB_TIMED_OUT"}
+    }
+    for record in records:
+        account(record)
+    timestamps = [stamp for bounds in job_bounds.values() for stamp in bounds]
     wall_ms = max(0, int((max(timestamps) - min(timestamps)).total_seconds() * 1000)) if timestamps else 0
     summed_task_ms = sum(item[3] for item in task_intervals)
     operation_summaries = [{"operation": identity, "count": len(values),
@@ -2078,8 +2098,8 @@ def _aggregate_run_metrics(run_root: Path) -> Mapping[str, Any]:
                     for record in records if record["event_type"] == "PROJECT_IMAGE_BUILD_FAILED"
                 ).items())),
             },
-            "event_count": len(records), "event_counts": dict(sorted(event_counts.items())),
-            "raw_event_count": raw_event_count, "raw_event_counts": dict(sorted(raw_event_counts.items())),
+            "event_count": sum(event_counts.values()), "event_counts": dict(sorted(event_counts.items())),
+            "raw_event_count": sum(raw_event_counts.values()), "raw_event_counts": dict(sorted(raw_event_counts.items())),
             "duplicate_lifecycle_records": duplicate_lifecycle_records,
             "lifecycle_conflicts": lifecycle_conflicts,
             "lifecycle_gaps": lifecycle_gaps,
@@ -2125,7 +2145,7 @@ def _aggregate_run_metrics(run_root: Path) -> Mapping[str, Any]:
                 {"operation": critical[2], "duration_ms": critical[3],
                  "contribution_ratio": round(critical[3] / wall_ms, 6) if wall_ms else None}),
             "genuinely_running": genuinely_running[:200],
-            "completed_work_count": sum(1 for item in records if str(item["event_type"]).endswith(
+            "completed_work_count": sum(count for event, count in event_counts.items() if event.endswith(
                 ("SUCCEEDED", "COMPLETED", "COMPLETED_WITH_GAPS", "REUSED"))),
             "review": _review_metrics(Path(run_root), records),
             "interchange": _interchange_metrics(Path(run_root), records),
@@ -2133,6 +2153,7 @@ def _aggregate_run_metrics(run_root: Path) -> Mapping[str, Any]:
             "owasp": _owasp_metrics(Path(run_root), records),
             "review_flow": _review_flow_metrics(records),
             "triage_reduction": triage_reduction_metrics(Path(run_root)),
+            "issue_gate": issue_gate_metrics(Path(run_root)),
             "source_only_judgment": source_only_judgment_metrics(Path(run_root)),
             "library_reachability": library_reachability_metrics(Path(run_root)),
             "openvex": openvex,

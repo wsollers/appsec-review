@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import copy
+from dataclasses import replace
 import hashlib
 from pathlib import Path
 from types import SimpleNamespace
@@ -23,6 +24,7 @@ from appsec_review.jobs.engineering_contracts import POC_GENERATION_HANDOFF_SCHE
 from appsec_review.jobs.job_dossier_publication import JOB_ID, DossierPublicationSettings, build_job, inputs
 from appsec_review.jobs.job_dossier_publication import job as dossier_job
 from appsec_review.observability import EventLog
+from appsec_review.review.issue_stream import merge_records
 from appsec_review.review.models import IntegrityError
 from appsec_review.runtime import JobContext
 from appsec_review.storage import atomic_bytes, atomic_json
@@ -33,6 +35,7 @@ from appsec_review.reporting.dossiers import DossierLimits, build_dossier
 from appsec_review.reporting.dossier_render import render_dossier, render_dossier_markdown
 from tests import remediation_support
 from tests.dossier_fixture import ROOT, seed, settings
+from tests.issue_stream_support import NOT_REACHABLE, AcceptedReview, gate_record, publish_vetted
 
 
 def _write(root: Path, name: str, value: object) -> dict[str, str]:
@@ -84,6 +87,7 @@ def _seed_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespac
         return doc
 
     producer("job_poc_generation", POC_GENERATION_SCHEMA, POC_GENERATION_HANDOFF_SCHEMA, [source["poc"]])
+    publish_vetted(root, [finding])
     verified = {
         "run_id": root.name,
         "packages": [finding],
@@ -484,7 +488,7 @@ def test_inputs_error_branches_and_validation_chain_audit_paths(tmp_path: Path, 
     assert rem_rows == []
     rem_rows_match = dossier_job._remediation(env.root, doc_silent, env.binding["finding_package_id"], cfg)
     assert len(rem_rows_match) == 2
-    chain_rows = dossier_job._chains(env.root, doc_silent, env.source["finding"], cfg)
+    chain_rows = dossier_job._chains(env.root, dossier_job._ChainRows(doc_silent), env.source["finding"], cfg)
     assert len(chain_rows) == 1 and chain_rows[0]["chain_id"] == "ch-match"
 
     # Non-confirmed finding rejected when remediation producer references it
@@ -492,7 +496,7 @@ def test_inputs_error_branches_and_validation_chain_audit_paths(tmp_path: Path, 
     sup_claim = dict(env.source["claim"], state="supported")
     env.verified["packages"] = [sup_finding]
     env.verified["inputs"]["projection"] = _write(env.root, "sup-proj.json", {"claims": [sup_claim], "relations": {sup_claim["claim_id"]: env.source["relations"]}})
-    with pytest.raises(IntegrityError, match="confirmed finding"):
+    with pytest.raises(IntegrityError, match="goes on to remediation"):
         inputs.load_inputs(env.root, env.verified, cfg)
 
 
@@ -607,16 +611,16 @@ def test_dossier_settings_supports_large_projection_artifacts() -> None:
 
     cfg = load_config(ROOT / "appsec-review.toml")
     parsed = DossierPublicationSettings.from_mapping(cfg.job(JOB_ID).settings)
-    assert parsed.max_artifact_bytes == 134_217_728
+    assert parsed.max_artifact_bytes == 68_719_476_736
     upper = DossierPublicationSettings.from_mapping({
         **cfg.job(JOB_ID).settings,
-        "max_artifact_bytes": 268_435_456,
+        "max_artifact_bytes": 1 << 40,
     })
-    assert upper.max_artifact_bytes == 268_435_456
+    assert upper.max_artifact_bytes == 1 << 40
     with pytest.raises(ValueError, match="max_artifact_bytes"):
         DossierPublicationSettings.from_mapping({
             **cfg.job(JOB_ID).settings,
-            "max_artifact_bytes": 268_435_457,
+            "max_artifact_bytes": (1 << 40) + 1,
         })
 
 
@@ -657,3 +661,19 @@ def test_high_severity_supported_finding_remediation_attachment_is_admitted(
     )
     loaded = inputs.load_inputs(env.root, env.verified, cfg)
     assert loaded["producers"]["job_remediation_planning"] is not None
+
+
+def test_a_remediation_attachment_for_a_finding_that_does_not_go_on_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env = _seed_env(tmp_path, monkeypatch)
+    _accepted_exact_remediation(env)
+    cfg = settings(render_pdf=False)
+    assert inputs.load_inputs(env.root, env.verified, cfg)["producers"]["job_remediation_planning"] is not None
+
+    review = AcceptedReview(env.root)
+    review.gate(replace(gate_record("no_path", reachability=NOT_REACHABLE), issue_id=env.binding["claim_id"]))
+    merge_records(review.attempt, review.attempt / "out/issue_gate", vetting=review.vetting)
+
+    with pytest.raises(IntegrityError, match="not for a finding that goes on to remediation"):
+        inputs.load_inputs(env.root, env.verified, cfg)

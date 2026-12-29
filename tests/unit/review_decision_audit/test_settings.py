@@ -19,8 +19,8 @@ from tests.config_support import toml_document
 ROOT = Path(__file__).resolve().parents[3]
 FIELD = "jobs.job_inference_security_review.settings.decision_audit"
 BOUNDS = (
-    ("max_input_bytes", 4096, 512 * 1024 * 1024),
-    ("max_records", 1, 1_000_000),
+    ("max_input_bytes", 4096, 1 << 40),
+    ("max_records", 1, 1_000_000_000),
     ("shard_records", 1, 5000),
     ("shard_bytes", 4096, 8 * 1024 * 1024),
     ("page_size", 1, 200),
@@ -63,7 +63,7 @@ def test_new_configuration_enables_audit_without_changing_model_semantics():
 
 def test_frozen_configuration_keeps_audit_bounds_in_its_own_identity(tmp_path):
     source = (ROOT / "appsec-review.toml").read_text()
-    before = "max_records = 100000\nshard_records"
+    before = "max_records = 100000000\nshard_records"
     assert source.count(before) == 1
     path = tmp_path / "audit-config.toml"
     path.write_text(source.replace(before, "max_records = 99999\nshard_records"))

@@ -504,6 +504,23 @@ def test_the_ledger_records_judge_verdicts_and_relations_and_accounts_for_every_
                for event in events if event["kind"] == "cell_terminal")
 
 
+def test_the_running_findings_count_ends_at_the_findings_that_enter_chain_pairing(prepared) -> None:
+    from appsec_review.observability import PipelineLog
+    from appsec_review.observability.funnel import inference_findings_so_far
+
+    document, ledger, works = run_lead(prepared, prepared.infer, "running",
+                                       lead_keys=("sast_critical", "codeql_high"))
+    events = [row for row in PipelineLog(prepared.fixture.run_root).read()[0]
+              if row["event_type"] == "INFERENCE_REVIEW_PACKAGE_SETTLED"]
+    details = [row["details"] for row in events]
+    assert {item["package_id"] for item in details} == {work.package_id for work in works}
+    assert max(item["packages_done"] for item in details) == len(works) == details[0]["packages_total"]
+    adjudications, _projection = adjudicate_lane(prepared, document, ledger, works, "running")
+    final = {row["claim_id"] for row in adjudications["adjudications"] if row["state"] in ("supported", "confirmed")}
+    assert final and {row["claim_id"] for item in details for row in item["new_findings"]} == final
+    assert inference_findings_so_far(events)["findings"] == max(item["findings"] for item in details) == len(final)
+
+
 def test_r5_outcomes_are_unchanged_with_and_without_a_judge_for_the_same_inputs(prepared) -> None:
     results = {}
     for name, infer, changes in (

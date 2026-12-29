@@ -219,7 +219,7 @@ def test_workspace_reads_are_bounded_even_if_file_grows_after_stat(tmp_path, mon
     original_open = Path.open
     reads = []
     bound = len(SOURCE.encode())
-    settings = replace(support.bounds(), max_workspace_bytes=bound)
+    settings = support.bounds()
 
     class ObservedStream:
         def __init__(self, stream):
@@ -244,11 +244,11 @@ def test_workspace_reads_are_bounded_even_if_file_grows_after_stat(tmp_path, mon
         return original_open(path, *args, **kwargs)
 
     monkeypatch.setattr(Path, "open", growing_open)
-    with pytest.raises(WorkspaceLimit, match="(workspace_byte|scratch_workspace)_bound_reached"):
-        if operation == "materialize":
+    if operation == "materialize":
+        with pytest.raises(IntegrityError, match="accepted workspace bytes changed"):
             materialize(unit, env.root / "scratch-copy", settings, run_root=env.root)
-        else:
-            manifest(env.workspace, settings)
+    else:
+        assert manifest(env.workspace, settings) != unit.workspace_manifest
     assert reads == [bound + 1]
 
 

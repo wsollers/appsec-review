@@ -345,12 +345,12 @@ def test_a_locator_names_a_file_and_line_inside_the_package_scope(tmp_path: Path
     core = RowCore()
     outcome = run(tmp_path, infer, cell_spec=spec(view=view_for()), cap=cap, core=core)
     responses = infer.requests[1].transcript[1]["responses"]
-    assert core.calls == [("find", {"path": "src/a.c", "indexes": ["source"], "limit": 10})]
+    assert core.calls == [("find", {"path": "src/a.c", "line": 3, "indexes": ["source"], "limit": 10})]
     assert [row["identity"] for row in responses[0]["results"]] == [SPAN]          # only rows covering line 3
     assert responses[1]["code"] == "entity_out_of_scope"
     assert responses[2]["code"] == "forbidden_parameter"
     assert responses[2]["corrected"] == {"tool": "find", "parameters": {"locator": {
-        "path": "src/a.c", "line": "<line number>"}}}
+        "path": "src/a.c", "line": "<line number>"}}, "note": "leave out line for the whole file"}
     assert outcome.gaps == ()
 
 
@@ -374,16 +374,16 @@ def test_a_lookup_that_times_out_says_so_every_time(tmp_path: Path) -> None:
     assert [(reply["timed_out"], reply["truncated"], reply["results"]) for reply in answers] == [(True, True, [])] * 2
 
 
-def test_a_blind_reply_that_loses_its_cursor_is_marked_truncated() -> None:
+def test_a_blind_reply_keeps_the_cursor_to_its_later_pages() -> None:
     from appsec_review.review.cell_retrieval import sanitize_retrieval_response
 
     rows = [{"identity": SPAN, "kind": "source_span", "payload": {}}, {"identity": LEAD, "kind": "tool_observation", "payload": {}}]
-    for cursor, truncated in (("next", True), (None, False)):
+    for cursor in ("next", None):
         reply = sanitize_retrieval_response("find", {
             "results": rows, "pagination": {"next_cursor": cursor}, "coverage_gaps": [], "truncated": False,
         }, scanner_blind=True)
         assert [row["identity"] for row in reply["results"]] == [SPAN]
-        assert reply["truncated"] is truncated and reply["pagination"]["next_cursor"] is None
+        assert reply["truncated"] is False and reply["pagination"]["next_cursor"] == cursor
 
 
 def test_at_the_turn_cap_the_next_turn_must_be_final(tmp_path: Path) -> None:
@@ -633,7 +633,7 @@ def test_an_input_token_cap_overrun_keeps_a_valid_final_and_stops_retrieve(tmp_p
 
 
 def test_default_cell_capability_and_retrieval_do_not_truncate_tool_response_bytes(tmp_path: Path) -> None:
-    """Model-facing tool responses are uncapped by bytes by default while preserving scope filtering."""
+    """A row larger than its page comes whole, and alone, while the conversation has room for it."""
     from appsec_review.jobs.job_inference_security_review.teams import MAX_RESULT_BYTES
     from appsec_review.retrieval.core import RetrievalLimits
 
@@ -663,17 +663,30 @@ def test_default_cell_capability_and_retrieval_do_not_truncate_tool_response_byt
         retrieve({"tool": "search", "parameters": {"query": "large"}}),
         final(SINK),
     )
-    outcome = run(tmp_path / "uncapped", infer, core=UncappedCore(), cap=default_cap)
+    outcome = run(tmp_path / "uncapped", infer, core=UncappedCore(), cap=default_cap,
+                  cell_spec=spec(max_input_tokens=128_000))
     assert outcome.record.status is CellStatus.SUCCEEDED and outcome.result == final(SINK)["result"]
     response = infer.requests[1].transcript[-1]["responses"][0]
     assert response["truncated"] is False
     assert len(response["results"]) == 1
     assert response["results"][0]["text"] == large_blob
 
+    class TwoRowCore(UncappedCore):
+        def search(self, *, query, **kw):
+            return self._envelope("search", [
+                {"identity": identity, "index": "source", "kind": "snippet", "text": large_blob}
+                for identity in (SINK, LEAD)])
+
+    infer = ScriptedInfer(retrieve({"tool": "search", "parameters": {"query": "large"}}), final(SINK))
+    run(tmp_path / "two-rows", infer, core=TwoRowCore(), cap=default_cap, cell_spec=spec(max_input_tokens=128_000))
+    response = infer.requests[1].transcript[-1]["responses"][0]
+    assert response["truncated"] is True
+    assert [(row["identity"], row["text"]) for row in response["results"]] == [(SINK, large_blob)]
+
 
 def test_input_tokens_reaching_85_percent_of_cap_sets_final_required_without_truncating_responses(tmp_path: Path) -> None:
     """When provider-reported input_tokens reaches >= 85% of max_input_tokens, final_required is set without byte truncation."""
-    large_blob = "abcd " * 20_000
+    large_blob = "abcd " * 2_000
 
     class LargeCore(FakeCore):
         def search(self, *, query, **kw):
@@ -707,9 +720,9 @@ def test_input_tokens_reaching_85_percent_of_cap_sets_final_required_without_tru
     assert [(gap.gap_class, gap.reason) for gap in ignored.gaps] == [
         (GapClass.BUDGET_GAP, "cap_reached_without_final")]
 
-    # Turn 1 starts well below 85% (15,000 / 128,000), but newly retrieved uncapped payload (~100K tokens)
-    # projects Turn 2 >= 85% of 128,000 so Turn 2 immediately receives final_required=True without byte truncation.
-    huge_blob = "efgh " * 40_000
+    # Turn 1 is below 85% (100,000 of 128,000), but its page of 19,000 bytes projects turn 2 to 85% or more,
+    # so turn 2 immediately receives final_required=True, with the page whole.
+    huge_blob = "efgh " * 3_800
 
     class HugeCore(FakeCore):
         def search(self, *, query, **kw):
@@ -717,7 +730,7 @@ def test_input_tokens_reaching_85_percent_of_cap_sets_final_required_without_tru
 
     projected_infer = ScriptedInfer(
         ModelResult({"schema": TURN_SCHEMA, **retrieve({"tool": "search", "parameters": {"query": "q1"}})},
-                    input_tokens=15_000, output_tokens=400),
+                    input_tokens=100_000, output_tokens=400),
         final(SINK),
     )
     projected = run(tmp_path / "projected-near-cap", projected_infer, core=HugeCore(), cap=default_cap,
@@ -726,6 +739,67 @@ def test_input_tokens_reaching_85_percent_of_cap_sets_final_required_without_tru
     projected_turn = projected_infer.requests[1].transcript[-1]
     assert projected_turn["final_required"] is True
     assert projected_turn["responses"][0]["results"][0]["text"] == huge_blob
+
+
+class RowsCore(FakeCore):
+    """``search`` answers with one row whose inner list ``edges`` has as many entries of 100 bytes as the query says."""
+
+    @staticmethod
+    def edges(count: str) -> list[dict[str, Any]]:
+        return [{"n": n, "text": "e" * 80} for n in range(int(count))]
+
+    def search(self, *, query, **kw):
+        return self._envelope("search", [{"identity": SINK, "index": "source", "kind": "snippet", "name": f"row_{query}",
+                                          "payload": {"edges": self.edges(query)}}])
+
+
+def _ask(*sizes: int) -> dict[str, Any]:
+    return retrieve(*({"tool": "search", "parameters": {"query": str(size)}} for size in sizes))
+
+
+def _large_rows(tmp_path: Path, *script: Any, **limits: Any):
+    infer = ScriptedInfer(*script)
+    outcome = run(tmp_path, infer, core=RowsCore(), cap=capability(
+        max_turns=8, max_result_bytes=None, **{"max_queries": 16, **limits}), cell_spec=spec(max_input_tokens=200_000))
+    assert outcome.record.status is CellStatus.SUCCEEDED
+    return outcome, [request.transcript[-1] for request in infer.requests[1:]]
+
+
+def test_a_row_that_leaves_the_next_turn_no_room_is_shortened_with_a_mark_and_a_gap(tmp_path: Path) -> None:
+    """The row fits in the turn's 256 KB, but then the cell could not ask anything more."""
+    outcome, turns = _large_rows(tmp_path, _ask(2_300), _ask(3), final(SINK))
+    row = turns[0]["responses"][0]["results"][0]
+    shown = row["payload"]["edges"]
+    assert 0 < len(shown) < 2_300 and shown == RowsCore.edges("2300")[:len(shown)]
+    assert row["identity"] == SINK and row["shortened"]["cut"] == {"payload.edges": f"{len(shown)} of 2300 entries shown"}
+    assert 256 * 1024 - 32 * 1024 < row["shortened"]["whole_row_bytes"] < 256 * 1024
+    assert "no room for the whole row" in row["shortened"]["rest"]
+    assert turns[0]["responses"][0]["truncated"] is True and turns[0]["final_required"] is False
+    assert turns[1]["responses"][0]["results"][0]["payload"]["edges"] == RowsCore.edges("3")
+    assert [(gap.gap_class, gap.reason) for gap in outcome.gaps] == [
+        (GapClass.BUDGET_GAP, 'row_not_shown_whole: search: Q1 | snippet | row_2300: '
+                              f'{{"payload.edges": "{len(shown)} of 2300 entries shown"}}')]
+    receipt = json.loads(outcome.receipt_paths[0].read_text(encoding="utf-8"))
+    assert receipt["turns"][0]["retrievals"][0]["shortened_row_bytes"] == row["shortened"]["whole_row_bytes"]
+
+
+def test_a_large_row_leaves_room_for_the_other_requests_and_comes_whole_when_asked_alone(tmp_path: Path) -> None:
+    outcome, turns = _large_rows(tmp_path, _ask(1_100, 4, 5), _ask(1_100), final(SINK))
+    large, *others = turns[0]["responses"]
+    assert [answer["status"] for answer in turns[0]["responses"]] == ["ok"] * 3 and turns[0]["final_required"] is False
+    assert [answer["results"][0]["payload"]["edges"] for answer in others] == [RowsCore.edges("4"), RowsCore.edges("5")]
+    mark = large["results"][0]["shortened"]
+    assert "of 1100 entries shown" in mark["cut"]["payload.edges"]
+    assert "send the same request again as the only request of your next turn" in mark["rest"]
+    again = turns[1]["responses"][0]
+    assert again["results"][0]["payload"]["edges"] == RowsCore.edges("1100") and "shortened" not in again["results"][0]
+    assert outcome.gaps == ()
+
+
+def test_the_last_turn_uses_the_room_the_next_one_would_need(tmp_path: Path) -> None:
+    outcome, turns = _large_rows(tmp_path, _ask(2_300), final(SINK), max_queries=1)
+    assert turns[0]["responses"][0]["results"][0]["payload"]["edges"] == RowsCore.edges("2300")
+    assert turns[0]["final_required"] is True and outcome.gaps == ()
 
 
 def test_a_reused_answer_near_the_input_cap_leads_to_the_same_next_request(tmp_path: Path) -> None:

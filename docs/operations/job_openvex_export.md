@@ -29,9 +29,9 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `acceptance` | `acceptance.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_openvex_export/job.py#L375) |
-| `export` | `export.assemble` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_openvex_export/job.py#L375) |
-| `load` | `load.verify_inputs` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_openvex_export/job.py#L375) |
+| `acceptance` | `acceptance.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_openvex_export/job.py#L373) |
+| `export` | `export.assemble` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_openvex_export/job.py#L373) |
+| `load` | `load.verify_inputs` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_openvex_export/job.py#L373) |
 
 ### Accepted input declarations
 
@@ -309,7 +309,7 @@ See the [handler](../../src/appsec_review/jobs/job_openvex_export/job.py),
    `max_total_input_bytes` settings remain in frozen configurations, but do not reject larger
    upstream `Artifact` files; hash-only inventory checks stream bytes rather than holding whole
    artifacts in memory. AAA-scale package and binding ceilings (`max_packages = 100000`,
-   `max_bindings = 300000`), deadlines, and output-size limits still apply without silently
+   `max_bindings = 3000000`), deadlines, and output-size limits still apply without silently
    skipping packages to make the export fit.
 3. Verify and copy the pinned offline schema resources, upstream lock and license into this
    attempt, writing `openvex_verified_inputs` under

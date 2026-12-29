@@ -44,6 +44,7 @@ from appsec_review.jobs.job_independent_review_club.manager import (
     CLUB_SCHEMA_DIRECTORY,
     ClubSchemaSet,
     _build_area_view,
+    _extract_entity_line_span,
     _infer_stack_profile,
     build_inline_module_excerpts,
     lookup_sast_blind_caller_entities,
@@ -149,6 +150,9 @@ from appsec_review.review.scoring.application_matrix import LEGACY_CWE_IMPACT_CL
 from appsec_review.review.scoring.factors import predicate_fallback_impact
 from appsec_review.jobs.bound_artifacts import artifact_ref, read_bound_json
 from appsec_review.jobs.job_independent_review_club.job import open_club_worker_core
+from appsec_review.review.budget import JobBudget
+from appsec_review.review.issue_gate import IssueGate
+from appsec_review.review.pre_vetting import IssueLocation
 from appsec_review.review.risk_exceptions import job_policy, keep_propositions, review_tracker_exceptions
 from appsec_review.review.scope import AcceptedScope
 from appsec_review.review.warrants import PredicateWarrant, WarrantScope, warrant_from_json, warrant_json
@@ -164,6 +168,7 @@ from appsec_review.storage.validation import validation_scope
 
 from appsec_review.graph.contract import MAX_TOOL_DEPTH
 
+from .club_gate import ClaimPlaces, RatingContext, gate_propositions, not_vetted
 from .evidence_fulfillment import fulfill_evidence_requests
 from .schemas import SchemaSet
 from .teams import MAX_RESULT_BYTES as _TEAMS_MAX_RESULT_BYTES, has_binary_or_dissection_evidence
@@ -2430,6 +2435,20 @@ def _publish_request_check(run_root: Path, sidecar: Path, document: Mapping[str,
     }
 
 
+def _proposition_places(core: Any, prop: NeutralVerifierProposition) -> ClaimPlaces:
+    affected = prop.affected_entities or prop.admitted_evidence_ids
+    places = {}
+    for entity_id, meta in lookup_sast_blind_entity_meta(
+            core, tuple(dict.fromkeys((*affected, *prop.admitted_evidence_ids)))).items():
+        span = _extract_entity_line_span(meta)
+        if span is not None and meta.get("path"):
+            places[entity_id] = IssueLocation(_normalize_rel_path(str(meta["path"])), *span)
+    return ClaimPlaces(
+        affected=tuple(sorted({places[found] for found in affected if found in places})),
+        evidence=tuple(sorted({place for found, place in places.items()
+                               if found not in affected and not found.startswith("asr:source_file:")})))
+
+
 def preverify_independent_club_propositions(
     *,
     unit: UnitContext,
@@ -2439,10 +2458,14 @@ def preverify_independent_club_propositions(
     infer: Callable[..., ModelResult],
     schemas: SchemaSet,
     lookup_workers: Mapping[str, Any] | None = None,
+    issue_gate: IssueGate | None = None,
+    open_sources: Callable[[], tuple[Any, Callable[[], None]]] | None = None,
 ) -> dict[str, Any] | None:
     """Run cooperating SAST-blind ``independent_verifier`` verification and persist ``preverified-propositions.json``.
 
     ``lookup_workers``: ``workers_allowed``, ``on_lookup`` and ``stopping`` for ``open_worker_core``.
+    ``issue_gate``: only propositions that pass it are verified; the others are listed under ``set_aside``.
+    ``open_sources`` opens the accepted source that the rating shows.
     """
     run_root = Path(unit.job.run_root).resolve()
     binding = accepted_handoff_binding(run_root, CLUB_JOB_ID)
@@ -2540,6 +2563,23 @@ def preverify_independent_club_propositions(
                 raise IntegrityError("club verifier_views entry disagrees with canonical proposition.verifier_view()")
             propositions.append(prop)
         propositions, accepted_risks = keep_propositions(propositions, area_by_id, job_policy(unit))
+
+        vetted = list(enumerate(propositions))
+        set_aside: list[dict[str, Any]] = []
+        if issue_gate is not None and propositions:
+            attempt_root = Path(unit.job.attempt_root)
+            records = gate_propositions(
+                issue_gate, propositions,
+                places=[_proposition_places(blind_raw_core, prop) for prop in propositions],
+                context=RatingContext(
+                    run_root=run_root, run_id=unit.job.run_id, attempt_id=attempt_root.name,
+                    attempt_root=attempt_root, repository_root=Path(repository_root).resolve(),
+                    budget=JobBudget(attempt_root / "budget", settings.budgets, _new_timing_mode="active_v2"),
+                    infer=infer, schemas=schemas),
+                settings=settings, open_sources=open_sources, slots=model_slots)
+            decided = list(zip(vetted, records, strict=True))
+            vetted = [item for item, record in decided if record.goes_on]
+            set_aside = [not_vetted(idx, prop, record) for (idx, prop), record in decided if not record.goes_on]
 
         out_dir = unit.job.output_dir(INDEPENDENT_CLUB_VERIFICATION).resolve()
         cells_dir = out_dir / "cells"
@@ -2664,7 +2704,7 @@ def preverify_independent_club_propositions(
 
         default_granted_tools = tuple(sorted(name for name in verifier_tools if name != EXPAND_TOOL))
         default_page_size = effective_page_size
-        for prop in propositions:
+        for _idx, prop in vetted:
             pre_area_entry = area_by_id.get(prop.area_id, {})
             pre_area_paths = tuple(str(p) for p in pre_area_entry.get("source_paths", ()))
             pre_stack = _infer_stack_profile(pre_area_paths)
@@ -3531,7 +3571,7 @@ def preverify_independent_club_propositions(
             for offset in range(0, min(len(frontier), 16), 4):
                 c_ids, c_edges = lookup_sast_blind_caller_entities(
                     blind_raw_core,
-                    frontier[offset:offset + 4],
+                    sorted(frontier[offset:offset + 4]),  # shared by the set, so whoever asks first must not matter
                     proposition_texts=reanalysis_texts,
                     cache=caller_entities_cache,
                     lock=caller_entities_lock,
@@ -3759,7 +3799,7 @@ def preverify_independent_club_propositions(
                 },
             )
 
-        if propositions:
+        if vetted:
             def _close_bridge_thread_pool() -> None:
                 if hasattr(blind_raw_core, "_close_current_thread_pool"):
                     blind_raw_core._close_current_thread_pool()
@@ -3788,7 +3828,7 @@ def preverify_independent_club_propositions(
             if getattr(getattr(settings, "teams", None), "review_teams", None) == AUTO:
                 pool_size: dict[str, Any] = {"slots": model_slots}
             else:
-                worker_count = max(1, min(len(propositions), verifier_workers))
+                worker_count = max(1, min(len(vetted), verifier_workers))
                 pool_size = {"analysis_workers": worker_count, "judging_workers": worker_count}
             pipeline = CooperatingStagePipeline(
                 **pool_size,
@@ -3798,7 +3838,7 @@ def preverify_independent_club_propositions(
                 spool=spool,
                 name_prefix="club-verifier",
             )
-            seeds = [_PropositionSeedItem(idx=idx, prop=prop) for idx, prop in enumerate(propositions)]
+            seeds = [_PropositionSeedItem(idx=idx, prop=prop) for idx, prop in vetted]
             pipeline.run(
                 seeds,
                 spool_serializer=lambda s: {
@@ -3879,6 +3919,7 @@ def preverify_independent_club_propositions(
             "challenges": list(blue_challenge_rows),
         },
         "items": [_work_to_preverified_item(run_root, work) for work in verified_work],
+        "set_aside": set_aside,
         "gaps": preverify_gaps,
         **({"accepted_risk_propositions": accepted_risks} if accepted_risks else {}),
     }
@@ -3896,6 +3937,7 @@ def preverify_independent_club_propositions(
         "enabled": True,
         "preverified": _bound_artifact_ref(run_root, preverified_path),
         "propositions_total": len(propositions),
+        "not_vetted": len(set_aside),
         "gaps": preverify_gaps,
         "terminal_status": "COMPLETED_WITH_GAPS" if preverify_gaps else "SUCCEEDED",
     }
@@ -4239,8 +4281,10 @@ def finalize_independent_club_verification(
             club_score_core.close()
 
     claims_by_state = {st.value: int(state_counts.get(st.value, 0)) for st in ClaimState}
+    not_vetted_rows = [dict(row) for row in preverified_doc.get("set_aside", ())]
     counts = {
-        "propositions_total": len(proposition_records),
+        "propositions_total": len(proposition_records) + len(not_vetted_rows),
+        "not_vetted": len(not_vetted_rows),
         "disputed_by_blue_verified": disputed_verified_count,
         "verifier_independent": independent_count,
         "confirmed": claims_by_state[ClaimState.CONFIRMED.value],
@@ -4306,6 +4350,7 @@ def finalize_independent_club_verification(
         "claims_by_state": claims_by_state,
         "counts": counts,
         "propositions": proposition_records,
+        "not_vetted": not_vetted_rows,
         "promoted_downstream": promoted_manifest_ref,
         "promoted_findings": [
             {
@@ -4347,6 +4392,8 @@ def verify_independent_club_propositions(
     infer: Callable[..., ModelResult],
     schemas: SchemaSet,
     projection: Projection,
+    issue_gate: IssueGate | None = None,
+    open_sources: Callable[[], tuple[Any, Callable[[], None]]] | None = None,
 ) -> IndependentClubVerificationResult | None:
     """Verify and adjudicate upstream ``job_independent_review_club`` propositions when supplied."""
     preverified_out = preverify_independent_club_propositions(
@@ -4356,6 +4403,8 @@ def verify_independent_club_propositions(
         repository_root=repository_root,
         infer=infer,
         schemas=schemas,
+        issue_gate=issue_gate,
+        open_sources=open_sources,
     )
     if preverified_out is None or not preverified_out.get("enabled"):
         return None

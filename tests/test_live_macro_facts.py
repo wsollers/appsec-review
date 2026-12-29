@@ -324,14 +324,16 @@ void far() { TWO( // ask: TWO
 void near() { TWO("near"); } // ask: TWO
 void empty() { NOTHING("a"); BEHIND("b"); } // ask: NOTHING BEHIND
 """,
+    "open.h": "#ifndef OPEN_H\n#define OPEN_H\n#endif\nint opened(int);\n",
+    "open.cpp": '#include "open.h"\n#include "open.h"\n',
     "windows.cpp": '#define SAY(x)\r\n#ifdef UNSET\r\nvoid windows() { SAY("windows"); } // ask: SAY\r\n#endif\r\nint windows;\r\n',
 }
 BRANCH_BUILD = """\
-for unit in chain both twice place windows; do g++ -c $unit.cpp -o ../made/$unit.o; done
+for unit in chain both twice place windows open; do g++ -c $unit.cpp -o ../made/$unit.o; done
 g++ -DMORE -c both.cpp -o ../made/more.o
 """
 ASKED_FILES = [("chain.cpp", "app"), ("both.cpp", "app"), ("twice.h", "app"), ("windows.cpp", "app"), ("guard.h", "app"),
-               ("absent.cpp", "app"), ("lost.cpp", "broken")]
+               ("open.h", "app"), ("absent.cpp", "app"), ("lost.cpp", "broken")]
 PROGRAMS = {"app": (FILES | BRANCH_FILES, BUILD + BRANCH_BUILD), "broken": (BROKEN_FILES, BROKEN_BUILD)}
 
 
@@ -527,7 +529,9 @@ def test_live_reasons(found: dict[str, dict[str, Any]], file: str, text: str, ma
 def test_live_lines_that_are_not_compiled(
     found: dict[str, dict[str, Any]], file: str, text: str, macro: str, directive: str | None,
 ) -> None:
-    line = {"directive": _line(file, directive)} if directive else None
+    before = (FILES | BRANCH_FILES | BROKEN_FILES)[file].splitlines()[:_line(file, text)]
+    # The nearest one above, as the same directive can be in the file more than once.
+    line = {"directive": max(number for number, each in enumerate(before, 1) if directive in each)} if directive else None
     assert _at(found, file, text, macro)["not_compiled"] == line
 
 
@@ -543,7 +547,9 @@ def test_live_a_branch_that_only_some_readings_take(found: dict[str, dict[str, A
     ("both.cpp", [], {"#ifdef MORE": "both", "#ifdef MOST": "no", "#else": "both"}),
     ("windows.cpp", [], {"#ifdef UNSET": "no"}),
     ("twice.h", ["header"], {"#ifdef PART": "both", "#ifdef UNSET": "no"}),
-    ("guard.h", ["header"], {"#ifndef GUARD_H": "both"}),
+    # The front end doesn't read a file again if an include guard is around all of it. With text after the guard, it does.
+    ("guard.h", ["header"], {"#ifndef GUARD_H": "yes"}),
+    ("open.h", ["header"], {"#ifndef OPEN_H": "both"}),
     ("absent.cpp", ["not_in_database"], {}),
 ])
 def test_live_branches_of_a_file(found: dict[str, dict[str, Any]], file: str, reasons: list[str], taken: dict[str, str]) -> None:
@@ -673,14 +679,14 @@ def test_live_virtual_call(found: dict[str, dict[str, Any]]) -> None:
 
 
 @pytest.mark.parametrize(("place", "state", "errors", "reason"), [
-    ("broken.cpp:4:AGAIN", "incomplete", (1, 0, 4), "compile_errors"),
-    ("choice.cpp:2:TALK", "incomplete", (0, 1, 4), "errors_in_unit"),
-    ("option.cpp:3:SAY", "incomplete", (0, 1, 4), "errors_in_unit"),
-    ("stops.cpp:3:LATE", "incomplete", (1, 0, 4), "compile_errors"),
+    ("broken.cpp:4:AGAIN", "incomplete", (1, 0, 5), "compile_errors"),
+    ("choice.cpp:2:TALK", "incomplete", (0, 1, 5), "errors_in_unit"),
+    ("option.cpp:3:SAY", "incomplete", (0, 1, 5), "errors_in_unit"),
+    ("stops.cpp:3:LATE", "incomplete", (1, 0, 5), "compile_errors"),
     ("early.h:3:EARLY", "incomplete", None, "only_in_archive"),
     # A unit that stopped before it read the header isn't known as a reader, so only the reason for the build says it.
-    ("late.h:3:LATE", "expanded", (0, 0, 5), "some_compilation_stopped"),
-    ("healthy.cpp:2:LATE", "expanded", (0, 0, 5), "some_compilation_stopped"),
+    ("late.h:3:LATE", "expanded", (0, 0, 6), "some_compilation_stopped"),
+    ("healthy.cpp:2:LATE", "expanded", (0, 0, 6), "some_compilation_stopped"),
 ])
 def test_live_errors(
     found: dict[str, dict[str, Any]], place: str, state: str, errors: tuple[int, int, int] | None, reason: str,

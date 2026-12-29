@@ -30,8 +30,8 @@
           "required": ["enabled", "max_input_bytes", "max_records", "shard_records", "shard_bytes", "page_size", "max_page_size"],
           "properties": {
             "enabled": {"type": "boolean"},
-            "max_input_bytes": {"type": "integer", "minimum": 4096, "maximum": 536870912},
-            "max_records": {"type": "integer", "minimum": 1, "maximum": 1000000},
+            "max_input_bytes": {"type": "integer", "minimum": 4096, "maximum": 1099511627776},
+            "max_records": {"type": "integer", "minimum": 1, "maximum": 1000000000},
             "shard_records": {"type": "integer", "minimum": 1, "maximum": 5000},
             "shard_bytes": {"type": "integer", "minimum": 4096, "maximum": 8388608},
             "page_size": {"type": "integer", "minimum": 1, "maximum": 200},

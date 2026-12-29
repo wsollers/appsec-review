@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import threading
 import time
 from types import MappingProxyType, SimpleNamespace
 
@@ -70,7 +71,6 @@ class Recording:
 
 @pytest.fixture(scope="session")
 def _prepared_template(tmp_path_factory):
-    import threading
     from appsec_review.guidance.coverage import crosswalk_tags
     from appsec_review.jobs.job_inference_security_review.job import (
         EVIDENCE_RULES, JOB_ID, _artifact, _membership, _taxonomy,
@@ -292,6 +292,10 @@ def prepared(tmp_path: Path, monkeypatch, _prepared_template):
             _names=_prepared_template.names,
             _locations=_prepared_template.locations,
             _lock=_prepared_template.cache_lock,
+            _abort_event=threading.Event(),
+            _attempted_package_ids=set(),
+            _populations={},
+            _population_lock=threading.Lock(),
         )
 
     def work(lane: str, lead_key: str):
@@ -367,7 +371,7 @@ def test_lane_dispatch_and_shared_reservations_follow_profile(tmp_path, monkeypa
 # ------------------------------------------------------------------------------------------------ triage
 
 
-def test_hunt_triage_orders_by_direct_support_then_claim_id_and_caps(prepared) -> None:
+def test_hunt_triage_orders_by_direct_support_then_claim_id_and_admits_every_claim(prepared) -> None:
     def quick_verifier(request, *, timeout_seconds):
         if request.role == "blue_team_refuter":
             return ScriptedInfer._final({"stance": "unresolved", "why": NARRATIVES["blue-guard"]})
@@ -387,23 +391,21 @@ def test_hunt_triage_orders_by_direct_support_then_claim_id_and_caps(prepared) -
     result = run_team(ctx, prepared.work("hunt", "sast_critical"), launch=True)
     decisions = [item for item in result.triage if item["decision"] != "rejected"]
     admitted = [item for item in decisions if item["decision"] == "admitted"]
-    over = [item for item in decisions if item["decision"] == "over_cap"]
-    assert len(admitted) == prepared.settings.lanes.hunt_max_claims_per_package == 2
-    assert [item["claim_id"] for item in admitted] == sorted(item["claim_id"] for item in admitted)
-    assert min(item["support"] for item in admitted) >= max(item["support"] for item in over) and len(over) == 1
+    # More claims than hunt_max_claims_per_package: the number sizes a batch, it refuses nothing.
+    assert decisions == admitted and len(admitted) == 3 > prepared.settings.lanes.hunt_max_claims_per_package
+    assert admitted == sorted(admitted, key=lambda item: (-item["support"], item["claim_id"]))
     rejected = [item for item in result.triage if item["decision"] == "rejected"]
     assert rejected == [{"cell_id": rejected[0]["cell_id"], "claim_ref": "h3", "claim_id": None,
                          "decision": "rejected", "reason": "closed_vocabulary"}]
     gaps = {(gap.gap_class, gap.subject_id) for gap in result.gaps}
-    assert (GapClass.BUDGET_GAP, over[0]["claim_id"]) in gaps
+    assert not any(cls is GapClass.BUDGET_GAP for cls, _ in gaps)
     assert any(cls is GapClass.EVIDENCE_GAP and subject.startswith("hypothesis:") for cls, subject in gaps)
-    # Over-cap and rejected hypotheses get no review cells and no relations; every claim is proposed.
+    # A rejected hypothesis gets no review cells and no relations; every claim is proposed.
     assert {claim.claim_id for claim in result.claims} == {item["claim_id"] for item in decisions}
-    assert over[0]["claim_id"] not in {relation.claim_id for relation in result.relations}
     reviewed = {record.claim_id for record in result.cells if record.claim_id}
     assert reviewed == {item["claim_id"] for item in admitted}
     roles = sorted(record.role.value for record in result.cells)
-    assert roles.count("blue_team_refuter") == 4 and roles.count("independent_verifier") == 2
+    assert roles.count("blue_team_refuter") == 6 and roles.count("independent_verifier") == 3
     assert len({(record.persona, record.task) for record in result.cells if record.role is Role.HYPOTHESIS_HUNTER}) == 3
 
 
@@ -676,6 +678,45 @@ def test_budgets_end_cells_not_launched_or_timed_out_and_are_never_retried(prepa
                       prepared.work("lead", "ci_high"), launch=True)
     assert [item.status for item in result.cells] == [CellStatus.TIMED_OUT]
     assert any(gap.reason == "cell_budget_exceeded:cell_deadline" for gap in result.gaps)
+
+
+def _with_graph_scope(work):
+    document = {**work.document, "retrieval": {**work.document["retrieval"], "graph_scopes": ["scope-" + "a" * 64]}}
+    return replace(work, document=document)
+
+
+@pytest.mark.parametrize("cause", ["team budget used up", "call budget used up", "no new calls", "lane aborted"])
+def test_a_package_with_graph_scopes_that_never_starts_is_a_named_gap(prepared, cause) -> None:
+    asked = Recording(prepared.infer)
+    ctx, launch = prepared.context(asked, attempt="unstarted"), cause != "team budget used up"
+    if cause == "call budget used up":
+        limits = replace(prepared.settings.budgets, max_model_turns=0)
+        ctx.settings = replace(ctx.settings, budgets=limits)
+        ctx.budget = JobBudget(prepared.tmp / "no-turns", limits, clock=_mono_clock)
+    elif cause == "no new calls":
+        ctx.allow_new_calls = False
+    elif cause == "lane aborted":
+        team_handler._mark_aborted(ctx)
+    result = run_team(ctx, _with_graph_scope(prepared.work("lead", "sast_high")), launch=launch,
+                      not_launched_reason="allocation exhausted")
+    assert result.cells and {item.status for item in result.cells} == {CellStatus.NOT_LAUNCHED}
+    assert result.gaps and not asked.requests
+
+
+def test_packages_beyond_the_budget_never_stop_the_others(prepared) -> None:
+    limits = replace(prepared.settings.budgets, budget_team_packages=1)
+    ctx = prepared.context(prepared.infer, attempt="one-package")
+    ctx.settings = replace(ctx.settings, budgets=limits)
+    ctx.budget = JobBudget(prepared.tmp / "one-package", limits, clock=_mono_clock)
+    first, *others = sorted(package_works(prepared.fixture.run_root, prepared.documents("lead")),
+                            key=lambda item: item.rank)
+    works = [first, *map(_with_graph_scope, others)]
+    document = run_lane(ctx, Lane.LEAD, works, other_lane_count=0, ledger_path=prepared.tmp / "lead.jsonl",
+                        stream="lead_review.teams", signal_dir=prepared.tmp / "lanes")
+    cells = [records[0] for records in project(merge_shards([prepared.tmp / "lead.jsonl"]).events).cells.values()]
+    started = {item.package_id for item in cells if item.status is not CellStatus.NOT_LAUNCHED}
+    assert len(works) > 1 and len(document["launched"]) == 1 and started == set(document["launched"])
+    assert {item.package_id for item in cells} == {item.package_id for item in works}
 
 
 def test_rerunning_a_team_reuses_every_succeeded_cell(prepared) -> None:

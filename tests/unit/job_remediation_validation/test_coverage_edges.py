@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import copy
 from dataclasses import replace
+import errno
 import hashlib
 from pathlib import Path
 import shutil
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -16,14 +18,16 @@ from appsec_review.inference import ModelResult
 from appsec_review.jobs import accepted_review
 from appsec_review.jobs.bound_artifacts import artifact_ref, read_bound_json
 from appsec_review.jobs.completion_contracts import (
+    REMEDIATION_PLANNING_HANDOFF_SCHEMA,
     REMEDIATION_PLANNING_JOB,
     REMEDIATION_VALIDATION_JOB,
     RemediationValidationStatus as Status,
 )
 from appsec_review.jobs.job_inference_security_review.schemas import SchemaSet
+from appsec_review.jobs.job_poc_generation import buildctx
 from appsec_review.jobs.job_poc_generation.buildctx import AcceptedBuilds, CompileCommand, Located
 from appsec_review.jobs.job_remediation_planning import build_job as build_planning_job
-from appsec_review.jobs.job_remediation_planning import job as planning_job
+from appsec_review.jobs.job_remediation_planning import inputs as planning_inputs, job as planning_job
 from appsec_review.jobs.job_remediation_validation import (
     build_job,
     inputs as validation_inputs,
@@ -36,6 +40,7 @@ from appsec_review.review.models import IntegrityError
 from appsec_review.runtime import JobContext
 from appsec_review.storage import atomic_json
 from tests import remediation_support as support
+from tests.issue_stream_support import GOES_ON, STAYS, claim_id, claim_ids, every_case, publish_vetted
 from tests.poc_support import relay_unit
 
 
@@ -179,6 +184,7 @@ def _seed_env(
         },
         "bindings": [binding_ref],
     }
+    publish_vetted(root, packages)
 
     monkeypatch.setattr(
         accepted_review,
@@ -252,9 +258,11 @@ def test_workspace_materialize_manifest_and_cleanup_edges(tmp_path: Path, monkey
     with pytest.raises(IntegrityError, match="already exists"):
         materialize(unit, existing, b, run_root=run_root)
 
-    # max_workspace_bytes exceeded
-    with pytest.raises(WorkspaceLimit, match="workspace_byte_bound_reached"):
-        materialize(unit, run_root / "dest-b", replace(b, max_workspace_bytes=2), run_root=run_root)
+    # The disk has less free space than the accepted files need
+    with monkeypatch.context() as full_disk:
+        full_disk.setattr(buildctx.shutil, "disk_usage", lambda _path: SimpleNamespace(free=2))
+        with pytest.raises(WorkspaceLimit, match="has 11 bytes, 2 bytes are free"):
+            materialize(unit, run_root / "dest-b", b, run_root=run_root)
 
     # Tampered workspace bytes refused
     bad_unit = replace(unit, workspace_manifest={"sub/a.c": "0" * 64})
@@ -269,11 +277,9 @@ def test_workspace_materialize_manifest_and_cleanup_edges(tmp_path: Path, monkey
     materialize(empty_unit, dest / "empty", b, run_root=run_root)
     assert manifest(dest / "empty", b) == {}
 
-    # manifest file/byte bounds & symlink check
+    # manifest file bound & symlink check
     with pytest.raises(WorkspaceLimit, match="scratch_workspace_bound_reached"):
         manifest(dest / "baseline", replace(b, max_workspace_files=0))
-    with pytest.raises(WorkspaceLimit, match="scratch_workspace_bound_reached"):
-        manifest(dest / "baseline", replace(b, max_workspace_bytes=2))
 
     sym = dest / "baseline" / "link.c"
     sym.symlink_to(f1)
@@ -299,6 +305,36 @@ def test_workspace_materialize_manifest_and_cleanup_edges(tmp_path: Path, monkey
     rec_ok = cleanup(dest, run_root)
     assert rec_ok == {"workspace": "attempts/0/scratch", "created": True, "removed": True, "error": None}
     assert not dest.exists()
+
+
+def test_only_plans_for_issues_of_the_filtered_stream_are_validated(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    accepted = every_case(tmp_path / "run")
+    root = accepted.publish()
+    upstream = {"review_handoff": _write(root, "review.json", {}), "poc_handoff": None}
+    review = {**accepted.verified(), "inputs": upstream}
+    monkeypatch.setattr(validation_inputs, "merge_promoted_club_review", lambda _root, document: document)
+    schemas = SchemaSet(support.ROOT / validation_job.SCHEMA_ROOT)
+
+    def validated(findings: list[dict]) -> list[str]:
+        summary = {"schema": "appsec-review/remediation-planning/1", "run_id": root.name, "upstream": upstream,
+                   "gaps": [], "items": [{"finding": planning_inputs.binding(item), "status": "capped", "plan": None,
+                                          "reason": "not planned", "gap_ids": []} for item in findings]}
+        handoff = {"job_id": REMEDIATION_PLANNING_JOB, "outputs": {"acceptance.publish_handoff": {
+            "schema": REMEDIATION_PLANNING_HANDOFF_SCHEMA, "artifact": _write(root, "planning.json", summary),
+            "item_count": len(findings), "gaps": []}}}
+        ref = _write(root, "handoff.json", handoff)
+        monkeypatch.setattr(validation_inputs, "accepted_handoff", lambda *_a: AcceptedHandoff(
+            REMEDIATION_PLANNING_JOB, handoff, ref["sha256"], ref["path"]))
+        return [row["finding"]["claim_id"] for row in validation_inputs.load_planning(root, review, schemas)[1]["items"]]
+
+    planned = planning_inputs.confirmed_findings(root, review)
+    assert sorted(validated(planned)) == claim_ids(GOES_ON)
+    for name in STAYS:
+        left_out = next(item for item in review["packages"] if item["claim_id"] == claim_id(name))
+        with pytest.raises(IntegrityError, match="inexact candidate accounting"):
+            validated([*planned, left_out])
 
 
 def test_inputs_load_planning_validation_and_mismatch_edges(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -620,15 +656,34 @@ def test_validate_patch_semantic_adapter_and_integrity_branches(tmp_path: Path, 
     )
     monkeypatch.setattr(validation_inputs, "accepted_handoff", lambda _r, _j: env.accepted_box[0])
 
-    # WorkspaceLimit caught -> manual_validation_required
-    res_wslim = build_job(
-        infer=support.Writer(semantic="supported"),
-        executor_factory=lambda _u, _p: support.Executor(),
-        builds_factory=lambda _r: env.builds,
-    ).execute(_val_ctx(env.root, support.validation_settings(max_workspace_bytes=4), "att-wslim"))
-    sum_wslim = read_bound_json(env.root, res_wslim["outputs"]["acceptance.publish_handoff"]["artifact"])
-    assert sum_wslim["items"][0]["status"] == Status.MANUAL_VALIDATION_REQUIRED.value
-    assert sum_wslim["items"][0]["reason"] == "workspace_byte_bound_reached"
+    # Room for one of the two copies only -> the build check is unavailable, the finished review stays
+    accepted = env.builds.locate("native/src/parse.c").unit
+    size = sum((accepted.workspace / name).stat().st_size for name in accepted.workspace_manifest)
+
+    def filled_meanwhile(*_args, **_kwargs):
+        raise OSError(errno.ENOSPC, "No space left on device", "/scratch/patched/parse.c")
+
+    for attempt, module, name, replacement, reason in (
+        ("att-wslim", buildctx.shutil, "disk_usage", lambda _path: SimpleNamespace(free=2 * size - 1),
+         f"not enough free disk space: the accepted workspace has {size} bytes, 2 copies of it are needed together, "
+         f"{2 * size - 1} bytes are free"),
+        ("att-filled", validation_job, "materialize", filled_meanwhile,
+         "the build workspace could not be copied: OSError: No space left on device"),
+    ):
+        with monkeypatch.context() as full_disk:
+            full_disk.setattr(module, name, replacement)
+            res_wslim = build_job(
+                infer=support.Writer(semantic="supported"),
+                executor_factory=lambda _u, _p: support.Executor(),
+                builds_factory=lambda _r: env.builds,
+            ).execute(_val_ctx(env.root, support.validation_settings(), attempt))
+        sum_wslim = read_bound_json(env.root, res_wslim["outputs"]["acceptance.publish_handoff"]["artifact"])
+        refused = sum_wslim["items"][0]
+        assert (refused["status"], refused["reason"]) == (
+            Status.STATIC_CHECKED.value, "build_unavailable_static_checks_only")
+        checks = read_bound_json(env.root, refused["validation"])["checks"]
+        assert (checks["build"]["status"], checks["build"]["reason"]) == ("unavailable", reason)
+        assert checks["semantic_review"]["status"] == "analyst_supported"
 
     # Mutating compiler -> IntegrityError
     res_mut = build_job(
@@ -835,6 +890,7 @@ def test_reviewer_task_bounds_accepted_evidence_and_discloses_bounds(
         },
         "bindings": [binding_ref],
     }
+    publish_vetted(root, review_doc["packages"])
     monkeypatch.setattr(
         accepted_review,
         "load_accepted_review",
@@ -916,3 +972,38 @@ def test_reviewer_task_bounds_accepted_evidence_and_discloses_bounds(
     v_summary = read_bound_json(root, v_pub["artifact"])
     assert v_summary["items"][0]["status"] == Status.BUILD_CHECKED.value
     assert "evidence_relation_bound_reached" in v_summary["items"][0]["gap_ids"]
+
+
+def test_no_workspace_copy_waits_on_disk_for_a_reviewer(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A copy is as large as the target's workspace: at most one pair per local worker may exist."""
+    env = _seed_env(tmp_path, monkeypatch, candidate_count=3)
+    context = _val_ctx(env.root, support.validation_settings())
+    copies_during_review: list[Path] = []
+    pairs_during_compile: list[int] = []
+    all_reviewers_waiting = threading.Barrier(3)
+
+    def copies() -> list[Path]:
+        return [path for name in ("baseline", "patched") for path in context.attempt_root.rglob(f"scratch/{name}")]
+
+    class Reviewer(support.Writer):
+        def __call__(self, request, *, timeout_seconds):
+            all_reviewers_waiting.wait(timeout=8)
+            copies_during_review.extend(copies())
+            all_reviewers_waiting.wait(timeout=8)
+            return super().__call__(request, timeout_seconds=timeout_seconds)
+
+    class Compiler(support.Executor):
+        def execute(self, argv, **kwargs):
+            pairs_during_compile.append(len({path.parent for path in copies()}))
+            return super().execute(argv, **kwargs)
+
+    result = build_job(
+        infer=Reviewer(), executor_factory=lambda _u, _p: Compiler(), builds_factory=lambda _r: env.builds,
+        max_workers=3,
+    ).execute(context)
+
+    summary = read_bound_json(env.root, result["outputs"]["acceptance.publish_handoff"]["artifact"])
+    assert [row["status"] for row in summary["items"]] == [Status.BUILD_CHECKED.value] * 3
+    assert copies_during_review == []
+    assert pairs_during_compile == [1] * 6
+    assert copies() == []
