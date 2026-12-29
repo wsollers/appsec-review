@@ -100,7 +100,10 @@ whole input is read whatever their value.
   external entities. In `generated-threat-model/2`, inspect each `control_assessments` row:
   `expected` is a pinned requirement/failure-mode pair, not evidence. `partially_supported`
   names the established fact and citation IDs; `cannot_verify` names the missing fact and
-  supplier without claiming failure. An unmapped question explicitly says why. The
+  supplier. It claims a failure only when the threat's mitigation is `gap_identified`: a verified OWASP
+  failure in a function of the threat's own flow, which the mitigation cites.
+  `partially_mitigated` means that a control was found in the places named in `established`, not that the
+  threat is mitigated. An unmapped question explicitly says why. The
   `context_only` observations on a crossing (including dependency and component signals)
   do not enter its operation citations, control assessment or priority.
 
@@ -109,9 +112,10 @@ Use the [Python or operator MCP lookup](retrieval-mcp.md#manual-interoperability
 shard. Use the DFD threat or flow ID for the `assessment` view; `boundary_context` accepts a
 flow ID only. An empty page or a named supplier is not evidence that the control is present.
 
-For example, `receive-operation-permission` expects `V8.2.1 / FM-AUTHZ-ABSENT`. A guard
-elsewhere in the receiver's directory and an advisory on one of its dependencies leave that
-assessment `cannot_verify`. Ask the protocol authorization maintainer for the sender-to-action
+For example, `receive-operation-permission` expects `V8.2.1 / FM-AUTHZ-ABSENT` (may the sender use the
+operation) and `V8.2.2 / FM-OBJECT-KEY` (may the sender act on the object it names). A guard
+elsewhere in the receiver's directory and an advisory on one of its dependencies leave both
+assessments `cannot_verify`. Ask the protocol authorization maintainer for the sender-to-action
 permission decision before dispatch. A reviewed permission check for a different HTTP route
 does not answer the receive question.
 

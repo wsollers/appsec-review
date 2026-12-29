@@ -534,7 +534,8 @@ and the statement around the call, with credentials hidden. The statement says w
 result, which often settles a question about a path or an error without the whole caller. A caller that passes its own
 parameter on, or returns the result as it is, decides nothing itself, so its calls are listed as well (`toward` names the
 asked function). Up to 8 calls of the asked function, 4 each of up to 3 such callers, and 3,000 bytes go with a question.
-`recorded` counts the calls the graph knows. Calls matched by name only are counted in `by_name_only` and not listed. A
+A known call whose source cannot be read is listed last, by its place alone. `recorded` counts the calls the graph knows
+and `not_listed` those of them that neither the list nor a linked function shows. Calls matched by name only are counted in `by_name_only` and not listed. A
 listed call is no evidence record, and what its function checks before the call is not shown; the package says so.
 
 Questions of every other control get near functions within smaller bounds, to spare a round of asking for them. Up
@@ -580,7 +581,9 @@ object is not searched, and the package says so.
 What V16.2.5 counts as sensitive is written in its question (`static_limits`), after the standard: credentials and payment
 data, which must not be logged, and session and access tokens, which may be logged only hashed or masked. Internal
 identifiers, counts, positions, fixed text and names of the product's content are not. Personal data such as an account
-name is no failure unless a rule of the product is shown; the answer names it, so that a person can decide.
+name is no failure unless a rule of the product is shown, but it leaves the control open: the answer names it and is
+`cannot_verify`, so that a person can decide. An agreed `satisfied` would be a fact for other jobs, which do not read the
+rationale.
 
 ### Macros and the builds that use them
 
@@ -675,8 +678,9 @@ A line that the preprocessor left out of a build is another matter: there the pr
 The settings `compiled_branches` and `compiled_branches_sha256` name a second file with such records for whole files
 (`appsec-review/compiled-branches/1`, one JSON line per file and build with the left-out line ranges;
 `compiled_branches.py`). Ranges that are not known, made from another text or of a header say nothing. A question
-whose function lies completely in left-out ranges of every reviewed build that reads the file is not asked and stays
-unresolved as `not_compiled`; if one build has no records, it is asked. A function that is left out in part, or only
+whose function lies completely in left-out ranges of every reviewed build is not asked and stays unresolved as
+`not_compiled`. Each reviewed build needs its own record of the file, also one that did not read it; if one is missing,
+the question is asked. A function that is left out in part, or only
 in some builds, is asked with an entry `left_out_lines` that names the lines, the builds and the condition.
 
 `calls` are the functions that the record names for the resulting code. Calls that it marks as never run

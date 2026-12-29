@@ -107,18 +107,20 @@ _LOGGED_DATA_QUESTIONS = (
     "Does a log line write a credential, a key, a token or payment data in clear?",
     "Does it write personal data, such as an account name or an e-mail address, and is a rule of the product known that "
     "forbids this?",
-    "Does it write text whose content only a caller or another system decides, and can that hold such a value?",
+    "Does it write text whose content only a caller or another system decides, or the raw bytes of a packet or payload, and "
+    "can that hold such a value?",
 )
 _LOGGED_DATA_LIMITS = (
     "Sensitive are: credentials (passwords, private or secret keys, one-time codes) and payment data, which must not be "
     "logged; session and access tokens, which may be logged only hashed or masked; and data that a rule of the product "
-    "shown in the evidence protects. No other rule is needed to decide the rest.",
+    "shown in the evidence protects. No other rule is needed, except for personal data.",
     "Not sensitive by themselves are identifiers of objects inside the program, counts, sizes, positions, indexes, flags, "
     "states, result codes, pointers, fixed text, names of files, functions, settings and content of the product, versions, "
     "build data, call stacks, durations and names a user chose for display. They need no masking, and that no classification of "
     "them or masking after the write is shown is no reason for cannot_verify.",
-    "The name or identifier of a user's account, an e-mail or network address is personal data. Written without a shown rule "
-    "against it, it is no failure of this control: name the value and its line in the rationale and decide on the rest.",
+    "The name or identifier of a user's account, an e-mail or network address is personal data. Written in clear without a "
+    "shown rule that forbids or allows it, it is no failure of this control and leaves it open: name the value and its line in "
+    "the rationale and answer cannot_verify, unless another value makes the control fail.",
     "In a build where a log macro writes nothing, its line logs nothing.",
 )
 _ERROR_PREREQUISITES = (
@@ -529,16 +531,20 @@ C_PROCEDURE_FIELDS: tuple[Mapping[str, Any], ...] = (
         subject_scope="One complete logging function or a function that calls one.",
         prerequisites=_LOGGED_DATA_PREREQUISITES,
         questions=_LOGGED_DATA_QUESTIONS,
-        support="Every value the function logs is of a kind that is not sensitive, or is hashed or masked before "
-                "the write.",
+        support="Every value the function logs is of a kind that is neither sensitive nor personal data, or is hashed or "
+                "masked before the write, or is personal data that a shown rule of the product allows.",
         contradiction="A log line writes a credential, payment data or an unmasked token.",
         satisfied=("Each logged value is named with the kind of data it is, as its cited name, type or source shows, "
-                   "and none is sensitive, or the cited code hashes or masks it.",),
+                   "and none is sensitive or personal data, or the cited code hashes or masks it, or a cited rule of the "
+                   "product allows this personal data.",),
         not_satisfied=("Cited source shows a credential, payment data or an unmasked token written by the named log "
                        "line.",
                        "Both what the value is and the write are cited."),
-        cannot_verify=("Only a value that its name, type or source allows to be sensitive leaves this open, such as text "
-                       "that a caller passes in: name the value and what it can hold.",),
+        cannot_verify=("A value that its name, type or source allows to be sensitive, such as text that a caller passes in or "
+                       "the raw bytes of a packet: name the value and what it can hold.",
+                       "Personal data in clear without a shown rule of the product that forbids or allows it: name the value "
+                       "and its line.",
+                       "Nothing else leaves this open."),
         static_limits=_LOGGED_DATA_LIMITS,
     ),
     _procedure(

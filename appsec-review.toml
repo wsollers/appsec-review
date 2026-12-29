@@ -324,7 +324,8 @@ stage_stall_seconds = 7200       # a review stage ends when none of its work has
 # Every potential issue is found, scored and reported. Only the severities listed here go on to refutation,
 # verification, judgment, attack chains, proofs of concept, remediation and Lean. An issue whose range reaches one
 # of them goes on. The others stay in the report as "not vetted". An issue that has no valid score after all tries is held
-# as "not scored", unless it is known to be exploited; the report also shows what a tool said of it.
+# as "not scored", unless it is known to be exploited or about an open password or key; the report also shows what a tool
+# said of it.
 # With reachable_only, an issue also stays there when no untrusted input leads to its code. Where that is unknown, the
 # issue goes on (docs/architecture/filtered-issue-stream.md).
 # not_reachable_is_proof = false: the reachability analysis isn't confirmed yet. Where it finds no route, or lacks a named
@@ -335,8 +336,9 @@ stage_stall_seconds = 7200       # a review stage ends when none of its work has
 # tree-sitter output, the review stops before its first model call and names what is missing. The same happens when the
 # target has C or C++ files and the run has no C++ database. With true, every C++ issue that is severe enough is vetted
 # instead.
-# allow_files_not_built = false: an issue in a C or C++ file, source or header, that no analysed build has is held with that
-# reason, and no model is asked about it. With true, it gets one question and may go on.
+# allow_files_not_built = false: an issue in a C or C++ file, source or header, that every analysed build records as not
+# compiled is held with that reason, and no model is asked about it, unless it is known to be exploited. With true, it gets
+# one question and may go on.
 # Without this table the review stops before its first model call: a run that was frozen before it existed would vet everything.
 [vetting]
 severities = ["critical", "high"]
@@ -3798,7 +3800,8 @@ max_leads = 60
 # max_unusable_share: when more than this share of the asked leads (and at least 10) has no usable answer after all
 # tries (refused, invalid, missing, timed out), the job stops before vetting is paid for instead of holding them all
 # without a rating. 1 = never. A restart asks only about the open leads. A lead whose source can't be read doesn't count.
-# The same share holds for the claims that pre_vetting below rates, out of all that the attempt has rated so far.
+# The same share holds for the claims that pre_vetting below rates: in each lane for those rated so far, then for both
+# lanes together.
 [jobs.job_inference_security_review.settings.first_check]
 enabled = true
 admit_true_but_harmless = false
@@ -3815,9 +3818,10 @@ max_context_lines = 400
 
 # Rating before vetting (review/pre_vetting.py). Every candidate issue of a review package gets one quick rating of how
 # bad it is if it is true, before refutation, verification and judgment. [vetting] severities decides which ratings are
-# vetted; one without a valid rating is held as not_scored unless it is known to be exploited. One request holds up to
-# batch_size issues of one package. The model is the profile named here, and first_check.outage_fallback_model stands in
-# when it cannot be reached. first_check.max_unusable_share limits how many may stay without a rating.
+# vetted; one without a valid rating is held as not_scored unless it is known to be exploited or about an open password or
+# key. One request holds up to batch_size issues of one package. The model is the profile named here, and
+# first_check.outage_fallback_model stands in when it cannot be reached. first_check.max_unusable_share limits how many may
+# stay without a rating.
 [jobs.job_inference_security_review.settings.pre_vetting]
 model_profile = "first_check"
 batch_size = 20

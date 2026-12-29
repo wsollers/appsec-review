@@ -19,7 +19,7 @@ from typing import Any, NamedTuple
 from . import c_subjects, session_code, side_context
 from .build_files import HEADER_SUFFIXES
 from .preprocessor import (
-    _DEFINE, _NAME, _OPAQUE, _without_comments, INCLUDE, UNCLEAR, UNKNOWN_VALUE, WRAPPED, Build, Directive, ReadFile,
+    _DEFINE, _NAME, _OPAQUE, _without_comments, INCLUDE, NEXT, UNCLEAR, UNKNOWN_VALUE, WRAPPED, Build, Directive, ReadFile,
     _names, branches, is_unclear, pack, unpack,
 )
 from .standards import digest
@@ -65,7 +65,7 @@ _NO_FUNCTIONS = frozenset({"while", "void", "defined", "static_assert", "if", "f
 _LOGS = re.compile(r"(?i)log|warn|trace")
 _STAMPS = frozenset({"time", "date", "stamp", "timestamp", "clock", "now", "utc"})
 _WRITES = frozenset({"log", "logger", "write", "writer", "flush", "emit", "entry", "record", "message", "format"})
-_INCLUDED = re.compile(r'\s*["<]([^">]+)[">]')
+_INCLUDED = re.compile(rf'({NEXT})?\s*["<]([^">]+)[">]')
 _BUILT_IN = frozenset({"stdarg.h", "cstdarg", "varargs.h"})  # the extractor has these in itself
 COMMAND_LINE, OUTSIDE = "the compiler's command line", "outside"
 NOT_GIVEN = {"outside": "defined outside the reviewed source", "arguments": "a macro with arguments; its text is not given",
@@ -238,7 +238,7 @@ class _Files:
 
         Then, with their lines, the includes that no condition can switch off and that can only mean one file: the one
         beside this file for a name in quotes, else the only one with that ending, if the build read no file with that
-        name outside the target.
+        name outside the target. An ``#include_next`` goes on from a folder the records do not name, so it never does.
 
         The extractor stops at an include it cannot open. So where no run stopped, a file that is not in the records
         was not opened, and an include of it under a condition was not in force. Without a condition it was: then
@@ -256,12 +256,13 @@ class _Files:
                 match = _INCLUDED.match(row.text) if row.kind == INCLUDE else None
                 if match is None or self._off(number, arm, arms):
                     continue  # An include that leaves the name to a macro is in the records under its own name.
-                name = match[1].replace("\\", "/")
-                named = self._named(folder, name)
+                name = match[2].replace("\\", "/")
+                following = match[1] is not None
+                named = [other for other in self._ending(name) if other != number] if following else self._named(folder, name)
                 found.update(dict.fromkeys(named))
                 base = build._key(name.rsplit("/", 1)[-1])
                 beside = '"' in match[0] and build._key(_joined(folder, name)) in build._read
-                if arm in certain and (beside or base not in build._outside and len(self._ending(name)) == 1):
+                if arm in certain and not following and (beside or base not in build._outside and len(self._ending(name)) == 1):
                     sure.append((row.line, named[0]))
                 missing |= (base not in build._names and base not in _BUILT_IN
                             and (arm in always or not build._complete))
@@ -591,7 +592,7 @@ class Macros:
                 match = _INCLUDED.match(item.text) if item.kind == INCLUDE else None
                 if match is None:
                     continue
-                name = match[1].replace("\\", "/")
+                name = match[2].replace("\\", "/")
                 plain, near = _joined("", name), _joined(_folder(path), name)
                 same = [other for other in self._paths.get(plain.rsplit("/", 1)[-1].casefold(), ())
                         if other == near or f"/{other}".casefold().endswith(f"/{plain}".casefold())]
@@ -660,6 +661,10 @@ class Macros:
             self._macros = frozenset(name for files in self._files.values()
                                      for name in (*files.build._sites, *self._defines(files.build)))
         return self._macros
+
+    def defined(self, name: str) -> bool:
+        """If any file or command line of a build defines the name as a macro."""
+        return name in self._names()
 
     def _search(self) -> dict[str, dict[str, int]]:
         """Read the reviewed C and C++ files once for what they declare."""

@@ -73,19 +73,20 @@ _MAX_READ = 12  # callers opened for one question before the rest is only counte
 _MAX_FOLLOWED = 8  # called functions of one question whose own calls are looked up
 _MAX_PASSED_ON = 3  # calls from the asked function to the end of a chain of functions that only pass work on
 _FEW_STATEMENTS = 3  # a function with no more than this, and no loop, only passes its work on
-_MAX_UNFOUND = 6  # names of checks said to be unknown, per question
+_MAX_UNFOUND = 6  # checks said to be unknown by name, per question; the rest is counted
 MAX_SITES = 8  # per question: calls of the asked function listed with their statement
 _MAX_PASSING, _MAX_SITES_PASSING = 3, 4  # callers that only hand a value on, and the calls listed of each
 SITE_BYTES = 3_000  # of these lists, per question
 _MAX_STATEMENT = 240  # characters of one listed call
 SITES = "call_sites"
+_NO_SOURCE = "[source not shown]"
 side_context.register(SITES, (
     " A `call_sites` entry lists calls of the function `name`, one a line: place, calling function, the statement with what "
     "it passes and does with the result. With `toward`, `name` is itself a caller that hands its own parameter or the "
     "result on, in the direction of the asked function. A line with `possible` in its brackets is not an established call. "
     "`recorded` counts the calls that are known, those in linked functions included, and `not_listed` those of them that "
-    "are neither listed nor in a linked function; there can be others. What the calling function does before the call is "
-    "not shown and can hold a check."))
+    "are neither listed nor in a linked function; there can be others. Of a line that ends in `" + _NO_SOURCE + "` only the "
+    "place is known, not what it passes. What the calling function does before the call is not shown and can hold a check."))
 ROUTE = "input_route"
 _MAX_STEPS, _FIRST_STEPS = 8, 3  # functions of a route that are listed, and how many of them from its start
 _MAX_ABOVE, ROUTE_BYTES = 2, 6_000  # functions further up a route that are sent as plain lines, and their bytes
@@ -297,7 +298,8 @@ class CallContext:
                 reasons = [f"callers: {unknown[primary['evidence_id']]}"] if not found and not parts else []
                 causes = [name for name, _ in absent if name not in {_IN_PART, "unfound"}]
                 said = [_UNKNOWN_CALLEE[name] for name in causes] if "no_callee" in causes or not called and not more else []
-                said += [_UNFOUND.format(names=", ".join(f"`{name}`" for _, (_, name) in functions))
+                said += [_UNFOUND.format(names=", ".join(f"`{name}`" for _, (_, name) in functions[:_MAX_UNFOUND]) + (
+                    f" and {len(functions) - _MAX_UNFOUND} more" if len(functions) > _MAX_UNFOUND else ""))
                          for cause, functions in absent if cause == "unfound"]
                 if said:
                     reasons.append("called functions: " + "; ".join(said))
@@ -577,7 +579,8 @@ class CallContext:
     def _call_sites(self, primary: Mapping[str, Any], found: Iterable[Any], parts: Iterable[Mapping[str, Any]]
                     ) -> list[dict[str, Any]]:
         """The calls of the asked function that the linked callers do not show, and those of callers that hand a value
-        on, each with its statement. A call that is matched by the name alone is only counted."""
+        on, each with its statement or, without readable source, its place. A call that is matched by the name alone is
+        only counted."""
         core = self._resolver.core
         self._deadline = core.clock() + core.limits.timeout_ms / 1000
         # A linked function is there as a whole; of one sent in part only the lines around one call are sure.
@@ -595,22 +598,37 @@ class CallContext:
             sure = [call for call in calls if call["rank"] < _NAME_ONLY and call["sited"] and not (
                 call["path"] == own["path"] and own["lines"][0] <= call["line"] <= own["lines"][1])]
             lines: list[str] = []
+            unread: list[str] = []
+            left = 0
             for call in sure:
-                if toward or (call["path"], call["line"]) not in shown:
-                    said = self._statement(call) if len(lines) < most else None
-                    if said is not None and used + len(said) <= SITE_BYTES:
-                        used += len(said)
-                        lines.append(said)
-            rest = 0 if toward else sum((call["path"], call["line"]) not in shown for call in sure) - len(lines) + (
-                stored.left_out if (stored := self._known_to_stores(function)) else 0)
-            if lines or (rest and self._stores is not None):
+                elsewhere = (call["path"], call["line"]) in shown
+                if elsewhere and not toward:
+                    continue
+                said = self._statement(call) if len(lines) < most else None
+                if said is None and len(lines) < most and not elsewhere:
+                    unread.append(f"{call['path']}:{call['line']}{call['caller'] and ' '}{call['caller']}:"
+                                  f"{_marks(call)} {_NO_SOURCE}")
+                elif said is not None and used + len(said) <= SITE_BYTES:
+                    used += len(said)
+                    lines.append(said)
+                else:
+                    left += not elsewhere
+            for said in unread:
+                if len(lines) < most and used + len(said) <= SITE_BYTES:
+                    used += len(said)
+                    lines.append(said)
+                else:
+                    left += 1
+            if not toward and (stored := self._known_to_stores(function)):
+                left += stored.left_out
+            if lines or left:
                 entries.append({"kind": SITES, "name": _short(function["source_subject"]["name"]),
                                 **({"toward": toward} if toward else {}), "recorded": len(sure),
-                                **({"not_listed": rest} if rest else {}),
+                                **({"not_listed": left} if left else {}),
                                 **({} if complete else {"more_recorded": True}),
                                 **({"by_name_only": weak} if (weak := sum(
                                     call["rank"] >= _NAME_ONLY for call in calls)) else {}),
-                                "text": "\n".join(lines) or "[no call can be shown]"})
+                                "text": "\n".join(lines) or "[no call is listed]"})
             return sure
 
         try:
@@ -667,7 +685,7 @@ class CallContext:
             unfound = [name for name in dict.fromkeys(_CALLED.findall(text[text.find("{") + 1:]))
                        if name not in known and request_code.called_function(name) == 0]
             if unfound:
-                gaps.append(("unfound", tuple((component_id, ("", name)) for name in unfound[:_MAX_UNFOUND])))
+                gaps.append(("unfound", tuple((component_id, ("", name)) for name in unfound)))
             if all(call["passed_over"] for call in calls):
                 gaps.append(("no_callee", ()))
         if not complete:

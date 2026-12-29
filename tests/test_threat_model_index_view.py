@@ -686,7 +686,9 @@ def test_declared_inputs_preserve_base_order_and_append_declaration_inputs() -> 
     )
 
 
-def test_scoped_permission_citations_must_select_a_reviewed_obligation_in_the_accepted_shard(tmp_path: Path) -> None:
+@pytest.mark.parametrize("rule", ["owasp.reviewed_permission", "owasp.reviewed_function"])
+def test_scoped_control_citations_must_select_a_reviewed_obligation_in_the_accepted_shard(
+        tmp_path: Path, rule: str) -> None:
     run = Run(tmp_path)
     producer = "job_owasp_control_assessment"
     shard = run.root / "data/indexes/owasp/control-result/shard-0000.json"
@@ -701,7 +703,7 @@ def test_scoped_permission_citations_must_select_a_reviewed_obligation_in_the_ac
         rec, = view.owasp_records("control-result", limit=1).records
         base = rec.artifact_pointer + "/obligations/"
         def credit(at):
-            return cite_artifact(rec, Basis.VERIFIED_SEMANTIC, "owasp.reviewed_permission", locator=at)
+            return cite_artifact(rec, Basis.VERIFIED_SEMANTIC, rule, locator=at)
         assert view.resolves(credit(base + "1/final_outcome"))
         assert not view.resolves(credit(base + "0/final_outcome"))
         assert not view.resolves(credit(base + "2/final_outcome"))

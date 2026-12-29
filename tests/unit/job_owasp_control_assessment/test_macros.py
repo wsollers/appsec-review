@@ -477,6 +477,13 @@ def test_an_include_that_can_mean_a_file_outside_is_not_certain(tmp_path, includ
     assert entry["other_meaning"] == meaning
 
 
+def test_the_next_file_of_a_name_is_never_certain(tmp_path):
+    files = {MAIN: '#include "all.h"\n' + RUN.split("\n", 1)[1], "app/all.h": '#include_next "safe.h"\n', "lib/safe.h": SAFER}
+    entry = found(tmp_path, files, name="copy_it", paths=files, read=files.get)
+    # Its definition is still named, but nothing shows that this include leads there.
+    assert entry["other_meaning"] == macros.ONLY_A_HINT and [item["path"] for item in entry["definitions"]] == ["lib/safe.h"]
+
+
 @pytest.mark.parametrize("saved", ['#pragma push_macro("copy_it")', '__pragma(pop_macro("copy_it"))',
                                    '_Pragma("pop_macro(\\"copy_it\\")")'])
 def test_a_macro_that_is_saved_or_brought_back_counts_as_removed(tmp_path, saved):

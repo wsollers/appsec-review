@@ -23,7 +23,7 @@ def test_real_assembly_handler_supplies_original_core_and_preserves_cutoff_sourc
     root = tmp_path / "run"
     unit_root = root / "data" / "unit"
     unit_root.mkdir(parents=True)
-    scope, core = object(), object()
+    scope, core = object(), SimpleNamespace(close=lambda: observed.__setitem__("core", "closed"))
     collection = LeadCollection((), (), {}, None)
     observed, events = {}, []
     reference = SimpleNamespace(accepted_ids=(), gap=None, record=lambda: {})
@@ -35,7 +35,7 @@ def test_real_assembly_handler_supplies_original_core_and_preserves_cutoff_sourc
     def assemble(actual_scope, package_settings, **kwargs):
         assert actual_scope is scope and kwargs["collection"] is collection
         assert kwargs["behavior_core"] is core
-        assert package_settings.max_operation_records == 2000
+        assert package_settings.max_operation_records == "all"
         observed["assembly"] = kwargs
         return Assembly((), manifest, ())
 
@@ -47,8 +47,8 @@ def test_real_assembly_handler_supplies_original_core_and_preserves_cutoff_sourc
         observed["publication"] = path
         return path
 
-    def collect(actual_scope, assessments=None, *, filters=None):
-        assert actual_scope is scope and assessments is None
+    def collect(actual_scope, assessments=None, *, filters=None, first_check=None, exceptions=None):
+        assert actual_scope is scope and assessments is None and not first_check and exceptions is None
         assert filters == settings.lead_filters
         observed["collect"] = filters
         return collection
@@ -56,7 +56,8 @@ def test_real_assembly_handler_supplies_original_core_and_preserves_cutoff_sourc
     monkeypatch.setattr(job, "_scope", lambda _: scope)
     monkeypatch.setattr(job, "_settings", lambda _: settings)
     monkeypatch.setattr(job, "load_cwe_reference", lambda _: reference)
-    monkeypatch.setattr(job, "RetrievalCore", lambda *a, **k: core)
+    monkeypatch.setattr(job, "resolve_context_manifest", lambda _: (root / "manifest.json", "b" * 64))
+    monkeypatch.setattr(job, "open_worker_core", lambda *a, **k: core)
     monkeypatch.setattr(job, "AcceptedSliceSources", lambda scope, *, core: "source-boundary")
     monkeypatch.setattr(job, "assemble_packages", assemble)
     monkeypatch.setattr(job, "publish_packages", publish)
@@ -82,17 +83,21 @@ def test_real_assembly_handler_supplies_original_core_and_preserves_cutoff_sourc
 
     unit = SimpleNamespace(
         unit_id=unit_id, unit_root=unit_root,
-        job=SimpleNamespace(run_root=root, run_id="run", output_dir=output_dir, events=SimpleNamespace(
+        job=SimpleNamespace(run_root=root, run_id="run", attempt_root=root / "attempt", output_dir=output_dir, events=SimpleNamespace(
             write=lambda name, **details: events.append((name, details)))),
-        output=lambda name: {"artifact": {"name": name}, "manifest_path": "manifest.json", "manifest_sha256": "b" * 64})
+        output=lambda name: {"artifact": {"name": name, "sha256": "c" * 64}, "manifest_path": "manifest.json",
+                             "manifest_sha256": "b" * 64})
     handler = next(item.handler for item in job.build_job(repository_root=ROOT).units if item.unit_id == unit_id)
     result = handler(unit)
     output = json.loads((root / result["artifact"]["path"]).read_bytes())
     # The lane document adds the campaign fields to every unit row (none under a disabled plan).
     assert output["units"] == [{**row, "hunt_area": None, "hunt_gap": None} for row in manifest["units"]]
-    assert output["lane"] == lane and result["terminal_status"] == "SUCCEEDED"
+    # The manifest's only unit isn't hunted, and the hunt lane names it.
+    waiting = {"lead": [], "hunt": ["hunt_units_unfinished: 0 failed and 1 waiting of 1: below hunt_max_units (1)"]}[lane]
+    assert output["lane"] == lane and result["gaps"] == waiting
+    assert result["terminal_status"] == ("COMPLETED_WITH_GAPS" if waiting else "SUCCEEDED")
     assert output["hunt_plan"]["status"] == "disabled" and output["hunt_plan"]["plan_id"] is None
     assert events == [("INFERENCE_REVIEW_PACKAGES_ASSEMBLED", {"lane": lane, "package_count": 0,
                                                               "packages_above_max_bytes": 0})]
     assert result["packages_above_max_bytes"] == 0
-    assert set(observed) == {"collect", "assembly", "publication"}
+    assert set(observed) == {"collect", "assembly", "publication", "core"}
