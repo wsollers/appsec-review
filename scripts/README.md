@@ -195,7 +195,8 @@ It writes a receipt to `logs\last-intake-receipt.json` under `-DataRoot`, or to 
 `setup-windows-docker-context.ps1` makes new certificates, valid for 825 days, and restarts the
 `docker-windows` service. The engine listens only on `127.0.0.1` and on the WSL gateway address. The script
 also creates the private network for offline builds and two scheduled tasks: one keeps WSL from stopping,
-the other starts the engine at boot and repairs the setup if the gateway address has changed. Put
+the other starts the engine at boot and repairs the setup if the gateway address has changed. Windows
+restarts the engine if it crashes. Put
 the context directory in `APPSEC_MSVC_CONTEXTS_DIR` in `deploy/dagster/.env`; the next stack start then adds
 `compose.msvc.yaml`. Defaults: `-ContextName windows-codeql`, `-OfflineNetwork appsec-build-offline`,
 `-DataRoot D:\docker-windows`, `-TlsPort 2376`. `Get-Help` on the script lists the other options, such as

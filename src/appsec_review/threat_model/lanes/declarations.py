@@ -56,6 +56,7 @@ from appsec_review.threat_model.contract import (
     merge_evidence,
     strongest,
 )
+from appsec_review.threat_model.languages import module_stem, runtime_family
 from appsec_review.threat_model.reference import Reference
 from appsec_review.threat_model.view import EvidenceView, LineRange
 
@@ -78,6 +79,8 @@ OWASP_GAPS_INPUT = ("job_owasp_control_assessment", "owasp_control_gaps")
 _LOCATOR = re.compile(r"([^:]+):(\d+)-(\d+)(?=[#@])")  # ``SourceSpan.locator``
 DECLARATION_BOUND = "declarations.max_declaration_records"
 COMPONENT_ASSET = "owasp_component_asset"
+# What the projects whose file lists are read can compile.
+_PROJECT_FAMILIES = frozenset({"native", "dotnet"})
 COMPILED_SUFFIXES = (".c", ".cc", ".cpp", ".cxx", ".c++")
 OWASP_FAMILIES = ("control-result", "finding-package", "component-classification")
 
@@ -572,7 +575,9 @@ def _with_component_sources(view: EvidenceView, facts: list[Fact], batch: int) -
     Headers and files that several projects name say nothing: code of other components has them too. A
     project that names a file has it, whatever the entries of another project that could not be followed
     may mean. Such an entry only leaves open whether that other project has the file too: ``open_paths``
-    holds the files of an asset, placed by a component or not, where it does.
+    holds the files of an asset, placed by a component or not, where it does. A source file that no project
+    names, such as a header, is among them when a further project has an entry that could name it: one besides
+    those that name the other half of its module or, without any, besides that of the asset's component.
     """
     wanted = {number: str(fact.attributes["component_id"]) for number, fact in enumerate(facts)
               if fact.kind is FactKind.ASSET_HINT and isinstance(fact.native_identity, (list, tuple))
@@ -606,12 +611,20 @@ def _with_component_sources(view: EvidenceView, facts: list[Fact], batch: int) -
             found_facts[number] = replace(fact, attributes={**fact.attributes, "component_sources": tuple(sorted(sources))})
         seen = {fact.attributes.get("path"), *fact.attributes.get("uncited_paths", ()),
                 *(ref.locator.split(":", 1)[0] for ref in fact.evidence if ref.kind == "index_entity" and ref.locator)}
-        files[number] = {*sources, *(path for path in seen if path in projects_of)}
-    named = frozenset().union(*files.values())
-    open_paths = {path for other, names in open_names.items() if names
-                  for path in could_name(names, named) if other not in projects_of[path]}
+        files[number] = {*sources, *(path for path in seen if path in projects_of
+                                     or runtime_family(path) in _PROJECT_FAMILIES)}
+    halves: dict[str, set[str | None]] = {}
+    for path, projects in projects_of.items():
+        halves.setdefault(module_stem(path), set()).update(projects)
+    every = frozenset().union(*files.values())
+    could_have: dict[str, set[str | None]] = {}
+    for project, names in open_names.items():
+        for path in could_name(names, every) if names else ():
+            could_have.setdefault(path, set()).add(project)
     for number, paths in files.items():
-        if doubtful := paths & open_paths:
+        component = {project_of.get(str(facts[number].attributes.get("component_id")))} - {None}
+        if doubtful := {path for path in paths if could_have.get(path, set())
+                        - (projects_of.get(path) or halves.get(module_stem(path)) or component)}:
             found_facts[number] = replace(found_facts[number], attributes={
                 **found_facts[number].attributes, "open_paths": tuple(sorted(doubtful))})
     return found_facts

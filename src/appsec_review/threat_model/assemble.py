@@ -70,7 +70,7 @@ from appsec_review.threat_model.contract import (
     HoldersIncomplete, Interaction, LaneResult, Limits, NameBasis, Role, RoleKind, SecurityProperty, SystemPiece, TrustLevel, Unknown, UnknownKind,
     canonical, element_id, merge_evidence, strongest, unknown,
 )
-from appsec_review.threat_model.languages import runtime_family
+from appsec_review.threat_model.languages import module_stem, runtime_family
 from appsec_review.threat_model.reference import Reference
 from appsec_review.threat_model.view import truncated_gap
 
@@ -723,11 +723,6 @@ def _program_of(key: bytes, thing: _Thing) -> bytes:
     return canonical(thing.identity["parent"]) if split else key
 
 
-def _module_stem(path: str) -> str:
-    head, dot, _ = path.rpartition(".")
-    return head if dot and "/" not in path[len(head):] else path
-
-
 def _without_sources(thing: _Thing) -> bool:
     """Whether nothing ties the thing to source files, so its build says nothing about it either."""
     return all(fact.attributes.get("sources_unknown") is True for fact in thing.facts)
@@ -785,7 +780,7 @@ class _Owners:
         self._roots = sorted(self._by_root, key=lambda root: (-len(root), root))
         self._by_module: dict[str, set[tuple[str, bytes]]] = {}
         for path, candidates in self._by_path.items():
-            self._by_module.setdefault(_module_stem(path), set()).update(candidates)
+            self._by_module.setdefault(module_stem(path), set()).update(candidates)
 
     def holding(self, paths: Iterable[str], components: Iterable[str],
                 presence: Sequence[Mapping[str, Any]] = (),
@@ -831,7 +826,7 @@ class _Owners:
         one program. Files that are not program source (documents, settings) prove no program.
         """
         code = sorted({path for path in paths if runtime_family(path) is not None})
-        for index, values in ((self._by_path, code), (self._by_module, sorted({_module_stem(p) for p in code}))):
+        for index, values in ((self._by_path, code), (self._by_module, sorted({module_stem(p) for p in code}))):
             listed = self._processes(candidate for value in values for candidate in index.get(value, ()))
             if listed:
                 return listed
@@ -933,7 +928,7 @@ class _Owners:
             return frozenset((program,))
         listing = self._by_path.get(path, set())
         direct = {item for item in listing if item[0] == FactKind.PROCESS.value}
-        for candidates in (direct, listing, self._by_module.get(_module_stem(path), ())):
+        for candidates in (direct, listing, self._by_module.get(module_stem(path), ())):
             if found := self._processes(candidates) & frozenset(parts.values()):
                 return found
         kind = "" if _is_third_party_module(path) else _classify_subsystem_module(path)
