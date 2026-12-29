@@ -510,6 +510,45 @@ def _described(files: dict[str, tuple[str, tuple[str, ...]]]) -> FakeEvidenceVie
     return view.add_build_project(*read_build_projects(document, record))
 
 
+def _items(*entries: str, imports: str = "") -> str:
+    listed = "".join(f'<ClCompile Include="{item}" />' for item in entries)
+    shared = f'<Import Project="{imports}" Label="Shared" />' if imports else ""
+    return _project_file("Application").replace("</Project>", f"<ItemGroup>{listed}</ItemGroup>{shared}</Project>")
+
+
+def test_a_project_entry_in_another_case_is_the_known_file() -> None:
+    client, server = _described({
+        "Client": (_items("main.cpp", r"..\Net\NET.cpp"), ("client/main.cpp",)),
+        "Server": (_items("main.cpp", r"..\net\net.cpp"), ("net/net.cpp", "server/main.cpp"))}).build_projects()
+    assert client.sources == ("client/main.cpp", "net/net.cpp") and client.open_names == ()
+    assert server.sources == ("net/net.cpp", "server/main.cpp")
+
+
+@pytest.mark.parametrize("client, names", [
+    (_items("main.cpp", r"$(SolutionDir)net\Net.cpp"), ("net.cpp",)),
+    (_items("main.cpp", "$(SolutionDir)Net.cpp"), ("*net.cpp",)),
+    (_items("main.cpp", "@(Shared->'%(Filename).cpp')"), ("*",)),
+    (_items("main.cpp", r"@(Shared->'net\%(Filename).cpp')"), ("*",)),
+    (_items("main.cpp", imports=r"..\Net\Net.vcxitems"), ("net/*",)),
+    (_items("main.cpp", imports=r"$(SolutionDir)src\Net\Net.vcxitems"), ("*net/*",)),
+    (_items("main.cpp").replace("</Project>", ""), ("*",)),
+], ids=["folder-macro", "bare-macro", "item-list", "item-list-folder", "shared-items", "shared-items-macro", "damaged"])
+def test_a_file_another_project_may_name_is_not_said_to_be_the_servers_alone(client: str, names: tuple[str, ...]) -> None:
+    def view(text: str) -> FakeEvidenceView:
+        return _described({"Client": (text, ("client/main.cpp",)),
+                           "Server": (_items("main.cpp", r"..\net\net.cpp"), ("net/net.cpp", "server/main.cpp"))})
+
+    def possible(text: str) -> tuple[str, ...]:
+        (found,) = [fact for fact in _facts(structure(view(text), Limits()), FactKind.PROCESS) if fact.name == "Client"]
+        return found.attributes["unit_source_paths"]
+
+    assert "net/net.cpp" not in possible(_items("main.cpp")), "control: only the server has it"
+    found = possible(client)
+    assert "net/net.cpp" in found
+    assert view(client).build_projects()[0].open_names == names
+    assert ("server/main.cpp" in found) is (names == ("*",)), "a file no open entry fits stays the server's"
+
+
 def test_a_library_project_is_linked_into_the_programs_that_reference_it() -> None:
     many = tuple(f"client/f{index:03}.cpp" for index in range(600))
     result = structure(_described({

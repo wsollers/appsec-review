@@ -24,6 +24,7 @@ from typing import Any, Callable, Iterable, Mapping, Sequence
 
 from appsec_review.generic_key_hits import GENERIC_KEY_RULE, ORDINARY_CODE_REASON, KeyHit, key_hit
 from appsec_review.interchange import GapCode, producer_gap
+from appsec_review.jobs.project_sources import could_name
 from appsec_review.retrieval.model import EntityKind
 from appsec_review.tag_subjects import subject_components
 from appsec_review.threat_model import view as views
@@ -568,7 +569,8 @@ def _with_places(view: EvidenceView, facts: list[Fact], places: _AssetPlaces) ->
 def _with_component_sources(view: EvidenceView, facts: list[Fact], batch: int) -> list[Fact]:
     """The facts, each asset of a component with the files to compile that only its project file lists.
 
-    Headers and files that several projects list say nothing: code of other components has them too.
+    Headers and files that several projects list say nothing: code of other components has them too. Nor
+    does a file that another project may have through an entry that could not be followed.
     """
     wanted = {number: str(fact.attributes["component_id"]) for number, fact in enumerate(facts)
               if fact.kind is FactKind.ASSET_HINT and isinstance(fact.native_identity, (list, tuple))
@@ -583,14 +585,20 @@ def _with_component_sources(view: EvidenceView, facts: list[Fact], batch: int) -
                   for records in view.entity_batches(*COMPONENTS_INPUT, EntityKind.COMPONENT.value, batch=batch)
                   for record in records}
     projects_of: dict[str, set[str | None]] = {}
+    open_names: dict[str | None, set[str]] = {}
     for project in view.build_projects():
+        open_names.setdefault(project.path, set()).update(project.open_names)
         for path in project.sources:
             projects_of.setdefault(path, set()).add(project.path)
     own: dict[str, list[str]] = {}
     for path, projects in projects_of.items():
         if len(projects) == 1 and path.lower().endswith(COMPILED_SUFFIXES) and (project := next(iter(projects))):
             own.setdefault(project, []).append(path)
-    return [fact if (sources := own.get(project_of.get(wanted.get(number, "")) or "")) is None else replace(
+    for other, names in open_names.items():
+        if names:
+            own = {project: paths if project == other else sorted(set(paths) - could_name(names, paths))
+                   for project, paths in own.items()}
+    return [fact if not (sources := own.get(project_of.get(wanted.get(number, "")) or "")) else replace(
         fact, attributes={**fact.attributes, "component_sources": tuple(sorted(sources))})
         for number, fact in enumerate(facts)]
 

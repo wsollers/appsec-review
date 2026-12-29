@@ -25,14 +25,19 @@ from appsec_review.retrieval.source_text import SourceEncodingError, decode_sour
 
 PROJECT_SUFFIXES = (".vcxproj", ".vcproj", ".csproj", ".vbproj", ".fsproj")
 SHARED_ITEMS_SUFFIX = ".vcxitems"
-_ITEM = re.compile(r"<(?:ClCompile|ClInclude|Compile|None|FxCompile)\s([^<>]*)>")
-_FILE = re.compile(r"<File\s([^<>]*)>")
-_IMPORT = re.compile(r"<Import\s([^<>]*)>")
+# Attributes up to the end of the tag; a quoted value may hold ``>``, as in ``@(Item->'%(Filename)')``.
+_VALUES = r"""((?:"[^"]*"|'[^']*'|[^<>"'])*)"""
+_ITEM = re.compile(r"<(?:ClCompile|ClInclude|Compile|None|FxCompile)\s" + _VALUES + r">")
+_FILE = re.compile(r"<File\s" + _VALUES + r">")
+_IMPORT = re.compile(r"<Import\s" + _VALUES + r">")
 _ATTRIBUTE = re.compile(r"\b(Include|Exclude|RelativePath|Project)\s*=\s*(?:\"([^\"]*)\"|'([^']*)')")
 _COMMENT = re.compile(r"<!--.*?-->", re.S)
 _SDK = re.compile(r"<(?:Project|Import)\s[^<>]*\bSdk\s*=|<Sdk\s")
 _THIS_FOLDER = re.compile(r"\$\(MSBuildThisFileDirectory\)[\\/]?", re.I)
 _PROJECT_FOLDER = re.compile(r"\$\((?:ProjectDir|MSBuildProjectDirectory|MSBuildThisFileDirectory)\)[\\/]?", re.I)
+_MACRO = re.compile(r"[$%@]\([^()]*\)")
+# An SDK-style project also compiles the files of its language below its folder.
+_IMPLICIT_SOURCES = {".csproj": ".cs", ".vbproj": ".vb", ".fsproj": ".fs"}
 # Built files a project copies or links. They are no source, so an unknown folder hides nothing.
 _BUILT_SUFFIXES = (".dll", ".exe", ".lib", ".pdb", ".obj", ".so", ".a", ".dylib", ".winmd")
 _MAX_IMPORTS = 64
@@ -97,6 +102,7 @@ class _Manifest:
     explicit: bool
     outside: int = 0
     well_formed: bool = True
+    open_names: tuple[str, ...] = ()  # which files the unfollowed entries could name, as ``FileList.open_names``
 
 
 class _Inventory:
@@ -146,6 +152,7 @@ def _parse(path: str, text: str) -> _Manifest:
     well_formed = _well_formed(text)
     text = _COMMENT.sub("", text)
     entries, imports, unfollowed, outside = [], [], 0, 0
+    open_names: list[str] = []
     # Inside shared items the project macros mean the importing project, not this file's folder.
     own_folder = _THIS_FOLDER if path.lower().endswith(SHARED_ITEMS_SUFFIX) else _PROJECT_FOLDER
     items = [_attributes(match) for match in _ITEM.findall(text)]
@@ -155,7 +162,9 @@ def _parse(path: str, text: str) -> _Manifest:
         for value in filter(None, (part.strip() for part in item.get("Include", "").split(";"))):
             value = own_folder.sub("", value)
             if "$(" in value or "%(" in value or "@(" in value or ("*" in value and item.get("Exclude")):
-                unfollowed += not value.lower().endswith(_BUILT_SUFFIXES)
+                if not value.lower().endswith(_BUILT_SUFFIXES):
+                    unfollowed += 1
+                    open_names.append(_open_name(base, value))
                 continue
             target = _norm(base, value.replace("\\", "/"))
             if target is not None:
@@ -169,10 +178,83 @@ def _parse(path: str, text: str) -> _Manifest:
         target = _norm(base, name.replace("\\", "/")) if "$(" not in name else None
         if target is None:
             unfollowed += 1
+            folder = _MACRO.sub("*", name.replace("\\", "/")).rpartition("/")[0].rpartition("/")[2]
+            open_names.append("*" if not folder or "$(" in folder else f"*{folder.lower()}/*")
         else:
             imports.append(target)
     return _Manifest(tuple(entries), tuple(imports), unfollowed, _SDK.search(text) is None,
-                     outside, well_formed)
+                     outside, well_formed, tuple(open_names))
+
+
+def _open_name(base: str, value: str) -> str:
+    """The files an entry with a macro, or with a pattern and exclusions, could name."""
+    value = value.replace("\\", "/")
+    if "$(" not in value and "%(" not in value and "@(" not in value:
+        return (_norm(base, value) or "*").lower()
+    value = _MACRO.sub("*", value)
+    return "*" if "(" in value or value.endswith("/") else value.rpartition("/")[2].lower()
+
+
+@dataclass(frozen=True, slots=True)
+class FileList:
+    """The known files one project file names, and the names of files it could have besides them.
+
+    ``open_names`` are lower-case patterns for the entries that could not be followed: a path below
+    the target, or only a file name when it has no slash. ``*`` stands for any characters.
+    """
+    files: frozenset[str] = frozenset()
+    open_names: tuple[str, ...] = ()
+
+
+def could_name(open_names: Iterable[str], paths: Iterable[str]) -> frozenset[str]:
+    """The ``paths`` one of the ``open_names`` fits."""
+    def regex(name: str) -> str:
+        body = re.escape(re.sub(r"\*\*/|\*+", "*", name)).replace(r"\*", ".*").replace(r"\?", ".")
+        return body if "/" in name else "(?:.*/)?" + body
+
+    names = sorted(set(open_names))
+    if "*" in names:
+        return frozenset(paths)
+    fits = re.compile("|".join(map(regex, names)), re.S) if names else None
+    return frozenset(path for path in paths if fits.fullmatch(path.lower())) if fits is not None else frozenset()
+
+
+def file_lists(texts: Mapping[str, str], projects: Iterable[str], known: Iterable[str]) -> dict[str, FileList]:
+    """What each of the ``projects`` names among the ``known`` files; ``texts`` are the project files by path.
+
+    A shared-items project whose text is not there is taken to name the files below its own folder. A
+    project whose own text is missing or damaged can name any file.
+    """
+    inventory, shared = _Inventory(known), _Inventory(texts)
+    parsed: dict[str, _Manifest] = {}
+    found: dict[str, FileList] = {}
+    for project in sorted(set(projects)):
+        files: set[str] = set()
+        open_names: set[str] = set()
+        pending, seen = [project], set()
+        while pending:
+            name = pending.pop()
+            if name in seen:
+                continue
+            seen.add(name)
+            if (path := shared.match(name)) is None or len(seen) > _MAX_IMPORTS:
+                folder = posixpath.dirname(name).lower()
+                open_names.add("*" if name == project or not folder else f"{folder}/*")
+                continue
+            value = parsed[path] if path in parsed else parsed.setdefault(path, _parse(path, texts[path]))
+            pending.extend(value.imports)
+            open_names.update(value.open_names if value.well_formed else ("*",))
+            suffix = _IMPLICIT_SOURCES.get(posixpath.splitext(path)[1].lower())
+            if suffix is not None and not value.explicit:
+                folder = posixpath.dirname(path).lower()
+                open_names.add(f"{folder}/*{suffix}" if folder else f"*{suffix}")
+            for entry in value.entries:
+                targets = inventory.expand(entry)
+                files.update(targets)
+                if not targets and len(inventory.folded.get(entry.lower(), ())) > 1:
+                    open_names.add(entry.lower())
+        found[project] = FileList(frozenset(files), tuple(sorted(open_names)))
+    return found
 
 
 def project_listing(manifests: Sequence[tuple[str, str, str]], paths: Iterable[str],

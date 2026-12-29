@@ -25,6 +25,7 @@ from appsec_review.threat_model.contract import (
     canonical_sha256,
 )
 from appsec_review.threat_model.lanes import extract_declarations
+from appsec_review.threat_model.msbuild_projects import read_build_projects
 from appsec_review.threat_model.reference import load_reference
 from appsec_review.threat_model.view import BuildPresence, BuildProject
 from tests.test_generic_key_hits import observed
@@ -509,9 +510,9 @@ def test_a_component_asset_names_the_files_to_compile_that_only_its_project_list
                 for fact in extract_declarations(found, REF, Limits()).facts
                 if fact.kind is FactKind.ASSET_HINT and fact.native_identity[0] == "owasp_component_asset"}
 
-    def project(path: str | None, *files: str) -> BuildProject:
+    def project(path: str | None, *files: str, open_names: tuple[str, ...] = ()) -> BuildProject:
         return BuildProject("unit-a", str(path), path, files, record(
-            "job_target_catalog", "catalog_documents", "build_target", f"ent:{path}"))
+            "job_target_catalog", "catalog_documents", "build_target", f"ent:{path}"), open_names=open_names)
 
     shown = view(one="one/one.vcxproj", two="two/two.vcxproj", three="three.sln", four=None).add_build_project(
         project("one/one.vcxproj", "one/b.CPP", "one/a.cpp", "one/a.h", "shared/log.cpp"),
@@ -519,6 +520,28 @@ def test_a_component_asset_names_the_files_to_compile_that_only_its_project_list
         project("two/two.vcxproj", "two/only.h", "shared/log.cpp"), project(None, "four/a.cpp"))
     assert sources(shown) == {"one": ("one/a.cpp", "one/b.CPP"), "two": None, "three": None, "four": None}
     assert sources(view(one="one/one.vcxproj")) == {"one": None}
+
+    # The catalog drops an entry whose case differs and one with a macro; the project's text still has them.
+    listed = {"one": ("a.cpp", r"..\shared\log.cpp", r"..\shared\zip.cpp"),
+              "two": ("b.cpp", r"..\Shared\Log.cpp", r"$(SolutionDir)shared\zip.cpp")}
+    document = {"targets": [{"build_unit_id": "unit-a", "build_system": "msbuild", "build_points": [
+        {"kind": "project", "name": name, "descriptor": f"{name}/{name}.vcxproj", "sources": found} for name, found in (
+            ("one", ["one/a.cpp", "shared/log.cpp", "shared/zip.cpp"]), ("two", ["two/b.cpp"]))],
+        "descriptor_package": {"documents": [{"path": f"{name}/{name}.vcxproj", "content": "<Project><ItemGroup>" + "".join(
+            f'<ClCompile Include="{item}" />' for item in items) + "</ItemGroup></Project>"}
+            for name, items in listed.items()]}}]}
+    read_view = view(one="one/one.vcxproj", two="two/two.vcxproj").add_build_project(*read_build_projects(document, record(
+        "job_target_catalog", "catalog_documents", "build_target", "ent:documents")))
+    assert sources(read_view) == {"one": ("one/a.cpp",), "two": ("two/b.cpp",)}
+
+    # An entry of another project that could not be followed may name the file; the project's own does not matter.
+    open_view = view(one="one/one.vcxproj", two="two/two.vcxproj").add_build_project(
+        project("one/one.vcxproj", "one/a.cpp", "one/Log.cpp", open_names=("one/*",)),
+        project("two/two.vcxproj", "two/b.cpp", "two/deep/c.cpp", open_names=("log.cpp",)),
+        project("three/three.vcxproj", open_names=("two/deep/*",)))
+    assert sources(open_view) == {"one": ("one/a.cpp",), "two": ("two/b.cpp",)}
+    open_view.add_build_project(project("four/four.vcxproj", open_names=("*",)))
+    assert sources(open_view) == {"one": None, "two": None}
 
 
 def test_a_component_nobody_assessed_is_not_said_to_satisfy_its_controls() -> None:

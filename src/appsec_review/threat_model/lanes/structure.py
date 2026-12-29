@@ -137,6 +137,7 @@ import re
 from typing import Any, Container, Iterable, Mapping, Sequence
 
 from appsec_review.interchange import GapCode, producer_gap
+from appsec_review.jobs.project_sources import could_name
 from appsec_review.retrieval.model import EntityKind, RelationKind
 from appsec_review.review.dispositions import SourceDispositions
 from appsec_review.threat_model.contract import (
@@ -590,6 +591,7 @@ class _Project:
     possible: frozenset[str] = frozenset()  # references that depend on a condition
     unused: int = 0
     unread: int = 0  # outputs whose file name depends on a build setting
+    open_names: frozenset[str] = frozenset()  # patterns for files it may have besides ``sources``
 
     def makes(self, kind: FactKind) -> frozenset[str]:
         if self.builds not in {None, kind}:
@@ -602,6 +604,7 @@ class _Project:
 class _Projects:
     by_name: dict[str, _Project] = field(default_factory=dict)
     unclear: frozenset[str] = frozenset()  # files of names whose projects list different files
+    unclear_names: frozenset[str] = frozenset()  # their patterns for further files
     unclear_products: frozenset[tuple[FactKind, str]] = frozenset()  # what the projects of those names make
 
     def reached(self, start: str) -> set[str]:
@@ -617,6 +620,12 @@ class _Projects:
     def files(self, names: Iterable[str]) -> frozenset[str]:
         return frozenset().union(*(self.by_name[name].sources for name in names))
 
+    def possible_files(self, names: Iterable[str], paths: Iterable[str]) -> frozenset[str]:
+        """Those of ``paths`` the projects list, or may have through an entry that could not be followed."""
+        names, paths = set(names), frozenset(paths)
+        return paths & self.files(names) | could_name(
+            (name for project in names for name in self.by_name[project].open_names), paths)
+
 
 _Row = tuple[_Project, "str | None", tuple[str, ...], tuple[str, ...]]  # project, its path, referenced paths
 
@@ -631,7 +640,8 @@ def _project_rows(view: EvidenceView, reader: _Reader) -> tuple[list[_Row], int]
         sources = frozenset(path for value in item.sources if (path := _relative(value)) is not None)
         rows.append((_Project(item.build_unit_id, item.name, cite_artifact(item.evidence, Basis.DECLARED, RULE_PROJECT),
                               sources, cut=not sources, products=frozenset(item.products), builds=item.builds,
-                              unused=item.unused_references, unread=item.unread_outputs),
+                              unused=item.unused_references, unread=item.unread_outputs,
+                              open_names=frozenset(item.open_names)),
                      item.path, item.references, item.conditional_references))
     if rows:
         return rows, len(described)
@@ -671,6 +681,8 @@ def _projects(rows: Sequence[_Row]) -> _Projects:
 
     found = _Projects(unclear=frozenset().union(*(
         sources for name, group in lists.items() if name not in kept for sources in group)),
+        unclear_names=frozenset().union(*(row[0].open_names for name, group in named.items() if name not in kept
+                                          for row in group)),
         unclear_products=frozenset((kind, product) for name, group in named.items() if name not in kept
                                    for row in group for kind in (FactKind.PROCESS, FactKind.LIBRARY)
                                    for product in row[0].makes(kind)))
@@ -682,6 +694,7 @@ def _projects(rows: Sequence[_Row]) -> _Projects:
         found.by_name[name] = replace(
             lead, builds=next(iter(kinds)) if len(kinds := {row[0].builds for row in group}) == 1 else None,
             products=frozenset().union(*(row[0].products for row in group)), references=always,
+            open_names=frozenset().union(*(row[0].open_names for row in group)),
             possible=frozenset().union(*linked, *(names(row[3]) for row in group)) - always - {name},
             unused=max(row[0].unused + sum(not names((path,)) for path in row[2]) for row in group))
     return found
@@ -715,10 +728,12 @@ def _project_sources(projects: _Projects, things: Mapping[_Key, _Thing],
             thing.evidence.append(project.evidence)
             withheld.count += project.withheld
     programs = {name for key, name in matched.items() if key[0] == FactKind.PROCESS.value}
-    in_programs = projects.files(programs) - projects.files(set(projects.by_name) - programs) - projects.unclear
+    in_programs = projects.files(programs) - projects.unclear
+    in_programs -= could_name(projects.unclear_names, in_programs)
+    in_programs -= projects.possible_files(set(projects.by_name) - programs, in_programs)
     for key, name in matched.items():
         if things[key].project_listed and not projects.by_name[name].cut:
-            things[key].foreign_sources = in_programs - projects.files(projects.reached(name))
+            things[key].foreign_sources = in_programs - projects.possible_files(projects.reached(name), in_programs)
     return matched, contested
 
 
