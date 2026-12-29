@@ -142,7 +142,7 @@ def source_folder(tmp_path, files=FILES):
 
 
 def store(tmp_path, files=()):
-    """A build with src/server.cpp and src/packet.h, where only ``serve`` is a function."""
+    """A build with src/server.cpp and src/packet.h, where only ``serve`` is a function. src/other_os.cpp isn't compiled."""
     path = tmp_path / "program.sqlite"
     if not path.exists():
         with Builder(path, build="server", producer="test") as builder:
@@ -151,6 +151,7 @@ def store(tmp_path, files=()):
             builder.add_edges([Edge("main", "serve", "direct_call", path="src/main.cpp", line=5)])
             builder.add_roots([Root("main", "main"), Root("serve", "untrusted_input", source="network", detail="recv")])
             builder.add_gaps([Gap("callers_not_recorded", path=path) for path in ("service/src/main.rs", "src/packet.cpp")])
+            builder.add_gaps([Gap("source_file_not_compiled", path="src/other_os.cpp")])
             builder.add_build_files(files)
             builder.finish(complete=True)
     return path
@@ -279,16 +280,18 @@ def test_a_cpp_file_with_an_incomplete_export_is_left_to_the_other_step(tmp_path
 
 
 def test_what_waits_for_a_build_is_not_asked_about(tmp_path):
-    """The member is in a header that a build has, but in no function. The other files are no C++."""
-    header = {"item": "header", "path": "src/only_here.h", "line": 1, "statement": "A limit is too high."}
+    """The member is in a header that a build has, but in no function. ``header`` is one that the store says nothing about, as of
+    any compiled header without a function. The other files are no C++."""
+    header = {"item": "header", "path": "src/only_here.h", "line": 2, "statement": "A limit is too high."}
     model = always("yes")
     decisions, summary = decide(tmp_path, model, *ASKED, header, allow_files_not_built=False,
-                                folder=source_folder(tmp_path, {**FILES, "src/only_here.h": "#define LIMIT 9\n"}))
-    held = ("held", "file_not_built", None)
-    assert states(decisions) == {**{item["item"]: JUDGED for item in ASKED}, "not_built": held, "header": held}
-    assert sorted(model.asked) == sorted(item["statement"] for item in ASKED if item is not NOT_BUILT)
+                                folder=source_folder(tmp_path, {**FILES, "src/only_here.h": "#pragma once\n#define LIMIT 9\n"}))
+    assert states(decisions) == {**{item["item"]: JUDGED for item in (*ASKED, header)}, "not_built": ("held", "file_not_built", None)}
+    assert sorted(model.asked) == sorted(item["statement"] for item in (*ASKED, header) if item is not NOT_BUILT)
     core = {row["item"]: row for row in rows(tmp_path / "outside-core.jsonl")}
-    assert all(decisions[name] == core[name] for name in ("not_built", "header")) and summary["items_without_a_function"] == 5
+    assert decisions["not_built"] == core["not_built"] and summary["items_without_a_function"] == 6
+    assert {name: row["place"] for name, row in decisions.items() if "place" in row} == {
+        "member": "no_function_at_the_place", "header": "path_without_function_or_gap", "not_built": "file_not_built"}
 
 
 def test_a_header_that_a_build_lists_is_asked_about(tmp_path):
@@ -298,6 +301,7 @@ def test_a_header_that_a_build_lists_is_asked_about(tmp_path):
     decisions, _ = decide(tmp_path, always("yes"), NOT_BUILT, header, allow_files_not_built=False,
                           folder=source_folder(tmp_path, {**FILES, "src/only_here.h": "#define LIMIT 9\n"}))
     assert states(decisions) == {"not_built": ("held", "file_not_built", None), "header": KEPT}
+    assert decisions["header"]["place"] == "no_function_at_the_place"
     assert decisions["header"]["outside"] == {"kind": "declaration"} and decisions["header"]["in_no_build"] is False
 
 

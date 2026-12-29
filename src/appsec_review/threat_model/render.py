@@ -515,6 +515,9 @@ def _mitigation_summary_cell(threat: Mapping[str, Any]) -> _Prose | None:
     parts: list[str] = []
     if explicit:
         parts.append(explicit)
+    # The state alone reads as if the threat were mitigated; what was established names its scope.
+    parts.extend(found for row in threat.get("control_assessments") or ()
+                 if isinstance(row, Mapping) and (found := _text(row.get("established")).strip()))
     if controls:
         parts.append(f"controls: {', '.join(controls)}")
     if mit_locs:

@@ -1,15 +1,16 @@
 """The filtered issue stream: which potential issues are vetted and used by later stages.
 
-Every potential issue from the SAST lanes and the review club is scored. An issue goes on when its severity
-reaches ``[vetting] severities`` and code that handles untrusted input can reach it. :func:`decide` holds that
-rule and :func:`filtered_issues` is the only source of work for the stages after it. An issue that doesn't go
-on is set aside: it keeps its score and place in the reports, and nothing says that it is false or safe. An issue that
-has no valid score after all tries is held, because nobody knows whether it is worth its price; only one that is known to
-be exploited goes on without a score. The reachability step only holds an issue whose file tree-sitter has no usable
-output for, one in a C or C++ file that no analysed build has and, while ``[vetting] not_reachable_is_proof`` is off, one
-to which it found no route or for which it lacks a named fact: that issue doesn't go on either, and nothing says that
-input can't get there. A missing fact doesn't hold an issue whose weakness type does harm without any input;
-``KEPT_WITHOUT_FACT`` marks it. ``docs/architecture/filtered-issue-stream.md`` describes the whole path.
+Every potential issue from the SAST lanes and the review club is scored. An issue goes on when its severity reaches
+``[vetting] severities`` and code that handles untrusted input can reach it. :func:`decide` holds that rule and
+:func:`filtered_issues` is the only source of work for the stages after it. An issue that doesn't go on is set aside: it
+keeps its score and place in the reports, and nothing says that it is false or safe. An issue that has no valid score
+after all tries is held, because nobody knows whether it is worth its price; only one that is known to be exploited or
+is about an open password or key goes on without a score. The reachability step only holds an issue whose file
+tree-sitter has no usable output for, one in a C or C++ file that every analysed build records as not compiled (unless
+it is known to be exploited) and, while ``[vetting] not_reachable_is_proof`` is off, one to which it found no route or
+for which it lacks a named fact: that issue doesn't go on either, and nothing says that input can't get there. A missing
+fact doesn't hold an issue whose weakness type does harm without any input; ``KEPT_WITHOUT_FACT`` marks it.
+``docs/architecture/filtered-issue-stream.md`` describes the whole path.
 """
 
 from __future__ import annotations
@@ -33,7 +34,7 @@ from appsec_review.storage import atomic_json, canonical_json
 from appsec_review.storage.atomic import atomic_chunks
 from appsec_review.storage.rows import read_document
 
-from .issue_scores import BASES, SCORED, PreVettingScore
+from .issue_scores import BASES, INVALID, SCORED, PreVettingScore
 from .models import IntegrityError
 from .ship_block import SEVERITY_PROVIDER
 from .without_input import MISSING_FACT_KEPT
@@ -64,6 +65,10 @@ GATE_PASSED = "passed"
 GATE_SET_ASIDE = "set_aside"
 GATE_NO_RECORD = "no_record"
 GATE_NOT_IN_THIS_RUN = "not_in_this_run"
+#: What a decision's ``place`` says about a C or C++ place for which no analysed build has a function, if not ``file_not_built``:
+#: a build has the file, or no store has a function or a gap for the path. Neither holds an issue.
+NO_FUNCTION_THERE = "no_function_at_the_place"
+NO_TRACE = "path_without_function_or_gap"
 
 
 class Outcome(StrEnum):
@@ -118,7 +123,7 @@ class Rating:
 
     ``critical_type`` is the usually critical weakness type of an issue that a model rated below the setting.
     ``goes_on``: vetted all the same, for that type, because a rule admits the lead whatever its severity, or without a
-    rating because the issue is known to be exploited.
+    rating because the issue is known to be exploited or about an open password or key (``issue_gate.ScoredIssue``).
     """
 
     floor: str | None = None
@@ -152,6 +157,11 @@ class Rating:
     @property
     def rated(self) -> bool:
         return bool(self.floor or self.ceiling)
+
+    @property
+    def missing_because(self) -> str | None:
+        """The cause code of an issue without a rating, None for a rated one."""
+        return None if self.rated else self.cause or INVALID
 
     @property
     def upper(self) -> str | None:
@@ -189,7 +199,8 @@ class Reachability:
     ``state`` keeps what the code shows apart from what a model judged. ``judgments`` are the model's questions
     that the state rests on and ``open`` those without an answer. ``path`` runs from the input to the issue, in
     ``build``; for ``unknown`` it is the best chain that was found. The ``reasons`` of ``missing_fact`` are the names
-    of the facts (``reachability.unknowns.FACTS``).
+    of the facts (``reachability.unknowns.FACTS``). ``place`` says what the builds know about a C or C++ place for which
+    none has a function.
     """
 
     state: str
@@ -204,6 +215,7 @@ class Reachability:
     reachable_in: tuple[str, ...] = ()
     possible_edges: int = 0
     assumed_returns: int = 0
+    place: str = ""
 
     def __post_init__(self) -> None:
         if self.state not in REACHABILITY_STATES:
@@ -224,7 +236,7 @@ class Reachability:
                 state=row["state"], basis=row["basis"] or "", reasons=tuple(row["reasons"]),
                 judgments=tuple(row["judgments"]), open=tuple(dict(item) for item in row["open"]),
                 program_sha256=tuple(sorted({item["program_sha256"] for item in answer["builds"]})),
-                reachable_in=tuple(answer["reachable_in"]), **_best_path(answer))
+                reachable_in=tuple(answer["reachable_in"]), place=row.get("place") or "", **_best_path(answer))
         except (AttributeError, KeyError, TypeError, ValueError):
             return cls("unknown", reasons=("decision_unreadable",))
 
@@ -234,7 +246,7 @@ class Reachability:
                 "path": [dict(step) for step in self.path], "root": self.root,
                 "program_sha256": list(self.program_sha256), "build": self.build,
                 "reachable_in": list(self.reachable_in), "possible_edges": self.possible_edges,
-                "assumed_returns": self.assumed_returns}
+                "assumed_returns": self.assumed_returns, **({"place": self.place} if self.place else {})}
 
     @classmethod
     def from_view(cls, view: Mapping[str, Any]) -> Reachability:
@@ -331,8 +343,7 @@ class IssueRecord:
 
 
 def lacks_score(rating: Rating, vetting: VettingSettings) -> bool:
-    """Whether the issue got no valid score although a score decides what is vetted. One that is known to be exploited
-    goes on without it."""
+    """Whether the issue waits because it got no valid score although a score decides what is vetted."""
     return vetting.rates and not rating.rated and not rating.goes_on
 
 
@@ -341,8 +352,8 @@ def decide(*, issue_id: str, lane: str, package_id: str, weaknesses: Iterable[st
            tools: Iterable[str] = (), leads: Iterable[str] = (), vetting: VettingSettings) -> IssueRecord:
     """Whether an issue goes on. This is the only place with the rule.
 
-    Severity decides first, then the reachability step. An issue without a severity score waits, unless it is known to be
-    exploited; then it goes on with a mark. An issue whose reachability isn't known goes on with a mark, unless the
+    Severity decides first, then the reachability step. An issue without a severity score waits, unless its rating says
+    that it goes on; then it has a mark. An issue whose reachability isn't known goes on with a mark, unless the
     reachability step holds it.
     """
     if lane not in LANES:
@@ -448,6 +459,7 @@ class _Counts:
         self.basis: Counter[str] = Counter()
         self.reasons: Counter[str] = Counter()
         self.open: Counter[str] = Counter()
+        self.places: Counter[str] = Counter()
 
     def add(self, record: IssueRecord) -> None:
         self.outcomes[record.outcome.value] += 1
@@ -464,6 +476,7 @@ class _Counts:
             return
         reached = record.reachability or Reachability.from_decision(None)
         self.reached[reached.state] += 1
+        self.places.update([reached.place] if reached.place else ())
         if reached.basis:
             self.basis[reached.basis] += 1
         if reached.state == "unknown":
@@ -499,6 +512,8 @@ class _Counts:
                                  "basis": dict(sorted(self.basis.items())),
                                  "unknown_because": dict(sorted(self.reasons.items())),
                                  "open_questions": dict(sorted(self.open.items())),
+                                 # In a C or C++ file, where no analysed build has a function. Only ``file_not_built`` can hold.
+                                 "without_a_function": dict(sorted(self.places.items())),
                                  # Not vetted and not ruled out, by the worst severity each issue may have. An issue counts
                                  # for each of its missing facts.
                                  "held": held, **({} if Outcome.MISSING_FACT.value in unused else
@@ -607,11 +622,14 @@ def _limits(attempt_root: Path, total: _Counts) -> list[str]:
              "tree-sitter has no usable output for their files")):
         if count := total.outcomes[outcome]:
             found.append(f"{count} issue is held because {one}" if count == 1 else f"{count} issues are held because {more}")
+    if count := total.places[NO_TRACE]:
+        found.append(f"no program store has a function or a gap for the C or C++ file of {count} issue{'s' * (count > 1)}, which "
+                     "isn't held for that: the file was compiled but has no function, or no store has seen its path")
     return found
 
 
-def _written_rows(rows: Path) -> Iterator[tuple[IssueRecord, bytes]]:
-    for lane in LANES:
+def _written_rows(rows: Path, lanes: Iterable[str] = LANES) -> Iterator[tuple[IssueRecord, bytes]]:
+    for lane in lanes:
         for path in sorted((rows / lane).glob("*.jsonl")):
             with path.open("rb") as stream:
                 for number, line in enumerate(stream, start=1):
@@ -635,6 +653,16 @@ def gate_decisions(attempt_root: Path) -> dict[str, bool]:
         if not record.is_lead:
             decisions[record.issue_id] = decisions.get(record.issue_id, False) or record.goes_on
     return decisions
+
+
+def claim_causes(attempt_root: Path) -> dict[str, str | None]:
+    """Why each claim of both lanes has no rating, None for a rated one, read once the lanes are done.
+
+    A claim counts once for each package that proposed it, as when it was rated. The club may still be writing its rows,
+    so they aren't read.
+    """
+    return {f"{record.lane}:{record.package_id}:{record.issue_id}": record.rating.missing_because
+            for record, _line in _written_rows(_rows_root(attempt_root), SAST_LANES) if not record.is_lead}
 
 
 # ------------------------------------------------------------------------------------------------

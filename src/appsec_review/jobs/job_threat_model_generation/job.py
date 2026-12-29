@@ -81,7 +81,7 @@ from appsec_review.storage import atomic_bytes
 from appsec_review.storage.shared import safe_path
 from appsec_review.storage.validation import validation_scope
 from appsec_review.threat_model import codec
-from appsec_review.threat_model.assemble import Assembly, assemble
+from appsec_review.threat_model.assemble import OLDER_ASSEMBLY_SCOPE, OPTIONAL_ASSEMBLY_FIELDS, Assembly, assemble
 from appsec_review.threat_model.contract import (
     JOB_ID,
     RESULT_SCHEMA,
@@ -94,6 +94,7 @@ from appsec_review.threat_model.contract import (
     InputState,
     LaneResult,
     Limits,
+    MitigationState,
     Origin,
     Threat,
     canonical,
@@ -205,6 +206,8 @@ TOPOLOGY: Mapping[str, tuple[str, ...]] = {
     "publication": ("render", "publish_handoff"),
 }
 DEPLOYMENT_INPUT = ("job_deployment_inventory", "deployment_inventory")
+# Counted even when zero, so that control facts from before this count existed are recognised.
+JUDGED_FUNCTIONS = "judged_functions"
 DEPLOYMENT_GAP = "job_deployment_inventory/deployment_inventory producer is not registered (T-108)"
 RENDER_BOUND = "publication.max_render_nodes"
 LANE_INPUTS = frozenset((
@@ -460,13 +463,50 @@ def _loaded(unit: UnitContext) -> tuple[Origin, tuple[InputLedgerRow, ...]]:
             tuple(_decoded(LOAD, codec.ledger_row_from_plain, row) for row in value.get("ledger", ())))
 
 
+def _older_gap(unit: UnitContext, unit_id: str, absent: Sequence[str]) -> Mapping[str, Any]:
+    """``--restart-from-step`` continues an attempt with the files its finished units left, also after a code change."""
+    return producer_gap(
+        GapCode.PRODUCER_REPORTED_GAP,
+        f"the working file of {unit_id} was written by an older code version without {', '.join(absent)}: verified "
+        "control failures and satisfied controls may reach no threat, and priorities may be too low; restart from "
+        f"{JOB_ID} without a step to compute them again",
+        unit_id=unit.unit_id, scope_id=OLDER_ASSEMBLY_SCOPE)
+
+
+def _saved_assembly(unit: UnitContext, unit_id: str) -> tuple[Assembly, tuple[Mapping[str, Any], ...]]:
+    """The assembly that threats are still to be made from, with a gap when older code wrote it."""
+    value = _read(unit, unit_id)
+    assembly = _decoded(unit_id, lambda item: codec.assembly_from_plain(item, older=True), value)
+    absent = sorted(OPTIONAL_ASSEMBLY_FIELDS - value.keys())
+    return assembly, (_older_gap(unit, unit_id, absent),) if absent else ()
+
+
+def _judged_assembly(unit_id: str, value: Any) -> Assembly:
+    """The assembly saved with its threats. Older code made those without the control results, so it is refused."""
+    if isinstance(value, Mapping) and (absent := sorted(OPTIONAL_ASSEMBLY_FIELDS - value.keys())):
+        raise ThreatModelGenerationFailed(
+            f"the threats of {unit_id} were made by an older code version (its assembly has no {', '.join(absent)}); "
+            f"restart from {JOB_ID} without a step")
+    return _decoded(unit_id, codec.assembly_from_plain, value)
+
+
+def _older_declarations(unit: UnitContext, lane: LaneResult) -> tuple[Mapping[str, Any], ...]:
+    """A gap when older code read the control results: its facts do not name the judged functions."""
+    judged = [fact.attributes for fact in lane.facts if fact.kind is FactKind.MITIGATION_HINT
+              and fact.attributes.get("source") in {"owasp_workbench", "owasp_control_gaps"}]
+    if (not judged or JUDGED_FUNCTIONS in unit.output(DECLARATIONS)["counts"]
+            or any(item.get("failed_places") or item.get("passed_places") for item in judged)):
+        return ()
+    return (_older_gap(unit, DECLARATIONS, ("failed_places", "passed_places")),)
+
+
 def _lane(unit: UnitContext, unit_id: str) -> Any:
     return _decoded(unit_id, codec.lane_result_from_plain, _read(unit, unit_id))
 
 
 def _validated(unit: UnitContext) -> tuple[Assembly, tuple[Threat, ...]]:
     value = _read(unit, RESOLVE)
-    return (_decoded(RESOLVE, codec.assembly_from_plain, value.get("assembly")),
+    return (_judged_assembly(RESOLVE, value.get("assembly")),
             _decoded(RESOLVE, codec.threats_from_plain, value.get("threats")))
 
 
@@ -630,8 +670,11 @@ def build_job() -> Job:
             result = run(_view(unit), settings)
         artifact = _write(unit, f"work/{name}.json", canonical(result))
         kinds = [fact.kind.value for fact in result.facts]
+        judged = {JUDGED_FUNCTIONS: sum(
+            bool(fact.attributes.get("failed_places") or fact.attributes.get("passed_places"))
+            for fact in result.facts)} if unit.unit_id == DECLARATIONS else {}
         return _result(artifact, result.gaps,
-                       counts={"facts": len(kinds), **{kind: kinds.count(kind) for kind in sorted(set(kinds))},
+                       counts={"facts": len(kinds), **{kind: kinds.count(kind) for kind in sorted(set(kinds))}, **judged,
                                "records_read": sum(row.records_read for row in result.ledger)})
 
     def structure(unit: UnitContext) -> Mapping[str, Any]:
@@ -668,7 +711,7 @@ def build_job() -> Job:
         lanes = [_lane(unit, STRUCTURE), _lane(unit, INTERACTIONS), _lane(unit, DECLARATIONS)]
         assembly = assemble(lanes, reference, _settings(unit.job).limits, unit_id=unit.unit_id)
         artifact = _write(unit, "work/assembly.json", canonical(assembly))
-        return _result(artifact, assembly.gaps, counts={
+        return _result(artifact, (*_older_declarations(unit, lanes[2]), *assembly.gaps), counts={
             "elements": len(assembly.elements),
             "flows": len(assembly.flows),
             "boundaries": len(assembly.boundaries),
@@ -683,7 +726,7 @@ def build_job() -> Job:
     def assembly_pieces(unit: UnitContext) -> Mapping[str, Any]:
         settings = _settings(unit.job)
         reference = _reference(unit, unit.output(LOAD)["reference_data"])
-        base = _decoded(ASSEMBLY, codec.assembly_from_plain, _read(unit, ASSEMBLY))
+        base, older = _saved_assembly(unit, ASSEMBLY)
         pieced = assign_pieces(
             base,
             reference,
@@ -691,7 +734,7 @@ def build_job() -> Job:
             emit_piece_models=settings.emit_piece_models,
             unit_id=unit.unit_id,
         )
-        new_gaps = pieced.gaps[len(base.gaps):]
+        new_gaps = (*older, *pieced.gaps[len(base.gaps):])
         artifact = _write(unit, "work/pieces.json", canonical(pieced))
         return _result(artifact, new_gaps, counts={
             "pieces": len(pieced.pieces),
@@ -701,7 +744,7 @@ def build_job() -> Job:
     def threats_enumerate(unit: UnitContext) -> Mapping[str, Any]:
         settings = _settings(unit.job)
         reference = _reference(unit, unit.output(LOAD)["reference_data"])
-        assembly = _decoded(PIECES, codec.assembly_from_plain, _read(unit, PIECES))
+        assembly, older = _saved_assembly(unit, PIECES)
         mitigation_facts = tuple(
             fact
             for lane_id in (INTERACTIONS, DECLARATIONS)
@@ -723,19 +766,23 @@ def build_job() -> Job:
             settings.limits,
             unit_id=unit.unit_id,
         )
-        all_gaps = [*threat_gaps, *piece_gaps]
+        all_gaps = [*older, *threat_gaps, *piece_gaps]
         artifact = _write(unit, "work/threats.json", canonical({
             "assembly": linked_assembly,
             "threats": linked_threats,
         }))
         return _result(artifact, all_gaps, counts={
             "threats": len(linked_threats),
+            "threats_with_verified_failure": sum(
+                item.mitigation.state is MitigationState.GAP_IDENTIFIED for item in linked_threats),
+            "threats_with_partial_control_support": sum(
+                any(row.evidence_refs for row in item.control_assessments) for item in linked_threats),
             "pieces": len(linked_assembly.pieces),
         })
 
     def resolve(unit: UnitContext) -> Mapping[str, Any]:
         threats_payload = _read(unit, THREATS)
-        assembly = _decoded(THREATS, codec.assembly_from_plain, threats_payload.get("assembly"))
+        assembly = _judged_assembly(THREATS, threats_payload.get("assembly"))
         threats = _decoded(THREATS, codec.threats_from_plain, threats_payload.get("threats"))
         all_records = (
             *assembly.elements,

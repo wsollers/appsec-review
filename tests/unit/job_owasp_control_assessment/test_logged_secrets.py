@@ -102,3 +102,12 @@ def test_a_logged_secret_is_asked_about_first_whatever_the_macros_are(accepted, 
     package = {"control": control, "proof_obligations": questions, "evidence_references": items}
     assert question_ranks(package) == [1]
     assert not leave_out([package], ControlGroups(low=("V16.2.5",), low_effort=GroupEffort.SAMPLE, sample_share=0))
+
+
+def test_personal_data_without_a_known_rule_leaves_the_question_open():
+    """An agreed `satisfied` becomes a fact for other jobs, which do not read the rationale."""
+    rule = next(rule for rule in PROCEDURES if rule.language == "c-cpp" and rule.control == "V16.2.5")
+    personal, = (text for text in rule.static_limits if "is personal data" in text)
+    assert "no failure of this control" in personal and "answer cannot_verify" in personal
+    assert any(text.startswith("Personal data in clear without a shown rule") for text in rule.cannot_verify)
+    assert all("personal data" in text for text in (rule.support, *rule.satisfied))

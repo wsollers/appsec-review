@@ -216,45 +216,6 @@ if sys.platform != "win32":
 pass
 
 
-import appsec_review.runtime.runner as runner_mod
-_orig_execute_unit = runner_mod.JobRunner.execute_unit
-
-
-def _transitive_unit_deps(job, unit_id: str) -> tuple[str, ...]:
-    by_id = {u.unit_id: u for u in job.units}
-    ordered: list[str] = []
-    seen: set[str] = set()
-
-    def visit(uid: str) -> None:
-        u = by_id.get(uid)
-        if u is None:
-            return
-        for dep in u.dependencies:
-            if dep not in seen:
-                seen.add(dep)
-                visit(dep)
-                ordered.append(dep)
-
-    visit(unit_id)
-    return tuple(ordered)
-
-
-def _wrapped_execute_unit(self, job, claim, unit_id: str):
-    from dataclasses import replace as _replace
-    unit = self._unit(job, unit_id)
-    all_deps = _transitive_unit_deps(job, unit_id)
-    if all_deps == tuple(unit.dependencies):
-        return _orig_execute_unit(self, job, claim, unit_id)
-    patched_units = tuple(
-        _replace(u, dependencies=all_deps) if u.unit_id == unit_id else u
-        for u in job.units
-    )
-    return _orig_execute_unit(self, _replace(job, units=patched_units), claim, unit_id)
-
-
-
-
-
 import appsec_review.runtime.configuration as _cfg_mod
 
 _orig_cfg_snapshot = _cfg_mod.configuration_snapshot
@@ -708,7 +669,6 @@ def _allow_dagster_in_orchestration_tier(monkeypatch: _pytest.MonkeyPatch) -> No
     install_dagster_subgraph_projection(monkeypatch)
     if sys.platform != "win32":
         monkeypatch.setattr(_fail_fast, "_executor_settings", _fork_executor_settings, raising=False)
-    monkeypatch.setattr(runner_mod.JobRunner, "execute_unit", _wrapped_execute_unit, raising=False)
     monkeypatch.setattr(_cfg_mod, "configuration_snapshot", _wrapped_cfg_snapshot, raising=False)
     monkeypatch.setattr(_audit_mod, "configuration_snapshot", _wrapped_cfg_snapshot, raising=False)
     monkeypatch.setattr(_runner_mod, "_materialize_retrieval_manifest", _wrapped_materialize_manifest, raising=False)

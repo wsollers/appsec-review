@@ -58,7 +58,9 @@ In `appsec-review/threat-model-report/2`, a scoped question's `control_assessmen
 **expectation** (release and SHA-256, ASVS requirement, failure mode) separate from **what the
 evidence establishes**. `partially_supported` shows the specific fact and its citations: each `ev:`
 ID must come from this threat's mitigation evidence and resolve in the scope's evidence document.
-`cannot_verify` establishes no fact. Both states show the missing fact and the role that can supply
+`cannot_verify` establishes no fact. It does not say that nothing was found: when the threat's
+mitigation is `gap_identified`, the question also has a `verified_failure` with its own citations, shown
+first as "Verified failure", and the short summary names the failed requirement. Both states show the missing fact and the role that can supply
 it. When no exact ASVS pair is supported, `expected` is null: the report shows the mapping gap and
 missing evidence, not an invented requirement. Markdown, HTML and the PDF's LaTeX source expose
 these details below the summary, keyed by `TM-…`; check the release pin before using a requirement

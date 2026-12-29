@@ -25,6 +25,7 @@ from typing import Any, Callable, Iterable, Mapping, Sequence
 from appsec_review.generic_key_hits import GENERIC_KEY_RULE, ORDINARY_CODE_REASON, KeyHit, key_hit
 from appsec_review.interchange import GapCode, producer_gap
 from appsec_review.jobs.project_sources import could_name
+from appsec_review.owasp_workbench.failures import place_of
 from appsec_review.retrieval.model import EntityKind
 from appsec_review.tag_subjects import subject_components
 from appsec_review.threat_model import view as views
@@ -1355,11 +1356,7 @@ def _http_permission_sites(rec: EvidenceRecord, out: list[_PendingFact]) -> None
         reviewer = _mapping(result, "independent_assessment")
         if (result.get("final_outcome") != "satisfied" or result.get("disposition") != "independently_assessed"
                 or _mapping(reviewer, "obligation").get("subject_id") != subject_id
-                or not all(verdict.get("outcome") == "satisfied" and verdict.get("supporting")
-                           and any(check.get("subject_binding") is True and check.get("resolution") == "resolved"
-                                   and not check.get("reason") for check in _seq_maps(verdict.get("citation_checks")))
-                           and not verdict.get("contradictory") and not verdict.get("gaps")
-                           for verdict in (result, reviewer))):
+                or not _clean_pass(result) or not _clean_pass(reviewer)):
             continue
         proof = cite_artifact(rec, Basis.VERIFIED_SEMANTIC, "owasp.reviewed_permission",
                               locator=pointer + "/final_outcome")
@@ -1370,6 +1367,62 @@ def _http_permission_sites(rec: EvidenceRecord, out: list[_PendingFact]) -> None
                 "mitigation_kind": "reviewed_function_permission",
                 "summary": f"Independent source assessments support explicit function permission for route subject "
                            f"{subject_id}; not object ownership or all entry paths.",
+            }))
+
+
+# A control, a file and the first line of a function in it.
+_JudgedAt = tuple[str, str, int]
+
+
+def _passed_at(item: _PendingFact | Fact) -> set[_JudgedAt]:
+    return {(item.attributes["control_id"], place["path"], place["start_line"])
+            for place in item.attributes.get("passed_places") or ()}
+
+
+def _clean_pass(verdict: Mapping[str, Any]) -> bool:
+    """Whether one assessment is satisfied, cites the code it is about and leaves nothing open."""
+    return (verdict.get("outcome") == "satisfied" and bool(verdict.get("supporting"))
+            and any(check.get("subject_binding") is True and check.get("resolution") == "resolved"
+                    and not check.get("reason") for check in _seq_maps(verdict.get("citation_checks")))
+            and not verdict.get("contradictory") and not verdict.get("gaps"))
+
+
+def _passed_functions(rec: EvidenceRecord, out: list[_PendingFact], open_places: set[_JudgedAt]) -> None:
+    """The functions in which both assessments found the control satisfied, one fact for each answer.
+
+    Every other answer about a function leaves it open, whichever component asked: ``open_places``
+    collects those over all rows, and the caller drops the facts about them.
+    """
+    row = rec.payload
+    component, control = _text(row.get("component_id")), _text(row.get("control_identity"))
+    if (row.get("assessment_mode") != "assessment" or component is None or control is None
+            or not re.fullmatch(r"/records/[0-9]+", rec.artifact_pointer or "")):
+        return
+    for index, answer in enumerate(row.get("obligations") or ()):
+        if (not isinstance(answer, Mapping) or not isinstance(answer.get("obligation"), Mapping)
+                or (place := place_of(answer)) is None):
+            continue
+        at = (control, place["path"].replace("\\", "/"), place["start_line"])
+        question, review = _mapping(answer, "obligation"), _mapping(answer, "independent_assessment")
+        subject = _mapping(question, "subject")
+        function, scope = _mapping(subject, "source_subject"), _mapping(subject, "scope")
+        if (answer.get("final_outcome") != "satisfied" or answer.get("disposition") != "independently_assessed"
+                or question.get("supported") is not True or question.get("control_identity") != control
+                or scope.get("component_id") != component or not _text(question.get("obligation_id"))
+                or function.get("kind") != "function" or function.get("complete") is not True
+                or _mapping(review, "obligation").get("subject_id") != question.get("subject_id")
+                or not _clean_pass(answer) or not _clean_pass(review)):
+            open_places.add(at)
+            continue
+        out.append(_PendingFact(
+            FactKind.MITIGATION_HINT, ["owasp_reviewed_function", question["obligation_id"]],
+            f"{control} satisfied in one function", Basis.VERIFIED_SEMANTIC,
+            cite_artifact(rec, Basis.VERIFIED_SEMANTIC, "owasp.reviewed_function",
+                          locator=f"{rec.artifact_pointer}/obligations/{index}/final_outcome"), {
+                "source": "owasp_workbench", "control_id": control, "component_id": component,
+                "path": place["path"], "mitigation_kind": "reviewed_function",
+                "summary": f"Both assessments found {control} satisfied in this function only.",
+                "passed_places": ({**place, "path": at[1]},),
             }))
 
 
@@ -1414,7 +1467,7 @@ def _component_claim(component: str, profile: str, results: Mapping[str, int]) -
 
 
 def _extract_owasp_records(family: str, records: Sequence[EvidenceRecord], out: list[_PendingFact],
-                           results: Mapping[str, Counter[str]]) -> None:
+                           results: Mapping[str, Counter[str]], open_places: set[_JudgedAt]) -> None:
     for rec in records:
         payload = rec.payload
         ctrl_obj = _mapping(payload, "control")
@@ -1494,6 +1547,7 @@ def _extract_owasp_records(family: str, records: Sequence[EvidenceRecord], out: 
 
         if family == "control-result":
             _http_permission_sites(rec, out)
+            _passed_functions(rec, out, open_places)
             if "assessment_mode" in payload:
                 # The joined row is a component aggregate, not an enforcement decision on any route.
                 if payload.get("control_status") not in {None, "not_assessed"}:
@@ -1620,6 +1674,19 @@ def _extract_owasp_records(family: str, records: Sequence[EvidenceRecord], out: 
             ))
 
 
+def _failed_places(item: Mapping[str, Any]) -> tuple[Mapping[str, Any], ...]:
+    """The functions in which both assessments saw the control fail; none when the row does not name them."""
+    if item.get("verification_status") != "independently_assessed":
+        return ()
+    places = []
+    for failure in _seq_maps(item.get("failures")):
+        path, start, end = _text(failure.get("path")), failure.get("start_line"), failure.get("end_line")
+        if path and type(start) is int and type(end) is int and 0 < start <= end:
+            places.append({"path": path.replace("\\", "/"), "start_line": start, "end_line": end,
+                           "function": _text(failure.get("function"))})
+    return tuple(places)
+
+
 def _extract_owasp_gap_artifacts(records: Sequence[EvidenceRecord], out: list[_PendingFact]) -> None:
     for rec in records:
         payload = rec.payload
@@ -1642,6 +1709,7 @@ def _extract_owasp_gap_artifacts(records: Sequence[EvidenceRecord], out: list[_P
             summary = (_text(item.get("summary")) or _text(item.get("description"))
                        or _text(item.get("message")) or f"OWASP control gap {control_id}")
             ref = cite_artifact(rec, Basis.VERIFIED_SEMANTIC, "declarations.owasp_control_gaps", locator=gap_id)
+            places = _failed_places(item)
             out.append(_PendingFact(
                 kind=FactKind.MITIGATION_HINT,
                 native_identity=["owasp_control_gap", control_id, component_id or "global", gap_id],
@@ -1657,6 +1725,7 @@ def _extract_owasp_gap_artifacts(records: Sequence[EvidenceRecord], out: list[_P
                     "path": _text(item.get("path")),
                     "stride_hints": _normalize_strides(item.get("stride_hints"), f"{control_id} {summary}"),
                     "summary": summary,
+                    **({"failed_places": places} if places else {}),
                 },
             ))
 
@@ -1778,12 +1847,14 @@ def extract_declarations(
         owasp_read = 0
         if readable_owasp:
             results: dict[str, Counter[str]] = {}
+            open_places: set[_JudgedAt] = set()
             for family in OWASP_FAMILIES:  # control results first: they decide what a classification may claim
                 for records in view.owasp_batches(family, batch=limits.max_owasp_records):
                     owasp_read += len(records)
                     if family == "control-result":
                         _count_results(records, results)
-                    _extract_owasp_records(family, records, pending, results)
+                    _extract_owasp_records(family, records, pending, results, open_places)
+            pending = [item for item in pending if _passed_at(item).isdisjoint(open_places)]
         ledger.append(views.with_count(owasp_row, owasp_read))
         gaps.extend(views.no_records_gap(ledger[-1], unit_id=unit_id))
 
@@ -1799,13 +1870,18 @@ def extract_declarations(
 
     facts = _merge_pending(pending, limits, places)
     facts.sort(key=lambda fact: (
+        bool(_passed_at(fact)),  # a satisfied function changes no priority: it never pushes out another record
         BASIS_PRECEDENCE.index(fact.basis),
         fact.kind.value,
         canonical_sha256(fact.native_identity),
     ))
     if len(facts) > limits.max_declaration_records:
-        gaps.append(views.truncated_gap(DECLARATION_BOUND, limits.max_declaration_records, unit_id=unit_id,
-                                        dropped=len(facts) - limits.max_declaration_records))
+        lost = facts[limits.max_declaration_records:]
+        gaps.append(views.truncated_gap(
+            DECLARATION_BOUND, limits.max_declaration_records, unit_id=unit_id, dropped=len(lost),
+            kinds=Counter("verified control failures" if fact.attributes.get("failed_places")
+                          else "functions with a satisfied control" if _passed_at(fact) else "other records"
+                          for fact in lost)))
         facts = facts[:limits.max_declaration_records]
     facts.sort(key=lambda fact: (fact.kind.value, canonical_sha256(fact.native_identity)))
     facts = _with_component_sources(view, _with_places(view, facts, places), limits.max_query_rows)

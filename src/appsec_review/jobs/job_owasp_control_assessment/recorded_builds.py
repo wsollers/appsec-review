@@ -80,8 +80,11 @@ def recorded_build(database: Path, *, source_prefix: str | None, extraction: Map
     included = alone & {_folded(name, windows) for name in first}
     computed: set[str] = set()
     archived: set[str] = set()
+    outside: set[str] = set()
     for name, member, data in archived_members(database, source_prefix=source_prefix):
         archived.add(member.rsplit("/", 1)[-1])
+        if name is None:
+            outside.add(member.rsplit("/", 1)[-1])
         packed, names, includes, by_macro = pack(_text(data))
         for macro in names:
             sites.setdefault(macro, array("L")).append(len(files))
@@ -91,7 +94,7 @@ def recorded_build(database: Path, *, source_prefix: str | None, extraction: Map
     for text in replacements(computed, compilations, files, sites):
         included |= alone & {_folded(item, windows) for item in _FILE_NAME.findall(text)}
     return Build(compilations, compiled, files, sites, included, folds_case=windows, names=archived,
-                 complete=extraction.get("logs_with_failures") == 0)
+                 outside=outside, complete=extraction.get("logs_with_failures") == 0)
 
 
 def _folded(name: str, windows: bool) -> str:

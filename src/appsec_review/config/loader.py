@@ -27,7 +27,7 @@ from .vetting import VettingSettings, parse_vetting
 from .turn_limits import TurnLimitSettings, parse_turn_limits
 from .capacity import CapacitySettings, parse_capacity
 from .limits import parse_count_limit, parse_count_or_auto
-from .owasp import batch_names, macro_facts_path
+from .owasp import batch_names, control_names, macro_facts_path
 from .exclusions import (
     INVENTORY_FILE_BYTES_DEFAULT, PathExclusions, asset_class_rules, global_exclusions,
     inventory_max_file_bytes, job_exclusions,
@@ -1131,7 +1131,6 @@ def profile_override_keys(document: object) -> tuple[str, ...]:
             for int_key in ("max_excerpt_lines", "formulation_workers"):
                 if int_key in settings:
                     keys += typed({int_key: settings[int_key]}, f"{field}.settings", {int_key: int},
-                                  counts=("max_candidates",) if int_key == "max_candidates" else (),
                                   auto=("formulation_workers",) if int_key == "formulation_workers" else ())
                     if settings[int_key] == 0:
                         raise ValueError(f"configuration profile {field}.settings.{int_key} must be >= 1")
@@ -1690,7 +1689,8 @@ _LATE_JOB_LIMIT_KEYS = {
     }),
     "job_review_data_indexing": frozenset({"max_facts_per_product", "fts_max_records", "fts_max_input_bytes"}),
     "job_owasp_control_assessment": frozenset({
-        "max_batches", "only_batches", "macro_facts", "macro_facts_sha256", "max_discovery_bytes", "max_discovery_files", "max_evidence_per_component", "max_tag_records",
+        "max_batches", "only_batches", "only_controls", "skip_controls", "macro_facts", "macro_facts_sha256", "compiled_branches",
+        "compiled_branches_sha256", "max_discovery_bytes", "max_discovery_files", "max_evidence_per_component", "max_tag_records",
     }),
     "job_review_package_assembly": frozenset({
         "max_sinks_per_package", "max_guards_per_package", "max_findings_per_package", "max_dependencies_per_package",
@@ -2006,10 +2006,12 @@ def local_exclusions_keys(document: object) -> tuple[str, ...]:
                     for lk, lv in sorted(jset.items()):
                         if lk == "only_batches":
                             batch_names(lv)
-                        elif lk in {"macro_facts", "macro_facts_sha256"}:
-                            pattern = "(?:[0-9a-f]{64})?" if lk == "macro_facts_sha256" else "[^\n]*"
+                        elif lk in {"only_controls", "skip_controls"}:
+                            control_names(lk, lv)
+                        elif lk in {name + end for name in ("macro_facts", "compiled_branches") for end in ("", "_sha256")}:
+                            pattern = "(?:[0-9a-f]{64})?" if lk.endswith("_sha256") else "[^\n]*"
                             if not isinstance(lv, str) or not re.fullmatch(pattern, lv) or (
-                                    lk == "macro_facts" and not macro_facts_path(lv)):
+                                    not lk.endswith("_sha256") and not macro_facts_path(lv)):
                                 raise ValueError(f"jobs.{job_id}.settings.{lk} must name a file below data/, or its sha256")
                         elif type(lv) is not int or lv <= 0:
                             raise ValueError(f"jobs.{job_id}.settings.{lk} must be a positive integer")

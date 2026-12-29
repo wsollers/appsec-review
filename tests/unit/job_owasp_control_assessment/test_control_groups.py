@@ -127,6 +127,20 @@ def resolved():
     return json.loads(load_config(ROOT / "appsec-review.toml").resolved_json)
 
 
+def test_chosen_controls_are_a_plain_list_and_admitted_for_an_existing_run(resolved):
+    raw = resolved["jobs"][JOB]["settings"]
+    for wrong in ({"only_controls": "V8.2.2"}, {"skip_controls": [""]}, {"only_controls": ["V8.2.2", "V8.2.2"]},
+                  {"only_controls": ["V8.2.2"], "skip_controls": ["V8.2.1"]}):
+        with pytest.raises(ValueError, match="only_controls|skip_controls"):
+            parse_settings({**raw, **wrong})
+    old, changed = deepcopy(resolved), deepcopy(resolved)
+    del old["jobs"][JOB]["settings"]["only_controls"]
+    assert not operational_changes(old, resolved)
+    changed["jobs"][JOB]["settings"]["only_controls"] = ["V8.2.2"]
+    assert [(item["path"][-1], item["category"]) for item in operational_changes(old, changed)] == [
+        ("only_controls", "coverage")]
+
+
 def test_as_shipped_every_control_is_asked_in_full(resolved):
     groups = parse_settings(resolved["jobs"][JOB]["settings"]).control_groups
     assert {groups.low_effort, groups.medium_effort, groups.high_effort} == {GroupEffort.FULL}

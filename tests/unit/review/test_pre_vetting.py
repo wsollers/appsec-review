@@ -408,16 +408,6 @@ def test_one_refused_issue_does_not_cost_its_neighbours_their_rating(tmp_path, s
     assert {score.model for score in scores.values()} == {MAIN, None}
 
 
-def test_an_issue_that_nobody_can_rate_goes_on_only_if_it_is_known_to_be_exploited(tmp_path, settings) -> None:
-    infer = _failing(_Model(), lambda _request: _refusal())
-
-    scores = score_issues(_context(tmp_path, settings, infer), settings, scope_id="package-1", lane="lead",
-                          issues=[_issue(1, known_exploited=True), _issue(2)])
-
-    assert {key: (score.status, score.goes_on) for key, score in scores.items()} == {
-        "claim-001": ("unscored", True), "claim-002": ("unscored", False)}
-
-
 def test_too_many_claims_without_a_usable_answer_end_the_job_and_a_restart_asks_only_about_them(tmp_path, settings) -> None:
     refusing = _failing(_Model(), lambda request: _refusal() if any(number > 1 for number in _numbers(request)) else None)
     context = _context(tmp_path, settings, refusing)
@@ -442,6 +432,18 @@ def test_the_share_counts_only_answers_that_a_model_owed_and_that_decide_somethi
         scores = score_issues(_context(tmp_path / name, settings, infer), settings, scope_id="package-1", lane="club",
                               issues=[_issue(number, **values) for number in range(12)], vetting=vetting)
         assert {score.status for score in scores.values()} == {"unscored"}
+
+
+def test_a_second_opinion_that_nobody_could_ask_for_is_not_the_models_fault(tmp_path, settings) -> None:
+    model = _Model(lambda _number: "low")
+
+    scores = score_issues(_context(tmp_path, settings, model), settings, scope_id="package-1", lane="lead",
+                          issues=[_issue(number, reported="high") for number in range(12)],
+                          stop=lambda: bool(model.requests))
+
+    assert len(model.requests) == 1
+    assert {(score.status, score.second_opinion, score.cause) for score in scores.values()} == {
+        ("unscored", "missing", "stopped")}
 
 
 def test_the_second_model_answers_while_the_first_is_gone(tmp_path, settings) -> None:

@@ -12,12 +12,13 @@ line isn't confirmed as a line of the function in the store (``line_owners``), a
 which ``reach_outside_code`` asks.
 
 An item neither goes on nor is ruled out (decision ``held``) if tree-sitter has no usable output for its file, so that nothing
-confirms its line: ``file_not_parsed``. Only a proven path lets it go on. One in a C or C++ file that no analysed build has is
-``file_not_built``, unless ``allow_files_not_built`` is set. Unless ``not_reachable_is_proof`` is set, two more kinds are held.
-One to which nothing leads is ``no_route_found``. One whose functions all lack a named fact (``reachability.unknowns``) is
-``missing_fact``, its reasons are the facts. No question is asked for a held item. A line that the output contradicts lets it
-go on. So does a weakness that does harm without any input, but only if nothing but a named fact is missing: the item then has
-the reason ``missing_fact_kept_for_type``.
+confirms its line: ``file_not_parsed``. Only a proven path lets it go on. One in a C or C++ file that every analysed build
+records as not compiled is ``file_not_built``, unless ``allow_files_not_built`` is set. A build that only knows no function of
+the file holds nothing: a compiled header without a function looks the same. Unless ``not_reachable_is_proof`` is set, two more
+kinds are held. One to which nothing leads is ``no_route_found``. One whose functions all lack a named fact
+(``reachability.unknowns``) is ``missing_fact``, its reasons are the facts. No question is asked for a held item. A line that the
+output contradicts lets it go on. So does a weakness that does harm without any input, but only if nothing but a named fact is
+missing: the item then has the reason ``missing_fact_kept_for_type``.
 
 A yes keeps an item in scope with the basis ``model_judged``. A no counts only when the evidence was shown whole, a second
 request that doesn't mention the first answer says no as well, and both cite lines that were shown. Everything else, also
@@ -47,7 +48,7 @@ from types import SimpleNamespace
 from typing import Any, NamedTuple, Protocol
 
 from appsec_review.reachability.cuts import Cuts, Found
-from appsec_review.reachability.query import (BASES, NO_FILE, NOT_HERE, PATH_UNKNOWN, View, answer_items, locate, not_here,
+from appsec_review.reachability.query import (BASES, NOT_HERE, OUTSIDE_FUNCTIONS, View, answer_items, locate, not_here,
                                               open_programs, view_of)
 from appsec_review.reachability.store import GAPS, OWN, Meter, Program, Progress, publish, short_name
 from appsec_review.reachability.sweep import (CERTAIN, CLOSED, HANDED_BACK, HOLDS, NOTHING, OUTSIDE, POINTED, POSSIBLE,
@@ -55,6 +56,7 @@ from appsec_review.reachability.sweep import (CERTAIN, CLOSED, HANDED_BACK, HOLD
 from appsec_review.reachability.sweep import GAP as BEHIND_GAP
 from appsec_review.review.budget import JobBudget
 from appsec_review.review.identity import sha256_hex
+from appsec_review.review.issue_stream import NO_FUNCTION_THERE, NO_TRACE
 from appsec_review.review.lead_first_check import _Check, _Entry, read_items
 from appsec_review.review.lead_first_check_sources import Look, SourceBlock
 from appsec_review.review.lead_triage import (ROLE, UNTRUSTED_NOTICE, TriageGuidance, _TriageCallAccounting,
@@ -80,7 +82,7 @@ ONLY_WHOLE = (GAP, ITEM)                    # only a no helps here, so they aren
 NO_ROUTE_FOUND, MISSING_FACT, UNPARSED, UNBUILT = HELD = ("no_route_found", "missing_fact", "file_not_parsed", "file_not_built")
 STATES = ("reachable", "model_judged", "unknown", "set_aside_by_model", "not_reachable", *HELD)
 DECISIONS = {"set_aside_by_model": "set_aside", "not_reachable": "set_aside", **dict.fromkeys(HELD, "held")}
-FILE_IN_NO_BUILD = frozenset(("source_file_not_compiled", NO_FILE, PATH_UNKNOWN))    # what the builds say about such a file
+NOT_COMPILED = frozenset(("source_file_not_compiled",))     # all that a build says about a file that it proves to be no part of it
 NO_ROUTE_MEANING = "No route from untrusted input was found in the analysed builds. This doesn't rule one out."
 UNPROVED = "ruled_out_without_proof"         # a fault: the answers that count as noes aren't all known, so the item goes on
 ASKED_REASON_CHARS = 240
@@ -471,11 +473,24 @@ class _Held(NamedTuple):
     reasons: tuple[str, ...]
 
 
-def _in_a_file_not_built(item: Mapping[str, Any], answer: Mapping[str, Any]) -> bool:
-    """Whether the item is in a C or C++ file of which no analysed build has any function. Code of another language isn't
-    in these builds anyway, and a build that knows the file but not all of it may lack the function."""
-    return (answer["in_no_build"] and set(answer["reasons"]) <= FILE_IN_NO_BUILD
-            and PurePosixPath(item.get("path") or "").suffix.casefold() in C_FAMILY)
+def _without_function(item: Mapping[str, Any], programs: Sequence[Program], found: Sequence[tuple[Any, Sequence[str]]]) -> str:
+    """What the builds know about a C or C++ place for which none of them has a function, by what ``locate`` found.
+
+    ``file_not_built`` if each records the file as not compiled, ``NO_FUNCTION_THERE`` if one has the file. ``NO_TRACE`` if one
+    has neither a function nor a gap for the path, and none says more: the path is spelled in another way, or the store lacks the
+    list of its build's files and the file has no function. Empty for other languages, which these builds never have, and for a
+    place about which a gap says something else.
+    """
+    path = item.get("path") or ""
+    if any(functions for functions, _ in found) or PurePosixPath(path).suffix.casefold() not in C_FAMILY:
+        return ""
+    said = [set(reasons) for _, reasons in found]
+    if said and all(reasons == NOT_COMPILED for reasons in said):
+        return UNBUILT
+    silent = [program for program, reasons in zip(programs, said, strict=True) if "file_not_in_program" in reasons]
+    if any(OUTSIDE_FUNCTIONS & reasons for reasons in said) or any(program.files(path) for program in silent):
+        return NO_FUNCTION_THERE
+    return NO_TRACE if silent else ""
 
 
 class _Step:
@@ -491,7 +506,8 @@ class _Step:
         self.estimate: dict[str, Any] | None = None
         self.builds: list[_Build] = []
         self.places: list[list[tuple[int, int]]] = []       # per item: its functions, as (build, number)
-        self.nowhere: list[bool] = []                       # per item: no build has its code
+        self.nowhere: list[bool] = []                       # per item: no build has a function for it
+        self.where: list[str] = []                          # per item: what the builds know instead (``_without_function``)
         self.missing: list[set[str]] = []   # per item: why no function was found there, if that hides something
         self.own: list[set[str]] = []       # per item: why a no about its function says nothing about the item
         self.proof = False                                  # whether the core's ``not_reachable`` rules an item out
@@ -515,9 +531,10 @@ class _Step:
         ``facts``: those missing in each program, unless the core's answers are proof."""
         self.proof = facts is None
         for number, (item, answer) in enumerate(zip(self.items, answers, strict=True)):
-            if not allow_files_not_built and _in_a_file_not_built(item, answer):
-                self.held[number] = _Held(UNBUILT, tuple(answer["reasons"]))
             found = [locate(program, item) for program in self.programs]
+            self.where.append(_without_function(item, self.programs, found))
+            if self.where[number] == UNBUILT and not allow_files_not_built:
+                self.held[number] = _Held(UNBUILT, tuple(answer["reasons"]))
             self.results.append(answer["result"])
             self.nowhere.append(answer["in_no_build"])
             self.places.append([(at, number) for at, (functions, _) in enumerate(found) for number, _ in functions])
@@ -718,6 +735,13 @@ class _Step:
         """Whether the item goes on whatever a model says: no build has its code, the export knows too little about it, or
         no answer would be about the item."""
         return self.nowhere[number] or bool(self.own[number] or self._incomplete(number))
+
+    def _in_no_build(self, number: int) -> bool:
+        """Whether no build has the item's code. The core also says so of a place that it only knows nothing about."""
+        return self.nowhere[number] and self.where[number] not in (NO_FUNCTION_THERE, NO_TRACE)
+
+    def _places(self) -> dict[str, int]:
+        return dict(sorted(Counter(filter(None, self.where)).items()))
 
     def _line_doubts(self, number: int) -> set[str]:
         """Why the item's line isn't confirmed as a line of its functions."""
@@ -1101,7 +1125,8 @@ class _Step:
             "states": {state: states[state] for state in states_of(self.proof)
                        if state not in ("model_judged", "set_aside_by_model")},     # what only an answer gives
             "items_not_reached": sum(not self._reached(number) for number in range(len(self.items))),
-            "items_in_no_build": sum(self.nowhere), "items_kept_in_by_gaps": gaps, "items_kept_in_by_type_or_line": own,
+            "items_in_no_build": sum(map(self._in_no_build, range(len(self.items)))),
+            "places_without_a_function": self._places(), "items_kept_in_by_gaps": gaps, "items_kept_in_by_type_or_line": own,
             "kept_in_by_reason": self._kept_in(), "steps_only_for_items_with_gaps": len(self.gap_steps),
             "level_1_questions": {kind: sum(question.kind == kind for question in questions) for kind in (HAND_BACK, CALL)},
             "level_1_without_source": len(questions) - len(asked),
@@ -1111,9 +1136,9 @@ class _Step:
             "note": "Level 1 is a lower bound: later levels depend on the answers and are not included. Answers that are "
                     "stored cost nothing."}
         _publish(self._beside("estimate.json"), [self.estimate], indent=2)
-        self.log(f"reachability questions: {len(self.items)} items, {states['unknown']} unknown, {nowhere} of them in no "
-                 f"build and {gaps + own} kept in whatever a model says, which wait for {len(self.gap_steps)} more steps "
-                 f"that aren't asked about; {held} are held without a question; level 1 has {len(asked)} questions in about "
+        self.log(f"reachability questions: {len(self.items)} items, {states['unknown']} unknown, {nowhere} of them without a "
+                 f"function in any build and {gaps + own} kept in whatever a model says, which wait for "
+                 f"{len(self.gap_steps)} more steps that aren't asked about; {held} are held without a question; level 1 has {len(asked)} questions in about "
                  f"{calls} calls, at most {2 * calls} with second looks; later levels depend on the answers; then at most "
                  f"{self.gap_room} questions about missing callers and {at_most} about single items")
 
@@ -1193,7 +1218,8 @@ class _Step:
         questions = {question.id: question for subject in subjects if (question := self.by_subject.get(subject)) is not None}
         return {"schema": DECISION, "item": answer["item"],
                 "decision": DECISIONS.get(state, "goes_on"),
-                "state": state, "basis": basis, "reasons": reasons, "in_no_build": answer["in_no_build"],
+                "state": state, "basis": basis, "reasons": reasons, "in_no_build": self._in_no_build(number),
+                **({"place": self.where[number]} if self.where[number] else {}),
                 "judgments": sorted(name for name, question in questions.items() if question.effect),
                 "open": [{"question": name, "status": question.status} for name, question in sorted(questions.items())
                          if question.status],
@@ -1270,7 +1296,7 @@ class _Step:
         return {
             "schema": SUMMARY, "enabled": self.settings.enabled, "items": len(self.items), "estimate": self.estimate,
             "states": {state: states[state] for state in states_of(self.proof)}, "items_in_no_build": nowhere.pop("items", 0),
-            "in_no_build_by_reason": dict(sorted(nowhere.items())),
+            "in_no_build_by_reason": dict(sorted(nowhere.items())), "places_without_a_function": self._places(),
             "kept_in_by_reason": {**self._kept_in(), **self.unproved},
             "questions": {kind: dict(sorted(levels.items())) for kind, levels in kinds.items()}, "rounds": self.rounds,
             "steps_only_for_items_with_gaps": len(self.gap_steps),

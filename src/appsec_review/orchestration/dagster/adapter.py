@@ -921,7 +921,11 @@ def _build_dagster_graph(
                 **extra,
             },
         )
-        write_run_metrics(run_root)
+        # The run is already recorded as finished: a failed statistics file must not fail it now.
+        try:
+            write_run_metrics(run_root)
+        except Exception as exc:  # noqa: BLE001
+            context.log.warning(f"run metrics for {run_id} were not written: {type(exc).__name__}")
         finalize_telemetry_report(
             run_root,
             run_cfg.telemetry_report,

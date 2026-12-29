@@ -40,7 +40,7 @@ class PreVettingScore:
     basis: str = MODEL                          # MODEL or CVSS
     cause: str | None = None                    # short code of ``reason`` when unscored, for counting
     critical_type: str | None = None            # the usually critical weakness type of an issue rated below the setting
-    goes_on: bool = False                       # all the same: for that type, or known to be exploited without a score
+    goes_on: bool = False                       # all the same, for that type
 
     def __post_init__(self) -> None:
         if self.basis not in BASES:
@@ -61,7 +61,8 @@ def unscored(score: PreVettingScore, reason: str, **values: Any) -> PreVettingSc
 def in_scope(score: PreVettingScore, vetting: VettingSettings) -> bool:
     """Whether no rating keeps the issue out: it reaches ``vetting``, there is none, or the weakness type keeps the issue.
 
-    ``issue_stream.decide`` holds one without a rating all the same, unless it is known to be exploited.
+    ``issue_stream.decide`` holds one without a rating all the same, except for the kinds that ``issue_gate.ScoredIssue``
+    names.
     """
     return score.status != SCORED or score.goes_on or vetting.admits(score.floor, score.ceiling)
 

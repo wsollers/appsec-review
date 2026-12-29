@@ -870,9 +870,14 @@ class Threat:
         _evidence(self.evidence, "threat")
         if self.control_assessments:
             credited = {key for row in self.control_assessments for key in row.evidence_refs}
-            _require(credited == {ev.ref for ev in self.mitigation.evidence}, "control evidence must match mitigation")
-            allowed = ({MitigationState.PARTIALLY_MITIGATED} if credited else
-                       {MitigationState.NOT_EXAMINED, MitigationState.NOT_FOUND_IN_EVIDENCE})
+            cited = {ev.ref for ev in self.mitigation.evidence}
+            if self.mitigation.state is MitigationState.GAP_IDENTIFIED:
+                _require(credited < cited and bool(self.flow_ids), "a found failure needs its own citation and a flow")
+                allowed = {MitigationState.GAP_IDENTIFIED}
+            else:
+                _require(credited == cited, "control evidence must match mitigation")
+                allowed = ({MitigationState.PARTIALLY_MITIGATED} if credited else
+                           {MitigationState.NOT_EXAMINED, MitigationState.NOT_FOUND_IN_EVIDENCE})
             _require(self.mitigation.state in allowed and not self.related_controls, "invalid scoped mitigation state")
             _require(len({row.expected for row in self.control_assessments}) == len(self.control_assessments),
                      "duplicate expected control")

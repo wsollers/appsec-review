@@ -1,12 +1,13 @@
 """Name the questions that reading more source cannot answer, instead of paying a model to say so.
 
-Two facts decide, and both are about the code of the question, never about its control:
+Three facts decide, and all are about the code of the question, never about its control:
 
 * the function does nothing: its whole body is empty, and nothing selects it as code that protects something.
   A constant answer (``return true;``) is an answer, and an empty check, login or end of a session protects
   nothing: all are asked about;
 * the file is a bundled copy of a known release of an open-source library, whose known vulnerabilities
-  ``job_dependency_intelligence`` did look up by version.
+  ``job_dependency_intelligence`` did look up by version;
+* the preprocessor left the whole function out of every reviewed build, by the compiler's own record.
 
 A question that is set aside stays unresolved with its reason. It is never satisfied.
 """
@@ -23,11 +24,15 @@ from .session_code import words
 
 STUB = "does_nothing"
 LIBRARY = "bundled_library"
+NOT_COMPILED = "not_compiled"
 _STUB_REASON = ("not assessed: the function does nothing in the reviewed source (its body is empty) and its name "
                 "names no protection, so it shows neither that the control holds nor that it fails; what that means is decided "
                 "where it is called")
 _LIBRARY_REASON = ("not assessed: the file is a bundled copy of {name} {version}; its known vulnerabilities are looked "
                    "up by version in the dependency analysis, and local changes to the copy are not reviewed here")
+_NOT_COMPILED_REASON = ("not assessed: a preprocessor condition leaves the whole function out of every reviewed build "
+                        "({builds}), so it is in no reviewed program; that shows neither that the control holds nor "
+                        "that it fails, and another build can contain it")
 
 _COMMENT = re.compile(r"//[^\n]*|/\*.*?\*/", re.DOTALL)
 # ``(void)x;`` and macros such as ``UNREFERENCED_PARAMETER(x);`` only silence a compiler warning. A function
@@ -151,28 +156,38 @@ def library_files(packages: Iterable[Mapping[str, Any]], lookups: Iterable[Mappi
 
 
 def _set_aside(item: Mapping[str, Any], records: Mapping[str, Mapping[str, Any]],
-               libraries: Mapping[str, Mapping[str, str]]) -> dict[str, Any] | None:
+               libraries: Mapping[str, Mapping[str, str]], not_compiled: Mapping[str, Mapping[str, int]]
+               ) -> dict[str, Any] | None:
     subject = item.get("subject") or {}
     library = libraries.get(_posix((subject.get("locator") or {}).get("path")))
     if library is not None:
         return {**item, "supported": False, "reason": _LIBRARY_REASON.format(**library),
                 "not_asked": {"why": LIBRARY, **library}}
-    cited = [records.get(evidence_id) for evidence_id in item.get("evidence_ids") or ()]
+    identities = item.get("evidence_ids") or ()
+    if identities and all(not_compiled.get(identity) for identity in identities):
+        conditions = sorted({f"{build}: line {line}" for identity in identities
+                             for build, line in not_compiled[identity].items()})
+        return {**item, "supported": False, "reason": _NOT_COMPILED_REASON.format(builds="; ".join(conditions)),
+                "not_asked": {"why": NOT_COMPILED, "conditions": conditions}}
+    cited = [records.get(evidence_id) for evidence_id in identities]
     if cited and all(record is not None and does_nothing(record) for record in cited):
         return {**item, "supported": False, "reason": _STUB_REASON, "not_asked": {"why": STUB}}
     return None
 
 
-def set_aside(packages: Sequence[dict[str, Any]], libraries: Mapping[str, Mapping[str, str]]
-              ) -> dict[str, dict[str, int]]:
-    """Mark the questions that no model is asked; return how many per reason and control."""
+def set_aside(packages: Sequence[dict[str, Any]], libraries: Mapping[str, Mapping[str, str]],
+              not_compiled: Mapping[str, Mapping[str, int]] | None = None) -> dict[str, dict[str, int]]:
+    """Mark the questions that no model is asked; return how many per reason and control.
+
+    ``not_compiled`` names the evidence of functions in no reviewed build, with the line of the condition per build.
+    """
     counts: dict[str, dict[str, int]] = {}
     for package in packages:
         records = {record["evidence_id"]: record for record in package.get("evidence_references", ())}
         control = str(package["control"]["id"])
         items = []
         for item in package["proof_obligations"]:
-            marked = _set_aside(item, records, libraries) if item.get("supported") else None
+            marked = _set_aside(item, records, libraries, not_compiled or {}) if item.get("supported") else None
             if marked is not None:
                 of_reason = counts.setdefault(marked["not_asked"]["why"], {})
                 of_reason[control] = of_reason.get(control, 0) + 1

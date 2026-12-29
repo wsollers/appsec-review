@@ -645,7 +645,8 @@ def test_an_unresolved_call_by_name_is_a_step_that_can_be_judged(tmp_path):
 
 @pytest.mark.parametrize("allowed", [False, True])
 def test_items_in_no_build_are_counted_apart_and_never_called_safe(tmp_path, allowed):
-    """"library" is only declared in what was built. The build knows the file, so only "file" waits."""
+    """"library" is only declared in what was built. The build knows the file, so only "file" waits, and only until a build
+    doesn't say that it isn't compiled."""
     waits = KEPT if allowed else ("held", "file_not_built", None)
     edges = [*CALLS, ("main", "outside", "direct_call"), ("dead", "library", "direct_call")]
     store = build(tmp_path / "a.sqlite", edges, bodyless=("library",), gaps=[Gap("source_file_not_compiled", path="other.cpp")])
@@ -668,34 +669,63 @@ def test_items_in_no_build_are_counted_apart_and_never_called_safe(tmp_path, all
     assert summary["estimate"]["items_kept_in_by_gaps"] == 0 and {name for _, name in model.asked} == {"reader", "parse0"}
 
     decisions, summary, _ = run([store, other])     # the other build has the library, and nothing leads to it there
-    assert states(decisions)["library"] == ("set_aside", "not_reachable", None) and summary["items_in_no_build"] == 1
+    assert states(decisions)["library"] == ("set_aside", "not_reachable", None) and states(decisions)["file"] == KEPT
+    assert summary["items_in_no_build"] == summary["estimate"]["items_in_no_build"] == 0 and not decisions["file"]["in_no_build"]
+
+
+HEADER = "src/limits.h"
+SAYS = {"not compiled": {"gaps": [Gap("source_file_not_compiled", path=HEADER)]}, "nothing": {},      # what a build says about it
+        "has a call there": {"unresolved": [Unresolved("reader", "CHECK()", HEADER, 4, "pointer")]}}
+
+
+@pytest.mark.parametrize(("said", "place"), [
+    (["not compiled"], "file_not_built"), (["not compiled", "not compiled"], "file_not_built"),
+    (["nothing"], "path_without_function_or_gap"), (["not compiled", "nothing"], "path_without_function_or_gap"),
+    (["has a call there"], "no_function_at_the_place"), (["not compiled", "has a call there"], "no_function_at_the_place"),
+    (["nothing", "has a call there"], "no_function_at_the_place"),
+])
+def test_only_a_file_that_every_build_records_as_not_compiled_is_held(tmp_path, said, place):
+    """A store says nothing about a compiled header without a function, nor about a path that it has never seen."""
+    stores = [build(tmp_path / f"{number}.sqlite", name=f"build-{number}", **SAYS[words]) for number, words in enumerate(said)]
+    output = tmp_path / "out.jsonl"
+    summary = judge_reachability(stores, [{"item": "a", "path": HEADER, "line": 1}, {"item": "b", "path": "serve.cpp", "line": 5}], output,
+                                 settings=ReachJudgmentSettings(enabled=True), profile=PROFILE, infer=Model(lambda *_: "no"),
+                                 guidance=GUIDANCE, schemas=SCHEMAS, sources=Sources(), slots=lambda *_: 1)
+    decision, other = map(json.loads, output.read_text().splitlines())
+    held = place == "file_not_built"
+    assert states({"a": decision})["a"] == (("held", "file_not_built", None) if held else KEPT)
+    assert (decision["place"], decision["in_no_build"]) == (place, held) and "place" not in other
+    assert summary["places_without_a_function"] == summary["estimate"]["places_without_a_function"] == {place: 1}
+    assert summary["items_in_no_build"] == summary["estimate"]["items_in_no_build"] == held
 
 
 @pytest.mark.parametrize(("item", "state"), [
     ({"path": "src/gone.CPP", "line": 4}, "file_not_built"), ({"path": "src/gone.h", "line": 1}, "file_not_built"),
     ({"path": "src/gone.cpp", "line": 4, "weaknesses": ["CWE-295"]}, "file_not_built"),
+    ({"path": "src/new.cpp", "line": 4}, "unknown"),                    # the build says nothing about it
     ({"path": "src/gone.h"}, "unknown"),                                # without a line the core doesn't look the file up
     ({"path": "src/gone.py", "line": 4}, "unknown"),                    # these builds have C and C++ only
     ({"path": "serve.cpp", "line": 70}, "unknown"),                     # outside the functions of a built file
     ({"path": "macro.cpp", "line": 4}, "unknown"),                      # built, but its functions couldn't be read
     ({}, "unknown"),
 ])
-def test_only_a_cpp_file_that_no_build_knows_makes_an_issue_wait_for_a_build(tmp_path, item, state):
-    store = build(tmp_path / "a.sqlite", gaps=[Gap("callers_not_recorded", path="macro.cpp", line=4)])
+def test_only_a_cpp_file_that_is_not_compiled_makes_an_issue_wait_for_a_build(tmp_path, item, state):
+    store = build(tmp_path / "a.sqlite", gaps=[Gap("callers_not_recorded", path="macro.cpp", line=4), *(
+        Gap("source_file_not_compiled", path=f"src/gone.{suffix}") for suffix in ("CPP", "h", "cpp", "py"))])
     model = Model(lambda *_: "no")
     decisions, _ = judge(store, model, {"item": "a", **item}, not_reachable_is_proof=False)
     assert decisions["a"]["state"] == state and model.asked == []
 
 
-@pytest.mark.parametrize(("lists", "path", "state"), [
-    ((("macros.h",),), "macros.h", "unknown"), ((("macros.h",),), "gone.h", "file_not_built"),
-    (((), ("macros.h",)), "macros.h", "unknown"), (((), ("macros.h",)), "gone.h", "file_not_built"),
-    (((),), "macros.h", "file_not_built"),                              # an older store has no list
+@pytest.mark.parametrize(("lists", "path", "place"), [
+    ((("macros.h",),), "macros.h", "no_function_at_the_place"), ((("macros.h",),), "gone.h", "path_without_function_or_gap"),
+    (((), ("macros.h",)), "macros.h", "no_function_at_the_place"), (((), ("macros.h",)), "gone.h", "path_without_function_or_gap"),
+    (((),), "macros.h", "path_without_function_or_gap"),                # an older store has no list
 ])
-def test_a_built_file_without_a_function_does_not_wait_for_a_build(tmp_path, lists, path, state):
+def test_the_list_of_a_builds_files_tells_a_built_file_from_an_unknown_path(tmp_path, lists, path, place):
     stores = [build(tmp_path / f"{at}.sqlite", name=str(at), build_files=files) for at, files in enumerate(lists)]
     decisions, _ = judge(stores, Model(lambda *_: "no"), {"item": "a", "path": path, "line": 1}, not_reachable_is_proof=False)
-    assert decisions["a"]["state"] == state and decisions["a"]["in_no_build"] == (state == "file_not_built")
+    assert states(decisions)["a"] == KEPT and decisions["a"]["place"] == place
     # Another build that has the function decides alone, as before.
     judged = build(tmp_path / "has.sqlite", name="has", files={"parse0": path})
     decisions, _ = judge([*stores, judged], Model(lambda *_: "no"), {"item": "a", "path": path, "line": 1}, not_reachable_is_proof=False)
