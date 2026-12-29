@@ -1013,6 +1013,46 @@ def test_late_synthesis_and_publication_units_execute_directly(_early_units_temp
         _run_unit(job, job_ctx, "completeness.audit", dup_chain_outputs)
 
 
+@pytest.mark.usefixtures("lookups_in_process")
+def test_a_split_between_two_verifiers_is_published_apart_from_the_confirmed(_packages_template, tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr("appsec_review.jobs.job_inference_security_review.job.open_worker_core", open_retrieval_core)
+    config_path, run_root = _clone_workspace(_packages_template.base, _packages_template.run_id, tmp_path)
+    config_path.write_text(config_path.read_text().replace("allow_missing_reachability = true", (
+        'severities = ["critical", "high", "medium", "low", "info"]\nreachable_only = false')))
+    settings = _fast_settings(load_config(config_path).job(JOB_ID).typed_settings)
+    settings = replace(
+        settings, lanes=replace(settings.lanes, hunt_max_units=0),
+        models=MappingProxyType({**settings.models, "verifier_second": replace(
+            settings.models["verifier"], model="second-model")}),
+        verification=replace(settings.verification, independent_verifiers=("verifier", "verifier_second")))
+    scripted = ScriptedInfer({"ids": _packages_template.ids})
+    undecided = _fast_infer(scripted)
+
+    def infer(request, *, timeout_seconds):
+        if request.role == "independent_verifier" and request.model != "second-model":
+            answer = scripted(request, timeout_seconds=timeout_seconds)
+            if final := answer.proposal.get("result"):
+                final["disposition"] = "contradicted"
+                for entry in final["per_predicate"].values():
+                    entry["stance"] = "contradicts"
+            return answer
+        return undecided(request, timeout_seconds=timeout_seconds)
+
+    job = build_job(infer=ChainInfer(inner=infer), repository_root=ROOT)
+    job_ctx = _make_job_ctx(run_root, config_path, _packages_template.run_id, job, typed_settings=settings)
+    outputs = {uid: _packages_template.outputs[uid] for uid in EARLY_UNITS[:6]}
+    for uid in (*EARLY_UNITS[6:], *LATE_UNITS):
+        outputs[uid] = _run_unit(job, job_ctx, uid, outputs)
+
+    handoff = _read(job_ctx.run_root, outputs["publication.publish_handoff"]["artifact"])
+    results = json.loads((job_ctx.run_root / handoff["verifier_results"]["path"]).read_text(encoding="utf-8"))
+    assert [slot["model"] for slot in results["verifiers"]][1] == "second-model"
+    assert [row["outcome"] for row in results["claims"]] == ["verifiers_disagree"]
+    assert {entry["result"] for entry in results["claims"][0]["verifiers"]} == {"reject", "undecided"}
+    assert handoff["accounting"]["claims_by_state"]["confirmed"] == 0
+    assert handoff["finding_packages"] == handoff["score_packages"] == handoff["remediation_intake"] == []
+
+
 def test_audit_publish_rejects_disagreeing_lane_warrants_and_obligations(_early_units_template, tmp_path, monkeypatch) -> None:
     config_path, run_root = _clone_workspace(_early_units_template.base, _early_units_template.run_id, tmp_path)
     base_settings = load_config(config_path).job(JOB_ID).typed_settings
