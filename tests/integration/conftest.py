@@ -407,9 +407,7 @@ def _install_coverage_and_manifest_shims() -> None:
                                 acc.handoff["resolved_config_sha256"] = str(cfg_doc["resolved_sha256"])
                         except (OSError, ValueError):
                             pass
-                acc = _store.AcceptedHandoff(
-                    acc.job_id, acc.handoff, _store.digest(acc.handoff), acc.path
-                )
+            # The digest stays the store's own: its caches and the attempt's pins are compared with it.
             return acc
 
         _patched_synth._wave5b_patched = True  # type: ignore[attr-defined]
