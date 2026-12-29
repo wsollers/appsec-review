@@ -54,6 +54,13 @@ def test_an_empty_check_is_asked_about(name):
     assert not does_nothing(function(f"void {name}() {{}}"))
 
 
+@pytest.mark.parametrize("name", [
+    "TerminateSession", "DestroySession", "RegenerateSession", "RotateToken", "ComparePassword", "MatchPassword",
+])
+def test_an_empty_function_that_handles_a_session_or_a_login_is_asked_about(name):
+    assert not does_nothing(function(f"void Manager::{name}() {{}}"))
+
+
 @pytest.mark.parametrize("statement", [
     "RevokeUnusedTokens(s);", "FreeUnused(s);", "mark_unreferenced(s);", "WIPE(s);", "CLOSE_ALL(s);"])
 def test_only_a_macro_that_silences_a_warning_has_no_effect(statement):

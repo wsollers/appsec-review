@@ -2,8 +2,9 @@
 
 Two facts decide, and both are about the code of the question, never about its control:
 
-* the function does nothing: its whole body is empty, and its name does not promise a protection. A constant
-  answer (``return true;``) is an answer, and an empty check protects nothing: both are asked about;
+* the function does nothing: its whole body is empty, and nothing selects it as code that protects something.
+  A constant answer (``return true;``) is an answer, and an empty check, login or end of a session protects
+  nothing: all are asked about;
 * the file is a bundled copy of a known release of an open-source library, whose known vulnerabilities
   ``job_dependency_intelligence`` did look up by version.
 
@@ -17,12 +18,13 @@ import re
 from typing import Any
 
 from ..jobs.job_dependency_intelligence.native_advisories import RECORD_KIND_SUMMARY, TOOL_ID
+from .c_subjects import CRYPTOGRAPHY, LOGIN_CHECK, REMOTE_REQUEST, SESSION_STATE, SIGN_IN, scan_excerpt
 from .session_code import words
 
 STUB = "does_nothing"
 LIBRARY = "bundled_library"
 _STUB_REASON = ("not assessed: the function does nothing in the reviewed source (its body is empty) and its name "
-                "promises no protection, so it shows neither that the control holds nor that it fails; what that means is decided "
+                "names no protection, so it shows neither that the control holds nor that it fails; what that means is decided "
                 "where it is called")
 _LIBRARY_REASON = ("not assessed: the file is a bundled copy of {name} {version}; its known vulnerabilities are looked "
                    "up by version in the dependency analysis, and local changes to the copy are not reviewed here")
@@ -39,23 +41,28 @@ _PROTECTS = re.compile(
     r"|saniti|escap|filter|limit|clear|wip(?:e|ing)|eras|scrub|cleans|purg|revok|expir|crypt|cipher|hash|audit"
     r"|^zero|zero$|^(?:un)?lock|^logs?$|^logg|^log(?:in|on|out|off)$|^sign(?:s|ed|ature|atures)?$")
 
+# The rules that select a function because it handles a login, a session, a key or a request from outside. An
+# empty body is the finding there. Logging is not among them: its rule also selects constructors by their class.
+_PROTECTION_RULES = frozenset({SESSION_STATE, SIGN_IN, LOGIN_CHECK, CRYPTOGRAPHY, REMOTE_REQUEST})
+
 
 def does_nothing(record: Mapping[str, Any]) -> bool:
-    """Whether this evidence is a whole C or C++ function that is empty and promises no protection by its name."""
+    """Whether this evidence is a whole C or C++ function that is empty and is not there to protect something."""
     subject = record.get("source_subject") or {}
     text, name = record.get("excerpt"), subject.get("name")
     if (subject.get("language") != "c-cpp" or subject.get("kind") != "function" or subject.get("complete") is not True
             or not isinstance(text, str) or not isinstance(name, str) or not name or record.get("truncated")
             or (record.get("redaction") or {}).get("applied")):
         return False
-    text = _COMMENT.sub(" ", text)
+    excerpt, text = text, _COMMENT.sub(" ", text)
     head, opened, rest = text.partition("{")
     body, closed, tail = rest.rpartition("}")
     # A single colon starts the initialisers of a constructor, which do work outside the body.
     if not opened or not closed or tail.strip(" \t\r\n;") or "#" in text or ":" in head.replace("::", ""):
         return False
     return (_NOTHING.fullmatch(body) is not None
-            and not any(_PROTECTS.search(word) for word in words(name.rpartition("::")[2])))
+            and not any(_PROTECTS.search(word) for word in words(name.rpartition("::")[2]))
+            and not any(_PROTECTION_RULES & set(function.families) for function in scan_excerpt(excerpt).functions))
 
 
 def _plain(text: Any) -> str:
