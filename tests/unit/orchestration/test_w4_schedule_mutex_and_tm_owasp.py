@@ -705,6 +705,11 @@ def test_wave1_threat_model_generation_ingests_verified_owasp_control_gaps(tmp_p
                         }
                     ],
                 },
+                {"gap_id": "owasp-gap:unconfirmed", "row_id": "row-bounds-3", "component_id": "comp-api",
+                 "control_identity": "ASVS:5.0.0:V1.4.1", "asvs_id": "V1.4.1", "verdict": "not_satisfied",
+                 "control_status": "not_satisfied", "verification_status": "independently_assessed",
+                 "lead_eligible": True, "untrusted_input": "not_shown", "cwe_ids": [], "mechanisms": ["overflow"],
+                 "subject_spans": []},
             ],
             "coverage_gaps": [],
             "telemetry": {"owasp.controls_assessed": 5, "owasp.verified_gaps_indexed": 2},
@@ -766,6 +771,7 @@ def test_wave1_threat_model_generation_ingests_verified_owasp_control_gaps(tmp_p
     contradicted = [a for a in model["assumptions"] if a["state"] == "contradicted_by_evidence"]
     statements = " | ".join(a["statement"] + " " + a["rationale"] for a in contradicted)
     assert len(contradicted) == 2
+    assert "1 OWASP control gap(s) are not in this model" in json.dumps(result)
     assert "V8.2.1" in statements
     assert "V6.2.1" in statements
 

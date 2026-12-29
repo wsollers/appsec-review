@@ -1227,6 +1227,11 @@ OWASP_GAP_SCHEMA = "appsec-review/owasp-control-gap/1"
 MAX_MECHANISM_CHARS = 1024
 # Only controls that stand for one weakness; no other control is given a CWE.
 CONTROL_CWE_IDS = {"V1.2.4": ("CWE-89",), "V6.2.1": ("CWE-521",), "V8.2.1": ("CWE-862",), "V8.3.1": ("CWE-862",)}
+# The controls whose failure only matters when outside input reaches the code: input handling, memory safety and
+# access to an object that the caller chooses. A fixed key, a check that is turned off, weak cryptography or a
+# secret in a log is a failure wherever it runs. A control that is not listed never waits for that proof.
+NEEDS_OUTSIDE_INPUT = frozenset({
+    "V1.2.4", "V1.2.5", "V1.3.3", "V1.3.10", "V1.4.1", "V1.4.2", "V1.4.3", "V2.2.1", "V5.3.2", "V8.2.2"})
 
 
 def verified_control_gap_candidate(record: Mapping[str, Any]) -> bool:
@@ -1268,8 +1273,11 @@ def untrusted_input_reach(record: Mapping[str, Any]) -> str | None:
     """Whether accepted facts show outside input in a function that makes this row fail.
 
     Two models that agree have read the same excerpt, so their agreement does not show this. ``None`` means
-    that the question cannot be settled here: only C and C++ functions carry the facts.
+    that the control does not need it (``NEEDS_OUTSIDE_INPUT``), or that it cannot be settled here: only C and C++
+    functions carry the facts.
     """
+    if str(record.get("control_identity") or "").rpartition(":")[2] not in NEEDS_OUTSIDE_INPUT:
+        return None
     subjects = [((item.get("obligation") or {}).get("subject") or {}).get("source_subject") or {}
                 for item in failing_obligations(record)]
     if any(_takes_input(subject) for subject in subjects):

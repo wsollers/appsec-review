@@ -74,7 +74,7 @@
           "lead_eligible": { "type": "boolean" },
           "untrusted_input": {
             "enum": ["shown", "not_shown"],
-            "description": "Whether accepted facts show outside input in a function that makes the control fail. With not_shown the gap rests on the agreement of two models alone and is not confirmed. Absent when no accepted fact can settle it."
+            "description": "Whether accepted facts show outside input in a function that makes the control fail. With not_shown the gap rests on the agreement of two models alone and is not confirmed. Absent when the control does not depend on outside input, or when no accepted fact can settle it."
           },
           "cwe_ids": {
             "type": "array",

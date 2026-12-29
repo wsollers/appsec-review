@@ -10,8 +10,11 @@ import pytest
 
 from appsec_review.indexing import products
 from appsec_review.owasp_workbench.assessment import AGREED_ONLY
-from appsec_review.owasp_workbench.engine import extract_verified_control_gaps
+from appsec_review.owasp_workbench.engine import (
+    NEEDS_OUTSIDE_INPUT, extract_verified_control_gaps, untrusted_input_reach,
+)
 from appsec_review.owasp_workbench.evidence import EvidenceResolver
+from appsec_review.owasp_workbench.obligations import PROCEDURES
 from appsec_review.retrieval import RetrievalCore
 from appsec_review.review.packages import compact_control_assessment
 from appsec_review.review.scope import accept_manifest
@@ -49,6 +52,20 @@ def test_a_failure_without_shown_input_is_published_but_not_verified(tmp_path, s
     assert indexed["control_status"] == "not_satisfied" and indexed["lead_eligible"]
     modelled = IndexEvidenceView._normalize_owasp_control_gaps_payload(summary)["gaps"]
     assert len(modelled) == confirmed
+
+
+@pytest.mark.parametrize(("control", "reach"), [
+    ("V1.4.1", "not_shown"), ("V2.2.1", "not_shown"), ("V8.2.2", "not_shown"),
+    ("V11.4.1", None), ("V11.5.1", None), ("V12.3.2", None), ("V16.2.5", None), ("V16.5.3", None),
+])
+def test_only_a_control_about_input_waits_for_shown_input(control, reach):
+    record = {"control_identity": f"ASVS:5.0.0:{control}", "obligations": [
+        {"final_outcome": "not_satisfied", "obligation": {"subject": {"source_subject": C}}}]}
+    assert untrusted_input_reach(record) == reach
+
+
+def test_every_control_that_needs_input_has_a_procedure():
+    assert NEEDS_OUTSIDE_INPUT <= {rule.control for rule in PROCEDURES}
 
 
 @pytest.mark.parametrize(("subject", "stated"), [(C, True), (REMOTE, False)])

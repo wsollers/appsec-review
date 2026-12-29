@@ -1719,6 +1719,12 @@ def extract_declarations(
     if declared_view_inputs is None or OWASP_GAPS_INPUT in declared_view_inputs:
         owasp_gap_artifacts = query_artifacts(*OWASP_GAPS_INPUT)
         _extract_owasp_gap_artifacts(owasp_gap_artifacts, pending)
+        if unconfirmed := sum(int(item.payload.get("unconfirmed_gap_count") or 0) for item in owasp_gap_artifacts):
+            gaps.append(producer_gap(
+                GapCode.PRODUCER_REPORTED_GAP,
+                f"{unconfirmed} OWASP control gap(s) are not in this model: two models agree on them, but no accepted "
+                "fact shows that outside input reaches the failing code; they stay leads of the review",
+                unit_id=unit_id, scope_id="declarations.owasp_control_gaps.unconfirmed"))
 
     facts = _merge_pending(pending, limits, places)
     facts.sort(key=lambda fact: (
