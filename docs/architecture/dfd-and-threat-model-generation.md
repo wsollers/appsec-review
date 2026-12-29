@@ -536,7 +536,12 @@ How elements are established:
   other half of its module, or the only program its build, source root or component can mean. An asset
   known only by its component is held by every program whose captured build compiled a file that only
   that component's project file lists. Headers and files that several projects list prove nothing here,
-  because other components have them too. An asset of code that two programs compiled is held by both
+  because other components have them too. A project entry that names a known file in another case is that
+  file. An entry that cannot be followed (a macro, an item list, a wildcard with exclusions, a shared
+  items file whose text is not at hand, damaged text) is kept as a pattern, and no file it could name
+  is said to be another project's alone; an entry that could name anything blocks every file. The rule for
+  source files that only one project lists is the same. When the run has no `build-targets.json`, the
+  project text is missing and such entries are not seen. An asset of code that two programs compiled is held by both
   and counts for both. Otherwise `held_by` is empty, the asset raises no threat's priority, and a
   `location_unresolved` gap (`assembly.assets_without_holder`) counts such assets by reason: no
   captured build compiled the place, the builds' records leave it open, only a component is known, no
@@ -574,18 +579,39 @@ How elements are established:
 
   | Factor | Points |
   | --- | --- |
-  | `input_origin` (always given) | 5 a flow that receives from another machine or another user; 4 an element of such a program; 3 an exchange with another machine that the program contacts itself; 2 local input of a program that also receives remote input; 2 unknown; 1 local input only |
+  | `input_origin` (always given) | 5 a flow that receives from another machine or another user; 4 the part of a program that receives it; 3 another part of that program; 3 an exchange with another machine that the program contacts itself (2 for its other parts); 2 local input of a program that also receives remote input, in any part; 2 unknown; 1 local input only |
   | `asset` | 2 a secret is tied to the threat; 1 a confidential asset is |
   | `interaction` | 2 a high-risk interaction; otherwise 1 for tampering or elevation of privilege |
-  | `mitigation` | 2 a gap in the protection was found; -3 evidence of a protection was found |
+  | `mitigation` | reserved, never given today: 2 a gap in the protection was found; -3 evidence of a protection was found |
   | `reviewed_builds` (always given) | 0 in the reviewed builds; -3 not in the reviewed builds; -3 test code; 0 unknown |
 
+  Where input comes from is judged for the whole program, because the parts of a split program run as
+  one process: when one part receives remote input, no other part is called local only. The receiving
+  part still ranks one step above the others, and each reason names the part that receives.
+
+  The control assessment sets a threat's mitigation only to `partially_mitigated`,
+  `not_found_in_evidence` or `not_examined`, so the two `mitigation` rows change no priority today. They
+  apply once the assessment can establish `gap_identified` or `evidence_found`.
+
   The process attribute `reviewed_builds` (`included`, `not_included`, `unknown`) says whether a
-  reviewed or captured build contains the program. `not_included` needs a file list for every built
-  program. It is `unknown` when one is missing, when a deployment of the program is declared, or when a
-  program with remote input is in a language no captured build has. `not_included` says nothing about
-  what is shipped. A lower priority never removes a threat, except at `max_threats`, which a gap
-  reports.
+  reviewed or captured build contains the program. Only the program's own build unit can say no:
+  `not_included` means that its build was captured and does not have the program. The build of another
+  program proves nothing, because a build that failed or was not tried looks the same. Everything else
+  is `unknown`, takes no points off and gives its cause in `reviewed_builds_reason`:
+
+  - no build unit is recorded for the program;
+  - no build of its own build unit was captured;
+  - the captured build of its build unit has no code in the program's language;
+  - the records of that build do not settle whether the program is in it;
+  - that build does not have the program, but the program takes remote input or has a stated deployment.
+
+  When some build was captured, the gap `assembly.programs_with_unknown_build_state` counts the programs
+  that have a build unit and stay unknown, by cause. `not_included` says nothing about what is shipped.
+  Test code is recognized by its own evidence, whatever the builds say. A lower priority never removes a
+  threat, except at `max_threats`, which a gap reports.
+
+  Documents written before these fields existed have no `priority_factors` and no
+  `relevant_asset_count`. Readers accept them; the job always writes both.
 
   `asset_ids[]` is in order of relevance, not by id: the assets tied to the threat, then those seen in
   the files of its flows, then the others its elements hold, each group with the most sensitive first.
