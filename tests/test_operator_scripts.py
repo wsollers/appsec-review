@@ -394,6 +394,11 @@ def test_purge_volumes_dry_run_removes_nothing(box: Sandbox) -> None:
     assert box.lifecycle_calls() == []
 
 
+def stack_settings(call: dict) -> dict[str, str]:
+    """The settings of a lifecycle call, without the memory limit that each start reads from the host."""
+    return {key: value for key, value in call["env"].items() if key != "APPSEC_REVIEW_EFFECTIVE_MEMORY_MAX_BYTES"}
+
+
 def test_stack_restart_stops_then_starts_and_carries_the_running_settings_over(box: Sandbox) -> None:
     box.stack(settings={ops.TARGET_VARIABLE: "/opt/app/targets/demo", ops.RECORDING_VARIABLE: "record",
                         ops.OVERLAY_VARIABLE: ""})
@@ -404,8 +409,8 @@ def test_stack_restart_stops_then_starts_and_carries_the_running_settings_over(b
     assert [call["argv"] for call in calls] == [["stop"], ["start"]]
     for call in calls:
         # The explicit empty overlay travels too: exported empty, it keeps .env's old overlay out.
-        assert call["env"] == {ops.TARGET_VARIABLE: "/opt/app/targets/demo", ops.RECORDING_VARIABLE: "record",
-                               ops.OVERLAY_VARIABLE: ""}
+        assert stack_settings(call) == {ops.TARGET_VARIABLE: "/opt/app/targets/demo",
+                                        ops.RECORDING_VARIABLE: "record", ops.OVERLAY_VARIABLE: ""}
     assert "carried over from the running stack" in result.stdout
 
 
@@ -417,7 +422,7 @@ def test_stack_restart_applies_requested_settings_and_is_guarded(box: Sandbox) -
     box.dagster.runs()
     result = box.run("stack-restart", "--no-probe", "--target", "demo", "--overlay", "cap.toml", "--recording", "record")
     assert result.returncode == 0, result.stdout + result.stderr
-    assert box.lifecycle_calls()[-1]["env"] == {
+    assert stack_settings(box.lifecycle_calls()[-1]) == {
         ops.TARGET_VARIABLE: "/opt/app/targets/demo", ops.OVERLAY_VARIABLE: "/opt/app/test/acceptance/cap.toml",
         ops.RECORDING_VARIABLE: "record"}
 
@@ -676,7 +681,9 @@ EXPIRED_LOGIN = {"match": "claude -p", "rc": 1,
 
 
 def exec_calls(box: Sandbox) -> list[list[str]]:
-    return [call for call in box.docker_calls() if call[:1] == ["exec"]]
+    """The ``docker exec`` calls, without the check that Windows CodeQL is ready, which every start makes first."""
+    return [call for call in box.docker_calls()
+            if call[:1] == ["exec"] and "appsec_review.codeql.windows_preflight" not in call]
 
 
 def test_review_start_probes_the_model_login_and_then_launches_as_before(box: Sandbox) -> None:
@@ -684,6 +691,7 @@ def test_review_start_probes_the_model_login_and_then_launches_as_before(box: Sa
     result = box.run("review-start", "--id-wait", "0")
     assert result.returncode == 0, result.stdout + result.stderr
     probe, launch = exec_calls(box)  # exactly the probe stack-start uses, then the one launch
+    assert sum("appsec_review.codeql.windows_preflight" in call for call in box.docker_calls()) == 1
     assert probe[1:4] == [CODE_ID, "claude", "-p"]
     assert launch[1:5] == [WEBSERVER_ID, "dagster", "job", "launch"]
     assert "model probe    ok" in result.stdout
@@ -1107,7 +1115,7 @@ def recoverable(box: Sandbox, *, status: str = "FAILURE", state: str | None = "S
         (jobs / "job_review_intake").mkdir()
         (jobs / "job_review_intake" / "latest.json").write_text(json.dumps({"handoff_sha256": "a" * 64}),
                                                                  encoding="utf-8")
-    identity = {"url": box.dagster.url, "application_run_id": None}
+    identity = {"url": box.dagster.url, "application_run_id": None, "configuration": {}}
     record = {"schema": review_run.SUBMISSION_SCHEMA, "dagster_run_id": submitted, "identity": identity,
               "identity_sha256": review_run.submission_identity_sha256(identity), "state": state,
               "created_at": "2026-11-11T00:00:00+00:00"}
@@ -2034,9 +2042,9 @@ def test_stack_restart_carries_the_running_profile_over_and_switches_it_when_ask
     box.stack(settings={ops.PROFILE_VARIABLE: "prod"})
     box.dagster.runs()
     assert box.run("stack-restart", "--no-probe").returncode == 0
-    assert [call["env"] for call in box.lifecycle_calls()] == [{ops.PROFILE_VARIABLE: "prod"}] * 2
+    assert [stack_settings(call) for call in box.lifecycle_calls()] == [{ops.PROFILE_VARIABLE: "prod"}] * 2
     assert box.run("stack-restart", "--no-probe", "--profile", "dev").returncode == 0
-    assert box.lifecycle_calls()[-1]["env"] == {ops.PROFILE_VARIABLE: "dev"}
+    assert stack_settings(box.lifecycle_calls()[-1]) == {ops.PROFILE_VARIABLE: "dev"}
 
 
 @pytest.mark.parametrize("profile", ["prod", "copilot-prod"])
