@@ -12,7 +12,7 @@ def signal(body, *, name="Handle", control="V16.2.5", language="c-cpp"):
 
 
 @pytest.mark.parametrize("body", [
-    'LOG_WARN("wrong {} {}", request.authToken, player->GetAuthToken());',
+    'LOG_WARN("wrong {} {}", request.authToken, session->GetAuthToken());',
     'if (sent != expected) { logger->info("bad", password.c_str()); }',
     'printf("%s", session_id);',
     'LOG(INFO) << "key " << apiKey;',

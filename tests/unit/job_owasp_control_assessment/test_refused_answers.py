@@ -64,6 +64,7 @@ def test_a_question_that_every_model_refuses_is_named_as_refused(case, tmp_path,
     # The other answers count, but neither the row nor the batch says that everything was answered.
     assert (row["execution_completion"], result["terminal_state"]) == ("incomplete", "incomplete")
     assert "worker: incomplete, 1 question(s) were refused" in row["gaps"]
+    assert (result["metrics"]["refused_questions"], result["metrics"]["rows_with_refused_questions"]) == (1, 1)
 
 
 def failing(request, broken, count=1):
@@ -106,7 +107,7 @@ def test_a_wholly_refused_part_is_named_as_refused(case, tmp_path, fallbacks):  
     assert {gap for item in row["obligations"] if item["obligation"]["supported"] for gap in item["gaps"]} == {
         "refused: no configured model would answer this question, so nothing is known about it"}
     assert "worker: refused" in row["gaps"]
-    assert (row["execution_completion"], result["terminal_state"]) == ("refused", "incomplete")
+    assert (row["execution_completion"], result["terminal_state"]) == ("refused", "failed")
 
 
 @pytest.mark.parametrize("refused, second", [

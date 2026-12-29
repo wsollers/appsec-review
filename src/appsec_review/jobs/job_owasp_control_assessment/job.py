@@ -17,7 +17,7 @@ import time
 from typing import Any
 
 from appsec_review.config.timeouts import retrieval_limits
-from appsec_review.config.owasp import AssessmentMode, parse_resolved_settings as parse_settings
+from appsec_review.config.owasp import AssessmentMode, OwaspSettings, parse_resolved_settings as parse_settings
 from appsec_review.applicability import resolved_configuration_identity
 from appsec_review.inference import Infer
 from appsec_review.interchange import CoverageDisposition, GapCode, ProducerStatus, producer_gap
@@ -517,9 +517,30 @@ def _mirror_owasp_outputs(
         conn.close()
 
 
+def _questions(packages: Iterable[Mapping[str, Any]]) -> int:
+    """How many questions of these packages are open to a model."""
+    return sum(bool(item.get("supported")) for package in packages for item in package["proof_obligations"])
+
+
+def _is_ready(batch: Mapping[str, Any], packages: Mapping[str, Sequence[Mapping[str, Any]]],
+              settings: OwaspSettings) -> bool:
+    return settings.mode is AssessmentMode.QUALIFICATION or _questions(packages[batch["batch_id"]]) > 0
+
+
+def _batches_not_run(batches: Sequence[Mapping[str, Any]], packages: Mapping[str, Sequence[Mapping[str, Any]]],
+                     settings: OwaspSettings) -> set[str]:
+    """The batches with questions that ``max_batches`` keeps back."""
+    ready = [batch for batch in batches if _is_ready(batch, packages, settings)]
+    return {batch["batch_id"] for batch in ready} - set(admit_batches(ready, packages, settings.max_batches))
+
+
+def _batch_metric(batches: Iterable[Mapping[str, Any]], name: str) -> int:
+    return sum((batch.get("metrics") or {}).get(name, 0) for batch in batches)
+
+
 def _unreviewed_cannot_verify(batches: Iterable[Mapping[str, Any]]) -> int:
     """Obligations without a verdict that ``cannot_verify_review_share`` kept from the independent reviewer."""
-    return sum((batch.get("metrics") or {}).get("unreviewed_cannot_verify", 0) for batch in batches)
+    return _batch_metric(batches, "unreviewed_cannot_verify")
 
 
 def coverage_disposition(results, *, gaps: bool = False, failed: bool = False) -> str:
@@ -1532,11 +1553,13 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
                 callers.close()
         assessing = loaded["assessment_mode"] == "assessment"
         every = [package for values in built.values() for package in values]
+        total = _questions(every)
         # Before the sample and the search for repeats, so that neither counts a question that nobody is asked.
         set_aside_questions = set_aside(every, loaded.get("library_files", {})) if assessing else {}
         left_out = leave_out(every, settings.control_groups) if assessing else {}
-        repeated = ask_once(built) if assessing else 0
+        # Before the repeats are taken out: the share is drawn from every question, asked or shared.
         beyond_sample = asked_beyond_sample(every, settings.control_groups) if assessing else []
+        repeated = ask_once(built) if assessing else 0
         for batch in unit.output("batching.partition_work")["work"]["batches"]:
             values = built[batch["batch_id"]]
             guidance = prepare_guidance(unit.job.repository_root, unit.job.run_root, batch, settings.review_flow)
@@ -1551,9 +1574,13 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
                             for obligation in value["proof_obligations"]})) or "no supported subject"})
             output[batch["batch_id"]] = values
         value = {"schema": "appsec-review/finding-package-set/1", "batches": output}
+        waiting = sum(_questions(output[batch_id]) for batch_id in _batches_not_run(
+            unit.output("batching.partition_work")["work"]["batches"], output, settings))
         return {"packages": output, "artifact": _artifact(unit, "finding-packages.json", value),
                 "non_dispatch_dispositions": sorted(nondispatch, key=lambda item: item["row_id"]),
                 "gaps": _gap_records(unit, callers.gaps() if callers is not None else {}),
+                "question_count": total, "questions_not_run": waiting,
+                "questions_asked": sum(map(_questions, output.values())) - waiting,
                 "repeated_question_count": repeated,
                 "questions_left_out_by_control": left_out,
                 "questions_asked_beyond_sample": beyond_sample,
@@ -1574,17 +1601,11 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
             if not batches:
                 return {"cell": cell_id, "batch_results": [], "assigned_batch_count": 0,
                         "gaps": [], "failed_batch_count": 0, "terminal_status": _status(False)}
-            ready_positions = {
-                pos for pos, batch in enumerate(batches)
-                if typed.mode is AssessmentMode.QUALIFICATION or any(
-                    obligation.get("supported") for package in packages_by_batch[batch["batch_id"]]
-                    for obligation in package["proof_obligations"])
-            }
-            ready_batches = [batches[pos] for pos in range(len(batches)) if pos in ready_positions]
-            admitted = admit_batches(ready_batches, packages_by_batch, typed.max_batches)
+            ready_positions = {pos for pos, batch in enumerate(batches) if _is_ready(batch, packages_by_batch, typed)}
+            not_run = _batches_not_run(batches, packages_by_batch, typed)
 
             def _is_launched(pos: int) -> bool:
-                return (pos in ready_positions and batches[pos]["batch_id"] in admitted
+                return (pos in ready_positions and batches[pos]["batch_id"] not in not_run
                         and fail_cell != CELLS[pos % len(CELLS)])
 
             def _evaluate_position(
@@ -1597,7 +1618,7 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
                 batch = batches[pos]
                 canonical_cell = CELLS[pos % len(CELLS)]
                 ready = pos in ready_positions
-                is_admitted = batch["batch_id"] in admitted
+                is_admitted = batch["batch_id"] not in not_run
                 cell_failed = fail_cell == canonical_cell
                 launched = ready and is_admitted and not cell_failed
                 batch_resolver = (_clone_resolver(base_resolver)
@@ -2596,7 +2617,14 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
         results = joined["results"]
         left_out = unit.output("batching.build_packages").get("questions_left_out_by_control", {})
         set_aside_questions = unit.output("batching.build_packages").get("questions_not_asked_by_reason", {})
+        assessed_batches = unit.output("verification.independent_review").get("batch_results", [])
         value["coverage"] = {
+            # total = asked + the questions of batches that the cap kept back + repeated + left out + not asked.
+            "questions": unit.output("batching.build_packages").get("question_count", 0),
+            "questions_asked": unit.output("batching.build_packages").get("questions_asked", 0),
+            "questions_in_batches_not_run": unit.output("batching.build_packages").get("questions_not_run", 0),
+            **{name: _batch_metric(assessed_batches, name)
+               for name in ("refused_questions", "rows_with_refused_questions", "refused_reviews")},
             "catalog_controls": sum(len(catalog.records) for family, catalog in _catalogs(unit).items()
                                     if family in {"ASVS", "MASVS"}),
             "selected_controls": value["selection"]["control_count"], "selected_rows": len(results),

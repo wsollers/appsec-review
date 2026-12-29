@@ -1544,6 +1544,7 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
         first = _join_refusals({"by": _answer_models(made)["asked"], "failed": {}}, _refusals(made))
         still_open = {row_id: dict.fromkeys(items, first) for row_id, items in refused.items()}
         tried: set[str] = set()
+        asked: list[Part] = []
         while still_open and ask_refused and is_copilot_sdk and not safety.active():
             for items in still_open.values():
                 for known in items.values():
@@ -1552,15 +1553,14 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
             if not others:
                 break
             tried.add(_model_name(others[0]))
-            again = _run_parts([(f"{REFUSED}{len(outcome['receipts']) if 'receipts' in outcome else ''}"
-                                 f"{f'-{index}' if index else ''}", sub_part) for index, sub_part in enumerate(
-                plan_parts([_slice_package_obligations(package, [
-                    item for item in package["proof_obligations"]
-                    if item["obligation_id"] in still_open[package["row_id"]]])
-                    for package in packages if package["row_id"] in still_open],
-                    estimate=_estimate_split_view, budget=split_budget))],
-                profile=fallback_profile(profile, others[0]), rescue_profile=None, ask_refused=False,
-                refused_by=refused_by | tried - {_model_name(others[0])})
+            sub_parts = plan_parts([_slice_package_obligations(package, [
+                item for item in package["proof_obligations"] if item["obligation_id"] in still_open[package["row_id"]]])
+                for package in packages if package["row_id"] in still_open],
+                estimate=_estimate_split_view, budget=split_budget)
+            again = _run_parts([(f"{REFUSED}{index}", sub_part) for index, sub_part in enumerate(sub_parts, len(asked))],
+                               profile=fallback_profile(profile, others[0]), rescue_profile=None, ask_refused=False,
+                               refused_by=refused_by | tried - {_model_name(others[0])})
+            asked.extend(sub_parts)
             given = {(str(row["row_id"]), item["obligation_id"])
                      for row in (again["proposal"] or {"results": ()})["results"] for item in row["obligations"]}
             left: dict[str, dict[str, Any]] = {}
@@ -2946,7 +2946,8 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
                 *(text for item in assessed for text in item["limitations"]),
                 *(text for item in reviewed_obligations for text in item["limitations"]),
                 *([AGREED_ONLY] if has_verified_violation and untrusted_input_reach(
-                    {"obligations": supported_items}) == REACH_NOT_SHOWN else [])])),
+                    {"control_identity": package["control"]["id"],
+                     "obligations": supported_items}) == REACH_NOT_SHOWN else [])])),
             "lead_eligible": bool(observations),
             "interpretation": "analyst_assessed; underlying evidence required for every downstream security predicate",
         })
@@ -2954,7 +2955,13 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
     calls = _model_calls(attempts)
     known_input = [item["input_tokens_reported"] for item in calls if item["input_tokens_reported"] is not None]
     known_output = [item["output_tokens_reported"] for item in calls if item["output_tokens_reported"] is not None]
-    completions = {row["execution_completion"] for row in results if row["row_id"] in ready_ids} | {worker["status"]}
+    asked_rows = {role: [_refused_in(result, row_id) for row_id in sorted(ready_ids)]
+                  for role, result in (("worker", worker), ("reviewer", reviewer))}
+    refused = {"refused_questions": sum(map(len, asked_rows["worker"])),
+               "rows_with_refused_questions": sum(map(bool, asked_rows["worker"])),
+               "refused_reviews": sum(map(len, asked_rows["reviewer"]))}
+    rows_done = {row["execution_completion"] for row in results if row["row_id"] in ready_ids}
+    completions = rows_done | {worker["status"]}
     retrieval = {key: value - retrieval_before.get(key, 0) + (validation_retrieval or {}).get(key, 0)
                  for key, value in retrieval_metrics.items()}
     return {
@@ -2963,7 +2970,7 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
         if completions <= {"succeeded", "reused"}
         # Not failed, but some questions have no answer; the rows name them.
         else "incomplete"
-        if completions <= {"succeeded", "reused", ROUND_LIMIT, REFUSED, INCOMPLETE}
+        if rows_done != {REFUSED} and completions <= {"succeeded", "reused", ROUND_LIMIT, REFUSED, INCOMPLETE}
         else "failed"
         if worker["proposal"] is not None or any(item.get("dispatched") for item in worker["attempts"])
         or any(part.get("status") == PART_FAILED for part in worker.get("parts", ()))
@@ -2974,6 +2981,7 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
                         result.get("retrieval_requests", 0) for result in (worker, reviewer)),
                     "retrieval": retrieval, "cost_usd": None,
                     "unreviewed_cannot_verify": sum(map(len, left_out.values())),
+                    **refused,
                     "set_aside_by_first_pass": sum(map(len, (first_pass or {}).get("set_aside", {}).values())),
                     "reused_model_results": sum(item["status"] == "reused" for item in (worker, reviewer)),
                     "input_tokens_reported": sum(known_input) if calls and len(known_input) == len(calls) else None,
