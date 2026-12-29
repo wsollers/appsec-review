@@ -1234,14 +1234,29 @@ NEEDS_OUTSIDE_INPUT = frozenset({
     "V1.2.4", "V1.2.5", "V1.3.3", "V1.3.10", "V1.4.1", "V1.4.2", "V1.4.3", "V2.2.1", "V5.3.2", "V8.2.2"})
 
 
+def agreed_failures(record: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    """The failed answers that the independent reviewer confirmed, whatever became of the other questions."""
+    return [item for item in record.get("obligations") or ()
+            if isinstance(item, Mapping) and item.get("final_outcome") == "not_satisfied"
+            and item.get("disposition") == "independently_assessed"]
+
+
 def verified_control_gap_candidate(record: Mapping[str, Any]) -> bool:
-    """True only for assessed, applicable control rows with a verified not_satisfied verdict."""
+    """True only for assessed, applicable control rows with at least one confirmed failure.
+
+    A row holds the answers about many functions, so a dispute about one of them says nothing about the others. An
+    indexed row has no answers but their count. Only a row with neither is judged by its own status.
+    """
     if str(record.get("assessment_mode") or "") != "assessment":
         return False
     if str(record.get("applicability") or "") not in {"applicable", "conditional"}:
         return False
     if str(record.get("control_status") or "") != "not_satisfied":
         return False
+    if record.get("obligations"):
+        return bool(agreed_failures(record))
+    if "agreed_failures" in record:
+        return bool(record["agreed_failures"])
     return record.get("verification_status") == "independently_assessed"
 
 
@@ -1261,9 +1276,9 @@ def control_evidence_references(record: Mapping[str, Any]) -> list[Any]:
 
 def failing_obligations(record: Mapping[str, Any]) -> list[Mapping[str, Any]]:
     """The obligations that make a row fail: the confirmed ones, or all failed ones if none is confirmed."""
-    failed = [item for item in record.get("obligations") or ()
-              if isinstance(item, Mapping) and item.get("final_outcome") == "not_satisfied"]
-    return [item for item in failed if item.get("disposition") == "independently_assessed"] or failed
+    return agreed_failures(record) or [
+        item for item in record.get("obligations") or ()
+        if isinstance(item, Mapping) and item.get("final_outcome") == "not_satisfied"]
 
 
 REACH_SHOWN, REACH_NOT_SHOWN = "shown", "not_shown"
@@ -1368,7 +1383,10 @@ def extract_verified_control_gaps(
     *,
     resolver: Any = None,
 ) -> dict[str, Any]:
-    """Project only independently assessed verdicts with re-resolved, pinned evidence."""
+    """Project only independently assessed failures with re-resolved, pinned evidence.
+
+    A gap holds the confirmed failures of its row and nothing of the disputed or open ones, so its status is theirs.
+    """
     controls_assessed = sum(
         1 for row in results
         if str(row.get("assessment_mode") or "") == "assessment"
@@ -1391,8 +1409,10 @@ def extract_verified_control_gaps(
         control_identity = str(row.get("control_identity") or "")
         asvs_id = control_identity.split(":")[-1] if ":" in control_identity else control_identity
         cwe_ids = set(CONTROL_CWE_IDS.get(asvs_id, ()))
+        confirmed_ids = {(item.get("obligation") or {}).get("obligation_id") for item in agreed_failures(row)}
         for obs in row.get("observations", ()):
-            if isinstance(obs, Mapping) and not obs.get("dispute"):
+            if (isinstance(obs, Mapping) and not obs.get("dispute")
+                    and (not confirmed_ids or obs.get("obligation_id") in confirmed_ids)):
                 cwe_ids.update(str(cwe) for cwe in obs.get("cwe_ids") or ())
         row_id = str(row["row_id"])
         reach = untrusted_input_reach(row)
@@ -1404,7 +1424,7 @@ def extract_verified_control_gaps(
             "asvs_id": asvs_id,
             "verdict": verdict,
             "control_status": "not_satisfied",
-            "verification_status": str(row["verification_status"]),
+            "verification_status": "independently_assessed",
             "lead_eligible": bool(row.get("lead_eligible", False)),
             **({"untrusted_input": reach} if reach else {}),
             "cwe_ids": sorted(cwe_ids),

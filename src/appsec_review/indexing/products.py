@@ -1525,7 +1525,7 @@ def _control_assessment(record: Mapping[str, Any], publication: Mapping[str, Any
                         reference: Mapping[str, Any], resolver: Any) -> dict[str, Any]:
     """Re-resolve the original references, including the independent review and counterevidence."""
     from appsec_review.owasp_workbench.engine import (
-        CONTROL_CWE_IDS, REACH_NOT_SHOWN, control_evidence_references, untrusted_input_reach,
+        CONTROL_CWE_IDS, REACH_NOT_SHOWN, agreed_failures, control_evidence_references, untrusted_input_reach,
         verified_control_gap_candidate,
     )
     from appsec_review.owasp_workbench.evidence import redact
@@ -1647,6 +1647,7 @@ def _control_assessment(record: Mapping[str, Any], publication: Mapping[str, Any
         "applicability": record.get("applicability"), "control_status": record.get("control_status"),
         "verification_status": record.get("verification_status"), "assessment_mode": mode,
         "lead_eligible": eligible, "production_eligible": eligible, "provisional": True,
+        **({"agreed_failures": len(agreed_failures(record))} if record.get("obligations") else {}),
         **(
             {"verified_gap": True}
             if (
@@ -3109,7 +3110,7 @@ PRODUCT_RULES: tuple[ProductRule, ...] = (
     ProductRule("ci_trust", "ci-trust/1", _select_ci_trust, _build_ci_trust),
     ProductRule("history_context", "history-context/2", _select_history_context, _build_history_context,
                 links=("history_code",)),
-    ProductRule("control_evidence", "control-evidence/9", _select_control_evidence, _build_control_evidence,
+    ProductRule("control_evidence", "control-evidence/10", _select_control_evidence, _build_control_evidence,
                 owasp=True),
     ProductRule("reference_intelligence", "reference-intelligence/3", _select_reference,
                 _build_reference_intelligence, feeds=("mitre",)),
