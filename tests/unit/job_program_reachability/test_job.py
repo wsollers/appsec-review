@@ -159,8 +159,7 @@ def test_less_memory_than_the_setting_allows_is_said(tmp_path, monkeypatch, wind
 # A query asks for 7833 MB at first. It needs 3072 MB besides that, and 2048 MB are left to the host.
 @pytest.mark.parametrize("windows, total, free, used, known", [
     (True, 65_536, 12_953, 7833, True), (True, 65_536, 12_952, 7832, True), (True, 65_536, 9216, 4096, True),
-    (True, 11_264, 1000, 7833, False), (False, 65_536, 1000, 7833, False)],
-    ids=["enough", "less", "least", "own-memory", "linux"])
+    (False, 65_536, 1000, 7833, False)], ids=["enough", "less", "least", "linux"])
 def test_a_query_takes_only_what_the_windows_host_has_free(tmp_path, monkeypatch, windows, total, free, used, known):
     run = Run(tmp_path, monkeypatch, windows=windows, memory_wait_seconds=1)
     run.containers.memory = lambda: (total, free)
@@ -171,6 +170,30 @@ def test_a_query_takes_only_what_the_windows_host_has_free(tmp_path, monkeypatch
     assert {row["free_mb"] for row in seen} == {free if known else None}
     # The queries share one second of waiting, also across containers.
     assert sum(row["waited_seconds"] for row in seen) == pytest.approx(1 if known and used < 7833 else 0, abs=0.1)
+
+
+@pytest.mark.parametrize("host, seen, why", [
+    (65_536, None, "Windows doesn't say how much memory it has"),
+    (65_536, (0, 0), "the container sees 0 MB of memory, but its host has 65536 MB"),
+    (65_536, (11_264, 11_000), "the container sees 11264 MB of memory, but its host has 65536 MB"),
+    (65_536, (131_072, 60_000), "the container sees 131072 MB of memory, but its host has 65536 MB"),
+    (65_536, (65_536, 0), "Windows reports 0 MB as free, of 65536 MB"),
+    (65_536, (65_536, 70_000), "Windows reports 70000 MB as free, of 65536 MB"),
+    (0, (65_536, 60_000), "Docker doesn't say how much memory the host has")],
+    ids=["nothing", "zero", "own limit", "more than installed", "none free", "more free than there is", "docker"])
+def test_unknown_memory_of_the_windows_host_gives_a_query_the_least_and_is_said(tmp_path, monkeypatch, host, seen, why):
+    run = Run(tmp_path, monkeypatch, windows=True, memory_wait_seconds=1)
+    run.containers.host_memory_mb, run.containers.memory = host, lambda: seen
+    (row,) = run.go()["databases"]
+    assert row["producer"]["missing"] == []
+    grants = [event["host_memory"] for event in run.events("PROGRAM_QUERY_FINISHED")]
+    assert {(grant["ram_mb"], grant["free_mb"], grant["unknown"], grant["waited_seconds"]) for grant in grants} == {
+        (4096, None, why, 0)}
+    (event,) = run.events("PROGRAM_HOST_MEMORY_UNKNOWN")
+    assert (event["reason"], event["ram_mb"]) == (why, 4096)
+    text = f"the free memory of the Windows container host isn't known, so each query got only 4096 MB or less: {why}"
+    assert sum(text in gap for gap in run.gaps()) == 1
+    assert not published_stores(run.root, run.metadata).gaps, "the store has every result"
 
 
 def test_a_query_waits_until_the_windows_host_has_free_memory(tmp_path, monkeypatch):

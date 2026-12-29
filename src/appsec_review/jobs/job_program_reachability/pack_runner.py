@@ -9,7 +9,7 @@ A query is finished once ``QUERY.json`` exists. The exit code is 0 even if a que
 results only then. ``QUERY.json`` says what happened to each query that was started.
 
 Other work runs on a Windows container host, and nothing reserves memory there. So a query starts with what the host has free
-at that moment, and waits if that is too little.
+at that moment, and waits if that is too little. If it can't find that out, it gets the least that a query starts with.
 """
 
 from __future__ import annotations
@@ -45,7 +45,7 @@ TIME, DISK, MEMORY = "time", "disk", "memory"
 HOST_MEMORY = "host memory"
 _MEMORY_SECONDS = 30.0
 # After the waiting time, a query also starts with less than the ordinary amount, but not with less than this.
-_LEAST_MB = 4096
+LEAST_MB = 4096
 # This much of the free memory is left to the others.
 _HOST_FREE_MB = 2048
 # CodeQL ran out of memory; an internal error, which too little memory causes as well; killed (from a shell or directly); and
@@ -86,18 +86,33 @@ class _HostMemory:
     def __init__(self, request: dict[str, Any]) -> None:
         self.request, self.left = request, request["memory_wait_seconds"]
 
+    def _unknown(self, found: tuple[int, int] | None) -> str:
+        """Why the numbers aren't the memory of the host, or ""."""
+        host = self.request["host_memory_mb"]
+        if not host:
+            return "Docker doesn't say how much memory the host has"
+        if found is None:
+            return "Windows doesn't say how much memory it has"
+        total, free = found
+        # A container that sees only its own memory, or its own limit, doesn't see what others use.
+        if not host * 9 // 10 <= total <= host * 101 // 100:
+            return f"the container sees {total} MB of memory, but its host has {host} MB"
+        return "" if 0 < free <= total else f"Windows reports {free} MB as free, of {total} MB"
+
     def grant(self) -> dict[str, Any]:
-        """``ram_mb`` is 0 if the host has too little. ``free_mb`` is None if that isn't known."""
-        wanted, enough, host = (self.request[key] for key in ("ram_mb", "enough_ram_mb", "host_memory_mb"))
-        beside, waited = self.request["memory_overhead_mb"] + _HOST_FREE_MB, 0.0
+        """``ram_mb`` is 0 if the host has too little. If ``unknown`` says why its memory isn't known, it is the least."""
+        wanted, enough = self.request["ram_mb"], self.request["enough_ram_mb"]
+        if not self.request["windows_host"]:
+            return {"ram_mb": wanted, "total_mb": None, "free_mb": None, "waited_seconds": 0.0}
+        beside, waited, least = self.request["memory_overhead_mb"] + _HOST_FREE_MB, 0.0, min(enough, LEAST_MB)
         while True:
-            found = _windows_memory() if host else None
-            # A container with a memory of its own doesn't see the host's.
-            if found is None or found[0] < host * 9 // 10:
-                return {"ram_mb": wanted, "total_mb": found and found[0], "free_mb": None, "waited_seconds": round(waited, 1)}
+            found = _windows_memory()
+            if unknown := self._unknown(found):
+                return {"ram_mb": least, "total_mb": found and found[0], "free_mb": None, "unknown": unknown,
+                        "waited_seconds": round(waited, 1)}
+            assert found is not None
             usable = found[1] - beside
             if usable >= enough or self.left <= 0:
-                least = min(enough, _LEAST_MB)
                 return {"ram_mb": min(wanted, usable) if usable >= least else 0, "total_mb": found[0], "free_mb": found[1],
                         "least_free_mb": least + beside, "waited_seconds": round(waited, 1)}
             if not waited:

@@ -269,6 +269,7 @@ was lost in them are not missing queries: they are gaps of the program, make fun
 | `no compile list` | The build recorded no list of the files it compiled, so a file that the database lacks can hide a caller. |
 | `the query NAME has no result` | The reason is behind it. Give it more memory or time and restart the run. |
 | `the Windows container host has N MB of free memory` | Restart the run when the host is less busy, or raise `memory_wait_seconds`. |
+| `the free memory of the Windows container host isn't known` | The queries got only 4096 MB. That is no problem if they finished. For a large program use process isolation, so that a container sees the host's memory. |
 | `the query NAME is incomplete` | Some of its parts have no result. Restart the run to try the missing parts again. |
 | `the query NAME has an empty result` | Every program, or every program of this size, has rows in that table, so the result can't be right. A restart runs the query again. If it stays empty, look at the database and at `rows` in the summary. In a large program whose only input is what the operator declared, `input_parameters` and `input_returned` can be empty for good. Then a restart doesn't help, and only the setting that lets a review go on without reachability does. |
 | `no function is known where the program starts or gets input`, `no function is known that gets input` | The store holds no finding back, and a restart alone doesn't change that. It is a library, or a program whose input CodeQL doesn't recognise. [Declare the functions that receive the input](job-tuning.md#shared-timeouts) in the host's private file, then restart. The gap also names declared functions that this build doesn't have. |
@@ -288,7 +289,10 @@ before each query the container looks at the free memory of the host. It keeps `
   than 4096 MB.
 - If there is still not that much, the query has no result, and the others that are left aren't started. It isn't run in
   parts, since smaller parts don't free any memory.
-- A container with Hyper-V isolation doesn't see the host's memory. Then the queries start without this check.
+- If the numbers can't be the host's memory, the query doesn't wait and gets only 4096 MB: Windows or Docker gives none, or
+  the total isn't what `docker info` says, or more is free than there is. A container with Hyper-V isolation has a memory of its own,
+  so this always applies to it. The job then writes the event `PROGRAM_HOST_MEMORY_UNKNOWN` and a gap with the reason. A query
+  that needs more runs in parts, or has no result.
 
 The event `PROGRAM_QUERY_FINISHED` says under `host_memory` what was free, what the query got and how long it waited. Work that
 starts after a query did can still take the memory away from it.

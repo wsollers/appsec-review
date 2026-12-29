@@ -43,6 +43,7 @@ from appsec_review.runtime.resources import Reservation, ResourceAdmission
 from appsec_review.storage import canonical_json
 
 from .container import Database, codeql_settings, open_database
+from .pack_runner import LEAST_MB
 from .queries import Limits, Outcome, Page, ResultCache, run_pack
 
 JOB_ID = "job_program_reachability"
@@ -121,8 +122,10 @@ def _limits(job: JobContext, settings: Settings, database: Database) -> Limits:
     host = database.most_memory_mb(job.review_policy.resources)
     if host < settings.max_memory_mb:
         job.events.write("PROGRAM_MEMORY_LIMITED", max_memory_mb=settings.max_memory_mb, used_mb=host, reason=(
-            "the memory of the Windows container host" if database.windows else "memory_mb in [review_policy.resources]")
-            + " leaves no more for a query; one that needs more is run in parts, or fails")
+            "memory_mb in [review_policy.resources] leaves" if not database.windows else
+            "the memory of the Windows container host leaves" if database.host_memory_mb else
+            "the memory of the Windows container host isn't known, which leaves")
+            + " no more for a query; one that needs more is run in parts, or fails")
     ceiling = min(settings.max_memory_mb, host)
     return Limits(min(database.settings.ram_mb, ceiling), ceiling, settings.attempts, settings.query_timeout_seconds,
                   settings.query_total_timeout_seconds)
@@ -178,13 +181,16 @@ def _build_store(unit: UnitContext, settings: Settings, database: Database, iden
 
 
 def _document(identity: str, scope_id: str, manifest: Mapping[str, Any], *, reused: bool, evidence: BinaryEvidence,
-              outcomes: Mapping[str, Outcome]) -> dict[str, Any]:
+              outcomes: Mapping[str, Outcome], memory_unknown: str = "") -> dict[str, Any]:
     made_from = manifest["producer"]
     missing = made_from["missing"]
     gaps = [f"the query {name} has an empty result" if outcomes[name].folder else
             f"the query {name} {'is incomplete' if outcomes[name].partial else 'has no result'}: {outcomes[name].reason}"
             for name in missing]
     gaps += made_from["warnings"]
+    if memory_unknown:
+        gaps.append(f"the free memory of the Windows container host isn't known, so each query got only {LEAST_MB} MB or less: "
+                    f"{memory_unknown}")
     if not evidence.files:
         gaps.append("no binary evidence: what the linked binaries say about calls isn't used")
     return {"schema": SCHEMA, "database_identity": identity, "scope_id": scope_id, "reused": reused,
@@ -240,7 +246,8 @@ def _database(unit: UnitContext, settings: Settings, pack: Pack, identity: str, 
         for name in built["missing"]:
             if outcomes[name].folder:
                 cache.remove(outcomes[name].query)      # Its result can't be right, so a restart runs it again.
-        return _document(identity, scope_id, manifest, reused=False, evidence=evidence, outcomes=outcomes)
+        return _document(identity, scope_id, manifest, reused=False, evidence=evidence, outcomes=outcomes,
+                         memory_unknown=database.memory_unknown)
     finally:
         shutil.rmtree(work, ignore_errors=True)
 

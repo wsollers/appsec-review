@@ -19,6 +19,7 @@ import warnings
 
 import pytest
 
+from appsec_review.container_runtime.windows_codeql_build import _WindowsDockerClient
 from appsec_review.jobs.job_program_reachability import queries
 from appsec_review.reachability.pack import ORDER
 from appsec_review.reachability.published import FOLDER as STORES, published_stores
@@ -101,6 +102,16 @@ def test_live_the_job_builds_the_store_of_a_finished_database(tmp_path: Path, mo
         pytest.skip("less than 20 GB of free disk space")
     run = Run(tmp_path, monkeypatch, windows=settings, finished=finished, source=PROGRAM, max_memory_mb=RAM_MB, attempts=1)
     before = _contents(run.databases[0])
+    checked, info, limits = _WindowsDockerClient.checked, [], []
+
+    def recorded(client: Any, *words: str, **options: Any) -> bytes:
+        found = checked(client, *words, **options)
+        if words[0] == "info":
+            info.append(int(found))
+        limits.extend(int(word.removeprefix("--memory=").removesuffix("m")) for word in words if word.startswith("--memory="))
+        return found
+
+    monkeypatch.setattr(_WindowsDockerClient, "checked", recorded)
     try:
         (row,) = run.go()["databases"]
         assert {entry["query"]: entry["reason"] for entry in row["queries"] if not entry["finished"]} == {}
@@ -118,7 +129,12 @@ def test_live_the_job_builds_the_store_of_a_finished_database(tmp_path: Path, mo
         print(json.dumps(seen))
         # Without process isolation the container has a memory of its own, and the host's isn't known.
         if windows and settings.get("isolation", "process") == "process":
-            assert all(memory["free_mb"] for memory in seen.values())
+            assert limits, "every container has a limit"
+            host, limit = info[0] // 2**20, max(limits)
+            assert limit < host // 2, "the container needs a limit far below the host's memory, or this shows nothing"
+            for memory in seen.values():
+                assert "unknown" not in memory and 0 < memory["free_mb"] <= memory["total_mb"], memory
+                assert memory["total_mb"] == pytest.approx(host, rel=0.01), f"Windows reports the limit of {limit} MB?"
     finally:
         unseal_tree(tmp_path)
 

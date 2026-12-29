@@ -88,6 +88,7 @@ class Database:
     image: CodeQLImage | None = None
     host_memory_mb: int = 0      # of the Windows container host, once it is known
     waited_seconds: float = 0    # for free memory on it
+    memory_unknown: str = ""     # why its free memory isn't known, if it isn't
 
     @property
     def release(self) -> str:
@@ -108,8 +109,10 @@ class Database:
             return resources.memory_mb - _CONTAINER_MB - resources.staging_memory_mb
         # A Windows container takes nothing from the review's own budget, but its host has to have the memory.
         windows = self.settings.windows_analysis
-        total = _WindowsDockerClient(windows, time.monotonic() + 120).checked("info", "--format", "{{.MemTotal}}")
-        self.host_memory_mb = int(total) // 1024 ** 2
+        total = _WindowsDockerClient(windows, time.monotonic() + 120).checked("info", "--format", "{{.MemTotal}}").strip()
+        self.host_memory_mb = int(total) // 1024 ** 2 if total.isdigit() else 0
+        if not self.host_memory_mb:
+            return pack_runner.LEAST_MB
         return self.host_memory_mb - windows.memory_overhead_mb - HOST_RESERVE_MB
 
     def compiled_files(self) -> list[str] | None:
@@ -150,7 +153,8 @@ class Database:
         (staging / pack_runner.REQUEST_NAME).write_text(json.dumps({
             "queries": [{"name": query.name, "sha256": query.sha256, "result_sets": query.result_sets} for query in queries],
             "page": page, "ram_mb": heap, "threads": threads, "query_seconds": query_seconds,
-            "growth_mb": growth_mb, "free_disk_mb": free_disk_mb, "host_memory_mb": self.host_memory_mb,
+            "growth_mb": growth_mb, "free_disk_mb": free_disk_mb,
+            "windows_host": self.windows, "host_memory_mb": self.host_memory_mb,
             "enough_ram_mb": min(heap, self.settings.ram_mb), "memory_wait_seconds": waiting,
             "memory_overhead_mb": self.settings.windows_analysis.memory_overhead_mb if self.host_memory_mb else 0}), encoding="utf-8")
         grant_runtime_user(staging, user, recursive=True)
@@ -171,9 +175,14 @@ class Database:
             for path in sorted(produced.iterdir()) if produced.is_dir() else ():
                 if path.is_file() and not path.is_symlink() and path.suffix in {".csv", ".json"}:
                     shutil.move(path, output / path.name)
-            for query in queries:
-                if (record := output / f"{query.name}.json").is_file():
-                    self.waited_seconds += json.loads(record.read_text(encoding="utf-8")).get("host_memory", {}).get("waited_seconds", 0)
+            records = [json.loads(path.read_text(encoding="utf-8")) for query in queries
+                       if (path := output / f"{query.name}.json").is_file()]
+            memory = [record.get("host_memory", {}) for record in records]
+            self.waited_seconds += sum(row.get("waited_seconds", 0) for row in memory)
+            if (unknown := next((row["unknown"] for row in memory if row.get("unknown")), "")) and not self.memory_unknown:
+                self.memory_unknown = unknown
+                job.events.write("PROGRAM_HOST_MEMORY_UNKNOWN", unit_id=self.unit.unit_id, scope_id=self.scope.scope_id,
+                                 reason=unknown, ram_mb=next(row["ram_mb"] for row in memory if row.get("unknown")))
             if result.timed_out:
                 return CONTAINER_TIME
             if result.exit_code != 0:

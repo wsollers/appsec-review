@@ -64,8 +64,10 @@ class Containers:
     runs: list[tuple[str, list[str], int]] = field(default_factory=list)
     commands: list[tuple[str, ...]] = field(default_factory=list)
     host_memory_mb: int = 65_536
-    memory: Callable[[], tuple[int, int] | None] = lambda: None     # total and free, as a Windows container sees them
+    # Total and free, as a Windows container sees them. Without it, almost everything is free.
+    memory: Callable[[], tuple[int, int] | None] | None = None
     pages: list[tuple[int, int]] = field(default_factory=list)
+    waits: list[int] = field(default_factory=list)      # how long each container may wait for memory
     kill: set[str] = field(default_factory=set)     # the container ends while it works on this query
     too_much: Callable[[str, int, int], bool] = lambda _name, _number, _count: False    # this part of the query needs too much
 
@@ -85,6 +87,7 @@ class Containers:
         request = json.loads((scratch / "export" / pack_runner.REQUEST_NAME).read_text())
         self.runs.append((platform, [query["name"] for query in request["queries"]], request["ram_mb"]))
         self.pages.append(tuple(request["page"]))
+        self.waits.append(request["memory_wait_seconds"])
         number, count = request["page"]
         text = (scratch / "export/pack" / PAGE).read_text()
         assert f"part() {{ result = {number} }}" in text and f"parts() {{ result = {count} }}" in text
@@ -260,7 +263,8 @@ class Run:
         monkeypatch.setattr(pack_runner, "run_query", run_query)
         monkeypatch.setattr(pack_runner, "_POLL_SECONDS", 0.002)
         monkeypatch.setattr(pack_runner, "_MEMORY_SECONDS", 0.01)
-        monkeypatch.setattr(pack_runner, "_windows_memory", lambda: self.containers.memory())
+        monkeypatch.setattr(pack_runner, "_windows_memory", lambda: (
+            self.containers.memory or (lambda: (self.containers.host_memory_mb, self.containers.host_memory_mb - 1024)))())
         monkeypatch.setattr(batch_export, "CODEQL", str(tools / "codeql"))
         if windows:
             _on_windows(self.containers, monkeypatch)
