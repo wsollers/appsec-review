@@ -1,6 +1,7 @@
 """Joins a list of asked macro uses with the results of ``rules/codeql-macro-facts/cpp/macros.ql``.
 
-``places`` writes the asked list in the form that the query reads, ``join`` writes one JSON row for each asked place.
+``places`` writes the asked list in the form that the query reads, ``seal`` records which list, database and tables belong
+together, and ``join`` writes one JSON row for each asked place.
 See ``docs/architecture/macro-facts.md``.
 """
 from __future__ import annotations
@@ -10,6 +11,7 @@ from collections import Counter, defaultdict
 import csv
 from dataclasses import dataclass
 import hashlib
+import io
 import json
 from pathlib import Path
 import re
@@ -20,8 +22,26 @@ import zipfile
 import yaml
 
 SCHEMA = "appsec-review/macro-expansion/1"
-TABLES = ("expansions", "nested_expansions", "definitions", "calls", "lookups", "plain_uses", "unexpanded_arguments", "files",
-          "errors", "switched_off")
+TABLES = {
+    "asked_places": "path,line,name",
+    "calls": "expansion,target,kind,virtual",
+    "compilations": "compilations,stopped,hidden",
+    "compiled_files": "path",
+    "definitions": "definition,name,origin,path,line,head,body",
+    "errors": "path,error_path,line,compilations",
+    "expansions": "expansion,path,line,column,name,definition,told,statements,expressions,records",
+    "files": "path,compiled,units,failed,elsewhere",
+    "lookups": "path,line,name",
+    "nested_expansions": "expansion,definition,depth",
+    "plain_uses": "path,line,name",
+    "row_counts": "result_set,rows",
+    "switched_off": "path,line,directive,compiled",
+    "unexpanded_arguments": "path,line,name,start_line,start_column,end_line,end_column,expanded",
+}
+MANIFEST = "manifest.json"
+# The reasons why `generated` is null, from the column `told`.
+UNTOLD = ("in_text_of_another_macro", "uninstantiated_template", "part_of_code", "nothing_recorded", "partly_recorded",
+          "calls_differ", "label_in_dead_code")
 NAME = re.compile(r"[A-Za-z_]\w*", re.ASCII)
 Row = dict[str, str]
 
@@ -53,12 +73,50 @@ def read_asked(path: Path) -> list[Asked]:
     return asked
 
 
-def write_places(asked: Iterable[Asked], path: Path) -> int:
+def places_csv(asked: Iterable[Asked]) -> bytes:
     """The CSV for ``--external=askedPlaces=?``: without a header, each line and name once."""
     places = sorted({(place.path.lower(), place.line, place.macro) for place in asked})
-    with path.open("w", encoding="utf-8", newline="") as stream:
-        csv.writer(stream, lineterminator="\n").writerows(places)
-    return len(places)
+    stream = io.StringIO()
+    csv.writer(stream, lineterminator="\n").writerows(places)
+    return stream.getvalue().encode("utf-8")
+
+
+def _sha256(path: Path) -> str:
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def seal(places: Path, database: Path, results: Path) -> None:
+    """Writes which list, database and tables belong together. Only the run of the query knows it, so call this right after it."""
+    read_tables(results)
+    (results / MANIFEST).write_text(json.dumps({
+        "places": _sha256(places),
+        "database": {name: _sha256(database / name) for name in ("codeql-database.yml", "src.zip")},
+        "tables": {table: _sha256(results / f"{table}.csv") for table in TABLES},
+    }, indent=1) + "\n", encoding="utf-8")
+
+
+def read_tables(results: Path) -> dict[str, list[Row]]:
+    """All result tables. A table without its header, with a cut row or without some of its rows is an error."""
+    csv.field_size_limit(2**31 - 1)
+    tables: dict[str, list[Row]] = {}
+    for table, header in TABLES.items():
+        path, names = results / f"{table}.csv", header.split(",")
+        with path.open(encoding="utf-8", newline="") as stream:
+            try:
+                first, *rows = list(csv.reader(stream, strict=True)) or [[]]
+            except csv.Error as error:
+                raise ValueError(f"{path}: {error}") from error
+        if first != names:
+            raise ValueError(f"{path}: the header isn't {header}")
+        if short := next((number for number, row in enumerate(rows, 1) if len(row) != len(names)), None):
+            raise ValueError(f"{path}: row {short} has {len(rows[short - 1])} columns, not {len(names)}")
+        tables[table] = [dict(zip(names, row)) for row in rows]
+    counts = {row["result_set"]: int(row["rows"]) for row in tables["row_counts"]}
+    if counts != {table: len(rows) for table, rows in tables.items() if table != "row_counts"}:
+        wrong = [table for table in TABLES if table != "row_counts" and counts.get(table) != len(tables[table])]
+        raise ValueError(f"{results}: the query wrote another number of rows for {', '.join(wrong) or 'a table'}")
+    return tables
 
 
 class Archive:
@@ -70,8 +128,13 @@ class Archive:
         self.zip = zipfile.ZipFile(database / "src.zip")
         self.names = {name.lower(): name for name in self.zip.namelist()}
 
+    def name(self, path: str) -> str | None:
+        """The entry of a file that is given relative to the source root, or with its absolute path."""
+        absolute = path.startswith("/") or path[1:2] == ":"
+        return self.names.get((path.replace(":", "_").strip("/") if absolute else self.prefix + path).lower())
+
     def read(self, path: str) -> bytes | None:
-        name = self.names.get((self.prefix + path).lower())
+        name = self.name(path)
         return None if name is None else self.zip.read(name)
 
 
@@ -86,38 +149,46 @@ class Source:
     def of(cls, content: bytes) -> Source:
         return cls(hashlib.sha256(content).hexdigest(), re.split(rb"\r\n|\r|\n", content.removeprefix(b"\xef\xbb\xbf")))
 
-    def columns(self, asked: Asked) -> list[int]:
-        """The columns that the database may have for the asked place: none if the name isn't there in this file.
+    def line(self, number: int) -> str:
+        return self.lines[number - 1].decode("utf-8", "surrogateescape") if number <= len(self.lines) else ""
 
-        The front end counts characters. If it can't decode the file, it counts bytes.
-        """
-        if asked.line > len(self.lines):
-            return []
-        text = self.lines[asked.line - 1].decode("utf-8", "surrogateescape")
-        name = re.compile(rf"{asked.macro}(?!\w)")
-        if not name.match(text, asked.column - 1):
-            return []
-        in_bytes = len(text[:asked.column - 1].encode("utf-8", "surrogateescape"))
-        return [asked.column] + ([] if name.match(text, in_bytes) else [in_bytes + 1])
+    def in_bytes(self, line: int, column: int) -> int:
+        """The column of the same character if bytes are counted."""
+        return len(self.line(line)[:column - 1].encode("utf-8", "surrogateescape")) + 1
+
+    def has(self, line: int, column: int, macro: str) -> bool:
+        """The name is at this column, counted in characters."""
+        return re.compile(rf"{macro}(?!\w)").match(self.line(line), column - 1) is not None
+
+    def has_in_bytes(self, line: int, column: int, macro: str) -> bool:
+        content = self.lines[line - 1][column - 1:] if line <= len(self.lines) else b""
+        return re.match(rf"{macro}(?!\w)", content.decode("utf-8", "surrogateescape")) is not None
 
     def in_word(self, asked: Asked) -> bool:
         """The asked text isn't a whole name: the suffix of ``1.0F``."""
-        text = self.lines[asked.line - 1].decode("utf-8", "surrogateescape")
+        text = self.line(asked.line)
         return asked.column > 1 and re.match(r"\w", text[asked.column - 2]) is not None
 
 
 class Build:
     """One database, and the folder with the decoded result tables of the query."""
 
-    def __init__(self, name: str, database: Path, results: Path) -> None:
-        self.name = name
+    def __init__(self, name: str, database: Path, results: Path, source_root: Path | None = None) -> None:
+        self.name, self.source_root = name, source_root
         self.archive = Archive(database)
         self.sources: dict[str, Source | None] = {}
-        csv.field_size_limit(2**31 - 1)
-        tables: dict[str, list[Row]] = {}
-        for table in TABLES:
-            with (results / f"{table}.csv").open(encoding="utf-8", newline="") as stream:
-                tables[table] = list(csv.DictReader(stream))
+        self.reviewed: dict[str, str | None] = {}
+        tables = read_tables(results)
+        manifest = json.loads((results / MANIFEST).read_text(encoding="utf-8"))
+        for file, sha256 in [(database / file, sha256) for file, sha256 in manifest["database"].items()] + [
+                (results / f"{table}.csv", manifest["tables"].get(table)) for table in TABLES]:
+            if _sha256(file) != sha256:
+                raise ValueError(f"{file}: not the file that {results / MANIFEST} names")
+        if strange := [row["path"] for row in tables["compiled_files"] if self.archive.name(row["path"]) is None]:
+            raise ValueError(f"{results}: from another database, as this one doesn't have {strange[0]}")
+        self.places_sha256: str = manifest["places"]
+        self.asked = {(row["path"], int(row["line"]), row["name"]) for row in tables["asked_places"]}
+        (self.compilations,) = [{key: int(value) for key, value in row.items()} for row in tables["compilations"]]
         self.files: dict[str, list[Row]] = defaultdict(list)
         for row in tables["files"]:
             self.files[row["path"].lower()].append(row)
@@ -125,18 +196,56 @@ class Build:
         self.defined = {row["name"] for row in tables["definitions"]}
         self.defined_at = {(row["path"], int(row["line"]), row["name"]) for row in tables["definitions"]}
         self.expansions: dict[tuple[str, int, int, str], list[Row]] = defaultdict(list)
+        self.recorded: dict[str, set[tuple[int, int, str]]] = defaultdict(set)
         for row in tables["expansions"]:
             self.expansions[row["path"], int(row["line"]), int(row["column"]), row["name"]].append(row)
+            self.recorded[row["path"]].add((int(row["line"]), int(row["column"]), row["name"]))
+        self.units: dict[str, str | None] = {}
         self.nested: dict[str, list[Row]] = defaultdict(list)
         for row in sorted(tables["nested_expansions"], key=lambda row: (int(row["depth"]), row["definition"])):
             self.nested[row["expansion"]].append(row)
         self.calls: dict[tuple[str, str], set[str]] = defaultdict(set)
         for row in tables["calls"]:
             self.calls[row["expansion"], row["kind"]].add(row["target"])
+            if row["virtual"] == "1":
+                self.calls[row["expansion"], "virtual"].add(row["target"])
         self.lines = {table: {(row["path"], int(row["line"]), row["name"]) for row in tables[table]}
-                      for table in ("lookups", "plain_uses", "unexpanded_arguments")}
-        self.errors: Counter[str] = Counter(row["path"] for row in tables["errors"])
+                      for table in ("lookups", "plain_uses")}
+        self.arguments: dict[tuple[str, int, str], list[Row]] = defaultdict(list)
+        for row in tables["unexpanded_arguments"]:
+            self.arguments[row["path"], int(row["line"]), row["name"]].append(row)
+        self.errors: dict[str, list[Row]] = defaultdict(list)
+        for row in tables["errors"]:
+            self.errors[row["path"]].append(row)
         self.switched_off = {(row["path"], int(row["line"]), row["compiled"]) for row in tables["switched_off"]}
+
+    def check(self, asked: list[Asked]) -> None:
+        """The results must be those of this list."""
+        content = places_csv(asked)
+        rows = {(path, int(line), name) for path, line, name in csv.reader(io.StringIO(content.decode("utf-8")))}
+        if hashlib.sha256(content).hexdigest() != self.places_sha256 or rows != self.asked:
+            raise ValueError(f"{self.name}: these are the results of another list of places")
+
+    def reviewed_sha256(self, path: str) -> str | None:
+        """The hash of the file in the reviewed source, if that is given and has the file."""
+        if path not in self.reviewed:
+            file = self.source_root / path if self.source_root else None
+            self.reviewed[path] = _sha256(file) if file and file.is_file() else None
+        return self.reviewed[path]
+
+    def column_unit(self, path: str, source: Source) -> str | None:
+        """What the front end counts in this file, as its records show: ``characters``, or ``bytes`` if it can't decode the file."""
+        if path not in self.units:
+            fits = {(source.has(*use), source.has_in_bytes(*use)) for use in self.recorded[path]}
+            only = [unit for unit, fit in (("characters", (True, False)), ("bytes", (False, True))) if fit in fits]
+            self.units[path] = only[0] if len(only) == 1 else None
+        return self.units[path]
+
+    def columns(self, path: str, source: Source, asked: Asked) -> list[int]:
+        """The columns that the asked place can have in this database: two if it isn't known what they count."""
+        both = {"characters": asked.column, "bytes": source.in_bytes(asked.line, asked.column)}
+        unit = self.column_unit(path, source)
+        return [both[unit]] if unit else sorted(set(both.values()))
 
     def source(self, path: str) -> Source | None:
         if path not in self.sources:
@@ -151,70 +260,119 @@ def _definition(row: Row) -> dict[str, Any]:
             "head": row["head"] if known else None, "body": row["body"] if known else None}
 
 
+def _generated(build: Build, use: Row) -> dict[str, Any]:
+    calls = {kind: build.calls.get((use["expansion"], kind), set()) for kind in ("macro", "argument", "never_runs", "virtual")}
+    return {
+        "statements": int(use["statements"]), "expressions": int(use["expressions"]),
+        "calls": sorted(calls["macro"] - {""}), "argument_calls": sorted(calls["argument"] - {""}),
+        "never_run_calls": sorted(calls["never_runs"] - {""}), "calls_virtual": sorted(calls["virtual"]),
+        "calls_through_pointer": any("" in found for found in calls.values()),
+    }
+
+
 def _expansion(build: Build, use: Row) -> dict[str, Any]:
-    number = use["expansion"]
-    calls = {kind: build.calls.get((number, kind), set()) for kind in ("macro", "argument", "never_runs")}
     return {
         "definition": _definition(build.definitions[use["definition"]]),
         "nested": [{"macro": inner["name"], "definition": _definition(inner)}
-                   for inner in (build.definitions[row["definition"]] for row in build.nested.get(number, ()))],
-        "generated": None if use["told"] != "yes" else {
-            "statements": int(use["statements"]), "expressions": int(use["expressions"]),
-            "calls": sorted(calls["macro"] - {""}), "argument_calls": sorted(calls["argument"] - {""}),
-            "never_run_calls": sorted(calls["never_runs"] - {""}), "calls_through_pointer": any("" in found for found in calls.values()),
-        },
+                   for inner in (build.definitions[row["definition"]] for row in build.nested.get(use["expansion"], ()))],
+        "generated": _generated(build, use) if use["told"] == "yes" else None,
     }
+
+
+def _dropped(arguments: list[Row], line: int, columns: list[int]) -> bool:
+    """In some unit, the asked place is in the argument of another macro that didn't expand it."""
+    for row in arguments:
+        start, end = (int(row["start_line"]), int(row["start_column"])), (int(row["end_line"]), int(row["end_column"]))
+        inside = [column for column in columns if start < (line, column) <= end]
+        if inside and not set(inside) & {int(column) for column in row["expanded"].split()}:
+            return True
+    return False
+
+
+def _not_settled(found: dict[str, Any]) -> list[str]:
+    """Why the entry doesn't prove one definition for all units of the reviewed source."""
+    units = found["units"]
+    limits = {
+        found["state"]: found["state"] != "expanded",
+        "several_expansions": len(found["expansions"]) > 1,
+        "units_unknown": units is None,
+        "units_differ": units is not None and units["expanded"] < units["compiled"],
+        "source_not_compared": found["source_matches"] is None,
+        "source_differs": found["source_matches"] is False,
+    }
+    return [name for name, holds in limits.items() if holds] + found["reasons"]
 
 
 def entry(asked: Asked, build: Build) -> dict[str, Any]:
     """What one database says about the place. ``reasons`` names each known limit; it is empty if there is none."""
-    found: dict[str, Any] = {"build": build.name, "state": "not_in_database", "source_sha256": None, "extraction_errors": None,
-                             "units": None, "reasons": [], "expansions": []}
+    found = _facts(asked, build)
+    because = _not_settled(found)
+    return found | {"settled": not because, "not_settled_because": because}
+
+
+def _facts(asked: Asked, build: Build) -> dict[str, Any]:
+    stopped = ["some_compilation_stopped"] if build.compilations["stopped"] else []
+    found: dict[str, Any] = {"build": build.name, "state": "not_in_database", "source_sha256": None, "source_matches": None,
+                             "extraction_errors": None, "errors": None, "units": None, "reasons": stopped, "expansions": []}
     files, source = build.files.get(asked.path.lower(), []), build.source(asked.path)
+    if source:
+        reviewed = build.reviewed_sha256(asked.path)
+        found |= {"source_sha256": source.sha256, "source_matches": None if reviewed is None else reviewed == source.sha256}
     if not files:
-        return found
+        return found | ({"state": "incomplete", "reasons": ["only_in_archive", *stopped]} if source else {})
     if len(files) > 1:
-        return found | {"state": "incomplete", "reasons": ["ambiguous_file"]}
+        return found | {"state": "incomplete", "reasons": ["ambiguous_file", *stopped]}
     file, path = files[0], files[0]["path"]
-    found["extraction_errors"] = build.errors[path]
+    errors = build.errors[path]
+    in_file = len({error["line"] for error in errors if error["error_path"] == path})
+    in_units = int(file["failed"])
+    found |= {"extraction_errors": in_file, "errors": {
+        "in_file": in_file, "in_units": in_units, "elsewhere": int(file["elsewhere"]),
+        "other_files": sorted({error["error_path"] for error in errors} - {path, ""})}}
     if source is None:
-        return found | {"state": "incomplete", "reasons": ["no_archived_source"]}
-    found["source_sha256"] = source.sha256
-    columns = source.columns(asked)
-    if not columns:
-        return found | {"state": "incomplete", "reasons": ["other_source_text"]}
-    uses = sorted(next(filter(None, (build.expansions.get((path, asked.line, column, asked.macro)) for column in columns)), []),
-                  key=lambda use: int(use["expansion"]))
+        return found | {"state": "incomplete", "reasons": ["no_archived_source", *stopped]}
+    if not source.has(asked.line, asked.column, asked.macro):
+        return found | {"state": "incomplete", "reasons": ["other_source_text", *stopped]}
+    columns = build.columns(path, source, asked)
     place = (path, asked.line, asked.macro)
+    ambiguous = len(columns) > 1 and any((line, name) == place[1:] for line, _, name in build.recorded[path])
+    # Two columns are only left if there is no record of the name, or if it isn't known which one is the asked place.
+    uses = [] if ambiguous else sorted(build.expansions.get((path, asked.line, columns[0], asked.macro), ()),
+                                       key=lambda use: int(use["expansion"]))
+    dropped = _dropped(build.arguments.get(place, []), asked.line, columns)
     limits = {
-        "compile_errors": build.errors[path] > 0,
-        "compilation_failed": int(file["finished"]) < int(file["compiled"]),
+        "compile_errors": in_file > 0,
+        "errors_in_unit": in_units > 0,
+        "ambiguous_column": ambiguous,
+        "some_compilation_stopped": bool(stopped),
         "switched_off": (path, asked.line, "never") in build.switched_off,
         # At least one unit has the line without the macro.
         "switched_off_in_some_units": (path, asked.line, "sometimes") in build.switched_off,
         "function_or_variable": place in build.lines["plain_uses"],
+        "not_expanded_in_some_units": bool(uses) and dropped,
     }
     if uses:
-        limits |= {told: any(use["told"] == told for use in uses)
-                   for told in ("in_text_of_another_macro", "uninstantiated_template", "part_of_code", "nothing_recorded")}
+        limits |= {told: any(use["told"] == told for use in uses) for told in UNTOLD}
     else:
-        limits |= {
+        explained = {
             "definition": place in build.defined_at,
             "only_tested_by_directive": place in build.lines["lookups"],
-            "not_expanded_in_argument": place in build.lines["unexpanded_arguments"],
+            "not_expanded_in_argument": dropped,
             "macro_not_defined": asked.macro not in build.defined,
             "part_of_another_word": source.in_word(asked),
         }
-        if not any(limits.values()):
-            limits["unexplained"] = True
-    if limits["compile_errors"] or limits["compilation_failed"]:
+        explained["unexplained"] = not any((*limits.values(), *explained.values()))
+        limits |= explained
+    if in_file or in_units or ambiguous:
         state = "incomplete"
     else:
         state = "expanded" if uses else "no_invocation"
-    # The database doesn't tell which unit a record is from, so only a file that one unit reads has known numbers.
-    single = int(file["units"]) == 1 and state != "incomplete"
+    # The database doesn't tell which unit a record is from, so only a file that one unit reads has known numbers. An option can
+    # include a header, but isn't expected to include a file that is compiled itself.
+    readers = int(file["units"])
+    known = readers == 1 and (int(file["compiled"]) == 1 or not build.compilations["hidden"]) and state != "incomplete"
     return found | {
-        "state": state, "units": {"compiled": 1, "expanded": int(bool(uses))} if single else None,
+        "state": state, "units": {"compiled": 1, "expanded": int(bool(uses))} if known else None,
         "reasons": [reason for reason, holds in limits.items() if holds],
         "expansions": [_expansion(build, use) for use in uses],
     }
@@ -228,27 +386,43 @@ def row(asked: Asked, builds: dict[str, Build]) -> dict[str, Any]:
 
 def _summary(found: dict[str, Any]) -> str:
     several = "several " if len(found["expansions"]) > 1 else ""
-    return f"{found['build']}: {several}{found['state']} ({', '.join(found['reasons'])})"
+    settled = "settled" if found["settled"] else ", ".join(found["not_settled_because"])
+    return f"{found['build']}: {several}{found['state']} ({settled})"
 
 
 def main(arguments: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m appsec_review.codeql.macro_facts", description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     places = commands.add_parser("places", help="write the asked places as the CSV that the query reads")
+    sealing = commands.add_parser("seal", help="right after the query: check its tables, and record what they belong to")
+    sealing.add_argument("--places", type=Path, required=True, help="the CSV that the query read")
+    sealing.add_argument("--database", type=Path, required=True)
+    sealing.add_argument("--results", type=Path, required=True, help="the folder with the decoded result sets, <result set>.csv")
     join = commands.add_parser("join", help="write one JSON row for each asked place")
     for command in (places, join):
         command.add_argument("--asked", type=Path, required=True, help="JSON lines with path, line, column, macro and builds")
         command.add_argument("--output", type=Path, required=True)
     join.add_argument("--build", action="append", required=True, nargs=3, metavar=("NAME", "DATABASE", "RESULTS"),
-                      help="a build, its CodeQL database, and the folder with its decoded result sets, <result set>.csv")
+                      help="a build, its CodeQL database, and the folder with its sealed result sets")
+    join.add_argument("--source-root", type=Path, help="the reviewed source, to compare with the source in the databases")
     options = parser.parse_args(arguments)
+    if options.command == "seal":
+        seal(options.places, options.database, options.results)
+        return 0
     asked = read_asked(options.asked)
     if options.command == "places":
-        print(f"{write_places(asked, options.output)} places")
+        options.output.write_bytes(places_csv(asked))
         return 0
-    if missing := {name for place in asked for name in place.builds} - {name for name, _, _ in options.build}:
+    names = [name for name, _, _ in options.build]
+    if repeated := {name for name in names if names.count(name) > 1}:
+        parser.error(f"--build is given twice for {', '.join(sorted(repeated))}")
+    if missing := {name for place in asked for name in place.builds} - set(names):
         parser.error(f"--build is missing for {', '.join(sorted(missing))}")
-    builds = {name: Build(name, Path(database), Path(results)) for name, database, results in options.build}
+    if options.source_root and not options.source_root.is_dir():
+        parser.error("--source-root isn't a folder")
+    builds = {name: Build(name, Path(database), Path(results), options.source_root) for name, database, results in options.build}
+    for build in builds.values():
+        build.check(asked)
     counts: Counter[str] = Counter()
     with options.output.open("w", encoding="utf-8", newline="\n") as stream:
         for place in asked:

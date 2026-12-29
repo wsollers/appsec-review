@@ -299,7 +299,8 @@ private predicate empty(MacroInvocation m) {
         body.regexpMatch("(?s)\\s*" + n.getMacroName() + "\\s*(\\([^()]*\\))?\\s*")
         or
         // `LEVEL_ ## x(y)`, if the name of the inner macro can't come from an argument.
-        n.getMacroName().matches(body.regexpCapture("(?s)\\s*(\\w+)\\s*##\\s*\\w+\\s*(\\([^()]*\\))?\\s*", 1).replaceAll("_", "\\_") + "%") and
+        n.getMacroName()
+            .matches(body.regexpCapture("(?s)\\s*(\\w+)\\s*##\\s*\\w+\\s*(\\([^()]*\\))?\\s*", 1).replaceAll("_", "\\_") + "%") and
         not m.getUnexpandedArgument(_).matches("%" + n.getMacroName().replaceAll("_", "\\_") + "%")
       )
     )
@@ -341,6 +342,14 @@ private int amount(int expansion, string kind) {
     )
 }
 
+/** All that is left of this record is in the text of a template: this unit has no such code. */
+private predicate onlyText(AskedInvocation m) {
+  exists(Locatable e | inExpansion(m, e) and templateText(functionOf(e))) and
+  not exists(Locatable e | inExpansion(m, e) and not templateText(functionOf(e)))
+}
+
+private predicate accounted(AskedInvocation m) { generated(m, _) or empty(m) or inDirective(m) or onlyText(m) }
+
 /** Why `amount` and `calls` don't tell what was generated, or `yes` if they do. */
 private string told(int expansion) {
   if expansion = expansionOf(any(AskedInvocation m | m.inDefinition()))
@@ -353,11 +362,17 @@ private string told(int expansion) {
       not exists(AskedInvocation m | expansionOf(m) = expansion and generated(m, _))
     then result = "uninstantiated_template"
     else
-      if
-        exists(AskedInvocation m | expansionOf(m) = expansion and generated(m, _))
-        or
-        forex(AskedInvocation m | expansionOf(m) = expansion | empty(m) or inDirective(m))
-      then result = "yes"
+      if exists(AskedInvocation m | expansionOf(m) = expansion and accounted(m))
+      then
+        if exists(AskedInvocation m | expansionOf(m) = expansion and not accounted(m))
+        then result = "partly_recorded"
+        else
+          if kindOf(expansion, _, _, _, _) = "unsure"
+          then result = "label_in_dead_code"
+          else
+            if callsDiffer(expansion)
+            then result = "calls_differ"
+            else result = "yes"
       else (
         numbered(_, expansion) and
         if exists(AskedInvocation m | expansionOf(m) = expansion and leavesSomething(m))
@@ -444,33 +459,116 @@ query predicate definitions(
 
 private predicate generatedCall(AskedInvocation m, Call call) { generated(m, call) }
 
+/** The statement that has the code of `e`, which for the code of a lambda is the statement with the lambda. */
+private Stmt outwards(Stmt s) {
+  result = s.getParentStmt()
+  or
+  result = s.getParent().(Expr).getEnclosingStmt()
+  or
+  exists(LambdaExpression l | l.getLambdaFunction().getBlock() = s and result = l.getEnclosingStmt())
+}
+
 private Element codeAround(Call call) {
   generatedCall(_, call) and result = call
   or
-  result = codeAround(call).(Expr).getParent()
-  or
-  result = codeAround(call).(Stmt).getParent()
+  exists(Element e | e = codeAround(call) |
+    result = e.(Expr).getParent() or
+    result = e.(Expr).getEnclosingStmt() or
+    result = e.(Stmt).getParent() or
+    result.(Expr).getAnImplicitDestructorCall() = e or
+    result.(Stmt).getAnImplicitDestructorCall() = e or
+    result.(LambdaExpression).getLambdaFunction().getBlock() = e
+  )
 }
 
-/** A constant condition keeps the program from ever running `e`. */
-private predicate switchedOff(Element e) {
-  exists(IfStmt i | i.getCondition().getValue() = "0" and e = i.getThen())
+/** A condition around a generated call, or a part of one. */
+private predicate tested(Expr e) {
+  exists(Element a | a = codeAround(_) |
+    e = a.(IfStmt).getCondition() or
+    e = a.(ConstexprIfStmt).getCondition() or
+    e = a.(WhileStmt).getCondition() or
+    e = a.(ForStmt).getCondition() or
+    e = a.(ConditionalExpr).getCondition() or
+    e = a.(BinaryLogicalOperation).getLeftOperand()
+  )
   or
-  exists(IfStmt i | i.getCondition().getValue() != "0" and e = i.getElse())
+  exists(Expr o | tested(o) | e = o.(BinaryLogicalOperation).getAnOperand() or e = o.(NotExpr).getOperand())
+}
+
+/** The number that the condition always is. A text, and a pointer to one, has a value that isn't its truth. */
+private float constant(Expr e) {
+  tested(e) and
+  not e instanceof StringLiteral and
+  (e.getUnspecifiedType() instanceof ArithmeticType or e.getUnspecifiedType() instanceof Enum) and
+  result = e.getValue().toFloat()
+}
+
+private predicate isFalse(Expr e) {
+  constant(e) = 0
   or
-  exists(ConstexprIfStmt i | i.getCondition().getValue() = "0" and e = i.getThen())
+  tested(e) and
+  (
+    isFalse(e.(LogicalAndExpr).getAnOperand())
+    or
+    isFalse(e.(LogicalOrExpr).getLeftOperand()) and isFalse(e.(LogicalOrExpr).getRightOperand())
+    or
+    isTrue(e.(NotExpr).getOperand())
+  )
+}
+
+private predicate isTrue(Expr e) {
+  constant(e) != 0
   or
-  exists(ConstexprIfStmt i | i.getCondition().getValue() != "0" and e = i.getElse())
+  tested(e) and
+  (
+    isTrue(e.(LogicalOrExpr).getAnOperand())
+    or
+    isTrue(e.(LogicalAndExpr).getLeftOperand()) and isTrue(e.(LogicalAndExpr).getRightOperand())
+    or
+    isFalse(e.(NotExpr).getOperand())
+  )
+}
+
+/** A constant condition skips `e`. `within` is the statement that a jump would have to enter to run it all the same. */
+private predicate skipped(Element e, Element within) {
+  exists(IfStmt i | isFalse(i.getCondition()) and e = i.getThen() or isTrue(i.getCondition()) and e = i.getElse()) and within = e
   or
-  exists(ConditionalExpr c | c.getCondition().getValue() = "0" and e = c.getThen())
+  exists(ConstexprIfStmt i | isFalse(i.getCondition()) and e = i.getThen() or isTrue(i.getCondition()) and e = i.getElse()) and
+  within = e
   or
-  exists(ConditionalExpr c | c.getCondition().getValue() != "0" and e = c.getElse())
+  exists(ConditionalExpr c | isFalse(c.getCondition()) and e = c.getThen() or isTrue(c.getCondition()) and e = c.getElse()) and
+  within = e
   or
-  exists(LogicalAndExpr a | a.getLeftOperand().getValue() = "0" and e = a.getRightOperand())
+  exists(LogicalAndExpr a | isFalse(a.getLeftOperand()) and e = a.getRightOperand()) and within = e
   or
-  exists(LogicalOrExpr o | o.getLeftOperand().getValue() != "0" and e = o.getRightOperand())
+  exists(LogicalOrExpr o | isTrue(o.getLeftOperand()) and e = o.getRightOperand()) and within = e
   or
-  exists(WhileStmt w | w.getCondition().getValue() = "0" and e = w.getStmt())
+  exists(WhileStmt w | isFalse(w.getCondition()) and e = w.getStmt()) and within = e
+  or
+  exists(ForStmt f | isFalse(f.getCondition()) and e = [f.getStmt().(Element), f.getUpdate()] and within = f.getStmt())
+}
+
+/** `s` is a label, or a `case` of a `switch` outside `around`: a jump to it enters `around`. */
+private predicate labelIn(Stmt s, Stmt around) {
+  (s instanceof LabelStmt or s instanceof SwitchCase) and
+  s.getEnclosingFunction() = any(Stmt within | skipped(_, within)).getEnclosingFunction() and
+  around = s
+  or
+  exists(Stmt inner | labelIn(s, inner) and around = inner.getParentStmt()) and
+  not around = s.(SwitchCase).getSwitchStmt()
+}
+
+private predicate neverRuns(Call call) {
+  exists(Element e | e = codeAround(call) |
+    e.(Expr).isUnevaluated()
+    or
+    exists(Element within | skipped(e, within) and not labelIn(_, within))
+  )
+}
+
+private predicate behindLabel(Call call) {
+  not neverRuns(call) and
+  exists(Element within | skipped(codeAround(call), within) and labelIn(_, within))
 }
 
 /** The call is written in an argument of the macro, not in the text of a macro. */
@@ -481,22 +579,112 @@ private predicate inArgument(AskedInvocation m, Call call) {
   )
 }
 
+private Stmt statementOf(Locatable e) {
+  generated(_, e) and
+  (result = e or result = e.(Expr).getEnclosingStmt())
+}
+
+private Stmt around(Stmt s) {
+  s = statementOf(_) and result = s
+  or
+  result = outwards(around(s))
+}
+
 /**
- * The functions that the generated code calls, by their qualified names. `target` is empty for a call through a pointer. `kind` is
- * `never_runs` for a call in `sizeof` or behind a constant condition, `argument` for one that is written in the argument of the
- * macro, and otherwise `macro`.
+ * One body of a function with code of this record. The instances of a template have one each. A lambda belongs to the body around
+ * it, and the functions that the compiler adds to it don't count.
  */
-query predicate calls(int expansion, string target, string kind) {
-  exists(Call call, AskedInvocation m |
-    generatedCall(m, call) and
-    expansion = expansionOf(m) and
-    (if exists(call.getTarget()) then target = call.getTarget().getQualifiedName() else target = "") and
-    if call.isUnevaluated() or switchedOff(codeAround(call))
-    then kind = "never_runs"
+private predicate instance(int expansion, AskedInvocation m, Element body) {
+  expansion = expansionOf(m) and
+  exists(Locatable e | generated(m, e) and body = bodyOf(e) and not functionOf(e).isCompilerGenerated())
+}
+
+private Element bodyOf(Locatable e) {
+  exists(Stmt last | last = around(statementOf(e)) and not exists(outwards(last)) |
+    if last = any(LambdaExpression l).getLambdaFunction().getBlock()
+    then exists(LambdaExpression l | l.getLambdaFunction().getBlock() = last and result = withoutStatement(l))
+    else result = last
+  )
+  or
+  generated(_, e) and
+  e instanceof Expr and
+  not exists(statementOf(e)) and
+  if hasBody(functionOf(e), _) then hasBody(functionOf(e), result) else result = withoutStatement(e)
+}
+
+/** Where an expression is that belongs to no statement, as in `decltype` or in the initializer of a global variable or a field. */
+private Element withoutStatement(Expr e) {
+  if exists(e.getEnclosingFunction()) then result = e.getEnclosingFunction() else result = e.getFile()
+}
+
+/** Generated statements of `f` are in this body. */
+private predicate hasBody(Function f, Stmt body) {
+  exists(Locatable e | f = functionOf(e) and body = around(statementOf(e)) and not exists(outwards(body)))
+}
+
+/** A function of a class in a function, as of a lambda, has only its own name. */
+private string targetOf(Call call) {
+  generatedCall(_, call) and
+  if exists(call.getTarget().getQualifiedName())
+  then result = call.getTarget().getQualifiedName()
+  else
+    if exists(call.getTarget())
+    then result = call.getTarget().getName()
+    else result = ""
+}
+
+/**
+ * How a call in this instance runs: `never_runs` in `sizeof` or behind a constant condition, `unsure` behind one that a jump can
+ * go around, `argument` if it is written in the argument of the macro, and otherwise `macro`.
+ */
+private string kindOf(int expansion, AskedInvocation m, Element body, string target, Call call) {
+  generatedCall(m, call) and
+  expansion = expansionOf(m) and
+  body = bodyOf(call) and
+  target = targetOf(call) and
+  if neverRuns(call)
+  then result = "never_runs"
+  else
+    if behindLabel(call)
+    then result = "unsure"
     else
       if inArgument(m, call)
-      then kind = "argument"
-      else kind = "macro"
+      then result = "argument"
+      else result = "macro"
+}
+
+private predicate runsIn(int expansion, AskedInvocation m, Element body, string target) {
+  kindOf(expansion, m, body, target, _) = ["argument", "macro"]
+}
+
+private predicate fromText(int expansion, AskedInvocation m, Element body, string target) {
+  exists(Call call | exists(kindOf(expansion, m, body, target, call)) and not inArgument(m, call))
+}
+
+/** Units or instances of a template disagree: a call runs only in some, or the text of the macro calls something only in some. */
+private predicate callsDiffer(int expansion) {
+  exists(string target, AskedInvocation m, Element body |
+    runsIn(expansion, _, _, target) and
+    kindOf(expansion, m, body, target, _) = "never_runs" and
+    not runsIn(expansion, m, body, target)
+  )
+  or
+  exists(string target |
+    strictcount(AskedInvocation m, Element body | fromText(expansion, m, body, target)) <
+      strictcount(AskedInvocation m, Element body | instance(expansion, m, body))
+  )
+}
+
+/**
+ * The functions that the generated code calls, by their qualified names if they have one. `target` is empty for a call through a
+ * pointer. A call that runs somewhere isn't also listed as `never_runs`. `virtual` is 1 if the object decides which function it
+ * is.
+ */
+query predicate calls(int expansion, string target, string kind, int virtual) {
+  exists(Call call |
+    kind = kindOf(expansion, _, _, target, call) and
+    (if call.(FunctionCall).isVirtual() then virtual = 1 else virtual = 0) and
+    not (kind = "never_runs" and runsIn(expansion, _, _, target))
   )
 }
 
@@ -520,31 +708,79 @@ private Location onAskedLine(File f, int line) {
 pragma[nomagic]
 private predicate codeOnAskedLine(Locatable e, File f, int line) { e.getLocation() = onAskedLine(f, line) }
 
-/** The asked name is a function, a variable or a parameter of a template in this line, for at least one unit. */
+pragma[nomagic]
+private predicate named(Locatable e, File f, int line, string name) {
+  codeOnAskedLine(e, f, line) and
+  (
+    name = e.(Call).getTarget().getName() or
+    name = e.(Access).getTarget().getName() or
+    name = e.(DeclarationEntry).getName() or
+    name = e.(TypeTemplateParameter).getName() or
+    name = e.(TypeMention).getMentionedType().getName()
+  ) and
+  askedLine(f, line, name)
+}
+
+/** The code is from the text of a macro, not written in its argument. */
+private predicate fromMacroText(Locatable e) {
+  named(e, _, _, _) and
+  exists(MacroInvocation m |
+    inmacroexpansion(unresolveElement(e), underlyingElement(m)) and
+    e.getLocation() = [m.getLocation(), m.getActualLocation()]
+  )
+}
+
+/** The asked name is a function, a variable, a type or a parameter of a template in this line, for at least one unit. */
 query predicate plain_uses(string path, int line, string name) {
   exists(Locatable e, File f |
-    codeOnAskedLine(e, f, line) and
-    (
-      name = e.(Call).getTarget().getName() or
-      name = e.(Access).getTarget().getName() or
-      name = e.(DeclarationEntry).getName() or
-      name = e.(TypeTemplateParameter).getName()
-    ) and
-    askedLine(f, line, name) and
-    not e.isInMacroExpansion() and
+    named(e, f, line, name) and
+    not fromMacroText(e) and
     path = pathOf(f)
   )
 }
 
-/** An asked macro without an expansion is a word in the argument of another macro, which drops, joins or quotes the word. */
-query predicate unexpanded_arguments(string path, int line, string name) {
-  exists(MacroInvocation m, File f, int first, int last |
+/** `m` is in this asked line, and has the asked name as a word in an argument, outside of texts. */
+private predicate hasInArgument(MacroInvocation m, File f, int line, string name) {
+  exists(int first, int last |
     inAskedFile(m, f, first, last) and
     askedLine(f, line, name) and
     line in [first .. last] and
-    not exists(AskedInvocation o | askedUse(o, f, line) and o.getMacroName() = name) and
-    m.getUnexpandedArgument(_).regexpMatch("(?s)(.*\\W)?" + name + "(\\W.*)?") and
-    path = pathOf(f)
+    m.getUnexpandedArgument(_)
+        .regexpReplaceAll("\"(\\\\.|[^\"\\\\])*\"", "\"\"")
+        .regexpMatch("(?s)(.*\\W)?" + name + "(\\W.*)?")
+  )
+}
+
+private MacroInvocation outer(AskedInvocation o) {
+  result = o.getParentInvocation() or result = outer(o).getParentInvocation()
+}
+
+private predicate expandedUnder(MacroInvocation m, File f, int line, string name, int column) {
+  exists(AskedInvocation o |
+    m = outer(o) and
+    askedUse(o, f, line) and
+    name = o.getMacroName() and
+    column = o.getActualLocation().getStartColumn()
+  )
+}
+
+/**
+ * Another macro has the asked name in its argument, from the start to the end that are given. `expanded` lists the columns of the
+ * line where the name was expanded for that macro: if a place isn't there, this unit drops, joins or quotes that argument, or the
+ * name isn't a macro in it.
+ */
+query predicate unexpanded_arguments(
+  string path, int line, string name, int start_line, int start_column, int end_line, int end_column, string expanded
+) {
+  exists(MacroInvocation m, File f, Location l |
+    hasInArgument(m, f, line, name) and
+    l = m.getActualLocation() and
+    path = pathOf(f) and
+    start_line = l.getStartLine() and
+    start_column = l.getStartColumn() and
+    end_line = l.getEndLine() and
+    end_column = l.getEndColumn() and
+    expanded = concat(int column | expandedUnder(m, f, line, name, column) | column.toString(), " " order by column)
   )
 }
 
@@ -554,33 +790,91 @@ private File includer(File f) {
   exists(Include i | i.getIncludedFile() = includer(f) and result = i.getFile())
 }
 
-/**
- * The asked files that the build read. `compiled` counts the compilations of the file itself, `finished` those that ended
- * normally: 0 for a header. `units` is the largest number of compilations that can have read the file, also by `#include`.
- */
-query predicate files(string path, int compiled, int finished, int units) {
-  exists(File f |
-    askedFile(f, _) and
-    path = pathOf(f) and
-    compiled = count(Compilation c | c.getAFileCompiled() = f) and
-    finished = count(Compilation c | c.getAFileCompiled() = f and c.normalTermination()) and
-    units = count(Compilation c | c.getAFileCompiled() = includer(f))
+private string baseName(File f) { result = f.getBaseName().toLowerCase() }
+
+/** The base name of a file that an option includes before the text of the unit. */
+private string forcedInclude(Compilation c) {
+  exists(int i, string argument | argument = c.getExpandedArgument(i) |
+    result = argument.regexpCapture("(?i)[-/]FI\\s*\"?(?:.*[/\\\\])?([^/\\\\\"]+)\"?", 1).toLowerCase()
+    or
+    argument = ["-include", "-imacros", "-include-pch", "--include", "/FI", "-FI"] and
+    result = c.getExpandedArgument(i + 1).regexpCapture("(?:.*[/\\\\])?([^/\\\\]+)", 1).toLowerCase()
   )
 }
 
-/** Errors in the asked files. In line 0: a compilation of the file that stopped at an error somewhere. */
-query predicate errors(string path, int line, int severity) {
-  exists(Diagnostic d, File f |
-    askedFile(f, _) and
-    path = pathOf(f) and
-    severity = d.getSeverity() and
-    severity >= 3
-  |
-    f = d.getLocation().getFile() and line = d.getLocation().getStartLine()
+/** The extractor recorded only that the options come from a file or a pipe, so an option can include files that nothing shows. */
+private predicate hiddenOptions(Compilation c) { c.getExpandedArgument(_).matches("@%") }
+
+/** The compilation can have read the file: as its text, by `#include`, by an option, or in a precompiled header. */
+private predicate reads(Compilation c, File f) {
+  c.getAFileCompiled() = includer(f)
+  or
+  exists(File first | first = includer(f) and forcedInclude(c) = baseName(first))
+  or
+  exists(@pch p, Compilation creator | reads(creator, f) and pch_creations(p, creator, _) and pch_uses(p, c, _))
+}
+
+private predicate error(Diagnostic d, Compilation c) { d.getSeverity() >= 3 and c = d.getCompilation() }
+
+private predicate stopped(Compilation c) {
+  not c.normalTermination() or exists(Diagnostic d | error(d, c) and d.getSeverity() = 5)
+}
+
+private predicate failed(Compilation c) { error(_, c) or stopped(c) }
+
+/** An error in another file, or one without a place. The extractor adds one without a place to each compilation with errors. */
+private predicate failedOutside(Compilation c, File f) {
+  askedFile(f, _) and
+  failed(c) and
+  (
+    exists(Diagnostic d | error(d, c) and d.getFile() != f and d.getFile().getAbsolutePath() != "")
     or
-    severity = 5 and f = d.getCompilation().getAFileCompiled() and line = 0
+    not exists(Diagnostic d | error(d, c) and d.getFile() = f)
   )
 }
+
+/**
+ * The asked files that the build read. `compiled` counts the compilations of the file itself: 0 for a header. `units` counts
+ * those that can have read it, `failed` those of them with an error outside this file, and `elsewhere` the other compilations
+ * with errors.
+ */
+query predicate files(string path, int compiled, int units, int failed, int elsewhere) {
+  exists(File f |
+    askedFile(f, _) and
+    path = pathOf(f) and
+    compiled = count(Compilation c, int i | c.getFileCompiled(i) = f) and
+    units = count(Compilation c, int i | reads(c, f) and exists(c.getFileCompiled(i))) and
+    failed = count(Compilation c | reads(c, f) and failedOutside(c, f)) and
+    elsewhere = count(Compilation c | failed(c) and not reads(c, f))
+  )
+}
+
+/** The errors in the asked files, and those in other files of the units that can have read them. */
+query predicate errors(string path, string error_path, int line, int compilations) {
+  exists(File f, File g |
+    askedFile(f, _) and
+    path = pathOf(f) and
+    error_path = pathOf(g) and
+    compilations =
+      strictcount(Compilation c |
+        (reads(c, f) or f = g) and
+        exists(Diagnostic d | error(d, c) and g = d.getFile() and line = d.getLocation().getStartLine())
+      )
+  )
+}
+
+/** The build as a whole: compilations, those that stopped at an error, and those whose options aren't known. */
+query predicate compilations(int compilations, int stopped, int hidden) {
+  compilations = count(Compilation c) and
+  stopped = count(Compilation c | stopped(c)) and
+  hidden = count(Compilation c | hiddenOptions(c))
+}
+
+/** All files that the build compiled, which tell this database from another one. */
+query predicate compiled_files(string path) { path = pathOf(any(Compilation c).getAFileCompiled()) }
+
+/** The asked places as the query read them. */
+query predicate asked_places(string path, int line, string name) { askedPlaces(path, line, name) }
 
 /** The lines `first` to `last` belong to the `#if`, `#elif` or `#else` in line `directive`. */
 private predicate section(PreprocessorBranchDirective d, File f, int directive, int first, int last) {
@@ -608,12 +902,18 @@ private predicate skippedSection(PreprocessorBranchDirective d) {
   )
 }
 
-/** An include guard also skips the lines, but only in a unit that already has them. */
+/**
+ * An include guard also skips the lines, but only in a unit that already has them. The name must have no other definition, and
+ * the file must not be compiled itself: a second time could be with other options.
+ */
 private predicate guard(PreprocessorIfndef d) {
   exists(Macro g, int first |
     section(d, g.getFile(), _, first, _) and
     g.getName() = d.getHead() and
-    g.getLocation().getStartLine() in [first .. first + 2]
+    g.getLocation().getStartLine() in [first .. first + 2] and
+    count(Macro other | other.getName() = g.getName()) = 1 and
+    not commandLine(g.getName()) and
+    not g.getFile() = any(Compilation c).getAFileCompiled()
   )
 }
 
@@ -630,4 +930,49 @@ query predicate switched_off(string path, int line, int directive, string compil
     then compiled = "sometimes"
     else compiled = "never"
   )
+}
+
+/** The number of rows of each other result set, so that a cut one is found. */
+query predicate row_counts(string result_set, int rows) {
+  result_set = "asked_places" and
+  rows = count(string a, int b, string c | asked_places(a, b, c))
+  or
+  result_set = "calls" and
+  rows = count(int a, string b, string c, int d | calls(a, b, c, d))
+  or
+  result_set = "compilations" and
+  rows = count(int a, int b, int c | compilations(a, b, c))
+  or
+  result_set = "compiled_files" and
+  rows = count(string a | compiled_files(a))
+  or
+  result_set = "definitions" and
+  rows = count(string a, string b, string c, string d, int e, string f, string g | definitions(a, b, c, d, e, f, g))
+  or
+  result_set = "errors" and
+  rows = count(string a, string b, int c, int d | errors(a, b, c, d))
+  or
+  result_set = "expansions" and
+  rows =
+    count(int a, string b, int c, int d, string e, string f, string g, int h, int i, int j |
+      expansions(a, b, c, d, e, f, g, h, i, j)
+    )
+  or
+  result_set = "files" and
+  rows = count(string a, int b, int c, int d, int e | files(a, b, c, d, e))
+  or
+  result_set = "lookups" and
+  rows = count(string a, int b, string c | lookups(a, b, c))
+  or
+  result_set = "nested_expansions" and
+  rows = count(int a, string b, int c | nested_expansions(a, b, c))
+  or
+  result_set = "plain_uses" and
+  rows = count(string a, int b, string c | plain_uses(a, b, c))
+  or
+  result_set = "switched_off" and
+  rows = count(string a, int b, int c, string d | switched_off(a, b, c, d))
+  or
+  result_set = "unexpanded_arguments" and
+  rows = count(string a, int b, string c, int d, int e, int f, int g, string h | unexpanded_arguments(a, b, c, d, e, f, g, h))
 }
