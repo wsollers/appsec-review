@@ -321,6 +321,103 @@ def test_threat_nested_bounds_preserve_totals_and_qualify_omissions(tmp_path, co
     jsonschema.validate(result, json.loads((ROOT / "docs/schemas/indexing/threat-boundary-index.schema.json").read_text()))
 
 
+def _model_product(tmp_path, files, *, dfd, threat_model=None, **context):
+    """The threat boundary product of a model over catalogued ``files`` (path -> digest letter)."""
+    located = [_entity(EntityKind.SOURCE_FILE, f"{path}@{letter}", {"path": path}, location=SourceLocation(
+        SNAPSHOT, path, letter * 64, 0, 90, 1, 9, 1, 1, {}, "exact", 1.0)) for path, letter in files]
+    shards = [_shard(tmp_path, "source", "files", "job_target_catalog", located)]
+    state = {"status": "accepted", "handoff_sha256": "b" * 64, "gaps": [], "dfd": dfd, "threat_model": threat_model or {}}
+    rule = products.product_rule("threat_boundaries")
+    derived = rule.build(products.ProductContext(tmp_path, SNAPSHOT, ShardSet(tmp_path, shards), {}, {}, {}, 100,
+                                                 threat_model=state, **context), shards)
+    schema = json.loads((ROOT / "docs/schemas/indexing/threat-boundary-index.schema.json").read_text())
+    boundaries = {row.payload["result"]["boundary_id"]: row for row in derived.entities
+                  if row.payload["fact_type"] == "threat_boundary"}
+    for row in boundaries.values():
+        jsonschema.validate(row.payload["result"], schema)
+    return derived, boundaries, {item.native_id: item.identity.value for item in located}
+
+
+def _member_model(*paths):
+    return {"elements": [{"id": "server", "kind": "process", "attributes": {"source_paths": list(paths)}}],
+            "boundaries": [{"id": "network", "inside": ["server"]}]}
+
+
+def test_files_that_the_model_lists_without_a_digest_link_to_their_catalogue_record(tmp_path):
+    derived, boundaries, ids = _model_product(
+        tmp_path, [("src/a.cpp", "1"), ("src/b.h", "2"), ("src/twice.h", "3"), ("src/twice.h", "4")],
+        dfd=_member_model("src/a.cpp", ".\\src\\b.h", "src/twice.h", "src/gone.cpp"))
+    network = boundaries["network"]
+    linked = {row.target_id for row in derived.relations if row.source_id == network.identity.value}
+    assert linked == {ids["src/a.cpp@1"], ids["src/b.h@2"]}
+    # Two records for one path, or none, is a counted gap: no record is chosen.
+    assert [gap for gap in network.payload["gaps"] if gap.startswith("unlinked_source_files")] == [
+        "unlinked_source_files: network: 2 of 4 files have no single record in the accepted source catalogue "
+        "for the listed path and digest"]
+    assert derived.counts["unlinked_boundary_source_files"] == 2
+    # A path alone may not decide what the boundary is about.
+    assert network.payload["subject_identity"] not in linked
+
+
+@pytest.mark.parametrize("owners,state,links,unowned", [
+    ({"src/a.cpp": ("component:net",), "src/b.cpp": ("component:net",)}, "one", [("component:net", 2, 0)], 0),
+    ({"src/a.cpp": ("component:net", "component:game"), "src/b.cpp": ("component:net",)}, "several",
+     [("component:net", 2, 1), ("component:game", 1, 1)], 0),
+    ({"src/a.cpp": ("component:net",)}, "one", [("component:net", 1, 0)], 1),
+    ({}, "none", [], 2),
+])
+def test_a_boundary_gets_every_component_that_owns_its_files(tmp_path, owners, state, links, unowned):
+    derived, boundaries, _ids = _model_product(
+        tmp_path, [("src/a.cpp", "1"), ("src/b.cpp", "2")], dfd=_member_model("src/a.cpp", "src/b.cpp"),
+        component_owners=lambda path: (owners.get(path, ()), "security_tagging"))
+    payload = boundaries["network"].payload
+    result = payload["result"]
+    assert boundary_members(result, "component_ids") == sorted(item[0] for item in links)
+    assert result["component_state"] == state
+    assert result["component_links"] == [{"component_id": cid, "basis": "member_files", "files": files,
+                                          "shared_files": shared} for cid, files, shared in links]
+    assert derived.counts.get("unowned_boundary_source_files", 0) == unowned
+    assert any(gap.startswith("unowned_source_files") for gap in payload["gaps"]) == bool(unowned)
+
+
+def test_boundaries_say_why_component_ownership_is_missing(tmp_path):
+    derived, boundaries, _ids = _model_product(
+        tmp_path, [("src/a.cpp", "1")], dfd=_member_model("src/a.cpp"), component_owner_problem="lists are stale")
+    assert boundaries["network"].payload["result"]["component_state"] == "none"
+    assert any(gap.startswith("component ownership: lists are stale") for gap in derived.gaps)
+
+
+def test_checks_that_the_model_names_become_places_to_review(tmp_path):
+    def cite(path, letter, line):
+        return [{"locator": f"{path}:{line}-{line}@{letter * 64}", "ref": f"{path}:{line}"}]
+
+    check = {"interaction": "auth_verify", "attributes": {"proves": ["shared_key"]}, "source": "client",
+             "target": "server", "crosses": ["network"]}
+    dfd = {**_member_model("src/net.cpp"), "flows": [
+        {**check, "id": "flow-1", "evidence": cite("src/net.cpp", "1", 4)},
+        {**check, "id": "flow-2", "evidence": cite("src/net.cpp", "1", 4)},
+        {**check, "id": "flow-sdk", "evidence": cite("sdk/tls.cpp", "2", 3)},
+        {**check, "id": "flow-changed", "evidence": cite("src/net.cpp", "7", 4)},
+        {**check, "id": "flow-read", "interaction": "file_read", "evidence": cite("src/net.cpp", "1", 6)}]}
+    entry = {"id": "entry-1", "process": "server", "interaction": "auth_verify", "enclosing_symbol": "open_channel",
+             "evidence": cite("src/net.cpp", "1", 4)}
+    derived, _boundaries, ids = _model_product(
+        tmp_path, [("src/net.cpp", "1"), ("sdk/tls.cpp", "2")], dfd=dfd, threat_model={"entry_points": [entry]},
+        component_owners=lambda path: (("component:net",), "security_tagging"),
+        source_dispositions=products.SourceDispositions(sdk=("sdk/**",)))
+    checks = [row for row in derived.entities if row.payload["fact_type"] == "model_check"]
+    assert len(checks) == 1
+    assert checks[0].payload["subject_identity"] == ids["src/net.cpp@1"]
+    assert checks[0].payload["result"] == {
+        "path": "src/net.cpp", "file_sha256": "1" * 64, "start_line": 4, "end_line": 4,
+        "interactions": ["auth_verify"], "proves": ["shared_key"], "flow_ids": ["flow-1", "flow-2"],
+        "entry_point_ids": ["entry-1"], "boundary_ids": ["network"], "enclosing_symbols": ["open_channel"],
+        "evidence_refs": ["src/net.cpp:4"], "component_ids": ["component:net"],
+        "component_basis": "security_tagging", "authority": "routing_context"}
+    assert derived.counts["excluded_non_first_party_model_checks"] == 1
+    assert any(gap.startswith("model_check_unresolved: 1 ") for gap in derived.gaps)
+
+
 def test_every_file_of_a_boundary_finds_it_and_the_record_shown_stays_short(tmp_path):
     files = [f"src/net/part{i:03}.c" for i in range(300)]
     entry_file = "src/net/zz_listener.c"
