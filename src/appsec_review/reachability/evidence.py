@@ -18,6 +18,7 @@ import re
 import sqlite3
 from typing import Any
 
+from .prebuilt import CALLED_BY_LIBRARY
 from .store import _RAW as RAW, BINARY, BINARY_DIRECT, BY_SITE, CODES, Builder, FromBinaries, Gap, clean_path, packed, short_name
 from .tables import KEY_VERSION
 
@@ -28,6 +29,7 @@ BASES, BASIS_CHARS = 1000, 500      # per file and per text: they stay in memory
 
 _HEADER = frozenset(("schema", "build", "key_version", "database_sha256", "tool", "tool_version", "binary", "binary_sha256",
                      "symbols_sha256"))
+_MORE = frozenset(("shared_libraries",))        # a header can be without them
 _CALL = frozenset(("kind", "caller", "path", "line", "complete", "certainty", "basis"))
 _FIELDS = {"target_set": frozenset(("kind", "set", "targets")),
            "no_other_callers": frozenset(("kind", "function", "references", "inlined_at", "without_key", "image_gaps", "basis")),
@@ -51,6 +53,7 @@ _COUNT = "INSERT INTO unnamed VALUES(?,?,?,?) ON CONFLICT DO UPDATE SET number=n
 _POINTER, _VIRTUAL = CODES["pointer_call"], frozenset((CODES["virtual_call_single"], CODES["virtual_call"], BY_SITE))
 _CLOSABLE = ("pointer", "virtual")   # a thread start hands its target on, and a template isn't in the binary
 _NOT_LISTED, _OTHER_CALL = "source_call_not_listed", "other_calls_on_the_line"
+_OF_LIBRARY = 2
 _PENDING = 1 << 24                  # bytes that wait for the next write
 _CHUNK = 1 << 18
 _STAGE = """
@@ -493,6 +496,10 @@ class Evidence:
     def _lift(self, store: sqlite3.Connection, ids: array[int], vias: array[int], doubted: bytearray) -> tuple[int, dict[str, int], int]:
         """Lift the gap of each function whose callers are all known, in every binary of the build."""
         gap = _callers_not_recorded(store, len(ids))
+        # A shared library has its own copies of what its headers define, and its own calls of them.
+        listed = {_file_name(header["binary"]) for header, _ in self.sources}
+        unlisted = any("shared_libraries" not in header or not listed.issuperset(map(_file_name, header["shared_libraries"]))
+                       for header, _ in self.sources)
         kept: Counter[str] = Counter()
         lifted = without = 0
         for staged, found in groupby(self._stage.execute(
@@ -511,7 +518,8 @@ class Evidence:
                     self._disagreements[disagreement] += 1
                 reason = ("binaries_not_listed" if not self.binaries else
                           "binary_without_row" if self._all != {row[1] for row in rows} else
-                          disagreement or ("unknown_caller" if rows[0][7] else ""))
+                          disagreement or ("unknown_caller" if rows[0][7] else
+                                           "shared_libraries_not_listed" if unlisted and gap[function] == _OF_LIBRARY else ""))
             if not gap[function]:
                 without += 1
             elif reason:
@@ -588,8 +596,11 @@ def _header(path: Path, expected: dict[str, str]) -> dict[str, Any]:
         for name, value in expected.items():
             if header.get(name) != value:
                 raise ValueError(f"{name} is {header.get(name)!r} and must be {value!r}")
-        if header.keys() != _HEADER:
-            raise ValueError(f"a header needs exactly these fields: {', '.join(sorted(_HEADER))}")
+        if header.keys() - _MORE != _HEADER:
+            raise ValueError(f"a header needs exactly these fields: {', '.join(sorted(_HEADER))}, and can have {', '.join(sorted(_MORE))}")
+        libraries = header.get("shared_libraries")
+        if "shared_libraries" in header and not (type(libraries) is list and all(type(name) is str and _file_name(name) for name in libraries)):
+            raise ValueError("shared_libraries must be a list of file names")
         _sha(header["binary_sha256"], "binary_sha256")
         if header["symbols_sha256"] is not None:
             _sha(header["symbols_sha256"], "symbols_sha256")
@@ -599,6 +610,10 @@ def _header(path: Path, expected: dict[str, str]) -> dict[str, Any]:
         raise ValueError(f"{path}, line 1: {exc}") from exc
     found: dict[str, Any] = header
     return found
+
+
+def _file_name(path: str) -> str:
+    return path.replace("\\", "/").rpartition("/")[2].strip().casefold()
 
 
 def _sha(value: Any, what: str) -> str:
@@ -624,7 +639,7 @@ def _final(content: bytes, ids: array[int]) -> bytes:
 
 
 def _callers_not_recorded(store: sqlite3.Connection, count: int) -> bytearray:
-    """The functions that such a gap is about: by itself, by name or by file."""
+    """The functions that such a gap is about: by itself, by name or by file. ``_OF_LIBRARY`` if one says that a library may call it."""
     found = bytearray(count)
     for function, file, name in store.execute("SELECT DISTINCT function,file,name FROM gaps WHERE kind='callers_not_recorded'"):
         if name:
@@ -635,6 +650,8 @@ def _callers_not_recorded(store: sqlite3.Connection, count: int) -> bytearray:
         elif file:
             for number, in store.execute("SELECT id FROM functions WHERE file=?", (file,)):
                 found[number] = 1
+    for function, in store.execute("SELECT function FROM gaps WHERE kind='callers_not_recorded' AND detail=?", (CALLED_BY_LIBRARY,)):
+        found[function] = _OF_LIBRARY
     return found
 
 

@@ -15,6 +15,7 @@ from .declared import plain_name, special_member
 from .outside import COMPILED, LINKED, MANAGED, PROBE
 
 Row = Mapping[str, str]
+CALLED_BY_LIBRARY = "its body is in a header of a library that the database doesn't have the code of, and that code may call it"
 _NAMED, CALLED = 1, 2               # what the program does with a function that it has no body of
 # Only these need code of exactly this function. What else a call can run is not known here.
 USES = {**dict.fromkeys(("direct", "constructor", "destructor", "thread_start", "virtual_single"), CALLED), "address_taken": _NAMED,

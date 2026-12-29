@@ -348,23 +348,32 @@ def test_a_start_of_the_program_needs_no_library_to_call_it_and_a_reachable_inst
 
 def test_only_complete_evidence_about_a_function_rules_out_that_its_library_calls_it(tmp_path):
     """The binary has all of ``flush`` and ``grow<int>``. It may have copies of ``hash`` that it doesn't tell."""
-    case = library_case(tmp_path, declaration(OPEN, f"{LIB}/conn.h"), calls=[call(MAIN, OPEN)])
+    def states(folder, **header):
+        case = library_case(folder, declaration(OPEN, f"{LIB}/conn.h"), calls=[call(MAIN, OPEN)])
 
-    def evidence():
-        keys, sha, path = {row[9]: row[0] for row in case.rows("functions")}, "1" * 64, tmp_path / "evidence.jsonl"
-        rows = [{"schema": SCHEMA, "build": "b", "key_version": "k2", "database_sha256": "d" * 64, "tool": "reader", "tool_version": "1",
-                 "binary": "bin/a", "binary_sha256": sha, "symbols_sha256": None},
-                *({"kind": "no_other_callers", "function": keys[name], "references": [], "inlined_at": copies, "without_key": 0,
-                   "image_gaps": 0, "basis": "every reference"}
-                  for name, copies in (("net::Conn::flush()", []), ("net::grow<int>(int)", []), ("net::hash(int)", None))),
-                {"kind": "end", "rows": 3}]
-        path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
-        return {"evidence": [path], "binaries": [sha]}
+        def evidence():
+            keys, sha, path = {row[9]: row[0] for row in case.rows("functions")}, "1" * 64, folder / "evidence.jsonl"
+            rows = [{"schema": SCHEMA, "build": "b", "key_version": "k2", "database_sha256": "d" * 64, "tool": "reader", "tool_version": "1",
+                     "binary": "bin/a", "binary_sha256": sha, "symbols_sha256": None, **header},
+                    *({"kind": "no_other_callers", "function": keys[name], "references": [], "inlined_at": copies, "without_key": 0,
+                       "image_gaps": 0, "basis": "every reference"}
+                      for name, copies in (("net::Conn::flush()", []), ("net::grow<int>(int)", []), ("net::hash(int)", None))),
+                    {"kind": "end", "rows": 3}]
+            path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+            return {"evidence": [path], "binaries": [sha]}
+
+        found = case.states(*PLACES[:3], evidence=evidence)
+        with Program(folder / "store") as program:
+            return found, program.meta["evidence"]["gaps_kept"]
 
     # The library can still have an instance of ``grow`` that the program doesn't have.
-    assert case.states(*PLACES[:3], evidence=evidence) == {
+    assert states(tmp_path / "all", shared_libraries=["lib/A"]) == ({
         PLACES[0]: ("not_reachable",), PLACES[1]: ("unknown", "caller_not_named_in_binary", "callers_not_recorded"),
-        PLACES[2]: LIBRARY_GAP}
+        PLACES[2]: LIBRARY_GAP}, {"inlined_copies_unknown": 1})
+    # A shared library without evidence can have calls and copies of its own.
+    for number, header in enumerate(({}, {"shared_libraries": ["net.dll"]}, {"shared_libraries": ["a", "net.dll"]})):
+        found, kept = states(tmp_path / str(number), **header)
+        assert found[PLACES[0]] == LIBRARY_GAP and kept == {"shared_libraries_not_listed": 2, "inlined_copies_unknown": 1}
 
 
 def test_an_ordinary_declaration_on_the_line_of_a_body_does_not_change_the_answer(tmp_path):

@@ -511,6 +511,7 @@ REFUSED = {
     "schema": ({"schema": "appsec-review/program-evidence/2"}, (), "schema is"), "build": ({"build": "other"}, (), "build is"),
     "older keys": ({"key_version": "k1"}, (), "key_version is 'k1'"), "database": ({"database_sha256": "e" * 64}, (), "database_sha256"),
     "hash": ({"symbols_sha256": "E" * 64}, (), "symbols_sha256 must be"), "header field": ({"note": 1}, (), "exactly these fields"),
+    "libraries": ({"shared_libraries": "a.dll"}, (), "shared_libraries must"), "a library": ({"shared_libraries": ["bin/"]}, (), "shared_libraries must"),
     "unlisted binary": ({"binary_sha256": THREE}, (), "doesn't list"),
     "kind": ({}, ({"kind": "guess"},), "line 2: unknown kind"), "row field": ({}, (not_in_binary("idle") | {"note": 1},), "exactly these"),
     "no field": ({}, ({"kind": "call_targets", "caller": "x"},), "exactly these"), "no list": ({}, (call_targets("idle", []) | {

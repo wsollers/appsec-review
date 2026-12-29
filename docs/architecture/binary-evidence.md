@@ -101,6 +101,12 @@ linker map:
 - `no_other_callers` with empty `references`, and `not_in_binary`
 - an empty, complete `call_targets` for each open call in the function, if there is no inlined copy of it either
 
+A shared library that the build only links has its own copies of the inline functions in its headers, and its own calls of them.
+So the gap of such a function lifts only if each header lists all `shared_libraries` that its binary loads, and each of them
+is a binary with evidence of its own. Only the file names are compared. A library that the program loads by itself, for
+example with `dlopen`, has to be in the list too. System libraries are normally not binaries of the build, so this rarely
+lifts such a gap. The converter doesn't write the field yet.
+
 "No body was found" is no proof: names may differ, or symbols may be missing. Those functions are only counted, as
 `functions_without_a_body_here`.
 

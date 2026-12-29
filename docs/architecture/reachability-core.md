@@ -589,7 +589,7 @@ Every field is required, and no other field is allowed.
 
 | Row | Meaning |
 |---|---|
-| header, the first line | `build` as given to `load`; `key_version` and `database_sha256` as in the export's manifest; `binary_sha256` and `symbols_sha256` in lower case, `symbols_sha256` may be `null` |
+| header, the first line | `build` as given to `load`; `key_version` and `database_sha256` as in the export's manifest; `binary_sha256` and `symbols_sha256` in lower case, `symbols_sha256` may be `null`. `shared_libraries` may be left out: the names of all shared libraries that the binary loads |
 | `target_set` | a list that several `call_targets` rows share. It must come before them. `set` is a text or a whole number. |
 | `call_targets` | the functions that calls through a pointer or virtual calls at this caller, `path` and `line` may run: `targets`, or `target_set` with the name of a set |
 | `no_other_callers` | `references`: every function in the binary that calls this function or takes its address. `without_key`: how many references belong to no function with a key, such as one in a table or a vtable. `image_gaps`: how many parts of the binary couldn't be read. `inlined_at`: the functions that hold a copy of its code, `null` if that isn't known |
@@ -662,6 +662,7 @@ It counts the rest and goes on with less:
 | `inlined_copies_differ` | a `not_in_binary` row of the same file has other functions in `inlined_at`. This is a disagreement. |
 | `source_call_not_referenced` | the export has a function that calls this one or takes its address, and no binary has it in `references` or `inlined_at`. A `call_targets` row doesn't make up for that. This is a disagreement. Code that the optimizer removed looks the same, so the gap stays then too. |
 | `target_without_reference` | a `call_targets` row lists the function as a target, but nothing refers to it. This is a disagreement. |
+| `shared_libraries_not_listed` | only for a function in a header of a library: a header has no `shared_libraries`, or one of them has no evidence. The library has its own copies of such a function, and its own calls. |
 | `unknown_caller` | a `call_targets` row lists the function as a target, and its caller isn't in the export |
 
 #### Callers without a name

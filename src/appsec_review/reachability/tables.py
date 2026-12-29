@@ -35,7 +35,7 @@ from .outside import (
     pragma_exports,
     read_compile_list,
 )
-from .prebuilt import USES, Prebuilt, find
+from .prebuilt import CALLED_BY_LIBRARY, USES, Prebuilt, find
 from .store import Progress, short_name
 
 SCHEMA = "appsec-review/program-export/1"
@@ -775,8 +775,7 @@ def _gaps(tables: _Tables, root: Path, reviewed: Iterable[str], lists: dict[str,
         prebuilt = _prebuilt(tables, files, same)
         inline = sorted(set(prebuilt.functions) - tables.program_roots)
         for key in (*inline, *_more_instances(tables, prebuilt.templates)):
-            gap("callers_not_recorded", "", "its body is in a header of a library that the database doesn't have the code of, and that "
-                "code may call it", function=key)
+            gap("callers_not_recorded", "", CALLED_BY_LIBRARY, function=key)
         for key, (path, line) in sorted(named.items()):
             gap("callers_not_recorded", path, "named where a compile error can have cost code", function=key, line=line)
         for key, (path, line) in unnamed:
