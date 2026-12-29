@@ -516,10 +516,10 @@ def test_verifier_leads_three_state_progression_and_html_controls(tmp_path: Path
 
 
 @pytest.mark.parametrize(("second", "apart", "status", "stance"), [
-    ("confirmed", 10, STATUS_REAL_ISSUE, "confirmed"), ("supported", 10, STATUS_REAL_ISSUE, "confirmed"),
+    ("confirmed", 0, STATUS_REAL_ISSUE, "confirmed"), ("supported", 0, STATUS_REAL_ISSUE, "confirmed"),
     ("confirmed", 500, STATUS_UNDETERMINED, "verifiers confirm different faults"),
-    ("contradicted", 10, STATUS_UNDETERMINED, "verifiers: confirmed / contradicted"),
-    (None, 10, STATUS_UNDETERMINED, "verifiers: confirmed / no answer")])
+    ("contradicted", 0, STATUS_UNDETERMINED, "verifiers: confirmed / contradicted"),
+    (None, 0, STATUS_UNDETERMINED, "verifiers: confirmed / no answer")])
 def test_a_lead_is_real_only_when_both_verifiers_say_so(
     tmp_path: Path, second: str | None, apart: int, status: str, stance: str) -> None:
     claim_id, entity = "claim-" + "1" * 64, "asr:symbol:one"
@@ -534,8 +534,11 @@ def test_a_lead_is_real_only_when_both_verifiers_say_so(
             "blind": disposition is not None, "position": index, "rationale": f"reason {index}",
             "reason": None if disposition else "refused", "disposition": disposition}})
         if disposition is not None:
-            relations += [{**_rel_json(claim_id, entity, predicate, kind, apart * index + number + 1),
-                           "producing_cell_id": cell} for number, predicate in enumerate(predicates)]
+            for number, predicate in enumerate(predicates):
+                line = 40 + 10 * number + apart * index
+                relations.append({**_rel_json(claim_id, f"asr:source_span:{line}", predicate, kind, 10 * index + number + 1),
+                                  "entity_kind": "source_span", "producing_cell_id": cell,
+                                  "locator": f"src/auth.cpp:{line}-{line + 1}#b1-2@{'f' * 64}"})
     item = {"proposition": {"proposition_id": "prop-1"}, "granted_entities": [entity], "relations": relations,
             "claim": {"affected_entities": [entity], "claim_id": claim_id, "duplicate_of": None, "lane": "hunt",
                       "origin_cell_ids": [], "package_id": "independent_club:prop-1", "preconditions": [],

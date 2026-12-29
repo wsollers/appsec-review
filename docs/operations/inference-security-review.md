@@ -312,9 +312,10 @@ verifier is not told about the finder's reasoning or another verifier, and no pr
 The same fault means that the citations for the place (`affected_construct`) and for the mechanism (source to sink, guard,
 configuration) meet, at least one of them at the same or neighbouring lines. One verifier's place may be the other's
 mechanism. The same function counts as the same place; the mechanism must then be the very lines both cite, so two
-different faults in one function are no agreement. `same_fault` records how they met. A judge cannot change the result. If a verifier's model
-refuses a request, a model of `refusal_fallback_models` may answer for it only when its model and its model family
-differ from the other verifiers' and from the models that may stand in for them; the record names the model that answered (`answered_by`, `stand_in`).
+different faults in one function are no agreement. `same_fault` records how they met. A judge cannot change the
+result. If a verifier's model refuses a request, a model of `refusal_fallback_models` may answer for it only when its
+model and its model family differ from the other verifiers' and from the models that may stand in for them; the record
+names the model that answered (`answered_by`, `stand_in`).
 
 A claim that a dependency's version rules out afterwards is recorded as `confirmed_then_ruled_out`. Every claim's
 adjudication holds `verifier_panel` with the finders' models, each verifier's model, result, reason and citations. The
