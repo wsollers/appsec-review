@@ -10,12 +10,13 @@ import pytest
 from appsec_review.interchange import GapCode
 from appsec_review.threat_model.assemble import Assembly
 from appsec_review.threat_model.contract import (
-    Basis, ElementKind, EvidenceRef, Fact, Interaction, Threat, UnknownKind, canonical, cite,
+    Basis, ElementKind, EvidenceRef, Fact, FactKind, HoldersIncomplete, Interaction, Threat, UnknownKind, canonical, cite,
 )
+from appsec_review.threat_model.codec import asset_from_plain, threats_from_plain
 from appsec_review.threat_model.documents import build_documents
 from appsec_review.threat_model.threats import enumerate_threats
 from appsec_review.threat_model.validate import resolve_citations, validate_documents
-from tests.test_threat_model_assembly import LIMITS, built, pid, process, reference, site
+from tests.test_threat_model_assembly import LIMITS, built, hint_fact, pid, process, reference, site
 from tests.test_threat_model_documents import documents, origin, plains
 from tests.threat_model_support import record
 
@@ -83,6 +84,21 @@ def test_partially_resolving_record_keeps_only_resolving_references() -> None:
     assert after.unknowns == assembly.unknowns
 
 
+def test_a_removed_asset_leaves_the_order_and_count_of_the_others() -> None:
+    hints = [hint_fact(FactKind.ASSET_HINT, name, path="server/net.c", asset_kind="credential_secret",
+                       sensitivity=sensitivity) for name, sensitivity in
+             (("a", "internal"), ("b", "restricted_secret"), ("c", "confidential"))]
+    assembly, threats = _model(process("server"), site(Interaction.NETWORK_RECEIVE, "server/net.c", 40), *hints)
+    names = {item.id: item.name for item in assembly.assets}
+    after, kept, gaps = resolve_citations(assembly, threats, _failing(hints[1]))
+
+    (before,) = [item for item in threats if item.template_id == "receive-resource-exhaustion"]
+    (now,) = [item for item in kept if item.id == before.id]
+    assert ([names[item] for item in before.asset_ids], before.relevant_asset_count) == (["b", "c", "a"], 3)
+    assert ([names[item] for item in now.asset_ids], now.relevant_asset_count) == (["c", "a"], 2)
+    _validated(after, kept, gaps)
+
+
 def test_removal_cascades_to_flows_boundaries_entry_points_and_threats() -> None:
     server, other = process("server", roots=("server/",)), process("other", unit="unit-b", roots=("other/",))
     assembly, threats = _model(server, other, site(Interaction.NETWORK_RECEIVE, "server/net.c", 40),
@@ -142,6 +158,31 @@ def _published() -> list[dict[str, Any]]:
 
 def test_valid_documents_pass() -> None:
     validate_documents(*_published())
+
+
+def test_assets_from_before_the_mark_of_incomplete_holders_are_still_read() -> None:
+    dfd, threat_model, *others = _published()
+    assert threat_model["assets"] and all("holders_incomplete" in asset for asset in threat_model["assets"])
+    marked = {**threat_model["assets"][0], "held_by": threat_model["assets"][0]["held_by"] or [dfd["elements"][0]["id"]],
+              "holders_incomplete": "project_file_list_open"}
+    assert asset_from_plain(marked).holders_incomplete is HoldersIncomplete.PROJECT_FILE_LIST_OPEN
+    with pytest.raises(ValueError, match="only an asset with holders"):
+        asset_from_plain({**marked, "held_by": []})
+    for asset in threat_model["assets"]:
+        del asset["holders_incomplete"]
+    validate_documents(dfd, threat_model, *others)
+    assert all(asset_from_plain(asset).holders_incomplete is None for asset in threat_model["assets"])
+
+
+def test_documents_from_before_the_priority_factors_are_still_read() -> None:
+    dfd, threat_model, *others = _published()
+    assert threat_model["threats"] and all(
+        {"priority_factors", "relevant_asset_count"} <= threat.keys() for threat in threat_model["threats"])
+    for threat in threat_model["threats"]:
+        del threat["priority_factors"], threat["relevant_asset_count"]
+    validate_documents(dfd, threat_model, *others)
+    for threat in threats_from_plain(threat_model["threats"]):
+        assert threat.priority_factors == () and threat.relevant_asset_count == 0
 
 
 def test_dangling_flow_endpoint_is_rejected() -> None:

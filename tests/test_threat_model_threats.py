@@ -4,12 +4,14 @@ from __future__ import annotations
 import json
 from dataclasses import replace
 
+import pytest
+
 from appsec_review.interchange import GapCode
-from appsec_review.threat_model.assemble import Assembly
+from appsec_review.threat_model.assemble import BUILD_STATE_SCOPE, Assembly
 from appsec_review.threat_model.contract import (
     Asset, AssetKind, AssetSensitivity, Basis, ControlAssessmentState, ElementKind, Fact, FactKind, Interaction, Limits,
-    Mitigation, MitigationState, Origin,
-    ThreatPriority, ThreatState, canonical, cite, element_id,
+    Mitigation, MitigationState, Origin, PriorityFactorKind,
+    Threat, ThreatPriority, ThreatState, canonical, cite, element_id, shown_assets,
 )
 from appsec_review.threat_model.documents import build_documents, plain
 from appsec_review.threat_model.pieces import assign_pieces, link_piece_threats
@@ -146,8 +148,294 @@ def test_a_program_with_very_many_assets_does_not_repeat_them_all_in_each_threat
     threats, _ = enumerate_threats(replace(assembly, assets=(*crowd, key)), reference(), LIMITS)
 
     listed = [threat for threat in threats if program in threat.element_ids]
-    assert listed and all(len(threat.asset_ids) == 100 and key.id in threat.asset_ids for threat in listed)
-    assert all("lists 100 of the 151 assets held there" in str(threat.impact_summary) for threat in listed)
+    assert listed and all(len(threat.asset_ids) == 151 and threat.asset_ids[0] == key.id for threat in listed)
+
+    # Only when the lists together do not fit are they cut, from the end, and the threat says so.
+    small, _ = enumerate_threats(replace(assembly, assets=(*crowd, key)), reference(), Limits(max_core_bundle_kb=64))
+    assert [threat.id for threat in small] == [threat.id for threat in threats]
+    for whole, cut in zip(threats, small):
+        assert cut.asset_ids == whole.asset_ids[:100] and cut.priority is whole.priority
+        assert (len(whole.asset_ids) > 100) == ("lists the first 100" in str(cut.impact_summary))
+
+
+def test_a_threat_names_the_assets_of_its_own_files_first_and_counts_them() -> None:
+    assembly = _assembly()
+    (program, *_) = [e.id for e in assembly.elements if e.kind is ElementKind.PROCESS]
+    flow = next(item for item in assembly.flows if item.interaction is Interaction.NETWORK_RECEIVE)
+
+    def asset(name: str, path: str, sensitivity: AssetSensitivity) -> Asset:
+        found = cite(record("job_evidence_collection", "static_tool_observations", "tool_observation", f"ent:{name}",
+                            at=span(path, 1)), Basis.OBSERVED_SYNTAX, "declarations.fixture")
+        return Asset(element_id("asset", {"n": name}), name, (program,), Basis.OBSERVED_SYNTAX, (found,),
+                     AssetKind.CREDENTIAL_SECRET, sensitivity)
+    near = [asset("near internal", "server/net.c", AssetSensitivity.INTERNAL),
+            asset("near secret", "server/net.c", AssetSensitivity.CONFIDENTIAL)]
+    far = [asset(f"far {number}", "server/far.c", AssetSensitivity.CONFIDENTIAL) for number in range(12)]
+    threats, _ = enumerate_threats(replace(assembly, assets=(*far, *near)), reference(), LIMITS)
+
+    names = {item.id: item.name for item in (*near, *far)}
+    threat = next(item for item in threats if item.flow_ids == (flow.id,) and item.template_id not in _SECRET_TEMPLATES)
+    assert [names[item] for item in threat.asset_ids[:2]] == ["near secret", "near internal"]
+    assert len(threat.asset_ids) == 14 and threat.relevant_asset_count == 2
+    assert "Of the 14 assets held there, 2 are tied to" in str(threat.impact_summary)
+    shown = shown_assets(plain(threat))
+    assert shown[:2] == list(threat.asset_ids[:2]) and shown[-1] == "4 more of 14"
+
+
+def _factors(threat: Threat) -> dict[PriorityFactorKind, tuple[int, str]]:
+    return {item.factor: (item.points, item.reason) for item in threat.priority_factors}
+
+
+def _captured(fact: Fact, scope: str) -> Fact:
+    return replace(fact, attributes={**fact.attributes, "codeql_scope_ids": (scope,)})
+
+
+def _ranked(*facts: Fact) -> dict[tuple[str, str], Threat]:
+    """The threats by the name of their program and their template."""
+    assembly = built(*facts)
+    names = {item.id: item.name for item in assembly.elements if item.kind is ElementKind.PROCESS}
+    return {(names[element], f"{threat.template_id}:{len(threat.flow_ids)}"): threat
+            for threat in enumerate_threats(assembly, reference(), LIMITS)[0] for element in threat.element_ids
+            if element in names}
+
+
+def _score(threat: Threat) -> int:
+    return sum(item.points for item in threat.priority_factors)
+
+
+def test_code_that_receives_from_another_machine_ranks_above_local_code() -> None:
+    facts = (_captured(process("server", unit="u-s", paths=("server/net.c",), roots=("server/",)), "scope-s"),
+             _captured(process("local", unit="u-l", paths=("local/main.c",), roots=("local/",)), "scope-l"),
+             site(Interaction.NETWORK_RECEIVE, "server/net.c", 4), site(Interaction.ARGUMENT_READ, "local/main.c", 5),
+             # Third-party code is a trust boundary too, but nobody sends anything through it.
+             site(Interaction.CODE_LOAD, "local/main.c", 6))
+    ranked = _ranked(*facts)
+    origin = PriorityFactorKind.INPUT_ORIGIN
+    remote = [item for (name, key), item in ranked.items() if name == "server" and key.endswith(":1")]
+    local = [item for (name, key), item in ranked.items() if name == "local"]
+    assert remote and local
+    assert {_factors(item)[origin][0] for item in remote} == {5} and {_factors(item)[origin][0] for item in local} == {1}
+    assert all("local input only" in _factors(item)[origin][1] for item in local)
+    shared = {key for name, key in ranked if name == "server"} & {key for name, key in ranked if name == "local"}
+    assert shared and all(_score(ranked["server", key]) > _score(ranked["local", key]) for key in shared)
+
+
+_NEAR = ("server/listener.cpp", "server/authenticate.cpp", "server/session.cpp")
+_SPLITTING = (*_NEAR, "server/receiver.cpp", "server/generator.cpp", "server/checksum.cpp")
+
+
+def _program_ranks(paths: tuple[str, ...], *sites: Fact) -> dict[str, dict[tuple[str, str], Threat]]:
+    """The threats of one captured program by the kind of flow (or the part) and the template."""
+    assembly = built(_captured(process("server", unit="u-s", paths=paths, roots=()), "scope-s"), *sites)
+    parts = {item.id: item.name for item in assembly.elements if item.kind is ElementKind.PROCESS}
+    flows = {item.id: item.interaction.value for item in assembly.flows}
+    ranked: dict[str, dict[tuple[str, str], Threat]] = {"parts": {}, "flows": {}}
+    for threat in enumerate_threats(assembly, reference(), LIMITS)[0]:
+        if threat.flow_ids:
+            ranked["flows"][flows[threat.flow_ids[0]], str(threat.template_id)] = threat
+        elif threat.element_ids[0] in parts:
+            ranked["parts"][parts[threat.element_ids[0]], str(threat.template_id)] = threat
+    return ranked
+
+
+def test_showing_a_program_in_parts_does_not_make_what_it_receives_local() -> None:
+    kind = PriorityFactorKind.INPUT_ORIGIN
+    sites = (site(Interaction.NETWORK_RECEIVE, "server/listener.cpp", 4),
+             site(Interaction.PROCESS_SPAWN, "server/authenticate.cpp", 5))
+    whole, split = _program_ranks(_NEAR, *sites), _program_ranks(_SPLITTING, *sites)
+    assert len({name for name, _ in whole["parts"]}) == 1 and len({name for name, _ in split["parts"]}) == 2
+
+    # A flow ranks the same however the model shows its program.
+    assert whole["flows"].keys() == split["flows"].keys()
+    for key, threat in split["flows"].items():
+        assert threat.priority is whole["flows"][key].priority, key
+        assert _factors(threat)[kind][0] == (5 if key[0] == "network_receive" else 2)
+
+    # The part that receives the input stays above the part that shares a process with it.
+    (ingress,) = {name for name, _ in split["parts"] if "Network Ingress" in name}
+    (other,) = {name for name, _ in split["parts"]} - {ingress}
+    points = {name: {_factors(item)[kind] for (part, _), item in split["parts"].items() if part == name}
+              for name in (ingress, other)}
+    assert points[ingress] == {(4, "receives input from another machine or another user")}
+    ((shared, reason),) = points[other]
+    assert shared == 3 and reason.startswith(f"{ingress}, another part of the same program, receives input")
+
+
+def test_a_program_in_parts_without_remote_input_stays_local() -> None:
+    kind = PriorityFactorKind.INPUT_ORIGIN
+    split = _program_ranks(_SPLITTING, site(Interaction.ARGUMENT_READ, "server/listener.cpp", 4),
+                           site(Interaction.PROCESS_SPAWN, "server/authenticate.cpp", 5))
+    assert len({name for name, _ in split["parts"]}) == 2
+    found = {_factors(item)[kind] for group in split.values() for item in group.values()}
+    assert found == {(1, "takes local input only")}
+
+
+def test_an_unknown_sender_of_one_part_is_unknown_for_the_others_too() -> None:
+    kind = PriorityFactorKind.INPUT_ORIGIN
+    split = _program_ranks(_SPLITTING, site(Interaction.ARGUMENT_READ, "server/listener.cpp", 4,
+                                            source_class="remote (possible)"),
+                           site(Interaction.PROCESS_SPAWN, "server/authenticate.cpp", 5))
+    reasons = {_factors(item)[kind] for (name, _), item in split["parts"].items() if "Network Ingress" not in name}
+    ((points, reason),) = reasons
+    assert points == 2 and reason.startswith("unknown: for ") and "another part of the same program" in reason
+
+
+def test_two_programs_of_the_same_name_do_not_share_what_one_of_them_receives() -> None:
+    def program(unit: str, folder: str) -> Fact:
+        return process("server", unit=unit, paths=tuple(path.replace("server/", folder) for path in _SPLITTING), roots=())
+    assembly = built(program("u-a", "a/"), program("u-b", "b/"),
+                     site(Interaction.NETWORK_RECEIVE, "a/listener.cpp", 4),
+                     site(Interaction.PROCESS_SPAWN, "a/authenticate.cpp", 5),
+                     site(Interaction.ARGUMENT_READ, "b/listener.cpp", 4),
+                     site(Interaction.PROCESS_SPAWN, "b/authenticate.cpp", 5))
+    files = {item.id: item.attributes["source_modules"][0][:2] for item in assembly.elements
+             if item.kind is ElementKind.PROCESS}
+    points = {(files[element], _factors(threat)[PriorityFactorKind.INPUT_ORIGIN][0])
+              for threat in enumerate_threats(assembly, reference(), LIMITS)[0] for element in threat.element_ids
+              if element in files}
+    assert {value for folder, value in points if folder == "b/"} == {1}
+    assert {value for folder, value in points if folder == "a/"} == {5, 4, 3, 2}
+
+
+def test_a_sender_that_is_only_possibly_remote_is_unknown_not_local() -> None:
+    def origin(source_class: str | None) -> tuple[int, str]:
+        (threat, *_) = [item for (_, key), item in _ranked(
+            process("tool"), site(Interaction.ARGUMENT_READ, "tool/main.c", 5, source_class=source_class),
+        ).items() if key.endswith(":1")]
+        return _factors(threat)[PriorityFactorKind.INPUT_ORIGIN]
+    assert origin("remote")[0] == 5
+    assert origin("remote (possible)")[0] == 2 and origin("remote (possible)")[1].startswith("unknown")
+    assert origin(None)[0] == 1
+
+
+_SERVER = _captured(process("server", unit="u-s", paths=("server/net.c",), roots=()), "scope-s")
+_SERVER_SITE = site(Interaction.NETWORK_RECEIVE, "server/net.c", 4, unit="u-s")
+
+
+def _tool(interaction: Interaction, **attributes: object) -> dict[tuple[str, str], Threat]:
+    """The threats of a program that is only declared, next to a server whose build was captured."""
+    fact = process("tool", unit="u-t", built=False, paths=("tool/main.c",), roots=())
+    ranked = _ranked(_SERVER, replace(fact, attributes={**fact.attributes, **attributes}), _SERVER_SITE,
+                     site(interaction, "tool/main.c", 4, unit="u-t"))
+    return {key: item for key, item in ranked.items() if key[0] == "tool"}
+
+
+def test_code_its_own_captured_build_leaves_out_ranks_lower_but_is_still_listed() -> None:
+    kind = PriorityFactorKind.REVIEWED_BUILDS
+    outside = _tool(Interaction.ARGUMENT_READ, codeql_scope_ids=("scope-t",), capture_match="absent")
+    inside, tests = _tool(Interaction.ARGUMENT_READ, codeql_scope_ids=("scope-t",)), _tool(
+        Interaction.ARGUMENT_READ, test_only=True)
+    assert outside.keys() == inside.keys() == tests.keys() != set()
+    for key, item in outside.items():
+        assert _factors(item)[kind] == (-3, "not in the reviewed builds")
+        assert _factors(tests[key])[kind] == (-3, "test code") and _factors(inside[key])[kind][0] == 0
+        assert _score(item) == _score(inside[key]) - 3 == _score(tests[key])
+
+
+@pytest.mark.parametrize("interaction, attributes, reason", [
+    (Interaction.NETWORK_RECEIVE, {}, "no build of its own build unit was captured"),
+    (Interaction.ARGUMENT_READ, {}, "no build of its own build unit was captured"),
+    (Interaction.NETWORK_RECEIVE, {"codeql_scope_ids": ("scope-t",), "capture_match": "absent"}, "takes remote input"),
+    (Interaction.NETWORK_CONNECT, {"codeql_scope_ids": ("scope-t",), "capture_match": "absent"},
+     "contacts another machine"),
+    (Interaction.ARGUMENT_READ, {"codeql_scope_ids": ("scope-t",), "capture_match": "other_language"}, "its language"),
+    (Interaction.ARGUMENT_READ, {"codeql_scope_ids": ("scope-t",), "capture_match": "unconfirmed"}, "do not settle"),
+], ids=["remote", "local", "absent-remote", "absent-outbound", "language", "unconfirmed"])
+def test_a_program_no_build_is_known_to_leave_out_is_unknown_and_loses_nothing(
+        interaction: Interaction, attributes: dict[str, object], reason: str) -> None:
+    kind = PriorityFactorKind.REVIEWED_BUILDS
+    found, inside = _tool(interaction, **attributes), _tool(interaction, codeql_scope_ids=("scope-t",))
+    assert found.keys() == inside.keys() != set()
+    for key, item in found.items():
+        points, why = _factors(item)[kind]
+        assert points == 0 and why.startswith("unknown: ") and reason in why
+        assert _score(item) == _score(inside[key])
+
+
+def test_a_test_program_that_contacts_another_machine_still_ranks_lower() -> None:
+    found = _tool(Interaction.NETWORK_CONNECT, codeql_scope_ids=("scope-t",), capture_match="absent", test_only=True)
+    assert {_factors(item)[PriorityFactorKind.REVIEWED_BUILDS] for item in found.values()} == {(-3, "test code")}
+
+
+def _in_component(fact: Fact, component: str | None) -> Fact:
+    return replace(fact, attributes={**fact.attributes, "component_id": component})
+
+
+def _origins(ranked: dict[tuple[str, str], Threat], folder: str) -> set[tuple[int, str]]:
+    return {_factors(item)[PriorityFactorKind.INPUT_ORIGIN] for (name, _), item in ranked.items()
+            if name.startswith(f"{folder} (")}
+
+
+@pytest.mark.parametrize("component", ["shop", None])
+def test_a_folder_beside_one_that_receives_remote_input_is_unknown_not_local(component: str | None) -> None:
+    def service(folder: str) -> dict[tuple[str, str], Threat]:
+        return _ranked(*(_in_component(item, component) for item in (
+            site(Interaction.HTTP_REQUEST_HANDLE, "api/views.py", 3, unit=None),
+            site(Interaction.DATASTORE_QUERY, f"{folder}/orders.py", 5, unit=None),
+            site(Interaction.DESERIALIZE, f"{folder}/orders.py", 9, unit=None))))
+    split, together = service("models"), service("api")
+    assert {points for points, _ in _origins(split, "models")} == {2}
+    said = "in the same component and language" if component else "in the same language (no component is recorded for"
+    assert all(why.startswith("unknown: no build says which program") and "api (" in why and said in why
+               for _, why in _origins(split, "models"))
+    flows = {(key, item.priority) for ranked in (together,) for (_, key), item in ranked.items() if item.flow_ids}
+    apart = {(key, item.priority) for (_, key), item in split.items() if item.flow_ids}
+    assert apart == flows != set()
+
+
+def test_a_local_script_of_another_component_language_or_build_does_not_rise() -> None:
+    view = _in_component(site(Interaction.HTTP_REQUEST_HANDLE, "api/views.py", 3, unit=None), "shop")
+    def script(path: str, component: str) -> Fact:
+        return _in_component(site(Interaction.PROCESS_SPAWN, path, 5, unit=None), component)
+    seen = {(1, "only local input is seen in this code; no build says which program it belongs to")}
+    assert _origins(_ranked(view, script("tools/pack.py", "tooling")), "tools") == seen
+    assert _origins(_ranked(view, script("tools/pack.ps1", "shop")), "tools") == seen
+    # A program with a build unit is known to be another one.
+    built_api = _captured(process("api", unit="u-a", paths=("api/views.py",), roots=()), "scope-a")
+    assert _origins(_ranked(built_api, view, script("tools/pack.py", "shop")), "tools") == seen
+
+
+def test_a_program_whose_project_list_is_open_is_unknown_not_local() -> None:
+    kind = PriorityFactorKind.INPUT_ORIGIN
+    closed, open_ = _tool(Interaction.PROCESS_SPAWN), _tool(Interaction.PROCESS_SPAWN, project_list_open=True)
+    assert closed.keys() == open_.keys() != set()
+    assert {_factors(item)[kind] for item in closed.values()} == {(1, "takes local input only")}
+    for item in open_.values():
+        points, why = _factors(item)[kind]
+        assert points == 2 and why.startswith("unknown: ") and "could be followed" in why
+    received = _tool(Interaction.NETWORK_RECEIVE, project_list_open=True)
+    assert 5 in {_factors(item)[kind][0] for item in received.values()}, "what is seen still counts"
+
+
+def test_programs_with_an_unknown_build_state_are_a_named_gap() -> None:
+    def gaps(*facts: Fact) -> list[str]:
+        return [item["reason"] for item in built(*facts).gaps if item["scope_id"] == BUILD_STATE_SCOPE]
+    tool = process("tool", unit="u-t", built=False, paths=("tool/main.c",), roots=())
+    (reason,) = gaps(_SERVER, tool)
+    assert reason.startswith("for 1 of 2 programs") and "1: no build of its own build unit was captured" in reason
+    assert gaps(_SERVER) == [] == gaps(tool), "without any captured build there is nothing to compare with"
+
+
+def test_an_unrelated_native_build_does_not_lower_the_folders_of_a_script_service() -> None:
+    sites = (site(Interaction.HTTP_REQUEST_HANDLE, "api/views.py", 3, unit=None),
+             site(Interaction.DATASTORE_QUERY, "models/orders.py", 5, unit=None),
+             site(Interaction.DESERIALIZE, "models/orders.py", 9, unit=None))
+    alone, beside = _ranked(*sites), _ranked(_SERVER, *sites)
+    kind = PriorityFactorKind.REVIEWED_BUILDS
+    assert alone and any("models" in name for name, _ in alone)
+    for key, item in alone.items():
+        assert beside[key].priority is item.priority
+        assert _factors(beside[key])[kind] == (0, "unknown: no build unit is recorded for it")
+
+
+def test_each_threat_records_the_factors_that_set_its_priority() -> None:
+    threats, _ = enumerate_threats(_with_key(_assembly(), "server/net.c"), reference(), LIMITS)
+    for threat in threats:
+        score = _score(threat)
+        assert threat.priority is (
+            ThreatPriority.PRIORITY_1_IMMEDIATE if score >= 6 else ThreatPriority.PRIORITY_2_ELEVATED if score >= 4
+            else ThreatPriority.PRIORITY_3_STANDARD if score >= 2 else ThreatPriority.PRIORITY_4_BACKGROUND)
+        assert {PriorityFactorKind.INPUT_ORIGIN, PriorityFactorKind.REVIEWED_BUILDS} <= _factors(threat).keys()
 
 
 def _with_key(assembly: Assembly, path: str) -> Assembly:
@@ -161,10 +449,10 @@ def _with_key(assembly: Assembly, path: str) -> Assembly:
 
 
 def _raised_by(assembly: Assembly, path: str) -> set[str]:
-    """Templates of the threats whose priority changes when the program holds a key at ``path``."""
-    before = {t.id: t.priority for t in enumerate_threats(replace(assembly, assets=()), reference(), LIMITS)[0]}
+    """Templates of the threats that rank higher when the program holds a key at ``path``."""
+    before = {t.id: _score(t) for t in enumerate_threats(replace(assembly, assets=()), reference(), LIMITS)[0]}
     after = enumerate_threats(_with_key(assembly, path), reference(), LIMITS)[0]
-    return {str(threat.template_id) for threat in after if threat.priority is not before[threat.id]}
+    return {str(threat.template_id) for threat in after if _score(threat) > before[threat.id]}
 
 
 def test_a_secret_raises_only_threats_about_secrets_and_threats_in_its_own_file() -> None:
@@ -195,7 +483,11 @@ def test_threats_on_a_secret_read_stay_at_the_top() -> None:
     threats, _ = enumerate_threats(assembly, reference(), LIMITS)
 
     top = {threat.id for threat in threats if threat.priority is ThreatPriority.PRIORITY_1_IMMEDIATE}
-    assert top == {threat.id for threat in threats if reads & set(threat.flow_ids)} != set()
+    on_reads = {threat.id for threat in threats if reads & set(threat.flow_ids)}
+    assert on_reads and on_reads <= top
+    # The rest of the top is about the received input, or about the store the secret is read from.
+    others = [_factors(threat) for threat in threats if threat.id in top - on_reads]
+    assert all(found[PriorityFactorKind.INPUT_ORIGIN][0] >= 4 or PriorityFactorKind.ASSET in found for found in others)
 
 
 def test_the_templates_about_secrets_are_in_the_catalog() -> None:

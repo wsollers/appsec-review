@@ -300,6 +300,7 @@ def render_otm(
                     "sensitivity": sensitivity,
                     "basis": basis,
                     "held_by": holders,
+                    **({"holders_incomplete": why} if (why := _text(asset.get("holders_incomplete"))) else {}),
                 },
             }
         )

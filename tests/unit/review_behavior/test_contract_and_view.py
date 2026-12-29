@@ -83,6 +83,8 @@ def test_older_frozen_settings_get_bounded_defaults_without_mutation():
     before = deepcopy(value)
     parsed = parse_inference_review_settings(value)
     assert parsed.packages.max_operation_records == 2000 and value == before
+    assert (parsed.packages.max_behavior_artifact_bytes == PackageSettings().max_behavior_artifact_bytes
+            == 32 * 1024 * 1024), "the checked-in limit, so that no real model is dropped"
 
 
 def test_operation_view_shows_real_anchor_and_marks_scope_limit():

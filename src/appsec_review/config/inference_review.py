@@ -208,7 +208,7 @@ class PackageAssemblySettings:
     max_view_source_lines: int
     max_view_type_declarations: int
     max_operation_records: CountLimit = 2000
-    max_behavior_artifact_bytes: CountLimit = 8 * 1024 * 1024
+    max_behavior_artifact_bytes: CountLimit = 32 * 1024 * 1024
     # Lane A leads of one defect site share a package (review.packages.cluster_leads); 0 keeps one lead per package.
     lead_cluster_lines: int = 8
     max_leads_per_package: int = 16
@@ -1000,7 +1000,7 @@ def parse_inference_review_settings(value: Mapping[str, Any]) -> InferenceSecuri
                                         f"{field}.max_view_type_declarations", 0, 32),
         max_operation_records=parse_count_limit(packages_value.get("max_operation_records", 2000),
                                    f"{field}.max_operation_records", 1, 100_000),
-        max_behavior_artifact_bytes=parse_count_limit(packages_value.get("max_behavior_artifact_bytes", 8 * 1024 * 1024),
+        max_behavior_artifact_bytes=parse_count_limit(packages_value.get("max_behavior_artifact_bytes", 32 * 1024 * 1024),
                                          f"{field}.max_behavior_artifact_bytes", 1, 64 * 1024 * 1024),
         lead_cluster_lines=_int(packages_value.get("lead_cluster_lines", 8), f"{field}.lead_cluster_lines", 0, 500),
         max_leads_per_package=_int(packages_value.get("max_leads_per_package", 16),

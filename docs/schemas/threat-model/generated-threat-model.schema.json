@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://appsec-review.local/schemas/threat-model/generated-threat-model.schema.json",
   "title": "Generated threat model",
-  "$comment": "Closed schema of a document job_threat_model_generation publishes (design: docs/architecture/dfd-and-threat-model-generation.md, section 6). The record shapes are the dataclasses of src/appsec_review/threat_model/contract.py; tests/test_threat_model_schemas.py fails when they drift. Arrays are sorted by id in the canonical bytes, which a schema cannot express. Every asset, actor, entry point and threat cites at least one evidence reference.",
+  "$comment": "Closed schema of a document job_threat_model_generation publishes (design: docs/architecture/dfd-and-threat-model-generation.md, section 6). The record shapes are the dataclasses of src/appsec_review/threat_model/contract.py; tests/test_threat_model_schemas.py fails when they drift. Arrays are sorted by id in the canonical bytes, which a schema cannot express; only the asset_ids of a threat are in order of relevance. Every asset, actor, entry point and threat cites at least one evidence reference.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -171,6 +171,23 @@
         "priority_2_elevated",
         "priority_3_standard",
         "priority_4_background"
+      ]
+    },
+    "HoldersIncomplete": {
+      "description": "contract.HoldersIncomplete (closed vocabulary).",
+      "enum": [
+        "build_records_unsettled",
+        "project_file_list_open"
+      ]
+    },
+    "PriorityFactorKind": {
+      "description": "contract.PriorityFactorKind (closed vocabulary).",
+      "enum": [
+        "input_origin",
+        "asset",
+        "interaction",
+        "mitigation",
+        "reviewed_builds"
       ]
     },
     "PieceKind": {
@@ -629,6 +646,10 @@
           },
           "minItems": 1,
           "uniqueItems": true
+        },
+        "holders_incomplete": {
+          "description": "Why further elements may hold the asset; null or absent when nothing shows that.",
+          "oneOf": [{"$ref": "#/$defs/HoldersIncomplete"}, {"type": "null"}]
         }
       }
     },
@@ -964,6 +985,17 @@
       "then": {"properties": {"established": {"type": "null"}, "evidence_refs": {"maxItems": 0}}},
       "else": {"properties": {"established": {"$ref": "#/$defs/text"}, "evidence_refs": {"minItems": 1}}}
     },
+    "PriorityFactor": {
+      "description": "contract.PriorityFactor: one reason for a threat's priority. The points of all factors add up to its score.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["factor", "points", "reason"],
+      "properties": {
+        "factor": {"$ref": "#/$defs/PriorityFactorKind"},
+        "points": {"type": "integer"},
+        "reason": {"$ref": "#/$defs/text"}
+      }
+    },
     "Threat": {
       "description": "contract.Threat: a candidate threat names its template.",
       "type": "object",
@@ -1119,6 +1151,15 @@
         "control_assessments": {
           "type": "array",
           "items": {"$ref": "#/$defs/ControlAssessment"}
+        },
+        "priority_factors": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/PriorityFactor"}
+        },
+        "relevant_asset_count": {
+          "description": "How many of the first asset_ids belong to the threat's own flow, store or files. asset_ids is ordered by relevance, not by id.",
+          "type": "integer",
+          "minimum": 0
         }
       },
       "if": {

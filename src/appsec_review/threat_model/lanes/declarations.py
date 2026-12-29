@@ -2,7 +2,8 @@
 
 Extracts deterministic, evidence-backed ``Fact`` records across declared upstream evidence without
 reading the target tree or opening shards directly:
-- ``job_target_catalog``: ``declaration_symbols``, ``target_documents``
+- ``job_target_catalog``: ``declaration_symbols``, ``target_documents``; ``components`` and
+  ``catalog_documents`` only to find the files of a component (the structure lane accounts for both)
 - ``job_dependency_intelligence``: ``dependency_context``, ``native_spdx``
 - ``job_security_tagging``: ``tag_assignments``
 - ``job_ci_configuration_analysis``: ``ci_observations``, ``ci_findings``
@@ -23,6 +24,8 @@ from typing import Any, Callable, Iterable, Mapping, Sequence
 
 from appsec_review.generic_key_hits import GENERIC_KEY_RULE, ORDINARY_CODE_REASON, KeyHit, key_hit
 from appsec_review.interchange import GapCode, producer_gap
+from appsec_review.jobs.project_sources import could_name
+from appsec_review.retrieval.model import EntityKind
 from appsec_review.tag_subjects import subject_components
 from appsec_review.threat_model import view as views
 from appsec_review.threat_model.contract import (
@@ -53,9 +56,12 @@ from appsec_review.threat_model.contract import (
     merge_evidence,
     strongest,
 )
+from appsec_review.threat_model.languages import module_stem, runtime_family
 from appsec_review.threat_model.reference import Reference
 from appsec_review.threat_model.view import EvidenceView, LineRange
 
+COMPONENTS_INPUT = ("job_target_catalog", "components")
+PROJECTS_INPUT = ("job_target_catalog", "catalog_documents")
 SYMBOLS_INPUT = ("job_target_catalog", "declaration_symbols")
 DOCUMENTS_INPUT = ("job_target_catalog", "target_documents")
 DEPENDENCY_INPUT = ("job_dependency_intelligence", "dependency_context")
@@ -72,6 +78,10 @@ OWASP_GAPS_INPUT = ("job_owasp_control_assessment", "owasp_control_gaps")
 
 _LOCATOR = re.compile(r"([^:]+):(\d+)-(\d+)(?=[#@])")  # ``SourceSpan.locator``
 DECLARATION_BOUND = "declarations.max_declaration_records"
+COMPONENT_ASSET = "owasp_component_asset"
+# What the projects whose file lists are read can compile.
+_PROJECT_FAMILIES = frozenset({"native", "dotnet"})
+COMPILED_SUFFIXES = (".c", ".cc", ".cpp", ".cxx", ".c++")
 OWASP_FAMILIES = ("control-result", "finding-package", "component-classification")
 
 _DATASTORE_PACKAGES: tuple[tuple[tuple[str, ...], str], ...] = (
@@ -556,6 +566,67 @@ def _with_places(view: EvidenceView, facts: list[Fact], places: _AssetPlaces) ->
             more["uncited_paths"] = tuple(sorted(files - cited))
         if more:
             found_facts[number] = replace(facts[number], attributes={**facts[number].attributes, **more})
+    return found_facts
+
+
+def _with_component_sources(view: EvidenceView, facts: list[Fact], batch: int) -> list[Fact]:
+    """The facts, each asset of a component with the files to compile that only its project file names.
+
+    Headers and files that several projects name say nothing: code of other components has them too. A
+    project that names a file has it, whatever the entries of another project that could not be followed
+    may mean. Such an entry only leaves open whether that other project has the file too: ``open_paths``
+    holds the files of an asset, placed by a component or not, where it does. A source file that no project
+    names, such as a header, is among them when a further project has an entry that could name it: one besides
+    those that name the other half of its module or, without any, besides that of the asset's component.
+    """
+    wanted = {number: str(fact.attributes["component_id"]) for number, fact in enumerate(facts)
+              if fact.kind is FactKind.ASSET_HINT and isinstance(fact.native_identity, (list, tuple))
+              and fact.native_identity[0] == COMPONENT_ASSET}
+    declared = getattr(view, "_inputs", None)
+    if not any(fact.kind is FactKind.ASSET_HINT for fact in facts) or any(
+            declared is not None and source not in declared
+            or view.input_status(*source).state not in {InputState.READ, InputState.PARTIAL}
+            for source in (COMPONENTS_INPUT, PROJECTS_INPUT)):
+        return facts
+    project_of = {str(record.payload.get("component_id")): record.payload.get("manifest")
+                  for records in view.entity_batches(*COMPONENTS_INPUT, EntityKind.COMPONENT.value, batch=batch)
+                  for record in records}
+    projects_of: dict[str, set[str | None]] = {}
+    open_names: dict[str | None, set[str]] = {}
+    for project in view.build_projects():
+        open_names.setdefault(project.path, set()).update(project.open_names)
+        for path in project.sources:
+            projects_of.setdefault(path, set()).add(project.path)
+    own: dict[str, list[str]] = {}
+    for path, projects in projects_of.items():
+        if len(projects) == 1 and path.lower().endswith(COMPILED_SUFFIXES) and (project := next(iter(projects))):
+            own.setdefault(project, []).append(path)
+    found_facts = list(facts)
+    files: dict[int, set[str]] = {}
+    for number, fact in enumerate(facts):
+        if fact.kind is not FactKind.ASSET_HINT:
+            continue
+        sources = own.get(project_of.get(wanted.get(number, "")) or "", ())
+        if sources:
+            found_facts[number] = replace(fact, attributes={**fact.attributes, "component_sources": tuple(sorted(sources))})
+        seen = {fact.attributes.get("path"), *fact.attributes.get("uncited_paths", ()),
+                *(ref.locator.split(":", 1)[0] for ref in fact.evidence if ref.kind == "index_entity" and ref.locator)}
+        files[number] = {*sources, *(path for path in seen if path in projects_of
+                                     or runtime_family(path) in _PROJECT_FAMILIES)}
+    halves: dict[str, set[str | None]] = {}
+    for path, projects in projects_of.items():
+        halves.setdefault(module_stem(path), set()).update(projects)
+    every = frozenset().union(*files.values())
+    could_have: dict[str, set[str | None]] = {}
+    for project, names in open_names.items():
+        for path in could_name(names, every) if names else ():
+            could_have.setdefault(path, set()).add(project)
+    for number, paths in files.items():
+        component = {project_of.get(str(facts[number].attributes.get("component_id")))} - {None}
+        if doubtful := {path for path in paths if could_have.get(path, set())
+                        - (projects_of.get(path) or halves.get(module_stem(path)) or component)}:
+            found_facts[number] = replace(found_facts[number], attributes={
+                **found_facts[number].attributes, "open_paths": tuple(sorted(doubtful))})
     return found_facts
 
 
@@ -1368,7 +1439,7 @@ def _extract_owasp_records(family: str, records: Sequence[EvidenceRecord], out: 
             sensitivity = _map_sensitivity(_text(payload.get("sensitivity")), asset_kind)
             out.append(_PendingFact(
                 kind=FactKind.ASSET_HINT,
-                native_identity=["owasp_component_asset", comp_key, asset_kind],
+                native_identity=[COMPONENT_ASSET, comp_key, asset_kind],
                 name=f"Component asset ({comp_key})",
                 basis=Basis.DECLARED,
                 reference=ref,
@@ -1737,4 +1808,5 @@ def extract_declarations(
                                         dropped=len(facts) - limits.max_declaration_records))
         facts = facts[:limits.max_declaration_records]
     facts.sort(key=lambda fact: (fact.kind.value, canonical_sha256(fact.native_identity)))
-    return LaneResult(tuple(_with_places(view, facts, places)), tuple(gaps), tuple(ledger))
+    facts = _with_component_sources(view, _with_places(view, facts, places), limits.max_query_rows)
+    return LaneResult(tuple(facts), tuple(gaps), tuple(ledger))

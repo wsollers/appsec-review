@@ -291,7 +291,7 @@ class PackageSettings:
     max_view_bytes: int = 72 * 1024
     rank_weights: RankWeights = DEFAULT_RANK_WEIGHTS   # lane B rank weights (``settings.ranking``)
     max_operation_records: CountLimit = 2000
-    max_behavior_artifact_bytes: CountLimit = 8 * 1024 * 1024
+    max_behavior_artifact_bytes: CountLimit = 32 * 1024 * 1024
     max_leads_per_package: int = DEFAULT_MAX_LEADS_PER_PACKAGE
     max_operations_per_hunt_package: int = DEFAULT_MAX_OPERATIONS_PER_HUNT_PACKAGE
 

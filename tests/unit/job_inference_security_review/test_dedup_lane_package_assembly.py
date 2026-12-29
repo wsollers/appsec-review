@@ -341,7 +341,11 @@ def test_sequential_lane_package_assembly_calls_assemble_and_publish_once(
     # Assembly gaps must be recorded once per gap across both lanes (no 2x duplication, no dropped gap).
     combined_gaps = list(lead_out["gaps"]) + list(hunt_out["gaps"])
     assert len(combined_gaps) == len(set(combined_gaps))
-    expected_gap_messages = {f"{g.producer}:{g.scope}: {g.state}" for g in ref_assembly.gaps}
+    expected_gap_messages = {
+        f"{g.producer}:{g.scope}: {g.state}"
+        + (f": {g.reason}" if (g.producer, g.scope) == ("behavior_model", "run") else "")
+        for g in ref_assembly.gaps
+    }
     if lead_doc["cwe_reference"].get("gap"):
         expected_gap_messages.add(
             f"cwe_reference: {lead_doc['cwe_reference']['gap']}; claim CWEs validate against the "

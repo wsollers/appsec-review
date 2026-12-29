@@ -1030,9 +1030,11 @@ T-146 adds exact-site operation units alongside retained whole-file fallback uni
 most once to an operation or fallback. New manifests retain source identities even below the hunt cutoff; reviewing
 one operation does not count as whole-file coverage. `packages.max_operation_records = "all"` takes every record;
 records beyond an integer are counted in a gap. Optional generated DFD/threat-model context is read through the
-admitted input contract (`packages.max_behavior_artifact_bytes`, `"all"` or an integer beyond which a document is left
-out with a gap) and joined by original graph identity. Its boundary/flow questions remain routing context, not
-predicate evidence or new tool authority.
+admitted input contract, bounded by `packages.max_behavior_artifact_bytes`, and joined by original graph identity. The
+limit is `"all"`, or an integer for the total size of `result.json`, `dfd.json`, `threat-model.json` and
+`evidence.json`. Above an integer no package gets generated-model context: the package manifest and the hunt lane's
+package result then list the gap `behavior_model:run: truncated` with the measured size and the limit. Its
+boundary/flow questions remain routing context, not predicate evidence or new tool authority.
 
 Lane B ranks review units by the sum of their known signal points (see the design section "Lane B:
 open discovery"). All of them are hunted in that order unless `lanes.hunt_max_units` is an integer. Every weight is
