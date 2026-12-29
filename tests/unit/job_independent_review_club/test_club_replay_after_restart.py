@@ -79,6 +79,4 @@ def test_a_restarted_club_uses_the_paid_answers(tmp_path, monkeypatch, teams):
         return asked
 
     first, second = attempt(1), attempt(2)
-    # Which areas are free when a lead chooses depends on timing, so with several teams a choice may be asked again.
-    choices = {"select_and_frame_area"} if teams > 1 else set()
-    assert first["embedded_blue_challenge"] and not set(second) - choices
+    assert first["embedded_blue_challenge"] and not second

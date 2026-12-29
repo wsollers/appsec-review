@@ -129,9 +129,9 @@ If the validation code has changed, the repair request differs and is asked live
   use each other's answers, because the cell that starts first asks for all of them. An attempt without a
   `max_batches` cap and without `only_batches` reuses everything that a limited one of the same run paid for. A run started with `appsec-review` and one started with Dagster don't share
   answers for jobs with units.
-- A restarted `job_independent_review_club` reuses its answers for an area even if another team takes it this time.
-  Which areas are still free, and which team's question has arrived, depends on timing, so the choice of an area or an
-  answer with other questions in it can be asked again, and what follows from it too.
+- A restarted `job_independent_review_club` reuses its answers for an area even if another team takes it this time, and
+  its choices of an area. Which questions of other teams an area answers in one turn still depends on timing, so a
+  turn with other questions in it is asked again, and what follows from it too.
 - `job_project_build` builds again in every attempt, and its repair request holds the end of the build log. A repair
   is reused only if the log is the same to the byte, so a log with times or parallel output is asked again.
 

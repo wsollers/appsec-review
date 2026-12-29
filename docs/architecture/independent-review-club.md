@@ -131,6 +131,13 @@ and coordinates concurrent teams within that single attempt:
 - **Atomic area claims:** transitions `AreaState` (`available` -> `assigned` -> `closed`) in SQLite
   transactions so two teams never double-claim an area (`area_claim_collisions` counts contended
   attempts).
+- **Repeatable requests:** a restarted attempt of the same run must ask the same questions, or its
+  recorded answers can't be reused. Attempt, team, participant, assignment, observation and message
+  ids stay in the database and the outputs; a request gets none of them (`_request_view`), and its
+  own ids come from the run and the content. The board is cut into fixed selection blocks
+  (`_selection_blocks`, up to 8 areas). A lead chooses among the open areas of one block, which no
+  other team can claim from until the choice is made, so what is offered doesn't depend on the
+  number of teams. Questions from other teams always get their own answer turn.
 - **Turn-boundary mailboxes (`InboxKind`):** `team_inbox` (bounded intra-team clarification after
   sealing) and `cross_team_inbox` (bounded `cross_team_questions` targeting another `area_id` at a
   shared boundary, capped by `max_cross_team_questions_per_team`). `ClubManager` validates recipient
