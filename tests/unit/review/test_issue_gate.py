@@ -330,9 +330,10 @@ def test_one_question_that_no_model_answers_goes_on_as_unknown_and_is_asked_agai
 @pytest.mark.parametrize("summary", [
     {"unanswered": {"provider_unavailable": 2}, "stopped": "provider_unavailable"},
     {"unanswered": {"overloaded": 2}, "stopped": "overloaded"},
+    {"unanswered": {"rate_limit": 2}, "stopped": "rate_limit", "answers": {"yes": 500}},
     {"unanswered": {"provider_unavailable": OUTAGE_LEADS}, "answers": {"yes": OUTAGE_LEADS - 1}},
     {"unanswered": {"provider_unavailable": SILENT_QUESTIONS + 1}},
-], ids=["stopped", "overloaded", "most-without-answer", "silent"])
+], ids=["stopped", "overloaded", "rate-limit-without-end", "most-without-answer", "silent"])
 def test_an_outage_stops_the_job_instead_of_sending_everything_on(tmp_path, summary) -> None:
     shared = gate(tmp_path, Judge(summary, summary, summary), pause=lambda _seconds: None)
     with pytest.raises(LeadCheckOutageError, match="no model could be reached") as raised:
@@ -350,7 +351,7 @@ def test_single_silent_questions_in_a_row_are_an_outage_too(tmp_path) -> None:
 
 
 @pytest.mark.parametrize("cause", ["rate_limit", "refused", "invalid_output", "budget"])
-def test_refusals_and_rate_limits_are_no_outage(tmp_path, cause) -> None:
+def test_refusals_and_rate_limits_that_pass_are_no_outage(tmp_path, cause) -> None:
     summary = {"unanswered": {cause: 500}, "stopped": cause if cause == "budget" else None}
     records = gate(tmp_path, Judge(summary)).settle("hunt", "p", [issue("a", "elsewhere")])
     assert records["a"].goes_on and records["a"].reachability.state == "unknown"

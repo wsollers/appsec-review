@@ -35,7 +35,8 @@ The answers to the first question, for a lead that admission leaves out:
   ``unchecked`` with the cause. So is a lead whose source exists but could not be read; the model is not asked about
   it. A failure is never read as a rejection: the lead is admitted with the reason ``first_check_unchecked``. When the
   model is gone, at the start or partway, the model named by ``outage_fallback_model`` answers the remaining leads.
-  Without one, or when that is gone too, the step fails (``LeadCheckOutageError``, ``check_reachable``).
+  Without one, or when that is gone too, the step fails (``LeadCheckOutageError``, ``check_reachable``). A rate limit
+  that never clears counts as gone, one that passes does not.
 
 For a lead that admission takes, only the rating can decide, not the answer to the first question. The setting
 ``check_admitted`` changes that: with ``assessed`` for those taken only for their assessed severity, which comes from a
@@ -77,7 +78,7 @@ from appsec_review.review.lead_families import (
 )
 from appsec_review.review.lead_first_check_sources import Look, SourceBlock, without_repeats
 from appsec_review.review.lead_triage import (
-    BUSY, MAX_CWES, OVERLOADED, RATE_LIMIT, ROLE, RateLimitWatch, TriageGuidance, UNTRUSTED_NOTICE, _batch_record,
+    BUSY, MAX_CWES, RATE_LIMIT, ROLE, RateLimitWatch, TriageGuidance, UNTRUSTED_NOTICE, _batch_record,
     _converse, _limit_delays, _short, _TriageCallAccounting, cache_read, cache_write, cwe_references, estimated_tokens,
     load_triage_guidance, profile_record, run_queue,
 )
@@ -117,7 +118,7 @@ MIN_MAIN_LINES = 8
 GAP_FAILED = "first_check_failed"
 GAP_UNDECIDED = "first_check_undecided"
 GAP_NO_SOURCE = "first_check_no_source"
-# Causes that don't mean the model is gone: it answered, was not asked, or has no room for the moment.
+# Causes that don't mean the model is gone: it answered, was not asked, or has no room for the moment (``unreached``).
 REACHED = frozenset({"invalid_output", "invalid_item", "missing_item", "duplicate_item", "uncited_item",
                      "unbacked_rating", "refused", "model_token_limit", "request_too_large", "source_unreadable",
                      "budget", RATE_LIMIT})
@@ -509,7 +510,7 @@ class _Check:
     def ask(self, entries: Sequence[_Entry], stage: str, *, size: int) -> None:
         """Every entry ends with an answer or a cause. When the model is gone, the next one takes over what is left."""
         self._ask(entries, stage, size)
-        left = [entry for entry in entries if entry.cause is not None and entry.cause not in REACHED]
+        left = [entry for entry in entries if entry.cause is not None and unreached(entry.cause, self.stopped)]
         if self.current + 1 == len(self.profiles) or not _gone(len(left), len(entries), self.stopped):
             return
         self.switch = {"from": self.profile.model, "to": self.profiles[self.current + 1].model, "stage": stage,
@@ -719,9 +720,14 @@ def failure_cause(gap: str | None, attempts: Sequence[Mapping[str, Any]]) -> tup
     return False, None if cause == "invalid_output" else cause
 
 
-def _gone(unreached: int, checked: int, stopped: str | None) -> bool:
+def unreached(cause: str, stopped: str | None) -> bool:
+    """Whether an answer is missing because no model could be reached. A rate limit is that only if it ended the check."""
+    return cause not in REACHED or cause == RATE_LIMIT == stopped
+
+
+def _gone(open_leads: int, checked: int, stopped: str | None) -> bool:
     """Whether the model stopped answering for good, or could not be reached for more than half of the leads."""
-    return unreached > 0 and (stopped in {UNAVAILABLE, OVERLOADED} or 2 * unreached > checked)
+    return open_leads > 0 and (stopped == UNAVAILABLE or stopped in BUSY or 2 * open_leads > checked)
 
 
 def lead_score(lead: Lead, claim: PreVettingScore | None) -> PreVettingScore | None:
@@ -1112,16 +1118,16 @@ def check_reachable(causes: Mapping[str, int], *, checked: int, stopped: str | N
     """Raise when the model, and its replacement if one is set, is gone; ``causes`` counts the leads without an answer.
 
     It is gone when it stopped answering for good at any point of the check, or when more than half of the leads could
-    not be asked, and at least ``OUTAGE_LEADS`` leads are concerned. Rate limits, refusals and single failures are not
-    an outage. The answers given so far are stored, so a restart asks only for the rest.
+    not be asked, and at least ``OUTAGE_LEADS`` leads are concerned. Rate limits that pass, refusals and single failures
+    are not an outage. The answers given so far are stored, so a restart asks only for the rest.
     """
-    unreached = {cause: count for cause, count in sorted(causes.items()) if cause not in REACHED}
-    total = sum(unreached.values())
+    missing = {cause: count for cause, count in sorted(causes.items()) if unreached(cause, stopped)}
+    total = sum(missing.values())
     if total >= OUTAGE_LEADS and _gone(total, checked, stopped):
         names = " and then ".join(f"{profile.provider}/{profile.model}" for profile in profiles)
         raise LeadCheckOutageError(
             f"first check stopped: {names} could not be reached for {total} of {checked} leads "
-            f"({', '.join(f'{cause}: {count}' for cause, count in unreached.items())}). They would all go to the "
+            f"({', '.join(f'{cause}: {count}' for cause, count in missing.items())}). They would all go to the "
             "full review. The answers so far are stored; restart the job when a model answers again.")
 
 

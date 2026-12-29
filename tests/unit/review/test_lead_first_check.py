@@ -441,21 +441,37 @@ def test_the_job_ends_when_the_second_model_is_gone_too(monkeypatch) -> None:
              profile=HYDROGEN, outage_fallback_model=PROFILE.model)
 
 
-@pytest.mark.parametrize("code, cause", [("rate_limit", "rate_limit"), ("content_filter", "refused")])
-def test_rate_limits_and_refusals_never_change_the_model(code, cause, monkeypatch) -> None:
+@pytest.mark.parametrize("answered", [0, 8, 200])
+def test_after_a_rate_limit_without_end_the_second_model_answers_the_open_leads(answered, monkeypatch) -> None:
     monkeypatch.setattr(lead_triage, "_pause", lambda _execution, _seconds: None)
-    limited, models = _failing(lambda: ProviderError("no", retryable=True, code=code), after=8), set()
+    haiku = _Model(lambda *_args: "looks_real")
+
+    outcome = _run([_lead(f"lead-{number:03d}") for number in range(260)],
+                   _two_models(_failing(_limited, after=answered), haiku), profile=HYDROGEN, outage_fallback_model=PROFILE.model)
+
+    assert Counter((row["answered_by"], row["state"]) for row in outcome.document["leads"]) == Counter({
+        ("gemini-4-hydrogen", "does_not_look_real"): answered, ("claude-haiku-5.5", "looks_real"): 260 - answered})
+    assert outcome.document["model_switch"] == {
+        "from": "gemini-4-hydrogen", "to": "claude-haiku-5.5", "stage": "first_look", "leads": 260 - answered,
+        "cause": "rate_limit"}
+    assert outcome.gaps == ()
+
+
+def test_refusals_never_change_the_model(monkeypatch) -> None:
+    monkeypatch.setattr(lead_triage, "_pause", lambda _execution, _seconds: None)
+    refused = _failing(lambda: ProviderError("no", retryable=True, code="content_filter"), after=8)
+    models = set()
 
     def infer(request: Any, *, timeout_seconds: int) -> ModelResult:
         models.add(request.model)           # a refused request goes to the models that follow a refusal, not to Haiku
-        return limited(request, timeout_seconds=timeout_seconds)
+        return refused(request, timeout_seconds=timeout_seconds)
 
     outcome = _run([_lead(f"lead-{number:03d}") for number in range(260)], infer,
                    profile=HYDROGEN, outage_fallback_model=PROFILE.model)
 
     assert PROFILE.model not in models and outcome.document["model_switch"] is None
     assert Counter(row["answered_by"] for row in outcome.document["leads"]) == {"gemini-4-hydrogen": 8, None: 252}
-    assert outcome.document["causes"] == {f"first_check_failed:{cause}": 252}
+    assert outcome.document["causes"] == {"first_check_failed:refused": 252}
 
 
 @pytest.mark.parametrize("unreached, stops", [(49, False), (50, True)])
@@ -511,19 +527,33 @@ def test_rate_limits_refusals_and_scattered_failures_do_not_end_the_job(monkeypa
     assert outcome.document["causes"] == {"first_check_failed:refused": 120, "first_check_failed:timeout": 60}
 
 
-def test_a_rate_limit_without_end_sends_the_open_leads_to_the_review_instead_of_ending_the_job(monkeypatch) -> None:
+def test_a_rate_limit_without_end_ends_the_job_and_a_restart_asks_only_the_open_leads(monkeypatch, tmp_path) -> None:
     monkeypatch.setattr(lead_triage, "_pause", lambda _execution, _seconds: None)
-    good = _Model(lambda *_args: "does_not_look_real")
+    leads, shared = [_lead(f"lead-{number:03d}") for number in range(240)], _shared(tmp_path)
+    settings = {"shared": shared, "profile": HYDROGEN, "outage_fallback_model": PROFILE.model}
+    hydrogen, haiku = (_Model(lambda *_args: "does_not_look_real") for _ in range(2))
 
-    def infer(request: Any, *, timeout_seconds: int) -> ModelResult:
-        if len(good.asked) == 10:
-            raise _limited()
-        return good(request, timeout_seconds=timeout_seconds)
+    with publication_scope_for_owner(shared):
+        with pytest.raises(LeadCheckOutageError, match=r"gemini-4-hydrogen and then copilot-sdk/claude-haiku-5\.5 could not "
+                                                       r"be reached for 60 of 240 leads \(rate_limit: 60\)") as stopped:
+            _run(leads, _two_models(_failing(_limited, after=100), _failing(_limited, after=80)), **settings)
+        outcome = _run(leads, _two_models(hydrogen, haiku), **settings)
 
-    outcome = _run([_lead(f"lead-{number:03d}") for number in range(240)], infer)
+    assert is_fail_closed_exception(stopped.value)
+    assert sum(len(lead_ids) for _stage, lead_ids in hydrogen.asked) == 60 and haiku.asked == []
+    assert outcome.document["counts"]["reused_from_cache"] == 180 and outcome.gaps == ()
 
-    assert Counter(_states(outcome).values()) == {"does_not_look_real": 40, "unchecked": 200}
-    assert outcome.document["causes"] == {"first_check_failed:rate_limit": 200}
+
+@pytest.mark.parametrize("open_leads, stops", [(48, False), (52, True)])
+def test_a_rate_limit_without_end_goes_on_only_with_a_few_open_leads(open_leads: int, stops: bool, monkeypatch) -> None:
+    monkeypatch.setattr(lead_triage, "_pause", lambda _execution, _seconds: None)
+    leads = [_lead(f"lead-{number:03d}") for number in range(200)]
+    infer = _failing(_limited, after=200 - open_leads)
+    if stops:
+        with pytest.raises(LeadCheckOutageError, match=f"for {open_leads} of 200 leads"):
+            _run(leads, infer)
+    else:
+        assert _run(leads, infer).document["causes"] == {"first_check_failed:rate_limit": open_leads}
 
 
 def test_a_provider_that_stays_overloaded_ends_the_job(monkeypatch) -> None:

@@ -240,8 +240,8 @@ then is the lead `unchecked`; it is never recorded as `does_not_look_real`. A ra
 failure of the batch. A failed connection is waited out in the same way while no other request is answered.
 
 The check stops asking when the provider answers nothing any more: after 30 failures in a row, or when a request has
-waited its full time while no other request was answered. The remaining leads then go to `outage_fallback_model`, if
-one is set. Answers already given stay, and the second looks go to that model too. The block `model_switch` records
+waited its full time while no other request was answered. A rate limit that never clears ends the check in the same
+way. The remaining leads then go to `outage_fallback_model`, if one is set. Answers already given stay, and the second looks go to that model too. The block `model_switch` records
 from which model, to which, when and why. The switch also happens when more than half of a stage's leads could not be
 reached without such a stop. A rerun asks the configured model first again and reuses the stored answers of both.
 
@@ -250,9 +250,9 @@ sending them all to the full review, before a review package exists. It doesn't 
 the start or after thousands of answers. The job also fails when 50 or more leads, and more than half of those to
 check, could not be reached without such a stop. A rerun continues from the stored answers and asks only the open ones.
 
-Rate limits, content refusals and single failures never switch the model and never fail the job: their leads are
-`unchecked` and go to the full review. That includes a rate limit that lets nothing through at all, so look at the gap
-`first_check_failed:rate_limit` and its count.
+Rate limits that pass, content refusals and single failures never switch the model and never fail the job: the leads
+that still have no answer are `unchecked` and go to the full review. So do fewer than 50 leads that a lasting outage or
+rate limit left open. The gap `first_check_failed:<cause>` gives their number.
 
 `lead-triage.json` carries the block `first_check` with one row per in-scope lead, the batches and the counts.
 The counts of all states in the table must add up to `in_scope_leads`; otherwise the task fails. Leads without a

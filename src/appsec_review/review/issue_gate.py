@@ -30,8 +30,8 @@ from .issue_stream import (
     REACHABILITY_STATES, IssueGateWriter, IssueRecord, Rating, Reachability, decide, record_reachability_limits,
     start_records,
 )
-from .lead_first_check import OUTAGE_LEADS, REACHED, UNAVAILABLE, LeadCheckOutageError, ReachabilityMissingError
-from .lead_triage import OVERLOADED
+from .lead_first_check import OUTAGE_LEADS, UNAVAILABLE, LeadCheckOutageError, ReachabilityMissingError, unreached
+from .lead_triage import BUSY
 from .reach_outside_evidence import C_FAMILY, NOT_INPUT
 from .without_input import is_secret, types_without_input
 
@@ -304,25 +304,25 @@ class IssueGate:
     def _check_outage(self, summary: Mapping[str, Any], silent: int) -> None:
         """Stop the job when no model answers. Otherwise everything still unknown would go to the full review.
 
-        Rate limits, refusals and single failures are not an outage. The answers so far are stored, so a restart asks
-        only for the rest.
+        Rate limits that pass, refusals and single failures are not an outage. The answers so far are stored, so a
+        restart asks only for the rest.
         """
-        answered, unreached = sum(summary["answers"].values()), _unreached(summary)
+        answered, missing = sum(summary["answers"].values()), _unreached(summary)
         self._silent = self._silent + silent if silent else 0 if answered else self._silent
-        if (unreached and summary["stopped"] in _GONE or self._silent > SILENT_QUESTIONS
-                or unreached >= OUTAGE_LEADS and unreached > answered):
+        if (missing and summary["stopped"] in _GONE or self._silent > SILENT_QUESTIONS
+                or missing >= OUTAGE_LEADS and missing > answered):
             causes = ", ".join(f"{cause}: {count}" for cause, count in summary["unanswered"].items())
             raise LeadCheckOutageError(
-                f"reachability step stopped: no model could be reached for {unreached} questions ({causes}). Everything "
+                f"reachability step stopped: no model could be reached for {missing} questions ({causes}). Everything "
                 "they are about would go to the full review. The answers so far are stored; restart the job when a "
                 "model answers again.")
 
 
-_GONE = frozenset({UNAVAILABLE, OVERLOADED, "model_profile_disabled"})
+_GONE = frozenset({UNAVAILABLE, *BUSY, "model_profile_disabled"})
 
 
 def _unreached(summary: Mapping[str, Any]) -> int:
-    return sum(count for cause, count in summary["unanswered"].items() if cause not in REACHED)
+    return sum(count for cause, count in summary["unanswered"].items() if unreached(cause, summary["stopped"]))
 
 
 def _silent(summary: Mapping[str, Any]) -> int:
