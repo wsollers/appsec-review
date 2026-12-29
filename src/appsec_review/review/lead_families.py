@@ -81,7 +81,8 @@ FAMILY_RULES["source_sast"] = "appsec-review/lead-family/source_sast/4"
 FAMILY_RULES["artifact_scanner"] = "appsec-review/lead-family/artifact_scanner/3"
 # owasp_control/3: a lead that rests only on answers given for another component names that component's lead as the
 # one it duplicates.
-FAMILY_RULES["owasp_control"] = "appsec-review/lead-family/owasp_control/3"
+# owasp_control/4: one lead per failing function, at its own place; the row stays a lead only for failures without one.
+FAMILY_RULES["owasp_control"] = "appsec-review/lead-family/owasp_control/4"
 ADVISORY_FAMILIES = frozenset({"artifact_scanner", "dependency_advisory"})
 MANIFEST_CONSOLIDATION_FAMILIES = frozenset({"config_scanner", "ci_rule"})
 DEPENDENCY_MANIFEST_CONSOLIDATION_FAMILIES = frozenset({"dependency_advisory"})
@@ -1246,9 +1247,12 @@ def collect_leads(scope: AcceptedScope, triage: Mapping[str, LeadTriage] | None 
         result = load_control_assessment(scope.run_root, scope.target_snapshot, result, cache=control_cache)
         status = result.get("control_status")
         assessment_gaps = [*result.get("gaps", ()), *result.get("limitations", ())]
-        if status == "cannot_verify" or result.get("unresolved_evidence") or assessment_gaps:
+        failure = result.get("failure") or {}
+        if not failure and (status == "cannot_verify" or result.get("unresolved_evidence") or assessment_gaps):
             gaps.append(ScopeGap("owasp_control", f"{result.get('control_identity')}:{result.get('component_id')}",
                                  "partial", _format_owasp_collection_gap(assessment_gaps)))
+        if result.get("failures") and not result.get("failures_beyond_fact_bound"):
+            continue  # Each failing function is a finding of its own.
         disputed = status == "cannot_verify" and bool(result.get("dispute"))
         if ((status != "not_satisfied" and not disputed) or result.get("assessment_mode") != "assessment"
                 or result.get("production_eligible") is not True):
@@ -1270,7 +1274,8 @@ def collect_leads(scope: AcceptedScope, triage: Mapping[str, LeadTriage] | None 
                 for item in references))
         build_units = {item["build_unit_id"] for item in references if item.get("build_unit_id")}
         add(Lead(row["identity"], "owasp_control", "owasp-workbench", str(result.get("control_identity") or "unknown"),
-                 native, reported, basis, _message(result), _cwes(result), None, None, False,
+                 native, reported, basis, _message(result), _cwes(result),
+                 failure.get("path"), failure.get("start_line"), bool(failure.get("path")),
                  shard_name, shard_id, shard_sha,
                  duplicate_of=duplicates[0] if duplicates else None, related=tuple(sorted(set(related))),
                  component_hint=str(result["component_id"]) if result.get("component_id") else None,
@@ -1279,7 +1284,8 @@ def collect_leads(scope: AcceptedScope, triage: Mapping[str, LeadTriage] | None 
                  coverage_gaps=_bounded_owasp_lead_gaps(f"lead/{row['identity']}", assessment_gaps)))
 
     for identity, original in _shared_control_leads(
-            lead for lead in leads.values() if lead.family == "owasp_control").items():
+            lead for lead in leads.values() if lead.family == "owasp_control"
+            and "failure" not in (lead.control_assessment or {})).items():
         # A scanner finding at the same place stays the first choice: it does not depend on this assessment.
         if leads[identity].duplicate_of is None:
             leads[identity] = replace(leads[identity],

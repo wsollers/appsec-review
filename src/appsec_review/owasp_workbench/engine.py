@@ -18,8 +18,9 @@ from appsec_review.storage.shared import PublicationThreadPoolExecutor
 from .batching import without_location
 from .build_files import NOT_COMPILED
 from .call_context import CallContext
-from .c_subjects import CRYPTOGRAPHY, LOGIN_CHECK, REMOTE_REQUEST, of_family, only_apart
+from .c_subjects import CRYPTOGRAPHY, INPUT_ENTRY, LOGIN_CHECK, REMOTE_REQUEST, of_family, only_apart
 from .guidance import assign, load_registry
+from .logged_secrets import logs_secret
 from .request_code import called_function
 from .standards import StandardCatalog, control_records, digest
 
@@ -656,12 +657,47 @@ def partition_work(rows: Sequence[Mapping[str, Any]], repository_root, *, max_ba
     }
 
 
+_ACCESS_CONTROL, _LOGGING, _INPUT_HANDLING = "V8", "V16", frozenset({"V1", "V2", "V5"})
+_LOGGING_RANK = 4
+
+
+def _takes_input(subject: Mapping[str, Any]) -> bool:
+    """Whether a function reads outside input itself, or handles a request that another machine sent."""
+    return bool(subject.get("entries")) or not {INPUT_ENTRY, REMOTE_REQUEST}.isdisjoint(subject.get("recognisers") or ())
+
+
+def question_ranks(package: Mapping[str, Any]) -> list[int]:
+    """How early each question of this package is worth its money, 0 first.
+
+    0 is access control where requests arrive. 1 is the question about secrets in logs for a function that passes
+    one to a logging call, wherever it runs. 2 is input handling where requests arrive, 3 is every other question,
+    then logging and error handling: 4 where requests arrive and 5 elsewhere.
+    """
+    control = str(package["control"]["id"])
+    chapter = chapter_of(control)
+    records = {record["evidence_id"]: record for record in package.get("evidence_references") or ()}
+    tags = {parsed[0] for parsed in map(_routing_tag, package.get("routing_context") or ()) if parsed}
+    receives = _receives_requests(tags, package.get("graph_context") or ())
+    ranks = []
+    for item in package["proof_obligations"]:
+        if not item.get("supported"):
+            continue
+        reached = receives or _takes_input((item.get("subject") or {}).get("source_subject") or {})
+        ranks.append(1 if logs_secret(control, item, records)
+                     else (_LOGGING_RANK if reached else _LOGGING_RANK + 1) if chapter == _LOGGING
+                     else 0 if chapter == _ACCESS_CONTROL and reached
+                     else 2 if chapter in _INPUT_HANDLING and reached else 3)
+    return ranks
+
+
 def admit_batches(batches: Sequence[Mapping[str, Any]], packages_by_batch: Mapping[str, Sequence[Mapping[str, Any]]],
                   limit: int) -> set[str]:
-    """The ids of at most ``limit`` batches, spread over the catalogue and the components.
+    """The ids of at most ``limit`` batches: the most valuable questions first, then spread over the catalogue.
 
-    Next comes the batch of the least-sampled chapter, then of the least-sampled component, then the one
-    with the most controls not asked about yet, then the first in the given order.
+    Next comes the batch with the best question (``question_ranks``), one that is not mostly about logging
+    before one that is. Among equals it is the batch of the least-sampled chapter, then of the least-sampled
+    component, then the one with the most controls not asked about yet, then the first in the given order.
+    Only the choice changes: what a batch holds, and so what its requests say, does not depend on this order.
     """
     if limit >= len(batches):
         return {batch["batch_id"] for batch in batches}
@@ -671,18 +707,21 @@ def admit_batches(batches: Sequence[Mapping[str, Any]], packages_by_batch: Mappi
         asked = [package for package in packages if any(
             item.get("supported") for item in package["proof_obligations"])] or packages
         controls = {(package["standard"], str(package["control"]["id"])) for package in asked}
+        ranks = [rank for package in asked for rank in question_ranks(package)]
+        value = (min(ranks, default=_LOGGING_RANK + 1), sum(rank >= _LOGGING_RANK for rank in ranks) * 2 > len(ranks))
         waiting.append((batch["batch_id"], {(standard, re.sub(r"-\d+$", "", chapter_of(control)))
                                             for standard, control in controls},
-                        {package["component"]["component_id"] for package in asked}, controls))
+                        {package["component"]["component_id"] for package in asked}, controls, value))
     chapters: Counter[tuple[str, str]] = Counter()
     components: Counter[str] = Counter()
     seen: set[tuple[str, str]] = set()
     admitted: set[str] = set()
     while len(admitted) < limit:
         position = min(range(len(waiting)), key=lambda index: (
-            min(chapters[item] for item in waiting[index][1]), min(components[item] for item in waiting[index][2]),
+            waiting[index][4], min(chapters[item] for item in waiting[index][1]),
+            min(components[item] for item in waiting[index][2]),
             -len(waiting[index][3] - seen), index))
-        batch_id, of_chapters, of_components, controls = waiting.pop(position)
+        batch_id, of_chapters, of_components, controls, _ = waiting.pop(position)
         chapters.update(of_chapters)
         components.update(of_components)
         seen |= controls
@@ -1188,6 +1227,11 @@ OWASP_GAP_SCHEMA = "appsec-review/owasp-control-gap/1"
 MAX_MECHANISM_CHARS = 1024
 # Only controls that stand for one weakness; no other control is given a CWE.
 CONTROL_CWE_IDS = {"V1.2.4": ("CWE-89",), "V6.2.1": ("CWE-521",), "V8.2.1": ("CWE-862",), "V8.3.1": ("CWE-862",)}
+# The controls whose failure only matters when outside input reaches the code: input handling, memory safety and
+# access to an object that the caller chooses. A fixed key, a check that is turned off, weak cryptography or a
+# secret in a log is a failure wherever it runs. A control that is not listed never waits for that proof.
+NEEDS_OUTSIDE_INPUT = frozenset({
+    "V1.2.4", "V1.2.5", "V1.3.3", "V1.3.10", "V1.4.1", "V1.4.2", "V1.4.3", "V2.2.1", "V5.3.2", "V8.2.2"})
 
 
 def verified_control_gap_candidate(record: Mapping[str, Any]) -> bool:
@@ -1220,6 +1264,27 @@ def failing_obligations(record: Mapping[str, Any]) -> list[Mapping[str, Any]]:
     failed = [item for item in record.get("obligations") or ()
               if isinstance(item, Mapping) and item.get("final_outcome") == "not_satisfied"]
     return [item for item in failed if item.get("disposition") == "independently_assessed"] or failed
+
+
+REACH_SHOWN, REACH_NOT_SHOWN = "shown", "not_shown"
+AGREED_ONLY = ("not confirmed: two models agree on this failure, but no accepted fact shows that outside input reaches "
+               "the failing code")
+
+
+def untrusted_input_reach(record: Mapping[str, Any]) -> str | None:
+    """Whether accepted facts show outside input in a function that makes this row fail.
+
+    Two models that agree have read the same excerpt, so their agreement does not show this. ``None`` means
+    that the control does not need it (``NEEDS_OUTSIDE_INPUT``), or that it cannot be settled here: only C and C++
+    functions carry the facts.
+    """
+    if str(record.get("control_identity") or "").rpartition(":")[2] not in NEEDS_OUTSIDE_INPUT:
+        return None
+    subjects = [((item.get("obligation") or {}).get("subject") or {}).get("source_subject") or {}
+                for item in failing_obligations(record)]
+    if any(_takes_input(subject) for subject in subjects):
+        return REACH_SHOWN
+    return REACH_NOT_SHOWN if subjects and all(subject.get("language") == "c-cpp" for subject in subjects) else None
 
 
 def _failing_references(record: Mapping[str, Any]) -> list[Any]:
@@ -1277,6 +1342,25 @@ def _failing_mechanisms(record: Mapping[str, Any]) -> list[str]:
     return sorted({text.strip()[:MAX_MECHANISM_CHARS] for texts in stated.values() for text in texts})
 
 
+def _gap_failures(record: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """Every failure of a gap with its own reachability: one shown input says nothing about the others.
+
+    A failure that names no function is listed without a place. The list is empty when no failure has one.
+    """
+    from .failures import obligation_id, place_of, reach_of
+
+    found = []
+    failing = failing_obligations(record)
+    if not any(map(place_of, failing)):
+        return []
+    for answer in failing:
+        reach = reach_of(record.get("control_identity"), answer)
+        found.append({"obligation_id": obligation_id(answer), **(place_of(answer) or {}),
+                      **({"untrusted_input": reach} if reach else {}),
+                      "mechanisms": _failing_mechanisms({**record, "obligations": [answer]})})
+    return found
+
+
 def extract_verified_control_gaps(
     run_id: str,
     assessment_mode: str,
@@ -1311,6 +1395,7 @@ def extract_verified_control_gaps(
             if isinstance(obs, Mapping) and not obs.get("dispute"):
                 cwe_ids.update(str(cwe) for cwe in obs.get("cwe_ids") or ())
         row_id = str(row["row_id"])
+        reach = untrusted_input_reach(row)
         gaps.append({
             "gap_id": f"owasp-gap:{row_id[:24]}",
             "row_id": row_id,
@@ -1321,21 +1406,24 @@ def extract_verified_control_gaps(
             "control_status": "not_satisfied",
             "verification_status": str(row["verification_status"]),
             "lead_eligible": bool(row.get("lead_eligible", False)),
+            **({"untrusted_input": reach} if reach else {}),
             "cwe_ids": sorted(cwe_ids),
             "mechanisms": _failing_mechanisms(row),
             "subject_spans": spans,
+            **({"failures": failures} if (failures := _gap_failures(row)) else {}),
         })
+    confirmed = sum(gap.get("untrusted_input") != REACH_NOT_SHOWN for gap in gaps)
     return {
         "schema": OWASP_GAP_SCHEMA,
         "run_id": str(run_id),
         "assessment_mode": str(assessment_mode),
         "controls_assessed": controls_assessed,
-        "verified_gaps_indexed": len(gaps),
+        "verified_gaps_indexed": confirmed,
         "gaps_by_verdict": counts,
         "control_gaps": gaps,
         "coverage_gaps": coverage_gaps,
         "telemetry": {
             "owasp.controls_assessed": controls_assessed,
-            "owasp.verified_gaps_indexed": len(gaps),
+            "owasp.verified_gaps_indexed": confirmed,
         },
     }

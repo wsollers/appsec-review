@@ -72,6 +72,10 @@
           "control_status": { "const": "not_satisfied" },
           "verification_status": { "const": "independently_assessed" },
           "lead_eligible": { "type": "boolean" },
+          "untrusted_input": {
+            "enum": ["shown", "not_shown"],
+            "description": "Whether accepted facts show outside input in a function that makes the control fail. With not_shown the gap rests on the agreement of two models alone and is not confirmed. Absent when the control does not depend on outside input, or when no accepted fact can settle it."
+          },
           "cwe_ids": {
             "type": "array",
             "items": { "type": "string" }
@@ -79,6 +83,30 @@
           "mechanisms": {
             "type": "array",
             "items": { "type": "string" }
+          },
+          "failures": {
+            "type": "array",
+            "description": "The failures of this gap, each with its own reachability. One that names no function has no place (path, lines, function). Absent in older gap lists and when no failure names a function.",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["obligation_id", "mechanisms"],
+              "dependentRequired": {
+                "path": ["start_line", "end_line", "function"],
+                "start_line": ["path"],
+                "end_line": ["path"],
+                "function": ["path"]
+              },
+              "properties": {
+                "obligation_id": { "type": "string", "minLength": 1 },
+                "path": { "type": "string", "minLength": 1 },
+                "start_line": { "type": "integer", "minimum": 1 },
+                "end_line": { "type": "integer", "minimum": 1 },
+                "function": { "type": "string" },
+                "untrusted_input": { "enum": ["shown", "not_shown"] },
+                "mechanisms": { "type": "array", "items": { "type": "string" } }
+              }
+            }
           },
           "subject_spans": {
             "type": "array",
