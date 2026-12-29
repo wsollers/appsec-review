@@ -159,6 +159,11 @@ class Rating:
         return bool(self.floor or self.ceiling)
 
     @property
+    def missing_because(self) -> str | None:
+        """The cause code of an issue without a rating, None for a rated one."""
+        return None if self.rated else self.cause or INVALID
+
+    @property
     def upper(self) -> str | None:
         """The most severe level the issue may have."""
         levels = [level for level in (self.floor, self.ceiling) if level]
@@ -650,18 +655,14 @@ def gate_decisions(attempt_root: Path) -> dict[str, bool]:
     return decisions
 
 
-def claim_causes(attempt_root: Path) -> Counter[str | None]:
-    """Why the claims of both lanes have no rating, with the rated ones under ``None``, read once the lanes are done.
+def claim_causes(attempt_root: Path) -> dict[str, str | None]:
+    """Why each claim of both lanes has no rating, None for a rated one, read once the lanes are done.
 
     A claim counts once for each package that proposed it, as when it was rated. The club may still be writing its rows,
     so they aren't read.
     """
-    causes: dict[tuple[str, str, str], str | None] = {}
-    for record, _line in _written_rows(_rows_root(attempt_root), SAST_LANES):
-        if not record.is_lead:
-            causes[record.lane, record.package_id, record.issue_id] = (
-                None if record.rating.rated else record.rating.cause or INVALID)
-    return Counter(causes.values())
+    return {f"{record.lane}:{record.package_id}:{record.issue_id}": record.rating.missing_because
+            for record, _line in _written_rows(_rows_root(attempt_root), SAST_LANES) if not record.is_lead}
 
 
 # ------------------------------------------------------------------------------------------------

@@ -49,6 +49,7 @@ from appsec_review.review.scoring.factors import ImpactClassExtractor
 from appsec_review.review.scoring.factors import MissingFactor
 from appsec_review.runtime import execution_safety as safety
 from appsec_review.runtime.capacity import model_slots
+from appsec_review.runtime.work_accounting import account
 from appsec_review.storage.shared import SharedArtifacts
 
 JOB = "job_inference_security_review"
@@ -780,6 +781,21 @@ def check_claims_usable(causes: Counter[str | None], settings: Any) -> None:
                  model=f"models.{settings.pre_vetting.model_profile}")
 
 
+def budget_end(stage: str, causes: Mapping[str, str | None]) -> dict[str, Any] | None:
+    """The accounting of ``stage`` if the review's call budget ended before every issue had a score, else None.
+
+    ``causes`` says for each issue why it has no score, None for a scored one. Issues that only a model left without a
+    score don't make a review incomplete: they were asked about, and their share has a limit of its own. They share one
+    reason here, because the gap text names only the three most frequent ones and has to name the budget.
+    """
+    if "budget" not in causes.values():
+        return None
+    never_asked = {key: CAUSES[cause] for key, cause in causes.items() if cause in {"budget", "stopped"}}
+    return account(stage, causes, done=[key for key, cause in causes.items() if cause is None], waiting=never_asked,
+                   failed=dict.fromkeys((key for key, cause in causes.items() if cause and key not in never_asked),
+                                        "no valid score for another reason"))
+
+
 __all__ = ["CONFIRMED", "CVSS", "IssueLocation", "MISSING", "MODEL", "PreVettingScore", "RAISED", "SCORED",
-           "ScoringIssue", "SourceExcerpt", "UNSCORED", "check_claims_usable", "in_scope", "issues_from_package",
-           "score_counts", "score_issues", "settled", "source_excerpts"]
+           "ScoringIssue", "SourceExcerpt", "UNSCORED", "budget_end", "check_claims_usable", "in_scope",
+           "issues_from_package", "score_counts", "score_issues", "settled", "source_excerpts"]

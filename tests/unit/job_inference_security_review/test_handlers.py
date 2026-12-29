@@ -461,6 +461,18 @@ def test_merge_adjudicate_and_score_units_and_tamper_guards(_early_units_templat
     with pytest.raises(IntegrityError, match="lane ledger changed between merge and adjudication"):
         _run_unit(job, job_ctx, "adjudicate.apply_policy", bad_merge)
 
+    # The call budget ended before every claim had a score: the review is incomplete and says why
+    writer = IssueGateWriter(job_ctx.attempt_root, "hunt")
+    for number in range(4):
+        writer.add(gate_record(f"open-{number}", lane="hunt", rating=Rating(cause="budget")))
+    ended = _run_unit(job, job_ctx, "merge.claims", outputs)
+    assert not any("claim_scoring" in gap for gap in outputs["merge.claims"]["gaps"])
+    assert ended["terminal_status"] == "COMPLETED_WITH_GAPS"
+    assert [gap.partition(":")[0] for gap in ended["gaps"] if "the review's call budget is used up (4)" in gap] == [
+        "claim_scoring_unfinished"]
+    merged = json.loads((job_ctx.run_root / ended["artifact"]["path"]).read_text(encoding="utf-8"))
+    assert merged["accounting"]["claim_scoring"]["waiting"] == 4        # what the published result repeats
+
     # Claims of both lanes that no model rated: few in each lane, too many together
     for lane in ("lead", "hunt"):
         writer = IssueGateWriter(job_ctx.attempt_root, lane)

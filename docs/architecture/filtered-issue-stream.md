@@ -93,6 +93,8 @@ score is needed and every issue goes on.
 
 If too many issues of a review have no usable answer,
 [the job stops](../operations/lead-severity-triage.md#when-too-many-answers-cant-be-used) instead of holding them all.
+If the call budget ends before every claim has a score, the review isn't complete: the job ends `COMPLETED_WITH_GAPS`, and
+the gap `claim_scoring_unfinished` (for the club's claims `club_claim_scoring_unfinished`) says how many claims are open.
 
 ### Reachability
 

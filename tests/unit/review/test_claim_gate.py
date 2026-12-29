@@ -24,6 +24,7 @@ from appsec_review.review.issue_stream import IssueGateWriter, Rating, merge_rec
 from appsec_review.review.lead_first_check import LeadCheckOutageError, UnusableAnswersError
 from appsec_review.review.ledger import merge_shards, project
 from appsec_review.review.models import Lane, Role
+from appsec_review.runtime.work_accounting import unfinished_gap
 from tests.config_support import toml_document
 from tests.issue_stream_support import gate_record
 from tests.unit.review.test_issue_gate import Judge, gate
@@ -233,6 +234,30 @@ def test_too_many_claims_of_both_lanes_together_without_a_usable_answer_stop_the
     claim_gate.check_lanes(attempt("one-lane", "lead"), limited, VettingSettings())
     claim_gate.check_lanes(attempt("budget", "lead", "hunt", cause="budget"), limited, VettingSettings())
     claim_gate.check_lanes(tmp_path / "no-claims", limited, VettingSettings())
+
+
+def test_a_budget_that_ends_before_every_claim_has_a_score_is_named(tmp_path) -> None:
+    root = Path(__file__).resolve().parents[3]
+    settings = parse_inference_review_settings(
+        toml_document(root / "appsec-review.toml")["jobs"]["job_inference_security_review"]["settings"])
+    causes = ["budget", "stopped", *["refused"] * 2, *["timeout"] * 2, *["missing_item"] * 2]
+
+    def accounting(name: str, vetting: VettingSettings = VettingSettings()) -> dict[str, Any] | None:
+        return claim_gate.check_lanes(tmp_path / name, settings, vetting)
+
+    for name, left in (("ended", causes), ("lasted", causes[1:])):
+        writers = [IssueGateWriter(tmp_path / name, lane) for lane in ("lead", "hunt")]
+        for number, cause in enumerate([*left, *[None] * 80]):
+            writers[number % 2].add(gate_record(
+                f"claim-{number}", lane=writers[number % 2].lane,
+                rating=Rating(cause=cause) if cause else Rating("high", "high")))
+
+    ended = accounting("ended")
+    assert (ended["total"], ended["done"], ended["failed"], ended["waiting"]) == (88, 80, 6, 2)
+    assert unfinished_gap(ended).startswith("claim_scoring_unfinished: 6 failed and 2 waiting of 88: ")
+    assert "the review's call budget is used up (1)" in unfinished_gap(ended)
+    assert accounting("lasted") is None                         # what the models left open has a limit of its own
+    assert accounting("ended", EVERY_SEVERITY) is None          # no score is needed
 
 
 @pytest.mark.parametrize(("family", "goes_on"), [("secret", True), ("source_sast", False)])

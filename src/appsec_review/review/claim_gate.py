@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -11,7 +12,7 @@ from appsec_review.config.vetting import VettingSettings
 from .capability import TOOL_OBSERVATION_PREFIX
 from .issue_gate import IssueGate, ScoredIssue
 from .issue_stream import NOT_RATED, IssueRecord, Rating, claim_causes
-from .pre_vetting import check_claims_usable, issues_from_package, leads_of_claim, score_issues
+from .pre_vetting import budget_end, check_claims_usable, issues_from_package, leads_of_claim, score_issues
 from .without_input import SECRET_FAMILY
 
 
@@ -45,10 +46,14 @@ def gate_claims(gate: IssueGate, context: Any, work: Any, candidates: Sequence[t
     ) for issue in issues])
 
 
-def check_lanes(attempt_root: Path, settings: Any, vetting: VettingSettings) -> None:
+def check_lanes(attempt_root: Path, settings: Any, vetting: VettingSettings) -> dict[str, Any] | None:
     """Stop when too large a share of the claims of both lanes together has no usable answer.
 
     ``score_issues`` checks the same share, but each lane runs in a process of its own and knows only its own claims.
+    Returns the accounting of their scoring if the review's call budget ended before all of them had a score.
     """
-    if vetting.rates:
-        check_claims_usable(claim_causes(attempt_root), settings)
+    if not vetting.rates:
+        return None
+    causes = claim_causes(attempt_root)
+    check_claims_usable(Counter(causes.values()), settings)
+    return budget_end("claim_scoring", causes)

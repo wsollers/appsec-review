@@ -280,6 +280,11 @@ attempt. The hunt and the lead packages are rated in processes of their own, so 
 claims of both together, before anything else is paid for. The club keeps its own count. The message then says "scoring
 stopped" and names the claims.
 
+A budget that ends before every claim has a score doesn't stop the job, but it leaves the review incomplete. The job then
+ends `COMPLETED_WITH_GAPS` with the gap `claim_scoring_unfinished`, or `club_claim_scoring_unfinished` for the claims of the
+club. The gap gives the number of claims that were never asked about, and `merge.json` lists those of the hunt and the lead
+packages under `accounting.claim_scoring`.
+
 The share is `0.1` in `appsec-review.toml`. With one lead in ten open, the model or the prompt is at fault and not the
 leads, and a review that passes over a tenth of them looks more complete than it is. It is a share and not a number, so
 it means the same for a small and a large target. Stopping costs little, because the answers are stored: a restart asks
