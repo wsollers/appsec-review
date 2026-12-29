@@ -1,4 +1,4 @@
-"""Lane B review-unit rank weights (``review-unit-rank/5``), typed and validated.
+"""Lane B review-unit rank weights (``review-unit-rank/6``), typed and validated.
 
 The weights turn each accepted rank signal into integer points on the 0-1000 signal scale. They are
 semantic configuration (``jobs.job_inference_security_review.settings.ranking``): they change which
@@ -31,6 +31,8 @@ class RankWeights:
     - ``advisory_epss``: points for an EPSS percentile of 1.0; the unit's highest percentile scales it.
     - ``facet_exposure`` / ``facet_trust``: points when a collation facet (T-5008) marks a file of the
       unit ``exposure:client-facing`` / ``trust:user-tainted``; routing weight, never evidence.
+    - ``model_check``: points when the accepted threat model names a line of the unit as an authentication or
+      key-material step, so that this code is hunted early although no scanner reports it.
     """
 
     lps: int = 1000
@@ -47,6 +49,7 @@ class RankWeights:
     advisory_epss: int = 250
     facet_exposure: int = 50
     facet_trust: int = 50
+    model_check: int = 250
 
     def __post_init__(self) -> None:
         for item in fields(self):

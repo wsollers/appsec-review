@@ -72,9 +72,9 @@ a wrong one fatal.
 
 The package keeps its hash-pinned identity and reuse basis. Its model-facing view is organized into
 labelled sections. Ids are shortened here. Every built view is validated against
-[review-package-view.schema.json](../schemas/review-package-view.schema.json) (`package-view/8`).
+[review-package-view.schema.json](../schemas/review-package-view.schema.json) (`package-view/9`).
 The illustrative JSON below retains the original protocol sketch, not the current stored
-package envelope. Current assembly is `review-package/7` with `assemble-review-packages/18`
+package envelope. Current assembly is `review-package/7` with `assemble-review-packages/19`
 (hunt packages reference their unit context document, T-5000); bounded operation and
 generated-model context remain routing data, as described in the
 [package contract](review-package-contract.md).
