@@ -358,7 +358,7 @@ def test_review_cell_terminal_metrics_cover_reuse_and_not_launched(tmp_path, mon
         ),
         infer=lambda *args, **kwargs: ModelResult({}), profile=lambda role: profile,
         core=None, receipts_root=tmp_path / "receipts", result_cache=None)
-    cell = SimpleNamespace(cell_id="cell", spec=SimpleNamespace(
+    cell = SimpleNamespace(cell_id="cell", verifier_slot=None, spec=SimpleNamespace(
         lane=Lane.HUNT, package_id="package", role=Role.INDEPENDENT_VERIFIER, persona="specialist",
         stack_profile="stack", task="task", claim_id=None), capability=None, profile_override=None, promoted_for_distinct=False)
     record, _ = teams._not_launched(cell, "unit fixture")
