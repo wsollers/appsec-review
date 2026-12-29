@@ -65,9 +65,16 @@ A row has `schema` (`appsec-review/macro-expansion/2`), `path`, `line`, `column`
 | `reasons` | Each limit below that applies |
 | `expansions` | Each different result, never only one of several |
 
-A consumer that needs a proven definition uses `settled`. It may also accept an entry whose `not_settled_because` is exactly
-`["included_source_not_reviewed"]`, with a weaker claim: this build used this definition here. It isn't proven that the reviewed source
-alone gives the same result. `settled` stays false for it, and with any other reason in the list the entry can't be accepted.
+A consumer that needs a proven definition uses `settled`. It may also accept an entry if `not_settled_because` has no other reasons than
+`included_source_not_reviewed` and `definition_source_not_reviewed`, one or both, with a weaker claim: this build used this definition
+here. It isn't proven that the reviewed source alone gives the same result. `settled` stays false for it, and with any other reason in
+the list the entry can't be accepted. With `definition_source_not_reviewed`, these conditions hold too, also for a nested definition:
+
+- The evidence and the answer name the file of the definition and say that it lies in source that was left out of this review. They don't
+  call that source third-party or safe.
+- The entry can support that a call logs, or does nothing, in this build. It can't be the only basis of `not_applicable` for a security
+  control about the source that was left out.
+- If the record doesn't have the text of the definition (`body` is null), the definition stays possible and isn't accepted.
 
 An expansion has its `definition`, the `nested` macros that were expanded inside it, outermost first, and `generated`. The `origin` of a
 definition is `file`, `command_line`, `compiler`, or `outside_source` for a system or library header, whose path and text are left out.
