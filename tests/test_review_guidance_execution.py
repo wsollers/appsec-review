@@ -382,7 +382,7 @@ def test_lane_document_holds_each_entity_set_once(prepared):
     ctx = prepared.context(prepared.infer)
     result = run_team(ctx, prepared.work("lead", "ci_high"), launch=True)
     other = {**result.capabilities[0], "entities": ["asr:source_file:" + "0" * 64]}
-    rows = [*result.capabilities, other]
+    rows = [{**row, "entities": list(row["entities"])} for row in (*result.capabilities, other)]
     assert len(result.capabilities) > 1
 
     lane = _seal(ctx, Lane.LEAD, [replace(result, capabilities=tuple(rows))], {Lane.LEAD: 1, Lane.HUNT: 0},

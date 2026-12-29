@@ -706,6 +706,9 @@ and `max_attack_chains = "all"`. Lead/hunt claims are judged in batches of 3/5 p
 hunted (`hunt_max_units = "all"`). Variant hunting has no additional
 enable flag, but the shipped one-round limit does not reach it: if later rounds are configured,
 round 1+ selects it only after that same hunt package produces confirmed R5/R6 seeds.
+With `max_rounds = 1` a package gives back its views and entity lists as soon as its last claim is settled. With more
+rounds the review uses its round-based path, which keeps them until the lane ends, so the job's memory grows with every
+package; don't raise the setting for a large target before that path releases them too.
 Lead follow-ups receive accepted known claims but do not become hunt-lane variant workers.
 
 The following assignments apply to the initial and subsequent rounds, including exploratory leads:

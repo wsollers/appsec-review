@@ -242,6 +242,7 @@ from appsec_review.review.packages import (
     SCA_TIER_SYMBOL_REACHABLE,
     resolve_sca_review_lens,
 )
+from appsec_review.review.request_store import RequestStore
 from appsec_review.review.streaming_pipeline import (
     AtomicMaildirSpool,
     ClaimedSpoolTicket,
@@ -778,6 +779,11 @@ class _PopulationKey:
                    getattr(binding, "read_view_sha256", None), tuple(sorted(set(indexes))))
 
 
+def _joined_gaps(kept: tuple[str, ...], found: tuple[str, ...]) -> tuple[str, ...]:
+    """``found`` after ``kept``, without what an earlier build of the same view already reported."""
+    return (*kept, *(text for text in found if text not in kept))
+
+
 @dataclass
 class ReviewContext:
     run_root: Path
@@ -829,6 +835,12 @@ class ReviewContext:
     _path_symbols: dict[str, tuple[tuple[int, int | None, str], ...]] = field(default_factory=dict)
     _pinned: set[str] = field(default_factory=set)
     _views: dict[str, PackageView] = field(default_factory=dict)
+    # Per package: the failed evidence lookups of a view that is no longer kept, and each entity list its cells share.
+    _released_gaps: dict[str, tuple[str, ...]] = field(default_factory=dict, repr=False, compare=False)
+    _entity_sets: dict[str, dict[tuple[str, ...], tuple[str, ...]]] = field(
+        default_factory=dict, repr=False, compare=False)
+    # Holds the requests of finished verifier and judge cells for the blindness checks.
+    _request_store: RequestStore | None = field(default=None, repr=False, compare=False)
     _resolves: dict[str, bool] = field(default_factory=dict)
     _names: dict[str, str | None] = field(default_factory=dict)
     _locations: dict[str, Mapping[str, Any] | None] = field(default_factory=dict)
@@ -848,6 +860,8 @@ class ReviewContext:
     def __post_init__(self) -> None:
         if self._had_prior_receipts is None:
             self._had_prior_receipts = _dir_has_cell_receipts(self.receipts_root)
+        if self._request_store is None or self._request_store.directory != self.receipts_root:
+            self._request_store = RequestStore(self.receipts_root)
 
     def profile(
         self,
@@ -985,8 +999,27 @@ class ReviewContext:
     def lookup_gaps(self) -> tuple[tuple[str, str], ...]:
         """(package ID, text) of every evidence lookup that failed while the package views were built."""
         with self._lock:
-            views = sorted(self._views.items())
-        return tuple((package_id, text) for package_id, view in views for text in view.lookup_gaps)
+            gaps = dict(self._released_gaps)
+            for package_id, view in self._views.items():
+                gaps[package_id] = _joined_gaps(gaps.get(package_id, ()), view.lookup_gaps)
+        return tuple((package_id, text) for package_id in sorted(gaps) for text in gaps[package_id])
+
+    def shared_entities(self, work: PackageWork, entities: Iterable[str]) -> tuple[str, ...]:
+        """``entities`` sorted and unique, as one object for all cells of the package that are granted the same."""
+        ordered = tuple(sorted(set(entities)))
+        if ordered == work.entities:
+            return work.entities
+        with self._lock:
+            return self._entity_sets.setdefault(work.package_id, {}).setdefault(ordered, ordered)
+
+    def release_package(self, package_id: str) -> None:
+        """Forget a finished package's view and entity lists. Both are built again if something still asks for them."""
+        with self._lock:
+            self._entity_sets.pop(package_id, None)
+            view = self._views.pop(package_id, None)
+            if view is not None:
+                self._released_gaps[package_id] = _joined_gaps(
+                    self._released_gaps.get(package_id, ()), view.lookup_gaps)
 
     @retrieval_caller(job_id="job_inference_security_review", caller_kind="identity_resolution", if_unset=True)
     def resolves(self, identity: str) -> bool:
@@ -1218,15 +1251,27 @@ class _Cell:
     invocation: RedInvocation | None = None   # red cells: what the result must echo and account for
     outcome: CellOutcome | None = None
     record: CellRecord | None = None
-    requests: list[bytes] = field(default_factory=list)
+    requests: Sequence[bytes] = field(default_factory=list)   # in the context's request store once the cell has run
     assignment: dict[str, Any] | None = None
     promoted_for_distinct: bool = False
     effective_fallback: ModelProfileSettings | None = None
     profile_override: ModelProfileSettings | None = None
+    _cell_id: str | None = field(default=None, repr=False, compare=False)
 
     @property
     def cell_id(self) -> str:
-        return cell_fingerprint(self.spec, self.capability)
+        """The cell's fingerprint, computed once: its specification and capability don't change."""
+        if self._cell_id is None:
+            self._cell_id = cell_fingerprint(self.spec, self.capability)
+        return self._cell_id
+
+    def release(self) -> None:
+        """Drop what only running the cell needed. Its ID, actor, record, result and requests stay."""
+        if self.record is None:
+            return
+        self._cell_id = self.cell_id
+        self.spec = replace(self.spec, task_input={}, evidence_set=(), guidance_text="", view=None, expand=None,
+                            admission=None)
 
 
 def resolve_verifier_profile_for_distinct(
@@ -1570,10 +1615,10 @@ def _cell(ctx: ReviewContext, work: PackageWork, routing: Mapping[str, Any], *, 
     candidates, tools, population = ctx.review_grant(role, indexes, expand=True)
     if blind:
         tools = tuple(item for item in tools if item not in SCANNER_BLIND_FORBIDDEN_TOOLS)
-    granted_entities = tuple(
+    granted_entities = ctx.shared_entities(work, (
         item for item in (*work.entities, *extra_entities)
         if not blind or not str(item).startswith(TOOL_OBSERVATION_PREFIX)
-    )
+    ))
     capability = CellCapability.issue(
         run_id=ctx.run_id, manifest_sha256=ctx.core.manifest_sha256, package_id=work.package_id,
         package_sha256=work.sha256, role=role, round=work.round_index, tools=tools,
@@ -1623,7 +1668,7 @@ def _cell(ctx: ReviewContext, work: PackageWork, routing: Mapping[str, Any], *, 
                                           "pending_requests": work.pending_requests},
                                        **({"fulfilled_evidence": bounded_work_fe}
                                           if bounded_work_fe else {})}),
-        evidence_set=tuple(sorted(set(granted_entities))),
+        evidence_set=capability.entities,
         guidance_bundle_sha256=guidance["bundle"]["sha256"], guidance_text=guidance["text"],
         provider=profile.provider, model=profile.model, reasoning=profile.reasoning,
         max_input_tokens=profile.max_input_tokens,
@@ -1938,8 +1983,17 @@ def _run(ctx: ReviewContext, cell: _Cell, validate: Callable[[Mapping[str, Any]]
             step_id=step_id,
             task_id=task_id,
         )
+        _store_requests(ctx, cell)
     finally:
         _close_thread_retrieval_pools(ctx)
+
+
+def _store_requests(ctx: ReviewContext, cell: _Cell) -> None:
+    """Move a finished cell's requests to disk. If that fails they stay in memory: the answer is already paid for."""
+    store = getattr(ctx, "_request_store", None)
+    if store is not None and cell.requests:
+        with suppress(OSError):
+            cell.requests = store.put(cell.requests)
 
 
 def _run_cell_inner(ctx: ReviewContext, cell: _Cell, validate: Callable[[Mapping[str, Any]], list[str]], *,
@@ -2857,6 +2911,7 @@ def _record(result: TeamResult, cell: _Cell) -> None:
     result.security_events.extend(cell.outcome.security_events)
     result.capabilities.append({"cell_id": cell.record.cell_id, "role": cell.spec.role.value,
                                 "package_id": cell.spec.package_id, **cell.capability.body(),
+                                "entities": cell.capability.entities,   # the package's shared tuple, not a copy
                                 "capability_sha256": cell.capability.capability_sha256})
     key = ("cells_not_launched" if cell.record.status is CellStatus.NOT_LAUNCHED
            else "cells_memo_reused" if cell.outcome.reuse_source == "memo"
@@ -4020,15 +4075,15 @@ def _judge_request_blind(plan: _JudgePlan) -> tuple[bool, str]:
     check_name = f"{JUDGE_REQUEST_CHECK_NAME}-{cell.record.attempts}.json"
     sidecar = Path(cell.outcome.receipt_paths[-1]).with_name(check_name) \
         if cell.outcome.receipt_paths else None
-    if cell.requests:
-        if any(not req for req in cell.requests):
+    if requests := tuple(cell.requests):
+        if any(not req for req in requests):
             return False, "judge_request_unverified"
-        joined = b"\n".join(_without_fallback_model(item, cell.spec.model) for item in cell.requests)
+        joined = b"\n".join(_without_fallback_model(item, cell.spec.model) for item in requests)
         leaked = sorted(marker for marker in plan.markers if marker.encode("utf-8") in joined)
         if sidecar is not None:
             _publish_check(sidecar, {"schema": "appsec-review/judge-request-check/1", "cell_id": cell.cell_id,
                                   "attempt": cell.record.attempts, "markers_sha256": digest,
-                                  "request_sha256s": [sha256_hex(item.decode("utf-8")) for item in cell.requests],
+                                  "request_sha256s": [sha256_hex(item.decode("utf-8")) for item in requests],
                                   "contains_forbidden_marker": bool(leaked), "leaked": leaked[:8]})
         return not leaked, (f"judge_request_contains_identifier:{leaked[0]}" if leaked else "")
     if cell.record is None or sidecar is None:
@@ -4476,14 +4531,14 @@ def _verifier_request_evidence(
     if verifier.record is None:
         return None, None
     sidecar = ctx.receipts_root / verifier.cell_id / f"independence-attempt-{verifier.record.attempts}.json"
-    if verifier.requests:
-        if any(not item for item in verifier.requests):
+    if requests := tuple(verifier.requests):
+        if any(not item for item in requests):
             return None, None
-        joined = b"\n".join(verifier.requests)
+        joined = b"\n".join(requests)
         encoded = [marker.encode("utf-8") for marker in markers]
         _publish_check(sidecar, {"schema": "appsec-review/verifier-request-check/1", "cell_id": verifier.cell_id,
                               "attempt": verifier.record.attempts, "markers_sha256": digest,
-                              "request_sha256s": [sha256_hex(item.decode("utf-8")) for item in verifier.requests],
+                              "request_sha256s": [sha256_hex(item.decode("utf-8")) for item in requests],
                               "contains_forbidden_marker": any(marker in joined for marker in encoded)})
         return joined, None
     try:
@@ -6621,6 +6676,34 @@ def _settle_streaming_claim(
         if sclaimed is not None:
             coord.spool.complete(sclaimed, result_payload=settled_payload)
     _note_package_settled(coord, pkg_state)
+    _release_settled_package(pkg_state)
+
+
+def _package_has_settled(pkg_state: _StreamingPackageState) -> bool:
+    """Whether a package's discovery and all its claims have ended; call it under the package lock."""
+    return pkg_state.discovery_finished and (pkg_state.failed_early or not pkg_state.buffered_claim_ids and all(
+        cs.settled or cs.rejected for cs in pkg_state.claims_by_id.values()))
+
+
+def _release_settled_package(pkg_state: _StreamingPackageState) -> None:
+    """Free what only a package's running work needed: its view, entity lists, and its cells' questions.
+
+    The end of the lane reads the cells' identities, records, results and requests, which stay. Takes the package
+    lock itself: never call it while holding that lock.
+    """
+    with pkg_state.lock:
+        if not _package_has_settled(pkg_state):
+            return
+        cells = [*pkg_state.reds]
+        for cs in pkg_state.claims_by_id.values():
+            cells += [cs.origin_red_cell, *(cell for _bounce, cell in (*cs.pass0_red_entries, *cs.bounce_red_cells))]
+            cells += [row[1] for row in (*cs.pass0_red_items, *cs.pass0_red_raw, *cs.bounce_red_items)]
+            cells += [cell for _bounce, blues in cs.blue_runs for cell in blues]
+            cells += [run[2] for run in cs.verifier_runs]
+            cells += [run[1].cell for run in cs.judge_runs]
+    for cell in cells:
+        cell.release()
+    pkg_state.ctx.release_package(pkg_state.initial_work.package_id)
 
 
 def _note_package_settled(coord: _StreamingCoordinator, pkg_state: _StreamingPackageState) -> None:
@@ -6636,10 +6719,9 @@ def _note_package_settled(coord: _StreamingCoordinator, pkg_state: _StreamingPac
     with suppress(Exception):
         ctx = pkg_state.ctx
         with pkg_state.lock:
-            states = pkg_state.claims_by_id.values()
-            if not pkg_state.discovery_finished or not pkg_state.failed_early and (
-                    pkg_state.buffered_claim_ids or not all(cs.settled or cs.rejected for cs in states)):
+            if not _package_has_settled(pkg_state):
                 return
+            states = pkg_state.claims_by_id.values()
             package_ended = pkg_state.counted_claim_ids is None
             counted = pkg_state.counted_claim_ids = pkg_state.counted_claim_ids or set()
             claims = [_claim_state_inputs(pkg_state, cs) for cs in states
@@ -7581,6 +7663,7 @@ def _on_streaming_gate(
     with pkg_state.lock:
         pkg_state.discovery_finished = True
     _note_package_settled(coord, pkg_state)
+    _release_settled_package(pkg_state)
 
 
 def _discover_package(
@@ -7781,10 +7864,10 @@ def _claim_view_for_bounce(
 def _provisional_verifier_evidence(
     ctx: ReviewContext, verifier: _Cell, markers_sha256: str
 ) -> tuple[bytes | None, dict[str, Any] | None]:
-    if verifier.requests:
-        if any(not item for item in verifier.requests):
+    if requests := tuple(verifier.requests):
+        if any(not item for item in requests):
             return None, None
-        return b"\n".join(verifier.requests), None
+        return b"\n".join(requests), None
     if verifier.record is None:
         return None, None
     sidecar = ctx.receipts_root / verifier.cell_id / f"{VERIFIER_REQUEST_CHECK_NAME}-{verifier.record.attempts}.json"
@@ -8047,10 +8130,10 @@ def _on_streaming_verify_refute_inner(
 
 def _provisional_judge_blind(plan: _JudgePlan) -> bool:
     cell = plan.cell
-    if cell.requests:
-        if any(not req for req in cell.requests):
+    if requests := tuple(cell.requests):
+        if any(not req for req in requests):
             return False
-        joined = b"\n".join(cell.requests)
+        joined = b"\n".join(requests)
         return not any(marker.encode("utf-8") in joined for marker in plan.markers)
     if cell.record is None or cell.outcome is None or not cell.outcome.receipt_paths:
         return False
