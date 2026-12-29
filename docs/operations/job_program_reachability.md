@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "scanners and evidence collection"
 status: "current"
 jobs: ["job_program_reachability"]
-last reconciled: "1f353ec55f6c293cf2fec8e10bbac7accfc33859"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # Program stores for the reachability check
 
@@ -14,14 +14,6 @@ last reconciled: "1f353ec55f6c293cf2fec8e10bbac7accfc33859"
 function, call, untrusted input and known gap of that build. `job_inference_security_review` reads it to decide which issues
 untrusted input can reach before it pays for their vetting. What the answers mean is in the
 [reachability core](../architecture/reachability-core.md).
-
-For each database the job
-
-1. uses the published store, if one was made from the same inputs;
-2. otherwise checks the disk space and runs the query pack `rules/codeql-program-calls/cpp` in the CodeQL container that analysed
-   the database: a native Windows container for a database of a Windows Docker host, otherwise a Linux container without network;
-3. turns the results into a store, in a separate process with a memory limit;
-4. publishes it in `<metadata directory>/program-stores/<database identity>/`, and a summary as an artifact of the run.
 
 The finished database is never written. CodeQL writes only to a working copy, which is deleted in every case, also after a failure.
 The job asks no model and runs no target code.
@@ -177,6 +169,47 @@ flowchart LR
 
 <!-- generated:end -->
 
+## Process
+
+Source: [job](../../src/appsec_review/jobs/job_program_reachability/job.py),
+[queries, parts and retries](../../src/appsec_review/jobs/job_program_reachability/queries.py),
+[container](../../src/appsec_review/jobs/job_program_reachability/container.py) and
+[published stores](../../src/appsec_review/reachability/published.py).
+
+### `analyse`
+
+For each finished C++ database, one after another:
+
+1. Take the lock of the database, or wait for the run that holds it.
+2. Use the published store if one was made from the same inputs. Then steps 3 to 5 are skipped.
+3. Check the disk space, and run the query pack `rules/codeql-program-calls/cpp` in the CodeQL container that analysed the
+   database: a native Windows container for a database of a Windows Docker host, otherwise a Linux container without network.
+   Results that are kept from an earlier attempt aren't asked for again.
+4. Turn the results into a store, in a separate process with a memory limit.
+5. Publish it in `<metadata directory>/program-stores/<database identity>/`, and delete the working copy.
+
+If a database gets no store, the others are still done, and then the job fails.
+
+### `acceptance`
+
+1. Write one document for each database: its store files with their hashes, the queries and the gaps.
+2. Record every gap. Those of missing queries can be retried, so a restart runs the job again.
+3. Publish the summary. The status is `SUCCEEDED`, `COMPLETED_WITH_GAPS`, or `NOT_APPLICABLE` if there is no C++ database or the
+   job is switched off.
+
+## Dataflow
+
+```mermaid
+flowchart LR
+  database["finished C++ database"] --> copy["working copy"] --> queries["query pack in the CodeQL container"]
+  queries --> results["kept results"] --> build["build process"]
+  source["source files and compile list"] --> build
+  evidence["binary evidence, optional"] --> build
+  build --> store["program store"] --> summary["job_program_reachability summary"]
+  summary --> gate["job_inference_security_review"]
+  store --> gate
+```
+
 ## Settings
 
 `[jobs.job_program_reachability.settings]`. The threads and the memory to start with come from `job_codeql_analysis`. The defaults
@@ -227,6 +260,8 @@ used code look unused. So the run gets a gap that starts with `reachability:` an
 findings treats the store as missing. A restart of the run asks only for what is missing. Errors that the compiler met and code that
 was lost in them are not missing queries: they are gaps of the program, make functions `unknown`, and don't have this effect.
 
+## Gaps
+
 | Gap or error | What to do |
 |---|---|
 | `no binary evidence` | Nothing, if there is none. Otherwise see [below](#binary-evidence). |
@@ -256,10 +291,22 @@ before each query the container looks at the free memory of the host. It keeps `
 The event `PROGRAM_QUERY_FINISHED` says under `host_memory` what was free, what the query got and how long it waited. Work that
 starts after a query did can still take the memory away from it.
 
-## Restart and reuse
+## Acceptance
+
+1. **A. Inputs:** Every finished C++ database of `job_codeql_analysis` has one document in the summary, with the same database
+   identity. A database that did not finish has a gap.
+2. **B. Independent comparison:** Take a few functions from the source, among them one that reads input, and check by hand that the
+   store has them with the right callers.
+3. **C. Gaps:** Compare each gap with the table above and the expected gaps of the walk. A gap that starts with `reachability:` in
+   `job_inference_security_review` means that the store holds nothing back.
+4. **D. Baseline:** Record `rows` of the summary (empty if the store was reused), the time, memory and parts of each query, and the counts of reachable, unknown and
+   not reachable findings. Compare them on the next run with the same database.
+
+## Resume and invalidation
 
 - Every finished query is kept in `<metadata directory>/program-results/`, with its hash. A restart, or another run with the same
-  database, runs only what is missing. A restart runs this job again as long as a query or part is missing. If a Windows container is killed, its results are lost: those of the first five queries, or
+  database, runs only what is missing. A restart runs this job again as long as a query or part is
+  missing. If a Windows container is killed, its results are lost: those of the first five queries, or
   of one query or part. A Linux container keeps every query that finished.
 - A changed query pack, changed code that builds the store, another database, other declared entry points or other binary evidence
   need a new store. A changed query also runs again. None of them invalidates `job_codeql_analysis` or anything before it.
