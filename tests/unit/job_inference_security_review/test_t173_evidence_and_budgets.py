@@ -218,8 +218,9 @@ def test_round2_retains_retrieval_qualifications(evidence_core, monkeypatch, del
     outcome = fulfill_evidence_requests(core, [entity_id], pending)
     assert (outcome.fulfilled_count, outcome.unfulfilled_count) == (int(delivered), int(not delivered))
     if delivered:
-        citation, = outcome.fulfilled_items[0]["resolved_citations"]
-        assert citation["coverage_gaps"] == response["coverage_gaps"]
+        item = outcome.fulfilled_items[0]
+        citation, = item["resolved_citations"]
+        assert item["coverage_gaps_summary"] == {"count": 1, "unique_codes": response["coverage_gaps"]}
         assert citation["truncated"] is True
     else:
         assert outcome.fulfilled_items == ()
