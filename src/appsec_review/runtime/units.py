@@ -5,7 +5,9 @@ from collections.abc import Mapping, Sequence
 from concurrent.futures import FIRST_COMPLETED, Future, wait
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+import hashlib
 import heapq
+import json
 from pathlib import Path
 import threading
 import traceback
@@ -105,11 +107,35 @@ class Unit:
 
 
 DEGRADED_KEY = "degraded_after_retry_fault"
+_SCAN_CHUNK_BYTES = 1024 * 1024
 
 
 def result_is_degraded(result: Any) -> bool:
     """What a unit's receipt records, so that later steps need not parse the result to know it."""
     return isinstance(result, Mapping) and result.get(DEGRADED_KEY) is True
+
+
+def stored_result_is_degraded(path: Path, sha256: str | None) -> bool:
+    """The flag of a stored result whose receipt lacks it, parsing the result only if it can hold the key.
+
+    Results are written by ``canonical_json``, which never escapes the key's ASCII letters, so without these
+    bytes there is no key. That holds only for the bytes the receipt recorded: anything else, a truncated
+    result for example, is parsed, and raises if it is unreadable.
+    """
+    key = DEGRADED_KEY.encode()
+    digest = hashlib.sha256()
+    tail = b""
+    with path.open("rb") as stream:
+        while chunk := stream.read(_SCAN_CHUNK_BYTES):
+            digest.update(chunk)
+            window = tail + chunk
+            if key in window:
+                break
+            tail = window[1 - len(key):]
+        else:
+            if digest.hexdigest() == sha256:
+                return False
+    return result_is_degraded(json.loads(path.read_text(encoding="utf-8")))
 
 
 def _stamp() -> str:

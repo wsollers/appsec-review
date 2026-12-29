@@ -53,7 +53,13 @@ from appsec_review.runtime.resume import (
     job_config_sha256,
 )
 from appsec_review.runtime.unit_results import reference_internal_outputs, unit_result_reference
-from appsec_review.runtime.units import DEGRADED_KEY, UnitContext, UnitExecutor, result_is_degraded
+from appsec_review.runtime.units import (
+    DEGRADED_KEY,
+    UnitContext,
+    UnitExecutor,
+    result_is_degraded,
+    stored_result_is_degraded,
+)
 from appsec_review.storage import FileLock, LockUnavailable, RunStore, atomic_bytes, atomic_json, file_sha256
 from appsec_review.storage.shard_receipts import may_have_receipt
 from appsec_review.storage.shared import publication_scope
@@ -1100,7 +1106,7 @@ class JobRunner:
             if not isinstance(degraded, bool):
                 # Receipts written before the flag was always recorded: only the result can tell.
                 try:
-                    degraded = result_is_degraded(json.loads(dep_result_path.read_text(encoding="utf-8")))
+                    degraded = stored_result_is_degraded(dep_result_path, dep_status.get("result_sha256"))
                 except (OSError, ValueError) as exc:
                     raise ValueError(f"predecessor unit {dep_id} has an unreadable result") from exc
             if degraded:

@@ -11,7 +11,7 @@ import pytest
 
 from appsec_review.config import load_config
 from appsec_review.observability import PipelineLog
-from appsec_review.runtime import Job, JobRunner, Unit, UnitExecutor, oom_guard
+from appsec_review.runtime import Job, JobRunner, Unit, UnitExecutor, oom_guard, units
 from appsec_review.runtime.artifacts import (
     INSTANCE_STATUS_SCHEMA,
     Artifact,
@@ -23,6 +23,7 @@ from appsec_review.runtime.contracts import TargetAccess
 from appsec_review.runtime.launch import complete
 from appsec_review.runtime.resume import ResumePlanner
 from appsec_review.runtime.runner import _materialize_retrieval_manifest
+from appsec_review.storage import atomic_json, file_sha256
 from tests.capture_fakes import build_capture_toml
 
 
@@ -778,10 +779,44 @@ def test_a_degraded_predecessor_is_never_missed(tmp_path: Path, older_receipt: b
     assert _receipt(second_dir)[DEGRADED] is True
 
 
-def test_an_older_receipt_with_a_healthy_result_still_runs_the_next_unit(tmp_path: Path) -> None:
+def test_an_older_receipt_with_a_healthy_result_runs_the_next_unit_without_parsing_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
     runner, job, claim, first = _predecessor_chain(tmp_path, {"terminal_status": "SUCCEEDED"})
     _drop_flag(first)
+    with monkeypatch.context() as patch:
+        patch.setattr(units, "result_is_degraded", lambda _result: pytest.fail("the result was parsed"))
+        assert runner._collect_unit_predecessors(job, runner._context(job, claim), "s2.u2")[1] == []
     assert runner.execute_or_reuse_unit(job, claim, "s2.u2")["ran"] is True
+
+
+def test_the_flag_is_found_wherever_a_read_splits_the_result(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    path = tmp_path / "result.json"
+    atomic_json(path, {"a": "?" * 9, DEGRADED: True, "outputs": {"z": 1}})
+    recorded = file_sha256(path)
+    for size in range(1, path.stat().st_size + 1):
+        monkeypatch.setattr(units, "_SCAN_CHUNK_BYTES", size)
+        assert units.stored_result_is_degraded(path, recorded) is True, size
+
+
+@pytest.mark.parametrize("result", ({DEGRADED: False}, {"outputs": {"u": {DEGRADED: True}}}, {"note": DEGRADED}),
+                         ids=("false", "nested", "value"))
+def test_the_key_name_alone_does_not_make_a_stored_result_degraded(tmp_path: Path, result: dict) -> None:
+    path = tmp_path / "result.json"
+    atomic_json(path, result)
+    assert units.stored_result_is_degraded(path, file_sha256(path)) is False
+
+
+@pytest.mark.parametrize("recorded", ("0" * 64, None), ids=("other_bytes", "no_hash"))
+def test_a_stored_result_its_receipt_does_not_vouch_for_is_parsed(tmp_path: Path, recorded: str | None) -> None:
+    path = tmp_path / "result.json"
+    path.write_text('{"degraded_after_retry\\u005ffault": true}', encoding="utf-8")
+    assert units.stored_result_is_degraded(path, recorded) is True
+    path.write_text('{"terminal_status": "SUCC', encoding="utf-8")
+    with pytest.raises(ValueError):
+        units.stored_result_is_degraded(path, recorded)
 
 
 def test_an_older_receipt_with_an_unreadable_result_is_refused(tmp_path: Path) -> None:
