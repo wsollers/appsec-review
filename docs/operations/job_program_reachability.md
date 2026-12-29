@@ -39,8 +39,8 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `acceptance` | `acceptance.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_program_reachability/job.py#L259) |
-| `analyse` | `analyse.databases` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_program_reachability/job.py#L232) |
+| `acceptance` | `acceptance.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_program_reachability/job.py#L276) |
+| `analyse` | `analyse.databases` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_program_reachability/job.py#L249) |
 
 ### Accepted input declarations
 
@@ -185,48 +185,68 @@ are meant for small programs and for programs with more than a million functions
 | Setting | Default | Meaning |
 |---|---|---|
 | `enabled` | `true` | `false`: the job builds nothing. Stores that are already published are still read. |
-| `attempts` | 2 | Tries of a query within one attempt of the job. The next try gets `max_memory_mb`. |
-| `max_memory_mb` | 12288 | The most memory for CodeQL. On Linux it also has to fit into `[review_policy.resources]`. |
-| `query_timeout_seconds` | 7200 | Time for one query. |
+| `attempts` | 2 | Tries of a query, or of one part of it, within one attempt of the job. |
+| `max_memory_mb` | 16384 | The most memory for CodeQL. It also has to fit into `[review_policy.resources]` on Linux and into the memory of the container host on Windows. If that leaves less, the job writes the event `PROGRAM_MEMORY_LIMITED`. |
+| `query_timeout_seconds` | 7200 | Time for the first try of a query or part. |
+| `wait_timeout_seconds` | 86400 | How long the job waits for another run that is making the store of the same database. |
 | `build_memory_mb`, `build_timeout_seconds` | 8192, 14400 | Limits of the process that makes the store. |
 | `free_disk_mb` | 20480 | The job starts only with this much free space plus twice the size of the database. A query is stopped when half of it is left. |
 | `database_growth_mb` | 25600 | A query is stopped when CodeQL's working files have grown by this much. |
 
 The databases of a run are done one after another.
 
-**Cost.** Queries that were run by hand on two databases of 2.6 GB with about 1.2 million functions each took 25 to 40 minutes per
-database, with 5 to 14 threads and a peak of 5 to 7 GB. The export took about 20 minutes and loading 2. This job wasn't run on
-databases of that size yet; with the default of 4 threads and 8 GB it can take longer.
+**Cost.** The queries were run by hand on two builds of one program, with 0.9 and 1.1 million functions and databases of 2.6 GB. With
+14 threads, on a working copy that all queries shared, they took 25 to 40 minutes per database, with a peak of 5 to 7 GB. The
+export took about 20 minutes and loading 2. This job wasn't run on databases of that size yet. It has 4 threads by default and
+makes a new working copy for each container, so expect it to take longer. Other programs of that size can need more memory.
 
 ## When a query fails
 
-`gaps`, `functions`, `calls` and `roots` are required. If one of them has no result after the last try, the job fails, the run stops
-and the paid review doesn't start. The other queries are optional: without them the store is published, says which one is missing,
-and leaves more functions `unknown`. A later run doesn't reuse such a store. It runs the missing queries again.
+`gaps`, `functions`, `calls`, `roots` and `shapes` share their slow steps, so they run in one container. Each of the others has
+containers of its own. A query that ran out of memory gets up to `max_memory_mb` in its next try, and one that ran out of time gets
+twice the time.
+
+`pointer_calls`, `input_parameters` and `input_returned` follow data through the whole program. If one of them is still too
+much, it runs in 8 parts, and a part that is too much is split again, down to a 64th of the program. Each part answers for some of the
+source lines and still sees the whole program, so the parts together find what one run would. The exception: where CodeQL follows
+data less exactly because there is a lot of it, a part can find more flows than a single run. That makes more code reachable, never less.
+
+`gaps`, `functions`, `calls` and `roots` are required. If one of them has no result after the last try, the job fails, and
+`job_inference_security_review` and everything after it don't start. `job_independent_review_club` runs beside this job and
+doesn't wait for it. The other queries are optional: without them the store is published, says what is missing, and leaves more
+functions `unknown`. A later run doesn't reuse such a store. It runs only the missing queries and parts.
 
 | Gap or error | What to do |
 |---|---|
 | `no binary evidence` | Nothing, if there is none. Otherwise see [below](#binary-evidence). |
 | `no compile list` | The build recorded no list of the files it compiled, so a file that the database lacks can hide a caller. |
 | `the query NAME has no result` | The reason is behind it. Give it more memory or time and restart the run. |
+| `the query NAME is incomplete` | Some of its parts have no result. What the others found is used. Restart the run to try the missing parts again. |
+| `NAME is empty although the query finished` | Every program has rows in that table, so the result can't be right, and nothing is ruled out. Look at the database. |
+| `no function is known where the program starts or gets input` | Nothing is ruled out. For a library, [declare its entry points](../architecture/reachability-core.md#functions-that-the-operator-listed). |
+| `another process is making the store` | The wait was longer than `wait_timeout_seconds`. |
 | `the C++ database of SCOPE did not finish` | Its functions have no answer. See `job_codeql_analysis`. |
 | Not enough disk space | The message says how much is needed and where. |
 
 ## Restart and reuse
 
 - Every finished query is kept in `<metadata directory>/program-results/`, with its hash. A restart, or another run with the same
-  database, runs only what is missing. If a Windows container is killed, the results of the group of queries it was working on are lost.
-  A Linux container keeps every query that finished.
+  database, runs only what is missing. If a Windows container is killed, its results are lost: those of the first five queries, or
+  of one query or part. A Linux container keeps every query that finished.
 - A changed query pack, changed code that builds the store, another database, other declared entry points or other binary evidence
   need a new store. A changed query also runs again. None of them invalidates `job_codeql_analysis` or anything before it.
 - A run that was frozen before this job existed can be restarted. With `enabled = true`, this job, `job_inference_security_review`
   and everything after it run; accepted jobs before that are kept. To keep the finished vetting too, set `enabled = false` in the
   overlay of the host.
-- Runs with the same database share its store. The first one builds it and the others wait.
-- A store that is deleted after the job was accepted isn't noticed by a restart: the job counts as done and the vetting finds no
-  store. [Import it](#take-over-a-store-from-another-host) again, or rerun this job as described in
-  [targeted parent re-execution](recovery-repair.md).
-- Older store files of a database stay in its folder. Only those in `manifest.json` are read.
+- Runs with the same database share a store only if everything else it is made from is the same too. The first run builds it, and
+  the others wait. The wait ends when the run is stopped, and says every ten minutes what it waits for.
+- The summary of the job names the store files of its run with their hashes, and the run reads only those. Another run with
+  other declared entry points makes its own store in the same folder and changes nothing for the first one.
+- If a named file is deleted or changed after the job finished, a restart doesn't build it again, because the job counts as
+  done. The run then has no store for that database, with a named gap. [Import](#take-over-a-store-from-another-host) the same store
+  again, or rerun this job as described in [targeted parent re-execution](recovery-repair.md).
+- Store files are never deleted, because another run may name them. `manifest-*.json` lists the store of one set of inputs.
+  `manifest.json` is only for stores that were published by hand; a run reads it if this job didn't run.
 
 ## Take over a store from another host
 
@@ -239,6 +259,10 @@ The run's CodeQL job must have finished. The store is taken only if this run wou
 query pack, code that builds stores, CodeQL release, source fingerprint, declared entry points and binary evidence. The content of the
 store is checked as well. There is no option to skip a check. A store that was loaded and published by hand has no record of
 what it was made from, so it is refused; let the job build a new one.
+
+The command also refuses while another process is making the store of that database. It prints under `next` what the run does with
+the store. If the job of the run hasn't run yet, it takes the store. If it has finished, the run uses the store only if it is the
+same file that the job named; otherwise the job has to run again.
 
 ## Binary evidence
 

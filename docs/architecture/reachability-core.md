@@ -232,8 +232,9 @@ Unresolved calls in code that never runs don't count.
 
 ### Missing data flow
 
-Data flow over a whole program may need more time or memory than there is. The store is still useful, because the calls
-don't depend on it. Load the rows that were found, and name what is missing or partial:
+Data flow over a whole program may need more time or memory than there is. The queries that import `Page.qll` can run in
+parts: put a part's number and the number of parts into a copy of that file, run each part, and join the rows. The job does
+this by itself. Even without all of it the store is useful, because the calls don't depend on it. Load the rows that were found, and name what is missing or partial:
 
 - **`input_returned` missing**: the core assumes that input goes back to every caller. Such code is `unknown` with
   `input_return_not_proved`. It would have been `reachable` with the proof.
@@ -289,6 +290,8 @@ python -m appsec_review.reachability load --export EXPORT --build NAME --output 
 `--windows-paths` to both commands for a program that was built on Windows. `functions`, `calls`, `roots` and `gaps` must be
 there. The other queries may be missing or partial, and `warnings` in the manifest says what that costs. Without a finished
 `shapes` the export isn't `complete`: nobody knows then which functions a library calls, so nothing is `not_reachable`.
+The same holds if `functions` has no function with a body, or `calls` or the files of `gaps` have no row: every program has some, so
+the query lost its results. `load` also refuses to call a store `complete` if no function is known where the program starts or gets input.
 
 **Order and cost of the queries.** Run them one after another on one writable copy of the database: `gaps`, `functions`,
 `calls`, `roots`, `shapes`, `pointer_calls`, `input_parameters`, `inputs`, `input_returned`. The later ones reuse what the
