@@ -540,9 +540,21 @@ the same order: called checks, callers, called functions that change something, 
 passed over and the next is tried.
 
 The access control questions (V8.2.1, V8.2.2 and V8.3.1) get the same callers and also what the asked function
-calls (`relation: callee`), because the check is often one call away. Up to 4 called functions go with a question,
-in turns: one that by its name checks or decides something, then one that changes something. Calls matched by name
-only are not sent. The caller bounds, labels and gap causes apply; the gaps are counted apart as `callee context`.
+calls (`relation: callee`), because the check is often a call or two away. Up to 8 called functions and 28,000 bytes go
+with a question, in this order:
+
+1. In turns, one that checks or decides something (by its name, or because a condition of the asked function rests on
+   it) and one that changes something.
+2. What stands behind a function that only passes its work on: one with few statements and no loop, such as an
+   interface that calls its implementation. `through` lists the functions on the way.
+3. The checks that a check itself calls.
+4. While there is room, up to 3 other called functions, first those that are called for what they do, then those whose
+   value is used.
+
+Calls matched by name only are not sent, so an ambiguous one never looks established; if one step on the way is only
+possible, the end is `match: possible`. A long function is sent as an excerpt in `context`. A name that the asked function
+calls like a check and that the graph does not know is listed as `unfound`: it can be a macro or a function outside the
+source. The labels and gap causes of the callers apply; the gaps are counted apart as `callee context`.
 V6.3.1, V6.3.4 and V6.8.2 get callers and called functions in the same way, V11.3.2 and V11.5.1 callers only.
 
 Some code helps to answer a question but cannot be its evidence, because a citation has to resolve inside the

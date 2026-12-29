@@ -686,11 +686,85 @@ def test_an_access_question_carries_the_checks_and_changes_the_handler_calls(wor
     package, _ = item.package("V8.2.2")
     records = {row["evidence_id"]: row["source_subject"]["name"] for row in package["evidence_references"]}
     linked = {(link["relation"], records[link["evidence_id"]]) for link in package["call_context"]["links"]}
-    # Neither what only the name matches nor what checks and changes nothing.
-    assert linked == {("callee", "CanOpenBox"), ("callee", "MoveItems"), ("caller", "Dispatch")}
+    # Not what only the name matches; that is said by name.
+    assert linked == {("callee", "CanOpenBox"), ("callee", "MoveItems"), ("callee", "LogStats"), ("caller", "Dispatch")}
+    assert [records[link["evidence_id"]] for link in package["call_context"]["links"]][:3] == [
+        "CanOpenBox", "MoveItems", "LogStats"]
     assert "a check that is not shown can still exist" in package["call_context"]["rule"]
     question, = (row for row in package["proof_obligations"] if row["supported"])
     assert [records[identity] for identity in question["evidence_ids"]] == [execute]
+
+
+TRADE = {
+    "src/trade.cpp": ("void TradeMsg::Execute(const PeerConnection& connection) const {\n"
+                      "  if (!Vet(connection, boxId))\n    return;\n  if (CheckTrade(connection, boxId))\n"
+                      "    service->Trade(connection, boxId);\n  IsKnown(boxId);\n}\n"),
+    "src/rules.cpp": ("bool Vet(const PeerConnection& c, int box) {\n  int a = c.id;\n  a += box;\n  a += 1;\n  return a > 3;\n}\n"
+                      "bool CheckTrade(const PeerConnection& c, int box) {\n  int a = c.id;\n  a += box;\n  Count(a);\n"
+                      "  return IsOwner(c, box);\n}\n"
+                      "void Count(int a) {\n  total += a;\n}\n"
+                      "bool IsOwner(const PeerConnection& c, int box) {\n  return owners[box] == c.id;\n}\n"),
+    "src/service.cpp": ("void Service::Trade(const PeerConnection& c, int box) {\n  impl->Trade(c, box);\n}\n"
+                        "void ServiceImpl::Trade(const PeerConnection& c, int box) {\n  int a = c.id;\n  a += box;\n  a += 1;\n"
+                        "  boxes[box] = a;\n}\n"),
+}
+
+
+def _trade(world, how="receiver_type"):
+    item = world(TRADE)
+    for name, path, first, last in (
+            ("TradeMsg::Execute", "src/trade.cpp", 1, 7), ("Vet", "src/rules.cpp", 1, 6), ("CheckTrade", "src/rules.cpp", 7, 12),
+            ("Count", "src/rules.cpp", 13, 15), ("IsOwner", "src/rules.cpp", 16, 18), ("Service::Trade", "src/service.cpp", 1, 3),
+            ("ServiceImpl::Trade", "src/service.cpp", 4, 9)):
+        item.merged.symbol(name, path, first, last)
+    for caller, callee, path, line in (
+            ("TradeMsg::Execute", "Vet", "src/trade.cpp", 2), ("TradeMsg::Execute", "CheckTrade", "src/trade.cpp", 4),
+            ("TradeMsg::Execute", "Service::Trade", "src/trade.cpp", 5), ("CheckTrade", "Count", "src/rules.cpp", 10),
+            ("CheckTrade", "IsOwner", "src/rules.cpp", 11)):
+        item.merged.call(caller, callee, path, line, dispatch="direct")
+    item.merged.call("Service::Trade", "ServiceImpl::Trade", "src/service.cpp", 2, how)
+    return item
+
+
+def _called(package):
+    records = {row["evidence_id"]: row["source_subject"]["name"] for row in package["evidence_references"]}
+    return {records[link["evidence_id"]]: link for link in package.get("call_context", {}).get("links", ())
+            if link["relation"] == "callee"}
+
+
+def test_an_access_question_reaches_checks_and_changes_behind_the_functions_it_calls(world):
+    package, provider = _trade(world).package("V8.2.2")
+    called = _called(package)
+    # ``Vet`` counts as a check because a condition rests on it. ``Count`` has nothing to do with a check.
+    assert set(called) == {"Vet", "CheckTrade", "IsOwner", "Service::Trade", "ServiceImpl::Trade"}
+    assert called["IsOwner"]["through"] == ["CheckTrade"] and called["IsOwner"]["match"] == "exact"
+    assert called["ServiceImpl::Trade"]["through"] == ["Trade"] and "through" not in called["Vet"]
+    # One step that is not established makes the end of the way only possible.
+    assert called["ServiceImpl::Trade"]["match"] == "possible"
+    assert "one or more calls further away" in package["call_context"]["rule"]
+    unknown, = package["call_context"]["unknown"]
+    assert "meant by `IsKnown`; each can be a macro" in unknown["reason"] and "CheckTrade" not in unknown["reason"]
+    assert any(reason.startswith("callee context: 1 function(s) that by their name check") for reason in provider.gaps())
+
+
+def test_what_a_handler_hands_its_data_to_comes_before_what_it_only_reads(world):
+    readers = ("Color", "Depth", "Shade", "Width")
+    item = world({
+        "src/note.cpp": ("void NoteMsg::Execute(const PeerConnection& connection) const {\n" + "".join(f"  int v{name} = {name}();\n" for name in readers)
+                         + "  Shelf::instance().Stack(noteId);\n  MoveItems(noteId, connection.player);\n}\n"),
+        "src/shelf.cpp": "".join(f"int {name}() {{\n  return {at};\n}}\n" for at, name in enumerate(readers))
+                         + "void Stack(int note) {\n  notes[note] = 1;\n}\n"})
+    item.merged.symbol("NoteMsg::Execute", "src/note.cpp", 1, 8)
+    for at, name in enumerate((*readers, "Stack")):
+        item.merged.symbol(name, "src/shelf.cpp", 3 * at + 1, 3 * at + 3)
+        item.merged.call("NoteMsg::Execute", name, "src/note.cpp", at + 2, dispatch="direct")
+    called = list(_called(item.package("V8.2.2")[0]))
+    assert called[0] == "Stack" and len(called) == call_context.NEAR_CALLEES
+
+
+def test_only_access_questions_follow_calls_further(world):
+    links = _trade(world).package("V16.2.1")[0].get("call_context", {}).get("links", ())
+    assert not any("through" in link for link in links)
 
 
 def test_called_functions_over_the_bound_are_a_counted_gap(world, monkeypatch):
