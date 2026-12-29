@@ -11,6 +11,7 @@ from typing import Any
 
 from appsec_review.config.limits import AUTO
 from appsec_review.config.timeouts import retrieval_limits
+from appsec_review.guidance.fragments import CHARS_PER_TOKEN
 from appsec_review.guidance.workers import publish_worker_guidance
 from appsec_review.inference import (
     Infer,
@@ -28,6 +29,7 @@ from appsec_review.inference import (
 )
 from appsec_review.inference.errors import ModelTimeout
 from appsec_review.inference.refusal_fallback import RefusalFallback, refusal_fallback_of, unanswered_refusal
+from appsec_review.inference.request import plan_prompt
 from appsec_review.inference.response_contract import compile_response_contract
 from appsec_review.interchange import ProducerStatus
 from appsec_review.jobs.accepted_review import open_source_context_core
@@ -529,6 +531,44 @@ def _read_source_lines_by_path(
     return lines_by_path
 
 
+def fit_source_excerpts(
+    request: ModelRequest,
+    excerpts_by_file: Sequence[Sequence[Mapping[str, Any]]],
+) -> tuple[ModelRequest, str | None]:
+    """Leave out whole files' excerpts, last ones first, when the request is over the model's input room.
+
+    The first file always stays. The prompt and the returned gap both name how many files are missing.
+    """
+    room = request.max_input_tokens * CHARS_PER_TOKEN
+    files = len(excerpts_by_file)
+
+    def size(candidate: ModelRequest) -> int:
+        return len(json.dumps(plan_prompt(candidate), sort_keys=True))
+
+    def with_excerpts(excerpts: list[Mapping[str, Any]], left_out: int) -> ModelRequest:
+        return replace(request, summary={
+            **request.summary,
+            "source_excerpts": excerpts,
+            "source_excerpts_left_out": f"{left_out} of the {files} affected source files had no room here",
+        })
+
+    if files < 2 or size(request) <= room:
+        return request, None
+    kept = list(excerpts_by_file[0])
+    used = size(with_excerpts(kept, files))
+    left_out = 0
+    for excerpts in excerpts_by_file[1:]:
+        cost = sum(len(json.dumps(excerpt, sort_keys=True)) + 2 for excerpt in excerpts)
+        if used + cost > room:
+            left_out += 1
+            continue
+        used += cost
+        kept.extend(excerpts)
+    return with_excerpts(kept, left_out), (
+        f"{left_out} of the {files} affected source files did not fit the prompt (max_input_tokens)"
+    )
+
+
 def _read_bounded_source_excerpts(
     job_ctx: JobContext,
     candidates: Sequence[CandidateFinding],
@@ -766,16 +806,15 @@ def formulate_obligations_unit(
                     if p not in set(cand.modeled_files) and p in source_lines_by_path
                 ),
             ]
-            cand_excerpts = [
-                ex
-                for path in ordered_paths
-                for ex in slice_bounded_source_windows(
+            excerpts_by_file = [
+                slice_bounded_source_windows(
                     source_lines_by_path[path],
                     path=path,
                     line_spans=cand.line_spans.get(path) or (),
                     modeled_line_ranges=(cov_files_by_path.get(path) or {}).get("modeled_line_ranges") or (),
                     max_excerpt_lines=settings.max_excerpt_lines,
                 )
+                for path in ordered_paths
             ]
             cand_cov = [
                 cov_files_by_path[p]
@@ -812,7 +851,7 @@ def formulate_obligations_unit(
                 "formalization_laws": cand_laws,
                 "whole_value_models": list(cov_doc.get("whole_value_models") or ())[:16],
                 "projections": list(cov_doc.get("projections") or ())[:16],
-                "source_excerpts": cand_excerpts,
+                "source_excerpts": [excerpt for excerpts in excerpts_by_file for excerpt in excerpts],
                 "response_contract": compile_response_contract(
                     LEAN_OBLIGATION_PROPOSAL_SCHEMA,
                     role=WORKER_ROLE,
@@ -835,6 +874,16 @@ def formulate_obligations_unit(
                 max_input_tokens=profile.max_input_tokens,
                 max_output_tokens=profile.max_output_tokens,
             )
+            base_request, files_gap = fit_source_excerpts(base_request, excerpts_by_file)
+            if files_gap is not None:
+                cand = replace(cand, source_gaps=(files_gap,))
+                record_lean_gap(
+                    job_ctx,
+                    f"obligation formulation for {cand.claim_id}: {files_gap}",
+                    unit_id=unit.unit_id,
+                    scope_id=cand.claim_id,
+                    category="capacity_cap",
+                )
 
             asked_model = profile.model
 
@@ -1068,6 +1117,7 @@ def formulate_obligations_unit(
                 formulated_count += 1
             if isinstance(out_row.get("gap"), str) and out_row["gap"] not in gaps:
                 gaps.append(out_row["gap"])
+            gaps.extend(f"{cand.claim_id}: {gap}" for gap in out_row["candidate"].get("source_gaps") or ())
             items.append(out_row)
         else:
             items.append({

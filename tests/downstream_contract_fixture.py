@@ -3,7 +3,7 @@
 No target checkout, compiler, model or container is used. Original shard owners stay original;
 the review binds their manifests rather than re-owning their bytes.
 """
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -37,6 +37,7 @@ from appsec_review.review.models import (
     CellStatus,
     Claim,
     EvidenceRelation,
+    GapClass,
     JudgePredicateVerdict,
     JudgeVerdict,
     JudgeVerdictValue,
@@ -45,6 +46,7 @@ from appsec_review.review.models import (
     RelationKind,
     Role,
     SecurityPredicate,
+    make_gap,
 )
 from appsec_review.review.obligations import required_predicates_for
 from appsec_review.review.packages import PackageSettings, assemble_packages, publish_packages
@@ -118,7 +120,7 @@ def configuration(tmp_path, *, engineering=()):
     return config
 
 
-def fixture(tmp_path, *, engineering=(), coverage_producers=()):
+def fixture(tmp_path, *, engineering=(), coverage_producers=(), long_lists=0):
     config = configuration(tmp_path, engineering=engineering)
     registry = builtin_registry()
     runner = JobRunner(config)
@@ -351,12 +353,15 @@ def fixture(tmp_path, *, engineering=(), coverage_producers=()):
         publish=publish,
         coverage_gaps=coverage_gaps,
     )
-    result.review = publish_review(result)
+    result.review = publish_review(result, long_lists=long_lists)
     return result
 
 
-def publish_review(case):
-    """Bind this pre-audit producer's capabilities, not new outputs added to the real publisher."""
+def publish_review(case, *, long_lists=0):
+    """Bind this pre-audit producer's capabilities, not new outputs added to the real publisher.
+
+    ``long_lists`` adds that many direct relations, analyst-assessed relations and gaps to the one claim.
+    """
     root = case.root
     directory = root / "data/inputs/contract-review"
     schemas = SchemaSet(ROOT / SCHEMA_DIRECTORY)
@@ -444,23 +449,28 @@ def publish_review(case):
         core = RetrievalCore(root.parent, root.name, manifest_path=root / case.manifest["path"])
         excerpt = write(predicate.value + ".json", core.read_excerpt(identity=identity, context_lines=0))
         location = core.find(identity=identity, limit=1)["results"][0]["location"]
-        writer.add_relation(
-            EvidenceRelation(
-                make_id("evidence_relation", 1, {"claim": claim_id, "predicate": predicate.value}),
-                claim_id,
-                predicate,
-                RelationKind.SUPPORTS,
-                identity,
-                "source_span",
-                Admissibility.DIRECT,
-                "default",
-                location["file_sha256"],
-                f"{SOURCE}:1-3",
-                True,
-                cells[Role.INDEPENDENT_VERIFIER],
-                excerpt["sha256"],
-            )
+        relation = EvidenceRelation(
+            make_id("evidence_relation", 1, {"claim": claim_id, "predicate": predicate.value}),
+            claim_id,
+            predicate,
+            RelationKind.SUPPORTS,
+            identity,
+            "source_span",
+            Admissibility.DIRECT,
+            "default",
+            location["file_sha256"],
+            f"{SOURCE}:1-3",
+            True,
+            cells[Role.INDEPENDENT_VERIFIER],
+            excerpt["sha256"],
         )
+        writer.add_relation(relation)
+    for number in range(long_lists):
+        for admissibility in (Admissibility.DIRECT, Admissibility.ANALYST_ASSESSED):
+            writer.add_relation(replace(
+                relation, admissibility=admissibility, relation_id=make_id(
+                    "evidence_relation", 1, {"claim": claim_id, "n": number, "admissibility": admissibility.value})))
+        writer.record_gap(make_gap(GapClass.COVERAGE_GAP, claim_id, f"synthetic gap {number}"))
     writer.judge_verdict(
         JudgeVerdict(
             make_id("judge_verdict", 1, {"claim": claim_id}),

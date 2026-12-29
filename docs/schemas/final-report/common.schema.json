@@ -71,7 +71,7 @@
       "properties": {
         "chain_id": {"$ref": "#/$defs/record_id"},
         "status": {"enum": ["confirmed", "qualified_supported", "refuted", "insufficient_evidence"]},
-        "component_claim_ids": {"type": "array", "minItems": 2, "maxItems": 32, "uniqueItems": true,
+        "component_claim_ids": {"type": "array", "minItems": 2, "maxItems": 10000000, "uniqueItems": true,
                                 "items": {"$ref": "#/$defs/claim_id"}},
         "artifact": {"$ref": "#/$defs/artifact_ref"},
         "gap_count": {"type": "integer", "minimum": 0},
@@ -711,7 +711,7 @@
           "items": {
             "$ref": "common.schema.json#/$defs/relation_id"
           },
-          "maxItems": 256,
+          "maxItems": 10000000,
           "uniqueItems": true
         },
         "analyst_assessed_evidence": {
@@ -719,7 +719,7 @@
           "items": {
             "$ref": "common.schema.json#/$defs/relation_id"
           },
-          "maxItems": 256,
+          "maxItems": 10000000,
           "uniqueItems": true
         },
         "missing_predicates": {
@@ -735,7 +735,7 @@
           "items": {
             "$ref": "common.schema.json#/$defs/gap_id"
           },
-          "maxItems": 256,
+          "maxItems": 10000000,
           "uniqueItems": true
         },
         "scores": {
@@ -821,7 +821,7 @@
                 },
                 "verdict_ids": {
                   "type": "array",
-                  "maxItems": 8,
+                  "maxItems": 10000000,
                   "items": {
                     "type": "string",
                     "pattern": "^judge-[0-9a-f]{64}$"

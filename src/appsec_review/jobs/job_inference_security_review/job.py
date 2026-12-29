@@ -1565,6 +1565,9 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
                 shared_sem.mark_lane_completed(lane, status="FAILED")
                 raise
             except Exception as exc:  # an entire lane failing is an ordinary, accounted gap
+                # First, or a lane that ran out of open files has none left to read its spool and write its record.
+                if ctx is not None and hasattr(ctx.core, "close"):
+                    ctx.core.close()
                 shared_sem.mark_lane_completed(lane, status="FAILED")
                 from appsec_review.runtime import execution_safety as safety
                 safety.retain_failure(f"review.lane.{lane.value}", exc, ledger_path=str(ledger_path))
@@ -1582,6 +1585,10 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
                     spool_root=unit.unit_root / f"{lane.value}-handoff-spool",
                     receipts_root=job_data(unit) / "cells",
                     ctx=ctx,
+                    reopen_core=lambda: open_worker_core(
+                        run_root, manifest_sha256=unit.output("scope.accept_manifest")["manifest_sha256"],
+                        manifest_path=run_root / unit.output("scope.accept_manifest")["manifest_path"],
+                        limits=retrieval_limits(unit.job) or _REVIEW_RETRIEVAL_LIMITS),
                 )
                 unit.job.events.write("INFERENCE_REVIEW_LANE_FAILED", lane=lane.value, error_type=type(exc).__name__)
             else:

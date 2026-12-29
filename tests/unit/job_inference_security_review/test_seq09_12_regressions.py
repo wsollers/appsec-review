@@ -212,6 +212,7 @@ def test_seq09_run_team_contains_pre_cell_retrieval_gap_and_propagates_integrity
     settings = load_config(ROOT / "appsec-review.toml").job(JOB).typed_settings
     ctx = object.__new__(team_handler.ReviewContext)
     ctx.run_root = None
+    ctx._lock, ctx._views, ctx._entity_sets = threading.RLock(), {}, {}
     ctx.settings = settings
     ctx.budget = JobBudget(tmp_path / "budget", settings.budgets)
     ctx.semaphore = SimpleNamespace(acquire=lambda _lane: nullcontext())

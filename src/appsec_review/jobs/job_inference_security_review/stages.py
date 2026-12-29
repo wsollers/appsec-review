@@ -690,7 +690,7 @@ def claim_references(merged: Mapping[str, Any], documents: Mapping[str, Mapping[
         if not cvss and not kev and not epss:
             continue
         found[claim_id] = {
-            "reference_cvss": [cvss[key] for key in sorted(cvss, key=lambda value: tuple(map(str, value)))][:8],
+            "reference_cvss": [cvss[key] for key in sorted(cvss, key=lambda value: tuple(map(str, value)))],
             "kev_listed": True if any(item is True for item in kev) else (
                 False if kev and all(item is False for item in kev) else None),
             "epss": max(epss, key=lambda item: (item.get("percentile") or 0.0, str(item.get("cve_id"))))
@@ -826,7 +826,7 @@ class _StageThreatExtractor:
         path_threats: list[str] = []
         for path in sorted(paths):
             path_threats.extend(self._scope_threats_by_path.get(path, ()))
-        combined = list(dict.fromkeys([*explicit_threats, *path_threats]))[:16]
+        combined = list(dict.fromkeys([*explicit_threats, *path_threats]))
         if combined:
             citations = tuple(
                 Citation(
@@ -1165,7 +1165,7 @@ def _ship_block_inputs(state: ClaimState, claim_scores: Sequence[Mapping[str, An
         severity_floor=assessment.get("severity_floor"), severity_ceiling=assessment.get("severity_ceiling"),
         kev_listed=references.get("kev_listed"), verifier_model_distinct=bool(model_distinct))
     displayed = {
-        "reference_cvss": [dict(item) for item in references.get("reference_cvss", ())][:8],
+        "reference_cvss": [dict(item) for item in references.get("reference_cvss", ())],
         "non_deciding_scores": sorted(item["score_id"] for item in claim_scores
                                       if item["provider"] != ship_block.SEVERITY_PROVIDER)[:16],
     }
@@ -1263,14 +1263,14 @@ def finding_packages(projection: Projection, adjudications: Sequence[Mapping[str
             for item in record["predicates"]
             for relation in item["supporting"]
             if str(relation).strip()
-        })[:256]
+        })
         analyst = sorted({
             relation.relation_id
             for relation in projection.relations.get(claim.claim_id, ())
             if relation.kind is RelationKind.SUPPORTS
             and relation.complete
             and relation.admissibility is Admissibility.ANALYST_ASSESSED
-        })[:256]
+        })
         missing = (
             []
             if state is ClaimState.CONFIRMED
@@ -1301,13 +1301,13 @@ def finding_packages(projection: Projection, adjudications: Sequence[Mapping[str
             str(gap_id).strip()
             for gap_id in (*claim_gaps.get(claim.claim_id, ()), *record["gap_ids"])
             if str(gap_id).strip()
-        })[:256]
+        })
         body = {
             "schema": FINDING_SCHEMA, "claim_id": claim.claim_id, "lane": claim.lane.value, "state": state.value,
             "label": "confirmed" if state is ClaimState.CONFIRMED else "not_independently_confirmed",
             "title": bounded_title,
-            "adjudication_id": record["adjudication_id"], "direct_evidence": supporting[:256],
-            "analyst_assessed_evidence": analyst[:256],
+            "adjudication_id": record["adjudication_id"], "direct_evidence": supporting,
+            "analyst_assessed_evidence": analyst,
             "missing_predicates": missing,
             "verification_review_id": review_id,
             "scores": dedup_scores, "poc": None,
@@ -1318,7 +1318,7 @@ def finding_packages(projection: Projection, adjudications: Sequence[Mapping[str
                              "verifier_model_distinct": model_distinct,
                              "judge_model_distinct": all(item.judge_model_distinct for item in judged) if judged else None},
             "judge_verdict": judge,
-            "lead_severities": [dict(item) for item in (lead_severities or {}).get(claim.claim_id, ())][:32],
+            "lead_severities": [dict(item) for item in (lead_severities or {}).get(claim.claim_id, ())],
             "ship_block": decision.record(inputs, adjudication_id=record["adjudication_id"],
                                           verification_review_id=review_id, displayed_context=displayed),
             "gaps": dedup_gaps,
@@ -1330,7 +1330,7 @@ def finding_packages(projection: Projection, adjudications: Sequence[Mapping[str
             str(pkg_id).strip()
             for pkg_id in (merged_pkgs or view.proposal_packages or (claim.package_id,))
             if str(pkg_id).strip()
-        })[:64] or [str(claim.package_id)[:200]]
+        }) or [str(claim.package_id)[:200]]
         statement_disagreement = bool(view.statement_disagreement)
         body["origin_lanes"] = origin_lanes
         body["proposal_packages"] = proposal_packages
@@ -1352,7 +1352,7 @@ def finding_packages(projection: Projection, adjudications: Sequence[Mapping[str
                       "judge_convened": bool(judge_cells.get(claim.claim_id)),
                       "judge_complete": judge_review_complete(judge_cells.get(claim.claim_id, ()),
                                                               {item.cell_id for item in judged}),
-                      "technical_severity": inputs.technical_severity, "direct_evidence": list(supporting[:256]),
+                      "technical_severity": inputs.technical_severity, "direct_evidence": list(supporting),
                       "anchor": list(claim.affected_entities),
                       "weakness_cwe": claim.weakness_cwe or predicate_fallback_cwe(str(claim.security_predicate)),
                       "security_predicate": str(claim.security_predicate),
@@ -1639,27 +1639,18 @@ def _synthesize_poc_brief_from_projection(
                     break
 
     if not paths:
-        for r in rel_dicts:
-            eid = str(r.get("entity_id") or "")
-            ekind = eid.split(":", 2)[1] if eid.count(":") == 2 else ""
-            if (
-                _POC_ENTITY_ID_RE.fullmatch(eid)
-                and not eid.startswith(_POC_NON_CODE_ENTITY_PREFIXES)
-                and ekind in {
-                    "dataflow_path", "call_site", "sink_site", "symbol", "ast_node",
-                    "guard_fact", "range_fact", "source_span", "ir_entity", "binary_function", "source_file",
-                }
-                and eid not in paths
-            ):
-                paths.append(eid)
-            if len(paths) >= 16:
-                break
-        if not paths:
-            for ae in anchor_entities:
-                if not ae.startswith(_POC_NON_CODE_ENTITY_PREFIXES) and ae not in paths:
-                    paths.append(ae)
-                if len(paths) >= 16:
-                    break
+        # Every place the counted evidence names. The PoC job decides how many of them its writer gets.
+        paths = list(dict.fromkeys(
+            eid for eid in (str(r.get("entity_id") or "") for r in rel_dicts)
+            if _POC_ENTITY_ID_RE.fullmatch(eid)
+            and not eid.startswith(_POC_NON_CODE_ENTITY_PREFIXES)
+            and eid.split(":", 2)[1] in {
+                "dataflow_path", "call_site", "sink_site", "symbol", "ast_node",
+                "guard_fact", "range_fact", "source_span", "ir_entity", "binary_function", "source_file",
+            }
+        )) or list(dict.fromkeys(
+            ae for ae in anchor_entities if not ae.startswith(_POC_NON_CODE_ENTITY_PREFIXES)
+        ))
 
     if not entries and paths:
         entries = [paths[0]]
@@ -1706,7 +1697,7 @@ def _synthesize_poc_brief_from_projection(
 
     synth_basis = {
         "entry": entries[:8],
-        "path": paths[:16],
+        "path": paths,
         "trigger": triggers[:8],
         "input_format": input_format,
         "preconditions": [str(x).strip()[:240] for x in (base.get("preconditions") or preconditions) if str(x).strip()][:8],
@@ -1781,7 +1772,7 @@ def _is_synthetic_unit_poc_stub(candidate: Mapping[str, Any]) -> bool:
 
 
 _POC_CANON_ENTITY_RE = re.compile(r"^asr:[a-z0-9_]+:[0-9a-f]{64}$")
-_POC_CANON_LIMITS = {"entry": 4, "path": 16, "trigger": 8, "preconditions": 8, "unknowns": 8}
+_POC_CANON_LIMITS = {"entry": 8, "trigger": 8, "preconditions": 8, "unknowns": 8}
 _POC_CANON_TRIGGER_KEYS = ("field", "where", "constraint", "why")
 
 
@@ -1801,7 +1792,7 @@ def _canonicalize_poc_brief(raw_brief: Mapping[str, Any]) -> dict[str, Any]:
     path_ids = list(dict.fromkeys(
         s for s in (str(x).strip() for x in (raw_brief.get("path") or ()))
         if _POC_CANON_ENTITY_RE.fullmatch(s)
-    ))[:_POC_CANON_LIMITS["path"]]
+    ))
     raw_triggers = raw_brief.get("trigger")
     clean_triggers: list[dict[str, str]] = []
     if isinstance(raw_triggers, Sequence) and not isinstance(raw_triggers, (str, bytes)):
@@ -1929,7 +1920,7 @@ def poc_candidates(findings: Sequence[Mapping[str, Any]], briefs: Iterable[Mappi
             str(r["relation_id"]).strip() if isinstance(r, Mapping) and r.get("relation_id") else str(r).strip()
             for r in (finding.get("direct_evidence") or ())
             if r is not None and str(r["relation_id"] if isinstance(r, Mapping) and r.get("relation_id") else r).strip()
-        ))[:256]
+        ))
         finding_sha = str(finding.get("sha256") or sha256_hex(finding)).strip().lower()
         clean_brief = _canonicalize_poc_brief(chosen_brief["poc_basis"])
         found.append({"claim_id": claim_id, "package_id": str(chosen_brief["package_id"]).strip(), "state": raw_state,
@@ -1955,7 +1946,7 @@ def poc_candidates(findings: Sequence[Mapping[str, Any]], briefs: Iterable[Mappi
                 if cid not in seen_cids:
                     seen_cids.add(cid)
                     stub_copy = dict(raw_cand)
-                    stub_copy["evidence_refs"] = list(dict.fromkeys(raw_cand["evidence_refs"]))[:256]
+                    stub_copy["evidence_refs"] = list(dict.fromkeys(raw_cand["evidence_refs"]))
                     out_candidates.append(stub_copy)
         return out_candidates
 
@@ -1993,7 +1984,7 @@ def remediation_partition(findings: Sequence[Mapping[str, Any]]) -> tuple[list[d
         elif item["state"] == ClaimState.SUPPORTED.value:
             backlog.append({**entry, "label": "unconfirmed",
                             "missing_predicates": list(dict.fromkeys(item["missing_predicates"]))[:6],
-                            "gap_ids": list(dict.fromkeys(item["gaps"]))[:256]})
+                            "gap_ids": list(dict.fromkeys(item["gaps"]))})
         else:
             raise IntegrityError(f"finding package has an unpublishable state: {item['state']}")
     return intake, backlog

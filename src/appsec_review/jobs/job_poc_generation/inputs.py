@@ -416,11 +416,7 @@ def sink_of(package: Mapping[str, Any], *, core: Any = None,
     return None
 
 
-def evidence_summary(candidate: PocCandidate, limit: int = 32) -> Sequence[str]:
-    return candidate.evidence_refs[:limit]
-
-
-__all__ = ["REVIEW_JOB", "VerifiedInputs", "core_find", "evidence_summary", "find_identity",
+__all__ = ["REVIEW_JOB", "VerifiedInputs", "core_find", "find_identity",
            "indexes_for_identity", "load_package", "retrieval_core", "sink_of", "verify_inputs"]
 
 
@@ -477,7 +473,7 @@ def synthesize_minimal_package_for_claim(candidate: PocCandidate, finding: Mappi
         "package_id": candidate.package_id,
         "lane": finding.get("lane", "hunt"),
         "scope": {"operation": {"path": sink["path"], "line": sink["line"],
-                                "anchor_ids": list(candidate.poc_basis.path[:8])}},
+                                "anchor_ids": list(candidate.poc_basis.path)}},
         "neighborhood": {"function": dict(sink), "sinks": [], "entries": list(candidate.poc_basis.entry),
                          "call_paths": [], "dataflow_paths": [], "guards": []},
     }

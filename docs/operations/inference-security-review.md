@@ -242,6 +242,16 @@ remain explicit. Older checks that did not bind actor markers cannot establish r
 independence. The final publication gate preserves the accepted adjudication; it does not repair
 missing upstream blindness evidence or rerun R5/R6.
 
+**Repeat after a memory fault.** When a worker process dies from a memory fault, its step runs once
+more in the same attempt and reuses the cells that already succeeded. The check file is written when
+the claim is settled, so a verifier, judge or club verifier that answered just before the fault can
+have a receipt and no check file. That cell is not reused: the question is asked again under the next
+attempt number, and the cell folder then holds two succeeded receipts. The claim's cell record names
+the attempt that counts. With model recording set to `reuse`, the recording answers the repeated
+question. A check file that exists but is damaged or covers other markers causes no new question; the
+result stays not independent. That is also the outcome when a red or blue cell failed before the
+fault and succeeds in the repeat, because the marker set then differs.
+
 ### Configuring a distinct verifier
 
 `[...settings.verification].require_distinct_model_for_ship_blocking` (default `true`) requires the
@@ -696,6 +706,9 @@ and `max_attack_chains = "all"`. Lead/hunt claims are judged in batches of 3/5 p
 hunted (`hunt_max_units = "all"`). Variant hunting has no additional
 enable flag, but the shipped one-round limit does not reach it: if later rounds are configured,
 round 1+ selects it only after that same hunt package produces confirmed R5/R6 seeds.
+With `max_rounds = 1` a package gives back its views and entity lists as soon as its last claim is settled. With more
+rounds the review uses its round-based path, which keeps them until the lane ends, so the job's memory grows with every
+package; don't raise the setting for a large target before that path releases them too.
 Lead follow-ups receive accepted known claims but do not become hunt-lane variant workers.
 
 The following assignments apply to the initial and subsequent rounds, including exploratory leads:
