@@ -157,6 +157,8 @@ def find(rows: Callable[[], Iterator[Row]], identity: Callable[[str], str], key:
     where.include()
     unfinished &= classes
     is_unfinished = cache(where.is_unfinished)
+    # ``functions`` has no row for a template if there is an instance, so only this tells which header declares it.
+    lacking = {_unspecialized(signature) for path, signatures in known.undefined.items() if is_unfinished(path) for signature in signatures}
 
     def of_program(row: Row) -> bool:
         return row["kind"] == "template_instance" and _has_type_of_program(identity(row["function_key"]), row["name"], known.classes, where)
@@ -173,6 +175,8 @@ def find(rows: Callable[[], Iterator[Row]], identity: Callable[[str], str], key:
                 missing = row["is_virtual"] == "true" or special_member(row["name"]) or row["signature"] in known.undefined.get(path, ())
                 found.written.update(bodies(row["function_key"], missing))
             continue
+        # Only the template is declared there, and the program writes the body for some arguments of it.
+        declared = declared or "<" in row["signature"].partition("(")[0] and _unspecialized(row["signature"]) in lacking
         inline = where.can_be_called(path) or _scope(name) in unfinished and where.is_header(path)
         if not inline and not declared:
             continue
@@ -188,6 +192,16 @@ def find(rows: Callable[[], Iterator[Row]], identity: Callable[[str], str], key:
             found.written.add(short)
     found.written.difference_update(found.functions)
     return found
+
+
+def _unspecialized(signature: str) -> str:
+    """The name in a signature without template arguments, and without the type of a conversion."""
+    scope, operator, rest = signature.partition("::operator")
+    if not operator or re.match(r"[\w$]", rest):
+        return plain_name(signature)
+    if found := re.match(r"(\(\)|[^\w\s(<]+|<=>|<<=?|<=?|\s*(new|delete|co_await)\b(\[\])?)", rest):
+        return f"{plain_name(scope)}::operator{found[1].strip()}"
+    return f"{plain_name(scope)}::operator"
 
 
 def _has_type_of_program(identity: str, name: str, classes: Mapping[str, set[str]], where: _Files) -> bool:

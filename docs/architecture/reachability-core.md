@@ -505,7 +505,8 @@ header is.
 *What can it call besides?* A function that the program writes for it: one with its body anywhere in the program that a header of
 the library declares (`gaps.declared_in`), such as a callback with a fixed name. Here a header is one of the library's if it is
 in that list. If the database didn't join the declaration with a body, every body with the same name and
-number of parameters counts. `functions_written_for_these_libraries` in the manifest counts these functions and the
+number of parameters counts. If the header only declares a template, that is every body the program writes for some arguments
+of it, matched by the name without template arguments. `functions_written_for_these_libraries` in the manifest counts these functions and the
 `operator new` and `operator delete` above.
 
 An instance of a template with a type of the program gets no gap, because the library can't have made it. The type has to be in

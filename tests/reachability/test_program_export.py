@@ -385,6 +385,23 @@ def test_a_template_whose_body_the_database_has_is_not_written_for_a_library(tmp
         assert case.states("src/parse.cpp:52") == {"src/parse.cpp:52": LIBRARY_GAP if undefined else ("not_reachable",)}
 
 
+@pytest.mark.parametrize(("declared", "written", "expected"), [
+    ("kit::convert<T>(T)", "kit::convert<int>(int)", True), ("kit::Keep<T>::name()", "kit::Keep<int>::name()", True),
+    ("kit::Keep<T>::operator()(T) const", "kit::Keep<int>::operator()(int) const", True),
+    ("kit::Keep<T>::operator T()", "kit::Keep<int>::operator int()", True), ("kit::Keep<T>::operator<(T)", "kit::Keep<int>::operator<(int)", True),
+    ("kit::Keep<T>::operator<(T)", "kit::Keep<int>::operator<<(int)", False), ("kit::convert<T>(T)", "kit::convert<game::Item>(game::Item)", False),
+    ("kit::convert<T>(T)", "kit::other<int>(int)", False), ("kit::convert<T>(T)", "kit::convert(char *)", False)])
+def test_a_library_may_call_the_body_that_the_program_writes_for_arguments_of_a_template(tmp_path, declared, written, expected):
+    """The library's header only declares the template. ``functions`` has no row for a template with an instance."""
+    kit, key = "deps/kit/kit.h", f"k2|src/parse.cpp:50:3:{written}"
+    row = named(key, "template_instance" if "<" in written.partition("(")[0] else "function")
+    row[1] = re.sub(r"(convert|other)<.*", r"\1", written[:written.rindex("(")])
+    start = declaration("k2|kit::start()", kit)
+    for library in (True, False):
+        case = library_case(tmp_path / str(library), start, row, calls=[call(MAIN, start[0])] * library, gaps__undefined=[[kit, declared]])
+        assert case.states("src/parse.cpp:52") == {"src/parse.cpp:52": LIBRARY_GAP if library and expected else ("not_reachable",)}
+
+
 @pytest.mark.parametrize("proof", ["beside", "member"])
 def test_a_header_with_a_function_that_nothing_has_the_body_of_is_not_provably_the_programs(tmp_path, proof):
     """No code uses that function. Another library is what shows that there is one."""
