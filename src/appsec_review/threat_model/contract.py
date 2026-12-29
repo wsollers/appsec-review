@@ -415,6 +415,12 @@ def _evidence(values: Any, label: str) -> None:
              f"{label} requires at least one evidence reference")
 
 
+# The values of a program's ``capture_match``.
+CAPTURE_ABSENT = "absent"
+CAPTURE_OTHER_LANGUAGE = "other_language"
+CAPTURE_UNCONFIRMED = "unconfirmed"
+
+
 @dataclass(frozen=True, slots=True)
 class Fact:
     """One lane observation.
@@ -430,7 +436,9 @@ class Fact:
       its sources, ``unit_source_paths`` (tuple, every target file its whole build compiled: files it
       may contain). ``symbol_source_paths`` (tuple, part of ``source_paths``) are the files only the
       debug symbols of the built binary show it to hold. ``aliases`` (tuple of names) lists other files of the build that are the same
-      program. ``sources_unknown`` (present and ``True`` only then) says that nothing ties the thing
+      program. ``capture_match`` is present on a program that is only declared when a capture of its
+      build unit does not show it: ``absent``, ``other_language`` or ``unconfirmed``.
+      ``sources_unknown`` (present and ``True`` only then) says that nothing ties the thing
       to source files, not even its build.
     - link: ``input`` and ``output`` (native identities of a library and of the process or library
       it links into); the link's own ``native_identity`` is ``{"input": ..., "output": ...}``.

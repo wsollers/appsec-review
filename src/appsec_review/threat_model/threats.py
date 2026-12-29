@@ -278,17 +278,33 @@ def _assess_controls(
 
 
 class _InputOrigins:
-    """Where the input of a flow or element comes from, as the points and reason of its factor."""
+    """Where the input of a flow or element comes from, as the points and reason of its factor.
+
+    A program the model shows in several parts is one process at run time: what one part receives can
+    reach the others. The part that receives it ranks one step above the rest of its program.
+    """
 
     def __init__(self, assembly: Assembly, reference: Reference) -> None:
         self._reference = reference
-        self._processes = {item.id: item.name for item in assembly.elements if item.kind is ElementKind.PROCESS}
+        processes = [item for item in assembly.elements if item.kind is ElementKind.PROCESS]
+        self._processes = {item.id: item.name for item in processes}
+        self._program = {item.id: str(item.attributes.get("parent_process_id") or item.id) for item in processes}
+        self._parts: dict[str, list[str]] = defaultdict(list)
+        for item in sorted(processes, key=lambda item: (item.name, item.id)):
+            self._parts[self._program[item.id]].append(item.id)
         self._remote = {(item.process, item.interaction) for item in assembly.entry_points
                         if remote_sender(item.source_class)}
-        self._possible = {(item.process, item.interaction) for item in assembly.entry_points
+        self._possible = {(self._program.get(item.process), item.interaction) for item in assembly.entry_points
                           if possible_remote_sender(item.source_class)}
         self._receiving = {pid for pid, _ in self._remote}.union(
             end for flow in assembly.flows if self._receives(flow) for end in self._ends(flow))
+        self._exposed = {self._program[item] for boundary in assembly.boundaries
+                         if boundary.kind is BoundaryKind.DEPLOYMENT_EXPOSURE
+                         for item in boundary.inside if item in self._program}
+        self._flows: dict[str, list[Flow]] = defaultdict(list)
+        for flow in assembly.flows:
+            for end in self._ends(flow):
+                self._flows[end].append(flow)
 
     def _ends(self, flow: Flow) -> tuple[str, ...]:
         return tuple(end for end in (flow.source, flow.target) if end in self._processes)
@@ -296,6 +312,10 @@ class _InputOrigins:
     def _receives(self, flow: Flow) -> bool:
         return takes_remote_input(self._reference, flow.interaction) or any(
             (end, flow.interaction) in self._remote for end in self._ends(flow))
+
+    def _others(self, item: str) -> list[str]:
+        """The other parts of the program ``item`` is a part of."""
+        return [part for part in self._parts.get(self._program.get(item, ""), ()) if part != item]
 
     def of_flow(self, flow: Flow) -> tuple[int, str]:
         ends = self._ends(flow)
@@ -307,7 +327,11 @@ class _InputOrigins:
         if receiving:
             return 2, (f"local input, but {', '.join(receiving)} also receives input from another machine or "
                        "another user (whether that reaches this place is not shown)")
-        if any((end, flow.interaction) in self._possible for end in ends):
+        receiving = [self._processes[part] for end in ends for part in self._others(end) if part in self._receiving]
+        if receiving:
+            return 2, (f"local input, but {receiving[0]}, another part of the same program, receives input from "
+                       "another machine or another user (whether that reaches this place is not shown)")
+        if any((self._program[end], flow.interaction) in self._possible for end in ends):
             return 2, "unknown: the sender is only possibly another machine or another user"
         return 1, "takes local input only"
 
@@ -315,12 +339,20 @@ class _InputOrigins:
         if any(item in self._receiving for item in element_ids):
             return 4, "receives input from another machine or another user"
         origins = [self.of_flow(flow) for flow in touching]
-        if not origins:
-            return 2, "unknown: no flow shows where its input comes from"
-        points, reason = max(origins)
-        if points == 1 and exposed:
-            return 2, "unknown: a declared deployment exposes it, but no flow shows who reaches it"
-        return min(points, 4), reason
+        points, reason = max(origins, default=(2, "unknown: no flow shows where its input comes from"))
+        if points == 1 and (exposed or any(self._program.get(item) in self._exposed for item in element_ids)):
+            points, reason = 2, "unknown: a declared deployment exposes it, but no flow shows who reaches it"
+        points = min(points, 4)
+        for part in (part for item in element_ids for part in self._others(item)):
+            found, why = (4, "receives input from another machine or another user") if part in self._receiving else max(
+                map(self.of_flow, self._flows[part]), default=(0, ""))
+            shared = max(2, found - 1) if found > 1 else 0
+            if shared > points:
+                known = not why.startswith("unknown: ")
+                points = shared
+                reason = (f"{'' if known else 'unknown: for '}{self._processes[part]}, another part of the same program"
+                          f"{',' if known else ':'} {why.removeprefix('unknown: ')}")
+        return points, reason
 
 
 def _reviewed_builds_factor(processes: Sequence[Element], flow_files: frozenset[str]) -> PriorityFactor:
@@ -330,9 +362,10 @@ def _reviewed_builds_factor(processes: Sequence[Element], flow_files: frozenset[
         if process.attributes.get("test_only") or own and all(map(_test_source, own)):
             return 2, "test code"
         found = process.attributes.get("reviewed_builds", REVIEWED_BUILDS_UNKNOWN)
+        why = process.attributes.get("reviewed_builds_reason") or "the build evidence does not say"
         return {IN_REVIEWED_BUILDS: (0, "in the reviewed builds"),
                 NOT_IN_REVIEWED_BUILDS: (3, "not in the reviewed builds")}.get(
-                    found, (1, "unknown: the build evidence does not say whether this code is in a reviewed build"))
+                    found, (1, f"unknown: {why}"))
 
     rank, reason = min(map(state, processes), default=(
         1, "unknown: no program is shown to use this, so the build evidence does not apply"))

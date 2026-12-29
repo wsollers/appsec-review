@@ -77,6 +77,11 @@ Decisions:
   ``codeql_scope_ids``. When no other evidence lists the program's sources it also carries the
   target files in the capture as ``unit_source_paths``. That list is per build: when a build made
   several programs each of them carries it, so it is kept apart from ``source_paths``.
+- A program that is only declared, in a build unit that was captured, says in ``capture_match`` when
+  the capture does not show it: ``absent`` (the capture has files of its language but none of its
+  own), ``other_language`` (it has no file of a language the program is written in) or
+  ``unconfirmed`` (the capture could not be read in full, or the program's own files are not all
+  known). A program of a unit without a capture has neither this nor a scope: nothing is known.
 - MSBuild names a product after its project unless the project says otherwise. A built program or
   library that lists no sources of its own therefore takes the source list of the one MSBuild
   project that makes a product of its name, when all projects of that name list the same files.
@@ -135,9 +140,11 @@ from appsec_review.interchange import GapCode, producer_gap
 from appsec_review.retrieval.model import EntityKind, RelationKind
 from appsec_review.review.dispositions import SourceDispositions
 from appsec_review.threat_model.contract import (
+    CAPTURE_ABSENT, CAPTURE_OTHER_LANGUAGE, CAPTURE_UNCONFIRMED,
     Basis, EvidenceRecord, EvidenceRef, Fact, FactKind, InputLedgerRow, InputState, LaneResult, Limits, canonical,
     cite, cite_artifact, merge_evidence,
 )
+from appsec_review.threat_model.languages import runtime_family
 from appsec_review.threat_model.msbuild_projects import MSBUILD_SYSTEMS
 from appsec_review.threat_model.view import (
     CapturedBuild, EvidenceView, empty_gap, no_records_gap, open_input, truncated_gap, with_count,
@@ -211,6 +218,7 @@ class _Thing:
     built: bool = False
     referenced: bool = False  # a library project no built product shows: only its files are known
     sourceless: bool = False  # nothing ties it to source files, not even its build
+    capture_match: str | None = None  # why a capture of its build unit does not show it
     aliases: set[str] = field(default_factory=set)
     digests: set[tuple[str, str]] = field(default_factory=set)  # lower-case file name and SHA-256
     test_only: bool = False
@@ -1023,7 +1031,7 @@ def _captures(view: EvidenceView) -> tuple[list[InputLedgerRow], tuple[CapturedB
     return rows, tuple(view.captured_builds()) if readable else ()
 
 
-def _captured(rows: Sequence[InputLedgerRow], builds: Iterable[CapturedBuild], things: Mapping[_Key, _Thing],
+def _captured(rows: Sequence[InputLedgerRow], builds: Sequence[CapturedBuild], things: Mapping[_Key, _Thing],
               holders: Mapping[str, frozenset[_Key]], unit_id: str) -> tuple[list[InputLedgerRow], list[Mapping[str, Any]]]:
     """Give the programs of a captured build its CodeQL scope and, when they list none, its sources."""
     by_unit: dict[str, list[tuple[_Key, _Thing]]] = {}
@@ -1056,7 +1064,31 @@ def _captured(rows: Sequence[InputLedgerRow], builds: Iterable[CapturedBuild], t
                 thing.unit_sources.update(set(build.paths) - thing.foreign_sources - owned - elsewhere)
             if build.scope_id is not None or thing.unit_sources:
                 thing.evidence.extend(cite_artifact(record, Basis.DECLARED, RULE_CAPTURED) for record in build.evidence)
+    by_build: dict[str, list[CapturedBuild]] = {}
+    for build in builds:
+        by_build.setdefault(build.build_unit_id, []).append(build)
+    for unit, captures in by_build.items():
+        for _key, thing in by_unit.get(unit, ()):
+            if thing.kind is FactKind.PROCESS and not thing.built:
+                thing.capture_match = _capture_match(thing.files, captures)
     return [with_count(row, counts[(row.producer, row.output_kind)]) for row in rows], gaps
+
+
+def _capture_match(files: set[str], captures: Sequence[CapturedBuild]) -> str | None:
+    """Why the captures of a declared program's build unit do not show it; ``None`` when they do."""
+    def folded(paths: Iterable[str]) -> set[str]:
+        return {path.replace("\\", "/").casefold() for path in paths}
+
+    own, captured = folded(files), folded(path for build in captures for path in build.paths)
+    if not own.isdisjoint(captured):
+        return None
+    if (not own or len(own) >= MAX_INDEXED_ITEMS
+            or any(build.problem is not None or not build.paths for build in captures)):
+        return CAPTURE_UNCONFIRMED
+    languages = {runtime_family(path) for path in own} - {None}
+    if not languages:
+        return CAPTURE_UNCONFIRMED
+    return CAPTURE_ABSENT if languages <= {runtime_family(path) for path in captured} else CAPTURE_OTHER_LANGUAGE
 
 
 def _component_ids(reader: _Reader) -> dict[str, list[str]]:
@@ -1091,6 +1123,8 @@ def _fact(thing: _Thing, roots: Mapping[str, str], components: Mapping[str, list
         attributes["sources_unknown"] = True
     if thing.codeql_scopes:
         attributes["codeql_scope_ids"] = tuple(sorted(thing.codeql_scopes))
+    if thing.capture_match is not None:
+        attributes["capture_match"] = thing.capture_match
     if thing.unit_sources:
         attributes["unit_source_paths"] = tuple(sorted(thing.unit_sources))
     return Fact(thing.kind, thing.identity, thing.name, Basis.DECLARED,

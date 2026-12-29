@@ -415,6 +415,32 @@ def test_a_capture_adds_only_its_scope_to_a_program_whose_own_sources_are_known(
     assert server.attributes["codeql_scope_ids"] == ("scope-cpp",) and "unit_source_paths" not in server.attributes
 
 
+@pytest.mark.parametrize("sources, captured, problem, expected", [
+    (("tool/main.c",), ("src/main.c",), None, "absent"),
+    (("SRC/Main.c",), ("src/main.c",), None, None),
+    (("tool/run.py",), ("src/main.c",), None, "other_language"),
+    (("tool/main.c", "tool/run.py"), ("src/main.c",), None, "other_language"),
+    (("tool/main.c", "tool/README"), ("src/main.c",), None, "absent"),
+    (("tool/README",), ("src/main.c", "src/NOTES"), None, "unconfirmed"),
+    ((), ("src/main.c",), None, "unconfirmed"),
+    (("tool/main.c",), (), None, "unconfirmed"),
+    (("tool/main.c",), ("src/main.c",), "the scope is incomplete", "unconfirmed"),
+], ids=["absent", "same-file", "language", "mixed", "no-language-extra", "no-language", "no-files", "empty", "problem"])
+def test_a_declared_program_says_why_the_capture_of_its_build_unit_does_not_show_it(
+        sources: tuple[str, ...], captured: tuple[str, ...], problem: str | None, expected: str | None) -> None:
+    view = FakeEvidenceView().add(_unit(_point("tool", "executable", *sources)))
+    view.add_captured_build(_capture(UNIT, "scope-cpp", *captured, problem=problem))
+    (tool,) = _facts(structure(view, Limits()), FactKind.PROCESS)
+    assert tool.attributes.get("capture_match") == expected
+
+
+def test_the_capture_of_another_build_unit_says_nothing_about_a_declared_program() -> None:
+    view = FakeEvidenceView().add(_unit(_point("tool", "executable", "tool/main.c")))
+    view.add_captured_build(_capture("native-cmake-0002", "scope-cpp", "src/main.c"))
+    (tool,) = _facts(structure(view, Limits()), FactKind.PROCESS)
+    assert "capture_match" not in tool.attributes and not tool.attributes.get("codeql_scope_ids")
+
+
 def test_an_unusable_capture_is_a_named_gap_with_its_reason() -> None:
     view = FakeEvidenceView().add(_artifact("out/server.exe", unit="script_server"))
     view.add_captured_build(_capture("script_server", None, problem="no CodeQL scope read the sources"))

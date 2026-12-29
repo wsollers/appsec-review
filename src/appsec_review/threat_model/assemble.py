@@ -64,11 +64,13 @@ from typing import Any, Callable, Container, Iterable, Mapping, Sequence
 
 from appsec_review.interchange import GapCode, producer_gap
 from appsec_review.threat_model.contract import (
+    CAPTURE_OTHER_LANGUAGE, CAPTURE_UNCONFIRMED,
     BASIS_PRECEDENCE, Actor, Asset, AssetKind, AssetSensitivity, Assumption, AssumptionCategory, AssumptionState,
     AuthProof, Basis, Boundary, BoundaryKind, Element, ElementKind, EntryPoint, EvidenceRef, Fact, FactKind, Flow,
     Interaction, LaneResult, Limits, NameBasis, Role, RoleKind, SecurityProperty, SystemPiece, TrustLevel, Unknown, UnknownKind,
     canonical, element_id, merge_evidence, strongest, unknown,
 )
+from appsec_review.threat_model.languages import runtime_family
 from appsec_review.threat_model.reference import Reference
 from appsec_review.threat_model.view import truncated_gap
 
@@ -89,6 +91,7 @@ SHARED_BUILD_SCOPE = "assembly.build_wide_interactions"
 UNSETTLED_SCOPE = "assembly.interactions_with_unsettled_build"
 PARTLY_SETTLED_SCOPE = "assembly.interactions_with_partly_settled_build"
 NOT_COMPILED_SCOPE = "assembly.interactions_no_build_compiled"
+BUILD_STATE_SCOPE = "assembly.programs_with_unknown_build_state"
 MAX_GAP_FILES = 50  # files one of these gaps names
 SOURCE_FILES_BOUND = "assembly.source_files"
 FILES_WITHOUT_PROGRAM_SCOPE = "assembly.files_without_program"
@@ -607,22 +610,6 @@ def _folds(processes: Mapping[bytes, _Thing], libraries: Mapping[bytes, _Thing],
     return folds
 
 
-_NATIVE_EXTENSIONS = frozenset({
-    "c", "cc", "cpp", "cxx", "c++", "h", "hh", "hpp", "hxx", "h++", "ipp", "inl", "tpp",
-    "m", "mm", "s", "asm", "f", "f90", "rs", "zig",
-})
-_RUNTIME_FAMILY_BY_EXT: Mapping[str, str] = {
-    **{ext: "native" for ext in _NATIVE_EXTENSIONS},
-    "py": "python", "pyw": "python", "pyx": "python",
-    "js": "javascript", "jsx": "javascript", "mjs": "javascript", "cjs": "javascript",
-    "ts": "javascript", "tsx": "javascript", "vue": "javascript", "svelte": "javascript",
-    "java": "jvm", "kt": "jvm", "kts": "jvm", "scala": "jvm", "groovy": "jvm", "clj": "jvm",
-    "cs": "dotnet", "fs": "dotnet", "vb": "dotnet",
-    "go": "go",
-    "rb": "ruby", "erb": "ruby",
-    "php": "php", "phtml": "php",
-    "sh": "shell", "bash": "shell", "zsh": "shell", "ps1": "shell",
-}
 _SYNTHETIC_RUNTIME_LABELS: Mapping[str, str] = {
     "python": "Python",
     "javascript": "JavaScript",
@@ -644,16 +631,6 @@ def _evidence_path(ev: EvidenceRef) -> str | None:
 def evidence_files(evidence: Iterable[EvidenceRef]) -> frozenset[str]:
     """The source files the evidence points into, with ``/`` separators."""
     return frozenset(path.replace("\\", "/") for path in map(_evidence_path, evidence) if path)
-
-
-def _runtime_family(path: str | None) -> str | None:
-    if not isinstance(path, str) or not path.strip():
-        return None
-    filename = path.strip().replace("\\", "/").rsplit("/", 1)[-1]
-    if "." not in filename:
-        return None
-    ext = filename.rsplit(".", 1)[-1].lower()
-    return _RUNTIME_FAMILY_BY_EXT.get(ext)
 
 
 # Package ecosystem (package URL type or registry name) to the language of the code that uses it.
@@ -701,42 +678,37 @@ def contacts_other_machine(reference: Reference, interaction: Interaction) -> bo
     return rule is not None and rule.boundary_kind is BoundaryKind.NETWORK
 
 
-def _reviewed_builds(processes: Mapping[bytes, _Thing], recorded: Mapping[bytes, _Thing],
-                     libraries: Mapping[bytes, _Thing], open_: Container[bytes], remote: Container[bytes],
-                     ) -> dict[bytes, str]:
-    """For each process whether its code is in a reviewed build; ``recorded`` are the programs before any split.
+_CAPTURE_DOUBTS = {
+    CAPTURE_OTHER_LANGUAGE: "the captured build of its build unit has no code in its language",
+    CAPTURE_UNCONFIRMED: "the records of its build unit's captured build do not settle whether it is in it",
+}
 
-    Only complete records can show that code is in no build: every built program must have a list of
-    files. ``open_`` are processes with a stated deployment, which the captured builds need not
-    contain. The same holds for a ``remote`` one in a language no captured build has files of: a
-    native build says nothing about a service in another language.
+
+def _reviewed_builds(
+        processes: Mapping[bytes, _Thing], reachable: Container[bytes]) -> dict[bytes, tuple[str, str | None]]:
+    """For each process whether its code is in a reviewed build and, when that is unknown, why.
+
+    Only the program's own build unit can say no: it was captured and the program is not in the
+    capture. The build of another program says nothing, because a build that failed or was not tried
+    looks the same. A ``reachable`` program (remote input, or a stated deployment) runs somewhere, so
+    its absence from one capture settles nothing either.
     """
-    def is_built(thing: _Thing) -> bool:
-        return any(fact.attributes.get("built") is True for fact in thing.facts)
-
-    captured = [thing for things in (recorded, libraries) for thing in things.values() if thing.scopes]
-    made = [*captured, *(thing for thing in recorded.values() if is_built(thing))]
-    files = frozenset().union(*(thing.paths | thing.unit_paths for thing in made))
-    units = frozenset().union(*(thing.units for thing in made))
-    languages = {_runtime_family(path) for path in files}
-    complete = bool(captured) and all(thing.paths or thing.unit_paths for thing in made)
-    in_build = {_program_of(key, thing) for key, thing in processes.items() if thing.scopes}
-
-    def state(key: bytes, thing: _Thing) -> str:
-        if is_built(thing) or _program_of(key, thing) in in_build:
-            return IN_REVIEWED_BUILDS
-        if not complete or key in open_:
-            return REVIEWED_BUILDS_UNKNOWN
-        own = thing.paths | thing.unit_paths
-        if own:
-            absent = own.isdisjoint(files)
-        else:
-            roots = tuple(thing.roots)
-            absent = (bool(roots) and bool(thing.units) and thing.units.isdisjoint(units)
-                      and not any(path.startswith(roots) for path in files))
-        if not absent or key in remote and languages.isdisjoint(map(_runtime_family, own)):
-            return REVIEWED_BUILDS_UNKNOWN
-        return NOT_IN_REVIEWED_BUILDS
+    def state(key: bytes, thing: _Thing) -> tuple[str, str | None]:
+        matches = {str(found) for fact in thing.facts if (found := fact.attributes.get("capture_match"))}
+        if any(fact.attributes.get("built") is True
+               or fact.attributes.get("codeql_scope_ids") and not fact.attributes.get("capture_match")
+               for fact in thing.facts):
+            return IN_REVIEWED_BUILDS, None
+        if not thing.units:
+            return REVIEWED_BUILDS_UNKNOWN, "no build unit is recorded for it"
+        if not matches:
+            return REVIEWED_BUILDS_UNKNOWN, "no build of its own build unit was captured"
+        if doubts := sorted(matches & _CAPTURE_DOUBTS.keys()):
+            return REVIEWED_BUILDS_UNKNOWN, _CAPTURE_DOUBTS[doubts[0]]
+        if key in reachable:
+            return REVIEWED_BUILDS_UNKNOWN, "the captured build of its build unit does not have it, but it takes " \
+                                            "remote input or has a stated deployment"
+        return NOT_IN_REVIEWED_BUILDS, None
 
     return {key: state(key, thing) for key, thing in processes.items()}
 
@@ -790,7 +762,7 @@ class _Owners:
                 self._reach[candidate] = folds[key] if thing.kind is FactKind.LIBRARY else frozenset((key,))
                 self._scopes[candidate] = frozenset(thing.scopes)
                 self._families[candidate] = frozenset(
-                    fam for p in thing.paths if (fam := _runtime_family(p)) is not None
+                    fam for p in thing.paths if (fam := runtime_family(p)) is not None
                 )
                 self._top_dirs[candidate] = (
                     None
@@ -827,13 +799,13 @@ class _Owners:
         keys = self._holding_files(rest, () if decided else components).union(*(owned for owned, _ in decided))
         if keys:
             open_ = (any(self.unsettled(str(item["path"]), item) for item in presence)
-                     or any(self._of_path(path)[1] == UNDECIDED for path in rest if _runtime_family(path) is not None))
+                     or any(self._of_path(path)[1] == UNDECIDED for path in rest if runtime_family(path) is not None))
             return keys, UNSETTLED if open_ else None
         reasons = {ownership for _, ownership in decided}
         if reasons - {NOT_COMPILED}:
             return keys, UNSETTLED
         # A cited source file without a build's record may still be in a program.
-        elsewhere = any(_runtime_family(path) is not None for path in rest)
+        elsewhere = any(runtime_family(path) is not None for path in rest)
         return keys, NOT_COMPILED if reasons and not elsewhere else None
 
     def compiling(self, paths: Iterable[str]) -> frozenset[bytes]:
@@ -850,7 +822,7 @@ class _Owners:
         contains it. Build, source root and component are weaker: they count only when they leave
         one program. Files that are not program source (documents, settings) prove no program.
         """
-        code = sorted({path for path in paths if _runtime_family(path) is not None})
+        code = sorted({path for path in paths if runtime_family(path) is not None})
         for index, values in ((self._by_path, code), (self._by_module, sorted({_module_stem(p) for p in code}))):
             listed = self._processes(candidate for value in values for candidate in index.get(value, ()))
             if listed:
@@ -874,7 +846,7 @@ class _Owners:
         *,
         root: str | None = None,
     ) -> set[tuple[str, bytes]]:
-        site_family = _runtime_family(site_path)
+        site_family = runtime_family(site_path)
         site_top = (site_path.split("/", 1)[0] if "/" in site_path else "") if site_path is not None else None
         kept: set[tuple[str, bytes]] = set()
         for candidate in candidates:
@@ -1038,7 +1010,7 @@ def _synthesize_scoped_runtime_processes(
         owned, ownership = initial_owners.of(site)
         if owned or ownership in WITHOUT_OWNER:
             continue
-        family = _runtime_family(site.path)
+        family = runtime_family(site.path)
         if family not in _SYNTHETIC_RUNTIME_LABELS:
             continue
         norm = site.path.strip().replace("\\", "/").lstrip("./")
@@ -1176,6 +1148,7 @@ def _decompose_multi_module_processes(
                     "source_paths": tuple(bpaths),
                     "source_roots": (),
                     "parent_process": thing.name,
+                    "parent_process_id": parent_id,  # two programs can have the same name
                     "subsystem_role": bkey,
                     "source_modules": tuple(bpaths),
                 }
@@ -1237,7 +1210,7 @@ def _decompose_multi_module_processes(
 
 
 def _code(paths: Iterable[str]) -> set[str]:
-    return {path for path in paths if _runtime_family(path) is not None}
+    return {path for path in paths if runtime_family(path) is not None}
 
 
 def _source_files(processes: Mapping[bytes, _Thing], libraries: Mapping[bytes, _Thing],
@@ -1320,7 +1293,7 @@ def _process(thing: _Thing, libraries: Sequence[str], limits: Limits,
         attributes["runtime"] = synthetic_runtimes[0]
     if any(fact.attributes.get("test_only") is True for fact in facts):
         attributes["test_only"] = True
-    for extra_key in ("parent_process", "subsystem_role"):
+    for extra_key in ("parent_process", "parent_process_id", "subsystem_role"):
         vals = sorted(v for fact in facts if isinstance(v := fact.attributes.get(extra_key), str) and v)
         if vals:
             attributes[extra_key] = vals[0]
@@ -1374,7 +1347,7 @@ def _named_peers(facts: Sequence[Fact], fact_kind: FactKind, elem_kind: ElementK
         )
         runtimes = None if "package" not in attrs else frozenset(filter(None, (
             *(_ECOSYSTEM_RUNTIMES.get(name) for fact in group for name in _texts(fact.attributes.get("ecosystems"))),
-            *map(_runtime_family, paths))))  # code that uses the package shows its language too
+            *map(runtime_family, paths))))  # code that uses the package shows its language too
         manifests = {path for fact in group for path in _texts(fact.attributes.get("manifests"))}
         # A manifest in the top directory covers everything.
         covered = frozenset() if any("/" not in path for path in manifests) else frozenset(
@@ -1388,7 +1361,7 @@ def _speaks_for(peer: _NamedPeer, path: str | None) -> bool:
     """Whether code in this file can use the peer; only a peer that comes from a package is tied to a language."""
     if peer.runtimes is None:
         return True
-    return path is not None and _runtime_family(path) in peer.runtimes and (
+    return path is not None and runtime_family(path) in peer.runtimes and (
         not peer.manifest_dirs or any(path.startswith(item) for item in peer.manifest_dirs))
 
 
@@ -1602,7 +1575,7 @@ def _why_unplaced(group: Sequence[Fact], files: Iterable[str]) -> str:
     """Why an asset has no holder when the captured builds' records do not already say so."""
     if not files:
         return OF_COMPONENT if _fact_components(group) else WITHOUT_FILE
-    return IN_NO_PROGRAM if any(_runtime_family(path) is not None for path in files) else NOT_SOURCE
+    return IN_NO_PROGRAM if any(runtime_family(path) is not None for path in files) else NOT_SOURCE
 
 
 def _asset_label(asset: Asset) -> str:
@@ -2368,7 +2341,7 @@ def assemble(lane_results: Sequence[LaneResult], reference: Reference, limits: L
             if not keys:
                 segment = site.path.split("/", 1)[0] if site.path else "an unstated path"
                 unowned[(site.interaction.value, segment)] = unowned.get((site.interaction.value, segment), 0) + 1
-                kind = (_runtime_family(site.path) or "unknown runtime", site.interaction.value)
+                kind = (runtime_family(site.path) or "unknown runtime", site.interaction.value)
                 unowned_kinds[kind] = unowned_kinds.get(kind, 0) + 1
             continue
         rule = reference.boundary_for(site.interaction)
@@ -2540,12 +2513,23 @@ def assemble(lane_results: Sequence[LaneResult], reference: Reference, limits: L
     remote.update(item.process for item in entry_points if remote_sender(item.source_class))
     exposed = {pid for pid, items in hint_boundaries_by_proc.items()
                if any(bkind is BoundaryKind.DEPLOYMENT_EXPOSURE for _, bkind, _, _, _ in items)}
+    reachable = {program_of[pid] for pid in remote | exposed if pid in program_of}
     in_builds = _reviewed_builds(
-        {key: processes[key] for key in elements}, raw_proc_things, libraries,
-        {key for key, elem in elements.items() if elem.id in exposed},
-        {key for key, elem in elements.items() if elem.id in remote})
-    elements = {key: replace(elem, attributes={**elem.attributes, "reviewed_builds": in_builds[key]})
-                for key, elem in elements.items()}
+        {key: processes[key] for key in elements},
+        {key for key, elem in elements.items() if program_of[elem.id] in reachable})
+    elements = {key: replace(elem, attributes={
+        **elem.attributes, "reviewed_builds": state, **({} if why is None else {"reviewed_builds_reason": why})})
+        for key, elem in elements.items() for state, why in (in_builds[key],)}
+    if any(thing.scopes for thing in (*processes.values(), *libraries.values())):
+        open_ = {program_of[elem.id]: in_builds[key][1] for key, elem in elements.items()
+                 if in_builds[key][0] == REVIEWED_BUILDS_UNKNOWN and processes[key].units}
+        if open_:
+            gaps.append(producer_gap(
+                GapCode.LOCATION_UNRESOLVED,
+                f"for {len(open_)} of {len(set(program_of.values()))} programs the build evidence does not say whether "
+                "a reviewed build has them; they keep their priority: " + "; ".join(
+                    f"{count}: {why}" for why, count in sorted(Counter(map(str, open_.values())).items())),
+                unit_id=unit_id, scope_id=BUILD_STATE_SCOPE))
 
     peers_raw: dict[str, list[Flow]] = {}
     for flow in flows:
