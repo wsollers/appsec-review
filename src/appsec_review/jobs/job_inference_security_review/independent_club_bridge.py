@@ -169,7 +169,7 @@ from appsec_review.storage.validation import validation_scope
 
 from appsec_review.graph.contract import MAX_TOOL_DEPTH
 
-from .club_gate import ClaimPlaces, RatingContext, gate_propositions, not_vetted
+from .club_gate import SCORING_STAGE, ClaimPlaces, RatingContext, gate_propositions, not_vetted
 from .evidence_fulfillment import fulfill_evidence_requests
 from .schemas import SchemaSet
 from .teams import MAX_RESULT_BYTES as _TEAMS_MAX_RESULT_BYTES, has_binary_or_dissection_evidence
@@ -2582,7 +2582,7 @@ def preverify_independent_club_propositions(
             decided = list(zip(vetted, records, strict=True))
             vetted = [item for item, record in decided if record.goes_on]
             set_aside = [not_vetted(idx, prop, record) for (idx, prop), record in decided if not record.goes_on]
-            scoring = budget_end("club_claim_scoring", {
+            scoring = budget_end(SCORING_STAGE, {
                 prop.proposition_id: record.rating.missing_because for (_idx, prop), record in decided})
 
         out_dir = unit.job.output_dir(INDEPENDENT_CLUB_VERIFICATION).resolve()

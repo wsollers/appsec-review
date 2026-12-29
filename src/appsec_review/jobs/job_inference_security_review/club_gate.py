@@ -14,6 +14,7 @@ from ...review.lead_triage import run_queue
 from ...review.pre_vetting import IssueLocation, ScoringIssue, SourceExcerpt, score_issues
 
 LANE = "club"
+SCORING_STAGE = "club_claim_scoring"      # names the gap when the call budget ends before every claim has a score
 
 
 @dataclass(frozen=True, slots=True)

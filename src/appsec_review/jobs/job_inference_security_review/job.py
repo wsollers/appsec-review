@@ -148,6 +148,7 @@ from appsec_review.storage.atomic import atomic_chunks
 from appsec_review.storage.rows import document_chunks, read_document
 
 from . import audit, bounded_publication, chain_check, chains, stages
+from .club_gate import SCORING_STAGE
 from .file_owners import with_file_owners
 from .schemas import SchemaSet, SCHEMA_DIRECTORY
 from .teams import (
@@ -2160,6 +2161,8 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
             gaps.extend(bounded_gap_messages(handoff_input_gaps, 16))
         unfinished = [text for document in (hunt_packages, lead_packages, *lanes_docs, merged_doc)
                       for text in map(unfinished_gap, document.get("accounting", {}).values()) if text]
+        if irc_verification is not None:
+            unfinished += [gap for gap in irc_verification.gaps if gap.startswith(f"{SCORING_STAGE}_unfinished:")]
         gaps.extend(unfinished)
         origin, config_ref = audit.trusted_origin(unit, scope, artifact, settings.decision_audit)
         inputs = audit.AuditInputs(
