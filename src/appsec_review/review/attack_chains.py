@@ -22,6 +22,7 @@ from appsec_review.review.chain_composition.contracts import (
 from appsec_review.review.models import (
     ChainStatus, ClaimState, ContinuityDimension as Dimension, ContinuityOutcome as Outcome, IntegrityError,
 )
+from appsec_review.review.verifier_models import normalized_model
 from appsec_review.retrieval.model import LogicalIdentity
 from appsec_review.review.native_continuity import (
     BASIS as DERIVATION_BASIS, Derivation, REASONS_UNRESOLVED, SAME_NATIVE_EXECUTABLE,
@@ -34,6 +35,8 @@ POLICY = "attack-chain-continuity/2"
 #: Evidence derived deterministically from accepted build facts carries this index prefix; it is never a
 #: retrieval index, a challenger cannot cite or omit it, and both the composer and every challenge see it.
 DERIVED_INDEX_PREFIX = "derived:"
+VERIFIER = "weakest_link_verifier"
+MAX_CHALLENGES = 9                      # one refuter and up to eight verifiers of the weakest link
 _DERIVATION_KEYS = frozenset({"policy", "basis", "build_unit_id", "bound_files", "left", "right", "link"})
 #: Predicate pairs that plausibly chain (left outcome feeds the right step): a leak defeats a mitigation of a
 #: memory-safety defect; file or command control and authentication/authorization bypass feed anything.
@@ -325,7 +328,7 @@ class Decision:
         _texts(self.limitations)
         if (not re.fullmatch(r"chain-[0-9a-f]{64}", self.chain_id) or not isinstance(self.status, ChainStatus)
                 or not isinstance(self.challenge_ids, tuple)
-                or len(self.challenge_ids) > 2 or len(set(self.challenge_ids)) != len(self.challenge_ids)
+                or len(self.challenge_ids) > MAX_CHALLENGES or len(set(self.challenge_ids)) != len(self.challenge_ids)
                 or any(not re.fullmatch(r"chain_challenge-[0-9a-f]{64}", value) for value in self.challenge_ids)
                 or self.policy != POLICY):
             raise ValueError("chain decision must use canonical identities, a status and the current policy")
@@ -461,43 +464,77 @@ def independent(actor: ActorRecord, others: Sequence[ActorRecord], *, distinct_m
             and (not distinct_model or model_distinct(actor, others)))
 
 
+def _contradicted(edges: Iterable[Edge | EdgeSummary]) -> tuple[str, ...]:
+    return tuple(sorted({f"{edge.from_claim_id}->{edge.to_claim_id}:{item.dimension.value}:contradicted"
+                         for edge in edges for item in edge.obligations if item.outcome is Outcome.CONTRADICTED}))
+
+
 def decide(proposal: Proposal, challenges: Sequence[Challenge]) -> tuple[ChainStatus, tuple[str, ...]]:
-    """No successful model stance can manufacture evidence or substitute for a required challenge."""
-    by_kind: dict[str, Challenge] = {}
+    """No successful model stance can manufacture evidence or substitute for a required challenge.
+
+    Every configured verifier leaves one challenge, answered or not. With several of them one alone can neither
+    defeat nor carry the chain: only what all of them support counts, and a split leaves the chain unproven.
+    """
+    refuter: Challenge | None = None
+    verifiers: list[Challenge] = []
     for challenge in challenges:
-        if challenge.chain_id != proposal.chain_id or challenge.kind in by_kind:
+        if challenge.chain_id != proposal.chain_id or (
+                refuter is not None if challenge.kind == "refuter"
+                else challenge.challenge_id in {item.challenge_id for item in verifiers}):
             raise IntegrityError("challenge is duplicated or belongs to a different chain")
         if tuple(edge.semantic() for edge in challenge.edges) != tuple(edge.semantic() for edge in proposal.edges):
             raise IntegrityError("challenge changed chain endpoints")
-        by_kind[challenge.kind] = challenge
-    all_edges = [*proposal.edges, *(edge for challenge in challenges for edge in challenge.edges)]
-    defeated = [f"{edge.from_claim_id}->{edge.to_claim_id}:{item.dimension.value}:contradicted"
-                for edge in all_edges for item in edge.obligations if item.outcome is Outcome.CONTRADICTED]
-    if defeated:
-        return ChainStatus.REFUTED, tuple(sorted(set(defeated)))
-    required = ("refuter", "weakest_link_verifier") if proposal.requires_extra_verifier else ("refuter",)
+        if challenge.kind == "refuter":
+            refuter = challenge
+        else:
+            verifiers.append(challenge)
+    several = len(verifiers) > 1
+    if defeated := _contradicted([*proposal.edges, *(
+            edge for challenge in challenges if challenge is refuter or not several for edge in challenge.edges)]):
+        return ChainStatus.REFUTED, defeated
+    required: list[tuple[str, Challenge | None]] = [("refuter", refuter)]
+    if several or proposal.requires_extra_verifier:
+        required.extend((VERIFIER, item) for item in verifiers or [None])
+    earlier = [proposal.composer, *((refuter.actor,) if refuter is not None else ())]
     failures: list[str] = []
     caveats: list[str] = []
-    for kind in required:
-        challenge = by_kind.get(kind)
+    unanswered = 0
+    for kind, challenge in required:
         others = [proposal.composer]
-        if kind == "weakest_link_verifier" and "refuter" in by_kind:
-            others.append(by_kind["refuter"].actor)
+        if kind == VERIFIER:
+            others = [*earlier, *(item.actor for item in verifiers if item is not challenge)]
+        failure = None
         if challenge is None:
-            failures.append(f"{kind}:missing")
+            failure = "missing"
         elif challenge.status != "succeeded":
-            failures.append(f"{kind}:{challenge.status}")
+            failure = challenge.status
         elif not challenge.independent or not independent(
-                challenge.actor, others, distinct_model=kind == "weakest_link_verifier"):
-            failures.append(f"{kind}:independence_not_established")
+                challenge.actor, others, distinct_model=kind == VERIFIER and not several):
+            failure = "independence_not_established"
         elif challenge.gaps:
             # Run 2026-11-16-0007: both challengers succeeded independently and their gaps were their own caveats
             # ("prerequisites outside the five dimensions", "no deployment facts"); such statements qualify the
             # chain, they do not make the challenge missing. Continuity itself is decided by the obligations below,
             # never by the challenger's prose, so a caveat can only lower the outcome to qualified_supported.
             caveats.extend(f"{kind}:{gap}"[:2000] for gap in challenge.gaps)
+        if failure is not None:
+            failures.append(f"{kind}:{failure}")
+            unanswered += kind == VERIFIER
+    if several:
+        if unanswered:
+            failures.append(f"only {len(verifiers) - unanswered} of {len(verifiers)} verifiers answered")
+        elif (len({normalized_model(item.actor.model) for item in verifiers}) != len(verifiers)
+                or not any(model_distinct(item.actor, earlier) for item in verifiers)):
+            failures.append(f"{VERIFIER}:independence_not_established")
     if failures:
         return ChainStatus.INSUFFICIENT_EVIDENCE, tuple(sorted(set(failures)))
+    if several:
+        rejected = [_contradicted(item.edges) for item in verifiers]
+        points = {point for item in rejected for point in item}
+        if all(rejected):
+            return ChainStatus.REFUTED, tuple(sorted(points))
+        if points:
+            return ChainStatus.INSUFFICIENT_EVIDENCE, tuple(sorted({"verifiers disagree", *points}))
     limitations = [f"component:{item.claim_id}:supported:{','.join(item.missing_predicates)}"
                    for item in proposal.components if item.state is ClaimState.SUPPORTED]
     limitations.extend(caveats)
@@ -505,13 +542,14 @@ def decide(proposal: Proposal, challenges: Sequence[Challenge]) -> tuple[ChainSt
     for index, edge in enumerate(proposal.edges):
         for item in edge.obligations:
             supports = item.outcome is Outcome.SATISFIED
-            meaningful |= supports
             if not supports:
                 limitations.append(f"edge:{index}:{item.dimension.value}:unresolved")
-            for kind in required:
-                checked = by_kind[kind].edges[index].obligations[list(Dimension).index(item.dimension)]
-                if checked.outcome is not Outcome.SATISFIED:
-                    limitations.append(f"edge:{index}:{item.dimension.value}:{kind}_lacks_counted_support")
+            place = list(Dimension).index(item.dimension)
+            checked = [(kind, challenge.edges[index].obligations[place].outcome is Outcome.SATISFIED)
+                       for kind, challenge in required if challenge is not None]
+            limitations.extend(f"edge:{index}:{item.dimension.value}:{kind}_lacks_counted_support"
+                               for kind, counted in checked if not counted)
+            meaningful |= supports and (not several or all(counted for kind, counted in checked if kind == VERIFIER))
     if not meaningful:
         return ChainStatus.INSUFFICIENT_EVIDENCE, tuple(sorted(set(
             [*limitations, "no_meaningful_accepted_continuity_evidence"])))

@@ -565,7 +565,7 @@
         },
         "challenge_ids": {
           "type": "array",
-          "maxItems": 2,
+          "maxItems": 9,
           "uniqueItems": true,
           "items": {
             "$ref": "#/$defs/challenge_id"

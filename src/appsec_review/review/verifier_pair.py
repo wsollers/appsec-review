@@ -360,6 +360,15 @@ def panel_of(adjudication: Mapping[str, Any]) -> Mapping[str, Any] | None:
     return value if isinstance(value, Mapping) else None
 
 
+def verifier_summary(adjudication: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """Per verifier: its name, the model that answered and its result; empty for a review with one verifier."""
+    panel = panel_of(adjudication)
+    return [] if panel is None else [
+        {"verifier": item["verifier"], "provider": (item["answered_by"] or {}).get("provider"),
+         "model": (item["answered_by"] or {}).get("model"), "stand_in": item["stand_in"], "result": item["result"]}
+        for item in panel["verifiers"]]
+
+
 def panel_counts(adjudications: Iterable[Mapping[str, Any]]) -> dict[str, int]:
     """How many claims ended with each joint result, for reports; empty for a review with one verifier."""
     counts: dict[str, int] = {}

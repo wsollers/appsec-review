@@ -59,6 +59,7 @@ from appsec_review.guidance.routing import rank_personas
 from appsec_review.jobs.job_security_tagging.taxonomy import FACET_NAMESPACES
 from appsec_review.inference import ModelRequest, ModelResult, ReviewModelRequest
 from appsec_review.inference.execution import CallContext
+from appsec_review.inference.refusal_fallback import resolve_refusal_fallback_models
 from appsec_review.inference.recording import MODE_ENVIRONMENT
 from appsec_review.inference.usage import Usage
 from appsec_review.retrieval.core import RetrievalGap, RetrievalIntegrityError, retrieval_caller
@@ -267,6 +268,8 @@ from appsec_review.review.teams import (
     TeamSlot,
     TeamUnavailable,
 )
+from appsec_review.review.verifier_models import VerifierSlot, allowed_stand_ins, models_beside, panel_slots, stand_in_allowed
+from appsec_review.review.verifier_pair import VerifierAnswer, VerifierPanel, record_answer
 from appsec_review.review.warrants import (
     PredicateWarrant,
     WARRANT_RULE_VERSION,
@@ -1256,6 +1259,7 @@ class _Cell:
     promoted_for_distinct: bool = False
     effective_fallback: ModelProfileSettings | None = None
     profile_override: ModelProfileSettings | None = None
+    verifier_slot: str | None = None     # which of several configured verifiers this cell is; None with one
     _cell_id: str | None = field(default=None, repr=False, compare=False)
 
     @property
@@ -1272,6 +1276,82 @@ class _Cell:
         self._cell_id = self.cell_id
         self.spec = replace(self.spec, task_input={}, evidence_set=(), guidance_text="", view=None, expand=None,
                             admission=None)
+
+
+def _verifier_slots(ctx: Any) -> tuple[VerifierSlot, ...]:
+    """The configured verifiers when a claim needs several of them, else empty."""
+    return panel_slots(getattr(ctx, "settings", None))
+
+
+def _verifier_profiles(ctx: Any, *, lane: Lane | None = None) -> tuple[ModelProfileSettings, ...]:
+    """The model profile of every verifier one claim is given to."""
+    slots = _verifier_slots(ctx)
+    if not slots:
+        return (_profile_for(ctx, Role.INDEPENDENT_VERIFIER, lane=lane),)
+    return tuple(ctx.settings.models[slot.name] for slot in slots)
+
+
+def _review_workers(ctx: Any) -> int:
+    """Cells one team checks claims with at the same time: its refuters, and every verifier of its claims."""
+    teams = ctx.settings.teams
+    return max(1, int(teams.blue_per_team) + int(teams.verifier_per_team) * max(1, len(_verifier_slots(ctx))))
+
+
+def _verifier_cells(ctx: ReviewContext, work: PackageWork, routing: Mapping[str, Any], *,
+                    origin_red_actors: Sequence[ActorRecord], **request: Any) -> tuple[_Cell, ...]:
+    """One blind cell per configured verifier; all of them get the same request in their own conversation."""
+    slots = _verifier_slots(ctx)
+    if not slots:
+        return (_cell(ctx, work, routing, role=Role.INDEPENDENT_VERIFIER, task=VERIFIER_TASK, kind="verifier",
+                      origin_red_actors=origin_red_actors, **request),)
+    return tuple(_cell(ctx, work, routing, role=Role.INDEPENDENT_VERIFIER, task=VERIFIER_TASK, kind="verifier",
+                       verifier_slot=slot.name, **request) for slot in slots)
+
+
+def _panel_row(verifier: _Cell, reds: Sequence[_Cell], gaps: Iterable[Gap] = ()) -> dict[str, Any]:
+    """What an independence row also records when a claim has several verifiers; empty with one.
+
+    ``gaps`` are those of the failed cell, or those of its independence check.
+    """
+    if verifier.verifier_slot is None:
+        return {}
+    outcome, record = verifier.outcome, verifier.record
+    result = (outcome.result if outcome is not None and record is not None
+              and record.status is CellStatus.SUCCEEDED else None)
+    reasons = [gap.reason for gap in gaps if result is None or gap.reason in _BLINDNESS_FAILURE_REASONS]
+    actor = _actor(verifier)
+    return {
+        "verifier": record_answer(VerifierAnswer(
+            verifier.verifier_slot, verifier.cell_id, answered=result is not None,
+            blind=result is not None and not reasons, provider=actor.provider, model=actor.model,
+            position=verifier.spec.round, rationale=str((result or {}).get("rationale") or ""),
+            reason=(reasons[0] if reasons else None if result is not None
+                    else record.status.value if record is not None else CellStatus.NOT_LAUNCHED.value),
+            disposition=(result or {}).get("proposed_disposition"))),
+        "finder_models": sorted({f"{item.provider}/{item.model}" for item in map(_actor, reds)}),
+    }
+
+
+def _with_verifier_gaps(known: Sequence[Mapping[str, Any]], verifier: _Cell, gaps: Sequence[Gap]) -> list[Any]:
+    """The claim's verifier gaps after this cell failed: with several verifiers one's gaps join the others'."""
+    rows = [gap_json(gap) for gap in gaps]
+    if verifier.verifier_slot is None:
+        return rows
+    return [*known, *(row for row in rows if row["gap_id"] not in {item["gap_id"] for item in known})]
+
+
+def _streaming_panel(ctx: Any, cs: _StreamingClaimState) -> VerifierPanel | None:
+    """The claim's verifier answers so far, for a provisional decision; call it under the package lock."""
+    slots = _verifier_slots(ctx)
+    if not slots:
+        return None
+    rows = []
+    for bounce, _blues, cell, _found, _independent in cs.verifier_runs:
+        row = _panel_row(cell, cs.canonical_red_cells_up_to(bounce), cell.outcome.gaps if cell.outcome else ())
+        if cell.cell_id not in cs.blind_verifier_cell_ids:
+            row["verifier"]["blind"] = False
+        rows.append({"verifier_cell_id": cell.cell_id, **row})
+    return VerifierPanel.from_rows(slots, rows)
 
 
 def resolve_verifier_profile_for_distinct(
@@ -1568,7 +1648,8 @@ def _cell(ctx: ReviewContext, work: PackageWork, routing: Mapping[str, Any], *, 
           task: str, kind: str, task_input: Mapping[str, Any], claim: Claim | None = None,
           strategy: str | None = None, view: PackageView | None = None,
           side_map: Mapping[str, str] | None = None, extra_entities: Sequence[str] = (),
-          origin_red_actors: Sequence[ActorRecord] | None = None) -> _Cell:
+          origin_red_actors: Sequence[ActorRecord] | None = None,
+          verifier_slot: str | None = None) -> _Cell:
     invocation = None
     expand: Expander
     schema_errors = ctx.schemas.errors
@@ -1585,7 +1666,10 @@ def _cell(ctx: ReviewContext, work: PackageWork, routing: Mapping[str, Any], *, 
     else:
         expand = lambda compact, labels: expand_verifier(  # noqa: E731
             compact, labels, claim_id=claim.claim_id, schema_errors=schema_errors)
-    if role is Role.INDEPENDENT_VERIFIER:
+    if verifier_slot is not None:
+        # Each of several verifiers keeps its own model: a swap could put two of them on the same one.
+        profile, effective_fallback, promoted_for_distinct = ctx.settings.models[verifier_slot], None, False
+    elif role is Role.INDEPENDENT_VERIFIER:
         base_ver = (
             ctx.settings.profile_for(role)
             if isinstance(ctx, ReviewContext)
@@ -1686,6 +1770,7 @@ def _cell(ctx: ReviewContext, work: PackageWork, routing: Mapping[str, Any], *, 
         promoted_for_distinct=promoted_for_distinct,
         effective_fallback=effective_fallback,
         profile_override=profile,
+        verifier_slot=verifier_slot,
     )
     if role == Role.HYPOTHESIS_HUNTER:
         cell.assignment = hunter_activity.assignment(spec, capability, work.document, routing, guidance["bundle"],
@@ -2049,6 +2134,13 @@ def _run_cell_inner(ctx: ReviewContext, cell: _Cell, validate: Callable[[Mapping
         and str(fb_prof.model).strip().lower() != str(cell.spec.model).strip().lower()
         else None
     )
+    stand_ins: dict[str, Any] = {}
+    if cell.verifier_slot is not None:
+        beside = models_beside(_verifier_slots(ctx), cell.verifier_slot)
+        if eff_fallback_model is not None and not stand_in_allowed(eff_fallback_model, beside):
+            eff_fallback_model = None
+        stand_ins["refusal_models"] = allowed_stand_ins(
+            resolve_refusal_fallback_models(run_root=ctx.run_root), beside)
     guard = _Guard(ctx, cell, profile, capture=capture)
     try:
         outcome = reuse_or_run(cell.spec, infer=guard.dispatch, core=ctx.core, capability=cell.capability,
@@ -2069,6 +2161,7 @@ def _run_cell_inner(ctx: ReviewContext, cell: _Cell, validate: Callable[[Mapping
                                fallback_model=eff_fallback_model,
                                response_remediation_attempts=eff_remediation,
                                request_check=request_check,
+                               **stand_ins,
                                min_requests_per_turn=getattr(budgets, "min_requests_per_turn", MIN_REQUESTS_PER_TURN),
                                max_requests_per_turn=getattr(budgets, "max_requests_per_turn", MAX_REQUESTS_PER_TURN),
                                max_window_lines=getattr(budgets, "max_window_lines", DEFAULT_MAX_WINDOW_LINES),
@@ -3520,7 +3613,8 @@ def _claim_adjudications(
         decision = adjudicate(claim, relations, independent, work.entities, (), round=work.round_index,
                               warrants=claim_warrants, warrant_policy_enabled=warrants_enabled,
                               verifier_cell_ids=verifier_cell_ids, judge_verdicts=claim_judge_verdicts,
-                              r3_tiebreak_enabled=tiebreak_enabled)
+                              r3_tiebreak_enabled=tiebreak_enabled,
+                              verifier_panel=VerifierPanel.from_rows(_verifier_slots(ctx), indep_rows))
         decisions.append((claim, relations, decision))
     return decisions
 
@@ -3846,7 +3940,7 @@ def _lane_worker_pools(
         red_workers = max(1, eff_analysis * max(1, int(teams_cfg.red_per_team)))
         review_workers = max(
             1,
-            eff_judging * max(1, int(teams_cfg.blue_per_team) + int(teams_cfg.verifier_per_team)),
+            eff_judging * _review_workers(ctx),
         )
         judge_workers = max(1, eff_judging * max(1, int(judge_cfg.workers) if judge_cfg else 1))
         pools = [ThreadPoolExecutor(max_workers=workers, thread_name_prefix=f"{lane.value}-{name}")
@@ -3895,7 +3989,7 @@ def _team_body(ctx: ReviewContext, work: PackageWork, routing: Mapping[str, Any]
 
     groups = _normalize(ctx, work, reds, result)
     admitted = _triage(ctx, work, groups, result)
-    reviews: list[tuple[dict[str, Any], _Cell, _Cell, _Cell]] = []
+    reviews: list[tuple[dict[str, Any], tuple[_Cell, ...], tuple[_Cell, ...]]] = []
     for group in admitted:
         claim: Claim = group["claim"]
         extra_affected = (
@@ -3922,32 +4016,32 @@ def _team_body(ctx: ReviewContext, work: PackageWork, routing: Mapping[str, Any]
                       task=BlueTask.REACHABILITY.value, kind="blue", claim=claim, view=claim_view,
                       task_input={**blue_input, "task": BlueTask.REACHABILITY.value}),
             )
-        verifier = _cell(ctx, work, routing, role=Role.INDEPENDENT_VERIFIER, persona=group["persona"],
-                         task=VERIFIER_TASK, kind="verifier", claim=claim, view=claim_view,
-                         task_input=verifier_input,
-                         origin_red_actors=tuple(_actor(c) for c in group["cells"]))
-        reviews.append((group, blues, verifier))
-    workers = max(1, teams.blue_per_team + teams.verifier_per_team)
+        verifiers = _verifier_cells(ctx, work, routing, persona=group["persona"], claim=claim, view=claim_view,
+                                    task_input=verifier_input,
+                                    origin_red_actors=tuple(_actor(c) for c in group["cells"]))
+        reviews.append((group, blues, verifiers))
+    workers = _review_workers(ctx)
     with _borrow_or_create_pool(
         ctx._review_pool,
         max_workers=workers,
         thread_name_prefix="review",
     ) as pool:
         futures = []
-        for group, blues, verifier in reviews:
+        for group, blues, verifiers in reviews:
             claim_id = group["claim"].claim_id
             for blue in blues:
                 futures.append(pool.submit(_run, ctx, blue, _validator(
                     ctx, Role.BLUE_TEAM_REFUTER, claim_id=claim_id, task=blue.spec.task)))
-            futures.append(pool.submit(_run, ctx, verifier, _validator(
-                ctx, Role.INDEPENDENT_VERIFIER, claim_id=claim_id), capture=True,
-                request_check=VERIFIER_REQUEST_CHECK_NAME))
+            for verifier in verifiers:
+                futures.append(pool.submit(_run, ctx, verifier, _validator(
+                    ctx, Role.INDEPENDENT_VERIFIER, claim_id=claim_id), capture=True,
+                    request_check=VERIFIER_REQUEST_CHECK_NAME))
         _await_ordered(futures, ctx=ctx)
     judges = _plan_judges(ctx, work, routing, reviews, result)
     _run_judges(ctx, judges)
     warrant_scope = _warrant_scope(work) if _warrants_enabled(ctx) else None
-    for group, blues, verifier in reviews:
-        _review(ctx, group, blues, verifier, result, scope=warrant_scope)
+    for group, blues, verifiers in reviews:
+        _review(ctx, group, blues, verifiers[0], result, scope=warrant_scope, peers=verifiers[1:])
     for plan in judges:
         _judged(ctx, plan, result)
 
@@ -3962,9 +4056,11 @@ class _JudgePlan:
     blues: tuple[_Cell, ...]
     markers: tuple[str, ...]
     index: int
+    verifiers: tuple[_Cell, ...] = ()    # with several verifiers: whose identities must not reach the judge
 
 
-def _blindness_markers(ctx: ReviewContext, actors: Sequence[_Cell], judge: ModelProfileSettings) -> tuple[str, ...]:
+def _blindness_markers(ctx: ReviewContext, actors: Sequence[_Cell], judge: ModelProfileSettings,
+                       verifiers: Sequence[_Cell] = ()) -> tuple[str, ...]:
     """Identifiers of the red and blue side that must not reach a judge: their role names, and for the cells behind
     the two sides their task, strategy and persona names, cell and actor identities, and a model name the judge does
     not itself run on. (Only identifiers: a generic word such as ``variant`` is not an identity.)"""
@@ -3975,11 +4071,14 @@ def _blindness_markers(ctx: ReviewContext, actors: Sequence[_Cell], judge: Model
             if name and "_" in name and name != JUDGE_PERSONA:
                 found.add(name)
         found |= {cell.spec.model, _actor(cell).model} - {judge.model}
+    for cell in verifiers:
+        found |= {cell.cell_id, _actor(cell).actor_id}
+        found |= {cell.spec.model, _actor(cell).model} - {judge.model}
     return tuple(sorted(item for item in found if item))
 
 
 def _plan_judges(ctx: ReviewContext, work: PackageWork, routing: Mapping[str, Any],
-                 reviews: Sequence[tuple[dict[str, Any], tuple[_Cell, ...], _Cell]], result: TeamResult
+                 reviews: Sequence[tuple[dict[str, Any], tuple[_Cell, ...], tuple[_Cell, ...]]], result: TeamResult
                  ) -> list[_JudgePlan]:
     """Judge cells for the admitted claims ``roles.adjudication_judge.when`` selects; the rest are accounted."""
     settings = ctx.settings.judge
@@ -3987,7 +4086,7 @@ def _plan_judges(ctx: ReviewContext, work: PackageWork, routing: Mapping[str, An
         return []
     plans: list[_JudgePlan] = []
     profile = ctx.profile(Role.ADJUDICATION_JUDGE)
-    for group, blues, _verifier in reviews:
+    for group, blues, verifiers in reviews:
         claim: Claim = group["claim"]
         if not profile.enabled:
             result.judging[claim.claim_id] = {"selected": False, "reason": "model_profile_disabled"}
@@ -4011,7 +4110,8 @@ def _plan_judges(ctx: ReviewContext, work: PackageWork, routing: Mapping[str, An
         )
         claim_view, added = ctx.package_view(work).with_extra(extra_affected)
         actors = (*group["cells"], *blues)
-        markers = _blindness_markers(ctx, actors, profile)
+        panel = tuple(verifiers) if _verifier_slots(ctx) else ()
+        markers = _blindness_markers(ctx, actors, profile, panel)
         entries = []
         for index in range(settings.judges_per_claim):
             assignment = side_assignment(ctx.core.manifest_sha256, claim.claim_id, index)
@@ -4025,7 +4125,7 @@ def _plan_judges(ctx: ReviewContext, work: PackageWork, routing: Mapping[str, An
             cell = _cell(ctx, work, routing, role=Role.ADJUDICATION_JUDGE, persona=JUDGE_PERSONA, task=JUDGE_TASK,
                          kind="judge", claim=claim, strategy=f"judge-{index + 1}", view=shown.view,
                          task_input=task_input, side_map=assignment, extra_entities=shown.rows)
-            plans.append(_JudgePlan(group, cell, assignment, blues, markers, index))
+            plans.append(_JudgePlan(group, cell, assignment, blues, markers, index, panel))
             entries.append(cell.cell_id)
         result.judging[claim.claim_id] = {"selected": True, "cells": entries}
     return plans
@@ -4453,13 +4553,13 @@ def _actor(cell: _Cell) -> ActorRecord:
 
 
 def _review(ctx: ReviewContext, group: Mapping[str, Any], blues: tuple[_Cell, ...], verifier: _Cell,
-            result: TeamResult, *, scope: WarrantScope | None = None) -> None:
+            result: TeamResult, *, scope: WarrantScope | None = None, peers: tuple[_Cell, ...] = ()) -> None:
+    """Record the refuters' and verifiers' answers to one claim; ``peers`` are its other verifiers."""
     claim: Claim = group["claim"]
     markers = list(group["narratives"])
-    for cell in (*blues, verifier):
+    verifiers = (verifier, *peers)
+    for cell in (*blues, *verifiers):
         _record(result, cell)
-    # Decision 2: recorded from the models that answered the cells, whatever the verifier's outcome.
-    verifier_model_distinct = model_distinct(_actor(verifier), [_actor(cell) for cell in group["cells"]])
     for cell in blues:
         if cell.record.status is CellStatus.SUCCEEDED and cell.outcome.result is not None:
             found, failed = _relations(ctx, cell, claim.claim_id, cell.outcome.result.get("proposed_relations", ()),
@@ -4468,12 +4568,25 @@ def _review(ctx: ReviewContext, group: Mapping[str, Any], blues: tuple[_Cell, ..
             result.gaps.extend(failed)
             result.requests.extend(_requests(cell, claim.claim_id, cell.outcome.result.get("evidence_requests", ())))
             markers.extend(_narratives(cell.outcome.result))
+    for item in verifiers:
+        _review_verifier(ctx, group, blues, item, [other for other in verifiers if other is not item], list(markers),
+                         result, scope=scope)
+
+
+def _review_verifier(ctx: ReviewContext, group: Mapping[str, Any], blues: tuple[_Cell, ...], verifier: _Cell,
+                     peers: Sequence[_Cell], markers: list[str], result: TeamResult, *,
+                     scope: WarrantScope | None) -> None:
+    claim: Claim = group["claim"]
+    # Decision 2: recorded from the models that answered the cells, whatever the verifier's outcome.
+    verifier_model_distinct = model_distinct(_actor(verifier), [_actor(cell) for cell in group["cells"]])
     if verifier.record.status is not CellStatus.SUCCEEDED or verifier.outcome.result is None:
         terminal = [gap for gap in verifier.outcome.gaps if gap.gap_class is not GapClass.AUTHORITY_ERROR]
-        result.verifier_gaps[claim.claim_id] = [gap_json(gap) for gap in terminal]
+        result.verifier_gaps[claim.claim_id] = _with_verifier_gaps(
+            result.verifier_gaps.get(claim.claim_id, ()), verifier, terminal)
         result.independence.setdefault(claim.claim_id, []).append({
             "verifier_cell_id": verifier.cell_id, "independent": False, "provider_distinct": False,
-            "verifier_model_distinct": verifier_model_distinct, "review_id": None, "gap_ids": sorted(gap.gap_id for gap in terminal), "status": verifier.record.status.value})
+            "verifier_model_distinct": verifier_model_distinct, "review_id": None, "gap_ids": sorted(gap.gap_id for gap in terminal), "status": verifier.record.status.value,
+            **_panel_row(verifier, group["cells"], terminal)})
         return
     seen = _seen(verifier)
     found, failed = _relations(ctx, verifier, claim.claim_id, verifier.outcome.result.get("proposed_relations", ()),
@@ -4481,7 +4594,8 @@ def _review(ctx: ReviewContext, group: Mapping[str, Any], blues: tuple[_Cell, ..
     result.relations.extend(found)
     result.gaps.extend(failed)
     result.requests.extend(_requests(verifier, claim.claim_id, verifier.outcome.result.get("evidence_requests", ())))
-    others = [_actor(cell) for cell in (*group["cells"], *blues)]
+    reviewed = [_actor(cell) for cell in (*group["cells"], *blues)]
+    others = [*reviewed, *map(_actor, peers)]
     # Persist the same identity checks R6 applies to fresh bytes, not just narrative checks.
     markers.extend(other.actor_id for other in others)
     marker_digest = sha256_hex(sorted(set(markers)))
@@ -4494,10 +4608,11 @@ def _review(ctx: ReviewContext, group: Mapping[str, Any], blues: tuple[_Cell, ..
     result.gaps.extend(gaps)
     result.independence.setdefault(claim.claim_id, []).append({
         "verifier_cell_id": verifier.cell_id, "independent": independent,
-        "provider_distinct": provider_distinct(_actor(verifier), others),
+        "provider_distinct": provider_distinct(_actor(verifier), reviewed),
         "verifier_model_distinct": verifier_model_distinct,
         "review_id": make_id("review", 1, {"cell_id": verifier.cell_id, "claim_id": claim.claim_id}),
-        "gap_ids": sorted(gap.gap_id for gap in gaps), "status": verifier.record.status.value})
+        "gap_ids": sorted(gap.gap_id for gap in gaps), "status": verifier.record.status.value,
+        **_panel_row(verifier, group["cells"], gaps)})
     actor = _actor(verifier)
     check_path = ctx.receipts_root / verifier.cell_id / f"{VERIFIER_REQUEST_CHECK_NAME}-{verifier.record.attempts}.json"
     has_verified_request_check = (request_bytes is not None or replayed_check is not None) and check_path.is_file()
@@ -5599,6 +5714,10 @@ class _StreamingClaimState:
                 out.append(ver_cell)
         return out
 
+    def peer_verifiers(self, round_index: int, verifier: _Cell) -> list[_Cell]:
+        """The claim's other verifiers of the same round."""
+        return [run[2] for run in self.verifier_runs if run[0] == round_index and run[2] is not verifier]
+
     def narratives_up_to(self, max_round: int) -> list[str]:
         return [text for r_idx, text in self.round_narratives if r_idx <= max_round]
 
@@ -6210,13 +6329,13 @@ class _StreamingCoordinator:
             return True
         red_role = Role.RED_TEAM_ANALYST if work.lane is Lane.LEAD else Role.HYPOTHESIS_HUNTER
         red_prof = _profile_for(self.ctx, red_role, lane=work.lane)
-        ver_prof = _profile_for(self.ctx, Role.INDEPENDENT_VERIFIER, lane=work.lane)
+        verifiers = _verifier_profiles(self.ctx, lane=work.lane)
         return any(ceiling != ALL and needed > ceiling for ceiling, needed in (
             (limits.max_output_tokens, snap.output_tokens + snap.reserved_output_tokens
-             + red_prof.max_output_tokens + ver_prof.max_output_tokens),
+             + red_prof.max_output_tokens + sum(item.max_output_tokens for item in verifiers)),
             (limits.max_input_tokens, snap.input_tokens + snap.reserved_input_tokens
-             + red_prof.max_input_tokens + ver_prof.max_input_tokens),
-            (limits.max_model_turns, snap.model_turns + snap.reserved_model_turns + 2)))
+             + red_prof.max_input_tokens + sum(item.max_input_tokens for item in verifiers)),
+            (limits.max_model_turns, snap.model_turns + snap.reserved_model_turns + 1 + len(verifiers))))
 
     def wait_if_near_ceiling_or_yield(self, pkg_state: _StreamingPackageState, handle: PipelineHandle) -> bool:
         """Return True if ``pkg_state`` was re-queued so a priority-0 reanalysis item can run first."""
@@ -6442,7 +6561,7 @@ def _build_settled_claim_spool_payload(
                     for gap in (verifier.outcome.gaps if verifier.outcome else ())
                     if gap.gap_class is not GapClass.AUTHORITY_ERROR
                 ]
-                vgap_rows = [gap_json(gap) for gap in terminal]
+                vgap_rows = _with_verifier_gaps(vgap_rows, verifier, terminal)
                 indep_rows.append({
                     "verifier_cell_id": verifier.cell_id,
                     "independent": False,
@@ -6451,9 +6570,11 @@ def _build_settled_claim_spool_payload(
                     "review_id": None,
                     "gap_ids": sorted(gap.gap_id for gap in terminal),
                     "status": verifier.record.status.value if verifier.record else CellStatus.NOT_LAUNCHED.value,
+                    **_panel_row(verifier, reds_up_to_b, terminal),
                 })
                 continue
-            others = [_actor(c) for c in (*reds_up_to_b, *blues_up_to_b, *prior_vers)]
+            earlier = [_actor(c) for c in (*reds_up_to_b, *blues_up_to_b, *prior_vers)]
+            others = [*earlier, *map(_actor, cs.peer_verifiers(b_idx, verifier))]
             markers = [*narrs_up_to_b, *(o.actor_id for o in others)]
             marker_digest = sha256_hex(sorted(set(markers)))
             request_bytes, replayed_check = _verifier_request_evidence(ctx, verifier, markers, marker_digest)
@@ -6479,11 +6600,12 @@ def _build_settled_claim_spool_payload(
             indep_rows.append({
                 "verifier_cell_id": verifier.cell_id,
                 "independent": independent,
-                "provider_distinct": provider_distinct(actor, others),
+                "provider_distinct": provider_distinct(actor, earlier),
                 "verifier_model_distinct": verifier_model_distinct,
                 "review_id": make_id("review", 1, {"cell_id": verifier.cell_id, "claim_id": claim_id}),
                 "gap_ids": sorted(gap.gap_id for gap in indep_gaps),
                 "status": verifier.record.status.value,
+                **_panel_row(verifier, reds_up_to_b, indep_gaps),
                 "audit": {
                     "schema": "appsec-review/verifier-structure-capture/1",
                     "actor_distinct": all(actor.actor_id != other.actor_id for other in others),
@@ -6518,7 +6640,8 @@ def _build_settled_claim_spool_payload(
             j_results: list[dict[str, Any]] = []
             for b_idx, plan, j_found, j_failed in sorted(judge_runs, key=lambda row: (row[0], row[1].index)):
                 reds_up_to_b = cs.canonical_red_cells_up_to(b_idx)
-                plan.markers = _blindness_markers(ctx, (*reds_up_to_b, *plan.blues), judge_profile)
+                plan.markers = _blindness_markers(
+                    ctx, (*reds_up_to_b, *plan.blues), judge_profile, plan.verifiers)
                 j_cell = plan.cell
                 j_cells.append(j_cell.cell_id)
                 entry: dict[str, Any] = {
@@ -6783,6 +6906,7 @@ def _claim_state_inputs(pkg_state: _StreamingPackageState, cs: _StreamingClaimSt
             and cell.cell_id in cs.blind_verifier_cell_ids},
         "judge_verdicts": list(cs.provisional_verdicts),
         "r3_tiebreak_enabled": _r3_tiebreak_enabled(ctx),
+        "verifier_panel": _streaming_panel(ctx, cs),
     }
 
 
@@ -7980,21 +8104,18 @@ def _on_streaming_verify_refute_inner(
                     task_input={**blue_input, "task": BlueTask.REACHABILITY.value},
                 ),
             )
-        verifier = _cell(
+        verifiers = _verifier_cells(
             ctx,
             cur_work,
             routing,
-            role=Role.INDEPENDENT_VERIFIER,
             persona=persona,
-            task=VERIFIER_TASK,
-            kind="verifier",
             claim=claim,
             view=claim_view,
             task_input=verifier_input,
             origin_red_actors=origin_red_actors,
         )
 
-        workers = max(1, teams_cfg.blue_per_team + teams_cfg.verifier_per_team)
+        workers = _review_workers(ctx)
         with _borrow_or_create_pool(
             ctx._review_pool,
             max_workers=workers,
@@ -8010,16 +8131,17 @@ def _on_streaming_verify_refute_inner(
                         _validator(ctx, Role.BLUE_TEAM_REFUTER, claim_id=claim_id, task=blue.spec.task),
                     )
                 )
-            futures.append(
-                pool.submit(
-                    _run,
-                    ctx,
-                    verifier,
-                    _validator(ctx, Role.INDEPENDENT_VERIFIER, claim_id=claim_id),
-                    capture=True,
-                    request_check=VERIFIER_REQUEST_CHECK_NAME,
+            for verifier in verifiers:
+                futures.append(
+                    pool.submit(
+                        _run,
+                        ctx,
+                        verifier,
+                        _validator(ctx, Role.INDEPENDENT_VERIFIER, claim_id=claim_id),
+                        capture=True,
+                        request_check=VERIFIER_REQUEST_CHECK_NAME,
+                    )
                 )
-            )
             _await_ordered(futures, ctx=ctx)
 
         blue_found_all: list[EvidenceRelation] = []
@@ -8044,81 +8166,46 @@ def _on_streaming_verify_refute_inner(
                 blue_reqs.extend(_requests(blue, claim_id, blue.outcome.result.get("evidence_requests", ())))
                 blue_narrs.extend(_narratives(blue.outcome.result))
 
-        ver_found: list[EvidenceRelation] = []
-        ver_failed: list[Gap] = []
-        ver_warrants: dict[str, PredicateWarrant] = {}
-        ver_reqs: list[dict[str, Any]] = []
-        ver_succeeded = (
-            verifier.record is not None
-            and verifier.record.status is CellStatus.SUCCEEDED
-            and verifier.outcome is not None
-            and verifier.outcome.result is not None
-        )
-        if ver_succeeded:
-            ver_found, ver_failed = _relations(
-                ctx,
-                verifier,
-                claim_id,
-                verifier.outcome.result.get("proposed_relations", ()),
-                _seen(verifier),
-                claim=claim,
-                scope=pkg_state.warrant_scope,
-                warrants=ver_warrants if _warrants_enabled(ctx) else None,
-            )
-            ver_reqs = _requests(verifier, claim_id, verifier.outcome.result.get("evidence_requests", ()))
-
         with pkg_state.lock:
             cs = pkg_state.claims_by_id[claim_id]
             reds_snapshot = cs.canonical_red_cells_up_to(bounce_index)
             prior_blues_snapshot = cs.blue_cells_up_to(bounce_index)
             prior_vers_snapshot = cs.prior_verifiers_before(bounce_index)
             narrs_snapshot = [*cs.narratives_up_to(bounce_index), *blue_narrs]
-
-        provisional_indep = False
-        provisional_blind_ok = False
-        if ver_succeeded:
-            all_blues_now = [*prior_blues_snapshot, *(b for b in blues if b not in prior_blues_snapshot)]
-            others = [_actor(c) for c in (*reds_snapshot, *all_blues_now, *prior_vers_snapshot)]
-            markers = [*narrs_snapshot, *(o.actor_id for o in others)]
-            marker_digest = sha256_hex(sorted(set(markers)))
-            req_bytes, prov_check = _provisional_verifier_evidence(ctx, verifier, marker_digest)
-            provisional_indep, prov_gaps = verify_independence(
-                _actor(verifier),
-                others,
-                req_bytes,
-                markers,
-                ver_found,
-                required_predicates_for(claim),
-                {verifier.record.receipt_sha256} if verifier.record and verifier.record.receipt_sha256 else set(),
-                claim_id=claim_id,
-                round=bounce_index,
-                replayed_request_check=prov_check,
+        all_blues_now = [*prior_blues_snapshot, *(b for b in blues if b not in prior_blues_snapshot)]
+        checked = [
+            _check_streaming_verifier(
+                pkg_state, claim, verifier, bounce_index=bounce_index, narratives=narrs_snapshot,
+                others=(*reds_snapshot, *all_blues_now, *prior_vers_snapshot,
+                        *(other for other in verifiers if other is not verifier)),
             )
-            provisional_blind_ok = not any(g.reason in _BLINDNESS_FAILURE_REASONS for g in prov_gaps)
+            for verifier in verifiers
+        ]
 
         with pkg_state.lock:
             result = pkg_state.result
-            for cell in (*blues, verifier):
+            for cell in (*blues, *verifiers):
                 _record(result, cell)
             cs = pkg_state.claims_by_id[claim_id]
             cs.blue_runs.append((bounce_index, blues))
             for narr in blue_narrs:
                 cs.round_narratives.append((bounce_index, narr))
-            for rel in (*blue_found_all, *ver_found):
+            for rel in (*blue_found_all, *(rel for check in checked for rel in check.found)):
                 cs.all_relations[rel.relation_id] = rel
                 result.relations.append(rel)
-            cs.all_warrants.update(blue_warrants)
-            cs.all_warrants.update(ver_warrants)
-            result.warrants.update(blue_warrants)
-            result.warrants.update(ver_warrants)
+            for warrants in (blue_warrants, *(check.warrants for check in checked)):
+                cs.all_warrants.update(warrants)
+                result.warrants.update(warrants)
             result.gaps.extend(blue_failed_all)
-            result.gaps.extend(ver_failed)
-            for req in (*blue_reqs, *ver_reqs):
+            for check in checked:
+                result.gaps.extend(check.failed)
+            for req in (*blue_reqs, *(req for check in checked for req in check.requests)):
                 cs.all_requests[req["request_id"]] = req
                 result.requests.append(req)
-            if provisional_blind_ok:
-                cs.blind_verifier_cell_ids.add(verifier.cell_id)
-            cs.verifier_runs.append((bounce_index, blues, verifier, ver_found, provisional_indep))
+            for check in checked:
+                if check.blind:
+                    cs.blind_verifier_cell_ids.add(check.cell.cell_id)
+                cs.verifier_runs.append((bounce_index, blues, check.cell, check.found, check.independent))
 
         handle.record_transition(
             "verify_refute_completed",
@@ -8144,6 +8231,61 @@ def _on_streaming_verify_refute_inner(
         _settle_streaming_claim(
             coord, pkg_state, claim_id, handle, bounce_index=bounce_index, stop_reason="team_failure"
         )
+
+
+@dataclass
+class _CheckedVerifier:
+    """One verifier's evidence for a claim, and whether it was given blind and independently (provisional)."""
+
+    cell: _Cell
+    found: list[EvidenceRelation] = field(default_factory=list)
+    failed: list[Gap] = field(default_factory=list)
+    warrants: dict[str, PredicateWarrant] = field(default_factory=dict)
+    requests: list[dict[str, Any]] = field(default_factory=list)
+    independent: bool = False
+    blind: bool = False
+
+
+def _check_streaming_verifier(pkg_state: _StreamingPackageState, claim: Claim, verifier: _Cell, *,
+                              bounce_index: int, narratives: Sequence[str],
+                              others: Sequence[_Cell]) -> _CheckedVerifier:
+    ctx = pkg_state.ctx
+    checked = _CheckedVerifier(verifier)
+    if (
+        verifier.record is None
+        or verifier.record.status is not CellStatus.SUCCEEDED
+        or verifier.outcome is None
+        or verifier.outcome.result is None
+    ):
+        return checked
+    checked.found, checked.failed = _relations(
+        ctx,
+        verifier,
+        claim.claim_id,
+        verifier.outcome.result.get("proposed_relations", ()),
+        _seen(verifier),
+        claim=claim,
+        scope=pkg_state.warrant_scope,
+        warrants=checked.warrants if _warrants_enabled(ctx) else None,
+    )
+    checked.requests = _requests(verifier, claim.claim_id, verifier.outcome.result.get("evidence_requests", ()))
+    actors = [_actor(cell) for cell in others]
+    markers = [*narratives, *(actor.actor_id for actor in actors)]
+    req_bytes, prov_check = _provisional_verifier_evidence(ctx, verifier, sha256_hex(sorted(set(markers))))
+    checked.independent, prov_gaps = verify_independence(
+        _actor(verifier),
+        actors,
+        req_bytes,
+        markers,
+        checked.found,
+        required_predicates_for(claim),
+        {verifier.record.receipt_sha256} if verifier.record.receipt_sha256 else set(),
+        claim_id=claim.claim_id,
+        round=bounce_index,
+        replayed_request_check=prov_check,
+    )
+    checked.blind = not any(gap.reason in _BLINDNESS_FAILURE_REASONS for gap in prov_gaps)
+    return checked
 
 
 def _provisional_judge_blind(plan: _JudgePlan) -> bool:
@@ -8250,6 +8392,8 @@ def _on_streaming_judge_settle_inner(
             reds_snapshot = cs.canonical_red_cells_up_to(bounce_index)
             red_items_snapshot = cs.canonical_red_items_up_to(bounce_index)
             latest_blues = cs.verifier_runs[-1][1] if cs.verifier_runs else ()
+            panel = (tuple(run[2] for run in cs.verifier_runs if run[0] == bounce_index)
+                     if _verifier_slots(ctx) else ())
             routing = dict(pkg_state.routing)
             claim_ents = cs.entities_by_bounce.get(bounce_index, pkg_state.initial_work.entities)
             cur_work = replace(pkg_state.initial_work, round_index=bounce_index, entities=claim_ents)
@@ -8291,7 +8435,7 @@ def _on_streaming_judge_settle_inner(
                         ctx, pkg_state, claim, bounce_index=bounce_index, widened_extra=widened_extra
                     )
                     actors = (*reds_snapshot, *latest_blues)
-                    markers = _blindness_markers(ctx, actors, judge_profile)
+                    markers = _blindness_markers(ctx, actors, judge_profile, panel)
                     group_stub = {"claim": claim, "cells": reds_snapshot, "items": red_items_snapshot}
                     for index in range(judge_settings.judges_per_claim):
                         assignment = side_assignment(ctx.core.manifest_sha256, claim_id, index)
@@ -8326,7 +8470,7 @@ def _on_streaming_judge_settle_inner(
                             side_map=assignment,
                             extra_entities=shown.rows,
                         )
-                        plans.append(_JudgePlan(group_stub, j_cell, assignment, latest_blues, markers, index))
+                        plans.append(_JudgePlan(group_stub, j_cell, assignment, latest_blues, markers, index, panel))
 
         if plans:
             _run_judges(ctx, plans)
@@ -8395,6 +8539,7 @@ def _on_streaming_judge_settle_inner(
                 and vc.cell_id in cs.blind_verifier_cell_ids
             }
             claim_judge_verdicts = list(cs.provisional_verdicts)
+            verifier_panel = _streaming_panel(ctx, cs)
             prior_digests = set(cs.prior_digests)
             claim_requests = list(cs.all_requests.values())
             current_entities = cs.entities_by_bounce.get(bounce_index, pkg_state.initial_work.entities)
@@ -8436,6 +8581,7 @@ def _on_streaming_judge_settle_inner(
             verifier_cell_ids=verifier_cell_ids,
             judge_verdicts=claim_judge_verdicts,
             r3_tiebreak_enabled=tiebreak_enabled,
+            verifier_panel=verifier_panel,
         )
 
         outside_anchor_gaps: list[Gap] = []
@@ -8514,7 +8660,7 @@ def _on_streaming_judge_settle_inner(
 
         red_role = Role.RED_TEAM_ANALYST if pkg_state.work.lane is Lane.LEAD else Role.HYPOTHESIS_HUNTER
         red_prof = _profile_for(ctx, red_role, lane=pkg_state.work.lane)
-        ver_prof = _profile_for(ctx, Role.INDEPENDENT_VERIFIER, lane=pkg_state.work.lane)
+        verifier_profiles = _verifier_profiles(ctx, lane=pkg_state.work.lane)
         replay = os.environ.get(MODE_ENVIRONMENT) == "replay"
         has_reusable = _may_have_reusable_red_cells(ctx, pkg_state.work.package_id) and (
             getattr(ctx, "_had_prior_receipts", False) or getattr(ctx, "cell_cache", None) is not None
@@ -8534,7 +8680,7 @@ def _on_streaming_judge_settle_inner(
                             replay=replay,
                         )
                     )
-                    and (
+                    and all(
                         not getattr(ver_prof, "enabled", True)
                         or _can_afford_cell_turn(
                             ctx.budget,
@@ -8542,6 +8688,7 @@ def _on_streaming_judge_settle_inner(
                             output_tokens=ver_prof.max_output_tokens,
                             replay=replay,
                         )
+                        for ver_prof in verifier_profiles
                     )
                 )
             )
@@ -8825,6 +8972,7 @@ def _on_streaming_reanalysis_inner(
                 and vc.cell_id in cs.blind_verifier_cell_ids
             }
             claim_judge_verdicts = list(cs.provisional_verdicts)
+            verifier_panel = _streaming_panel(ctx, cs)
 
         warrants_enabled = _warrants_enabled(ctx)
         tiebreak_enabled = _r3_tiebreak_enabled(ctx)
@@ -8845,6 +8993,7 @@ def _on_streaming_reanalysis_inner(
             verifier_cell_ids=verifier_cell_ids,
             judge_verdicts=claim_judge_verdicts,
             r3_tiebreak_enabled=tiebreak_enabled,
+            verifier_panel=verifier_panel,
         )
         known_seeds: list[dict[str, Any]] = []
         if prev_decision.state in {ClaimState.SUPPORTED, ClaimState.CONFIRMED}:
@@ -9216,7 +9365,8 @@ def _finalize_streaming_package(
                     for gap in (verifier.outcome.gaps if verifier.outcome else ())
                     if gap.gap_class is not GapClass.AUTHORITY_ERROR
                 ]
-                result.verifier_gaps[claim_id] = [gap_json(gap) for gap in terminal]
+                result.verifier_gaps[claim_id] = _with_verifier_gaps(
+                    result.verifier_gaps.get(claim_id, ()), verifier, terminal)
                 result.independence.setdefault(claim_id, []).append({
                     "verifier_cell_id": verifier.cell_id,
                     "independent": False,
@@ -9225,10 +9375,12 @@ def _finalize_streaming_package(
                     "review_id": None,
                     "gap_ids": sorted(gap.gap_id for gap in terminal),
                     "status": verifier.record.status.value if verifier.record else CellStatus.NOT_LAUNCHED.value,
+                    **_panel_row(verifier, reds_up_to_b, terminal),
                 })
                 continue
 
-            others = [_actor(c) for c in (*reds_up_to_b, *blues_up_to_b, *prior_vers)]
+            earlier = [_actor(c) for c in (*reds_up_to_b, *blues_up_to_b, *prior_vers)]
+            others = [*earlier, *map(_actor, cs.peer_verifiers(b_idx, verifier))]
             markers = [*narrs_up_to_b, *(o.actor_id for o in others)]
             marker_digest = sha256_hex(sorted(set(markers)))
             request_bytes, replayed_check = _verifier_request_evidence(ctx, verifier, markers, marker_digest)
@@ -9254,11 +9406,12 @@ def _finalize_streaming_package(
             result.independence.setdefault(claim_id, []).append({
                 "verifier_cell_id": verifier.cell_id,
                 "independent": independent,
-                "provider_distinct": provider_distinct(actor, others),
+                "provider_distinct": provider_distinct(actor, earlier),
                 "verifier_model_distinct": verifier_model_distinct,
                 "review_id": make_id("review", 1, {"cell_id": verifier.cell_id, "claim_id": claim_id}),
                 "gap_ids": sorted(gap.gap_id for gap in indep_gaps),
                 "status": verifier.record.status.value,
+                **_panel_row(verifier, reds_up_to_b, indep_gaps),
                 "audit": {
                     "schema": "appsec-review/verifier-structure-capture/1",
                     "actor_distinct": all(actor.actor_id != other.actor_id for other in others),
@@ -9293,7 +9446,8 @@ def _finalize_streaming_package(
                 cs.judge_runs, key=lambda row: (row[0], row[1].index)
             ):
                 reds_up_to_b = cs.canonical_red_cells_up_to(b_idx)
-                plan.markers = _blindness_markers(ctx, (*reds_up_to_b, *plan.blues), judge_profile)
+                plan.markers = _blindness_markers(
+                    ctx, (*reds_up_to_b, *plan.blues), judge_profile, plan.verifiers)
                 j_cell = plan.cell
                 j_cells.append(j_cell.cell_id)
                 entry: dict[str, Any] = {
@@ -9641,7 +9795,7 @@ def _run_packages_fixed(
         if isinstance(ctx.semaphore, CrossLaneTeamSemaphore)
         else base_teams
     )
-    per_team_judges = max(1, int(teams_cfg.blue_per_team) + int(teams_cfg.verifier_per_team))
+    per_team_judges = _review_workers(ctx)
     base_judging = max(2, base_teams * per_team_judges)
     boosted_judging = max(2, boosted_teams * per_team_judges)
     is_boosted_fn = (
@@ -9798,7 +9952,7 @@ def _run_team_streaming(
     spool = _open_maildir_spool(spool_root) if spool_root is not None else None
     coord = _StreamingCoordinator(ctx, work.lane, spool)
     teams_cfg = ctx.settings.teams
-    judging_workers = max(2, max(1, int(teams_cfg.blue_per_team) + int(teams_cfg.verifier_per_team)))
+    judging_workers = max(2, _review_workers(ctx))
     team_inflight_cap = resolve_streaming_max_inflight(1 + judging_workers)
     max_team_analysis = min(
         max(1, team_inflight_cap - min(2, judging_workers)),

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import Collection, Iterable
+from typing import Any, Collection, Iterable
 
 _FAMILY_PREFIXES = (("gemini", "google"), ("claude", "anthropic"), ("gpt", "openai"), ("chatgpt", "openai"),
                     ("grok", "xai"))
@@ -46,3 +46,15 @@ def stand_in_allowed(model: str, other_models: Iterable[str]) -> bool:
 def allowed_stand_ins(candidates: Iterable[str], other_models: Collection[str]) -> tuple[str, ...]:
     """The fallback models, in their configured order, that keep the verifiers in different families."""
     return tuple(model for model in candidates if stand_in_allowed(model, other_models))
+
+
+def panel_slots(settings: Any) -> tuple[VerifierSlot, ...]:
+    """The configured verifiers when every claim needs several of them, else empty."""
+    if len(getattr(getattr(settings, "verification", None), "independent_verifiers", ())) < 2:
+        return ()
+    return tuple(settings.verifier_slots())
+
+
+def models_beside(slots: Iterable[VerifierSlot], name: str) -> tuple[str, ...]:
+    """The models of the other verifiers."""
+    return tuple(slot.model for slot in slots if slot.name != name)

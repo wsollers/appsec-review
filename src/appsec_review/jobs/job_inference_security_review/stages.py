@@ -51,7 +51,7 @@ from appsec_review.review.scoring.interface import ScoreProviderResult, ScoreReq
 from appsec_review.review import ship_block
 from appsec_review.review.ship_block import ShipBlockInputs, ShipBlockSettings
 from appsec_review.review.verifier_models import VerifierSlot
-from appsec_review.review.verifier_pair import VerifierPanel, panel_counts
+from appsec_review.review.verifier_pair import VerifierPanel, panel_counts, panel_of, verifier_summary
 from appsec_review.review.warrants import PredicateWarrant
 from appsec_review.storage import atomic_bytes, atomic_json, canonical_json, file_sha256
 from appsec_review.storage.atomic import atomic_chunks
@@ -1270,6 +1270,9 @@ def finding_packages(projection: Projection, adjudications: Sequence[Mapping[str
         reviewed = independent or [item for item in verifiers if item.get("review_id")]
         # Decision 2 is judged on the verifiers that count: the independent ones when any exist.
         model_distinct = any(item.get("verifier_model_distinct", False) for item in (independent or verifiers))
+        panel = panel_of(record)
+        if panel is not None:                # several verifiers: one that confirmed must be no finder's model
+            model_distinct = panel["distinct_from_finders"]
         supporting = sorted({
             str(relation).strip()
             for item in record["predicates"]
@@ -1328,7 +1331,9 @@ def finding_packages(projection: Projection, adjudications: Sequence[Mapping[str
             "independence": {"independent": bool(independent),
                              "provider_distinct": any(item["provider_distinct"] for item in verifiers),
                              "verifier_model_distinct": model_distinct,
-                             "judge_model_distinct": all(item.judge_model_distinct for item in judged) if judged else None},
+                             "judge_model_distinct": all(item.judge_model_distinct for item in judged) if judged else None,
+                             **({"finder_models": panel["finder_models"], "verifiers": verifier_summary(record)}
+                                if panel is not None else {})},
             "judge_verdict": judge,
             "lead_severities": [dict(item) for item in (lead_severities or {}).get(claim.claim_id, ())],
             "ship_block": decision.record(inputs, adjudication_id=record["adjudication_id"],

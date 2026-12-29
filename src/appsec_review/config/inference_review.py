@@ -443,11 +443,16 @@ class VerificationSettings:
         return self
 
 
+MAX_VERIFIERS = 8
+
+
 def independent_verifier_names(value: object, field: str) -> tuple[str, ...]:
     """The list of verifier profile names, 1..n and unique."""
     if not isinstance(value, list) or not value:
         raise ValueError(f"{field} must be a non-empty array of model profile names")
     names = tuple(_str(item, field, _PROFILE) for item in value)
+    if len(names) > MAX_VERIFIERS:
+        raise ValueError(f"{field} must name at most {MAX_VERIFIERS} model profiles")
     if len(set(names)) != len(names):
         raise ValueError(f"{field} must not name a profile twice")
     return names
