@@ -278,7 +278,7 @@ from appsec_review.review.warrants import (
     WarrantScope,
     warrant_json,
 )
-from appsec_review.runtime.capacity import CapacityExecutor, model_slots
+from appsec_review.runtime.capacity import CapacityExecutor, PackagePlace, PackageRoom, model_slots, package_room
 from appsec_review.stall import work_finished
 from appsec_review.storage import atomic_json, canonical_json, file_sha256
 from appsec_review.storage.lock import FileLock, LockUnavailable
@@ -5515,6 +5515,8 @@ class _StreamingPackageState:
     discovery_finished: bool = False
     #: Claims already counted by ``_note_package_settled``; ``None`` until the package has ended.
     counted_claim_ids: set[str] | None = None
+    #: The memory this package may need; ``None`` when nothing decides about its start by memory.
+    place: PackagePlace | None = None
 
 
 #: Written each time a package of a lane has ended; ``observability.funnel`` adds up its findings.
@@ -6608,6 +6610,8 @@ def _release_settled_package(pkg_state: _StreamingPackageState) -> None:
     for cell in cells:
         cell.release()
     pkg_state.ctx.release_package(pkg_state.initial_work.package_id)
+    if pkg_state.place is not None:
+        pkg_state.place.release()
 
 
 def _note_package_settled(coord: _StreamingCoordinator, pkg_state: _StreamingPackageState) -> None:
@@ -7602,6 +7606,8 @@ def _discover_package(
         _mark_package_attempted(ctx, work.package_id)
         routing = route(ctx, work)
         reds = _red_cells(ctx, work, routing)
+        if pkg_state.place is not None:
+            pkg_state.place.built()
         admitted = ctx.budget.reserve(work.lane)
         unadmitted_gap: Gap | None = None
         if not admitted:
@@ -8585,6 +8591,7 @@ def _on_streaming_judge_settle_inner(
             max_requests=max_req_limit,
             admitted_scope_entities=admitted_scope,
             enable_one_hop_expansion=True,
+            on_answer=pkg_state.place.measure if pkg_state.place is not None else None,
         )
 
         blind = bool(pkg_state.work.lane is Lane.HUNT and ctx.settings.lanes.hunt_scanner_blind)
@@ -9539,6 +9546,18 @@ def _canonicalize_team_result(pkg_state: _StreamingPackageState) -> None:
         result.rounds = sorted(result.rounds, key=lambda r: int(r["round"]))
 
 
+def _package_place(room: PackageRoom, pkg_state: _StreamingPackageState) -> PackagePlace:
+    """The memory a package may need, from what is known before it is opened."""
+    if pkg_state.place is None:
+        document = pkg_state.work.document
+        unit_context = document.get("unit_context")
+        # A hunt package names the size of its unit context; to write out all of a huge one again takes too long.
+        size = unit_context.get("size_bytes") if isinstance(unit_context, Mapping) else None
+        pkg_state.place = room.place(
+            len(pkg_state.work.entities), size if type(size) is int else len(canonical_json(document)))
+    return pkg_state.place
+
+
 def _run_packages_open(
     ctx: ReviewContext,
     lane: Lane,
@@ -9546,19 +9565,28 @@ def _run_packages_open(
     to_seed: Sequence[_StreamingPackageState],
     spool_serializer: Callable[[_StreamingPackageState], Mapping[str, Any]] | None,
 ) -> tuple[StageTransitionEvent, ...]:
-    """Every package in order, on as many threads as the shared dispatcher allows."""
+    """Every package in order, on as many threads and with as much memory as the shared dispatcher allows."""
     waiting = deque(to_seed)
 
     def next_package() -> _StreamingPackageState | None:
         # Found claims come first: no package starts while one still waits for its judging.
         if not waiting or (pipeline.judging_waiting() and not _is_aborted(ctx)):
             return None
-        return waiting.popleft()
+        pkg_state = waiting.popleft()
+        if room is not None:
+            room.open(_package_place(room, pkg_state))
+        return pkg_state
 
-    with _lane_worker_pools(ctx, lane=lane, boosted_teams=None):
+    def room_for_next() -> bool:
+        if room is None or not waiting or _is_aborted(ctx):
+            return True
+        return not pipeline.judging_waiting() and room.fits(_package_place(room, waiting[0]))
+
+    with package_room(lane.value) as room, _lane_worker_pools(ctx, lane=lane, boosted_teams=None):
         pipeline = CooperatingStagePipeline(
             slots=model_slots,
             more_discovery=next_package,
+            room_for_next=room_for_next,
             on_discovery=lambda item, handle: _on_streaming_discovery(coord, item, handle),
             on_reanalysis=lambda item, handle: _on_streaming_reanalysis(coord, item, handle),
             on_verify_refute=lambda item, handle: _on_streaming_verify_refute(coord, item, handle),

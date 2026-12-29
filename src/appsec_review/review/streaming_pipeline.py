@@ -714,6 +714,8 @@ class CooperatingStagePipeline:
     says how many may run. While no cold work is queued and a thread is allowed,
     ``more_discovery()`` is asked for another item; ``None`` means nothing to add right now, and
     ends the run once no unit is left. ``on_gate`` then runs in a third pool of the same kind.
+    ``room_for_next()`` can hold that item back while other units are pending. It is asked again at
+    least every ``_SUPERVISE_SECONDS`` and never holds back queued or running units.
     """
 
     def __init__(
@@ -723,6 +725,7 @@ class CooperatingStagePipeline:
         judging_workers: int | None = None,
         slots: Callable[[int, int], int] | None = None,
         more_discovery: Callable[[], Any | None] | None = None,
+        room_for_next: Callable[[], bool] | None = None,
         on_discovery: Callable[[Any, PipelineHandle], None],
         on_verify_refute: Callable[[Any, PipelineHandle], None],
         on_reanalysis: Callable[[Any, PipelineHandle], None] | None = None,
@@ -740,10 +743,13 @@ class CooperatingStagePipeline:
                 raise ValueError("more_discovery needs slots")
         elif analysis_workers is not None or judging_workers is not None:
             raise ValueError("slots replaces analysis_workers and judging_workers")
+        if room_for_next is not None and more_discovery is None:
+            raise ValueError("room_for_next needs more_discovery")
         self.analysis_workers = analysis_workers
         self.judging_workers = judging_workers
         self._slots = slots
         self._more_discovery = more_discovery
+        self._room_for_next = room_for_next or (lambda: True)
         self._executors: dict[str, CapacityExecutor] = {}
         self._running_analysis = 0
         self._on_discovery = on_discovery
@@ -967,7 +973,7 @@ class CooperatingStagePipeline:
                 live = self._running_analysis
                 queued = len(self._analysis_heap)
             if self._more_discovery is not None and not queued:
-                if not pending or self._slots(live, 1) > live:
+                if not pending or (self._slots(live, 1) > live and self._room_for_next()):
                     item = self._more_discovery()
                     if item is not None:
                         self._add_discovery(item, spool_serializer)

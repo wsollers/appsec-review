@@ -6,7 +6,7 @@ import inspect
 import json
 from pathlib import Path
 import re
-from typing import Any, Mapping, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 from appsec_review.guidance.compose import bundle_sha256, section_sha256, verify_bundle
 from appsec_review.guidance.fragments import GuidanceError
@@ -389,8 +389,12 @@ def fulfill_evidence_requests(
     max_requests: int = DEFAULT_MAX_EVIDENCE_REQUESTS,
     admitted_scope_entities: Sequence[str] | None = None,
     enable_one_hop_expansion: bool = False,
+    on_answer: Callable[[Mapping[str, Any]], None] | None = None,
 ) -> EvidenceFulfillmentOutcome:
-    """Deliver canonical pending-obligation evidence within package or admitted review scope."""
+    """Deliver canonical pending-obligation evidence within package or admitted review scope.
+
+    ``on_answer`` sees each lookup's answers while they are held; it must not change them.
+    """
     if max_requests < 0:
         raise ValueError("max_requests must be non-negative")
     cross_file_enabled = admitted_scope_entities is not None or bool(enable_one_hop_expansion)
@@ -425,6 +429,8 @@ def fulfill_evidence_requests(
         # envelope may be attributed to a citation from a different lookup.
         with retrieval_caller(job_id="job_inference_security_review", caller_kind="evidence_fulfillment"):
             responses = core.resolve_identities(unresolved)
+        if on_answer is not None:
+            on_answer(responses)
         for eid in unresolved:
             response = responses.get(eid)
             if not isinstance(response, Mapping):

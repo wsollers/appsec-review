@@ -15,7 +15,7 @@ from appsec_review.config.capacity import CapacitySettings, parse_capacity
 from appsec_review.inference import _copilot_worker as worker
 from appsec_review.inference.errors import ModelTimeout, ProviderError
 from appsec_review.runtime import capacity
-from appsec_review.runtime.capacity import MIB, CapacityExecutor, Dispatcher, Room
+from appsec_review.runtime.capacity import MIB, CapacityExecutor, Dispatcher, PackageRoom, Room
 from appsec_review.runtime.oom_guard import REDUCED_CONCURRENCY_ENV
 
 WAIT = 5.0
@@ -553,3 +553,208 @@ def test_a_clock_set_back_does_not_keep_an_old_processor_reading(host):
     host.write()
     assert dispatcher.free_room(sample_processors=True).processors == pytest.approx(4.0, abs=0.1)
     assert sum(host.slept) <= 2.0
+
+
+HUGE = 10_000  # Entities; with the first cost of an answer such a package may need about 159 MB.
+
+
+def _open(room, entities=HUGE, document_bytes=0, *, ask=True):
+    package = room.place(entities, document_bytes)
+    assert not ask or room.fits(package)
+    room.open(package)
+    return package
+
+
+def _reasons(events):
+    return [item["reason"] for item in events if item["kind"] == "packages"]
+
+
+def test_the_next_package_waits_for_memory_and_one_is_always_open():
+    clock = Clock()
+    dispatcher, machine, events = _dispatcher(clock, machine=Machine(Room(0, 16.0)))
+    room = PackageRoom(dispatcher, "hunt")
+    first, second = _open(room), room.place(HUGE, 0)
+    assert events == []
+    for _ in range(3):
+        assert not room.fits(second)
+        clock.now += 10
+    assert _reasons(events) == ["memory_low_next_package_waits"]
+    assert events[0] | {"review_lane": "hunt", "before": 1, "after": 1, "free_memory_mb": 0, "expected_mb": 158.7,
+                        "promised_mb": 158.7, "held_times_total": 1, "held_seconds_total": 0.0} == events[0]
+    machine.room = Room(400 * MIB, 16.0)  # Another process gave it back; nothing happened in this lane.
+    assert room.fits(second)
+    room.open(second)
+    assert events[1] | {"reason": "memory_ok", "before": 1, "after": 2, "free_memory_mb": 400, "held_seconds": 30.0,
+                        "held_seconds_total": 30.0} == events[1]
+
+    machine.room = Room(0, 16.0)
+    third = room.place(HUGE, 0)
+    first.release()
+    first.release()
+    assert not room.fits(third)
+    clock.now += 5
+    second.release()
+    assert room.fits(third)
+    room.close()
+    assert _reasons(events)[2:] == ["memory_low_next_package_waits", "one_package_always_open", "lane_ended"]
+    assert events[-1] | {"held_times_total": 2, "held_seconds_total": 35.0, "most_open_packages": 2} == events[-1]
+
+
+def test_a_wait_that_ends_without_asking_again_is_logged_and_counted():
+    clock = Clock()
+    dispatcher, _machine, events = _dispatcher(clock, machine=Machine(Room(0, 16.0)))
+    room = PackageRoom(dispatcher, "hunt")
+    first = _open(room)
+    assert not room.fits(room.place(HUGE, 0))
+    clock.now += 2
+    first.release()
+    _open(room, ask=False)
+    assert not room.fits(room.place(HUGE, 0))
+    clock.now += 3
+    room.close()
+    assert _reasons(events) == ["memory_low_next_package_waits", "one_package_always_open",
+                                "memory_low_next_package_waits", "lane_ended"]
+    assert events[-1]["held_seconds_total"] == 5.0
+    assert dispatcher._packages == set()
+
+
+def test_finished_views_do_not_make_open_packages_look_cheap():
+    clock = Clock()
+    dispatcher, _machine, _events = _dispatcher(clock, machine=Machine(Room(1000 * MIB, 16.0)))
+    room = PackageRoom(dispatcher, "hunt")
+    opened = 0
+    while opened < 20 and room.fits(package := room.place(HUGE, 4 * MIB)):
+        room.open(package)
+        package.built()
+        opened += 1
+        clock.now += 10
+    assert opened == 6  # 162.7 MB each, and 170.7 MB for the next one with its view.
+
+
+def test_a_package_keeps_its_promise_while_it_is_built_until_its_process_dies(tmp_path):
+    clock = Clock()
+    machine = Machine(Room(1000 * MIB, 16.0))
+    first, second = (_dispatcher(clock, machine=machine, shared=tmp_path)[0] for _ in range(2))
+    room, other = PackageRoom(first, "hunt"), PackageRoom(second, "lead")
+    building = _open(room, 0, 300 * MIB)
+    _open(other, 0)
+    needs_200, needs_800 = other.place(0, 200 * MIB // 3), other.place(0, 800 * MIB // 3)
+    for _ in range(20):
+        clock.now += 1
+        first.slots(1, 1)
+        assert not other.fits(needs_200)
+    building.built()
+    for _ in range(5):
+        assert not other.fits(needs_200)
+        clock.now += 1
+        first.slots(1, 1)
+    clock.now += 1
+    assert other.fits(needs_200) and not other.fits(needs_800)
+    clock.now += 5  # Nobody renews the promise of a dead process.
+    assert other.fits(needs_800)
+
+
+def test_a_failed_build_gives_its_promise_back(tmp_path):
+    clock = Clock()
+    machine = Machine(Room(1000 * MIB, 16.0))
+    first, second = (_dispatcher(clock, machine=machine, shared=tmp_path)[0] for _ in range(2))
+    room, other = PackageRoom(first, "hunt"), PackageRoom(second, "lead")
+    failed = _open(room, 0, 300 * MIB)
+    _open(other, 0)
+    assert not other.fits(other.place(0, 100 * MIB))
+    failed.release()
+    clock.now += 1
+    assert other.fits(other.place(0, 100 * MIB))
+
+
+def test_what_open_packages_may_need_holds_back_nothing_but_the_next_package():
+    def answers(open_packages):
+        clock = Clock()
+        dispatcher, _machine, _events = _dispatcher(clock, machine=Machine(Room(1000 * MIB, 16.0)))
+        room = PackageRoom(dispatcher, "hunt")
+        for _ in range(open_packages):
+            _open(room, 100 * HUGE, ask=False)
+        assert room.fits(room.place(HUGE, 0)) is (not open_packages)
+        calls = Calls(dispatcher)
+        calls.start(3)
+        started = calls.started(2) and calls.none_started()
+        seen = started, dispatcher.slots(1, 5), dispatcher.lookup_workers(0, 8), dispatcher.daemons()
+        calls.end()
+        return seen
+
+    assert answers(0) == answers(3)
+
+
+def test_each_of_two_lanes_may_have_one_package_open_without_any_memory(tmp_path):
+    clock = Clock()
+    machine = Machine(Room(-500 * MIB, 16.0))
+    for shared in (None, tmp_path):
+        dispatchers = [_dispatcher(clock, machine=machine, shared=shared)[0] for _ in range(2)]
+        if shared is None:
+            dispatchers[1] = dispatchers[0]
+        rooms = [PackageRoom(dispatcher, lane) for dispatcher, lane in zip(dispatchers, ("lead", "hunt"))]
+        for room in rooms:
+            _open(room)
+        assert not any(room.fits(room.place(1, 1)) for room in rooms)
+
+
+def test_unmeasured_memory_holds_back_no_package():
+    dispatcher, _machine, events = _dispatcher(Clock(), machine=Machine(Room(None, None)))
+    room = PackageRoom(dispatcher, "hunt")
+    for _ in range(20):
+        _open(room)
+    assert events == []
+
+
+def test_a_stopped_review_ends_the_wait_for_memory(monkeypatch):
+    from appsec_review.runtime import execution_safety as safety
+
+    def stopped():
+        raise safety.ReviewStopped("cancelled")
+
+    dispatcher, _machine, _events = _dispatcher(Clock(), machine=Machine(Room(0, 16.0)))
+    room = PackageRoom(dispatcher, "hunt")
+    _open(room)
+    assert not room.fits(room.place(HUGE, 0))
+    monkeypatch.setattr(safety, "check_running", stopped)
+    with pytest.raises(safety.ReviewStopped):
+        room.fits(room.place(HUGE, 0))
+
+
+def _lookup_answers(number, *, shared):
+    """Answers of one lookup: mostly equal parts, one row of its own each, every tenth one much larger."""
+    def binding():
+        return {"schema": "s" * 60,
+                "shards": [{"path": f"shard-{i}" + "p" * 80, "sha256": f"{i}" * 64} for i in range(9)]}
+
+    one = binding()
+    return {f"id-{n}": {"status": "ok", "binding": one if shared else binding(), "results": [
+        {"identity": f"id-{n}", "text": f"{n}" + "t" * (20_000 if n % 10 == 0 else 700), "line": n + 100_000}]}
+        for n in range(number)}
+
+
+@pytest.mark.parametrize("shared", [True, False], ids=["shared", "own"])
+def test_a_sample_of_an_answer_tells_what_all_of_it_holds(shared):
+    for number in (150, 5_003):
+        answers = _lookup_answers(number, shared=shared)
+        whole = capacity._sizes(list(answers.values()), set())
+        assert capacity._held_bytes(answers) == pytest.approx(whole, rel=0.1)
+
+
+def test_measured_answers_correct_what_open_and_later_packages_may_need():
+    dispatcher, _machine, _events = _dispatcher(Clock(), machine=Machine(Room(1000 * MIB, 16.0)))
+    room = PackageRoom(dispatcher, "hunt")
+    opened = [_open(room) for _ in range(5)]
+    package = room.place(HUGE, 0)
+    assert room.fits(package)
+    opened[0].measure({})
+    opened[0].measure(object())
+    assert room.fits(package)
+    text = "x" * 200_000
+    opened[0].measure({f"id-{n}": {"text": text + str(n)} for n in range(2_000)})
+    assert not room.fits(package)
+    for used in opened:
+        used.release()
+    _open(room, ask=False)
+    assert not room.fits(package)  # About 540 MB each by now.
+    assert room.fits(room.place(HUGE // 2, 0))

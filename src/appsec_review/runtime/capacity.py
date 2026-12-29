@@ -1,4 +1,4 @@
-"""One dispatcher per process that answers: may another model call, thread or lookup worker start now?
+"""One dispatcher per process that answers: may another model call, thread, lookup worker or package start now?
 
 It replaces fixed pool sizes. The answer follows what is measured: free memory in the container and
 on the host, processor room, the provider's rate-limit answers and its response time. Every change
@@ -106,6 +106,16 @@ _SHARED_STALE_SECONDS = 300.0
 # No other process can wake a waiting call, so it looks more often; all of a process together at most this often.
 _SHARED_POLL_SECONDS = 0.25
 _SHARED_ADMIT_SECONDS = 0.05
+
+# What an open review package may still need. Its largest part is a follow-up answer: one lookup of all its entities.
+# The first number comes from a measured review and counts like one answer about this many entities; every answer after
+# it is measured. A quarter is added on top.
+_ANSWER_START_ENTITIES = 10_000
+_ANSWER_START_BYTES = _ANSWER_START_ENTITIES * 13 * 1024
+_ANSWER_SAMPLE = 200
+# Memory per byte of its stored document: for its view while it is built, and for its requests and claims after that.
+_PACKAGE_VIEW_SHARE = 2
+_PACKAGE_WORK_SHARE = 1
 
 
 @dataclass(frozen=True, slots=True)
@@ -343,16 +353,18 @@ class _Promises:
 
     A promise ends after ``_PROMISE_SECONDS``, or earlier when its owner is done. With a folder, every
     process writes its own file there and adds the others' to its count. A file has one writer and is
-    replaced whole, so no process ever waits for another.
+    replaced whole, so no process ever waits for another. Only files of the same ``ending``
+    are counted together.
     """
 
     _names = count(1)
 
-    def __init__(self, folder: Path | None) -> None:
+    def __init__(self, folder: Path | None, ending: str = ".json") -> None:
         self._own: list[tuple[float, int, float, int, object]] = []
         self._ended_early = False
         self._folder = folder
-        self._file = folder / f"{os.getpid()}-{next(self._names)}.json" if folder is not None else None
+        self._ending = ending
+        self._file = folder / f"{os.getpid()}-{next(self._names)}{ending}" if folder is not None else None
         self._others: list[tuple[float, int, float, int]] = []
         self._read_at: float | None = None
 
@@ -365,6 +377,11 @@ class _Promises:
         if len(kept) < len(self._own):
             self._own, self._ended_early = kept, True
             self._write()
+
+    def replace(self, now: float, memory: int) -> None:
+        """One amount instead of all earlier ones. It ends by itself unless it is written again."""
+        self._own = [(now + _PROMISE_SECONDS, memory, 0.0, 0, None)] if memory else []
+        self._write()
 
     def _write(self) -> None:
         if self._file is None:
@@ -394,10 +411,16 @@ class _Promises:
         live = [*(item[:4] for item in self._own), *(item for item in self._others if item[0] > now)]
         return sum(item[1] for item in live), sum(item[2] for item in live), sum(item[3] for item in live)
 
+    def others(self, now: float) -> int:
+        """The memory that the other processes promised and did not take back."""
+        self.refresh(now)
+        return sum(item[1] for item in self._others if item[0] > now)
+
     def _read_others(self, now: float) -> Iterator[tuple[float, int, float, int]]:
         assert self._folder is not None and self._file is not None
         try:
-            names = [name for name in os.listdir(self._folder) if name.endswith(".json") and name != self._file.name]
+            names = [name for name in os.listdir(self._folder)
+                     if name.endswith(self._ending) and name != self._file.name]
         except OSError:
             return
         for name in names:
@@ -787,6 +810,11 @@ class Dispatcher:
         self._order = 0
         self._promises = _Promises(shared)
         self._pid = os.getpid()
+        # Kept apart from the promises above: only the question whether one more package fits counts these.
+        self._packages: set[PackagePlace] = set()
+        self._package_promises = _Promises(shared, ".packages")
+        self._packages_told_at: float | None = None
+        self._answer_entities, self._answer_bytes = _ANSWER_START_ENTITIES, _ANSWER_START_BYTES
         self._memory_blocked = False
         self._memory_unknown = False
         self._tasks_blocked = False
@@ -1322,6 +1350,8 @@ class Dispatcher:
         events: list[dict[str, Any]] = []
         with self._locked(change=False):
             now = self._clock()
+            # A lane with open packages asks this at least once a second, so their promise never runs out.
+            self._tell_packages_locked(now)
             room = self._read_locked(now)
             free = self._free_locked(room, now)
             self._ceiling_locked(reduced, now)
@@ -1431,6 +1461,26 @@ class Dispatcher:
                 wanted = min(wanted, self._ceiling)
             return max(1, held, wanted)
 
+    # Review packages
+
+    def _package_bytes_locked(self, package: PackagePlace, now: float) -> int:
+        """What a package may still need that no reading shows yet, at the present cost of an answer."""
+        answer = package.entities * self._answer_bytes * 5 // (self._answer_entities * 4)
+        # A finished view counts a little longer, until a reading surely includes it.
+        building = package.built_at is None or now - package.built_at < _PROMISE_SECONDS
+        return answer + package.document_bytes * (_PACKAGE_WORK_SHARE + _PACKAGE_VIEW_SHARE * building)
+
+    def _promised_to_packages_locked(self, now: float) -> int:
+        return (sum(self._package_bytes_locked(package, now) for package in self._packages)
+                + self._package_promises.others(now))
+
+    def _tell_packages_locked(self, now: float, *, changed: bool = False) -> None:
+        """Keep the promise to this process's open packages alive for the other processes."""
+        if changed or (self._packages and not _is_recent(self._packages_told_at, now, _READING_SECONDS)):
+            self._packages_told_at = now
+            self._package_promises.replace(
+                now, sum(self._package_bytes_locked(package, now) for package in self._packages))
+
     # Reporting
 
     def snapshot(self) -> dict[str, Any]:
@@ -1464,6 +1514,175 @@ class Dispatcher:
         for event in events:
             with suppress(Exception):
                 self._log(event)
+
+
+@dataclass(slots=True, eq=False)
+class PackagePlace:
+    """One review package as the memory it may need, from the question whether it fits until its release."""
+
+    room: PackageRoom
+    entities: int
+    document_bytes: int
+    built_at: float | None = None
+
+    def built(self) -> None:
+        """Its view exists or never will: a reading shows that part from now on."""
+        with self.room.dispatcher._cond:
+            if self.built_at is None:
+                self.built_at = self.room.dispatcher._clock()
+
+    def release(self) -> None:
+        """Nothing of it can come any more. Asking again changes nothing."""
+        self.room.leave(self)
+
+    def measure(self, answers: Mapping[str, Any]) -> None:
+        """Learn from one follow-up answer what each of its entities costs while it is held."""
+        with suppress(Exception):
+            held = _held_bytes(answers)
+            with self.room.dispatcher._cond:
+                self.room.dispatcher._answer_entities += len(answers)
+                self.room.dispatcher._answer_bytes += held
+
+
+class PackageRoom:
+    """Says for one lane whether there is memory for its next package. One package may always be open.
+
+    It only holds back a package that isn't open yet. What the open ones may still need is counted here and
+    nowhere else, so their own calls, threads and lookups never wait because of it.
+    """
+
+    def __init__(self, dispatcher: Dispatcher, lane: str) -> None:
+        self.dispatcher = dispatcher
+        self.lane = lane
+        self._open: set[PackagePlace] = set()
+        self._most = 0
+        self._held_since: float | None = None
+        self._held_times = 0
+        self._held_seconds = 0.0
+
+    def place(self, entities: int, document_bytes: int) -> PackagePlace:
+        return PackagePlace(self, entities, document_bytes)
+
+    def fits(self, package: PackagePlace) -> bool:
+        """Whether the package may be opened now. Asked again at least every second until it may."""
+        from appsec_review.runtime import execution_safety as safety
+
+        current = self.dispatcher
+        events: list[dict[str, Any]] = []
+        with current._cond:
+            now = current._clock()
+            free = current._free_locked(current._read_locked(now), now)
+            promised = current._promised_to_packages_locked(now)
+            expected = current._package_bytes_locked(package, now)
+            enough = free.memory_bytes is None or free.memory_bytes - promised >= expected
+            fits = enough or not self._open
+            if fits and self._held_since is not None:
+                events.append(self._go_on_locked("memory_ok" if enough else "one_package_always_open",
+                                                 package, free, now))
+            elif not fits and self._held_since is None:
+                self._held_since = now
+                self._held_times += 1
+                events.append(self._event_locked("memory_low_next_package_waits", len(self._open), free,
+                                                 **self._amounts_locked(package, now)))
+        current._emit(events)
+        if not fits:
+            safety.check_running()
+        return fits
+
+    def open(self, package: PackagePlace) -> None:
+        """Count the package as open until it is released."""
+        current = self.dispatcher
+        events: list[dict[str, Any]] = []
+        with current._cond:
+            now = current._clock()
+            if self._held_since is not None:
+                # Opened without asking: nothing else was left to do, or the lane only clears what is left.
+                events.append(self._go_on_locked("hold_ended" if self._open else "one_package_always_open",
+                                                 package, current._free_locked(current._read_locked(now), now), now))
+            self._open.add(package)
+            self._most = max(self._most, len(self._open))
+            current._packages.add(package)
+            current._tell_packages_locked(now, changed=True)
+        current._emit(events)
+
+    def leave(self, package: PackagePlace) -> None:
+        with self.dispatcher._cond:
+            if package in self._open:
+                self._open.remove(package)
+                self.dispatcher._packages.remove(package)
+                self.dispatcher._tell_packages_locked(self.dispatcher._clock(), changed=True)
+
+    def close(self) -> None:
+        """The lane has ended: take back every promise and log how often and how long it was held back."""
+        current = self.dispatcher
+        with current._cond:
+            now = current._clock()
+            self._stop_waiting_locked(now)
+            left = len(self._open)
+            current._packages -= self._open
+            self._open.clear()
+            current._tell_packages_locked(now, changed=True)
+            event = self._event_locked(
+                "lane_ended", 0, current._free_locked(current._read_locked(now), now), before=left,
+                most_open_packages=self._most,
+                answer_kb_per_entity=round(current._answer_bytes / current._answer_entities / 1024, 1))
+        current._emit([event])
+
+    def _stop_waiting_locked(self, now: float) -> float:
+        waited = now - self._held_since if self._held_since is not None else 0.0
+        self._held_since = None
+        self._held_seconds += waited
+        return waited
+
+    def _go_on_locked(self, reason: str, package: PackagePlace, free: Room, now: float) -> dict[str, Any]:
+        waited = self._stop_waiting_locked(now)
+        return self._event_locked(reason, len(self._open) + 1, free, held_seconds=round(waited, 1),
+                                  **self._amounts_locked(package, now))
+
+    def _amounts_locked(self, package: PackagePlace, now: float) -> dict[str, float]:
+        current = self.dispatcher
+        return {"expected_mb": round(current._package_bytes_locked(package, now) / MIB, 1),
+                "promised_mb": round(current._promised_to_packages_locked(now) / MIB, 1)}
+
+    def _event_locked(self, reason: str, after: int, free: Room, *, before: int | None = None,
+                      **details: Any) -> dict[str, Any]:
+        return self.dispatcher._event_locked(
+            "packages", reason, len(self._open) if before is None else before, after, free, review_lane=self.lane,
+            **details, held_times_total=self._held_times, held_seconds_total=round(self._held_seconds, 1))
+
+
+def _held_bytes(answers: Mapping[str, Any]) -> int:
+    """Memory that only these answers hold, from two samples of them.
+
+    Answers of one batch share equal parts. The first sample pays for the shared parts; the second shows what each
+    further answer adds.
+    """
+    values = list(answers.values())
+    seen: set[int] = set()
+    if len(values) <= 2 * _ANSWER_SAMPLE:
+        return _sizes(values, seen)
+    step = len(values) / _ANSWER_SAMPLE
+    first, second = ([values[int(number * step + offset)] for number in range(_ANSWER_SAMPLE)]
+                     for offset in (0, step / 2))
+    shared = _sizes(first, seen)
+    return shared + _sizes(second, seen) * (len(values) - _ANSWER_SAMPLE) // _ANSWER_SAMPLE
+
+
+def _sizes(values: list[Any], seen: set[int]) -> int:
+    """Bytes of these JSON-like values and all they contain, without what ``seen`` already counted."""
+    total, pending = 0, list(values)
+    while pending:
+        value = pending.pop()
+        if id(value) in seen:
+            continue
+        seen.add(id(value))
+        total += sys.getsizeof(value)
+        if isinstance(value, Mapping):
+            pending.extend(value)
+            pending.extend(value.values())
+        elif isinstance(value, (list, tuple, set, frozenset)):
+            pending.extend(value)
+    return total
 
 
 def _write_event(details: Mapping[str, Any], event: str = EVENT) -> None:
@@ -1674,6 +1893,20 @@ def copy_threads(batches: int, size: int) -> AbstractContextManager[int]:
     Whoever holds a place must not wait for anything else, so ask for room on the disk first.
     """
     return _COPY_PLACES.take(batches, size)
+
+
+@contextmanager
+def package_room(lane: str) -> Iterator[PackageRoom | None]:
+    """Room for one lane's packages while the lane runs; ``None`` without a dispatcher, when nothing is held back."""
+    current = _DISPATCHER
+    if current is None:
+        yield None
+        return
+    room = PackageRoom(current, lane)
+    try:
+        yield room
+    finally:
+        room.close()
 
 
 def slots_for(count: CountOrAuto) -> Slots:

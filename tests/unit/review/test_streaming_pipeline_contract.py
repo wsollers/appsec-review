@@ -24,6 +24,7 @@ from appsec_review.config.independent_club import (
     semantic_club_settings_view,
 )
 from appsec_review.config.inference_review import semantic_settings_sha256, semantic_settings_view
+from appsec_review.review import streaming_pipeline
 from appsec_review.review.adjudication import DecidingRow, adjudicate
 from appsec_review.review.identity import make_id, sha256_hex
 from appsec_review.review.models import (
@@ -426,6 +427,75 @@ def test_the_run_stays_open_until_the_last_unit_can_add_no_more_work() -> None:
     assert found == ["first", "second"]
 
 
+def test_new_cold_work_waits_for_room_while_everything_else_goes_on(monkeypatch) -> None:
+    monkeypatch.setattr(streaming_pipeline, "_SUPERVISE_SECONDS", 0.01)
+    areas = iter(range(4))
+    order: list[tuple[str, int]] = []
+    asked: list[int] = []
+    finish = threading.Event()
+
+    def room_for_next() -> bool:
+        # Nobody tells the lane that there is room again: it has to ask by itself while the last unit still runs.
+        asked.append(len(order))
+        if len(asked) == 5:
+            finish.set()
+        return len(asked) > 10
+
+    def on_verify_refute(item: int, handle: PipelineHandle) -> None:
+        order.append(("judging", item))
+        if item == 0:
+            handle.submit_reanalysis(item, bounce_index=1)
+
+    def on_reanalysis(item: int, handle: PipelineHandle) -> None:
+        order.append(("again", item))
+        handle.submit_gate(item)
+
+    def on_gate(item: int, _handle: PipelineHandle) -> None:
+        assert finish.wait(5)
+        order.append(("gate", item))
+        while item == 0 and len(asked) <= 10:
+            time.sleep(0.001)
+
+    _elastic(lambda _live, _waiting: 8, more_discovery=lambda: next(areas, None), room_for_next=room_for_next,
+             on_discovery=lambda item, handle: (order.append(("cold", item)), handle.submit_verify_refute(item)),
+             on_verify_refute=on_verify_refute, on_reanalysis=on_reanalysis, on_gate=on_gate).run([])
+    assert order[:4] == [("cold", 0), ("judging", 0), ("again", 0), ("gate", 0)]
+    assert [item for stage, item in order if stage == "cold"] == [0, 1, 2, 3]
+
+
+def test_without_any_room_cold_work_runs_one_at_a_time_and_none_is_lost() -> None:
+    areas = iter(range(6))
+    order: list[tuple[str, int]] = []
+
+    _elastic(lambda _live, _waiting: 8, more_discovery=lambda: next(areas, None), room_for_next=lambda: False,
+             on_discovery=lambda item, handle: (order.append(("cold", item)), handle.submit_verify_refute(item)),
+             on_verify_refute=lambda item, _handle: order.append(("judging", item))).run([])
+    assert order == [(stage, item) for item in range(6) for stage in ("cold", "judging")]
+
+
+@pytest.mark.parametrize("fault", ["unit", "question"])
+def test_an_error_ends_the_wait_for_room(fault: str) -> None:
+    waiting = threading.Event()
+
+    def room_for_next() -> bool:
+        waiting.set()
+        if fault == "question":
+            raise LookupError("question")
+        return False
+
+    def on_discovery(item: int, _handle: PipelineHandle) -> None:
+        assert item == 0 and waiting.wait(5)
+        if fault == "unit":
+            raise LookupError("unit")
+
+    areas = iter(range(3))
+    pipeline = _elastic(lambda _live, _waiting: 8, on_discovery=on_discovery, room_for_next=room_for_next,
+                        more_discovery=lambda: next(areas, None))
+    with pytest.raises(LookupError, match=fault):
+        pipeline.run([])
+    assert pipeline.aborted and next(areas) == 1
+
+
 @pytest.mark.parametrize("fault", ["unit", "source"])
 def test_an_error_ends_an_elastic_run_and_is_raised(fault: str) -> None:
     started: list[int] = []
@@ -450,7 +520,8 @@ def test_an_error_ends_an_elastic_run_and_is_raised(fault: str) -> None:
     {"slots": lambda _live, _waiting: 1, "analysis_workers": 1},
     {"analysis_workers": 1, "judging_workers": 1, "more_discovery": lambda: None},
     {"judging_workers": 1},
-], ids=["both", "source-without-slots", "one-number"])
+    {"slots": lambda _live, _waiting: 1, "room_for_next": lambda: True},
+], ids=["both", "source-without-slots", "one-number", "room-without-source"])
 def test_pool_sizes_are_either_numbers_or_follow_capacity(options: dict[str, object]) -> None:
     with pytest.raises(ValueError):
         CooperatingStagePipeline(on_discovery=lambda *_: None, on_verify_refute=lambda *_: None, **options)

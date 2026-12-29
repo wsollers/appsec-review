@@ -400,6 +400,42 @@ new starts through files in `/tmp/appsec-review-capacity-<uid>/`, without a lock
 
 Every change is a `CAPACITY_CHANGED` entry in the pipeline log with its reason and the measured values.
 
+**The next review package waits for memory.** A thread or a call costs little, but an open review package keeps its
+view, its requests and claims, and later the answers of its follow-up lookups, which can take hundreds of MB for a
+package with 16,000 entities. So a lane with `review_teams = "auto"` opens its next package only when the free memory
+covers what that package may need plus what all open packages may still need.
+
+- **What a package may need** is known before it opens: its number of entities times the measured memory of one entity
+  in a lookup answer, plus a quarter; its document or unit context once; and that size twice more while its view is
+  built. Until the lane has seen an answer it counts with 13 KiB per entity, measured on DDNet. Every answer corrects
+  this, for the open packages too.
+- **How long it is promised:** the part for the view until the package is built and for 5 more seconds, when the free
+  memory shows it. The rest until the package is released, because its claims and lookups can come at any time. While
+  an answer is in memory it therefore counts twice.
+- **What never waits:** claims, judging, the gate, lookups and calls of open packages. Each lane always has one package
+  open, even without any free memory. If memory stays short, a lane works on one package at a time, which is slow.
+- **When it is asked again:** at least twice a second, with a memory reading at most a second old. Memory given back by
+  another program counts too.
+- **Other processes** see the promises as files ending in `.packages` in the folder above. They are renewed every
+  second and count for 5 seconds, so those of a dead process vanish by themselves.
+
+Its `CAPACITY_CHANGED` entries have the kind `packages`; `before` and `after` are the lane's open packages:
+
+| Reason | When |
+|---|---|
+| `memory_low_next_package_waits` | The next package starts to wait. |
+| `memory_ok` | The package goes on because there is enough memory. |
+| `one_package_always_open` | The package goes on because no other package of its lane is open. |
+| `hold_ended` | The package was opened without asking for memory again. |
+| `lane_ended` | Once per lane, also when nothing waited. |
+
+They name the lane (`review_lane`), `expected_mb` for this package, `free_memory_mb`, `promised_mb` for all open
+packages of all processes, and `held_seconds`: the time from the first refusal until the package may start, which can
+include a wait for judges or a thread. `held_times_total` and `held_seconds_total` count since the lane began, so the
+last entry has the totals; `lane_ended` adds `most_open_packages` and `answer_kb_per_entity`.
+There is no setting for this. A fixed `review_teams` number, a review with more than one round and the review club don't
+use it.
+
 | Setting | Default | Change it when |
 |---|---|---|
 | `capacity.start_model_calls` | 12 | The provider is known to refuse earlier, or a large account should start higher. |
@@ -479,7 +515,7 @@ A number keeps a fixed pool of that size.
 
 | Setting | With `"auto"` |
 |---|---|
-| `job_inference_security_review` `settings.teams.review_teams` | Each lane starts a package whenever a call can be made and no claim is waiting for its judges. The team lock files are not used. |
+| `job_inference_security_review` `settings.teams.review_teams` | Each lane starts a package whenever a call can be made, no claim is waiting for its judges and memory is free for the package. The team lock files are not used. |
 | `job_independent_review_club` `settings.teams` | The club starts with as many teams as there may be calls (at most one per area) and adds one whenever capacity is free and an area is waiting. |
 | `job_independent_review_club` `settings.concurrency.max_concurrent_inflight_calls` | The club has no call limit of its own. |
 | `job_source_only_judgment` `settings.parallel_findings` | Findings judged at once. |
