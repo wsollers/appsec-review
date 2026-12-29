@@ -970,6 +970,25 @@ def test_control_results_do_not_change_the_pieces_of_a_program() -> None:
     assert pieces[0] == pieces[1]
 
 
+@pytest.mark.parametrize("passed", [False, True])
+def test_control_results_do_not_move_the_peer_of_a_program_to_another_piece(passed: bool) -> None:
+    facts = (process("server", paths=("server/net.c", "server/database.c")),
+             *(site(Interaction.NETWORK_RECEIVE, "server/net.c", line) for line in range(10, 610, 10)),
+             site(Interaction.NETWORK_RECEIVE, "server/database.c", 40))
+    place = {"path": "server/database.c", "start": 40, "end": 45}
+    models = []
+    for rows, answers in (([], ()), ([] if passed else [_gap_row(_failure(**place))], [_answer(**place)] * passed)):
+        assembly, _ = _raised(rows, *facts, answers=answers)
+        assembly = assign_pieces(assembly, reference(), LIMITS)
+        cited = {(item.locator or "").split(":")[0] for flow in assembly.flows for item in flow.evidence}
+        models.append((cited, [(item.id, item.piece_ids) for item in (*assembly.elements, *assembly.flows)],
+                       [(item.id, item.crosses) for item in assembly.flows],
+                       [(item.id, item.element_ids) for item in assembly.pieces]))
+    without, judged = models
+    assert "server/database.c" not in without[0] and "server/database.c" in judged[0]
+    assert without[1:] == judged[1:]
+
+
 _MANY = (_in_component(process("server", paths=_SERVER_FILES), "component:net"),
          *(site(Interaction.NETWORK_RECEIVE, "server/net.c", line) for line in range(10, 610, 10)))
 

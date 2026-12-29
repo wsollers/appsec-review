@@ -548,6 +548,38 @@ def test_load_and_reference_guards_fail_closed(tmp_path: Path) -> None:
         handlers[INTERACTIONS](changed_ref.unit_context(INTERACTIONS, {LOAD: load_out}))
 
 
+def test_an_attempt_continued_with_an_older_assembly_names_a_gap(tmp_path: Path) -> None:
+    _, handlers = _handlers()
+    attempt = SyntheticAttempt(tmp_path)
+    attempt.accept_catalog()
+    attempt.accept_syntax()
+    outputs: dict[str, Any] = {LOAD: handlers[LOAD](attempt.unit_context(LOAD))}
+    for unit_id in (STRUCTURE, INTERACTIONS, DECLARATIONS, ASSEMBLY, PIECES, THREATS):
+        outputs[unit_id] = handlers[unit_id](attempt.unit_context(unit_id, outputs))
+
+    def older(unit_id: str) -> dict[str, Any]:
+        """The unit's output as code before the two fields left it."""
+        path = attempt.run_root / outputs[unit_id]["artifact"]["path"]
+        value = json.loads(path.read_bytes())
+        for record in (value, value.get("assembly", {})):
+            for name in ("flow_operations", "unweighted_locations"):
+                record.pop(name, None)
+        path.write_bytes(json.dumps(value).encode())
+        return {**outputs[unit_id], "artifact": {**outputs[unit_id]["artifact"], "sha256": file_sha256(path)}}
+
+    # In this order, because a unit that runs again replaces its own working file.
+    for before, unit_id in ((THREATS, RESOLVE), (PIECES, THREATS), (ASSEMBLY, PIECES)):
+        fresh = handlers[unit_id](attempt.unit_context(unit_id, outputs))
+        continued = handlers[unit_id](attempt.unit_context(unit_id, {**outputs, before: older(before)}))
+        named = [gap for gap in continued["gaps"] if gap not in fresh["gaps"]]
+        assert continued["counts"] == fresh["counts"]
+        if unit_id == RESOLVE:  # it only checks citations, which needs neither field
+            assert not named
+        else:
+            (gap,) = named
+            assert before in gap["reason"] and "flow_operations, unweighted_locations" in gap["reason"]
+
+
 def test_working_file_custody_digest_json_and_record_guards_fail_closed(tmp_path: Path) -> None:
     _, handlers = _handlers()
     attempt = SyntheticAttempt(tmp_path)

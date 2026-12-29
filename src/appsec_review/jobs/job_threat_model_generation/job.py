@@ -81,7 +81,7 @@ from appsec_review.storage import atomic_bytes
 from appsec_review.storage.shared import safe_path
 from appsec_review.storage.validation import validation_scope
 from appsec_review.threat_model import codec
-from appsec_review.threat_model.assemble import Assembly, assemble
+from appsec_review.threat_model.assemble import OLDER_ASSEMBLY_SCOPE, OPTIONAL_ASSEMBLY_FIELDS, Assembly, assemble
 from appsec_review.threat_model.contract import (
     JOB_ID,
     RESULT_SCHEMA,
@@ -461,6 +461,23 @@ def _loaded(unit: UnitContext) -> tuple[Origin, tuple[InputLedgerRow, ...]]:
             tuple(_decoded(LOAD, codec.ledger_row_from_plain, row) for row in value.get("ledger", ())))
 
 
+def _saved_assembly(unit: UnitContext, unit_id: str) -> tuple[Assembly, tuple[Mapping[str, Any], ...]]:
+    """The assembly of an earlier unit, with a gap when older code wrote it.
+
+    ``--restart-from-step`` continues a failed attempt with the files its finished units left, also after
+    a code change.
+    """
+    value = _read(unit, unit_id)
+    assembly = _decoded(unit_id, codec.assembly_from_plain, value)
+    absent = sorted(OPTIONAL_ASSEMBLY_FIELDS - value.keys())
+    return assembly, () if not absent else (producer_gap(
+        GapCode.PRODUCER_REPORTED_GAP,
+        f"the working file of {unit_id} was written by an older code version without {', '.join(absent)}: control "
+        "results about operations its flows do not cite reach no threat; restart from "
+        f"{JOB_ID} without a step to compute them again",
+        unit_id=unit.unit_id, scope_id=OLDER_ASSEMBLY_SCOPE),)
+
+
 def _lane(unit: UnitContext, unit_id: str) -> Any:
     return _decoded(unit_id, codec.lane_result_from_plain, _read(unit, unit_id))
 
@@ -684,7 +701,7 @@ def build_job() -> Job:
     def assembly_pieces(unit: UnitContext) -> Mapping[str, Any]:
         settings = _settings(unit.job)
         reference = _reference(unit, unit.output(LOAD)["reference_data"])
-        base = _decoded(ASSEMBLY, codec.assembly_from_plain, _read(unit, ASSEMBLY))
+        base, older = _saved_assembly(unit, ASSEMBLY)
         pieced = assign_pieces(
             base,
             reference,
@@ -692,7 +709,7 @@ def build_job() -> Job:
             emit_piece_models=settings.emit_piece_models,
             unit_id=unit.unit_id,
         )
-        new_gaps = pieced.gaps[len(base.gaps):]
+        new_gaps = (*older, *pieced.gaps[len(base.gaps):])
         artifact = _write(unit, "work/pieces.json", canonical(pieced))
         return _result(artifact, new_gaps, counts={
             "pieces": len(pieced.pieces),
@@ -702,7 +719,7 @@ def build_job() -> Job:
     def threats_enumerate(unit: UnitContext) -> Mapping[str, Any]:
         settings = _settings(unit.job)
         reference = _reference(unit, unit.output(LOAD)["reference_data"])
-        assembly = _decoded(PIECES, codec.assembly_from_plain, _read(unit, PIECES))
+        assembly, older = _saved_assembly(unit, PIECES)
         mitigation_facts = tuple(
             fact
             for lane_id in (INTERACTIONS, DECLARATIONS)
@@ -724,7 +741,7 @@ def build_job() -> Job:
             settings.limits,
             unit_id=unit.unit_id,
         )
-        all_gaps = [*threat_gaps, *piece_gaps]
+        all_gaps = [*older, *threat_gaps, *piece_gaps]
         artifact = _write(unit, "work/threats.json", canonical({
             "assembly": linked_assembly,
             "threats": linked_threats,
