@@ -37,7 +37,7 @@ HEADERS = {
     "shapes.callbacks": "caller_key,callee_key,path,line",
     "shapes.exports": "path,line,text,function_key",
 }
-DAMAGE = {        # results of an older pack don't have these
+DAMAGE = {        # what compile errors can have cost
     "gaps.damage": "kind,path,region,first,column,last,lost_first,lost_last,detail,compiled",
     "gaps.named_types": "name,class_name,path,line,scope,needs",
     "gaps.class_parts": "class_name,part,kind",
@@ -66,6 +66,7 @@ class Case:
 
     def __init__(self, folder: Path, source=None, *, unfinished=(), missing=(), **tables):
         self.folder, self.root, self.results = folder, folder / "source", folder / "results"
+        folder.mkdir(exist_ok=True)
         source = SOURCE | (source or {})
         for path, text in source.items():
             (self.root / path).parent.mkdir(parents=True, exist_ok=True)
@@ -75,9 +76,9 @@ class Case:
                 "gaps.files": [[path, "true", "true"] for path in SOURCE],
                 **{name.replace("__", "."): table for name, table in tables.items()}}
         self.results.mkdir()
-        for name, header in (HEADERS | (DAMAGE if "gaps.damage" in rows else {})).items():
+        for name, header in (HEADERS | DAMAGE).items():
             query = name.partition(".")[0]
-            if query in missing:
+            if query in missing or name in missing:
                 continue
             with (self.results / f"{name}.csv").open("w", encoding="utf-8", newline="") as stream:
                 csv.writer(stream).writerows([header.split(","), *rows.get(name, ())])
@@ -105,9 +106,9 @@ class Case:
         with Program(self.folder / "store") as program:
             return {row["fact"]: row["functions"] for row in unknowns(program, sweep(program)).summary()["missing_facts"]}
 
-    def states(self, *places, evidence=dict, **options):
+    def states(self, *places, evidence=dict, listed=(), **options):
         """Export, load and ask: result and reasons for each "file:line"."""
-        sources = [f"/workspace/{path}" for path in SOURCE]
+        sources = listed or [f"/workspace/{path}" for path in SOURCE]
         self.export(compile_lists=[compile_commands(self.folder, *sources)], **options)
         self.load(**evidence())
         query([self.folder / "store"], ({"item": place, "path": place.rpartition(":")[0], "line": int(place.rpartition(":")[2])}
@@ -218,9 +219,9 @@ def named(key, kind="function", **options):
     return [row[0], key.split(":", 3)[3].partition("(")[0], *row[2:]]
 
 
-def library_case(tmp_path, *rows, calls=(), **tables):
+def library_case(tmp_path, *rows, calls=(), source=None, **tables):
     files = {path for key in LIBRARY_CODE for path in [key.removeprefix("k2|").split(":")[0]]} | {row[2] for row in rows}
-    return Case(tmp_path, functions__functions=[
+    return Case(tmp_path, source, functions__functions=[
         function(MAIN), function(PARSE), named("k2|src/parse.cpp:40:3:game::Item::use()"),
         *(named(key, kind) for key, kind in LIBRARY_CODE.items()), *rows],
         gaps__files=[[path, "true", "true"] for path in SOURCE] + [[path, "false", "true"] for path in sorted(files - set(SOURCE))],
@@ -264,6 +265,30 @@ def test_a_function_that_the_program_needs_the_code_of_shows_a_library(tmp_path,
     key = f"k2|{callee}"
     case = library_case(tmp_path, declaration(key, f"{LIB}/conn.h", virtual=virtual), calls=[call(MAIN, key, kind)])
     assert set(case.states(*PLACES).values()) == {LIBRARY_GAP}
+
+
+@pytest.mark.parametrize("use", ["at the place of an error", "without its name", "in a file with errors", "in a missing file", "in a linked file"])
+def test_code_that_the_database_does_not_have_can_be_what_uses_the_library(tmp_path, use):
+    """Such code only shows that the library is there. A name that it doesn't have shows nothing."""
+    text = "void main() {\n  shared.open(bad); }\n"
+    lost = {"gaps__damage": [["expression", "src/main.cpp", "function", 1, 5, 2, 2, 2, "", "src/main.cpp"]]}
+    cases = {"at the place of an error": ({"src/main.cpp": text}, lost),
+             "without its name": ({"src/main.cpp": text.replace(".open", "")}, {
+                 **lost, "gaps__named_types": [["shared", "net::Conn", "", 0, "", ""]], "gaps__class_functions": [["net::Conn", OPEN, ""]]}),
+             "in a file with errors": ({"src/main.cpp": text}, {"gaps__gaps": [["compile_error", "src/main.cpp", 2, "bad"]]}),
+             "in a missing file": ({"src/more.cpp": text}, {}), "in a linked file": ({"src/fast.asm": "call ?open@Conn@net@@QEAAXXZ\n"}, {})}
+
+    def states(folder, change=lambda text: text):
+        source, tables = cases[use]
+        key = OPEN if use != "without its name" else "k2|net::Conn::Conn(int)"
+        tables = {name: [[key if value == OPEN else value for value in row] for row in rows] for name, rows in tables.items()}
+        case = library_case(folder, declaration(key, f"{LIB}/conn.h"), source={path: change(text) for path, text in source.items()}, **tables)
+        listed = [f"/workspace/{path}" for path in {**SOURCE, **source} if path.endswith(".cpp")]
+        return case.states(*PLACES, listed=listed)
+
+    assert set(states(tmp_path / "used").values()) == {LIBRARY_GAP}
+    other = states(tmp_path / "unused", lambda text: text.replace("open", "close").replace("shared", "other"))
+    assert set(other.values()) == {("not_reachable",)}
 
 
 def test_a_declaration_whose_body_the_program_has_shows_no_library(tmp_path):
@@ -351,7 +376,8 @@ def test_an_ordinary_declaration_on_the_line_of_a_body_does_not_change_the_answe
 
 def test_a_member_of_a_class_that_errors_may_have_cut_from_its_base_can_override_something(tmp_path):
     draw, size = "k2|src/shape.cpp:4:6:Shape::draw()", "k2|src/shape.cpp:14:6:Plain::size()"
-    case = Case(tmp_path, functions__functions=[function(MAIN), function(draw), function(size)], gaps__faulty_classes=[[draw, "src/shape.h", 2]])
+    case = Case(tmp_path, {"src/shape.h": "struct Shape;"}, functions__functions=[function(MAIN), function(draw), function(size)],
+                gaps__faulty_classes=[[draw, "src/shape.h", 2]], gaps__damage=[["nowhere", "src/shape.h", *[""] * 7, "src/main.cpp"]])
     assert case.states("src/shape.cpp:4", "src/shape.cpp:14") == {
         "src/shape.cpp:4": ("unknown", "callers_not_recorded"), "src/shape.cpp:14": ("not_reachable",)}
     assert case.missing_facts() == {"class_with_compile_errors": 1}
@@ -485,10 +511,11 @@ def test_a_file_that_the_database_has_only_in_part_is_a_gap_with_what_its_text_n
     case = Case(tmp_path, {"src/main.cpp": "int main() {\n  parse(0); }\n"}, gaps__gaps=[
         [kind, "src/main.cpp", 4, "sizeof(int[])"], ["compile_time_call", "src/parse.cpp", 4, "f"]])
     manifest = case.export()
-    assert case.gaps() == {("callers_not_recorded", "src/main.cpp", ""), ("callers_not_recorded", "src/main.cpp", "parse")}
+    assert case.gaps() == {("callers_not_recorded", "src/main.cpp", ""), ("callers_not_recorded", "src/main.cpp", "parse"),
+                           ("callers_not_recorded", "src/main.cpp", "parse(char*)")}
     assert manifest["left_out"] == {"compile_time_calls": 1}
     _, tables = case.load()
-    assert len(tables["gaps"]) == 2
+    assert len(tables["gaps"]) == 3
 
 
 @pytest.mark.parametrize("errors", [
@@ -498,7 +525,8 @@ def test_a_file_that_the_database_has_only_in_part_is_a_gap_with_what_its_text_n
 ], ids=["only the marker", "a failed assertion", "a failed assertion and lost code"])
 def test_every_compile_error_keeps_what_the_file_names(tmp_path, errors):
     source = {"src/main.cpp": "static_assert(ok());\nint main() { parse(0); }\n"}
-    case = Case(tmp_path, source, gaps__gaps=[["compile_error", "src/main.cpp", *error] for error in errors])
+    case = Case(tmp_path, source, gaps__gaps=[["compile_error", "src/main.cpp", *error] for error in errors],
+                gaps__damage=[["nowhere", "src/main.cpp", *[""] * 7, "src/main.cpp"]])      # an error that has no message in a file
     assert case.states("src/parse.cpp:3", "src/parse.cpp:20") == {
         "src/parse.cpp:3": ("unknown", "callers_not_recorded"), "src/parse.cpp:20": ("not_reachable",)}
 
@@ -522,6 +550,18 @@ def test_lost_code_with_a_place_keeps_only_what_the_code_around_it_can_call(tmp_
     assert [result for result, *_ in case.states(*places).values()] == ["unknown"] * 4
 
 
+@pytest.mark.parametrize("lost", [{"gaps__gaps": [["compile_error", "src/main.cpp", 2, "bad"]]},
+                                  {"gaps__damage": [["expression", "src/main.cpp", "function", 1, 5, 2, 2, 2, "", "src/main.cpp"]]}],
+                         ids=["a message", "only a place"])
+def test_nothing_is_ruled_out_if_the_results_do_not_say_all_that_errors_can_have_cost(tmp_path, lost):
+    case = Case(tmp_path, missing=["gaps.parameter_types"], **lost)
+    assert case.states("src/parse.cpp:3")["src/parse.cpp:3"][0] == "unknown"
+    manifest = json.loads((case.output / "manifest.json").read_text())
+    assert not manifest["complete"] and any("gaps.parameter_types missing" in text for text in manifest["warnings"])
+    clean = Case(tmp_path / "clean", missing=["gaps.parameter_types"])
+    assert clean.states("src/parse.cpp:3") == {"src/parse.cpp:3": ("not_reachable",)}
+
+
 @pytest.mark.parametrize("in_source", ["true", "false"])
 @pytest.mark.parametrize("archive", ["with the text", "without the file", ""])
 def test_a_file_with_errors_outside_the_reviewed_source_is_a_gap(tmp_path, archive, in_source):
@@ -535,7 +575,7 @@ def test_a_file_with_errors_outside_the_reviewed_source_is_a_gap(tmp_path, archi
     states = case.states("src/parse.cpp:3", "src/parse.cpp:20", source_archive=tmp_path / "src.zip" if archive else None)
     known = {("callers_not_recorded", path, "")}
     if archive == "with the text":
-        assert case.gaps() == known | {("callers_not_recorded", path, "parse")}
+        assert case.gaps() == known | {("callers_not_recorded", path, "parse"), ("callers_not_recorded", path, "parse(char*)")}
         assert states == {"src/parse.cpp:3": ("unknown", "callers_not_recorded"), "src/parse.cpp:20": ("not_reachable",)}
     else:
         assert case.gaps() == known | {("caller_files_missing", path, "")}

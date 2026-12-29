@@ -61,6 +61,8 @@ _NOT_JOINED = "functions.same_function is missing: a function that the database 
     "can be ruled out. Run functions.ql of the current query pack again"
 _CLASSES_NOT_CHECKED = "gaps.faulty_classes is missing: a class with compile errors may have lost its base, and then nothing " \
     "shows what overrides a function of it, so nothing can be ruled out. Run gaps.ql of the current query pack again"
+_LOST_CODE_NOT_CHECKED = "the database has compile errors, and these results don't say what they cost: {} missing. Nothing shows " \
+    "what the lost code calls, so nothing can be ruled out. Run gaps.ql of the current query pack again"
 _FINISHED = {"pointer_calls": "pointer_targets"}
 _CALLS = {"lambda": "direct", "library_callback": "callback"}
 # Code that several functions may own has a node of its own. Only one of them has it, so what it calls is no certain call.
@@ -79,6 +81,7 @@ _PROGRAM_ROOTS = ("main", "winmain", "dllmain", "export")
 _ABSENT = {"template_without_instance": "unresolved_calls_in_templates_without_instance",
            "library_pointer": "unresolved_calls_to_library_pointers"}
 _PLACE = re.compile(r"(.*?):(\d+):(\d+):(.*)", re.DOTALL)
+_OPERATOR = re.compile(r"(^|::)operator\b")
 _NO_SHAPE = (-1, False, "")
 _KEY_COLUMNS = ("function_key", "caller_key", "callee_key", "called_key", "detail")
 
@@ -106,11 +109,13 @@ class _Tables:
         # Constructors, destructors and assignments, and what each calls, unless it calls something else than such functions.
         self.trivial: dict[str, set[str]] = {}
         self.deallocators: set[str] = set()
-        # Plain name and number of parameters of the functions that the database only has a declaration of.
-        self.declarations: dict[str, tuple[str, int]] = {}
+        # Plain name, number of parameters and linkage of the functions that the database only has a declaration of.
+        self.declarations: dict[str, tuple[str, int, str]] = {}
+        self.declared: dict[str, list[str]] = {}    # their keys, by the words that code which uses them can contain
         self.bodies: dict[str, list[tuple[int, str]]] = {}      # number of parameters and key, by plain name
         self.used: dict[str, int] = {}              # those that something calls or names, and how, see prebuilt.USES
         self.templates: Templates | None = None     # only needed if there are compile errors
+        self.unchecked: list[str] = []              # result sets about lost code that are missing although code was lost
 
     def rows(self, query: str, result_set: str) -> Iterator[dict[str, str]]:
         """The rows of a table. What one says about a declaration, it says about the function with the body."""
@@ -181,9 +186,15 @@ class _Tables:
         self.left_out["build_probe_rows"] += 1
         return True
 
+    def use_by_name(self, word: str, *, by_linker: bool) -> None:
+        """Code that the database doesn't have can call each function with this name, also one without a body."""
+        for key in self.declared.get(word.removeprefix("~"), ()):
+            if not by_linker or self.declarations[key][2]:
+                self.use(key, "direct")
+
     def called_by_name(self, word: str) -> Iterator[tuple[str, str]]:
         """The functions that ``word`` may call, as a name or a key. Nobody has to call the start of a program."""
-        for name in self.names.get(word, ()):
+        for name in self.names.get(word.removeprefix("~"), ()):
             if name in self.watched:
                 yield from (("", key) for key in self.watched[name] if key not in self.program_roots)
             else:
@@ -232,13 +243,14 @@ def build_export(results: Path | str, output: Path | str, *, database_sha256: st
         manifest = {
             "schema": SCHEMA, "key_version": KEY_VERSION, "database_sha256": database_sha256,
             "complete": all(records[query]["finished"] for query in COMPLETE) and joined
-            and _names_faulty_classes(tables) and not tables.without_row,
+            and _names_faulty_classes(tables) and not tables.without_row and not tables.unchecked,
             "finished": [_FINISHED.get(query, query) for query, record in records.items()
                          if query not in REQUIRED and record["finished"]],
             "warnings": [f"{query} is {'partial' if records[query]['present'] else 'missing'}: {text}"
                          for query, text in WARNINGS.items() if not records[query]["finished"]]
             + ([] if joined else [_NOT_JOINED])
-            + ([] if _names_faulty_classes(tables) else [_CLASSES_NOT_CHECKED]) + _function_warnings(tables) + _list_warnings(compile_list),
+            + ([] if _names_faulty_classes(tables) else [_CLASSES_NOT_CHECKED])
+            + ([_LOST_CODE_NOT_CHECKED.format(", ".join(tables.unchecked))] if tables.unchecked else []) + _function_warnings(tables) + _list_warnings(compile_list),
             "queries": records, "rows": dict(sorted(tables.written.items())), "left_out": dict(sorted(tables.left_out.items())),
             "compile_time": _compile_time(tables), "source_files": files, "compile_list": compile_list and compile_list._asdict()}
         (partial / "manifest.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
@@ -328,6 +340,8 @@ def _names_faulty_classes(tables: _Tables) -> bool:
 def _damage(tables: _Tables, errors: dict[str, list[dict[str, str]]], texts: Callable[[str], list[bytes]]) -> Damage | None:
     """What the errors can have cost. None: the results are from an older pack, which doesn't say where code is missing."""
     if tables.templates is None:
+        if errors or tables.has("gaps", "damage") and next(tables.rows("gaps", "damage"), None):
+            tables.unchecked = [f"gaps.{name}" for name in RESULT_SETS if not tables.has("gaps", name)]
         return None
     return assess(errors, Source(
         texts, [row["path"] for row in tables.rows("gaps", "files") if row["path"]],
@@ -362,6 +376,12 @@ def _known_functions(tables: _Tables) -> None:
 
 def _short(row: dict[str, str]) -> str:
     return short_name(row["name"] or row["signature"])
+
+
+def _words(row: dict[str, str]) -> set[str]:
+    """Code that uses this function has one of these words: its name, or for an operator, which needs none, that of its class."""
+    names = plain_name(row["name"] or row["signature"]).split("::")
+    return {_short(row).removeprefix("~"), *(names[-2:-1] if _OPERATOR.search(row["name"]) else ())}
 
 
 def _deallocator(name: str) -> bool:
@@ -442,7 +462,9 @@ def _functions(tables: _Tables, has_shapes: bool) -> None:
                     tables.deallocators.add(key)
                 tables.bodies.setdefault(plain_name(row["name"]), []).append((parameters, key))
             elif row["kind"] != "shared_code":
-                tables.declarations[key] = plain_name(row["name"]), parameters
+                tables.declarations[key] = plain_name(row["name"]), parameters, linkage
+                for word in _words(row):
+                    tables.declared.setdefault(word, []).append(key)
             tables.write(stream, "functions", key, row["name"], row["path"], int(row["start_line"] or 0),
                          int(row["end_line"] or 0), has_body, row["is_virtual"] == "true", parameters, variadic, signature,
                          row["kind"] == "compiler_generated", *(_column_and_full_name(tables, row) if has_body else ()))
@@ -559,7 +581,7 @@ def _not_joined(tables: _Tables) -> dict[str, str]:
     """
     found = {}
     for declaration in sorted(tables.used):
-        name, parameters = tables.declarations[declaration]
+        name, parameters, _ = tables.declarations[declaration]
         for number, key in tables.bodies.get(name, ()):
             if number == parameters or -1 in (number, parameters):
                 found[key] = name
@@ -569,7 +591,7 @@ def _not_joined(tables: _Tables) -> dict[str, str]:
 def _prebuilt(tables: _Tables, files: list[tuple[str, bool]], same: Callable[[str], str]) -> Prebuilt:
     """The functions with a body that a library can call, see prebuilt.py."""
     def has_a_body(declaration: str) -> bool:
-        name, parameters = tables.declarations[declaration]
+        name, parameters, _ = tables.declarations[declaration]
         return any(number == parameters or -1 in (number, parameters) for number, _ in tables.bodies.get(name, ()))
 
     def identity(key: str) -> str:
@@ -677,6 +699,10 @@ def _gaps(tables: _Tables, root: Path, reviewed: Iterable[str], lists: dict[str,
         if by_linker:
             callees.update({("", key): line for word, line in words.items() for key in tables.linked.get(word, ())
                             if key not in tables.program_roots})
+        for word in linker_names if by_linker else words.keys() | linker_names.keys():
+            tables.use_by_name(word, by_linker=False)
+        for word in words if by_linker else ():
+            tables.use_by_name(word, by_linker=True)
         for callee, line in callees.items():
             mentioned.setdefault(callee, [0, path, line])[0] += 1
 
@@ -738,6 +764,10 @@ def _gaps(tables: _Tables, root: Path, reviewed: Iterable[str], lists: dict[str,
         for key in deallocators:
             gap("callers_not_recorded", "", "it is a deallocation function, and the database doesn't record that a deleting "
                 "destructor or a failed new expression calls it", function=key)
+        named = _named_functions(tables, damage) if damage else {}
+        unnamed = sorted(damage.unnamed.items()) if damage else []
+        for key in (*named, *(key for key, _ in unnamed)):
+            tables.use(key, "direct")
         not_joined = _not_joined(tables)
         for key, name in sorted(not_joined.items()):
             gap("callers_not_recorded", "", f"the database also has a declaration of {name} with callers and as many parameters, "
@@ -747,10 +777,8 @@ def _gaps(tables: _Tables, root: Path, reviewed: Iterable[str], lists: dict[str,
         for key in (*inline, *_more_instances(tables, prebuilt.templates)):
             gap("callers_not_recorded", "", "its body is in a header of a library that the database doesn't have the code of, and that "
                 "code may call it", function=key)
-        named = _named_functions(tables, damage) if damage else {}
         for key, (path, line) in sorted(named.items()):
             gap("callers_not_recorded", path, "named where a compile error can have cost code", function=key, line=line)
-        unnamed = sorted(damage.unnamed.items()) if damage else []
         for key, (path, line) in unnamed:
             if key not in tables.program_roots:
                 gap("callers_not_recorded", path, "code that a compile error can have cost may call it without its name",
