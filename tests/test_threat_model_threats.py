@@ -848,6 +848,18 @@ def test_a_failed_function_is_found_beyond_the_evidence_a_flow_may_cite() -> Non
                 if item.mitigation.state is MitigationState.GAP_IDENTIFIED] == ["receive-resource-exhaustion"]
 
 
+def test_a_missing_object_check_in_a_message_handler_concerns_the_operations_a_sender_can_trigger() -> None:
+    """Handlers of received messages are asked V8.2.2 as well, so its answers belong to this threat only."""
+    _, before = _raised([])
+    _, failed = _raised([_gap_row(_failure(), requirement="V8.2.2")])
+    _, checked = _raised([], answers=[_answer(requirement="V8.2.2")])
+    for threats, state, points in ((failed, MitigationState.GAP_IDENTIFIED, 2),
+                                   (checked, MitigationState.PARTIALLY_MITIGATED, 0)):
+        concerned, = (item for item in threats.values() if item.mitigation.evidence)
+        assert (concerned.template_id, concerned.mitigation.state) == ("receive-operation-permission", state)
+        assert _score(concerned) == _score(before[concerned.id]) + points
+
+
 def test_a_failure_whose_citation_is_lost_gives_no_points() -> None:
     assembly, threats = _raised([_gap_row(_failure())])
     _, before = _raised([])

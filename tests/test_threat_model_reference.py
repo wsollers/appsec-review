@@ -258,7 +258,8 @@ def test_expected_controls_belong_to_the_question_not_its_routing_labels() -> No
         assert all((c.release, c.release_sha256) == (asvs.RELEASE, release_hash) for c in selected)
         return {(c.requirement_id, c.failure_mode) for c in selected}
 
-    assert pairs("receive-operation-permission") == {("V8.2.1", "FM-AUTHZ-ABSENT")}
+    assert pairs("receive-operation-permission") == {
+        ("V8.2.1", "FM-AUTHZ-ABSENT"), ("V8.2.2", "FM-OBJECT-KEY")}
     assert pairs("http-request-authorization-check") == {
         ("V8.2.1", "FM-AUTHZ-ABSENT"), ("V8.2.2", "FM-OBJECT-KEY")}
     assert pairs("receive-length-and-index-checks") == {("V1.4.1", "FM-BUFFER-WRITE")}
