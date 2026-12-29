@@ -68,6 +68,7 @@ not override the settings or prove that worker grants, models and budgets were t
 | `job_poc_generation` | 38 | [poc-generation](poc-generation.md#tuning-and-whole-job-recovery-job_poc_generation) |
 | `job_post_build_security_assessment` | 17 | [post-build-security-assessment](post-build-security-assessment.md#tuning-and-whole-job-recovery-job_post_build_security_assessment) |
 | `job_profile_data` | 5 | [profile-data](profile-data.md#tuning-and-whole-job-recovery-job_profile_data) |
+| `job_program_reachability` | 8 | [job_program_reachability](job_program_reachability.md#settings) |
 | `job_project_build` | 14 | [project-build](project-build.md#tuning-and-whole-job-recovery-job_project_build) |
 | `job_remediation_planning` | 19 | [remediation](remediation.md#tuning-and-whole-job-recovery-job_remediation_planning) |
 | `job_remediation_validation` | 23 | [remediation](remediation.md#tuning-and-whole-job-recovery-job_remediation_validation) |

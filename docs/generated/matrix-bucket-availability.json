@@ -1148,6 +1148,7 @@
           "declaration_symbols",
           "llvm_ir",
           "normalized_symbols",
+          "program_reachability_summary",
           "raw_artifact_refs",
           "reader_executions",
           "symbol_coverage",
@@ -1188,6 +1189,7 @@
           "job_cpp_compiled_analysis",
           "job_cpp_symbol_index",
           "job_debug_symbol_indexing",
+          "job_program_reachability",
           "job_target_catalog"
         ]
       },
@@ -13582,6 +13584,60 @@
       "schema": "appsec-review/debug-symbol-decision/2",
       "sensitivity": "internal",
       "source": "docs/generated/inventory.json: jobs.job_debug_symbol_indexing.datasets",
+      "stage": "artifact_only",
+      "store": "retrieval",
+      "target_access": "checkout"
+    },
+    {
+      "access": "sanitized_metadata_only",
+      "authority": "producer_evidence",
+      "bucket": "symbols_and_calls",
+      "dataset": "program_reachability_summary",
+      "description": "The program store of each C++ CodeQL database: its hash, what it was made from, how each query ran, and what is missing.",
+      "family": "codeql",
+      "gap": [
+        "T-157"
+      ],
+      "job_enabled": true,
+      "mcp_tools": {
+        "basis": "query_dataset_inventory (sanitized identity, hash, status and coverage only)",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "coverage",
+          "query_dataset_inventory"
+        ]
+      },
+      "producer": "job_program_reachability",
+      "producer_languages": {
+        "basis": "job_program_reachability: no explicit producer-language declaration in the inventory",
+        "gaps": [
+          "T-157"
+        ],
+        "state": "gap",
+        "values": []
+      },
+      "retrieval_indexes": {
+        "basis": "typed DatasetDeclaration.disposition=artifact_only; no payload index is declared",
+        "gaps": [],
+        "state": "not_applicable",
+        "values": []
+      },
+      "review_roles": {
+        "basis": "pipeline/guidance/registry.json role tools and src/appsec_review/review/capability.py; static eligibility only, requiring a run/package-scoped grant",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
+          "completeness_reviewer"
+        ]
+      },
+      "schema": "appsec-review/program-reachability/1",
+      "sensitivity": "internal",
+      "source": "docs/generated/inventory.json: jobs.job_program_reachability.datasets",
       "stage": "artifact_only",
       "store": "retrieval",
       "target_access": "checkout"
@@ -30518,12 +30574,14 @@
         "job_debug_symbol_indexing/reader_executions",
         "job_debug_symbol_indexing/symbol_coverage",
         "job_debug_symbol_indexing/target_decision",
+        "job_program_reachability/program_reachability_summary",
         "job_target_catalog/declaration_symbols"
       ],
       "unbound_producers": [
         "job_cpp_compiled_analysis",
         "job_cpp_symbol_index",
         "job_debug_symbol_indexing",
+        "job_program_reachability",
         "job_target_catalog"
       ]
     },
@@ -30595,12 +30653,14 @@
         "job_debug_symbol_indexing/reader_executions",
         "job_debug_symbol_indexing/symbol_coverage",
         "job_debug_symbol_indexing/target_decision",
+        "job_program_reachability/program_reachability_summary",
         "job_target_catalog/declaration_symbols"
       ],
       "unbound_producers": [
         "job_cpp_compiled_analysis",
         "job_cpp_symbol_index",
         "job_debug_symbol_indexing",
+        "job_program_reachability",
         "job_target_catalog"
       ]
     },
@@ -30672,12 +30732,14 @@
         "job_debug_symbol_indexing/reader_executions",
         "job_debug_symbol_indexing/symbol_coverage",
         "job_debug_symbol_indexing/target_decision",
+        "job_program_reachability/program_reachability_summary",
         "job_target_catalog/declaration_symbols"
       ],
       "unbound_producers": [
         "job_cpp_compiled_analysis",
         "job_cpp_symbol_index",
         "job_debug_symbol_indexing",
+        "job_program_reachability",
         "job_target_catalog"
       ]
     },
@@ -30749,12 +30811,14 @@
         "job_debug_symbol_indexing/reader_executions",
         "job_debug_symbol_indexing/symbol_coverage",
         "job_debug_symbol_indexing/target_decision",
+        "job_program_reachability/program_reachability_summary",
         "job_target_catalog/declaration_symbols"
       ],
       "unbound_producers": [
         "job_cpp_compiled_analysis",
         "job_cpp_symbol_index",
         "job_debug_symbol_indexing",
+        "job_program_reachability",
         "job_target_catalog"
       ]
     },
@@ -30826,12 +30890,14 @@
         "job_debug_symbol_indexing/reader_executions",
         "job_debug_symbol_indexing/symbol_coverage",
         "job_debug_symbol_indexing/target_decision",
+        "job_program_reachability/program_reachability_summary",
         "job_target_catalog/declaration_symbols"
       ],
       "unbound_producers": [
         "job_cpp_compiled_analysis",
         "job_cpp_symbol_index",
         "job_debug_symbol_indexing",
+        "job_program_reachability",
         "job_target_catalog"
       ]
     },
@@ -30903,12 +30969,14 @@
         "job_debug_symbol_indexing/reader_executions",
         "job_debug_symbol_indexing/symbol_coverage",
         "job_debug_symbol_indexing/target_decision",
+        "job_program_reachability/program_reachability_summary",
         "job_target_catalog/declaration_symbols"
       ],
       "unbound_producers": [
         "job_cpp_compiled_analysis",
         "job_cpp_symbol_index",
         "job_debug_symbol_indexing",
+        "job_program_reachability",
         "job_target_catalog"
       ]
     },
@@ -30980,12 +31048,14 @@
         "job_debug_symbol_indexing/reader_executions",
         "job_debug_symbol_indexing/symbol_coverage",
         "job_debug_symbol_indexing/target_decision",
+        "job_program_reachability/program_reachability_summary",
         "job_target_catalog/declaration_symbols"
       ],
       "unbound_producers": [
         "job_cpp_compiled_analysis",
         "job_cpp_symbol_index",
         "job_debug_symbol_indexing",
+        "job_program_reachability",
         "job_target_catalog"
       ]
     },
@@ -31057,12 +31127,14 @@
         "job_debug_symbol_indexing/reader_executions",
         "job_debug_symbol_indexing/symbol_coverage",
         "job_debug_symbol_indexing/target_decision",
+        "job_program_reachability/program_reachability_summary",
         "job_target_catalog/declaration_symbols"
       ],
       "unbound_producers": [
         "job_cpp_compiled_analysis",
         "job_cpp_symbol_index",
         "job_debug_symbol_indexing",
+        "job_program_reachability",
         "job_target_catalog"
       ]
     },
@@ -31134,12 +31206,14 @@
         "job_debug_symbol_indexing/reader_executions",
         "job_debug_symbol_indexing/symbol_coverage",
         "job_debug_symbol_indexing/target_decision",
+        "job_program_reachability/program_reachability_summary",
         "job_target_catalog/declaration_symbols"
       ],
       "unbound_producers": [
         "job_cpp_compiled_analysis",
         "job_cpp_symbol_index",
         "job_debug_symbol_indexing",
+        "job_program_reachability",
         "job_target_catalog"
       ]
     },
@@ -31211,12 +31285,14 @@
         "job_debug_symbol_indexing/reader_executions",
         "job_debug_symbol_indexing/symbol_coverage",
         "job_debug_symbol_indexing/target_decision",
+        "job_program_reachability/program_reachability_summary",
         "job_target_catalog/declaration_symbols"
       ],
       "unbound_producers": [
         "job_cpp_compiled_analysis",
         "job_cpp_symbol_index",
         "job_debug_symbol_indexing",
+        "job_program_reachability",
         "job_target_catalog"
       ]
     },
@@ -31288,12 +31364,14 @@
         "job_debug_symbol_indexing/reader_executions",
         "job_debug_symbol_indexing/symbol_coverage",
         "job_debug_symbol_indexing/target_decision",
+        "job_program_reachability/program_reachability_summary",
         "job_target_catalog/declaration_symbols"
       ],
       "unbound_producers": [
         "job_cpp_compiled_analysis",
         "job_cpp_symbol_index",
         "job_debug_symbol_indexing",
+        "job_program_reachability",
         "job_target_catalog"
       ]
     },
@@ -31365,12 +31443,14 @@
         "job_debug_symbol_indexing/reader_executions",
         "job_debug_symbol_indexing/symbol_coverage",
         "job_debug_symbol_indexing/target_decision",
+        "job_program_reachability/program_reachability_summary",
         "job_target_catalog/declaration_symbols"
       ],
       "unbound_producers": [
         "job_cpp_compiled_analysis",
         "job_cpp_symbol_index",
         "job_debug_symbol_indexing",
+        "job_program_reachability",
         "job_target_catalog"
       ]
     },
@@ -31442,12 +31522,14 @@
         "job_debug_symbol_indexing/reader_executions",
         "job_debug_symbol_indexing/symbol_coverage",
         "job_debug_symbol_indexing/target_decision",
+        "job_program_reachability/program_reachability_summary",
         "job_target_catalog/declaration_symbols"
       ],
       "unbound_producers": [
         "job_cpp_compiled_analysis",
         "job_cpp_symbol_index",
         "job_debug_symbol_indexing",
+        "job_program_reachability",
         "job_target_catalog"
       ]
     },
@@ -31519,12 +31601,14 @@
         "job_debug_symbol_indexing/reader_executions",
         "job_debug_symbol_indexing/symbol_coverage",
         "job_debug_symbol_indexing/target_decision",
+        "job_program_reachability/program_reachability_summary",
         "job_target_catalog/declaration_symbols"
       ],
       "unbound_producers": [
         "job_cpp_compiled_analysis",
         "job_cpp_symbol_index",
         "job_debug_symbol_indexing",
+        "job_program_reachability",
         "job_target_catalog"
       ]
     },
@@ -31596,12 +31680,14 @@
         "job_debug_symbol_indexing/reader_executions",
         "job_debug_symbol_indexing/symbol_coverage",
         "job_debug_symbol_indexing/target_decision",
+        "job_program_reachability/program_reachability_summary",
         "job_target_catalog/declaration_symbols"
       ],
       "unbound_producers": [
         "job_cpp_compiled_analysis",
         "job_cpp_symbol_index",
         "job_debug_symbol_indexing",
+        "job_program_reachability",
         "job_target_catalog"
       ]
     },
@@ -31673,12 +31759,14 @@
         "job_debug_symbol_indexing/reader_executions",
         "job_debug_symbol_indexing/symbol_coverage",
         "job_debug_symbol_indexing/target_decision",
+        "job_program_reachability/program_reachability_summary",
         "job_target_catalog/declaration_symbols"
       ],
       "unbound_producers": [
         "job_cpp_compiled_analysis",
         "job_cpp_symbol_index",
         "job_debug_symbol_indexing",
+        "job_program_reachability",
         "job_target_catalog"
       ]
     },
@@ -31750,12 +31838,14 @@
         "job_debug_symbol_indexing/reader_executions",
         "job_debug_symbol_indexing/symbol_coverage",
         "job_debug_symbol_indexing/target_decision",
+        "job_program_reachability/program_reachability_summary",
         "job_target_catalog/declaration_symbols"
       ],
       "unbound_producers": [
         "job_cpp_compiled_analysis",
         "job_cpp_symbol_index",
         "job_debug_symbol_indexing",
+        "job_program_reachability",
         "job_target_catalog"
       ]
     },

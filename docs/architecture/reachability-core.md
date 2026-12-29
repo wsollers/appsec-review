@@ -3,7 +3,7 @@ title: "Reachability core"
 kind: "architecture"
 subsystem: "scanners and evidence collection"
 status: "current"
-jobs: []
+jobs: ["job_program_reachability"]
 last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 ---
 # Reachability core
@@ -15,8 +15,9 @@ counted. An `unknown` one is neither: a model reads its best path and the source
 evidence sets it aside. The core also answers whether one function can reach another, which attack chains use as the
 link between two findings.
 
-The package uses the Python standard library only and imports nothing else from this repository. No job calls it
-yet: the filter, the export that feeds it and the binary call graph are separate changes that build on this page.
+The package uses the Python standard library only and imports nothing else from this repository.
+[`job_program_reachability`](../operations/job_program_reachability.md) makes the stores and `job_inference_security_review` asks them.
+The binary call graph is a separate change that builds on this page.
 
 ## The three answers
 
@@ -274,7 +275,8 @@ id. One row per edge would make the pass several times slower.
 ### Whole-program export
 
 The query pack `rules/codeql-program-calls/cpp` reads a finished CodeQL database: every function and call, no seed, no row
-limit. Two steps turn its results into a store:
+limit. [`job_program_reachability`](../operations/job_program_reachability.md) does this in a review: it runs the pack on a copy of each
+database, makes the store and publishes it. By hand, two steps turn the results into a store:
 
 ```text
 python -m appsec_review.reachability export --results RESULTS --source-root SOURCE --database-sha256 SHA \
@@ -1224,3 +1226,5 @@ seconds and peak memory per phase, and whether the pass was reused. For a store 
 [evidence from binaries](#evidence-from-binaries), `summary` also has its totals under `evidence`. `summary` also has `functions_by_reason`: how many
 functions of the whole build have each reason, whether or not an item asks about them. One function can have several. Its field `unknown`
 says [what the unknown functions wait for](#what-unknown-functions-wait-for). The stores are opened read-only.
+
+`import` takes over a published store from another host, see [the job's page](../operations/job_program_reachability.md#take-over-a-store-from-another-host).

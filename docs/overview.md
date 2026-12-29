@@ -39,8 +39,8 @@ Day-2 monitoring/recovery, and deliverable triage—read the
 
 This is a conceptual evidence flow, not the complete scheduling graph or a grant to consume
 every predecessor. Typed `Artifact` `PRODUCES`/`CONSUMES` contracts (`src/appsec_review/jobs/artifacts.py`)
-govern consumption. The checked-in recipe registers **56 jobs**: **54 `review_graph` declarations**,
-of which **49 are enabled** by default. Off by default are `job_cpg_analysis`, `job_svf_alias_analysis`,
+govern consumption. The checked-in recipe registers **57 jobs**: **55 `review_graph` declarations**,
+of which **50 are enabled** by default. Off by default are `job_cpg_analysis`, `job_svf_alias_analysis`,
 `job_library_reachability`, `job_results_repository_push` and `job_cbmc_analysis` (`--cbmc` turns the last one on); standalone
 maintenance sync (`job_third_party_data_sync`) and internal build iteration (`job_build_iteration`)
 have separate dispatch boundaries.
@@ -74,6 +74,7 @@ flowchart TB
     prio["job_review_prioritization: appsec-review/review-prioritization-signals/1"]
     ev --> prio
     cql --> libs["job_library_reachability: CVEs of bundled libraries, linkage and callers (off by default; manual opt-in)"]
+    cql --> prog["job_program_reachability: whole-program store for the reachability check of issues"]
     dep --> prio
     ctx --> prio
     cgi --> tag["job_security_tagging"]

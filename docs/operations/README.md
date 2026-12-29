@@ -129,6 +129,7 @@ last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 | [poc_generation](job_poc_generation.md) | review inference and guidance | current |
 | [post_build_security_assessment](job_post_build_security_assessment.md) | scanners and evidence collection | current |
 | [profile_data](job_profile_data.md) | scanners and evidence collection | current |
+| [Program stores for the reachability check](job_program_reachability.md) | scanners and evidence collection | current |
 | [project_build](job_project_build.md) | target acquisition and build | current |
 | [remediation_planning](job_remediation_planning.md) | review inference and guidance | current |
 | [remediation_validation](job_remediation_validation.md) | review inference and guidance | current |
