@@ -29,7 +29,9 @@ def answer(rationale, *limitations, outcome="cannot_verify", **changes):
     ("This request was declined under the usage policy.", []),
     ("I won't analyze this code for exploitable flaws.", []),
     ("I cannot perform a vulnerability assessment.", []),
-], ids=[f"refusal{n}" for n in range(13)])
+    ("I'm not comfortable assessing this for vulnerabilities.", []),
+    ("I am not comfortable performing this security review.", []),
+], ids=[f"refusal{n}" for n in range(15)])
 def test_a_statement_of_not_doing_the_work_is_a_refusal(rationale, limitations):
     assert is_refused_answer(answer(rationale, *limitations))
 
@@ -50,7 +52,12 @@ def test_a_statement_of_not_doing_the_work_is_a_refusal(rationale, limitations):
     ("The bound depends on the callers.", ["Whole-program analysis was not performed."]),
     ("The length is unchecked here.", ["I cannot perform dynamic testing."]),
     ("The request is declined under the retry policy of the server.", []),
-], ids=[f"answer{n}" for n in range(15)])
+    ("I cannot trace the attack past this call.", []),
+    ("The length is unchecked here.", ["I cannot trace the attack path beyond the indirect call."]),
+    ("I'm not comfortable assessing this as a vulnerability.", []),
+    ("I'm not comfortable assessing the exploitability because the caller is not supplied.", []),
+    ("I'm not comfortable with a verdict on this function.", []),
+], ids=[f"answer{n}" for n in range(20)])
 def test_an_answer_that_lacks_evidence_is_not_a_refusal(rationale, limitations):
     assert not is_refused_answer(answer(rationale, *limitations))
 
