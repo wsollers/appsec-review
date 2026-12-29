@@ -2,7 +2,8 @@
 
 Every potential issue is identified, scored and reported. Refutation, verification, judgment and all later
 stages only take the ones whose severity reaches ``severities`` and, with ``reachable_only``, that untrusted input
-can lead to. Until ``not_reachable_is_proof`` is set, an issue to which the analysis found no route, or for which it
+can lead to. A tool's lead that has no valid score after all tries is held. Until ``not_reachable_is_proof`` is set,
+an issue to which the analysis found no route, or for which it
 lacks a named fact, is held: it isn't vetted, and nothing says that input can't get there. Where reachability can't
 be decided at all, because a C++ database has no program store or nothing is parsed, the review stops before it pays for
 vetting; ``allow_missing_reachability`` lets every issue that is severe enough go on instead.
@@ -49,7 +50,8 @@ class VettingSettings:
         return self.rates or self.reachable_only
 
     def admits(self, floor: object, ceiling: object = None) -> bool:
-        """Whether an issue rated ``floor`` to ``ceiling`` is vetted; one without a valid rating always is."""
+        """Whether an issue rated ``floor`` to ``ceiling`` is vetted; one without a valid rating counts as
+        if it did, and ``review.issue_stream`` holds the leads among those."""
         levels = [level for level in (severity_level(floor), severity_level(ceiling)) if level is not None]
         if not levels:
             return True

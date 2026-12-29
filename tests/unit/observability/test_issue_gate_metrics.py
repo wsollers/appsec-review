@@ -32,7 +32,7 @@ def test_each_step_is_counted_for_the_leads_the_hunt_and_the_club(tmp_path: Path
     # leads, hunt, SAST together, club, each issue once
     assert {row[0].text.removeprefix("– "): tuple(int(cell.text) for cell in row[1:]) for row in table.rows} == {
         "Issues scored": (10, 0, 10, 3, 12),
-        "severity not rated, went on": (1, 0, 1, 0, 1),
+        "severity not rated": (1, 0, 1, 0, 1),
         "severity from a CVSS score": (1, 0, 1, 0, 1),
         "not vetted: severity below the setting": (2, 0, 2, 0, 2),
         "Checked for reachability": (8, 0, 8, 3, 10),
@@ -58,6 +58,20 @@ def test_issues_that_wait_for_a_parsed_file_have_rows_of_their_own(tmp_path: Pat
     rows = {row[0].text.removeprefix("\u2013 "): tuple(int(cell.text) for cell in row[1:]) for row in table.rows}
     assert rows["held: route not checked, file not parsed"] == rows["\u2013 file not parsed, high"] == (1, 0, 1, 1, 2)
     assert next(item for item in box.items if isinstance(item, Para)).text.startswith("2 issues are held because tree-sitter")
+
+
+def test_leads_that_nobody_could_score_have_rows_of_their_own(tmp_path: Path) -> None:
+    review = AcceptedReview(tmp_path / "2026-11-02-0001")
+    review.gate(lead_record("one", rating=Rating(reported="high")), lead_record("two", rating=Rating(reported="critical")),
+                lead_record("three", rating=Rating()), gate_record("claim", lane="club", rating=Rating()))
+    (box,) = boxes(json.loads(json.dumps(issue_gate_metrics(review.publish()))))
+    table = next(item for item in box.items if isinstance(item, Table))
+    rows = {row[0].text.replace("\u2013 ", ""): tuple(int(cell.text) for cell in row[1:]) for row in table.rows}
+    assert rows["severity not rated"] == (3, 0, 3, 1, 4) and rows["held: not scored"] == (3, 0, 3, 0, 3)
+    assert rows["not scored, critical by the tool"] == rows["not scored, high by the tool"] == (1, 0, 1, 0, 1)
+    assert rows["Checked for reachability"] == rows["Went on to vetting"] == (0, 0, 0, 1, 1)
+    details = {item.label: item.value for block in box.items if isinstance(block, Fields) for item in block.rows}
+    assert details["\u2013 held, not scored"] == "3"
 
 
 def test_a_review_that_takes_the_cores_answer_as_proof_has_no_held_issues(tmp_path: Path) -> None:

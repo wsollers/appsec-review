@@ -111,7 +111,7 @@ def settled(score: PreVettingScore, vetting: VettingSettings, *, reported: objec
 
     Every score: what is known to be exploited is never rated below high. Only a model's score, when it does not reach
     ``vetting``: it names source lines, and it was confirmed when ``needs_second_opinion`` says so. Without that the
-    issue is unscored, so it stays in scope. A published CVSS score stands as it is.
+    issue is unscored: a claim then stays in scope, a tool's lead waits. A published CVSS score stands as it is.
     """
     if score.status != SCORED:
         return score

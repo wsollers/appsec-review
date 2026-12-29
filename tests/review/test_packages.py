@@ -514,6 +514,7 @@ def test_check_admitted_names_the_leads_that_are_checked_before_their_review(lea
     ("unchecked", ["assessed_severity", "first_check_unchecked"], "review_pending"),
     ("does_not_look_real", [], "first_check_does_not_look_real"),
     ("true_but_harmless_not_admitted", [], "first_check_true_but_harmless"),
+    ("not_scored", [], "first_check_not_scored"),
     ("no_route_found", [], "first_check_no_route_found"),
     ("missing_fact", [], "first_check_missing_fact"),
     ("file_not_parsed", [], "first_check_file_not_parsed"),

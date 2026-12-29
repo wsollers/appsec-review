@@ -12,6 +12,7 @@ from types import SimpleNamespace
 import pytest
 
 from appsec_review.config import VettingSettings, parse_vetting
+from appsec_review.config.vetting import SEVERITY_LEVELS
 from appsec_review.review.issue_stream import (
     KEPT_FOR_TYPE, LEAD_SCOPE, REACHABILITY_STATES, REACHABILITY_UNKNOWN, REACHABLE_BY_MODEL, SEVERITY_NOT_RATED,
     IssueGateWriter, IssueRecord, Outcome, Rating, Reachability, filtered_by_id, filtered_issues, frozen_vetting, gate_decisions,
@@ -73,7 +74,7 @@ def test_a_rating_says_of_every_score_what_the_scorer_says() -> None:
 
 def test_a_row_from_before_the_rule_for_weakness_types_can_be_read() -> None:
     row = gate_record("a", rating=LOW).view()
-    for name in ("critical_type", "goes_on", "cause"):
+    for name in ("critical_type", "goes_on", "cause", "reported"):
         del row["rating"][name]
     assert IssueRecord.from_view(row) == gate_record("a", rating=LOW)
 
@@ -195,15 +196,15 @@ def test_every_total_adds_up_and_names_its_reasons(tmp_path) -> None:
         gate_record("e", lane="hunt", rating=UNRATED, reachability=UNKNOWN),
         gate_record("f", lane="club", rating=LOW), gate_record("g", lane="club", reachability=MODEL_JUDGED),
         gate_record("h", reachability=NO_ROUTE_FOUND), gate_record("i", lane="club", reachability=MISSING_FACT),
-        gate_record("j", lane="club", reachability=FILE_NOT_PARSED))
-    assert [row["issue_id"] for row in found] == sorted(claim_id(name) for name in "abcdefghij")
+        gate_record("j", lane="club", reachability=FILE_NOT_PARSED), lead_record("k", rating=UNRATED))
+    assert [row["issue_id"] for row in found] == sorted((*(claim_id(name) for name in "abcdefghij"), lead_id("k")))
     for counts in (*summary["lanes"].values(), summary["sast"], summary["total"]):
         assert counts["in"] == sum(counts[outcome.value] for outcome in Outcome)
         steps = counts["steps"]
         assert steps["severity"]["passed"] == steps["reachability"]["in"]
         assert steps["reachability"]["in"] == sum(steps["reachability"][state] for state in REACHABILITY_STATES)
     total = summary["total"]
-    assert (total["in"], total["passed"], total["below_severity"]) == (10, 3, 2)
+    assert (total["in"], total["passed"], total["below_severity"], total["not_scored"]) == (11, 3, 2, 1)
     reached = total["steps"]["reachability"]
     assert [reached[state] for state in REACHABILITY_STATES] == [1] * 8
     assert reached["basis"] == {"call_path": 1, "model_judged": 2}
@@ -211,7 +212,7 @@ def test_every_total_adds_up_and_names_its_reasons(tmp_path) -> None:
     assert total["marks"] == {
         SEVERITY_NOT_RATED: 1, KEPT_FOR_TYPE: 0, REACHABLE_BY_MODEL: 1, REACHABILITY_UNKNOWN: 1}
     assert total["steps"]["severity"]["usually_critical"] == {}
-    assert summary["sast"]["in"] == 6
+    assert summary["sast"]["in"] == 7
 
 
 def test_held_issues_are_counted_by_reason_severity_and_step(tmp_path) -> None:
@@ -267,6 +268,28 @@ def test_the_limits_of_a_review_say_how_many_issues_wait_for_a_parsed_file(tmp_p
     assert (summary["total"]["passed"], summary["total"]["file_not_parsed"]) == (1, 2)
     held = summary["total"]["steps"]["reachability"]["held"]["file_not_parsed"]
     assert (held["high"], sum(held.values())) == (2, 2)
+
+
+def test_only_a_tools_lead_without_a_score_waits_and_only_while_severity_filters(tmp_path) -> None:
+    unscored = Rating(cause="refused", reported="high")
+    everything = VettingSettings(SEVERITY_LEVELS)
+    assert [record.outcome for record in (
+        lead_record("a", rating=unscored), lead_record("a", rating=Rating("high")), gate_record("a", rating=unscored),
+        gate_record("a", lane="club", rating=unscored), lead_record("a", rating=unscored, vetting=everything))] == [
+        "not_scored", "passed", "passed", "passed", "passed"]
+
+    summary, found = _merge(
+        tmp_path / "held", lead_record("a", rating=unscored), lead_record("b", rating=Rating()),
+        gate_record("c", rating=unscored, leads=(lead_id("b"),)), lead_record("d"))
+    assert {row["issue_id"]: (row["outcome"], row["rating"]["reported"]) for row in found} == {
+        lead_id("a"): ("not_scored", "high"), claim_id("c"): ("passed", "high"), lead_id("d"): ("below_severity", None)}
+    step = summary["total"]["steps"]["severity"]
+    assert (step["in"], step["passed"], step["below_severity"], step["not_scored"]) == (3, 1, 1, 1)
+    assert {level: count for level, count in step["not_scored_by_reported"].items() if count} == {"high": 1}
+
+    IssueGateWriter(tmp_path / "all", "lead").add(lead_record("a", rating=unscored, vetting=everything))
+    summary = merge_records(tmp_path / "all", tmp_path / "all/out", vetting=everything)
+    assert "below_severity" in json.dumps(summary) and "not_scored" not in json.dumps(summary)
 
 
 def test_the_label_of_a_held_issue_names_the_missing_facts() -> None:

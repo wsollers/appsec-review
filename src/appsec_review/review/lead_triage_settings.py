@@ -177,7 +177,8 @@ class FirstCheckSettings:
     none. The line bounds limit one lead's evidence, and a shortened excerpt is recorded.
 
     Where ``job.vetting`` leaves severities out, a lead's rating decides whether it gets the full review: at a vetted
-    level, or without a usable rating, it does. The three switches concern the answer to whether the report holds:
+    level it does, and without a usable rating it is held. The three switches concern the answer to whether the report
+    holds. What they admit still needs that rating:
 
     ``admit_true_but_harmless`` sends the leads whose report holds without a visible effect to the full review. Off, they
     stay out with that reason on record. It decides only where every severity is vetted.

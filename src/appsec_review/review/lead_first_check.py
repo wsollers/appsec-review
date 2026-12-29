@@ -6,7 +6,8 @@ could it matter, and how bad is it if it is true.
 The rating decides which leads get a package. Severity admission (``review.packages.admission_reasons``) goes by the
 scanner's label and the weakness type. A lead it takes loses its package when the rating does not reach ``job.vetting``
 (``rated_below_vetting``), and a lead it leaves out gets one only when the rating reaches it. A lead without a usable
-rating counts as if it did, and one that is admitted for something else than its severity keeps its package. The
+rating counts as if it did here, but then ``review.lead_gate`` holds it as ``not_scored``: it gets no package until a
+restart brings a rating. A rated lead that is admitted for something else than its severity keeps its package. The
 conditions for a rating below the setting are in ``review.issue_scores``: it names source lines, and a second
 conversation agrees when a tool or the weakness type says critical or high. ``lead_score`` takes the rating of a known
 library vulnerability from its published CVSS score instead. A set-aside lead keeps its row with rating and reason. It
@@ -28,12 +29,14 @@ The answers to the first question, for a lead that admission leaves out:
   ``first_check_does_not_look_real``.
 * ``needs_more_context``: the lead gets exactly one second look with a larger evidence packet
   (``review.lead_first_check_sources``). If that does not settle it, the lead is ``undecided`` and is admitted with the
-  reason ``first_check_undecided``: nobody could tell, so the full review decides. The setting ``admit_undecided``
-  turns this off for the leads whose own code was shown whole. A lead that points at no source text is judged from its
-  producer's record; when that does not settle it, it is admitted with the reason ``first_check_no_source``.
+  reason ``first_check_undecided``: nobody could tell, so the full review decides, if it has a rating. The setting
+  ``admit_undecided`` turns this off for the leads whose own code was shown whole. A lead that points at no source
+  text is judged from its producer's record; when that does not settle it, it is admitted with the reason
+  ``first_check_no_source``.
 * no valid answer: the batch is split and asked again, at the end each lead alone. After that the lead is
   ``unchecked`` with the cause. So is a lead whose source exists but could not be read; the model is not asked about
-  it. A failure is never read as a rejection: the lead is admitted with the reason ``first_check_unchecked``. When the
+  it. A failure is never read as a rejection: when every severity is vetted, the lead is admitted with the reason
+  ``first_check_unchecked``, otherwise it is held without a rating. When the
   model is gone, at the start or partway, the model named by ``outage_fallback_model`` answers the remaining leads.
   Without one, or when that is gone too, the step fails (``LeadCheckOutageError``, ``check_reachable``). A rate limit
   that never clears counts as gone, one that passes does not.
@@ -72,8 +75,8 @@ from appsec_review.review.issue_scores import (
 )
 from appsec_review.review.lead_families import (
     ADVISORY_FAMILIES, FIRST_CHECK_ADMITTED, FIRST_CHECK_HARMLESS, FIRST_CHECK_HARMLESS_SET_ASIDE,
-    FIRST_CHECK_LOOKS_REAL, FIRST_CHECK_NO_SOURCE, FIRST_CHECK_RATED, FIRST_CHECK_RATED_BELOW, FIRST_CHECK_REASONS,
-    FIRST_CHECK_REJECTED, FIRST_CHECK_REJECTED_ADMITTED, FIRST_CHECK_RESIDUALS, FIRST_CHECK_SET_ASIDE,
+    FIRST_CHECK_LOOKS_REAL, FIRST_CHECK_NO_SOURCE, FIRST_CHECK_NOT_SCORED, FIRST_CHECK_RATED, FIRST_CHECK_RATED_BELOW,
+    FIRST_CHECK_REASONS, FIRST_CHECK_REJECTED, FIRST_CHECK_REJECTED_ADMITTED, FIRST_CHECK_RESIDUALS, FIRST_CHECK_SET_ASIDE,
     FIRST_CHECK_STATES, FIRST_CHECK_UNCHECKED, FIRST_CHECK_UNDECIDED, FIRST_CHECK_UNRATED, SEVERITY_ORDER, Lead,
 )
 from appsec_review.review.lead_first_check_sources import Look, SourceBlock, without_repeats
@@ -133,7 +136,7 @@ class VettingStoppedError(RuntimeError):
 
 
 class LeadCheckOutageError(VettingStoppedError):
-    """The model is gone. The leads it did not answer would all go to the full review, so the step fails instead."""
+    """The model is gone. The leads it did not answer would all stay without a rating, so the step fails instead."""
 
 
 class ReachabilityMissingError(VettingStoppedError):
@@ -733,8 +736,8 @@ def _gone(open_leads: int, checked: int, stopped: str | None) -> bool:
 def lead_score(lead: Lead, claim: PreVettingScore | None) -> PreVettingScore | None:
     """The rating of one lead; ``claim`` is the model's, ``None`` when the model was not asked.
 
-    A known library vulnerability is rated by its published CVSS score. Without a usable one it is unscored and stays
-    in scope. A lead that also makes a claim about own code gets the higher of the two ratings.
+    A known library vulnerability is rated by its published CVSS score. Without a usable one it is unscored, so it is
+    held while severity filters. A lead that also makes a claim about own code gets the higher of the two ratings.
     """
     if not isinstance(lead.advisory, Mapping):
         return claim
@@ -1127,22 +1130,27 @@ def check_reachable(causes: Mapping[str, int], *, checked: int, stopped: str | N
         names = " and then ".join(f"{profile.provider}/{profile.model}" for profile in profiles)
         raise LeadCheckOutageError(
             f"first check stopped: {names} could not be reached for {total} of {checked} leads "
-            f"({', '.join(f'{cause}: {count}' for cause, count in missing.items())}). They would all go to the "
-            "full review. The answers so far are stored; restart the job when a model answers again.")
+            f"({', '.join(f'{cause}: {count}' for cause, count in missing.items())}). They would all stay "
+            "without a rating. The answers so far are stored; restart the job when a model answers again.")
 
 
 def first_check_gaps(document: Mapping[str, Any]) -> tuple[str, ...]:
-    """The step's gaps: leads without a decision by cause, and leads judged on shortened evidence.
+    """The step's gaps: leads without a decision by cause, leads that ``review.lead_gate`` holds because they have no
+    rating, and leads judged on shortened evidence.
 
     An undecided or unchecked lead that goes to the full review is still a gap: nobody judged it here.
     """
     counts = document["counts"]
     checked = counts["in_scope_leads"] - counts[FIRST_CHECK_ADMITTED]
-    admitted = {row["gap"]["code"] for row in document["leads"]
-                if row.get("gap") and row["state"] in {*FIRST_CHECK_REASONS, FIRST_CHECK_RATED, FIRST_CHECK_UNRATED}}
+    admitted = Counter(row["gap"]["code"] for row in document["leads"] if row.get("gap") and
+                       row["state"] in {*FIRST_CHECK_REASONS, FIRST_CHECK_RATED, FIRST_CHECK_UNRATED})
     gaps = [f"lead_first_check: {count} of {checked} checked leads have no decision ({code})"
-            f"{' and go to the full review' if code in admitted else ''}"
+            + (" and go to the full review" if admitted[code] == count else
+               f", {admitted[code]} of them go to the full review" if admitted[code] else "")
             for code, count in document["causes"].items()]
+    if counts[FIRST_CHECK_NOT_SCORED]:
+        gaps.append(f"lead_first_check: {counts[FIRST_CHECK_NOT_SCORED]} of {checked} checked leads have no valid rating after "
+                    "all tries and are held as not scored; they weren't vetted")
     if counts["shortened"]:
         gaps.append(f"lead_first_check: {counts['shortened']} of {checked} leads were judged on shortened evidence")
     return tuple(gaps)

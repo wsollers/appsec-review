@@ -543,9 +543,12 @@ def test_first_check_admits_what_looks_real_and_records_the_rest(_index_template
         "admitted", ["first_check_looks_real"], "medium", None)
     assert any(ids["sast_medium"] in json.dumps(_read(job_ctx.run_root, package)) for package in manifest["packages"]
                if package["lane"] == "lead")
-    # A lead without a valid answer is reviewed, too; the gap says that nobody judged it before.
+    # Nobody could score this lead, so it waits. The gap says so, and no package names it as a lead to review.
     unknown = admission[ids["sast_unknown"]]
-    assert (unknown["status"], unknown["reasons"]) == ("admitted", ["first_check_unchecked"])
+    assert (unknown["status"], unknown["reasons"], unknown["residual_coverage"]) == ("not_admitted", [], "first_check_not_scored")
+    assert not any(ids["sast_unknown"] in json.dumps(_read(job_ctx.run_root, package)) for package in manifest["packages"]
+                   if package["lane"] == "lead")
+    assert any("held as not scored" in gap for gap in triage["gaps"])
     assert rows[ids["sast_unknown"]]["gap"]["code"] == "first_check_failed:missing_item"
     assert {entry["residual_coverage"] for lead_id, entry in admission.items()
             if rows.get(lead_id, {}).get("state") == "does_not_look_real"} == {"first_check_does_not_look_real"}

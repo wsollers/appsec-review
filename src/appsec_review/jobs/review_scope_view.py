@@ -45,6 +45,8 @@ MEASURES = (
     (FROM_CVSS, "– severity taken from a CVSS score, not from a model"),
     (Outcome.BELOW_SEVERITY.value, "Not vetted: severity below the setting"),
     (USUALLY_CRITICAL, "– although their weakness type is usually critical"),
+    (Outcome.NOT_SCORED.value, "Held: not scored"),
+    (f"{Outcome.NOT_SCORED}_severe", "– not scored, critical or high by the tool"),
     (Outcome.NOT_REACHABLE.value, "Not reachable"),
     (Outcome.NO_INPUT_PATH.value, "No input path found (model-judged)"),
     (Outcome.NO_ROUTE_FOUND.value, "Held: no route found, not ruled out"),
@@ -64,12 +66,16 @@ MEASURES = (
     (FINAL_BELOW, "Severity after vetting below the setting"),
     ("goes_on", "Handed to the later stages"),
 )
-ONLY_IF_ANY = (FROM_CVSS, USUALLY_CRITICAL, Outcome.FILE_NOT_PARSED.value, f"{Outcome.FILE_NOT_PARSED}_severe", KEPT_FOR_TYPE,
-               "not_vetted_yet", NO_RECORD)
+ONLY_IF_ANY = (FROM_CVSS, USUALLY_CRITICAL, Outcome.NOT_SCORED.value, f"{Outcome.NOT_SCORED}_severe",
+               Outcome.FILE_NOT_PARSED.value, f"{Outcome.FILE_NOT_PARSED}_severe", KEPT_FOR_TYPE, "not_vetted_yet", NO_RECORD)
 #: The lists: what is in each one, and why.
 GROUPS: Mapping[str, tuple[str, str]] = {
     Outcome.BELOW_SEVERITY.value: (
         "Not vetted: severity below the setting", "Their score doesn't reach the severity that this review vets."),
+    Outcome.NOT_SCORED.value: (
+        "Held: not scored",
+        "These leads of the scanners have no valid score after all tries, so they wait. Each one names the severity that its "
+        "tool reported."),
     Outcome.NOT_REACHABLE.value: (
         "Not reachable", "Nothing in the analysed builds leads from untrusted input to these functions."),
     Outcome.NO_INPUT_PATH.value: (
@@ -122,7 +128,8 @@ class _Excerpt:
 
     def add(self, lane: str, rating: Rating, issue_id: str, row: Any) -> None:
         best = self._best[lane]
-        key = SEVERITY_LEVELS.index(rating.upper) if rating.upper else len(SEVERITY_LEVELS), issue_id
+        level = rating.upper or rating.reported
+        key = SEVERITY_LEVELS.index(level) if level else len(SEVERITY_LEVELS), issue_id
         if len(best) < SHOWN or key < best[-1][0]:
             insort(best, (key, row()), key=lambda item: item[0])
             del best[SHOWN:]
@@ -170,6 +177,9 @@ def _issues(source: Any, run_root: Path) -> dict[str, Any] | None:
             totals[name] = {column: counts[name] for column, counts in by_column.items()}
         for name in _held(summary["total"]):
             totals[f"{name}_severe"] = {column: sum(_severe(_held(counts)[name])) for column, counts in by_column.items()}
+        if _not_scored(summary["total"]):
+            totals[f"{Outcome.NOT_SCORED}_severe"] = {
+                column: sum(_severe(_not_scored(counts))) for column, counts in by_column.items()}
         for mark in GATE_MARKS:
             # A summary from before a mark existed doesn't name it.
             totals[mark] = {column: counts["marks"].get(mark, 0) for column, counts in by_column.items()}
@@ -211,6 +221,11 @@ def _held(counts: Mapping[str, Any]) -> Mapping[str, Mapping[str, int]]:
     return counts["steps"]["reachability"].get("held") or {}
 
 
+def _not_scored(counts: Mapping[str, Any]) -> Mapping[str, int]:
+    """The leads held without a score, by the severity that their tool reported. Older summaries have none."""
+    return counts["steps"]["severity"].get("not_scored_by_reported") or {}
+
+
 def _severe(by_severity: Mapping[str, int]) -> tuple[int, int]:
     return by_severity["critical"], by_severity["high"]
 
@@ -233,9 +248,12 @@ def _notes(summary: Mapping[str, Any] | None, chains: int, records: str | None) 
         (Outcome.FILE_NOT_PARSED, "tree-sitter has no usable output for its file"),
         (Outcome.MISSING_FACT, "the program data lacks a named fact about it")) if outcome.value in held)
     lines = [f"This review vets issues of severity {' or '.join(summary['severities'])} that untrusted input can reach. "
-             + ("An issue without a severity or with unknown reachability is vetted too." if not exceptions else
-                "An issue without a severity is vetted too, and so is one with unknown reachability, unless "
-                f"{exceptions}."), NOTE]
+             + ("A claim without a severity is vetted too, and so is an issue with unknown reachability"
+                + (f", unless {exceptions}." if exceptions else ".")), NOTE]
+    if any(_not_scored(summary["total"]).values()):
+        critical, high = _severe(_not_scored(summary["total"]))
+        lines.append(f"{sum(_not_scored(summary['total']).values()):,} leads of the scanners are held because they have no valid "
+                     f"score after all tries. Their tools report {critical:,} of them as critical and {high:,} as high.")
     if any(sum(levels.values()) for levels in held.values()):
         lines.append("Some issues are held: they were not vetted, although untrusted input may reach them. " + " ".join(
             f"{label.capitalize()}: {sum(held[outcome.value].values()):,}, of them {_severe(held[outcome.value])[0]:,} "
@@ -295,8 +313,9 @@ def _why(group: str, record: IssueRecord) -> str:
             f", although {rating.critical_type} is usually critical" if rating.critical_type else "")
     if group == KEPT_FOR_TYPE:
         return f"{rating.critical_type} is usually critical"
-    if group == SEVERITY_NOT_RATED:
-        return "no valid severity" + (f": {_words((rating.cause,))}" if rating.cause else "")
+    if group in (SEVERITY_NOT_RATED, Outcome.NOT_SCORED.value):
+        return "no valid severity" + (f": {_words((rating.cause,))}" if rating.cause else "") + (
+            f"; the tool reported {rating.reported}" if rating.reported else "")
     return record.label or _words(record.reachability.reasons if record.reachability else ())
 
 

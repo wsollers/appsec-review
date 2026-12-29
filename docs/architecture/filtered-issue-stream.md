@@ -16,7 +16,8 @@ expensive work after that takes its issues from one place: the filtered issue st
 flowchart LR
   sast["SAST leads and hunt"] --> score["Severity score"]
   club["Review club"] --> score
-  score -->|"reaches the setting, not rated, or kept for its type"| reach["Reachability"]
+  score -->|"reaches the setting, claim without a score, or kept for its type"| reach["Reachability"]
+  score -->|"lead without a valid score"| held
   score -->|"below the setting"| aside["Set aside, listed in the reports"]
   reach -->|"reachable, or not known"| vet["Refutation, verification, judgment"]
   reach -->|"no route found, not ruled out"| held["Held, listed in the reports"]
@@ -32,13 +33,15 @@ rule, and `filtered_issues` is the only reader for the stages after it.
 
 ## What goes on
 
-Severity decides first, then reachability. An issue without a severity score goes on with a mark, and so does one whose
-reachability isn't known, unless the reachability step can name why it doesn't know.
+Severity decides first, then reachability. A claim without a severity score goes on with a mark, a tool's lead without one
+is held. An issue whose reachability isn't known goes on with a mark, unless the reachability step can name why it
+doesn't know.
 
 | What is known | Goes on? | Shown in the reports as |
 | --- | --- | --- |
 | The upper end of the severity range is below the setting | No | "not vetted" |
-| No valid severity score | Yes | "severity not rated" |
+| No valid severity score: a claim of the hunt, of a lead package or of the club | Yes | "severity not rated" |
+| No valid severity score after all tries: a lead of a tool | No, it is held | "not scored (no valid rating after all tries)" |
 | Only a model rated it below the setting, and its weakness type is usually critical (SAST claims only) | Yes | "rated below the setting, kept for its weakness type" |
 | The code shows a way from untrusted input to the issue | Yes | |
 | A model confirmed the steps that the code alone doesn't show | Yes | "reachable by model judgement" |
@@ -75,6 +78,12 @@ setting, and `goes_on` says whether it is kept for that. `cause` is a short code
 
 The leads of tools are scored before lead packages are built. A lead below the setting gets no package, so it
 never becomes a claim. It is still in the list and in the totals, with its score, place and tool.
+
+A lead that has no valid score after all tries gets no package either, whatever the cause: a refused or unusable answer,
+a missing second opinion, no source to show, or an advisory without a usable CVSS score. The outcome is `not_scored`, and
+nothing is asked about its reachability. The list shows the cause and the severity that its tool reported
+(`rating.reported`), which is no score. A restart asks the models again about each lead without an answer. With all five
+severities listed, no score is needed and such a lead goes on.
 
 ### Reachability
 
@@ -235,7 +244,7 @@ with the claim's id.
 For each lane (`lead`, `hunt`, `club`), for SAST together (`sast`) and for all (`total`):
 
 ```text
-in = passed + below_severity + set_aside_by_model + no_route_found + missing_fact + file_not_parsed
+in = passed + below_severity + not_scored + set_aside_by_model + no_route_found + missing_fact + file_not_parsed
 ```
 
 With `not_reachable_is_proof = true`, `not_reachable` takes the place of `no_route_found` and `missing_fact`.
@@ -246,7 +255,8 @@ columns don't add up to the total.
 - `steps.severity` has the number per severity level, the unrated issues and those rated from a CVSS score.
   `usually_critical` counts, for each weakness type, the issues that were set aside although that type is usually
   critical. An issue that went on through another proposal isn't among them, so this is what the rule would have
-  kept.
+  kept. `not_scored` is the number of leads held without a score, and `not_scored_by_reported` has them by the severity
+  that their tool reported. Both are absent if all five severities are listed.
 - `steps.reachability` has the number per state, the reasons for `unknown` and the questions still open. `held` has the
   held issues by severity for each reason. `missing_facts` counts the missing facts by name. An issue with two of them
   counts twice there.
@@ -266,7 +276,7 @@ its issue lists. The live report builds the same view from the accepted review, 
 The view has:
 
 - the totals for SAST leads, SAST hunt, SAST together, the club, and all issues once;
-- a list for each group: not vetted, no input path found (model-judged), no route found (not ruled out), a fact is
+- a list for each group: not vetted, not scored, no input path found (model-judged), no route found (not ruled out), a fact is
   missing, file not parsed, severity not rated, rated below the setting but kept for its weakness type, reachable by model judgement,
   reachability unknown, vetted without a record of the filter, and severity after vetting below the setting;
 - for each reason to hold an issue, how many are held and how many of them are critical or high;

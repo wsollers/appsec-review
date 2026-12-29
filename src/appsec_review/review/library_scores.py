@@ -5,8 +5,8 @@ lead (``review.advisories.context_for``) and a finding of the native CVE lookup 
 becomes a ``LibraryVulnerability``, and that a ``ScoringIssue`` and a ``PreVettingScore``.
 
 The score says how bad the vulnerability is, not whether this copy has it or an attacker can reach it. Without a usable
-CVSS score the result is ``unscored``, which ``config.vetting`` keeps in scope. A listing in KEV (known exploited
-vulnerabilities) raises the score to at least ``high``.
+CVSS score the result is ``unscored``, and while severity filters, ``review.issue_stream`` holds such a lead. A listing
+in KEV (known exploited vulnerabilities) raises the score to at least ``high``.
 """
 from __future__ import annotations
 

@@ -180,7 +180,7 @@ reachability step let through, set aside and held. It has the numbers of the rev
   weren't parsed. Empty if nothing stood in its way.
 - `lanes`: one entry each for `lead` and `hunt` (SAST) and for `club`. `sast` has both SAST lanes together, and
   `total` has all. An issue that two lanes found counts in both of them, but once in `sast` and in `total`.
-- Each entry has `in` = `passed` + `below_severity` + `set_aside_by_model` + `no_route_found` + `missing_fact` +
+- Each entry has `in` = `passed` + `below_severity` + `not_scored` + `set_aside_by_model` + `no_route_found` + `missing_fact` +
   `file_not_parsed`, and
   `marks` for issues that went on although something about them isn't known, or only because of their weakness type.
   With `not_reachable_is_proof = true`, `not_reachable` takes the place of `no_route_found` and `missing_fact`.
@@ -189,6 +189,8 @@ reachability step let through, set aside and held. It has the numbers of the rev
   review's own type when there is none), the issues that a model's rating set aside although that type is usually
   critical. It differs from the first check's `critical_types_set_aside`. That one also has leads that were set aside
   for other reasons, and it counts a lead with two such CWEs under both.
+  `not_scored` counts the scanners' leads that are held because they have no valid score after all tries, and
+  `not_scored_by_reported` has them by the severity that their tool reported. Both are absent if every severity is vetted.
 - `steps.reachability`: issues per state, and why it stayed `unknown`. `held` counts the issues that weren't vetted and
   aren't ruled out, by severity: `no_route_found`, `missing_fact` if every route lacks a named fact, and `file_not_parsed` if
   tree-sitter has no usable output for the file. `missing_facts` counts the facts by name.

@@ -7,6 +7,7 @@ from dataclasses import replace
 import pytest
 
 from appsec_review.config import VettingSettings
+from appsec_review.config.vetting import SEVERITY_LEVELS
 from appsec_review.review.issue_stream import KEPT_FOR_TYPE, read_records
 from appsec_review.review.lead_families import FIRST_CHECK_RESIDUALS
 from appsec_review.review.lead_first_check import (
@@ -92,16 +93,57 @@ def test_a_lead_below_the_setting_is_recorded_but_not_asked_about(tmp_path) -> N
     assert len(judge.asked) == 1 and len(judge.asked[0]) == 2
 
 
-def test_a_lead_without_a_valid_score_goes_on_when_nothing_rules_it_out(tmp_path) -> None:
-    leads = [_lead("lead-0", path="src/reachable.c"), _lead("lead-1", path="src/not_reachable.c")]
-    outcome = _checked(leads, answer=lambda *_args: None)
-    assert set(_states(outcome).values()) == {"unchecked"}
+def test_a_lead_that_nobody_could_score_is_held_and_never_packaged(tmp_path) -> None:
+    leads = [_lead("lead-0", path="src/reachable.c"), _lead("lead-1", "high", path="src/reachable.c"),
+             replace(_lead("lead-2", path="src/reachable.c"), advisory={
+                 "advisories": [], "summary": {"cve_ids": [], "kev_listed": True, "epss_percentile": None, "max_cvss": None}}),
+             _lead("lead-3", path="src/reachable.c")]
+    outcome = _checked(leads, answer=lambda lead_id, _stage: "looks_real" if lead_id == "lead-3" else None,
+                       admitted={"lead-1": ("reported_severity",), "lead-2": ("kev_listed",)})
+    assert _states(outcome) == {
+        "lead-0": "unchecked", "lead-1": "admitted_unrated", "lead-2": "admitted_unrated", "lead-3": "looks_real"}
 
-    _, records = _gated(tmp_path, leads, outcome, Judge())
+    moved, records = _gated(tmp_path, leads, outcome, judge := Judge())
 
-    assert _states(outcome) == {"lead-0": "unchecked", "lead-1": "not_reachable"}
-    assert records["lead-0"].goes_on and not records["lead-0"].rating.rated
-    assert first_check_gaps(outcome.document)
+    held = {"lead-0": "low", "lead-1": "high", "lead-2": "low"}
+    assert moved == Counter({"not_scored": 3}) and _states(outcome) == {**dict.fromkeys(held, "not_scored"), "lead-3": "looks_real"}
+    assert outcome.document["counts"]["not_scored"] == 3 and outcome.document["counts"]["unchecked"] == 0
+    check_accounting(outcome.document, [lead.observation_id for lead in leads])
+    assert judge.asked == [["src/reachable.c:2"]] and judge.items[0]["statement"] == "message of lead-3"
+    assert {name: (record.outcome, record.rating.reported, record.rating.cause) for name, record in records.items()
+            if not record.goes_on} == {name: ("not_scored", level, "missing_item") for name, level in held.items()}
+    policy = PackageSettings(exploration_enabled=True, exploration_reserve=5)
+    assert [admission_reasons(replace(lead, first_check="not_scored"), policy) for lead in leads] == [[]] * 4
+    assert FIRST_CHECK_RESIDUALS["not_scored"] == "first_check_not_scored"
+    assert first_check_gaps(outcome.document) == (
+        "lead_first_check: 3 of 4 checked leads have no decision (first_check_failed:missing_item)",
+        "lead_first_check: 3 of 4 checked leads have no valid rating after all tries and are held as not scored; "
+        "they weren't vetted")
+
+
+def test_no_score_is_needed_where_every_severity_is_vetted(tmp_path) -> None:
+    vetting = VettingSettings(SEVERITY_LEVELS)
+    leads = [_lead("lead-0", path="src/reachable.c")]
+    outcome = _run(leads, _Model(lambda *_args: None), vetting=vetting)
+
+    moved = gate_leads(gate(tmp_path, Judge(), vetting=vetting), leads, outcome.document, facts=_facts)
+
+    assert not moved and _states(outcome) == {"lead-0": "unchecked"}
+    assert first_check_gaps(outcome.document) == (
+        "lead_first_check: 1 of 1 checked leads have no decision (first_check_failed:missing_item) and go to the full review",)
+
+
+def test_the_gap_says_how_many_undecided_leads_still_go_to_the_full_review() -> None:
+    """A published score can rate a lead that the model couldn't decide about."""
+    leads = [_lead(f"lead-{number}") for number in range(3)]
+    document = _checked(leads, answer=lambda *_args: None).document
+    for row in document["leads"][1:]:
+        row["state"] = "not_scored"
+    document["counts"].update(unchecked=1, not_scored=2)
+
+    assert first_check_gaps(document)[0] == (
+        "lead_first_check: 3 of 3 checked leads have no decision (first_check_failed:missing_item), "
+        "1 of them go to the full review")
 
 
 def test_a_disagreement_about_the_severity_stops_the_job(tmp_path) -> None:

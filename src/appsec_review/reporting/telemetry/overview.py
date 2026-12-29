@@ -568,9 +568,12 @@ ISSUE_GATE_TITLE = "Filter before vetting"
 #: The rows of the filter's table: what is counted, and where it is in the numbers of a source.
 _GATE_ROWS = (
     ("Issues scored", ("steps", "severity", "in")),
-    ("– severity not rated, went on", ("steps", "severity", "by_severity", "not_rated")),
+    ("– severity not rated", ("steps", "severity", "by_severity", "not_rated")),
     ("– severity from a CVSS score", ("steps", "severity", "from_cvss")),
     ("– not vetted: severity below the setting", ("steps", "severity", "below_severity")),
+    ("– held: not scored", ("steps", "severity", "not_scored")),
+    ("– – not scored, critical by the tool", ("steps", "severity", "not_scored_by_reported", "critical")),
+    ("– – not scored, high by the tool", ("steps", "severity", "not_scored_by_reported", "high")),
     ("Checked for reachability", ("steps", "reachability", "in")),
     ("– reachable", ("steps", "reachability", "reachable")),
     ("– reachable by model judgement", ("steps", "reachability", "model_judged")),
@@ -592,8 +595,8 @@ _GATE_ROWS = (
 )
 #: Reachability states that the setting of a run may rule out. Its numbers don't name those.
 _GATE_BY_SETTING = {"not_reachable", "no_route_found", "missing_fact"}
-#: Reachability states that few runs have.
-_GATE_IF_ANY = {"file_not_parsed"}
+#: Outcomes that few runs have.
+_GATE_IF_ANY = {"not_scored", "not_scored_by_reported", "file_not_parsed"}
 CLUB_TITLE = "Independent Review Club"
 _CLUB_LIFECYCLE_ORDER = (
     "unstarted",
@@ -648,7 +651,8 @@ def _issue_gate(inputs: TelemetryInputs) -> tuple[Block, ...]:
     leads = _mapping(section, "lead_scoring")
     details = [_field("Severities that are vetted", ", ".join(section.get("severities") or ())),
                Field("Scanner leads rated before the review", fmt.count(leads.get("in"))),
-               Field("– below the setting", fmt.count(leads.get("below_severity")))]
+               Field("– below the setting", fmt.count(leads.get("below_severity"))),
+               *((Field("– held, not scored", fmt.count(leads["not_scored"])),) if leads.get("not_scored") else ())]
     for label, numbers in (("SAST leads", sources[0]), ("Review club", sources[3])):
         severity = _mapping(_mapping(numbers, "steps"), "severity")
         details.append(_field(f"Not vetted although the weakness type is usually critical, {label}",

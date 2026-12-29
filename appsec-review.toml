@@ -323,7 +323,8 @@ stage_stall_seconds = 7200       # a review stage ends when none of its work has
 
 # Every potential issue is found, scored and reported. Only the severities listed here go on to refutation,
 # verification, judgment, attack chains, proofs of concept, remediation and Lean. An issue whose range reaches one
-# of them goes on, and so does one without a valid score. The others stay in the report as "not vetted".
+# of them goes on, and so does a claim without a valid score. The others stay in the report as "not vetted". A lead of a
+# tool that has no valid score after all tries is held as "not scored": it is in the report with what its tool said.
 # With reachable_only, an issue also stays there when no untrusted input leads to its code. Where that is unknown, the
 # issue goes on (docs/architecture/filtered-issue-stream.md).
 # not_reachable_is_proof = false: the reachability analysis isn't confirmed yet. Where it finds no route, or lacks a named
@@ -3710,12 +3711,13 @@ max_leads = 60
 
 # First check (docs/operations/lead-severity-triage.md, review/lead_first_check.py). Every in-scope lead gets one cheap
 # look before the packages are built: does the report hold, and how bad is it if it is true. A lead rated below
-# job.vetting gets no package and keeps a row with its rating; a lead without a usable rating stays in. That goes for the
+# job.vetting gets no package and keeps a row with its rating; a lead without a usable rating is held as not_scored,
+# also one that the rules below admit, unless job.vetting holds every severity. The rating also decides about the
 # leads that lead_admission takes by severity too, but not for those of the KEV rule and the exploration reserve.
 # With vetting.reachable_only, a lead that would get a package but that no untrusted input reaches gets none either, and
 # neither does one that vetting.not_reachable_is_proof = false holds.
 # Among the leads they all leave out, looks_real is admitted with the reason first_check_looks_real, true_but_harmless
-# stays out unless it is rated at a vetted level or has no rating, does_not_look_real stays out, and needs_more_context
+# stays out unless it is rated at a vetted level, does_not_look_real stays out, and needs_more_context
 # gets one second look at more accepted source. A lead that stays undecided is admitted
 # with the reason first_check_undecided, or first_check_no_source when it points at no source text. A failed or
 # missing answer is asked again in smaller batches and then recorded as unchecked, never as rejected. There is no

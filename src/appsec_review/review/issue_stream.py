@@ -3,7 +3,8 @@
 Every potential issue from the SAST lanes and the review club is scored. An issue goes on when its severity
 reaches ``[vetting] severities`` and code that handles untrusted input can reach it. :func:`decide` holds that
 rule and :func:`filtered_issues` is the only source of work for the stages after it. An issue that doesn't go
-on is set aside: it keeps its score and place in the reports, and nothing says that it is false or safe. The
+on is set aside: it keeps its score and place in the reports, and nothing says that it is false or safe. A lead of a
+tool that has no valid score after all tries is held, because nobody knows whether it is worth its price. The
 reachability step only holds an issue whose file tree-sitter has no usable output for and, while ``[vetting]
 not_reachable_is_proof`` is off, one to which it found no route or for which it lacks a named fact: that issue doesn't
 go on either, and nothing says that input can't get there.
@@ -65,6 +66,7 @@ GATE_NOT_IN_THIS_RUN = "not_in_this_run"
 class Outcome(StrEnum):
     PASSED = "passed"
     BELOW_SEVERITY = "below_severity"
+    NOT_SCORED = "not_scored"
     NOT_REACHABLE = "not_reachable"
     NO_INPUT_PATH = "set_aside_by_model"
     NO_ROUTE_FOUND = "no_route_found"
@@ -75,23 +77,24 @@ class Outcome(StrEnum):
 #: What the reports call an issue that was set aside.
 LABELS: Mapping[Outcome, str] = {
     Outcome.BELOW_SEVERITY: "not vetted",
+    Outcome.NOT_SCORED: "not scored (no valid rating after all tries)",
     Outcome.NOT_REACHABLE: "not reachable",
     Outcome.NO_INPUT_PATH: "no input path found (model-judged)",
     Outcome.NO_ROUTE_FOUND: "no route found, not ruled out",
     Outcome.MISSING_FACT: "no route found, not ruled out (missing fact)",
     Outcome.FILE_NOT_PARSED: "route not checked, tree-sitter has no usable output for the file",
 }
-#: What the reachability step only holds. It says nothing against the issue.
+#: What the reachability step only holds. It says nothing against the issue. ``NOT_SCORED`` is held before that step.
 HELD = (Outcome.NO_ROUTE_FOUND, Outcome.MISSING_FACT, Outcome.FILE_NOT_PARSED)
 #: How far an issue got before it was set aside.
-PROGRESS = {Outcome.BELOW_SEVERITY: 0, Outcome.NOT_REACHABLE: 1, Outcome.NO_INPUT_PATH: 2, Outcome.NO_ROUTE_FOUND: 3,
-            Outcome.MISSING_FACT: 4, Outcome.FILE_NOT_PARSED: 5, Outcome.PASSED: 6}
+PROGRESS = {Outcome.BELOW_SEVERITY: 0, Outcome.NOT_SCORED: 1, Outcome.NOT_REACHABLE: 2, Outcome.NO_INPUT_PATH: 3,
+            Outcome.NO_ROUTE_FOUND: 4, Outcome.MISSING_FACT: 5, Outcome.FILE_NOT_PARSED: 6, Outcome.PASSED: 7}
 
 
 def without_use(vetting: VettingSettings) -> frozenset[str]:
-    """The outcomes, which are also reachability states, that can't come up with this setting."""
-    return frozenset((Outcome.NO_ROUTE_FOUND, Outcome.MISSING_FACT) if vetting.not_reachable_is_proof else
-                     (Outcome.NOT_REACHABLE,))
+    """The outcomes that can't come up with this setting."""
+    return frozenset((*((Outcome.NO_ROUTE_FOUND, Outcome.MISSING_FACT) if vetting.not_reachable_is_proof else
+                        (Outcome.NOT_REACHABLE,)), *(() if vetting.rates else (Outcome.NOT_SCORED,))))
 
 
 # ------------------------------------------------------------------------------------------------
@@ -103,7 +106,8 @@ class Rating:
     """The severity range of an issue. An end that names no severity is None; without both it isn't rated.
 
     ``basis`` is ``model``, or ``cvss`` for a published CVSS score that no model judged. ``lines`` are the source
-    lines (``path:line``) that the model named for its rating. ``cause`` is a short code for why there is no rating.
+    lines (``path:line``) that the model named for its rating. ``cause`` is a short code for why there is no rating, and
+    ``reported`` the severity that the tool gave its lead. That is only shown, it isn't a rating.
 
     ``critical_type`` is the usually critical weakness type of an issue that a model rated below the setting.
     ``goes_on``: vetted all the same, for that type or because a rule admits the lead whatever its severity.
@@ -118,6 +122,7 @@ class Rating:
     critical_type: str | None = None
     goes_on: bool = False
     cause: str | None = None
+    reported: str | None = None
 
     @classmethod
     def from_score(cls, score: PreVettingScore) -> Rating:
@@ -131,6 +136,7 @@ class Rating:
     def __post_init__(self) -> None:
         object.__setattr__(self, "floor", severity_level(self.floor))
         object.__setattr__(self, "ceiling", severity_level(self.ceiling))
+        object.__setattr__(self, "reported", severity_level(self.reported))
         object.__setattr__(self, "lines", tuple(self.lines))
         if self.basis not in BASES:
             raise ValueError(f"unknown basis of a rating: {self.basis!r}")
@@ -151,7 +157,8 @@ class Rating:
         return " to ".join(ends) or "not rated"
 
     def reaches(self, vetting: VettingSettings) -> bool:
-        """Whether the issue is vetted: its range reaches the setting, it has none, or its weakness type keeps it."""
+        """Whether severity lets the issue go on: its range reaches the setting, its weakness type keeps it, or it has no
+        range. A lead without one waits all the same (``unscored_lead``)."""
         return self.goes_on or vetting.admits(self.floor, self.ceiling)
 
     def kept_for_type(self, vetting: VettingSettings) -> bool:
@@ -161,7 +168,7 @@ class Rating:
     def view(self) -> dict[str, Any]:
         return {"floor": self.floor, "ceiling": self.ceiling, "model": self.model, "reason": self.reason,
                 "lines": list(self.lines), "basis": self.basis, "critical_type": self.critical_type,
-                "goes_on": self.goes_on, "cause": self.cause}
+                "goes_on": self.goes_on, "cause": self.cause, "reported": self.reported}
 
 
 NOT_RATED = Rating()
@@ -315,13 +322,19 @@ class IssueRecord:
 # The rule
 
 
+def unscored_lead(package_id: str, rating: Rating, vetting: VettingSettings) -> bool:
+    """Whether this is a tool's lead that got no valid score although a score decides which leads are vetted."""
+    return not package_id and not rating.rated and vetting.rates
+
+
 def decide(*, issue_id: str, lane: str, package_id: str, weaknesses: Iterable[str], statement: str,
            locations: Iterable[Mapping[str, Any]], rating: Rating, reachability: Reachability | None = None,
            tools: Iterable[str] = (), leads: Iterable[str] = (), vetting: VettingSettings) -> IssueRecord:
     """Whether an issue goes on. This is the only place with the rule.
 
-    Severity decides first, then the reachability step. An issue goes on, with a mark, when its severity or reachability
-    isn't known; only what the reachability step holds waits for a better answer.
+    Severity decides first, then the reachability step. A claim goes on, with a mark, when its severity isn't known; a
+    tool's lead without a package waits. An issue whose reachability isn't known goes on with a mark, unless the
+    reachability step holds it.
     """
     if lane not in LANES:
         raise ValueError(f"unknown lane: {lane!r}")
@@ -330,6 +343,8 @@ def decide(*, issue_id: str, lane: str, package_id: str, weaknesses: Iterable[st
     marks = [] if rating.rated else [SEVERITY_NOT_RATED]
     if not rating.reaches(vetting):
         outcome = Outcome.BELOW_SEVERITY
+    elif unscored_lead(package_id, rating, vetting):
+        outcome = Outcome.NOT_SCORED
     else:
         state = reachability.state if reachability else "unknown"
         outcome = Outcome.PASSED if REACHABILITY_STATES[state] == "goes_on" else Outcome(state)
@@ -417,6 +432,7 @@ class _Counts:
         self.severity: Counter[str] = Counter()
         self.from_cvss = 0
         self.usually_critical: Counter[str] = Counter()
+        self.not_scored: Counter[str] = Counter()
         self.reached: Counter[str] = Counter()
         self.basis: Counter[str] = Counter()
         self.reasons: Counter[str] = Counter()
@@ -432,6 +448,9 @@ class _Counts:
             if record.rating.critical_type:
                 self.usually_critical[record.rating.critical_type] += 1
             return
+        if record.outcome is Outcome.NOT_SCORED:
+            self.not_scored[record.rating.reported or "not_rated"] += 1
+            return
         reached = record.reachability or Reachability.from_decision(None)
         self.reached[reached.state] += 1
         if reached.basis:
@@ -446,6 +465,11 @@ class _Counts:
     def view(self, unused: Collection[str]) -> dict[str, Any]:
         """``unused`` outcomes can't come up in this review and aren't named."""
         total, below = sum(self.outcomes.values()), self.outcomes[Outcome.BELOW_SEVERITY]
+        rated = total - below - self.outcomes[Outcome.NOT_SCORED]
+        # Held for a missing score, by the severity that the tool reported.
+        not_scored = {} if Outcome.NOT_SCORED.value in unused else {
+            Outcome.NOT_SCORED.value: self.outcomes[Outcome.NOT_SCORED],
+            "not_scored_by_reported": {level: self.not_scored[level] for level in (*SEVERITY_LEVELS, "not_rated")}}
         held = {name: {level: counts[level] for level in (*SEVERITY_LEVELS, "not_rated")}
                 for name, counts in self.held.items() if name not in unused}
         return {
@@ -453,13 +477,13 @@ class _Counts:
             "marks": {mark: self.marks[mark]
                       for mark in (SEVERITY_NOT_RATED, KEPT_FOR_TYPE, REACHABLE_BY_MODEL, REACHABILITY_UNKNOWN)},
             "steps": {
-                "severity": {"in": total, "passed": total - below, Outcome.BELOW_SEVERITY.value: below,
+                "severity": {"in": total, "passed": rated, Outcome.BELOW_SEVERITY.value: below, **not_scored,
                              "by_severity": {level: self.severity[level]
                                              for level in (*SEVERITY_LEVELS, "not_rated")},
                              "from_cvss": self.from_cvss,
                              # Set aside by a model's rating although their weakness type is usually critical.
                              "usually_critical": dict(sorted(self.usually_critical.items()))},
-                "reachability": {"in": total - below,
+                "reachability": {"in": rated,
                                  **{state: self.reached[state] for state in REACHABILITY_STATES if state not in unused},
                                  "basis": dict(sorted(self.basis.items())),
                                  "unknown_because": dict(sorted(self.reasons.items())),
