@@ -232,7 +232,7 @@ An issue gets there in two steps:
    also goes on if its weakness type is usually critical. All others stay in the report as "not vetted".
 2. **Reachability.** An issue that untrusted input can reach goes on. So does one for which this can't be decided,
    unless the analysis can name the fact that it lacks. All others stay in the report as "no route found, not ruled
-   out", "a fact is missing" or "no input path found (model-judged)" (a model ruled out every way in).
+   out", with the missing fact if there is one, or as "no input path found (model-judged)" (a model ruled out every way in).
 
 | Setting under `[vetting]` | Default | Meaning |
 | --- | --- | --- |

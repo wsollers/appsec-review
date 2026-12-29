@@ -327,9 +327,9 @@ stage_stall_seconds = 7200       # a review stage ends when none of its work has
 # With reachable_only, an issue also stays there when no untrusted input leads to its code. Where that is unknown, the
 # issue goes on (docs/architecture/filtered-issue-stream.md).
 # not_reachable_is_proof = false: the reachability analysis isn't confirmed yet. Where it finds no route, or lacks a named
-# fact that every route needs, the issue is held: it stays in the report with its score as "no route found, not ruled out"
-# or "a fact is missing", it isn't vetted, and no model is asked about the missing fact. With true, no route means "not
-# reachable", and a model judges what a missing fact leaves open.
+# fact that every route needs, the issue is held: it stays in the report with its score as "no route found, not ruled out",
+# it isn't vetted, and no model is asked about the missing fact. With true, no route means "not reachable", and a model
+# judges what a missing fact leaves open.
 [vetting]
 severities = ["critical", "high"]
 reachable_only = true

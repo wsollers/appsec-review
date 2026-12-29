@@ -986,9 +986,9 @@ Two answers of one model can share a mistake, and a citation shows which line an
 item gets no question, and a no about its function, also a stored one, never sets it aside: it goes on as `unknown` with
 the check's reason. A proved path or a yes still makes it `reachable` or `model_judged`.
 
-The second check, the one of the line, also covers items that the core calls `not_reachable`, even with `enabled = false`:
-these become `unknown` as well, and the row's `answer` keeps the core's result. The type of weakness changes nothing about
-them, because code that nothing calls does no harm of any type.
+The second check, the one of the line, also covers items that the core calls `not_reachable` and those that lack a named
+fact, even with `enabled = false`: these go on as `unknown` as well, and the row's `answer` keeps the core's result. The type
+of weakness changes nothing about either of them, because nothing shows that their code runs.
 
 **The type of weakness.** `review/without_input.py` has one table of CWE types that do harm without any input. An item's
 `weaknesses` are looked up there; one match is enough.

@@ -748,7 +748,7 @@ Lane B (hunt): ranked review units ─► hunt packages ─► configured panel 
   the vetting setting sets the lead aside (`first_check_rated_below_vetting`), also when these rules admit it for its
   severity. The leads that would still get a package then pass the
   [reachability step](filtered-issue-stream.md) (`review/lead_gate.py`): one to which no route was found is held as
-  `first_check_no_route_found`, one for which a named fact is missing as `first_check_missing_fact`, and one for which a
+  `first_check_no_route_found`, one whose routes all lack a named fact as `first_check_missing_fact`, and one for which a
   model closed every way in is set aside as `first_check_no_input_path`.
   Of the leads left out by the admission rules, one that looks real is
   admitted with the reason `first_check_looks_real`, one that is right without a visible effect with

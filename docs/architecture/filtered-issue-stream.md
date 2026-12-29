@@ -19,7 +19,7 @@ flowchart LR
   score -->|"reaches the setting, not rated, or kept for its type"| reach["Reachability"]
   score -->|"below the setting"| aside["Set aside, listed in the reports"]
   reach -->|"reachable, or not known"| vet["Refutation, verification, judgment"]
-  reach -->|"no route found, or a fact is missing"| held["Held, listed in the reports"]
+  reach -->|"no route found, not ruled out"| held["Held, listed in the reports"]
   reach -->|"a model closed every way in"| aside
   vet --> final["Severity after vetting"]
   final -->|"reaches the setting"| stream["Filtered issue stream"]
@@ -44,7 +44,7 @@ reachability isn't known, unless the reachability step can name why it doesn't k
 | A model confirmed the steps that the code alone doesn't show | Yes | "reachable by model judgement" |
 | Reachability is neither shown nor ruled out | Yes | "reachability unknown" |
 | The analysis found no route from untrusted input to the issue | No, it is held | "no route found, not ruled out" |
-| Reachability isn't known, and a named fact is missing on every path to the issue | No, it is held | "a fact is missing: class of the object", for example |
+| Reachability isn't known, and a named fact is missing on every path to the issue | No, it is held | "no route found, not ruled out (missing fact: class of the object)", for example |
 | A model closed every way in, each with cited source lines and twice independently | No | "no input path found (model-judged)" |
 
 The setting is `[vetting] severities`, by default critical and high.
@@ -124,6 +124,9 @@ A held issue is scored and listed, isn't vetted, and reaches no later stage. The
 each reason, how many of them are critical or high, and how often each fact is missing. So the reports show what a better
 analysis could still bring into vetting.
 
+The type of weakness makes no difference to a held issue: nothing shows that its code runs. Hard-coded secrets are the
+exception, because they skip the reachability step and always go on.
+
 An issue is only held as `missing_fact` if the program store itself is complete enough to say so. These issues go on as
 `unknown`, as they do with `true`:
 
@@ -131,7 +134,6 @@ An issue is only held as `missing_fact` if the program store itself is complete 
 - a path to the function exists that lacks no named fact;
 - the function's code is in no analysed build, for example code that is only in a header or a file that wasn't built;
 - no function was found for the issue, or a second parser puts the line in another function;
-- the weakness does harm without any input, for example a secret in the code;
 - another build could reach the place, and its gaps don't name a fact;
 - a C++ database has no program store.
 

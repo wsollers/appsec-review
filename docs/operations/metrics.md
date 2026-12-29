@@ -187,7 +187,7 @@ reachability step let through, set aside and held. It has the numbers of the rev
   critical. It differs from the first check's `critical_types_set_aside`. That one also has leads that were set aside
   for other reasons, and it counts a lead with two such CWEs under both.
 - `steps.reachability`: issues per state, and why it stayed `unknown`. `held` counts the issues that weren't vetted and
-  aren't ruled out, for each of the two reasons (`no_route_found`, `missing_fact`) by severity. `missing_facts` counts the
+  aren't ruled out, by severity: `no_route_found` and, if every route lacks a named fact, `missing_fact`. `missing_facts` counts the
   facts by name.
 - `lead_scoring`: all leads that were scored without a lead package.
 - `proposals`: rows before issues found several times were joined, and how many of those were set aside although the

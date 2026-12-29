@@ -462,19 +462,31 @@ def test_an_item_that_lacks_a_named_fact_is_held_with_the_fact_and_no_question_i
     gaps = [Gap("callers_not_recorded", function="hidden", path="macro.cpp", line=40,
                 detail="the database also has a declaration of hidden")]
     store = build(tmp_path / "a.sqlite", [*HIDDEN, ("main", "parse0", "direct_call")], gaps=gaps)
-    # No input is needed to exploit the second one, so what leads to it doesn't matter. "parse0" has a complete path.
+    # The type of weakness doesn't matter: nothing shows that the code of "cert" runs. "parse0" has a complete path.
     items = [*LATE, {"item": "cert", "function": "late0", "weaknesses": ["CWE-295"]}, "parse0", "absent"]
     model = Model(lambda *_: "no", line=40)
     decisions, summary = judge(store, model, *items, not_reachable_is_proof=False)
-    assert states(decisions) == {**dict.fromkeys(LATE, ("held", "missing_fact", None)), "cert": KEPT, "parse0": KEPT, "absent": KEPT}
+    held = ("held", "missing_fact", None)
+    assert states(decisions) == {**dict.fromkeys([*LATE, "cert"], held), "parse0": KEPT, "absent": KEPT}
     assert decisions["late0"]["reasons"] == ["declaration_not_joined"] and decisions["late0"]["judgments"] == []
-    assert summary["missing_facts"] == {"declaration_not_joined": 3} and summary["states"]["missing_fact"] == 3
+    assert summary["missing_facts"] == {"declaration_not_joined": 4} and summary["states"]["missing_fact"] == 4
+    assert summary["kept_in_by_reason"].keys() == {"function_not_in_program"}
     assert {name for _, name in model.asked} == {"reader", "parse0"}       # nothing about the held ones
 
     model = Model(lambda *_: "no", line=40)
     decisions, summary = judge(store, model, *items)
     assert {item: decisions[item]["state"] for item in LATE} == dict.fromkeys(LATE, "set_aside_by_model")
-    assert ("gap", "hidden") in model.asked and summary["missing_facts"] == {}
+    assert states(decisions)["cert"] == KEPT and ("gap", "hidden") in model.asked and summary["missing_facts"] == {}
+
+
+def test_an_item_that_lacks_a_named_fact_goes_on_if_its_line_is_not_confirmed(tmp_path):
+    gaps = [Gap("callers_not_recorded", function="hidden", detail="the database also has a declaration of hidden")]
+    store = build(tmp_path / "a.sqlite", HIDDEN, gaps=gaps)
+    item = {"item": "late", "path": "late0.cpp", "line": 4, "weaknesses": ["CWE-295"]}
+    sources = Sources(files={"late0.cpp": ParsedFile({*WHOLE.nodes, node("lambda_expression", 3, 6)})})
+    decisions, summary = judge(store, Model(lambda *_: "no"), item, sources=sources, not_reachable_is_proof=False)
+    assert states(decisions) == {"late": KEPT} and summary["states"]["missing_fact"] == 0
+    assert set(decisions["late"]["reasons"]) >= {"line_check_other_function", WRONG_ANYWAY}
 
 
 def test_an_item_with_a_way_that_lacks_no_fact_in_one_of_two_builds_goes_on(tmp_path):

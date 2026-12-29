@@ -47,8 +47,8 @@ MEASURES = (
     (Outcome.NO_INPUT_PATH.value, "No input path found (model-judged)"),
     (Outcome.NO_ROUTE_FOUND.value, "Held: no route found, not ruled out"),
     (f"{Outcome.NO_ROUTE_FOUND}_severe", "– no route found, critical or high"),
-    (Outcome.MISSING_FACT.value, "Held: a fact is missing"),
-    (f"{Outcome.MISSING_FACT}_severe", "– a fact is missing, critical or high"),
+    (Outcome.MISSING_FACT.value, "Held: no route found, not ruled out (missing fact)"),
+    (f"{Outcome.MISSING_FACT}_severe", "– missing fact, critical or high"),
     (Outcome.PASSED.value, "Went on to vetting"),
     (SEVERITY_NOT_RATED, "– severity not rated"),
     (KEPT_FOR_TYPE, "– rated below the setting, kept for its weakness type"),
@@ -74,9 +74,9 @@ GROUPS: Mapping[str, tuple[str, str]] = {
         "Held: no route found, not ruled out",
         "The analysis found no route from untrusted input to them. It isn't confirmed yet, so input may still get there."),
     Outcome.MISSING_FACT.value: (
-        "Held: a fact is missing",
-        "Every route from untrusted input to them that was found has a step that the program data doesn't settle. Each "
-        "issue names what is missing. Input may get there."),
+        "Held: no route found, not ruled out (missing fact)",
+        "The analysis found no complete route to them, because the program data lacks a fact that every route needs. Each "
+        "issue names what is missing. Input may still get there."),
     SEVERITY_NOT_RATED: (
         "Vetted with severity not rated", "They have no valid score, so they went on."),
     KEPT_FOR_TYPE: (

@@ -1,8 +1,8 @@
 """Weakness types that no answer about untrusted input can set aside.
 
 "Can untrusted input get here?" is the wrong question for a certificate that isn't checked: the code does harm with any
-input, or with none. So the reachability steps ask no model about these types. What the program's calls prove still counts:
-if nothing calls the function, the issue is set aside whatever its type is.
+input, or with none. So the reachability steps ask no model about these types. What the program's calls say still counts: if
+nothing calls the function, or every path to it lacks a named fact, the issue isn't vetted, whatever its type is.
 
 The second group is another matter. Whether a missing permission check does harm depends on who can make the code run, also
 without sending any data. No step asks that yet, so these go on too, with a reason of their own that keeps them countable.

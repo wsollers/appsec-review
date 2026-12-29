@@ -43,9 +43,9 @@ def test_each_step_is_counted_for_the_leads_the_hunt_and_the_club(tmp_path: Path
         "held: no route found, not ruled out": (1, 0, 1, 0, 1),
         "– no route found, critical": (0, 0, 0, 0, 0),
         "– no route found, high": (1, 0, 1, 0, 1),
-        "held: a fact is missing": (1, 0, 1, 0, 1),
-        "– a fact is missing, critical": (0, 0, 0, 0, 0),
-        "– a fact is missing, high": (1, 0, 1, 0, 1),
+        "held: no route found, not ruled out (missing fact)": (1, 0, 1, 0, 1),
+        "– missing fact, critical": (0, 0, 0, 0, 0),
+        "– missing fact, high": (1, 0, 1, 0, 1),
         "Went on to vetting": (5, 0, 5, 3, 7),
         "rated below the setting, kept for its weakness type": (0, 0, 0, 0, 0)}
 

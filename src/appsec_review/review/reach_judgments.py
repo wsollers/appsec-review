@@ -12,7 +12,8 @@ about which the export really knows too little, one that is in no build, one who
 
 Unless ``not_reachable_is_proof`` is set, two kinds of items neither go on nor are ruled out. One to which nothing leads is
 ``no_route_found``. One whose functions all lack a named fact (``reachability.unknowns``) is ``missing_fact``, its reasons
-are the facts, and no question is asked for it. Both have the decision ``held``.
+are the facts, and no question is asked for it. Both have the decision ``held``, whatever the type of weakness is. Only a line
+that isn't confirmed lets such an item go on.
 
 A yes keeps an item in scope with the basis ``model_judged``. A no counts only when the evidence was shown whole, a second
 request that doesn't mention the first answer says no as well, and both cite lines that were shown. Everything else, also
@@ -501,8 +502,8 @@ class _Step:
                 *(reason for functions, reasons in found if not functions and not not_here(reasons) for reason in reasons)})
         checked = ("unknown", "not_reachable") if asks else ("not_reachable",)
         named = [self._named_facts(number, facts) if facts is not None else () for number in range(len(self.results))]
-        self.own = [self._own_reasons(number) if result in checked or named[number] else set()
-                    for number, result in enumerate(self.results)]
+        self.own = [self._own_reasons(number, bool(names)) if result in checked or names else set()
+                    for number, (result, names) in enumerate(zip(self.results, named, strict=True))]
         self.facts = [names if not own else () for names, own in zip(named, self.own, strict=True)]
 
     def _named_facts(self, number: int, facts: MissingFacts) -> tuple[str, ...]:
@@ -686,9 +687,10 @@ class _Step:
         no answer would be about the item."""
         return self.nowhere[number] or bool(self.own[number] or self._incomplete(number))
 
-    def _own_reasons(self, number: int) -> set[str]:
+    def _own_reasons(self, number: int, lacks_facts: bool) -> set[str]:
         """Why a no about the item's functions says nothing about the item. Found before any question, so no stored answer
-        gets past it. The type of weakness only answers a model: what nothing calls does no harm of any type."""
+        gets past it. The type of weakness only answers a model: code that nothing is known to run does no known harm of
+        any type."""
         item, found = self.items[number], set()
         functions: dict[int, list[int]] = defaultdict(list)
         for at, function in self.places[number]:
@@ -702,7 +704,8 @@ class _Step:
                 [Function(row["name"], row["start_line"], row["end_line"]) for row in rows],
                 lambda first, last, program=program, numbers=numbers: any(
                     first <= line <= last for function in numbers for line in program.call_lines(function))))
-        if functions and self.results[number] == "unknown":
+        found.discard(None)
+        if functions and self.results[number] == "unknown" and (found or not lacks_facts):
             found.add(reason_without_input(item.get("weaknesses") or ()))
         return found - {None}
 

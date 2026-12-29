@@ -250,12 +250,12 @@ def test_a_review_names_only_the_outcomes_that_its_setting_allows(tmp_path, proo
     # The setting's own name is no statement about an issue.
     text = "".join(files).replace("not_reachable_is_proof", "")
     assert [word in text for word in ("not reachable", "not_reachable")] == [proof, proof]
-    assert [word in text for word in ("not ruled out", "no_route_found", "missing_fact", "fact is missing")] == [not proof] * 4
+    assert [word in text for word in ("not ruled out", "no_route_found", "missing_fact", "missing fact")] == [not proof] * 4
 
 
 def test_the_label_of_a_held_issue_names_the_missing_facts() -> None:
     assert [gate_record("a", reachability=reached).label for reached in (NO_ROUTE_FOUND, MISSING_FACT)] == [
-        "no route found, not ruled out", "a fact is missing: class of the object"]
+        "no route found, not ruled out", "no route found, not ruled out (missing fact: class of the object)"]
 
 
 def test_usually_critical_types_are_counted_whether_they_were_kept_or_set_aside(tmp_path) -> None:

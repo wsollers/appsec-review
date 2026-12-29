@@ -59,7 +59,7 @@ def test_every_way_through_is_counted_per_source_and_each_issue_once_in_total(tm
         "Not vetted: severity below the setting": (2, 0, 2, 0, 2),
         "No input path found (model-judged)": (1, 0, 1, 0, 1),
         "Held: no route found, not ruled out": (1, 0, 1, 0, 1), "no route found, critical or high": (1, 0, 1, 0, 1),
-        "Held: a fact is missing": (1, 0, 1, 0, 1), "a fact is missing, critical or high": (1, 0, 1, 0, 1),
+        "Held: no route found, not ruled out (missing fact)": (1, 0, 1, 0, 1), "missing fact, critical or high": (1, 0, 1, 0, 1),
         "Went on to vetting": (5, 0, 5, 3, 7),
         "severity not rated": (1, 0, 1, 0, 1),
         "reachable by model judgement": (1, 0, 1, 0, 1),
@@ -69,7 +69,7 @@ def test_every_way_through_is_counted_per_source_and_each_issue_once_in_total(tm
         "Handed to the later stages": (4, 0, 4, 2, 5)}
     assert issues["summary"] == (
         "12 potential issues: 7 went on to vetting, 2 not vetted, 1 no input path found (model-judged), "
-        "1 no route found, not ruled out, 1 a fact is missing")
+        "1 no route found, not ruled out, 1 no route found, not ruled out (missing fact)")
     assert {group["group"]: [row["issue_id"] for row in group["rows"]] for group in issues["groups"]} == {
         "below_severity": sorted([claim_id("rated_low"), lead_id("only_a_lead")]),
         "set_aside_by_model": [claim_id("no_path_by_model")],
@@ -133,13 +133,13 @@ def test_a_held_issue_is_listed_with_its_reason_and_never_called_unreachable(tmp
     report = attached(review.publish())
     issues = report["review_scope"]["issues"]
     text = "\n".join(issue_markdown(report, str))
-    assert "### Held: no route found, not ruled out (1)" in text and "### Held: a fact is missing (1)" in text
+    assert "### Held: no route found, not ruled out (1)" in text and "### Held: no route found, not ruled out (missing fact) (1)" in text
     row = next(line for line in text.splitlines() if claim_id("no_route") in line)
     assert "high to critical; rated by a model" in row
     row = next(line for line in text.splitlines() if claim_id("fact_missing") in line)
     assert "class of the object" in row
-    assert ("No route found, not ruled out: 1, of them 1 critical and 0 high. A fact is missing: 1, of them 0 critical and "
-            "1 high.") in text
+    assert ("No route found, not ruled out: 1, of them 1 critical and 0 high. No route found, not ruled out (missing fact): 1, "
+            "of them 0 critical and 1 high.") in text
     said = (text + json.dumps(issues) + summary_line(report) + str(issue_box(report)) + str(short_box(report))).lower()
     for word in ("not reachable", "not_reachable", "unreachable", "excluded", "dismissed", "refuted", "false positive"):
         assert word not in said

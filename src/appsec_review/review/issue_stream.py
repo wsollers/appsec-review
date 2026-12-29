@@ -76,7 +76,7 @@ LABELS: Mapping[Outcome, str] = {
     Outcome.NOT_REACHABLE: "not reachable",
     Outcome.NO_INPUT_PATH: "no input path found (model-judged)",
     Outcome.NO_ROUTE_FOUND: "no route found, not ruled out",
-    Outcome.MISSING_FACT: "a fact is missing",
+    Outcome.MISSING_FACT: "no route found, not ruled out (missing fact)",
 }
 #: What the reachability step only holds. It says nothing against the issue.
 HELD = (Outcome.NO_ROUTE_FOUND, Outcome.MISSING_FACT)
@@ -264,7 +264,8 @@ class IssueRecord:
     def label(self) -> str:
         label = LABELS.get(self.outcome, "")
         if self.outcome is Outcome.MISSING_FACT and self.reachability:
-            label += ": " + ", ".join(name.replace("_", " ") for name in self.reachability.reasons)
+            facts = ", ".join(name.replace("_", " ") for name in self.reachability.reasons)
+            label = f"{LABELS[Outcome.NO_ROUTE_FOUND]} (missing fact: {facts})"
         return label
 
     @property
