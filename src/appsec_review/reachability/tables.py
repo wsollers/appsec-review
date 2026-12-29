@@ -49,6 +49,9 @@ QUERIES = {"functions": ("functions",), "calls": ("calls",), "roots": ("roots",)
 REQUIRED = ("functions", "calls", "roots", "gaps")
 # Unfinished, one of these can hide a caller, so nothing can be ruled out.
 COMPLETE = (*REQUIRED, "shapes")
+# These find something in every program that is this large, counted in its own functions with a body.
+LARGE = 1000
+FOUND_IN_LARGE = ("pointer_calls", "input_parameters", "input_returned")
 # What a missing or partial optional query means for the answers.
 WARNINGS = {
     "pointer_calls": "a call through a pointer may reach every function whose address is taken",
@@ -95,7 +98,8 @@ class _Tables:
 
     def __init__(self, results: Path, output: Path, progress: Progress | None) -> None:
         self.results, self.output, self.progress = results, output, progress
-        self.written: Counter[str] = Counter()
+        self.written: Counter[str] = Counter(dict.fromkeys(QUERIES, 0))
+        self.with_body = 0                          # functions of the program itself, not of a library
         self.left_out: Counter[str] = Counter()
         self.reading = ""                           # the result table that is being read
         self.same: dict[str, str] = {}              # key of a declaration, and of the same function with its body
@@ -256,6 +260,7 @@ def build_export(results: Path | str, output: Path | str, *, database_sha256: st
             "warnings": [f"{query} is {'partial' if records[query]['present'] else 'missing'}: {text}"
                          for query, text in WARNINGS.items() if not records[query]["finished"]]
             + [_EMPTY.format(name) for name in empty]
+            + [f"{name}.{name} is empty although {_large(tables)}: {WARNINGS[name]}" for name in _empty_in_large(tables, records)]
             + ([] if joined else [_NOT_JOINED])
             + ([] if _names_faulty_classes(tables) else [_CLASSES_NOT_CHECKED])
             + ([_LOST_CODE_NOT_CHECKED.format(", ".join(tables.unchecked))] if tables.unchecked else [])
@@ -280,6 +285,15 @@ def _empty_results(tables: _Tables) -> list[str]:
             if next(tables.rows(query, name), None) is None]
 
 
+def _empty_in_large(tables: _Tables, records: Mapping[str, dict[str, Any]]) -> list[str]:
+    return [query for query in FOUND_IN_LARGE
+            if tables.with_body >= LARGE and records[query]["finished"] and not tables.written[query]]
+
+
+def _large(tables: _Tables) -> str:
+    return f"the query finished and the program has {tables.with_body} functions with a body"
+
+
 def _unusable(tables: _Tables, records: Mapping[str, dict[str, Any]], empty: Iterable[str]) -> dict[str, str]:
     """The queries whose result is missing, partial or impossibly empty, and why. A missing row looks like a fact that isn't
     there, so nobody may hold a finding back because of this export."""
@@ -290,6 +304,8 @@ def _unusable(tables: _Tables, records: Mapping[str, dict[str, Any]], empty: Ite
         empty = [*empty, "shapes.shapes"]
     for name in empty:
         found.setdefault(name.partition(".")[0], f"its table {name} is empty although the query finished")
+    for query in _empty_in_large(tables, records):
+        found[query] = f"its table {query}.{query} is empty although {_large(tables)}"
     return found
 
 
@@ -470,6 +486,7 @@ def _exports(tables: _Tables, root: Path, reviewed: Iterable[str], has_shapes: b
 def _functions(tables: _Tables, has_shapes: bool) -> None:
     shared: dict[tuple[int, bool, str], tuple[int, bool, str]] = {}
     for row in tables.functions("shapes") if has_shapes else ():
+        tables.written["shapes"] += 1               # They are written to the table of the functions.
         shape = (int(row["parameters"]), row["variadic"] == "true", row["linkage"])
         if (digest := tables.digest(row["function_key"])) in tables.shapes:
             tables.shapes[digest] = shared.setdefault(shape, shape)
@@ -483,6 +500,7 @@ def _functions(tables: _Tables, has_shapes: bool) -> None:
             signature = row["signature"]
             parameters, variadic, linkage = tables.shapes[_digest(row["function_key"])]
             if has_body:
+                tables.with_body += row["in_source"] == "true"
                 short = _short(row)
                 tables.names.setdefault(short.removeprefix("~"), set()).add(short)
                 if short in tables.watched:
@@ -560,6 +578,8 @@ def _calls(tables: _Tables, pointers: bool, has_shapes: bool) -> None:
                 callee = tables.key(row["callee_key"]) if row["callee_key"] else ""
                 if caller is None or callee is None:
                     continue
+                if query == "pointer_calls":
+                    tables.written[query] += 1      # They are written to the table of the calls.
                 if (special := tables.trivial.get(caller)) is not None:
                     if callee in tables.trivial:
                         special.add(callee)

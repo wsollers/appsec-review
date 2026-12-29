@@ -50,7 +50,8 @@ def test_the_store_is_taken_over_and_the_job_uses_it(elsewhere, capsys):
     assert "it is the store that this run already names" in capsys.readouterr().out
     assert len(published_stores(run.root, run.metadata).paths) == 1
     run.containers.runs.clear()
-    assert run.go()["databases"][0]["reused"] is True and run.containers.runs == []
+    (document,) = run.go()["databases"]
+    assert document["reused"] is True and document["rows"]["functions"] == 4 and run.containers.runs == []
     assert any("no compile list" in gap for gap in run.gaps()), "its warnings came with it"
 
 
@@ -110,7 +111,8 @@ def test_a_run_whose_job_has_finished_with_another_store_is_told_to_run_the_job_
     assert "has already finished without this store" in capsys.readouterr().out
     assert published_stores(run.root, run.metadata).identity() == before, "what the run accepted has not changed"
     run.containers.runs.clear()
-    assert run.go()["databases"][0]["reused"] is True and run.containers.runs == []
+    (document,) = run.go()["databases"]
+    assert document["reused"] is True and document["rows"]["functions"] == 4 and run.containers.runs == []
     assert published_stores(run.root, run.metadata).identity() == published_stores(source.root, source.metadata).identity()
     unseal_tree(tmp_path)
 

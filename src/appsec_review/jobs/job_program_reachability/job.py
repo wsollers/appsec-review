@@ -177,7 +177,7 @@ def _build_store(unit: UnitContext, settings: Settings, database: Database, iden
 
 
 def _document(identity: str, scope_id: str, manifest: Mapping[str, Any], *, reused: bool, evidence: BinaryEvidence,
-              outcomes: Mapping[str, Outcome], rows: Mapping[str, Any]) -> dict[str, Any]:
+              outcomes: Mapping[str, Outcome]) -> dict[str, Any]:
     made_from = manifest["producer"]
     missing = made_from["missing"]
     gaps = [f"the query {name} has an empty result" if outcomes[name].folder else
@@ -187,8 +187,9 @@ def _document(identity: str, scope_id: str, manifest: Mapping[str, Any], *, reus
     if not evidence.files:
         gaps.append("no binary evidence: what the linked binaries say about calls isn't used")
     return {"schema": SCHEMA, "database_identity": identity, "scope_id": scope_id, "reused": reused,
-            "stores": manifest["stores"], "producer": {key: value for key, value in made_from.items() if key != "warnings"},
-            "evidence_files": len(evidence.files), "rows": dict(rows),
+            "stores": manifest["stores"],
+            "producer": {key: value for key, value in made_from.items() if key not in ("warnings", "rows")},
+            "evidence_files": len(evidence.files), "rows": made_from.get("rows"),
             "queries": [{"query": name, "finished": name not in missing, "reused": outcome.reused,
                          "seconds": outcome.seconds, "attempts": outcome.attempts, "parts": outcome.parts, "reason": outcome.reason}
                         for name, outcome in outcomes.items()],
@@ -205,7 +206,7 @@ def _database(unit: UnitContext, settings: Settings, pack: Pack, identity: str, 
     try:
         manifest, _paths = matching_stores(job.metadata_root / STORES / identity, identity, made_from)
         job.events.write("PROGRAM_STORE_REUSED", unit_id=unit.unit_id, scope_id=scope_id, database_identity=identity)
-        return _document(identity, scope_id, manifest, reused=True, evidence=evidence, outcomes={}, rows={})
+        return _document(identity, scope_id, manifest, reused=True, evidence=evidence, outcomes={})
     except (OSError, ValueError, KeyError, TypeError, sqlite3.Error) as exc:
         job.events.write("PROGRAM_STORE_NEEDED", unit_id=unit.unit_id, scope_id=scope_id, database_identity=identity,
                          reason="none is published" if isinstance(exc, FileNotFoundError) else str(exc)[:300])
@@ -232,13 +233,13 @@ def _database(unit: UnitContext, settings: Settings, pack: Pack, identity: str, 
                                          for outcome in required))
         store, built = _build_store(unit, settings, database, identity, outcomes, declared, evidence, work)
         manifest = publish_stores([store], database_identity=identity, metadata_root=job.metadata_root, producer={
-            **made_from, "missing": built["missing"],
+            **made_from, "missing": built["missing"], "rows": built["rows"],
             "warnings": [*built["warnings"], *(str(row) for row in built["declared_problems"])]})
         cache.remove_superseded(pack)
         for name in built["missing"]:
             if outcomes[name].folder:
                 cache.remove(outcomes[name].query)      # Its result can't be right, so a restart runs it again.
-        return _document(identity, scope_id, manifest, reused=False, evidence=evidence, outcomes=outcomes, rows=built["rows"])
+        return _document(identity, scope_id, manifest, reused=False, evidence=evidence, outcomes=outcomes)
     finally:
         shutil.rmtree(work, ignore_errors=True)
 

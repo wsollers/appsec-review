@@ -52,9 +52,9 @@ def import_stores(source: Path, *, run_root: Path, metadata_root: Path, reposito
         builds = [row["build"] for row in manifest["stores"]]
         if builds != [databases[identity]]:
             raise ValueError(f"the store can't be used for this run: it is of {', '.join(builds)}, not of {databases[identity]}")
-        # Its warnings go with it: they are about the same database.
-        document = publish_stores(stores, database_identity=identity, metadata_root=metadata_root,
-                                  producer={**expected, "warnings": list(manifest["producer"].get("warnings") or ())})
+        # What it says about its content goes with it.
+        document = publish_stores(stores, database_identity=identity, metadata_root=metadata_root, producer={
+            **expected, "warnings": list(manifest["producer"].get("warnings") or ()), "rows": manifest["producer"].get("rows")})
     named = named_stores(run_root)
     if named is None:
         return {**document, "next": f"{JOB} of this run takes this store when it runs"}

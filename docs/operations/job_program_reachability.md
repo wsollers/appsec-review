@@ -256,7 +256,8 @@ doesn't wait for it. If another query or a part of one has no result, the store 
 missing.
 
 **Such a store holds no finding back.** Any missing query, and any table that is empty although every program has rows in it, can make
-used code look unused. So the run gets a gap that starts with `reachability:` and names the queries and parts, and the check of the
+used code look unused. The same goes for `pointer_calls`, `input_parameters` and `input_returned` in a program with 1000 or more
+functions of its own with a body: one of that size has rows in all three. So the run gets a gap that starts with `reachability:` and names the queries and parts, and the check of the
 findings treats the store as missing. A restart of the run asks only for what is missing. Errors that the compiler met and code that
 was lost in them are not missing queries: they are gaps of the program, make functions `unknown`, and don't have this effect.
 
@@ -269,7 +270,7 @@ was lost in them are not missing queries: they are gaps of the program, make fun
 | `the query NAME has no result` | The reason is behind it. Give it more memory or time and restart the run. |
 | `the Windows container host has N MB of free memory` | Restart the run when the host is less busy, or raise `memory_wait_seconds`. |
 | `the query NAME is incomplete` | Some of its parts have no result. Restart the run to try the missing parts again. |
-| `the query NAME has an empty result` | Every program has rows in that table, so the result can't be right. A restart runs the query again. If it stays empty, look at the database. |
+| `the query NAME has an empty result` | Every program, or every program of this size, has rows in that table, so the result can't be right. A restart runs the query again. If it stays empty, look at the database and at `rows` in the summary. In a large program whose only input is what the operator declared, `input_parameters` and `input_returned` can be empty for good. Then a restart doesn't help, and only the setting that lets a review go on without reachability does. |
 | `no function is known where the program starts or gets input`, `no function is known that gets input` | The store holds no finding back, and a restart doesn't change that. For a library, or a program whose input CodeQL doesn't recognise, [declare its entry points](../architecture/reachability-core.md#functions-that-the-operator-listed). |
 | `the program store ... lacks facts, so it can't hold a finding back` | The queries behind it have one of the reasons above. |
 | `another process is making the store` | The wait was longer than `wait_timeout_seconds`. |
@@ -299,8 +300,8 @@ starts after a query did can still take the memory away from it.
    store has them with the right callers.
 3. **C. Gaps:** Compare each gap with the table above and the expected gaps of the walk. A gap that starts with `reachability:` in
    `job_inference_security_review` means that the store holds nothing back.
-4. **D. Baseline:** Record `rows` of the summary (empty if the store was reused), the time, memory and parts of each query, and the counts of reachable, unknown and
-   not reachable findings. Compare them on the next run with the same database.
+4. **D. Baseline:** Record `rows` of the summary, the time, memory and parts of each query, and the counts of reachable, unknown and not
+   reachable findings. `rows` has the size of every table, also 0, and stays the same when the store is reused. Compare them on the next run with the same database.
 
 ## Resume and invalidation
 

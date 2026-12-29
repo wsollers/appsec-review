@@ -64,9 +64,10 @@ def test_a_finished_database_gets_a_store_in_both_kinds_of_container(tmp_path, m
 
 def test_a_store_that_is_already_published_is_used_without_a_container(tmp_path, monkeypatch):
     run = Run(tmp_path, monkeypatch)
-    run.go()
+    rows = run.go()["databases"][0]["rows"]
+    assert set(rows) >= set(ORDER) and (rows["functions"], rows["pointer_calls"], rows["input_parameters"]) == (4, 0, 0)
     run.containers.runs.clear()
-    assert [row["reused"] for row in run.go()["databases"]] == [True]
+    assert [(row["reused"], row["rows"]) for row in run.go()["databases"]] == [(True, rows)]
     assert run.containers.runs == [] and len(run.events("PROGRAM_STORE_REUSED")) == 1
 
 

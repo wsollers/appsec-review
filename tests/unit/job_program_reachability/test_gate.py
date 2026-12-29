@@ -17,7 +17,7 @@ from appsec_review.review.issue_stream import merge_records
 from appsec_review.review.line_owners import Node, ParsedFile
 from appsec_review.review.reach_judgments import judge_reachability, load_reach_judgment_guidance
 from appsec_review.runtime.artifacts import unseal_tree
-from tests.reachability.test_program_export import MAIN, SOURCE, call
+from tests.reachability.test_program_export import HEADERS, MAIN, PARSE, RUN, SOURCE, call, function
 from tests.unit.job_program_reachability.support import JOB, ROOT, Run
 from tests.unit.review.test_issue_gate import HIGH, _no_call, outcomes
 from tests.unit.review.test_reach_outside_code import PROFILE
@@ -67,6 +67,18 @@ def add(run: Run, name: str, *rows: list[object]) -> None:
         csv.writer(stream, lineterminator="\n").writerows(rows)
 
 
+def large(run: Run, functions: int) -> None:
+    """A program with this many functions with a body, in which every query finds something."""
+    keys = [f"k2|src/parse.cpp:{10 * number}:6:helper{number}()" for number in range(100, 96 + functions)]    # It has 4 already.
+    add(run, "functions.functions", *map(function, keys))
+    add(run, "shapes.shapes", *([key, 0, "false", ""] for key in keys))
+    for name, row in {"pointer_calls": call(MAIN, RUN, "function_pointer"),
+                      "input_returned": [MAIN, "return", "network", "true", "src/main.cpp", 2],
+                      "input_parameters": [PARSE, 0, "network", "src/parse.cpp", 3]}.items():
+        (run.containers.folder / "results" / f"{name}.{name}.csv").write_text(HEADERS[f"{name}.{name}"] + "\n")
+        add(run, f"{name}.{name}", row)
+
+
 def retry_required(run: Run) -> bool:
     """``ResumePlanner`` runs a job again if this is set."""
     return json.loads((run.root / "jobs" / JOB / "default" / "current" / "status.json").read_text())["retry_required"]
@@ -102,6 +114,31 @@ def test_a_store_without_all_results_holds_nothing_back(tmp_path: Path, monkeypa
     query = "roots" if "roots" in case else "input_parameters" if "part" in case else case.split()[0]
     assert len(gaps) == 1 and gaps[0].startswith("reachability: ") and f" {query}: " in gaps[0], gaps
     assert any(query in limit for limit in limits), limits
+
+
+@pytest.mark.parametrize("query", ["input_parameters", "input_returned", "pointer_calls"])
+def test_a_large_program_in_which_a_query_finds_nothing_holds_nothing_back(tmp_path: Path, monkeypatch, query: str) -> None:
+    run = Run(tmp_path, monkeypatch)
+    large(run, 1000)
+    empty(run, f"{query}.{query}")
+    (document,) = run.go()["databases"]
+    found, limits, gaps = vet(run)
+    assert set(found.values()) == {"passed"}
+    assert len(gaps) == 1 and gaps[0].startswith("reachability: ") and f" {query}: " in gaps[0], gaps
+    assert "is empty although the query finished and the program has 1000 functions with a body" in gaps[0]
+    assert any(query in limit for limit in limits), limits
+    assert document["rows"][query] == 0 and retry_required(run) is True
+
+
+@pytest.mark.parametrize("functions, empty_query", [(1000, ""), (999, "input_parameters")])
+def test_a_program_that_has_every_table_or_is_small_is_held_back(tmp_path: Path, monkeypatch, functions: int, empty_query: str) -> None:
+    run = Run(tmp_path, monkeypatch)
+    large(run, functions)
+    if empty_query:
+        empty(run, f"{empty_query}.{empty_query}")
+    run.go()
+    found, _limits, gaps = vet(run)
+    assert gaps == () and found == {"called": "passed", "nobody-calls-it": "no_route_found"}
 
 
 @pytest.mark.parametrize("query", ["calls", "functions", "gaps", "roots"])
