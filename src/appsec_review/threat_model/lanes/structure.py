@@ -77,6 +77,11 @@ Decisions:
   ``codeql_scope_ids``. When no other evidence lists the program's sources it also carries the
   target files in the capture as ``unit_source_paths``. That list is per build: when a build made
   several programs each of them carries it, so it is kept apart from ``source_paths``.
+- A program that is only declared, in a build unit that was captured, says in ``capture_match`` when
+  the capture does not show it: ``absent`` (the capture has files of its language but none of its
+  own), ``other_language`` (it has no file of a language the program is written in) or
+  ``unconfirmed`` (the capture could not be read in full, or the program's own files are not all
+  known). A program of a unit without a capture has neither this nor a scope: nothing is known.
 - MSBuild names a product after its project unless the project says otherwise. A built program or
   library that lists no sources of its own therefore takes the source list of the one MSBuild
   project that makes a product of its name, when all projects of that name list the same files.
@@ -132,12 +137,15 @@ import re
 from typing import Any, Container, Iterable, Mapping, Sequence
 
 from appsec_review.interchange import GapCode, producer_gap
+from appsec_review.jobs.project_sources import could_name
 from appsec_review.retrieval.model import EntityKind, RelationKind
 from appsec_review.review.dispositions import SourceDispositions
 from appsec_review.threat_model.contract import (
+    CAPTURE_ABSENT, CAPTURE_OTHER_LANGUAGE, CAPTURE_UNCONFIRMED,
     Basis, EvidenceRecord, EvidenceRef, Fact, FactKind, InputLedgerRow, InputState, LaneResult, Limits, canonical,
     cite, cite_artifact, merge_evidence,
 )
+from appsec_review.threat_model.languages import runtime_family
 from appsec_review.threat_model.msbuild_projects import MSBUILD_SYSTEMS
 from appsec_review.threat_model.view import (
     CapturedBuild, EvidenceView, empty_gap, no_records_gap, open_input, truncated_gap, with_count,
@@ -208,9 +216,11 @@ class _Thing:
     unit_sources: set[str] = field(default_factory=set)
     foreign_sources: frozenset[str] = frozenset()  # listed only by the projects of other programs
     project_listed: bool = False  # ``sources`` is what its own project lists, not all it contains
+    list_open: bool = False  # that project, or one it refers to, may have further files
     built: bool = False
     referenced: bool = False  # a library project no built product shows: only its files are known
     sourceless: bool = False  # nothing ties it to source files, not even its build
+    capture_match: str | None = None  # why a capture of its build unit does not show it
     aliases: set[str] = field(default_factory=set)
     digests: set[tuple[str, str]] = field(default_factory=set)  # lower-case file name and SHA-256
     test_only: bool = False
@@ -582,6 +592,7 @@ class _Project:
     possible: frozenset[str] = frozenset()  # references that depend on a condition
     unused: int = 0
     unread: int = 0  # outputs whose file name depends on a build setting
+    open_names: frozenset[str] = frozenset()  # patterns for files it may have besides ``sources``
 
     def makes(self, kind: FactKind) -> frozenset[str]:
         if self.builds not in {None, kind}:
@@ -594,6 +605,7 @@ class _Project:
 class _Projects:
     by_name: dict[str, _Project] = field(default_factory=dict)
     unclear: frozenset[str] = frozenset()  # files of names whose projects list different files
+    unclear_names: frozenset[str] = frozenset()  # their patterns for further files
     unclear_products: frozenset[tuple[FactKind, str]] = frozenset()  # what the projects of those names make
 
     def reached(self, start: str) -> set[str]:
@@ -609,6 +621,12 @@ class _Projects:
     def files(self, names: Iterable[str]) -> frozenset[str]:
         return frozenset().union(*(self.by_name[name].sources for name in names))
 
+    def possible_files(self, names: Iterable[str], paths: Iterable[str]) -> frozenset[str]:
+        """Those of ``paths`` the projects list, or may have through an entry that could not be followed."""
+        names, paths = set(names), frozenset(paths)
+        return paths & self.files(names) | could_name(
+            (name for project in names for name in self.by_name[project].open_names), paths)
+
 
 _Row = tuple[_Project, "str | None", tuple[str, ...], tuple[str, ...]]  # project, its path, referenced paths
 
@@ -623,7 +641,8 @@ def _project_rows(view: EvidenceView, reader: _Reader) -> tuple[list[_Row], int]
         sources = frozenset(path for value in item.sources if (path := _relative(value)) is not None)
         rows.append((_Project(item.build_unit_id, item.name, cite_artifact(item.evidence, Basis.DECLARED, RULE_PROJECT),
                               sources, cut=not sources, products=frozenset(item.products), builds=item.builds,
-                              unused=item.unused_references, unread=item.unread_outputs),
+                              unused=item.unused_references, unread=item.unread_outputs,
+                              open_names=frozenset(item.open_names)),
                      item.path, item.references, item.conditional_references))
     if rows:
         return rows, len(described)
@@ -663,6 +682,8 @@ def _projects(rows: Sequence[_Row]) -> _Projects:
 
     found = _Projects(unclear=frozenset().union(*(
         sources for name, group in lists.items() if name not in kept for sources in group)),
+        unclear_names=frozenset().union(*(row[0].open_names for name, group in named.items() if name not in kept
+                                          for row in group)),
         unclear_products=frozenset((kind, product) for name, group in named.items() if name not in kept
                                    for row in group for kind in (FactKind.PROCESS, FactKind.LIBRARY)
                                    for product in row[0].makes(kind)))
@@ -674,6 +695,7 @@ def _projects(rows: Sequence[_Row]) -> _Projects:
         found.by_name[name] = replace(
             lead, builds=next(iter(kinds)) if len(kinds := {row[0].builds for row in group}) == 1 else None,
             products=frozenset().union(*(row[0].products for row in group)), references=always,
+            open_names=frozenset().union(*(row[0].open_names for row in group)),
             possible=frozenset().union(*linked, *(names(row[3]) for row in group)) - always - {name},
             unused=max(row[0].unused + sum(not names((path,)) for path in row[2]) for row in group))
     return found
@@ -707,10 +729,14 @@ def _project_sources(projects: _Projects, things: Mapping[_Key, _Thing],
             thing.evidence.append(project.evidence)
             withheld.count += project.withheld
     programs = {name for key, name in matched.items() if key[0] == FactKind.PROCESS.value}
-    in_programs = projects.files(programs) - projects.files(set(projects.by_name) - programs) - projects.unclear
+    in_programs = projects.files(programs) - projects.unclear
+    in_programs -= could_name(projects.unclear_names, in_programs)
+    in_programs -= projects.possible_files(set(projects.by_name) - programs, in_programs)
     for key, name in matched.items():
+        if things[key].project_listed or not things[key].sources:
+            things[key].list_open = any(projects.by_name[item].open_names for item in projects.reached(name))
         if things[key].project_listed and not projects.by_name[name].cut:
-            things[key].foreign_sources = in_programs - projects.files(projects.reached(name))
+            things[key].foreign_sources = in_programs - projects.possible_files(projects.reached(name), in_programs)
     return matched, contested
 
 
@@ -1023,7 +1049,7 @@ def _captures(view: EvidenceView) -> tuple[list[InputLedgerRow], tuple[CapturedB
     return rows, tuple(view.captured_builds()) if readable else ()
 
 
-def _captured(rows: Sequence[InputLedgerRow], builds: Iterable[CapturedBuild], things: Mapping[_Key, _Thing],
+def _captured(rows: Sequence[InputLedgerRow], builds: Sequence[CapturedBuild], things: Mapping[_Key, _Thing],
               holders: Mapping[str, frozenset[_Key]], unit_id: str) -> tuple[list[InputLedgerRow], list[Mapping[str, Any]]]:
     """Give the programs of a captured build its CodeQL scope and, when they list none, its sources."""
     by_unit: dict[str, list[tuple[_Key, _Thing]]] = {}
@@ -1056,7 +1082,31 @@ def _captured(rows: Sequence[InputLedgerRow], builds: Iterable[CapturedBuild], t
                 thing.unit_sources.update(set(build.paths) - thing.foreign_sources - owned - elsewhere)
             if build.scope_id is not None or thing.unit_sources:
                 thing.evidence.extend(cite_artifact(record, Basis.DECLARED, RULE_CAPTURED) for record in build.evidence)
+    by_build: dict[str, list[CapturedBuild]] = {}
+    for build in builds:
+        by_build.setdefault(build.build_unit_id, []).append(build)
+    for unit, captures in by_build.items():
+        for _key, thing in by_unit.get(unit, ()):
+            if thing.kind is FactKind.PROCESS and not thing.built:
+                thing.capture_match = _capture_match(thing.files, captures)
     return [with_count(row, counts[(row.producer, row.output_kind)]) for row in rows], gaps
+
+
+def _capture_match(files: set[str], captures: Sequence[CapturedBuild]) -> str | None:
+    """Why the captures of a declared program's build unit do not show it; ``None`` when they do."""
+    def folded(paths: Iterable[str]) -> set[str]:
+        return {path.replace("\\", "/").casefold() for path in paths}
+
+    own, captured = folded(files), folded(path for build in captures for path in build.paths)
+    if not own.isdisjoint(captured):
+        return None
+    if (not own or len(own) >= MAX_INDEXED_ITEMS
+            or any(build.problem is not None or not build.paths for build in captures)):
+        return CAPTURE_UNCONFIRMED
+    languages = {runtime_family(path) for path in own} - {None}
+    if not languages:
+        return CAPTURE_UNCONFIRMED
+    return CAPTURE_ABSENT if languages <= {runtime_family(path) for path in captured} else CAPTURE_OTHER_LANGUAGE
 
 
 def _component_ids(reader: _Reader) -> dict[str, list[str]]:
@@ -1083,6 +1133,8 @@ def _fact(thing: _Thing, roots: Mapping[str, str], components: Mapping[str, list
     }
     if thing.test_only:
         attributes["test_only"] = True
+    if thing.list_open and not thing.unit_sources:  # a captured build shows every file its programs can have
+        attributes["project_list_open"] = True
     if thing.symbol_sources:
         attributes["symbol_source_paths"] = tuple(sorted(thing.symbol_sources))
     if thing.aliases:
@@ -1091,6 +1143,8 @@ def _fact(thing: _Thing, roots: Mapping[str, str], components: Mapping[str, list
         attributes["sources_unknown"] = True
     if thing.codeql_scopes:
         attributes["codeql_scope_ids"] = tuple(sorted(thing.codeql_scopes))
+    if thing.capture_match is not None:
+        attributes["capture_match"] = thing.capture_match
     if thing.unit_sources:
         attributes["unit_source_paths"] = tuple(sorted(thing.unit_sources))
     return Fact(thing.kind, thing.identity, thing.name, Basis.DECLARED,

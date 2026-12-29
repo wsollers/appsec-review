@@ -63,6 +63,14 @@ def test_original_anchor_join_retains_generated_authority_and_boundary():
     assert context["interaction"] == "network_receive"
 
 
+def test_a_model_from_before_the_priority_factors_still_gives_context():
+    docs = model_documents(threat_count=2)
+    for threat in docs[1]["threats"]:
+        del threat["priority_factors"], threat["relevant_asset_count"]
+    joined, gaps = project(docs)
+    assert not gaps and len(next(iter(joined.values()))) == 1
+
+
 def test_no_similarity_join_for_unrelated_original_identity():
     docs = model_documents()
     operations, _ = graph_operations(Scope(graph=[graph_row(identity="asr:sink_site:" + "8" * 64)]), limit=8)
@@ -177,6 +185,7 @@ def test_read_budget_is_a_named_gap_not_partial_model_context(tmp_path, monkeypa
     scope, core, operations, _, _ = reader_fixture(tmp_path, monkeypatch)
     joined, gaps, identity = load_model(scope, operations, core=core, max_bytes=1, limit=8)
     assert not joined and identity is None and gaps[0].state == "truncated"
+    assert "limit 1;" in gaps[0].reason
 
 
 @pytest.mark.parametrize("fault", ["changed", "unbound", "foreign-shard", "unresolved", "wrong-kind"])
@@ -244,3 +253,11 @@ def test_reader_resolves_modern_immutable_artifact_directory(tmp_path):
     assert joined and not gaps
     assert identity["handoff"]["path"] == f"jobs/{MODEL_JOB}/default/attempt_0001/status.json" and len(identity["handoff"]["sha256"]) == 64
     assert set(identity["artifacts"]) == {"dfd.json", "threat-model.json", "evidence.json", "result.json"}
+
+    # The limit is the total of the four documents.
+    total = sum(path.stat().st_size for path in (attempt_dir / "out").rglob("*.json"))
+    assert load_model(scope, operations, core=core, max_bytes=total, limit=8)[0] == joined
+    joined, gaps, identity = load_model(scope, operations, core=core, max_bytes=total - 1, limit=8)
+    assert not joined and identity is None
+    assert [(gap.producer, gap.scope, gap.state) for gap in gaps] == [("behavior_model", "run", "truncated")]
+    assert f"{total} bytes, limit {total - 1}" in gaps[0].reason

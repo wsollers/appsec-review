@@ -990,7 +990,10 @@ lead is assigned at most once to an operation or fallback. New manifests retain 
 even below the hunt cutoff; reviewing one operation does not count as whole-file coverage.
 `packages.max_operation_records = 2000` bounds discovery. Optional generated DFD/threat-model
 context is read through the admitted input contract, bounded by
-`packages.max_behavior_artifact_bytes = 8388608`, and joined by original graph identity.
+`packages.max_behavior_artifact_bytes = 33554432`, and joined by original graph identity.
+The limit is the total size of `result.json`, `dfd.json`, `threat-model.json` and `evidence.json`.
+Above it no package gets generated-model context: the package manifest and the hunt lane's package
+result then list the gap `behavior_model:run: truncated` with the measured size and the limit.
 Its boundary/flow questions remain routing context, not predicate evidence or new tool authority.
 
 Lane B ranks review units by the sum of their known signal points (see the design section "Lane B:

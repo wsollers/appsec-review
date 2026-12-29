@@ -61,7 +61,8 @@ class BuildProject:
     ``path`` is unknown when the catalog does not say which file the project is. ``products`` are the
     names its output can have, ``builds`` is ``None`` when the file does not settle the kind.
     References are paths of other projects whose output it links. ``unread_outputs`` counts the outputs
-    of a Makefile project whose file name depends on a build setting.
+    of a Makefile project whose file name depends on a build setting. ``open_names`` are patterns for
+    files it may have besides ``sources`` (``jobs/project_sources.py``, ``FileList``).
     """
     build_unit_id: str
     name: str
@@ -74,6 +75,7 @@ class BuildProject:
     conditional_references: tuple[str, ...] = ()
     unused_references: int = 0
     unread_outputs: int = 0
+    open_names: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

@@ -2,17 +2,24 @@
 
 ``job_target_catalog`` publishes ``build-targets.json``: every build unit with its complete build
 points and, in ``descriptor_package.documents``, the text of its project files. This module reads
-that document and nothing else. It never opens a file of the target and never evaluates MSBuild.
+that document and the text of the ``.props`` and ``.targets`` files in the catalog's source index. It
+never opens a file of the target and never evaluates MSBuild.
 
 A Makefile project hands its build to another tool, so ``TargetName`` does not name its product. The file
 name in ``NMakeOutput`` does, one per configuration. A property in that name is replaced only when the
 file, or the condition the entry stands under, gives it one value. An output whose name stays open is
 counted in ``unread_outputs``.
 
+The catalog lists only the source entries it can match letter for letter. The project's text is read
+again for the others: an entry that names a known file in another case is that file, and an entry that
+cannot be followed (a macro, exclusions, shared items) is kept in ``open_names``. Entries of imported
+``.props`` and ``.targets`` files count too. If such a file is not in the index, the project can name any
+file (``*``); imports of the installed build tools bring in no sources and are left out.
+
 Only what a project file settles by itself is used. A reference with a condition is kept apart in
 ``conditional_references``. It is also counted in ``unused_references``, together with references that
 have a macro or a pattern in their path or name a project the catalog does not hold.
-References written in imported files (``.props``, ``.targets``, ``.vcxitems``) are not read.
+References to other projects written in imported files (``.props``, ``.targets``, ``.vcxitems``) are not read.
 """
 from __future__ import annotations
 
@@ -21,6 +28,7 @@ import re
 from typing import Any, Iterator, Mapping
 import xml.etree.ElementTree as ET
 
+from appsec_review.jobs.project_sources import SETTINGS_SUFFIXES, SHARED_ITEMS_SUFFIX, file_lists
 from appsec_review.threat_model.contract import EvidenceRecord, FactKind
 from appsec_review.threat_model.view import BuildProject
 
@@ -164,8 +172,13 @@ def _project_path(point: Mapping[str, Any]) -> str | None:
     return None
 
 
-def read_build_projects(document: Any, evidence: EvidenceRecord) -> tuple[BuildProject, ...]:
-    """The MSBuild projects of ``build-targets.json`` with their complete source lists."""
+def read_build_projects(document: Any, evidence: EvidenceRecord,
+                        settings: Mapping[str, str] | None = None) -> tuple[BuildProject, ...]:
+    """The MSBuild projects of ``build-targets.json`` with their complete source lists.
+
+    ``settings`` holds the text of every ``.props`` and ``.targets`` file of the target by path, empty for
+    one that could not be decoded; ``None`` when they are not known.
+    """
     targets = document.get("targets") if isinstance(document, Mapping) else None
     units = [item for item in targets if isinstance(item, Mapping) and item.get("build_system") in MSBUILD_SYSTEMS
              and isinstance(item.get("build_unit_id"), str)] if isinstance(targets, list) else []
@@ -176,13 +189,15 @@ def read_build_projects(document: Any, evidence: EvidenceRecord) -> tuple[BuildP
         documents = package.get("documents") if isinstance(package, Mapping) else None
         for item in documents if isinstance(documents, list) else ():
             if isinstance(item, Mapping) and isinstance(item.get("path"), str) and isinstance(item.get("content"), str) \
-                    and _PROJECT_FILE.search(item["path"]):
+                    and (_PROJECT_FILE.search(item["path"])
+                         or item["path"].lower().endswith((SHARED_ITEMS_SUFFIX, *SETTINGS_SUFFIXES))):
                 texts.setdefault(item["path"], item["content"])
         points = unit.get("build_points")
         for point in points if isinstance(points, list) else ():
             if isinstance(point, Mapping) and point.get("kind") == "project" and isinstance(point.get("name"), str) \
                     and point["name"].strip():
                 listed.append((unit["build_unit_id"], point["name"], _project_path(point), _texts(point.get("sources"))))
+    texts.update(settings or {})
     files: dict[str, _File] = {}
     by_path: dict[str, set[str]] = {}
     by_guid: dict[str, set[str]] = {}
@@ -199,18 +214,22 @@ def read_build_projects(document: Any, evidence: EvidenceRecord) -> tuple[BuildP
         found = {target} if target in found else found or by_guid.get(guid, set())
         return next(iter(found)) if len(found) == 1 else None
 
+    named = file_lists(texts, (path for _, _, path, _ in listed if path is not None),
+                       {source for *_, sources in listed for source in sources}, settings_complete=settings is not None)
     projects: dict[tuple[str, str, str | None], BuildProject] = {}
     for unit_id, name, path, sources in listed:
+        own = named.get(path) if path is not None else None
         file = files.get(path) if path is not None else None
         found = [(resolve(target, guid), conditional) for target, guid, conditional in file.references] if file else []
         references = {item for item, conditional in found if item is not None and not conditional}
         projects.setdefault((unit_id, name, path), BuildProject(
-            unit_id, name, path, tuple(sorted(set(sources))), evidence,
+            unit_id, name, path, tuple(sorted({*sources, *(own.files if own is not None else ())})), evidence,
             tuple(sorted({*(file.products if file is not None else ()),
                           *(() if file is not None and file.renamed else (name,))})),
             file.builds if file is not None else None,
             tuple(sorted(references)),
             tuple(sorted({item for item, _ in found if item is not None} - references)),
             sum(item is None or conditional for item, conditional in found),
-            file.unread_outputs if file is not None else 0))
+            file.unread_outputs if file is not None else 0,
+            own.open_names if own is not None else ("*",)))
     return tuple(projects[key] for key in sorted(projects, key=lambda key: (key[0], key[1], key[2] or "")))

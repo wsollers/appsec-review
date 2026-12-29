@@ -5,12 +5,15 @@ import json
 import re
 from typing import Any
 
+import pytest
+
 from appsec_review.interchange import GapCode, producer_gap
 from appsec_review.threat_model import contract
 from appsec_review.threat_model.contract import (
     Actor, Asset, AssetKind, AssetSensitivity, Assumption, AssumptionCategory, AssumptionState, Basis, Boundary,
     BoundaryKind, Element, ElementKind, EntryPoint, Flow, InputLedgerRow, InputState, Interaction, Limits, Mitigation,
-    MitigationState, NameBasis, Origin, PieceKind, Role, RoleKind, SecurityProperty, Stride, SystemPiece, Threat,
+    MitigationState, NameBasis, Origin, PieceKind, PriorityFactor, PriorityFactorKind, Role, RoleKind, SecurityProperty,
+    Stride, SystemPiece, Threat,
     ThreatPriority, ThreatState, TrustLevel, UnknownKind, cite, element_id, sorted_records, unknown,
 )
 from appsec_review.threat_model.render import (
@@ -474,6 +477,8 @@ def _enriched_model():
         asset_ids=(asset.id,),
         piece_ids=(piece_id,),
         crosswalk={"cwe_families": ["CWE-306"], "asvs": ["V4.1"]},
+        priority_factors=(PriorityFactor(PriorityFactorKind.INPUT_ORIGIN, 5, "receives input from another machine"),
+                          PriorityFactor(PriorityFactorKind.REVIEWED_BUILDS, -3, "test code")),
     )
     piece = SystemPiece(
         id=piece_id,
@@ -506,6 +511,19 @@ def _enriched_model():
     return dfd, tm_rich, result
 
 
+@pytest.mark.parametrize("why, said", [
+    (None, None), ("build_records_unsettled", "build records do not settle every place"),
+    ("project_file_list_open", "the file list of a project could not be read in full")])
+def test_an_asset_says_why_its_holders_may_be_incomplete(why: str | None, said: str | None) -> None:
+    dfd, tm, result = _enriched_model()
+    tm["assets"][0]["holders_incomplete"] = why
+    shown = render_markdown(dfd, tm, result)
+    assert ("possibly incomplete" in shown) is (said is not None)
+    if said is not None:
+        assert any(f"possibly incomplete: {said}" in cell for row in _rows(_section(shown, "Assets and security properties"))
+                   for cell in row)
+
+
 def test_upgraded_markdown_renders_roles_assumptions_assets_pieces_and_stride_catalog() -> None:
     dfd, tm, result = _enriched_model()
     md = render_markdown(dfd, tm, result)
@@ -535,18 +553,19 @@ def test_upgraded_markdown_renders_roles_assumptions_assets_pieces_and_stride_ca
 
     catalog = _rows(_section(md, "STRIDE threat catalog"))
     assert catalog[0][:8] == [
-        "Id", "STRIDE", "Priority", "Title", "Precondition", "Impact summary", "Mitigation state", "Mitigation summary"
+        "Id", "STRIDE", "Priority", "Why this priority", "Title", "Precondition", "Impact summary", "Mitigation state"
     ]
-    assert catalog[1][1:7] == [
+    assert catalog[1][1:8] == [
         "elevation_of_privilege",
         "priority_1_immediate",
+        "receives input from another machine (5), test code (-3)",
         "Unauthenticated admin action",
         "Remote network reachability",
         "Full account compromise",
         "gap_identified",
     ]
-    assert "ASVS-V4.1" in catalog[1][7] and "rbac-guard" not in catalog[1][7]  # obligation, not evidence
-    assert "CWE-306" in catalog[1][8] and "V4.1" in catalog[1][8]
+    assert "ASVS-V4.1" in catalog[1][8] and "rbac-guard" not in catalog[1][8]  # obligation, not evidence
+    assert "CWE-306" in catalog[1][9] and "V4.1" in catalog[1][9]
 
 
 def test_render_piece_markdown_piece_mermaid_and_dot_views() -> None:

@@ -142,6 +142,12 @@ def test_project_piece_documents_are_referentially_closed_and_schema_valid() -> 
     dfd, tm, ev, res = plain(docs.dfd), plain(docs.threat_model), plain(docs.evidence), plain(docs.result)
     validate_documents(dfd, tm, ev, res)
 
+    for item in tm["threats"]:
+        # The order is by relevance: a piece must not sort it by id.
+        item["asset_ids"] = sorted(item["asset_ids"], reverse=True)
+    listed = {item["id"]: (item["asset_ids"], item["relevant_asset_count"]) for item in tm["threats"]}
+    assert any(len(ids) > 1 for ids, _ in listed.values())
+
     assert len(tm["pieces"]) >= 5
     for piece in tm["pieces"]:
         pid_str = piece["id"]
@@ -149,6 +155,8 @@ def test_project_piece_documents_are_referentially_closed_and_schema_valid() -> 
         validate_document(piece_dfd)
         validate_document(piece_tm)
         assert [p["id"] for p in piece_tm["pieces"]] == [pid_str]
+        for item in piece_tm["threats"]:
+            assert (item["asset_ids"], item["relevant_asset_count"]) == listed[item["id"]]
 
         b_dfd, b_tm, b_ev, b_res = project_piece_bundle(pid_str, dfd, tm, result=res)
         assert canonical(b_dfd) == canonical(piece_dfd)

@@ -60,7 +60,7 @@ def test_generated_input_contract_is_explicit_optional_and_routing_only():
 def test_central_bounds_reach_the_real_package_settings():
     parsed = parse_inference_review_settings(settings())
     assert PackageSettings.from_review_settings(parsed).max_operation_records == 2000
-    assert PackageSettings.from_review_settings(parsed).max_behavior_artifact_bytes == 8388608
+    assert PackageSettings.from_review_settings(parsed).max_behavior_artifact_bytes == 33554432
     assert RANK_RULE == "appsec-review/review-unit-rank/5"
     assert ASSEMBLY_RULE == "appsec-review/assemble-review-packages/17"
 
@@ -83,6 +83,8 @@ def test_older_frozen_settings_get_bounded_defaults_without_mutation():
     before = deepcopy(value)
     parsed = parse_inference_review_settings(value)
     assert parsed.packages.max_operation_records == 2000 and value == before
+    assert (parsed.packages.max_behavior_artifact_bytes == PackageSettings().max_behavior_artifact_bytes
+            == 32 * 1024 * 1024), "the checked-in limit, so that no real model is dropped"
 
 
 def test_operation_view_shows_real_anchor_and_marks_scope_limit():

@@ -119,6 +119,15 @@ class ThreatPriority(StrEnum):
     PRIORITY_4_BACKGROUND = "priority_4_background"
 
 
+class PriorityFactorKind(StrEnum):
+    """What a threat's priority depends on."""
+    INPUT_ORIGIN = "input_origin"
+    ASSET = "asset"
+    INTERACTION = "interaction"
+    MITIGATION = "mitigation"
+    REVIEWED_BUILDS = "reviewed_builds"
+
+
 class PieceKind(StrEnum):
     AUTHENTICATION = "authentication"
     AUTHORIZATION = "authorization"
@@ -181,6 +190,12 @@ class AssetSensitivity(StrEnum):
     CONFIDENTIAL = "confidential"
     INTERNAL = "internal"
     UNCLASSIFIED = "unclassified"
+
+
+class HoldersIncomplete(StrEnum):
+    """Why another program may hold an asset too, besides the holders that are shown."""
+    BUILD_RECORDS_UNSETTLED = "build_records_unsettled"
+    PROJECT_FILE_LIST_OPEN = "project_file_list_open"
 
 
 class AuthProof(StrEnum):
@@ -406,6 +421,12 @@ def _evidence(values: Any, label: str) -> None:
              f"{label} requires at least one evidence reference")
 
 
+# The values of a program's ``capture_match``.
+CAPTURE_ABSENT = "absent"
+CAPTURE_OTHER_LANGUAGE = "other_language"
+CAPTURE_UNCONFIRMED = "unconfirmed"
+
+
 @dataclass(frozen=True, slots=True)
 class Fact:
     """One lane observation.
@@ -421,8 +442,11 @@ class Fact:
       its sources, ``unit_source_paths`` (tuple, every target file its whole build compiled: files it
       may contain). ``symbol_source_paths`` (tuple, part of ``source_paths``) are the files only the
       debug symbols of the built binary show it to hold. ``aliases`` (tuple of names) lists other files of the build that are the same
-      program. ``sources_unknown`` (present and ``True`` only then) says that nothing ties the thing
-      to source files, not even its build.
+      program. ``capture_match`` is present on a program that is only declared when a capture of its
+      build unit does not show it: ``absent``, ``other_language`` or ``unconfirmed``.
+      ``sources_unknown`` (present and ``True`` only then) says that nothing ties the thing
+      to source files, not even its build. ``project_list_open`` (likewise) says that only its project
+      shows its files, and that this project has entries that could not be followed: it may have more.
     - link: ``input`` and ``output`` (native identities of a library and of the process or library
       it links into); the link's own ``native_identity`` is ``{"input": ..., "output": ...}``.
       ``link_basis`` is present when neither the build nor a project declares the link:
@@ -437,6 +461,11 @@ class Fact:
     - asset hint: ``build_presence`` is a tuple of the same records, one per distinct answer for
       every place the asset was seen at, cited or not, each with its ``path``. ``uncited_paths``
       (tuple, present only then) are the files it was seen in that its evidence has no room to cite.
+      ``component_sources`` (tuple, present only then) are the files to compile that only the project
+      file of the asset's component names: a program that has one of them has code of the component.
+      ``open_paths`` (tuple, present only then) are those of the asset's files, these included, that a
+      project names while another may have them through an entry that could not be followed. The
+      project that names the file has it; that no other has it is not known.
     """
     kind: FactKind
     native_identity: Any
@@ -567,8 +596,13 @@ class Actor:
         _evidence(self.evidence, "actor")
 
 
+# Every new document has it; the first documents of this schema version do not.
+OPTIONAL_ASSET_FIELDS = frozenset({"holders_incomplete"})
+
+
 @dataclass(frozen=True, slots=True)
 class Asset:
+    """``holders_incomplete`` is ``None`` when nothing shows that further programs may hold the asset."""
     id: str
     name: str
     held_by: tuple[str, ...]
@@ -579,8 +613,12 @@ class Asset:
     cia_concerns: tuple[SecurityProperty, ...] = (
         SecurityProperty.CONFIDENTIALITY, SecurityProperty.INTEGRITY, SecurityProperty.AVAILABILITY,
     )
+    holders_incomplete: HoldersIncomplete | None = None
 
     def __post_init__(self) -> None:
+        _require(self.holders_incomplete is None
+                 or isinstance(self.holders_incomplete, HoldersIncomplete) and bool(self.held_by),
+                 "only an asset with holders can have an incomplete list of them")
         _require(isinstance(self.basis, Basis) and isinstance(self.asset_kind, AssetKind)
                  and isinstance(self.sensitivity, AssetSensitivity), "unknown asset vocabulary value")
         _require(isinstance(self.cia_concerns, tuple) and bool(self.cia_concerns)
@@ -742,8 +780,44 @@ class ControlAssessment:
         _text(self.supplier_role, "control evidence supplier")
 
 
+ASSETS_SHOWN = 10
+# Every new document has them; the first documents of this schema version do not.
+OPTIONAL_THREAT_FIELDS = frozenset({"priority_factors", "relevant_asset_count"})
+
+
+def priority_reasons(threat: Mapping[str, Any]) -> str:
+    """Why a published threat has its priority, for a reader: each factor's reason with its points."""
+    return ", ".join(f"{row['reason']} ({row['points']})" for row in threat.get("priority_factors") or ())
+
+
+def shown_assets(threat: Mapping[str, Any]) -> list[str]:
+    """What a rendered view shows of a plain threat's assets: the most relevant ones and the total."""
+    listed = [item for item in threat.get("asset_ids") or () if isinstance(item, str) and item]
+    more = len(listed) - ASSETS_SHOWN
+    return listed if more <= 0 else [*listed[:ASSETS_SHOWN], f"{more} more of {len(listed)}"]
+
+
+@dataclass(frozen=True, slots=True)
+class PriorityFactor:
+    """One reason for a threat's priority; the points of all its factors add up to the score."""
+    factor: PriorityFactorKind
+    points: int
+    reason: str
+
+    def __post_init__(self) -> None:
+        _require(isinstance(self.factor, PriorityFactorKind), "unknown priority factor")
+        _require(isinstance(self.points, int) and not isinstance(self.points, bool), "priority points must be an integer")
+        _text(self.reason, "priority reason")
+
+
 @dataclass(frozen=True, slots=True)
 class Threat:
+    """One question about the model.
+
+    ``asset_ids`` starts with the ``relevant_asset_count`` assets that belong to this threat's own
+    flow, store or files, the most sensitive first; the other assets its elements hold follow.
+    Older documents have neither that count nor ``priority_factors`` (``OPTIONAL_THREAT_FIELDS``).
+    """
     id: str
     state: ThreatState
     stride: Stride
@@ -766,6 +840,8 @@ class Threat:
     precondition: str | None = None
     impact_summary: str | None = None
     control_assessments: tuple[ControlAssessment, ...] = ()
+    priority_factors: tuple[PriorityFactor, ...] = ()
+    relevant_asset_count: int = 0
 
     def __post_init__(self) -> None:
         _require(isinstance(self.state, ThreatState) and isinstance(self.stride, Stride)
@@ -778,6 +854,13 @@ class Threat:
                               (self.role_ids, "threat roles"), (self.assumption_ids, "threat assumptions"),
                               (self.piece_ids, "threat pieces")):
             _ids(values, label)
+        _require(isinstance(self.priority_factors, tuple)
+                 and all(isinstance(item, PriorityFactor) for item in self.priority_factors)
+                 and len({item.factor for item in self.priority_factors}) == len(self.priority_factors),
+                 "a threat states each priority factor once")
+        _require(isinstance(self.relevant_asset_count, int) and not isinstance(self.relevant_asset_count, bool)
+                 and 0 <= self.relevant_asset_count <= len(self.asset_ids),
+                 "a threat's relevant assets are the first of its assets")
         _text(self.title, "threat title")
         _text(self.question, "threat question")
         if self.precondition is not None:

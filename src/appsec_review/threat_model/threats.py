@@ -4,20 +4,30 @@ Applies both flow-level and element-level STRIDE templates from ``threat-templat
 corroborated mitigation evidence without promoting ``Basis.DECLARED`` claims, links threats to
 assets, roles, assumptions and system pieces, and computes deterministic priority, precondition and
 impact summaries.
+
+The priority is the sum of the points in ``Threat.priority_factors``. It depends most on where the
+input comes from: code that receives data from another machine or another user is above code that
+only takes local input. Code in no reviewed build, and test code, is lowered but still listed.
+Where the evidence does not say, the threat keeps a middle value and the factor says so.
 """
 from __future__ import annotations
 
 from collections import Counter, defaultdict
 from dataclasses import asdict, replace
-from typing import Any, Mapping, Sequence
+from typing import Any, Iterable, Mapping, Sequence
 
 from appsec_review.graph.bounds import BOUNDS_RULE
-from appsec_review.threat_model.assemble import Assembly, SOURCE_ROOT, bounded_evidence, evidence_files
+from appsec_review.threat_model.assemble import (
+    IN_REVIEWED_BUILDS, NOT_IN_REVIEWED_BUILDS, REVIEWED_BUILDS_UNKNOWN, SOURCE_ROOT, Assembly, bounded_evidence,
+    contacts_other_machine, evidence_files, possible_remote_sender, remote_sender, takes_remote_input,
+)
 from appsec_review.threat_model.contract import (
     Asset, AssetKind, AssetSensitivity, Basis, BoundaryKind, ControlAssessment, ControlAssessmentState, Element, ElementKind,
     EvidenceRef, Fact, FactKind, Flow, Interaction,
-    Limits, Mitigation, MitigationState, Stride, Threat, ThreatPriority, ThreatState, element_id,
+    Limits, Mitigation, MitigationState, PriorityFactor, PriorityFactorKind, Stride, Threat, ThreatPriority, ThreatState,
+    element_id,
 )
+from appsec_review.threat_model.languages import runtime_family
 from appsec_review.threat_model.reference import Reference
 from appsec_review.threat_model.view import truncated_gap
 
@@ -38,7 +48,6 @@ _HIGH_RISK_INTERACTIONS = frozenset({
 # A threat about secrets concerns every secret its elements hold; any other threat only those it is tied to.
 _SECRET_INTERACTIONS = frozenset({Interaction.SECRET_READ, Interaction.AUTH_VERIFY})
 _SECRET_TEMPLATES = frozenset({"argument-secret-exposure", "environment-secret-exposure"})
-_EXTERNAL_BOUNDARIES = frozenset({BoundaryKind.NETWORK, BoundaryKind.SUPPLY_CHAIN})
 _STRIDE_IMPACT_PHRASES: Mapping[Stride, str] = {
     Stride.SPOOFING: "caller or peer identity spoofing",
     Stride.TAMPERING: "unauthorized state or payload tampering",
@@ -62,6 +71,10 @@ def _context_only_source(path: str) -> bool:
             or stem.startswith("test_") or stem.endswith(("_test", ".test", ".spec")))
 
 
+def _test_source(path: str) -> bool:
+    return _context_only_source(path) and {"examples", "docs"}.isdisjoint(path.casefold().split("/")[:-1])
+
+
 _GENERIC_ROOT_DIRS = frozenset({
     "src", "source", "lib", "app", "pkg", "cmd", "internal",
     "services", "packages", "modules", "crates", "apps",
@@ -79,8 +92,29 @@ def _top_segment(path: str) -> str:
 
 
 _MAX_BOUNDARY_CONTROLS_PER_FLOW = 8
-# A program can hold thousands of assets; every one of its threats would repeat all their ids.
-MAX_ASSETS_PER_THREAT = 100
+# Every threat of a program repeats the ids of all its assets. Together the lists take at most this part of
+# ``max_core_bundle_kb``; when they need more, the longest are cut, but never below the minimum.
+ASSET_LISTS_SHARE = 8
+MIN_LISTED_ASSETS = 100
+_LISTED_ASSET_BYTES = 28
+
+
+def _bounded_asset_lists(threats: Sequence[Threat], limits: Limits) -> tuple[Threat, ...]:
+    """Cut the longest asset lists when they do not fit; the assets' ``held_by`` still names every one."""
+    room = limits.max_core_bundle_kb * 1024 // ASSET_LISTS_SHARE // _LISTED_ASSET_BYTES
+    lengths = sorted(len(item.asset_ids) for item in threats)
+    if sum(lengths) <= room:
+        return tuple(threats)
+    most = MIN_LISTED_ASSETS
+    for index, length in enumerate(lengths):
+        share = room // (len(lengths) - index)
+        if length > share:
+            most = max(most, share)
+            break
+        room -= length
+    return tuple(item if len(item.asset_ids) <= most else replace(
+        item, asset_ids=item.asset_ids[:most], relevant_asset_count=min(item.relevant_asset_count, most),
+        impact_summary=f"{item.impact_summary} This threat lists the first {most}.") for item in threats)
 
 
 def bind_boundary_controls(
@@ -244,36 +278,177 @@ def _assess_controls(
     return mitigation, tuple(assessments)
 
 
-def _compute_priority(
+class _InputOrigins:
+    """Where the input of a flow or element comes from, as the points and reason of its factor.
+
+    A program the model shows in several parts is one process at run time: what one part receives can
+    reach the others. The part that receives it ranks one step above the rest of its program.
+
+    "Local input only" is said only of a program whose extent is known, which its build unit states. Code
+    without one is grouped by folder, so the code that receives its input may stand in another folder group.
+    A program known only by a project whose entries could not all be followed may have further files too.
+    """
+
+    def __init__(self, assembly: Assembly, reference: Reference) -> None:
+        self._reference = reference
+        processes = [item for item in assembly.elements if item.kind is ElementKind.PROCESS]
+        self._processes = {item.id: item.name for item in processes}
+        self._program = {item.id: str(item.attributes.get("parent_process_id") or item.id) for item in processes}
+        self._parts: dict[str, list[str]] = defaultdict(list)
+        for item in sorted(processes, key=lambda item: (item.name, item.id)):
+            self._parts[self._program[item.id]].append(item.id)
+        self._remote = {(item.process, item.interaction) for item in assembly.entry_points
+                        if remote_sender(item.source_class)}
+        self._possible = {(self._program.get(item.process), item.interaction) for item in assembly.entry_points
+                          if possible_remote_sender(item.source_class)}
+        self._receiving = {pid for pid, _ in self._remote}.union(
+            end for flow in assembly.flows if self._receives(flow) for end in self._ends(flow))
+        self._exposed = {self._program[item] for boundary in assembly.boundaries
+                         if boundary.kind is BoundaryKind.DEPLOYMENT_EXPOSURE
+                         for item in boundary.inside if item in self._program}
+        self._loose = {self._program[item.id] for item in processes if item.attributes.get("build_unit_id") is None}
+        self._list_open = {self._program[item.id] for item in processes if item.attributes.get("project_list_open")}
+        self._neighbour = self._receiving_neighbours(processes)
+        self._flows: dict[str, list[Flow]] = defaultdict(list)
+        for flow in assembly.flows:
+            for end in self._ends(flow):
+                self._flows[end].append(flow)
+
+    def _receiving_neighbours(self, processes: Sequence[Element]) -> dict[str, str]:
+        """For each program of unknown extent, one it may be the same program as and that may receive remote input.
+
+        Both share a language, and a component unless none is recorded for either. The text says which.
+        """
+        languages: dict[str, set[str]] = defaultdict(set)
+        components: dict[str, set[str]] = defaultdict(set)
+        receiving: dict[str, str] = {}
+        possible = {program for program, _ in self._possible} | self._exposed
+        for item in sorted(processes, key=lambda item: (item.name, item.id)):
+            program = self._program[item.id]
+            if program not in self._loose:
+                continue
+            paths = {str(path) for key in ("source_paths", "source_modules") for path in item.attributes.get(key) or ()}
+            languages[program].update(filter(None, (item.attributes.get("runtime"), *map(runtime_family, paths))))
+            components[program].update(item.component_ids)
+            if item.id in self._receiving or program in possible:
+                receiving.setdefault(program, item.name)
+        return {program: f"{name}, in the same " + ("component and language" if components[program] else
+                                                    "language (no component is recorded for either)")
+                for program in sorted(languages) for other, name in sorted(
+                    receiving.items(), key=lambda found: (found[1], found[0]), reverse=True)
+                if other != program and languages[program] & languages[other]
+                and (components[program] & components[other] or not components[program] and not components[other])}
+
+    def _ends(self, flow: Flow) -> tuple[str, ...]:
+        return tuple(end for end in (flow.source, flow.target) if end in self._processes)
+
+    def _receives(self, flow: Flow) -> bool:
+        return takes_remote_input(self._reference, flow.interaction) or any(
+            (end, flow.interaction) in self._remote for end in self._ends(flow))
+
+    def _others(self, item: str) -> list[str]:
+        """The other parts of the program ``item`` is a part of."""
+        return [part for part in self._parts.get(self._program.get(item, ""), ()) if part != item]
+
+    def of_flow(self, flow: Flow) -> tuple[int, str]:
+        ends = self._ends(flow)
+        if self._receives(flow):
+            return 5, "receives input from another machine or another user"
+        if contacts_other_machine(self._reference, flow.interaction):
+            return 3, "exchanges data with another machine that it contacts itself"
+        receiving = sorted(self._processes[end] for end in ends if end in self._receiving)
+        if receiving:
+            return 2, (f"local input, but {', '.join(receiving)} also receives input from another machine or "
+                       "another user (whether that reaches this place is not shown)")
+        receiving = [self._processes[part] for end in ends for part in self._others(end) if part in self._receiving]
+        if receiving:
+            return 2, (f"local input, but {receiving[0]}, another part of the same program, receives input from "
+                       "another machine or another user (whether that reaches this place is not shown)")
+        if any((self._program[end], flow.interaction) in self._possible for end in ends):
+            return 2, "unknown: the sender is only possibly another machine or another user"
+        programs = [self._program[end] for end in ends]
+        if any(program in self._exposed for program in programs):
+            return 2, "unknown: a declared deployment exposes it, but no flow shows who reaches it"
+        if neighbours := [self._neighbour[program] for program in programs if program in self._neighbour]:
+            return 2, (f"unknown: no build says which program this code belongs to, and {neighbours[0]}, "
+                       "receives or may receive input from another machine or another user")
+        if any(program in self._list_open for program in programs):
+            return 2, ("unknown: only local input is seen in the files its project names, but not every entry of that "
+                       "project could be followed, so it may have code that receives other input")
+        if any(program in self._loose for program in programs):
+            return 1, "only local input is seen in this code; no build says which program it belongs to"
+        return 1, "takes local input only"
+
+    def of_element(self, element_ids: Sequence[str], touching: Iterable[Flow], exposed: bool) -> tuple[int, str]:
+        if any(item in self._receiving for item in element_ids):
+            return 4, "receives input from another machine or another user"
+        origins = [self.of_flow(flow) for flow in touching]
+        points, reason = max(origins, default=(2, "unknown: no flow shows where its input comes from"))
+        if points == 1 and (exposed or any(self._program.get(item) in self._exposed for item in element_ids)):
+            points, reason = 2, "unknown: a declared deployment exposes it, but no flow shows who reaches it"
+        points = min(points, 4)
+        for part in (part for item in element_ids for part in self._others(item)):
+            found, why = (4, "receives input from another machine or another user") if part in self._receiving else max(
+                map(self.of_flow, self._flows[part]), default=(0, ""))
+            shared = max(2, found - 1) if found > 1 else 0
+            if shared > points:
+                known = not why.startswith("unknown: ")
+                points = shared
+                reason = (f"{'' if known else 'unknown: for '}{self._processes[part]}, another part of the same program"
+                          f"{',' if known else ':'} {why.removeprefix('unknown: ')}")
+        return points, reason
+
+
+def _reviewed_builds_factor(processes: Sequence[Element], flow_files: frozenset[str]) -> PriorityFactor:
+    """The best state among the processes a threat is about: one program in a build is enough."""
+    def state(process: Element) -> tuple[int, str]:
+        own = {str(path) for key in ("source_paths", "source_modules") for path in process.attributes.get(key) or ()}
+        if process.attributes.get("test_only") or own and all(map(_test_source, own)):
+            return 2, "test code"
+        found = process.attributes.get("reviewed_builds", REVIEWED_BUILDS_UNKNOWN)
+        why = process.attributes.get("reviewed_builds_reason") or "the build evidence does not say"
+        return {IN_REVIEWED_BUILDS: (0, "in the reviewed builds"),
+                NOT_IN_REVIEWED_BUILDS: (3, "not in the reviewed builds")}.get(
+                    found, (1, f"unknown: {why}"))
+
+    rank, reason = min(map(state, processes), default=(
+        1, "unknown: no program is shown to use this, so the build evidence does not apply"))
+    if flow_files and all(map(_test_source, flow_files)):
+        rank, reason = 2, "test code"
+    return PriorityFactor(PriorityFactorKind.REVIEWED_BUILDS, -3 if rank > 1 else 0, reason)
+
+
+def _priority_factors(
     *,
+    origin: tuple[int, str],
     stride: Stride,
-    flow_ids: tuple[str, ...],
-    boundary_kinds: frozenset[BoundaryKind],
     interactions: frozenset[Interaction],
     sensitivities: frozenset[AssetSensitivity],
     mitigation_state: MitigationState,
-) -> ThreatPriority:
-    score = 0
-    if boundary_kinds & _EXTERNAL_BOUNDARIES:
-        score += 3 if flow_ids else 2
-    elif boundary_kinds:
-        score += 2 if flow_ids else 1
-
+    reviewed_builds: PriorityFactor,
+) -> tuple[PriorityFactor, ...]:
+    kind = PriorityFactorKind
+    factors = [PriorityFactor(kind.INPUT_ORIGIN, *origin)]
     if AssetSensitivity.RESTRICTED_SECRET in sensitivities:
-        score += 2
+        factors.append(PriorityFactor(kind.ASSET, 2, "a secret is tied to it"))
     elif AssetSensitivity.CONFIDENTIAL in sensitivities:
-        score += 1
+        factors.append(PriorityFactor(kind.ASSET, 1, "a confidential asset is tied to it"))
 
-    if interactions & _HIGH_RISK_INTERACTIONS:
-        score += 2
+    risky = sorted(item.value for item in interactions & _HIGH_RISK_INTERACTIONS)
+    if risky:
+        factors.append(PriorityFactor(kind.INTERACTION, 2, f"high-risk interaction: {', '.join(risky)}"))
     elif stride in {Stride.ELEVATION_OF_PRIVILEGE, Stride.TAMPERING} and interactions:
-        score += 1
+        factors.append(PriorityFactor(kind.INTERACTION, 1, f"{stride.value.replace('_', ' ')} through an interaction"))
 
     if mitigation_state is MitigationState.GAP_IDENTIFIED:
-        score += 2
+        factors.append(PriorityFactor(kind.MITIGATION, 2, "a gap in its protection was found"))
     elif mitigation_state is MitigationState.EVIDENCE_FOUND:
-        score -= 3
+        factors.append(PriorityFactor(kind.MITIGATION, -3, "evidence of a protection was found"))
+    return (*factors, reviewed_builds)
 
+
+def _priority(factors: Iterable[PriorityFactor]) -> ThreatPriority:
+    score = sum(item.points for item in factors)
     if score >= 6:
         return ThreatPriority.PRIORITY_1_IMMEDIATE
     if score >= 4:
@@ -304,15 +479,26 @@ def _build_impact_summary(
     *,
     stride: Stride,
     element_names: Sequence[str],
-    asset_summaries: Sequence[tuple[str, tuple[str, ...]]],
+    lead_asset: Asset | None,
+    relevant: int,
+    held: int,
 ) -> str:
     consequence = _STRIDE_IMPACT_PHRASES[stride]
     target_desc = ", ".join(element_names)
-    if asset_summaries:
-        aname, props = asset_summaries[0]
-        prop_str = "/".join(props)
-        return f"Unmitigated risk enables {consequence} on {target_desc}, threatening {prop_str} of {aname}."
-    return f"Unmitigated risk enables {consequence} affecting {target_desc}."
+    if lead_asset is not None:
+        prop_str = "/".join(item.value for item in lead_asset.cia_concerns)
+        text = f"Unmitigated risk enables {consequence} on {target_desc}, threatening {prop_str} of {lead_asset.name}."
+    else:
+        text = f"Unmitigated risk enables {consequence} affecting {target_desc}."
+    if held == relevant:
+        return text
+    return f"{text} {asset_total(relevant, held)}"
+
+
+def asset_total(relevant: int, held: int) -> str:
+    """How many of the assets a threat's elements hold belong to the threat itself."""
+    return (f"Of the {held} assets held there, {relevant or 'none'} "
+            f"{'is' if relevant < 2 else 'are'} tied to its own flow, store or files.")
 
 
 def enumerate_threats(
@@ -348,6 +534,7 @@ def enumerate_threats(
             return not files[flow.id].isdisjoint(files[asset.id])
         return any(eid in asset.held_by and elements_by_id[eid].kind is ElementKind.DATA_STORE for eid in element_ids)
 
+    origins = _InputOrigins(assembly, reference)
     flows_by_elem: dict[str, list[Flow]] = {e.id: [] for e in assembly.elements}
     for flow in assembly.flows:
         flows_by_elem.setdefault(flow.source, []).append(flow)
@@ -411,12 +598,16 @@ def enumerate_threats(
 
         held = {a.id: a for eid in element_ids for a in assets_by_holder.get(eid, ())}
         tied = {aid for aid, a in held.items() if concerned(a, template_id, flow_obj, element_ids)}
+        touching = [flow_obj] if flow_obj is not None else list(
+            {f.id: f for eid in element_ids for f in flows_by_elem.get(eid, ())}.values())
+        near_files = frozenset().union(*(files[f.id] for f in touching))
+        near = {aid for aid in held if aid in tied or not near_files.isdisjoint(files[aid])}
         matched_assets = sorted(
             held.values(),
-            key=lambda a: (a.id not in tied, tuple(AssetSensitivity).index(a.sensitivity),
+            key=lambda a: (a.id not in tied, a.id not in near, tuple(AssetSensitivity).index(a.sensitivity),
                            a.asset_kind is AssetKind.APPLICATION_DATA, a.id),
         )
-        asset_ids = tuple(sorted(a.id for a in matched_assets[:MAX_ASSETS_PER_THREAT]))
+        asset_ids = tuple(a.id for a in matched_assets)
 
         ep_candidates = set().union(*(eps_by_proc.get(eid, set()) for eid in element_ids)) if element_ids else set()
         b_set = frozenset(boundary_ids)
@@ -448,13 +639,19 @@ def enumerate_threats(
 
         b_kinds = frozenset(boundaries_by_id[bid].kind for bid in boundary_ids if bid in boundaries_by_id)
         sensitivities = frozenset(held[aid].sensitivity for aid in tied)
-        priority = _compute_priority(
+        users = {*element_ids, *(end for f in touching for end in (f.source, f.target))}
+        named = [elements_by_id[eid] for eid in element_ids if elements_by_id[eid].kind is ElementKind.PROCESS]
+        factors = _priority_factors(
+            origin=origins.of_flow(flow_obj) if flow_obj is not None else origins.of_element(
+                element_ids, touching, BoundaryKind.DEPLOYMENT_EXPOSURE in b_kinds),
             stride=stride,
-            flow_ids=flow_ids,
-            boundary_kinds=b_kinds,
             interactions=interactions,
             sensitivities=sensitivities,
             mitigation_state=mitigation.state,
+            reviewed_builds=_reviewed_builds_factor(
+                named or [elements_by_id[eid] for eid in sorted(users)
+                          if elements_by_id[eid].kind is ElementKind.PROCESS],
+                files[flow_obj.id] if flow_obj is not None else frozenset()),
         )
         elem_names = [elements_by_id[eid].name for eid in element_ids if eid in elements_by_id] or list(element_ids)
         b_names = [
@@ -472,15 +669,13 @@ def enumerate_threats(
             role_names=r_names,
             interaction=lead_interaction,
         )
-        asset_summaries = [(a.name, tuple(p.value for p in a.cia_concerns)) for a in matched_assets]
         impact_summary = _build_impact_summary(
             stride=stride,
             element_names=elem_names,
-            asset_summaries=asset_summaries,
+            lead_asset=matched_assets[0] if near else None,
+            relevant=len(near),
+            held=len(held),
         )
-        if len(matched_assets) > MAX_ASSETS_PER_THREAT:
-            impact_summary += (f" This threat lists {MAX_ASSETS_PER_THREAT} of the {len(matched_assets)} assets held "
-                               "there: those it is tied to first, then the most sensitive.")
 
         return Threat(
             identity,
@@ -501,10 +696,12 @@ def enumerate_threats(
             role_ids=role_ids,
             assumption_ids=assumption_ids,
             piece_ids=piece_ids,
-            priority=priority,
+            priority=_priority(factors),
             precondition=precondition,
             impact_summary=impact_summary,
             control_assessments=assessments,
+            priority_factors=factors,
+            relevant_asset_count=len(near),
         )
 
     threats: dict[str, Threat] = {}
@@ -623,9 +820,10 @@ def enumerate_threats(
 
     ordered = tuple(threats[identity] for identity in sorted(threats))
     if len(ordered) <= limits.max_threats:
-        return ordered, ()
+        return _bounded_asset_lists(ordered, limits), ()
     ranked = sorted(ordered, key=lambda threat: tuple(ThreatPriority).index(threat.priority))
     kinds = Counter(threat.priority.value for threat in ranked[limits.max_threats:])
-    return tuple(sorted(ranked[:limits.max_threats], key=lambda threat: threat.id)), (
+    kept = sorted(ranked[:limits.max_threats], key=lambda threat: threat.id)
+    return _bounded_asset_lists(kept, limits), (
         truncated_gap(THREAT_BOUND, limits.max_threats, unit_id=unit_id,
                       dropped=len(ordered) - limits.max_threats, kinds=kinds),)

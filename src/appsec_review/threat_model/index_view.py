@@ -85,13 +85,14 @@ BUILD_RECEIPTS_INPUT = ("job_language_build", "language_build_receipts")
 CODEQL_PLAN_INPUT = ("job_codeql_analysis", "codeql_plan_and_summary")
 CODEQL_DATABASE_INPUT = ("job_codeql_analysis", "codeql_database")
 CATALOG_DOCUMENTS_INPUT = ("job_target_catalog", "catalog_documents")
+SOURCE_FILES_INPUT = ("job_target_catalog", "source_files")
 CAPTURE_INPUTS = (BUILD_RECEIPTS_INPUT, CODEQL_DATABASE_INPUT, CODEQL_PLAN_INPUT)
 BINARY_INSPECTION_INPUT = ("job_post_build_security_assessment", "build_security")
 DEBUG_SYMBOL_INPUT = ("job_debug_symbol_indexing", "normalized_symbols")
 BASE_DECLARED_INPUTS: tuple[tuple[str, str], ...] = (
     ("job_target_catalog", "build_units"),
     ("job_target_catalog", "components"),
-    ("job_target_catalog", "source_files"),
+    SOURCE_FILES_INPUT,
     CATALOG_DOCUMENTS_INPUT,
     ("job_artifact_indexing", "artifact_catalog"),
     ("job_artifact_indexing", "artifact_relationships"),
@@ -156,6 +157,10 @@ _ARGUMENT_BATCH = 400
 _SYMBOL_BINARIES = """
 SELECT DISTINCT l.path, r.artifact_identity FROM locations AS l
 CROSS JOIN debug_symbol_records AS r ON r.identity = l.entity_id WHERE l.path IN ({})
+"""
+_SETTINGS_FILES = """
+SELECT l.path, e.text FROM locations AS l JOIN entities AS e ON e.identity = l.entity_id
+WHERE e.kind = 'source_file' AND (lower(l.path) LIKE '%.props' OR lower(l.path) LIKE '%.targets')
 """
 # The CodeQL scopes whose published facts lie in these files. A fact another producer matched to a
 # CodeQL scope is no proof that the scope's build has the lines.
@@ -1015,11 +1020,22 @@ class IndexEvidenceView:
         return tuple(sorted(captures, key=lambda item: (item.build_unit_id, item.scope_id or "")))
 
     def build_projects(self) -> tuple[BuildProject, ...]:
-        """The MSBuild projects in the catalog's digest-checked ``build-targets.json``."""
+        """The MSBuild projects in the catalog's digest-checked ``build-targets.json`` and source index."""
         self._declared(*CATALOG_DOCUMENTS_INPUT)
         catalog = self._producer(CATALOG_DOCUMENTS_INPUT[0])
         found = None if catalog is None else self._document(catalog, CATALOG_DOCUMENTS_INPUT, "build-targets.json")
-        return () if found is None else read_build_projects(*found)
+        return () if found is None else read_build_projects(*found, self._settings_files(catalog))
+
+    def _settings_files(self, catalog: _Producer) -> dict[str, str] | None:
+        """The text of the target's MSBuild settings files, which projects import, from the source index."""
+        shards = catalog.owned.get(SOURCE_FILES_INPUT[1], ()) if SOURCE_FILES_INPUT in self._inputs else ()
+        if not shards:
+            return None
+        texts: dict[str, str] = {}
+        for shard in shards:
+            with closing(self._open(catalog, shard)) as database:
+                texts.update((str(path), str(text)) for path, text in database.execute(_SETTINGS_FILES))
+        return texts
 
     def symbol_binaries(self, paths: tuple[str, ...]) -> dict[str, frozenset[str]]:
         """The binaries whose PDB or DWARF records are bound to these files, from every accepted shard."""

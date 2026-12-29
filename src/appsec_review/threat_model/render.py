@@ -14,7 +14,7 @@ import re
 from typing import Any, Iterable, Mapping, Sequence
 
 from appsec_review.threat_model import contract
-from appsec_review.threat_model.contract import JOB_ID, Limits
+from appsec_review.threat_model.contract import JOB_ID, Limits, priority_reasons, shown_assets
 
 MAX_LABEL_LENGTH = 80
 SOURCE_HASH_PREFIX = "source-sha256: "
@@ -441,6 +441,14 @@ def _cell(value: Any) -> str:
     return sanitize_label(raw) if raw else "-"
 
 
+def _holders(asset: Mapping[str, Any]) -> list[str]:
+    """The ids of the elements that hold the asset, and a remark when further ones may."""
+    remark = {"build_records_unsettled": "possibly incomplete: build records do not settle every place",
+              "project_file_list_open": "possibly incomplete: the file list of a project could not be read in full",
+              }.get(_text(asset.get("holders_incomplete")))
+    return [*sorted(_text(h) for h in (asset.get("held_by") or ()) if _text(h)), *([remark] if remark else ())]
+
+
 def _locator(record: Mapping[str, Any]) -> str:
     """The first citation's source location: path and range, without the file digest."""
     for reference in record.get("evidence") or ():
@@ -561,6 +569,7 @@ def _stride_catalog_rows(threats: Iterable[Mapping[str, Any]]) -> list[list[Any]
             item.get("id"),
             item.get("stride"),
             item.get("priority"),
+            _prose_or_none(priority_reasons(item)),
             _Prose(_text(item.get("title"))),
             _prose_or_none(item.get("precondition")),
             _prose_or_none(item.get("impact_summary")),
@@ -568,7 +577,7 @@ def _stride_catalog_rows(threats: Iterable[Mapping[str, Any]]) -> list[list[Any]
             _mitigation_summary_cell(item),
             _crosswalk_tokens(item.get("crosswalk")),
             sorted(_text(r) for r in (item.get("role_ids") or ()) if _text(r)),
-            sorted(_text(a) for a in (item.get("asset_ids") or ()) if _text(a)),
+            shown_assets(item),
             sorted(_text(p) for p in (item.get("piece_ids") or ()) if _text(p)),
             _all_locators(item),
         ])
@@ -712,7 +721,7 @@ def render_markdown(dfd: Mapping[str, Any], threat_model: Mapping[str, Any], res
             item.get("asset_kind"),
             item.get("sensitivity"),
             sorted(_text(p) for p in (item.get("cia_concerns") or ()) if _text(p)),
-            sorted(_text(h) for h in (item.get("held_by") or ()) if _text(h)),
+            _holders(item),
             item.get("basis"),
             _locator(item),
         ] for item in assets),
@@ -754,7 +763,7 @@ def render_markdown(dfd: Mapping[str, Any], threat_model: Mapping[str, Any], res
     lines += ["## STRIDE threat catalog", ""]
     lines += _table(
         (
-            "Id", "STRIDE", "Priority", "Title", "Precondition", "Impact summary",
+            "Id", "STRIDE", "Priority", "Why this priority", "Title", "Precondition", "Impact summary",
             "Mitigation state", "Mitigation summary", "Crosswalk", "Roles", "Assets", "Pieces", "Citations",
         ),
         _stride_catalog_rows(threats),
@@ -921,7 +930,7 @@ def render_piece_markdown(
             ([
                 item.get("id"), item.get("name"), item.get("asset_kind"), item.get("sensitivity"),
                 sorted(_text(p) for p in (item.get("cia_concerns") or ()) if _text(p)),
-                sorted(_text(h) for h in (item.get("held_by") or ()) if _text(h)),
+                _holders(item),
                 item.get("basis"),
             ] for item in p_assets),
         )
@@ -929,7 +938,7 @@ def render_piece_markdown(
         lines += ["## STRIDE threats", "", THREATS_ARE_QUESTIONS, ""]
         lines += _table(
             (
-                "Id", "STRIDE", "Priority", "Title", "Precondition", "Impact summary",
+                "Id", "STRIDE", "Priority", "Why this priority", "Title", "Precondition", "Impact summary",
                 "Mitigation state", "Mitigation summary", "Crosswalk", "Roles", "Assets", "Pieces", "Citations",
             ),
             _stride_catalog_rows(p_threats),

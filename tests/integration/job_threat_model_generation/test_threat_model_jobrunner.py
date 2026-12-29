@@ -128,7 +128,7 @@ def _classic_mode_toml(text: str) -> str:
         ("require_deployment_inventory = false\n", "require_deployment_inventory = true\n"),
     )
     for old, new in replacements:
-        assert old in text, old
+        assert old in text or new in text, old
         text = text.replace(old, new, 1)
     return text
 

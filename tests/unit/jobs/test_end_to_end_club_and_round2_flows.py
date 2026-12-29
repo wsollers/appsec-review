@@ -95,7 +95,7 @@ from appsec_review.storage import atomic_json, canonical_json, file_sha256
 from tests.config_support import toml_document
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
-EXPECTED_DEFAULT_SEMANTIC_SHA256 = "d965ae1b2dcf54522e4b0151b53d3bd8e977d2833963522560d25f50ac87dea5"
+EXPECTED_DEFAULT_SEMANTIC_SHA256 = "44e21d5b2f4e16ef805af295047f3c25a3f2c7fa6dcc36582b67caff6be8a6d5"
 SNAPSHOT = "a" * 64
 FINGERPRINT = "b" * 64
 LEDGER_HEAD = "d" * 64

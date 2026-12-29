@@ -216,6 +216,12 @@ def project_model(dfd: Mapping[str, Any], model: Mapping[str, Any], evidence: Ma
     return joined, tuple(gaps)
 
 
+def _over_budget(size: int, limit: int, *, at_least: bool = False) -> ScopeGap:
+    return ScopeGap("behavior_model", "run", "truncated",
+                    f"generated-model artifacts exceed max_behavior_artifact_bytes: {'at least ' if at_least else ''}"
+                    f"{size} bytes, limit {limit}; no package has generated-model context")
+
+
 def load_model(scope: AcceptedScope, operations: Sequence[Operation], *, core: Any,
                max_bytes: int, limit: int) -> tuple[dict[str, tuple[dict[str, Any], ...]], tuple[ScopeGap, ...],
                                                   Mapping[str, Any] | None]:
@@ -258,18 +264,11 @@ def load_model(scope: AcceptedScope, operations: Sequence[Operation], *, core: A
         picked_model = _pick_first_json(GENERATED_THREAT_MODEL)
         picked_ev = _pick_first_json(GENERATED_MODEL_EVIDENCE)
         if picked_docs and picked_dfd and picked_model and picked_ev:
-            used_modern = 0
-            loaded_docs: list[Mapping[str, Any]] = []
-            try:
-                for _ref, p in (picked_docs, picked_dfd, picked_model, picked_ev):
-                    sz = p.stat().st_size
-                    if used_modern + sz > max_bytes:
-                        raise DiscoveryBound("generated-model artifacts exceed max_behavior_artifact_bytes")
-                    used_modern += sz
-                    loaded_docs.append(json.loads(p.read_bytes()))
-            except DiscoveryBound as exc:
-                return {}, (ScopeGap("behavior_model", "run", "truncated", str(exc)),), None
-            result, dfd, model, evidence = loaded_docs
+            paths = [picked[1] for picked in (picked_docs, picked_dfd, picked_model, picked_ev)]
+            total = sum(path.stat().st_size for path in paths)
+            if total > max_bytes:
+                return {}, (_over_budget(total, max_bytes),), None
+            result, dfd, model, evidence = (json.loads(path.read_bytes()) for path in paths)
             accepted_syn = accepted_handoff(scope.run_root, MODEL_JOB)
             handoff_id = (
                 {"path": accepted_syn.path, "sha256": accepted_syn.sha256}
@@ -308,7 +307,7 @@ def load_model(scope: AcceptedScope, operations: Sequence[Operation], *, core: A
             raise IntegrityError("generated-model artifact is not bound to the admitted handoff")
         path = safe_path(scope.run_root, reference["path"])
         if used + path.stat().st_size > max_bytes:
-            raise DiscoveryBound("generated-model artifacts exceed max_behavior_artifact_bytes")
+            raise DiscoveryBound(used + path.stat().st_size)
         used += path.stat().st_size
         return json.loads(verify_reference(scope.run_root, reference).read_bytes())
 
@@ -319,7 +318,7 @@ def load_model(scope: AcceptedScope, operations: Sequence[Operation], *, core: A
         model = read(artifacts["threat-model.json"])
         evidence = read(artifacts["evidence.json"])
     except DiscoveryBound as exc:
-        return {}, (ScopeGap("behavior_model", "run", "truncated", str(exc)),), None
+        return {}, (_over_budget(exc.args[0], max_bytes, at_least=True),), None
 
     joined, gaps = project_model(dfd, model, evidence, result, run_id=scope.run_id,
                                 snapshot=scope.target_snapshot, operations=operations, resolve=resolve, limit=limit)

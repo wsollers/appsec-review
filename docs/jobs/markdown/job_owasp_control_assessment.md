@@ -287,7 +287,7 @@ flowchart LR
      that component's own project states all its sources (CMake, SDK-style and package manifests do not).
    - An unlisted file belongs to every component with the closest root.
    - A file with neither is unassessed and counted in one limitation. Unreadable manifests and entries that use
-     build macros, exclusions or unavailable shared items are counted too.
+     build macros, exclusions or unavailable imported files are counted too.
    - A tag or index record marked `shared`, `ambiguous` or `unowned` takes the owners of its first-party source.
      It stays rejected when the source was excluded by disposition or is not in the accepted inventory.
 4. Read each component's sources in this order: supported language, indexed subject, accepted review-priority

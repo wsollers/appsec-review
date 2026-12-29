@@ -160,6 +160,27 @@ def test_incomplete_project_list_is_a_named_gap(text, unreadable, reason):
     assert owner(scope, "gen/x.cpp") == ("owned", ("app",))
 
 
+def _importing(path):
+    return msbuild("main.cpp").replace("</Project>", f'<Import Project="{path}" /></Project>')
+
+
+@pytest.mark.parametrize("path, owners, reason", [
+    ("..\\Build\\gen.props", ("client",), ""),
+    ("$(SolutionDir)build\\gen.props", (), "1 source-list entries use build macros"),
+    ("..\\build\\none.props", (), "1 imported settings files are not in the reviewed source"),
+    ("$(VCTargetsPath)\\Microsoft.Cpp.props", (), ""),
+], ids=["read", "macro", "absent", "toolchain"])
+def test_sources_of_an_imported_settings_file_are_the_projects_or_a_named_gap(path, owners, reason):
+    _, scoped, gaps = product({"game/client.vcxproj": _importing(path), "game/main.cpp": PLAIN, "gen/x.cpp": PLAIN,
+                               "build/gen.props": msbuild("..\\gen\\x.cpp")}, {"client": "game/client.vcxproj"})
+    assert scoped.listing.owners.get("gen/x.cpp", ()) == owners
+    named = [gap for gap in gaps if gap.startswith("project-sources:")]
+    assert reason in named[0] if reason else not named
+    # The project still states its own sources, so file ownership and paid answers built on it do not change.
+    assert scoped.listing.explicit == {"client"}
+    assert (scoped.listing.unfollowed_entries, scoped.listing.unfollowed_manifests) == (0, 0)
+
+
 def test_each_project_file_is_read_once():
     files = {f"gen/p{number}.vcxproj": msbuild("../src/x.cpp") for number in range(4)} | {"src/x.cpp": PLAIN}
     indexes, scope, _ = product(files, {f"p{number}": f"gen/p{number}.vcxproj" for number in range(4)})
