@@ -58,6 +58,7 @@ WARNINGS = {
     "input_parameters": "functions that get outside data in a parameter may be missing, so nothing can be ruled out",
     "shapes": "functions that a library or other linked code calls may be missing, so nothing can be ruled out",
 }
+_EMPTY = "{} is empty although the query finished, so nothing can be ruled out"
 _NOT_JOINED = "functions.same_function is missing: a function that the database has twice may have lost its callers, so nothing " \
     "can be ruled out. Run functions.ql of the current query pack again"
 _CLASSES_NOT_CHECKED = "gaps.faulty_classes is missing: a class with compile errors may have lost its base, and then nothing " \
@@ -235,6 +236,7 @@ def build_export(results: Path | str, output: Path | str, *, database_sha256: st
             raise ValueError(f"the export has no result of: {', '.join(missing)}")
         tables = _Tables(Path(results), partial, progress)
         has_shapes = records["shapes"]["present"]
+        empty = _empty_results(tables)
         joined = _same_functions(tables)
         _known_functions(tables)
         roots = _program_roots(tables)
@@ -247,12 +249,13 @@ def build_export(results: Path | str, output: Path | str, *, database_sha256: st
             files, compile_list = _gaps(tables, root, reviewed, lists, has_shapes, windows_paths, archive)
         manifest = {
             "schema": SCHEMA, "key_version": KEY_VERSION, "database_sha256": database_sha256,
-            "complete": all(records[query]["finished"] for query in COMPLETE) and joined
+            "complete": all(records[query]["finished"] for query in COMPLETE) and joined and not empty
             and _names_faulty_classes(tables) and not tables.without_row and not tables.unchecked and not _without_library_sets(tables),
             "finished": [_FINISHED.get(query, query) for query, record in records.items()
                          if query not in REQUIRED and record["finished"]],
             "warnings": [f"{query} is {'partial' if records[query]['present'] else 'missing'}: {text}"
                          for query, text in WARNINGS.items() if not records[query]["finished"]]
+            + [_EMPTY.format(name) for name in empty]
             + ([] if joined else [_NOT_JOINED])
             + ([] if _names_faulty_classes(tables) else [_CLASSES_NOT_CHECKED])
             + ([_LOST_CODE_NOT_CHECKED.format(", ".join(tables.unchecked))] if tables.unchecked else [])
@@ -266,6 +269,14 @@ def build_export(results: Path | str, output: Path | str, *, database_sha256: st
     finally:
         shutil.rmtree(partial, ignore_errors=True)
     return manifest
+
+
+def _empty_results(tables: _Tables) -> list[str]:
+    """Tables without a row that every program has rows in. A query can end without an error and still have lost its results."""
+    if not any(row["has_body"] == "true" for row in tables.functions("functions")):
+        return ["functions.functions"]
+    return [f"{query}.{name}" for query, name in (("calls", "calls"), ("gaps", "files"))
+            if next(tables.rows(query, name), None) is None]
 
 
 def _record(results: Path, query: str, result_sets: tuple[str, ...]) -> dict[str, Any]:

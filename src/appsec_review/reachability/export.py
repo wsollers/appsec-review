@@ -109,7 +109,10 @@ def load_export(directory: Path | str, store: Path | str, *, build: str, windows
                         for entry, reason, matched in found.problems]
         if facts.sources:
             facts.add(builder)
-        return {**builder.finish(complete=manifest.get("complete") is True), "declared_problems": problems}
+        # Without a place where the program starts, no route to anything exists, and that proves nothing.
+        starts = builder.has_roots()
+        return {**builder.finish(complete=manifest.get("complete") is True and starts), "declared_problems": problems,
+                "warnings": [] if starts else ["no function is known where the program starts or gets input, so nothing can be ruled out"]}
 
 
 def _edges(row: dict[str, Any]) -> tuple[Edge, ...]:

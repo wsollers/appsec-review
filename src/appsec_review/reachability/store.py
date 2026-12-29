@@ -431,6 +431,10 @@ class Builder:
                                     detail, self._path(path), int(line))
                                    for key, kind, basis, source, detail, path, line in batch])
 
+    def has_roots(self) -> bool:
+        self._flush()
+        return self._stage.execute("SELECT 1 FROM roots LIMIT 1").fetchone() is not None
+
     def add_gaps(self, rows: Iterable[tuple[Any, ...]]) -> None:
         for batch in _batches(rows):
             self._insert("gaps", [(_known(kind, GAPS, "gap kind"), self._key(key) if key else "", self._path(path), name, detail,
