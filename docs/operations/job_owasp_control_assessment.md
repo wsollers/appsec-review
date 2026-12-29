@@ -53,25 +53,25 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `applicability` | `applicability.build_matrix` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L1469) |
-| `batching` | `batching.build_packages` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L1492) |
-| `batching` | `batching.partition_work` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L1484) |
-| `characterization` | `characterization.classify_components` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L1456) |
-| `characterization` | `characterization.load_inputs` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L1448) |
-| `join` | `join.deterministic_join` | 1 | `owasp_verification` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L2474) |
-| `publication` | `publication.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L2580) |
-| `publication` | `publication.publish_indexes` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L2507) |
-| `standards_selection` | `standards_selection.ingest_catalogs` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L1436) |
-| `standards_selection` | `standards_selection.select_profiles` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L1442) |
-| `validation` | `validation.cell_01` | 1 | `owasp_validator` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L1558) |
-| `validation` | `validation.cell_02` | 1 | `owasp_validator` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L1558) |
-| `validation` | `validation.cell_03` | 1 | `owasp_validator` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L1558) |
-| `validation` | `validation.cell_04` | 1 | `owasp_validator` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L1558) |
-| `verification` | `verification.cell_01` | 1 | `owasp_verification` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L2348) |
-| `verification` | `verification.cell_02` | 1 | `owasp_verification` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L2348) |
-| `verification` | `verification.cell_03` | 1 | `owasp_verification` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L2348) |
-| `verification` | `verification.cell_04` | 1 | `owasp_verification` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L2348) |
-| `verification` | `verification.independent_review` | 1 | `owasp_verification` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L2414) |
+| `applicability` | `applicability.build_matrix` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L1470) |
+| `batching` | `batching.build_packages` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L1493) |
+| `batching` | `batching.partition_work` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L1485) |
+| `characterization` | `characterization.classify_components` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L1457) |
+| `characterization` | `characterization.load_inputs` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L1449) |
+| `join` | `join.deterministic_join` | 1 | `owasp_verification` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L2478) |
+| `publication` | `publication.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L2584) |
+| `publication` | `publication.publish_indexes` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L2511) |
+| `standards_selection` | `standards_selection.ingest_catalogs` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L1437) |
+| `standards_selection` | `standards_selection.select_profiles` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L1443) |
+| `validation` | `validation.cell_01` | 1 | `owasp_validator` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L1562) |
+| `validation` | `validation.cell_02` | 1 | `owasp_validator` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L1562) |
+| `validation` | `validation.cell_03` | 1 | `owasp_validator` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L1562) |
+| `validation` | `validation.cell_04` | 1 | `owasp_validator` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L1562) |
+| `verification` | `verification.cell_01` | 1 | `owasp_verification` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L2352) |
+| `verification` | `verification.cell_02` | 1 | `owasp_verification` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L2352) |
+| `verification` | `verification.cell_03` | 1 | `owasp_verification` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L2352) |
+| `verification` | `verification.cell_04` | 1 | `owasp_verification` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L2352) |
+| `verification` | `verification.independent_review` | 1 | `owasp_verification` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L2418) |
 
 ### Accepted input declarations
 
@@ -524,6 +524,16 @@ The [handler](../../src/appsec_review/jobs/job_owasp_control_assessment/job.py) 
    Subjects come only from first-party sources (the T-165 `source_dispositions` table the loader
    copies into this job's settings, `config/first_party.py`); excluded vendored, SDK, generated and
    test files are a counted gap on the component.
+   - Two kinds of question are set aside before anything is asked (`owasp_workbench/not_asked.py`). Each stays
+     `cannot_verify` with its reason, is never satisfied, and is counted by reason and control in
+     `coverage.questions_not_asked_by_reason`:
+     - `does_nothing`: the whole C or C++ function is empty or only returns a constant. This includes a
+       function that always allows something; what that means is decided where it is called.
+     - `bundled_library`: the file belongs to a copy of an open-source library inside first-party folders.
+       `job_dependency_intelligence` must have corroborated its name and version, found its license, and looked
+       up its known vulnerabilities by that version. The file is still asked about when its component has no source
+       outside the library folder or is named after the library, because the library is then the target.
+       Local changes to such a copy are not reviewed by this job.
 3. At the inference seam (`owasp_workbench/batching.py`, run 2026-11-17-0003), the worker's request
    carries each evidence record, component context block and proof procedure once per batch, and rows
    reference them by `evidence_ids` and `procedure`. A request whose estimate exceeds the profile's
@@ -539,8 +549,17 @@ The [handler](../../src/appsec_review/jobs/job_owasp_control_assessment/job.py) 
 
 1. Assign batches deterministically by position modulo four to `validation.cell_01`,
    `validation.cell_02`, `validation.cell_03` and `validation.cell_04`.
-2. Commission only the bounded admitted batch prefix. Every unlaunched batch still returns
-   accounted unresolved rows with the explicit batch-cap reason.
+2. Commission at most `max_batches` batches. Every unlaunched batch still returns
+   accounted unresolved rows with the explicit batch-cap reason. The batch with the most valuable question
+   comes first:
+   1. access control (V8) where requests from other machines arrive;
+   2. input handling (V1, V2, V5) where outside input or such requests arrive;
+   3. every other question that is not about logging or error handling;
+   4. logging and error handling (V16), first where requests arrive.
+
+   Among equals, a batch that is mostly about logging waits, and then the batches are spread over chapters and
+   components. The order never changes what a batch asks, so answers that were already paid for stay usable. With
+   a small cap, batches that hold only logging questions are not asked.
    Subjectless batches do not consume the ready-batch budget or launch assessors/reviewers.
    Their `not_dispatched` outcomes are coverage dispositions, not worker failures; invocation
    guidance fingerprints include only actual dispatches or reused role-specific calls.
@@ -576,12 +595,23 @@ attempts, whereas producer gaps are not a one-to-one record of failed turns.
    usually done these reviews already, each one as soon as its own first pass was finished.
    An answer written by the reviewer's own model (as rescue or refusal fallback) is reviewed by the assessor's
    model. When one model served both sides, the obligation stays `unresolved` with a named gap.
+   A reply can be valid and still say that the model will not do the task. This is decided for each answer, for
+   the assessor and the reviewer: only the refused questions go to the next model of
+   `[inference].refusal_fallback_models`, also when the reply comes from a recording. An answer that says what is
+   missing in the source is not a refusal. When every model refuses, the row has the status `refused` and a gap
+   that says so.
 2. Resolve and validate both sets of proof obligations. A satisfied proposal requires agreeing
    independent assessment; otherwise downgrade it to `cannot_verify`.
 3. Preserve disagreements and adverse hypotheses separately. A failed obligation without a hypothesis
    becomes an observation built from its rationale and contradicting citations. Observation state is provisional/
    awaiting verification, not an inference-review confirmed finding. Retain worker/reviewer
    attempt and reuse counts, citations and unresolved obligations.
+4. Two models that agree on a failure have read the same excerpt, so their agreement does not show that outside
+   input reaches it. For C and C++, a failure counts as a verified gap only when accepted facts show that the
+   failing function reads outside input or handles a request from another machine. Otherwise the gap is still
+   published, with `untrusted_input: "not_shown"` and a limitation on the row, but it is not in
+   `verified_gaps_indexed`, has no `verified_gap` in the index, and is not taken over by the threat model. Other
+   languages do not have these facts, so nothing changes for them.
 
 ### `join`
 
@@ -662,6 +692,9 @@ and the bound workbench result in `out/owasp_documents/` and `out/owasp_control_
 | `accepted subject index scan cap reached` | Names the record kinds and the number of index parts with unread records. File and subject order had fewer hints. |
 | `worker: input_budget (component …, control …)`, `reviewer: input_budget (…)` | The named obligations have no answer, or no independent review, because the request was too large even after splitting. |
 | `review not independent (component …, control …)` | The named model both answered and reviewed; the obligations stay unresolved. |
+| `refused: no configured model would answer this question, so nothing is known about it` | Every model refused this question. It says nothing about the code. |
+| `not assessed: the function does nothing in the reviewed source ?` | A function without effect; no model was asked. |
+| `not assessed: the file is a bundled copy of ?` | Known vulnerabilities come from the dependency analysis; local changes to the copy are not reviewed. |
 | `worker: <status>`, `reviewer: <status>` | Missing evidence, transport, timeout, invalid answer or bounded protocol failure; inspect the retained model receipt. |
 | `model did not return this obligation` or the unsupported obligation's own reason | Exact obligation remains unassessed. |
 | Authentic evidence does not concern the named subject; incomplete/redacted/ambiguous evidence; complete function does not resolve external authorization policy/middleware/identity/guard prerequisites | Citation-check reasons are retained with their exception type. A genuine location does not establish a different subject or a missing control prerequisite. |
