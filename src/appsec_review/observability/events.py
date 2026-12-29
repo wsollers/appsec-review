@@ -458,10 +458,11 @@ class PipelineLog:
         cache_key = self.path.absolute()
         proc_lock = _pipeline_thread_lock(self.lock_path)
         lock = FileLock(self.lock_path)
-        deadline = time.monotonic() + 30.0
         with operation_phase("telemetry.lock_wait"):
             proc_lock.acquire()
             try:
+                # Only another process holding the file is a fault; a queue of this process's threads is load.
+                deadline = time.monotonic() + 30.0
                 delay = 0.0001
                 while True:
                     try:

@@ -13,6 +13,7 @@ import pytest
 
 from appsec_review.observability import events
 from appsec_review.observability.events import PipelineLog, sync_all
+from appsec_review.storage import LockUnavailable
 
 
 @pytest.fixture
@@ -70,3 +71,36 @@ def test_a_removed_log_does_not_fail_the_exit_sync(tmp_path: Path) -> None:
     log.path.unlink()
     sync_all()
     assert not events._TOUCHED
+
+
+@pytest.mark.parametrize("file_held_s, fails", [(1.0, False), (31.0, True)], ids=["briefly", "too-long"])
+def test_a_queue_of_own_threads_does_not_use_up_the_wait_for_the_file(tmp_path, monkeypatch, file_held_s, fails) -> None:
+    now = [0.0]
+    monkeypatch.setattr(events.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(events.time, "sleep", lambda _seconds: now.__setitem__(0, now[0] + 0.5))
+    own_threads, real_file_lock = events._pipeline_thread_lock(PipelineLog(tmp_path).lock_path), events.FileLock
+
+    class QueuedLock:
+        def acquire(self):
+            now[0] += 60.0                  # other threads of this process were first
+            return own_threads.acquire()
+
+        def release(self):
+            own_threads.release()
+
+    class HeldFile(real_file_lock):
+        def __enter__(self):
+            if now[0] < 60.0 + file_held_s:
+                raise LockUnavailable("another process holds it")
+            return super().__enter__()
+
+    monkeypatch.setattr(events, "_pipeline_thread_lock", lambda _path: QueuedLock())
+    monkeypatch.setattr(events, "FileLock", HeldFile)
+    log = PipelineLog(tmp_path)
+    if fails:
+        with pytest.raises(LockUnavailable):
+            emit(log, "CELL")
+        assert not own_threads.locked()
+    else:
+        emit(log, "CELL")
+        assert len(log.read()[0]) == 1
