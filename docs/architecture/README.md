@@ -51,6 +51,7 @@ last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 | [Lean formalization and forked finding verification](lean-formalization-verification.md) | scanners and evidence collection | current |
 | [Known vulnerabilities in bundled libraries](library-reachability.md) | scanners and evidence collection | current |
 | [LLM response contracts, input verification, and 3-attempt remediation](llm-response-remediation.md) | review inference and guidance | current |
+| [Macro expansion facts](macro-facts.md) | code intelligence | current |
 | [Native build-output discovery and named build-output exclusions](native-build-output-discovery.md) | target acquisition and build | current |
 | [Native vendored dependency discovery and SPDX enrichment](native-sbom.md) | scanners and evidence collection | historical |
 | [OpenVEX findings export](openvex-export.md) | reporting and metrics | current |
