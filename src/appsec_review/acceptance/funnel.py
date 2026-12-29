@@ -469,13 +469,13 @@ class _Run:
                 if isinstance(document.get("lane"), str):
                     queues[document["lane"]] = {str(item) for item in _sequence(document.get("package_ids"))}
             self.queues = queues or None
+        from appsec_review.review_packages import published_package_directories
         from appsec_review.runtime.artifacts import completed_instances
 
         review: list[str] = []
         for _inst, pkg_attempt, _st in completed_instances(self.root, "job_review_package_assembly"):
-            out_pkg = pkg_attempt / "out" / "assembled_review_packages"
-            if out_pkg.is_dir():
-                review.extend(glob.glob(str(out_pkg / "**" / "*.json"), recursive=True))
+            for directory in published_package_directories(pkg_attempt):
+                review.extend(str(path) for path in directory.glob("*.json"))
         if not review:
             review = glob.glob(str(self.root / "data" / "review-packages" / "*" / "*.json"))
         self.review_packages = _read_packages((Path(name) for name in review), self.located, "review")
