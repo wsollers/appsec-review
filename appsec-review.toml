@@ -335,8 +335,8 @@ stage_stall_seconds = 7200       # a review stage ends when none of its work has
 # tree-sitter output, the review stops before its first model call and names what is missing. The same happens when the
 # target has C or C++ files and the run has no C++ database. With true, every C++ issue that is severe enough is vetted
 # instead.
-# allow_files_not_built = false: an issue in a C or C++ file, source or header, that no analysed build has is held with that
-# reason, and no model is asked about it. With true, it gets one question and may go on.
+# allow_files_not_built = false: an issue in a C or C++ file, source or header, that every analysed build records as not
+# compiled is held with that reason, and no model is asked about it. With true, it gets one question and may go on.
 # Without this table the review stops before its first model call: a run that was frozen before it existed would vet everything.
 [vetting]
 severities = ["critical", "high"]

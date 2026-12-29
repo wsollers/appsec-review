@@ -74,7 +74,7 @@ class Judge:
         summary = {
             "items": len(items), "states": {state: states[state] for state in self.STATES}, "items_in_no_build": 0,
             "items_without_a_function": 0, "outside": {},
-            "in_no_build_by_reason": {}, "kept_in_by_reason": {}, "missing_facts": {}, "calls": 1, "reused_answers": 0, "second_looks": 0,
+            "in_no_build_by_reason": {}, "places_without_a_function": {}, "kept_in_by_reason": {}, "missing_facts": {}, "calls": 1, "reused_answers": 0, "second_looks": 0,
             "second_look_disagreements": 0, "citations_not_found": 0, "tokens": {"input": 10}, "stopped": None,
             "seconds": 0.1, "answers": {"yes": 1} if not unanswered else {"yes": 0}, "unanswered": unanswered, **given}
         return summary
@@ -209,7 +209,8 @@ def test_the_summary_says_why_reachability_filters_nothing(tmp_path, stores, par
 
 
 def test_the_real_core_rules_out_only_what_nothing_calls(tmp_path) -> None:
-    store = build(tmp_path / "s.sqlite", [("main", "startup"), ("reader", "parse"), ("dead", "dead2")])
+    store = build(tmp_path / "s.sqlite", [("main", "startup"), ("reader", "parse"), ("dead", "dead2")],
+                  gaps=[Gap("source_file_not_compiled", path="absent.cpp")])
 
     def judge(stores, items, output):
         summary = judge_reachability(stores, items, output, settings=ReachJudgmentSettings(enabled=False), profile=PROFILE,
@@ -219,17 +220,21 @@ def test_the_real_core_rules_out_only_what_nothing_calls(tmp_path) -> None:
 
     records = gate(tmp_path / "attempt", judge, stores=PublishedStores((store,), ({"build": "server"},))).settle(
         "hunt", "p", [ScoredIssue(name, (), name, ({"path": f"{name}.cpp", "start_line": 3},), HIGH)
-                      for name in ("parse", "dead2", "absent")])
-    assert outcomes(records) == {"parse": "passed", "dead2": "not_reachable", "absent": "file_not_built"}
-    assert reach_totals(tmp_path / "attempt")["states"] == {
+                      for name in ("parse", "dead2", "absent", "unseen")])
+    assert outcomes(records) == {"parse": "passed", "dead2": "not_reachable", "absent": "file_not_built", "unseen": "passed"}
+    totals = reach_totals(tmp_path / "attempt")
+    assert totals["states"] == {
         "file_not_built": 1, "file_not_parsed": 0, "model_judged": 0, "not_reachable": 1, "reachable": 1, "set_aside_by_model": 0,
-        "unknown": 0}
+        "unknown": 1}
+    assert totals["places_without_a_function"] == {"file_not_built": 1, "path_without_function_or_gap": 1}
+    assert [records[name].reachability.place for name in ("parse", "unseen")] == ["", "path_without_function_or_gap"]
 
 
 @pytest.mark.parametrize("questions", [True, False])
 def test_an_issue_in_a_file_that_was_not_parsed_is_held_unless_a_path_to_it_is_proven(tmp_path, questions) -> None:
     """``dead2`` is never called, and ``fork`` is only called through a pointer. No model is asked about either."""
-    store = build(tmp_path / "s.sqlite", [("main", "startup"), ("reader", "parse"), ("reader", "fork", "pointer_call"), ("dead", "dead2")])
+    store = build(tmp_path / "s.sqlite", [("main", "startup"), ("reader", "parse"), ("reader", "fork", "pointer_call"), ("dead", "dead2")],
+                  gaps=[Gap("source_file_not_compiled", path="absent.cpp")])
     sources = SimpleNamespace(parsed=lambda path, *, name: SAME_FUNCTIONS.parsed(path, name=name) if path == "other.cpp" else None)
 
     def judge(stores, items, output):

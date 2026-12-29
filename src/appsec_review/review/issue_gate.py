@@ -66,8 +66,8 @@ SILENT_QUESTIONS = 3
 #: The counts of a pass, and those that are split by a reason, a state or an answer.
 SINGLE = ("items", "items_in_no_build", "items_without_a_function", "calls", "reused_answers", "second_looks",
           "second_look_disagreements", "citations_not_found")
-GROUPS = ("states", "outside", "in_no_build_by_reason", "kept_in_by_reason", "answers", "unanswered", "tokens",
-          "missing_facts")
+GROUPS = ("states", "outside", "in_no_build_by_reason", "places_without_a_function", "kept_in_by_reason", "answers",
+          "unanswered", "tokens", "missing_facts")
 
 
 NOT_CONFIGURED = (
@@ -333,7 +333,7 @@ class IssueGate:
             if self._record is not None:
                 self._record("INFERENCE_REVIEW_REACHABILITY_CHECKED", places=len(items), folder=folder.name, attempt=number,
                              **{key: summary[key] for key in ("states", "missing_facts", "kept_in_by_reason",
-                                                              "items_in_no_build", "calls",
+                                                              "items_in_no_build", "places_without_a_function", "calls",
                                                               "reused_answers", "unanswered", "stopped", "seconds")})
             if not silent or summary["stopped"] in _GONE or pause is None:
                 break
@@ -354,7 +354,7 @@ class IssueGate:
             return found                    # the builds say so, whatever tree-sitter knows
         if row.get("outside") and PurePosixPath(asked.get("path", "")).suffix.casefold() not in C_FAMILY:
             return found                    # a missing C++ program says nothing about a workflow or a script
-        return replace(found, state="unknown", reasons=(reason,))
+        return replace(found, state="unknown", reasons=(reason,), place="")
 
     def _folder(self) -> Path:
         """A folder of its own for each pass; the lanes of one attempt may run in several processes."""
@@ -503,7 +503,8 @@ def _together(calls: Mapping[str, Any], outside: Mapping[str, Any]) -> dict[str,
     split = {name: dict(Counter(calls[name]) + Counter(outside[name])) for name in (
         "kept_in_by_reason", "answers", "unanswered", "tokens")}
     return {
-        **{name: calls[name] for name in ("items", "items_in_no_build", "in_no_build_by_reason", "missing_facts")},
+        **{name: calls[name] for name in ("items", "items_in_no_build", "in_no_build_by_reason", "places_without_a_function",
+                                          "missing_facts")},
         **added, **split, "states": outside["states"],
         "items_without_a_function": outside["items_without_a_function"],
         "outside": {f"{kind}:{state}": count for kind, row in outside["kinds"].items() for state, count in row["states"].items()},

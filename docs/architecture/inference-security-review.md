@@ -753,7 +753,7 @@ Lane B (hunt): ranked review units ─► hunt packages ─► configured panel 
   severity. A lead without a valid rating is held as `first_check_not_scored`, also when these rules admit it, unless it is KEV-listed. The leads that would still get a package then pass the
   [reachability step](filtered-issue-stream.md) (`review/lead_gate.py`): one to which no route was found is held as
   `first_check_no_route_found`, one whose routes all lack a named fact as `first_check_missing_fact`, one
-  whose C or C++ file no analysed build has as `first_check_file_not_built`, one whose file tree-sitter has no usable output for as `first_check_file_not_parsed`, and one for which a
+  whose C or C++ file every analysed build records as not compiled as `first_check_file_not_built`, one whose file tree-sitter has no usable output for as `first_check_file_not_parsed`, and one for which a
   model closed every way in is set aside as `first_check_no_input_path`.
   Of the leads left out by the admission rules, one that looks real is
   admitted with the reason `first_check_looks_real`, one that is right without a visible effect with

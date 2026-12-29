@@ -6,10 +6,10 @@ rule and :func:`filtered_issues` is the only source of work for the stages after
 on is set aside: it keeps its score and place in the reports, and nothing says that it is false or safe. An issue that
 has no valid score after all tries is held, because nobody knows whether it is worth its price; only one that is known to
 be exploited goes on without a score. The reachability step only holds an issue whose file tree-sitter has no usable
-output for, one in a C or C++ file that no analysed build has and, while ``[vetting] not_reachable_is_proof`` is off, one
-to which it found no route or for which it lacks a named fact: that issue doesn't go on either, and nothing says that
-input can't get there. A missing fact doesn't hold an issue whose weakness type does harm without any input;
-``KEPT_WITHOUT_FACT`` marks it. ``docs/architecture/filtered-issue-stream.md`` describes the whole path.
+output for, one in a C or C++ file that every analysed build records as not compiled and, while ``[vetting]
+not_reachable_is_proof`` is off, one to which it found no route or for which it lacks a named fact: that issue doesn't go
+on either, and nothing says that input can't get there. A missing fact doesn't hold an issue whose weakness type does
+harm without any input; ``KEPT_WITHOUT_FACT`` marks it. ``docs/architecture/filtered-issue-stream.md`` describes the whole path.
 """
 
 from __future__ import annotations
@@ -64,6 +64,10 @@ GATE_PASSED = "passed"
 GATE_SET_ASIDE = "set_aside"
 GATE_NO_RECORD = "no_record"
 GATE_NOT_IN_THIS_RUN = "not_in_this_run"
+#: What a decision's ``place`` says about a C or C++ place for which no analysed build has a function, if not ``file_not_built``:
+#: a build has the file, or no store has a function or a gap for the path. Neither holds an issue.
+NO_FUNCTION_THERE = "no_function_at_the_place"
+NO_TRACE = "path_without_function_or_gap"
 
 
 class Outcome(StrEnum):
@@ -189,7 +193,8 @@ class Reachability:
     ``state`` keeps what the code shows apart from what a model judged. ``judgments`` are the model's questions
     that the state rests on and ``open`` those without an answer. ``path`` runs from the input to the issue, in
     ``build``; for ``unknown`` it is the best chain that was found. The ``reasons`` of ``missing_fact`` are the names
-    of the facts (``reachability.unknowns.FACTS``).
+    of the facts (``reachability.unknowns.FACTS``). ``place`` says what the builds know about a C or C++ place for which
+    none has a function.
     """
 
     state: str
@@ -204,6 +209,7 @@ class Reachability:
     reachable_in: tuple[str, ...] = ()
     possible_edges: int = 0
     assumed_returns: int = 0
+    place: str = ""
 
     def __post_init__(self) -> None:
         if self.state not in REACHABILITY_STATES:
@@ -224,7 +230,7 @@ class Reachability:
                 state=row["state"], basis=row["basis"] or "", reasons=tuple(row["reasons"]),
                 judgments=tuple(row["judgments"]), open=tuple(dict(item) for item in row["open"]),
                 program_sha256=tuple(sorted({item["program_sha256"] for item in answer["builds"]})),
-                reachable_in=tuple(answer["reachable_in"]), **_best_path(answer))
+                reachable_in=tuple(answer["reachable_in"]), place=row.get("place") or "", **_best_path(answer))
         except (AttributeError, KeyError, TypeError, ValueError):
             return cls("unknown", reasons=("decision_unreadable",))
 
@@ -234,7 +240,7 @@ class Reachability:
                 "path": [dict(step) for step in self.path], "root": self.root,
                 "program_sha256": list(self.program_sha256), "build": self.build,
                 "reachable_in": list(self.reachable_in), "possible_edges": self.possible_edges,
-                "assumed_returns": self.assumed_returns}
+                "assumed_returns": self.assumed_returns, **({"place": self.place} if self.place else {})}
 
     @classmethod
     def from_view(cls, view: Mapping[str, Any]) -> Reachability:
@@ -448,6 +454,7 @@ class _Counts:
         self.basis: Counter[str] = Counter()
         self.reasons: Counter[str] = Counter()
         self.open: Counter[str] = Counter()
+        self.places: Counter[str] = Counter()
 
     def add(self, record: IssueRecord) -> None:
         self.outcomes[record.outcome.value] += 1
@@ -464,6 +471,7 @@ class _Counts:
             return
         reached = record.reachability or Reachability.from_decision(None)
         self.reached[reached.state] += 1
+        self.places.update([reached.place] if reached.place else ())
         if reached.basis:
             self.basis[reached.basis] += 1
         if reached.state == "unknown":
@@ -499,6 +507,8 @@ class _Counts:
                                  "basis": dict(sorted(self.basis.items())),
                                  "unknown_because": dict(sorted(self.reasons.items())),
                                  "open_questions": dict(sorted(self.open.items())),
+                                 # In a C or C++ file, where no analysed build has a function. Only ``file_not_built`` can hold.
+                                 "without_a_function": dict(sorted(self.places.items())),
                                  # Not vetted and not ruled out, by the worst severity each issue may have. An issue counts
                                  # for each of its missing facts.
                                  "held": held, **({} if Outcome.MISSING_FACT.value in unused else
@@ -607,6 +617,9 @@ def _limits(attempt_root: Path, total: _Counts) -> list[str]:
              "tree-sitter has no usable output for their files")):
         if count := total.outcomes[outcome]:
             found.append(f"{count} issue is held because {one}" if count == 1 else f"{count} issues are held because {more}")
+    if count := total.places[NO_TRACE]:
+        found.append(f"no program store has a function or a gap for the C or C++ file of {count} issue{'s' * (count > 1)}, which "
+                     "isn't held for that: the file has no function, or its path is spelled differently")
     return found
 
 

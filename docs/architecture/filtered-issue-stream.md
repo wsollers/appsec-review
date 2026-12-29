@@ -49,7 +49,7 @@ doesn't know.
 | The analysis found no route from untrusted input to the issue | No, it is held | "no route found, not ruled out" |
 | Reachability isn't known, and a named fact is missing on every path to the issue | No, it is held | "no route found, not ruled out (missing fact: class of the object)", for example |
 | The same, but the issue's weakness type does harm without any input, such as a certificate that isn't checked | Yes, without a question | "reachability unknown" and "a named fact is missing, kept for its weakness type" |
-| The issue is in a C or C++ file that no analysed build has | No, it is held | "route not checked, the file is in no analysed build" |
+| The issue is in a C or C++ file that every analysed build records as not compiled | No, it is held | "route not checked, the file is in no analysed build" |
 | A model closed every way in, each with cited source lines and twice independently | No | "no input path found (model-judged)" |
 
 The setting is `[vetting] severities`, by default critical and high.
@@ -105,7 +105,7 @@ are counted separately.
 | `set_aside_by_model` | set aside | A model answered no for every way in, twice and with cited lines |
 | `no_route_found` | held | The analysis found nothing in the analysed builds that leads to the function |
 | `missing_fact` | held | Every path to the function lacks a fact that the analysis can name, and the weakness needs input to do harm. `reasons` has the names |
-| `file_not_built` | held | No analysed build has the issue's C or C++ file, so nothing shows whether a program contains its code |
+| `file_not_built` | held | Every analysed build records that it doesn't compile the issue's C or C++ file, so nothing shows whether a program contains its code |
 | `file_not_parsed` | held | tree-sitter has no usable output for the file, so nothing confirms which function the line is in |
 | `not_reachable` | set aside | The same as `no_route_found`, but only with `not_reachable_is_proof = true` |
 
@@ -165,15 +165,25 @@ another version of it. Nothing confirms its line then, so no model is asked abou
 says how many issues this holds. Only a proven path lets such an issue go on (`reachable`). An issue on a line that no
 function of the program contains isn't affected.
 
-An issue in a C or C++ file that no analysed build has, source or header, is held as `file_not_built`, and no model is asked
-about it. `reachability_limits` says how many these are. `[vetting] allow_files_not_built = true` lets them have
+An issue in a C or C++ file, source or header, that every analysed build records as not compiled
+(`source_file_not_compiled`) is held as `file_not_built`, and no model is asked about it. `reachability_limits` says how many
+these are. `[vetting] allow_files_not_built = true` lets them have
 [a question of their own](reachability-core.md#issues-outside-functions) instead, and they go on unless a model rules
-every way in out. Three things to know about it:
+every way in out.
 
-- A build that includes a header without any function, only with types or macros, leaves no trace of it in the program store.
-  So an issue in such a header is held, too.
-- A function that a built file only declares, a file that was compiled but is missing in its database, and an incomplete
-  program store aren't meant: these issues go on.
+One build that says anything else is enough for an issue not to be held as `file_not_built`. Such issues go on, with at most
+that one question. `steps.reachability.without_a_function` in the summary counts two kinds of them by name:
+
+- `no_function_at_the_place`: a build has the file, but no function at the issue's line. Often the line is in code that this
+  build switches off with a condition.
+- `path_without_function_or_gap`: no build has a function in this file, and none says why. The build may include a header that
+  only has types or macros, or no store has ever seen the path. A store can't tell these two apart. Many such issues would mean
+  that the paths of the issues and of the stores are spelled differently, so `reachability_limits` names their number.
+
+Two more things to know:
+
+- A function that a built file only declares, a file that was compiled but is missing in its database, a file that another
+  compiler builds, and an incomplete program store aren't meant either: these issues go on as `unknown` with that reason.
 - This setting and `allow_missing_reachability` don't depend on each other. If the review goes on without tree-sitter's
   output, these issues are still held. If it goes on without one of the program stores, they aren't, because the missing build
   may have the file.
@@ -268,7 +278,7 @@ When the review is published, `merge_records` joins these rows into the output `
 - **`records.jsonl`** has one row per issue, sorted by `issue_id`: lane, package, tools, weaknesses, statement,
   places in the source, `rating`, `reachability`, `outcome`, `marks` and `proposals`. The issues that went on are
   in it too.
-- **`summary.json`** has the totals, and `reachability_limits` if reachability couldn't set anything aside. Reports count
+- **`summary.json`** has the totals, and `reachability_limits` with what kept reachability from deciding. Reports count
   from this file and read the rows one at a time. `vetted_without_record` lists the supported or confirmed findings
   that the gate has no row for. They enter no attack chain. The later jobs still get them, marked `no_record`, and
   the review has a named gap.
@@ -298,7 +308,8 @@ columns don't add up to the total.
   that a tool reported (`not_rated` if none did). Both are absent if all five severities are listed.
 - `steps.reachability` has the number per state, the reasons for `unknown` and the questions still open. `held` has the
   held issues by severity for each reason. `missing_facts` counts the missing facts by name. An issue with two of them
-  counts twice there.
+  counts twice there. `without_a_function` counts the issues in C and C++ files for which no build has a function:
+  `file_not_built`, `no_function_at_the_place` and `path_without_function_or_gap`.
 - `marks` counts the marks of the issues that went on. The ones with "a named fact is missing, kept for its weakness type"
   are also in the number for "reachability unknown".
 - `lead_scoring` counts all leads that were scored without a package, including those that went on.

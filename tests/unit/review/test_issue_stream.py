@@ -5,6 +5,7 @@ import itertools
 import json
 from collections import Counter
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
+from dataclasses import replace
 from multiprocessing import get_context
 from pathlib import Path
 from types import SimpleNamespace
@@ -292,6 +293,24 @@ def test_the_limits_of_a_review_say_how_many_issues_wait_for_a_file(tmp_path, pr
     assert (summary["total"]["passed"], summary["total"][state.state]) == (1, 2)
     held = summary["total"]["steps"]["reachability"]["held"][state.state]
     assert (held["high"], sum(held.values())) == (2, 2)
+
+
+@pytest.mark.parametrize(("several", "text"), [(False, "1 issue, which"), (True, "2 issues, which")])
+def test_the_places_without_a_function_are_counted_by_what_the_builds_know(tmp_path, several, text) -> None:
+    """Only a file that no build has can hold an issue. A path without a trace may be spelled differently, so it is a limit, too."""
+    unseen, no_function = (replace(UNKNOWN, place=place) for place in ("path_without_function_or_gap", "no_function_at_the_place"))
+    summary, found = _merge(
+        tmp_path, gate_record("a", reachability=unseen), gate_record("b", lane="hunt", reachability=no_function),
+        gate_record("c", reachability=replace(FILE_NOT_BUILT, place="file_not_built")), gate_record("d", reachability=UNKNOWN),
+        *([gate_record("e", lane="club", reachability=unseen)] if several else []))
+    assert summary["total"]["steps"]["reachability"]["without_a_function"] == {
+        "file_not_built": 1, "no_function_at_the_place": 1, "path_without_function_or_gap": 1 + several}
+    assert summary["reachability_limits"] == ["1 issue is held because its file is in no analysed build",
+        f"no program store has a function or a gap for the C or C++ file of {text} isn't held for that: the file has no function, or "
+        "its path is spelled differently"]
+    assert Counter(row["outcome"] for row in found) == {"passed": 3 + several, "file_not_built": 1}
+    assert [IssueRecord.from_view(row).reachability.place for row in found if row["issue_id"] in map(claim_id, "bd")] == (
+        [place for _, place in sorted([(claim_id("b"), "no_function_at_the_place"), (claim_id("d"), "")])])
 
 
 def test_an_issue_without_a_score_waits_only_while_severity_filters(tmp_path) -> None:

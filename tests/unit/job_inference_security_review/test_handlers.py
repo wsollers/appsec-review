@@ -22,7 +22,7 @@ from appsec_review.inference import ModelResult
 from appsec_review.jobs.job_inference_security_review.job import JOB_ID, PRODUCES, TOPOLOGY, _read, build_job
 from appsec_review.observability import EventLog
 from appsec_review.reachability.published import PublishedStores
-from appsec_review.reachability.store import Builder, Function, Root
+from appsec_review.reachability.store import Builder, Function, Gap, Root
 from appsec_review.retrieval.core import resolve_accepted_manifest
 from appsec_review.retrieval.worker_process import open_retrieval_core
 from appsec_review.review.decision_audit.publication import AuditUnavailable
@@ -597,13 +597,14 @@ def test_the_program_store_decides_which_rated_leads_get_a_package(_index_templa
             {"lead_id": finding["lead_id"], "evidence": ["O1"], "reason": "Judged from the observation.", "answer": "looks_real",
              "severity": "high", "ceiling": None, "lines": []} for finding in request.task_input["findings"]]})
 
-    def admitted(*functions, attempt, stops=None):
+    def admitted(*functions, attempt, stops=None, gaps=()):
         found = PublishedStores()
         if functions:
             store = tmp_path / f"{attempt}.sqlite"
             with Builder(store, build="server", producer="test") as builder:
                 builder.add_functions(Function(*function, True, False) for function in functions)
                 builder.add_roots([Root("main", "main")])
+                builder.add_gaps(gaps)
                 builder.finish(complete=True)
             found = PublishedStores((store,), ({"path": store.name},))
         monkeypatch.setattr("appsec_review.jobs.job_inference_security_review.job.published_stores", lambda *_roots: found)
@@ -635,9 +636,12 @@ def test_the_program_store_decides_which_rated_leads_get_a_package(_index_templa
     assert limits == ["reachability can't set any C++ finding aside: the run has no tree-sitter output to check the lines with"]
 
     _parse_output(run_root, monkeypatch)
-    lead, packaged, limits = admitted(main, attempt="attempt-other")            # no build has the lead's C file
+    lead, packaged, limits = admitted(main, attempt="attempt-other", gaps=[Gap("source_file_not_compiled", path=unused[2])])
     assert (lead["status"], lead["residual_coverage"]) == ("not_admitted", "first_check_file_not_built") and not packaged
     assert limits == []
+
+    lead, packaged, limits = admitted(main, attempt="attempt-unseen")           # the store says nothing about the lead's C file
+    assert lead["status"] == "admitted" and packaged and limits == []
 
     lead, packaged, limits = admitted(main, unused, attempt="attempt-unused")
     assert (lead["status"], lead["residual_coverage"]) == ("not_admitted", "first_check_no_route_found") and not packaged
@@ -780,6 +784,8 @@ def _composed(template, tmp_path: Path, monkeypatch, found: Mapping[str, _Found]
         return reference(path)
 
     writer = LedgerWriter(job_ctx.attempt_root / "found.jsonl", "lead_review.teams")
+    if not gate_ran:
+        shutil.rmtree(job_ctx.attempt_root / "issue-gate")          # the scope step opened the gate
     gate = IssueGateWriter(job_ctx.attempt_root, "lead") if gate_ran else None
     adjudications, scores = [], []
     for name, finding in found.items():
