@@ -26,7 +26,8 @@ python -m appsec_review.codeql.macro_facts places --asked asked.jsonl --output p
 codeql query run --database=DB --external=askedPlaces=places.csv --output=macros.bqrs rules/codeql-macro-facts/cpp/macros.ql
 codeql bqrs decode --format=csv --result-set=TABLE --output=RESULTS/TABLE.csv macros.bqrs   # for each name in TABLES
 python -m appsec_review.codeql.macro_facts seal --places places.csv --database DB --results RESULTS
-python -m appsec_review.codeql.macro_facts join --asked asked.jsonl --source-root SOURCE --build NAME DB RESULTS --output facts.jsonl
+python -m appsec_review.codeql.macro_facts join --asked asked.jsonl --source-root SOURCE \
+  --configuration runs/RUN/data/configuration/resolved.json --build NAME DB RESULTS --output facts.jsonl
 ```
 
 `--build` is given once for each build, and all builds use the same list. CodeQL writes into the database folder, so use a copy of a
@@ -40,11 +41,13 @@ database and another list.
 apart, so `seal` can't notice tables that are from the other build.
 
 `--source-root` is the reviewed source. `join` compares each file under the source root that the database archived with it, and prints for
-each build how many are the `same`, `differ` or are `missing` there. Without it, nothing is settled.
+each build how many are the `same`, `differ` or are `missing` there. Without it, nothing is settled. `--configuration` is the resolved
+configuration of the run. It tells which of the missing files the review leaves out; `join` prints how many it explains and how many it
+doesn't, with the first 20 paths of those. Without it, no missing file is explained.
 
 ## Rows
 
-A row has `schema`, `path`, `line`, `column`, `macro` and one entry in `builds` for each asked build:
+A row has `schema` (`appsec-review/macro-expansion/2`), `path`, `line`, `column`, `macro` and one entry in `builds` for each asked build:
 
 | Key | Meaning |
 | --- | --- |
@@ -58,7 +61,9 @@ A row has `schema`, `path`, `line`, `column`, `macro` and one entry in `builds` 
 | `reasons` | Each limit below that applies |
 | `expansions` | Each different result, never only one of several |
 
-A consumer that needs a proven definition uses `settled` and nothing else.
+A consumer that needs a proven definition uses `settled`. It may also accept an entry whose `not_settled_because` is exactly
+`["included_source_not_reviewed"]`, with a weaker claim: this build used this definition here. It isn't proven that the reviewed source
+alone gives the same result. `settled` stays false for it, and with any other reason in the list the entry can't be accepted.
 
 An expansion has its `definition`, the `nested` macros that were expanded inside it, outermost first, and `generated`. The `origin` of a
 definition is `file`, `command_line`, `compiler`, or `outside_source` for a system or library header, whose path and text are left out.
@@ -142,12 +147,19 @@ header. These are only in `not_settled_because`:
 | --- | --- |
 | `source_not_compared`, `source_differs` | The reviewed source doesn't have the asked file, or has another text |
 | `definition_source_not_compared`, `definition_source_differs` | The same, for a file with one of the definitions, also of a nested macro |
-| `included_source_missing`, `included_source_differs` | The same, for another file that the unit can have read. It can define a name that an `#if` tests |
+| `included_source_differs` | The reviewed source has another text of another file that the unit can have read. It can define a name that an `#if` tests |
+| `included_source_missing` | The reviewed source doesn't have such a file, and at least one missing file of the build isn't explained |
+| `included_source_not_reviewed` | The reviewed source doesn't have such a file, and all missing files of the build are explained: source not reviewed |
 | `source_differs_elsewhere` | Another file of the build differs, and an option that isn't known can include it |
-| `unknown_includes` | A file was read, but no known option and no `#include` explains that |
+| `unknown_includes` | A file was read, but no known option and no `#include` explains that, or the asked file was compiled without a record of what its unit starts from |
 
-A review that leaves out third-party headers gets `included_source_missing` for most places. The definition is then still the one that the
-build used, and nothing shows that the reviewed source has another one.
+A missing file is explained if both of these hold:
+
+- The configuration of the run names it: in `[exclusions]`, or as `vendored` or `sdk` in the `source_dispositions` of
+  `job_inference_security_review`. The patterns are matched as in the run, with the path as the build wrote it.
+- The reviewed source has no file at all in its top-level folder. A file in the root folder is never explained.
+
+One file that isn't explained, such as a deleted `config.h`, gives `included_source_missing` in the whole build.
 
 Not noticed: files that only the reviewed source has, which `__has_include` or the order of the include folders can find; system headers
 outside the source root; and a missing header that a hidden option includes in this unit, while another unit includes it normally.

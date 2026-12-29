@@ -10,7 +10,7 @@ import zipfile
 
 import pytest
 
-from appsec_review.codeql.macro_facts import Asked, Build, TABLES, entry, main, places_csv, read_asked, row, seal
+from appsec_review.codeql.macro_facts import Asked, Build, TABLES, entry, left_out, main, places_csv, read_asked, row, seal
 
 SOURCE = 'int a;\r\n\tLOG(x); LOG(y);\r\n  f("\u00e4\u00f6"); LOG(z);\r\n'.encode()
 HEADER = b"\n\n#define LOG(x) write(x)\n"
@@ -85,7 +85,7 @@ def test_the_row_of_one_proven_expansion(tmp_path: Path) -> None:
                           (1, "", "macro", 0)])
     nothing = {"path": None, "line": None, "head": None, "body": None}
     assert row(_ask(), {"app": build}) == {
-        "schema": "appsec-review/macro-expansion/1", "path": "src/a.cpp", "line": 2, "column": 2, "macro": "LOG",
+        "schema": "appsec-review/macro-expansion/2", "path": "src/a.cpp", "line": 2, "column": 2, "macro": "LOG",
         "builds": [{
             "build": "app", "state": "expanded", "source_sha256": hashlib.sha256(SOURCE).hexdigest(), "source_matches": True,
             "extraction_errors": 0, "errors": {"in_file": 0, "in_units": 0, "elsewhere": 0, "other_files": []},
@@ -280,6 +280,76 @@ def test_a_place_is_only_settled_if_the_other_files_are_the_reviewed_ones(
 def test_a_file_that_no_include_explains_is_a_reason(tmp_path: Path, tables: dict[str, Any]) -> None:
     found = entry(_ask(), _build(tmp_path, definitions=[CALLS], expansions=[_use(1, CALLS[0])], **tables))
     assert (found["not_settled_because"], found["settled"]) == (["unknown_includes"], False)
+
+
+@pytest.mark.parametrize("starts", [[], [("src/a.cpp", "src/log.h")]])
+def test_a_compiled_file_without_its_start_isnt_settled(tmp_path: Path, starts: list[tuple[str, str]]) -> None:
+    inside = ("src/a.cpp:1:1:LOG", "LOG", "file", "src/a.cpp", 1, "LOG(x)", "")
+    found = entry(_ask(), _build(tmp_path, definitions=[inside], expansions=[_use(1, inside[0])], starts=starts))
+    assert (found["not_settled_because"], found["settled"]) == (["unknown_includes"], False)
+
+
+LEFT_OUT = {"exclusions": {"patterns": ["packages/", "local.h"]}, "jobs": {"job_inference_security_review": {"settings": {
+    "source_dispositions": {"vendored": ["Zip/**", "src/zip/**"], "sdk": ["**/sdk/**"], "test": ["Checks/**"]}}}}}
+NOT_REVIEWED, MISSING = ["included_source_not_reviewed"], ["included_source_missing"]
+
+
+@pytest.mark.parametrize(("configuration", "missing", "kept", "because", "unexplained"), [
+    # Each by its own table; the archive has the file as the build wrote its path.
+    (LEFT_OUT, ["packages/one/a.h", "Zip/zip.h", "Tools/sdk/b.h"], [], NOT_REVIEWED, []),
+    (LEFT_OUT, ["Zip/zip.h", "config.h"], [], MISSING, ["config.h"]),
+    (LEFT_OUT, ["Zip/zip.h", "Game/config.h"], [], MISSING, ["Game/config.h"]),
+    # A file in the root folder has no folder that the review could leave out.
+    (LEFT_OUT, ["Zip/zip.h", "local.h"], [], MISSING, ["local.h"]),
+    (LEFT_OUT, ["Zip/zip.h", "src/config.h"], [], MISSING, ["src/config.h"]),
+    # The patterns name them, but the reviewed source has a part of the folder, also with other capitals.
+    (LEFT_OUT, ["src/zip/zip.h"], [], MISSING, ["src/zip/zip.h"]),
+    (LEFT_OUT, ["Zip/zip.h", "packages/a.h"], ["zip/readme.txt"], MISSING, ["Zip/zip.h"]),
+    # Only the first two classes explain a file, and nothing does without a configuration.
+    (LEFT_OUT, ["Checks/a.h"], [], MISSING, ["Checks/a.h"]),
+    ({}, ["Zip/zip.h"], [], MISSING, ["Zip/zip.h"]),
+])
+def test_missing_files_are_only_not_reviewed_if_the_configuration_explains_all(
+    tmp_path: Path, configuration: dict[str, Any], missing: list[str], kept: list[str], because: list[str], unexplained: list[str],
+) -> None:
+    results = _write(tmp_path, others=dict.fromkeys(missing, b""), definitions=[CALLS], expansions=[_use(1, CALLS[0])],
+                     includes=[("src/a.cpp", "src/log.h"), *(("src/log.h", path.lower()) for path in missing)])
+    tree = _review(tmp_path, {"src/a.cpp": SOURCE, "src/log.h": HEADER} | dict.fromkeys(kept, b""))
+    build = Build(*results, tree, left_out(configuration))
+    found = entry(_ask(), build)
+    # A consumer may accept the row only if this is the whole list.
+    assert (found["not_settled_because"], found["settled"], build.unexplained) == (because, False, unexplained)
+
+
+def test_an_unexplained_file_of_another_unit_counts_for_the_whole_build(tmp_path: Path) -> None:
+    results = _write(tmp_path, others={"Zip/zip.h": b"", "src/config.h": b""}, definitions=[CALLS], expansions=[_use(1, CALLS[0])],
+                     starts=[("src/a.cpp", "src/a.cpp"), ("src/b.cpp", "src/config.h")],
+                     includes=[("src/a.cpp", "src/log.h"), ("src/log.h", "zip/zip.h")])
+    tree = _review(tmp_path, {"src/a.cpp": SOURCE, "src/log.h": HEADER})
+    assert entry(_ask(), Build(*results, tree, left_out(LEFT_OUT)))["not_settled_because"] == MISSING
+
+
+def test_the_definition_in_a_file_that_isnt_reviewed_is_another_reason(tmp_path: Path) -> None:
+    inside = ("zip/zip.h:1:1:LOG", "LOG", "file", "zip/zip.h", 1, "LOG(x)", "")
+    results = _write(tmp_path, others={"Zip/zip.h": b"", "Zip/other.h": b""}, definitions=[inside], expansions=[_use(1, inside[0])],
+                     includes=[("src/a.cpp", "zip/zip.h"), ("zip/zip.h", "zip/other.h"), ("src/a.cpp", "src/log.h")])
+    tree = _review(tmp_path, {"src/a.cpp": SOURCE, "src/log.h": HEADER})
+    found = entry(_ask(), Build(*results, tree, left_out(LEFT_OUT)))
+    assert found["not_settled_because"] == ["definition_source_not_compared", *NOT_REVIEWED]
+
+
+def test_the_summary_counts_and_lists_the_missing_files(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    others = {f"Game/{number:02}.h": b"" for number in range(25)} | {"Zip/zip.h": b""}
+    _, database, results = _write(tmp_path, others=others, asked=(_ask(),))
+    asked, configuration = tmp_path / "asked.jsonl", tmp_path / "resolved.json"
+    asked.write_text(json.dumps({"path": "src/a.cpp", "line": 2, "column": 2, "macro": "LOG", "builds": ["app"]}), encoding="utf-8")
+    configuration.write_text(json.dumps(LEFT_OUT), encoding="utf-8")
+    tree = _review(tmp_path, {"src/a.cpp": SOURCE, "src/log.h": HEADER + b"\n"})
+    assert main(["join", "--asked", str(asked), "--output", str(tmp_path / "out"), "--source-root", str(tree),
+                 "--configuration", str(configuration), "--build", "app", str(database), str(results)]) == 0
+    assert json.loads(capsys.readouterr().out)["archived files in the reviewed source"] == {"app": {
+        "same": 1, "differs": 1, "missing": 26, "missing_explained": 1, "missing_unexplained": 25,
+        "unexplained_paths": [f"Game/{number:02}.h" for number in range(20)]}}
 
 
 def _change(path: Path, old: str, new: str) -> None:

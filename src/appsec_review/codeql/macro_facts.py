@@ -16,12 +16,15 @@ import json
 from pathlib import Path
 import re
 import sys
-from typing import Any, Iterable
+from typing import Any, Callable, Iterable, Mapping
 import zipfile
 
 import yaml
 
-SCHEMA = "appsec-review/macro-expansion/1"
+from appsec_review.config.exclusions import asset_class_rules, global_exclusions, job_exclusions
+from appsec_review.review.dispositions import SourceDispositions
+
+SCHEMA = "appsec-review/macro-expansion/2"
 TABLES = {
     "asked_places": "path,line,name",
     "calls": "expansion,target,kind,virtual",
@@ -52,6 +55,8 @@ VALUES = {
     ("switched_off", "compiled"): {"never", "sometimes"},
 }
 NAME = re.compile(r"[A-Za-z_]\w*", re.ASCII)
+# How many paths the summary lists.
+LISTED = 20
 Row = dict[str, str]
 
 
@@ -189,11 +194,25 @@ def _absolute(path: str) -> bool:
     return path.startswith("/") or path[1:2] == ":"
 
 
-def _compare(archive: Archive, source_root: Path) -> dict[str, str]:
-    """For each archived file under the source root: ``same`` as in the reviewed source, ``differs``, or ``missing`` there."""
+def left_out(configuration: Mapping[str, Any]) -> Callable[[str], bool]:
+    """Whether this resolved configuration of a run says that the review doesn't cover a file: by ``[exclusions]``, or as
+    ``vendored`` or ``sdk`` in the ``source_dispositions``."""
+    exclusions = job_exclusions("", {}, global_exclusions(configuration), asset_class_rules(configuration))
+    settings = configuration.get("jobs", {}).get("job_inference_security_review", {}).get("settings", {})
+    dispositions = SourceDispositions.from_mapping(settings.get("source_dispositions"))
+    return lambda path: exclusions.match(path) is not None or dispositions.classify(path) in ("vendored", "sdk")
+
+
+def _reviewed(source_root: Path) -> dict[str, list[Path]]:
     reviewed: dict[str, list[Path]] = defaultdict(list)
     for file in source_root.rglob("*"):
-        reviewed[file.relative_to(source_root).as_posix().lower()].append(file)
+        if file.is_symlink() or not file.is_dir():
+            reviewed[file.relative_to(source_root).as_posix().lower()].append(file)
+    return reviewed
+
+
+def _compare(archive: Archive, reviewed: dict[str, list[Path]]) -> dict[str, str]:
+    """For each archived file under the source root: ``same`` as in the reviewed source, ``differs``, or ``missing`` there."""
     states: dict[str, str] = {}
     for path, name in archive.in_source.items():
         # The case of a path can be another one: the compiler of Windows doesn't look at it.
@@ -207,7 +226,8 @@ def _compare(archive: Archive, source_root: Path) -> dict[str, str]:
 class Build:
     """One database, and the folder with the decoded result tables of the query."""
 
-    def __init__(self, name: str, database: Path, results: Path, source_root: Path | None = None) -> None:
+    def __init__(self, name: str, database: Path, results: Path, source_root: Path | None = None,
+                 is_left_out: Callable[[str], bool] = lambda path: False) -> None:
         self.name = name
         self.archive = Archive(database)
         self.sources: dict[str, Source | None] = {}
@@ -219,7 +239,13 @@ class Build:
                 raise ValueError(f"{file}: not the file that {results / MANIFEST} names")
         if strange := [row["path"] for row in tables["compiled_files"] if self.archive.name(row["path"]) is None]:
             raise ValueError(f"{results}: from another database, as this one doesn't have {strange[0]}")
-        self.compared = _compare(self.archive, source_root) if source_root else None
+        reviewed = _reviewed(source_root) if source_root else {}
+        self.compared = _compare(self.archive, reviewed) if source_root else None
+        folders = {path.partition("/")[0] for path in reviewed}
+        # The configuration only explains a missing file if the review has nothing at all of its top-level folder.
+        missing = [path for path in self.archive.in_source if self.compared and self.compared_as(path) == "missing"]
+        self.unexplained = sorted(path for path in missing if not (
+            "/" in path and path.partition("/")[0].lower() not in folders and is_left_out(path)))
         self.starts: dict[str, set[str]] = defaultdict(set)
         for row in tables["starts"]:
             self.starts[row["path"].lower()].add(row["start"].lower())
@@ -302,11 +328,14 @@ class Build:
             "definition_source_differs": "differs" in defining,
             "definition_source_not_compared": "missing" in defining,
             "included_source_differs": "differs" in included,
-            "included_source_missing": "missing" in included,
+            "included_source_missing": "missing" in included and bool(self.unexplained),
+            "included_source_not_reviewed": "missing" in included and not self.unexplained,
             # An option that isn't known can include any file.
             "source_differs_elsewhere": any(self.compared[each] == "differs" for each in others),
             # Such an option is the only explanation for these files.
-            "unknown_includes": bool(used and defined - used) or any(
+            # Without a start, nothing is known of what a compiled file reads.
+            "unknown_includes": bool(used and defined - used) or (
+                path not in self.starts.get(path, ()) and any(int(file["compiled"]) for file in self.files.get(path, ()))) or any(
                 self.compared[each] == "missing" for each in others - self.known_files),
         }
         return [name for name, holds in limits.items() if holds]
@@ -462,6 +491,14 @@ def row(asked: Asked, builds: dict[str, Build]) -> dict[str, Any]:
             "builds": [entry(asked, builds[name]) for name in asked.builds]}
 
 
+def _comparison(build: Build) -> dict[str, Any]:
+    counts = Counter((build.compared or {}).values())
+    unexplained = len({path.lower() for path in build.unexplained})
+    return {state: counts[state] for state in ("same", "differs", "missing")} | {
+        "missing_explained": counts["missing"] - unexplained, "missing_unexplained": unexplained,
+        "unexplained_paths": build.unexplained[:LISTED]}
+
+
 def _summary(found: dict[str, Any]) -> str:
     several = "several " if len(found["expansions"]) > 1 else ""
     settled = "settled" if found["settled"] else ", ".join(found["not_settled_because"])
@@ -483,6 +520,8 @@ def main(arguments: list[str] | None = None) -> int:
     join.add_argument("--build", action="append", required=True, nargs=3, metavar=("NAME", "DATABASE", "RESULTS"),
                       help="a build, its CodeQL database, and the folder with its sealed result sets")
     join.add_argument("--source-root", type=Path, help="the reviewed source, to compare with the source in the databases")
+    join.add_argument("--configuration", type=Path,
+                      help="the resolved.json of the run, which tells which files the review leaves out; without it, no missing file is explained")
     options = parser.parse_args(arguments)
     if options.command == "seal":
         seal(options.places, options.database, options.results)
@@ -498,7 +537,9 @@ def main(arguments: list[str] | None = None) -> int:
         parser.error(f"--build is missing for {', '.join(sorted(missing))}")
     if options.source_root and not options.source_root.is_dir():
         parser.error("--source-root isn't a folder")
-    builds = {name: Build(name, Path(database), Path(results), options.source_root) for name, database, results in options.build}
+    is_left_out = left_out(json.loads(options.configuration.read_text(encoding="utf-8")) if options.configuration else {})
+    builds = {name: Build(name, Path(database), Path(results), options.source_root, is_left_out)
+              for name, database, results in options.build}
     for build in builds.values():
         build.check(asked)
     counts: Counter[str] = Counter()
@@ -507,7 +548,7 @@ def main(arguments: list[str] | None = None) -> int:
             found = row(place, builds)
             counts.update(_summary(each) for each in found["builds"])
             stream.write(json.dumps(found, ensure_ascii=False) + "\n")
-    compared = {name: dict(sorted(Counter(build.compared.values()).items())) for name, build in builds.items() if build.compared}
+    compared = {name: _comparison(build) for name, build in builds.items() if build.compared}
     print(json.dumps({"places": dict(sorted(counts.items())), "archived files in the reviewed source": compared}, indent=1))
     return 0
 
