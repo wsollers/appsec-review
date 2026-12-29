@@ -634,6 +634,33 @@ def test_a_retrieve_turn_over_the_output_cap_is_asked_again_with_less_reasoning(
     assert [request.reasoning for request in infer.requests] == ["high", "medium"]
     receipt = json.loads(outcome.receipt_paths[0].read_text(encoding="utf-8"))
     assert receipt["turns"][-1]["execution"]["retry_reason"] == "budget"
+    # The call that was asked again is paid for: its tokens are in the totals and its request stays traceable.
+    counts = {"input_tokens": 200, "output_tokens": 9020, "turns": 1}
+    assert {name: receipt["counts"][name] for name in counts} == counts
+    assert outcome.counts["output_tokens"] == 9020
+    [replaced] = receipt["superseded_turns"]
+    assert replaced["output_tokens"] == 9000 and replaced["request_sha256"] != receipt["turns"][0]["request_sha256"]
+
+
+def test_every_call_of_a_turn_asked_three_times_is_in_the_receipt(tmp_path: Path) -> None:
+    look = retrieve({"tool": "search", "parameters": {"query": "memcpy"}})
+    infer = ScriptedInfer(look, over_cap(look, 9000), over_cap(look, 8500), final(LEAD))
+    outcome = run(tmp_path, infer, cell_spec=spec(reasoning="high"), max_attempts=3, retry_on_timeout=True,
+                  retry_on_invalid_output=True)
+    assert outcome.record.status is CellStatus.SUCCEEDED and infer.script == []
+    receipt = json.loads(outcome.receipt_paths[0].read_text(encoding="utf-8"))
+    assert [turn["output_tokens"] for turn in receipt["turns"]] == [10, 10]
+    assert [turn["output_tokens"] for turn in receipt["superseded_turns"]] == [9000, 8500]
+    assert receipt["counts"]["output_tokens"] == 17_520 and receipt["counts"]["input_tokens"] == 400
+    # A restarted worker takes such an answer over like any other.
+    reused = reuse_or_run(spec(reasoning="high"), infer=ScriptedInfer(), core=FakeCore(), capability=capability(),
+                          receipts_root=tmp_path / "cells", validate_final=validate)
+    assert reused.reused and reused.result == outcome.result
+
+
+def test_a_cell_without_a_repeated_turn_has_no_superseded_turns(tmp_path: Path) -> None:
+    receipt = json.loads(run(tmp_path, ScriptedInfer(final(LEAD))).receipt_paths[0].read_text(encoding="utf-8"))
+    assert "superseded_turns" not in receipt
 
 
 def test_an_input_token_cap_overrun_keeps_a_valid_final_and_stops_retrieve(tmp_path: Path) -> None:
