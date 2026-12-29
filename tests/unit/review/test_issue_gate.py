@@ -13,7 +13,9 @@ import pytest
 
 from appsec_review.config import VettingSettings
 from appsec_review.config.inference_review import ReachJudgmentSettings
+from appsec_review.inference import ModelResult
 from appsec_review.inference.errors import ProviderError
+from appsec_review.reachability import Function
 from appsec_review.reachability.published import PublishedStores
 from appsec_review.reachability.store import Gap, Program
 from appsec_review.review.issue_gate import (
@@ -465,7 +467,7 @@ def test_two_gates_of_one_attempt_never_share_a_folder(tmp_path) -> None:
 class Step:
     """A ``ReachStep`` over the source and the program of the outside-code tests, with everything it was given."""
 
-    def __init__(self, tmp_path: Path, infer, **options) -> None:
+    def __init__(self, tmp_path: Path, infer, *, attempt: int = 1, **options) -> None:
         self.opened, self.closed, self.pinned = 0, 0, []
         self.folder = source_folder(tmp_path)
         run = tmp_path / "run"
@@ -476,7 +478,7 @@ class Step:
                 retry=SimpleNamespace(max_attempts=1, backoff_seconds=(), retry_on_timeout=False, retry_on_provider_error=False)),
             infer=infer, repository_root=ROOT, schemas=SCHEMAS, slots=lambda _live, _waiting: 1,
             shared=SharedArtifacts(run, tmp_path / "attempt", {
-                "run_id": "2026-12-27-0001", "job_id": "job_inference_security_review", "attempt_id": "attempt_0001"}),
+                "run_id": "2026-12-27-0001", "job_id": "job_inference_security_review", "attempt_id": f"attempt_{attempt:04d}"}),
             cache=tmp_path / "sweeps", open_sources=self.open, pin=self.pinned.append,
             **{"not_reachable_is_proof": True, **options})
         self.stores = PublishedStores((program(tmp_path),), ({"build": "server"},))
@@ -525,6 +527,40 @@ def test_the_passes_of_a_gate_verify_the_store_once(tmp_path, monkeypatch) -> No
         shared.settle("hunt", name, [scored({**SCRIPT_READ, "item": name, "statement": name})])
     assert reach_totals(tmp_path / "attempt")["passes"] == 2
     assert verified == list(given.stores.paths)
+
+
+@pytest.mark.parametrize("together_first", [True, False], ids=["together_first", "apart_first"])
+def test_a_restart_pays_for_no_question_again_when_other_issues_share_its_passes(tmp_path, together_first) -> None:
+    """Who waits at the same moment depends on timing. Paid answers are kept by question, not by pass."""
+    source_folder(tmp_path, {f"src/{name}.cpp": f"int {name}(char *arg)\n{{\n\treturn use(arg);\n}}\n"
+                             for name in ("main", "reader", "left", "right")})
+    path = build(tmp_path / "calls.sqlite", [("main", "reader"), ("main", "left"), ("main", "right")], functions=[
+        Function(name, name, f"src/{name}.cpp", 1, 4) for name in ("main", "reader", "left", "right")])
+    issues = [*(ScoredIssue(name, (), name, ({"path": f"src/{name}.cpp", "start_line": 3},), HIGH) for name in ("left", "right")),
+              scored(SCRIPT_READ)]
+
+    def attempt(number: int, passes: list[list[ScoredIssue]]) -> tuple[dict[str, str], list[str]]:
+        asked: list[str] = []
+
+        def answer(request, *, timeout_seconds):
+            items = []
+            for finding in request.task_input["findings"]:
+                asked.append(json.dumps({key: value for key, value in finding.items() if key not in ("lead_id", "sources")}))
+                source = finding["sources"][0]
+                items.append({"lead_id": finding["lead_id"], "answer": "yes" if '"right"' in asked[-1] else "no", "through": None,
+                              "reason": "The line shows it.",
+                              "evidence": [{"source": source, "line": request.task_input["sources"][source]["first_line"]}]})
+            return ModelResult({"schema": "appsec-review/reach-judgment-result/1", "items": items}, input_tokens=100, output_tokens=10)
+
+        given = Step(tmp_path, answer, attempt=number)
+        shared = gate(tmp_path / f"attempt-{number}", given.step, stores=PublishedStores((path,), given.stores.rows))
+        return {name: outcome for group in passes for name, outcome in outcomes(shared.settle("club", "p", group)).items()}, asked
+
+    ways = [[issues], [[one] for one in reversed(issues)]]
+    first, paid = attempt(1, ways[0 if together_first else 1])
+    second, again = attempt(2, ways[1 if together_first else 0])
+    assert first == second == {"left": "set_aside_by_model", "right": "passed", "script": "set_aside_by_model"}
+    assert set(Counter(paid).values()) == {1, 2} and not again                  # what keeps an issue out is asked twice
 
 
 def test_a_missing_cpp_program_keeps_what_calls_decide_but_not_scripts(tmp_path) -> None:

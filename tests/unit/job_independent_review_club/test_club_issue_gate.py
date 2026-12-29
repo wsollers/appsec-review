@@ -232,7 +232,7 @@ def _unit(area: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, *, vetting: Ve
         output=lambda _name: {"manifest_sha256": area.scope.manifest_sha256, "read_view_sha256": area.scope.read_view_sha256},
         job=SimpleNamespace(
             run_root=area.run_root, attempt_root=area.attempt_root, metadata_root=area.run_root / "metadata",
-            run_id=area.run_root.name, attempt_id="attempt_0001", repository_root=REPO_ROOT, trigger="cli", orchestration={},
+            run_id=area.run_root.name, attempt_id=area.attempt_root.name, repository_root=REPO_ROOT, trigger="cli", orchestration={},
             resolved_config_sha256=digest, events=SimpleNamespace(write=lambda name, **row: area.events.append((name, row))),
             config=SimpleNamespace(job_id=club_job.JOB_ID, vetting=vetting, settings={}, typed_settings=settings)))
 

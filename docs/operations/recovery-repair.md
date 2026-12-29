@@ -132,6 +132,9 @@ If the validation code has changed, the repair request differs and is asked live
 - A restarted `job_independent_review_club` reuses its answers for an area even if another team takes it this time, and
   its choices of an area. Which questions of other teams an area answers in one turn still depends on timing, so a
   turn with other questions in it is asked again, and what follows from it too.
+- The issue gate of the club asks the same scoring requests after a restart. Areas that wait at the same moment share a
+  reachability request, so its content depends on timing, but every answer is stored for its own question: no question
+  is paid for twice, whichever areas share a request.
 - `job_project_build` builds again in every attempt, and its repair request holds the end of the build log. A repair
   is reused only if the log is the same to the byte, so a log with times or parallel output is asked again.
 
