@@ -81,7 +81,7 @@ REASONS = {
     "ruled_out_by_model": "a model ruled out every step that leads here from untrusted input, and nothing else leads here",
     "function_without_body": "only the declaration is in the program",
     "function_not_in_program": "the key isn't in the store",
-    "file_not_in_program": "no function of that file is in the store",
+    "file_not_in_program": "no function of that file is in the store, and no gap says why. This doesn't show that the file isn't compiled",
     "path_unknown_to_every_build": "no build has a file with this path: it isn't compiled, or the path is written differently there",
     "compiled_file_without_function": "the build has this file, such as a header with only macros, but no function of it",
     "line_not_in_a_function": "the file is known, but the line is outside every function",
