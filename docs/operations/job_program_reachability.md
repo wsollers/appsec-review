@@ -31,8 +31,8 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `acceptance` | `acceptance.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_program_reachability/job.py#L287) |
-| `analyse` | `analyse.databases` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_program_reachability/job.py#L260) |
+| `acceptance` | `acceptance.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_program_reachability/job.py#L296) |
+| `analyse` | `analyse.databases` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_program_reachability/job.py#L269) |
 
 ### Accepted input declarations
 
@@ -221,7 +221,7 @@ are meant for small programs and for programs with more than a million functions
 | `attempts` | 2 | Tries of a query, or of one part of it, within one attempt of the job. |
 | `max_memory_mb` | 16384 | The most memory for CodeQL. It also has to fit into `[review_policy.resources]` on Linux and into the memory of the container host on Windows. If that leaves less, the job writes the event `PROGRAM_MEMORY_LIMITED`. |
 | `query_timeout_seconds` | 7200 | Time for the first try of a query or part. |
-| `query_total_timeout_seconds` | 86400 | Time for all tries and parts of one query together. After that no further part starts. What the finished parts found is kept. |
+| `query_total_timeout_seconds` | 86400 | Time for all tries and parts of one query together. Each query has this time for itself, so a database with several heavy queries can take a multiple of it. It isn't remembered: a restart of the job gives every unfinished query the whole time again. After it no further part starts. What the finished parts found is kept, and a restart runs only the others. |
 | `memory_wait_seconds` | 3600 | Windows only: how long the queries of one database wait, together, for [free memory on the container host](#free-memory-on-a-windows-host). |
 | `wait_timeout_seconds` | 86400 | How long the job waits for another run that is making the store of the same database. |
 | `build_memory_mb`, `build_timeout_seconds` | 8192, 14400 | Limits of the process that makes the store. |
