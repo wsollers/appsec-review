@@ -77,7 +77,7 @@ class Archive:
 
 @dataclass(frozen=True)
 class Source:
-    """A file of the archive: ``column`` turns a column of characters into one of the database, which counts UTF-8 bytes."""
+    """A file of the archive."""
 
     sha256: str
     lines: list[bytes]
@@ -86,14 +86,24 @@ class Source:
     def of(cls, content: bytes) -> Source:
         return cls(hashlib.sha256(content).hexdigest(), re.split(rb"\r\n|\r|\n", content.removeprefix(b"\xef\xbb\xbf")))
 
-    def column(self, asked: Asked) -> int | None:
-        """None if the asked name isn't at the asked place in this file."""
+    def columns(self, asked: Asked) -> list[int]:
+        """The columns that the database may have for the asked place: none if the name isn't there in this file.
+
+        The front end counts characters. If it can't decode the file, it counts bytes.
+        """
         if asked.line > len(self.lines):
-            return None
+            return []
         text = self.lines[asked.line - 1].decode("utf-8", "surrogateescape")
-        if not re.compile(rf"{asked.macro}(?!\w)").match(text, asked.column - 1):
-            return None
-        return len(text[:asked.column - 1].encode("utf-8", "surrogateescape")) + 1
+        name = re.compile(rf"{asked.macro}(?!\w)")
+        if not name.match(text, asked.column - 1):
+            return []
+        in_bytes = len(text[:asked.column - 1].encode("utf-8", "surrogateescape"))
+        return [asked.column] + ([] if name.match(text, in_bytes) else [in_bytes + 1])
+
+    def in_word(self, asked: Asked) -> bool:
+        """The asked text isn't a whole name: the suffix of ``1.0F``."""
+        text = self.lines[asked.line - 1].decode("utf-8", "surrogateescape")
+        return asked.column > 1 and re.match(r"\w", text[asked.column - 2]) is not None
 
 
 class Build:
@@ -170,10 +180,11 @@ def entry(asked: Asked, build: Build) -> dict[str, Any]:
     if source is None:
         return found | {"state": "incomplete", "reasons": ["no_archived_source"]}
     found["source_sha256"] = source.sha256
-    column = source.column(asked)
-    if column is None:
+    columns = source.columns(asked)
+    if not columns:
         return found | {"state": "incomplete", "reasons": ["other_source_text"]}
-    uses = sorted(build.expansions.get((path, asked.line, column, asked.macro), ()), key=lambda use: int(use["expansion"]))
+    uses = sorted(next(filter(None, (build.expansions.get((path, asked.line, column, asked.macro)) for column in columns)), []),
+                  key=lambda use: int(use["expansion"]))
     place = (path, asked.line, asked.macro)
     limits = {
         "compile_errors": build.errors[path] > 0,
@@ -185,13 +196,14 @@ def entry(asked: Asked, build: Build) -> dict[str, Any]:
     }
     if uses:
         limits |= {told: any(use["told"] == told for use in uses)
-                   for told in ("in_text_of_another_macro", "uninstantiated_template", "part_of_code")}
+                   for told in ("in_text_of_another_macro", "uninstantiated_template", "part_of_code", "nothing_recorded")}
     else:
         limits |= {
             "definition": place in build.defined_at,
             "only_tested_by_directive": place in build.lines["lookups"],
             "not_expanded_in_argument": place in build.lines["unexpanded_arguments"],
             "macro_not_defined": asked.macro not in build.defined,
+            "part_of_another_word": source.in_word(asked),
         }
         if not any(limits.values()):
             limits["unexplained"] = True

@@ -53,6 +53,9 @@ as `if (0)`. `calls_through_pointer` says that there is a call without a known f
 A row proves what the front end expanded in the recorded build. It doesn't prove that something is logged: a called function can be
 empty, or drop the message.
 
+The macros that are built into the compiler, as `__LINE__`, aren't listed in `nested`: the extractor records them without a
+name, and only in some of the equal records of a place.
+
 ## Reasons
 
 | Reason | Meaning |
@@ -61,18 +64,25 @@ empty, or drop the message.
 | `ambiguous_file`, `no_archived_source`, `other_source_text` | The path has several files, the archive doesn't have it, or the name isn't at the asked place there |
 | `switched_off` | `#if` skips the line in all units |
 | `switched_off_in_some_units` | `#if` skips the line in at least one unit, so the expansions don't hold for all of them |
-| `function_or_variable` | The name is a function or variable in this line, in at least one unit |
+| `function_or_variable` | The name is a function, a variable or a parameter of a template in this line, in at least one unit |
 | `definition` | The place is the `#define` itself |
 | `only_tested_by_directive` | `#ifdef` and the like only look the name up |
 | `not_expanded_in_argument` | Another macro drops, joins or quotes the argument with this name |
+| `part_of_another_word` | The asked text is only the end of a longer word, as the suffix of `1.0F` |
 | `macro_not_defined` | No unit processed a definition of the name. `#if` may have skipped it |
 | `in_text_of_another_macro` | The place is in the text of a `#define`; the expansions are those of all its uses. `generated` is null |
 | `uninstantiated_template` | Only the text of a template has the code. `generated` is null |
 | `part_of_code` | The macro leaves only a part of a statement or declaration. `generated` is null |
-| `unexplained` | There is no use, and none of these reasons applies |
+| `nothing_recorded` | The macro has text, but the database has no code for it: text of a template that the extractor left out, a type or specifier, code with an error, a macro of the command line, or an intrinsic that the compiler drops, as `__noop`. `generated` is null |
+| `unexplained` | There is no use, and none of these reasons applies. Often the units that read this file have no such macro, but others do |
 
 `units` is null for nearly every header. A place there isn't settled for all units if `switched_off_in_some_units` or
 `function_or_variable` applies. Errors of a header aren't attributed to the files that include it.
+
+## Cost
+
+With a warm cache the query took 24 to 35 seconds and at most 6 GB on each of two large programs, for up to 5,000 to 6,000 asked places.
+An earlier version took about two minutes when the cache was mostly empty. The cache in the database folder grows to about 1.4 GB.
 
 ## Tests
 

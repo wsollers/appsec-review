@@ -6,6 +6,7 @@
  */
 
 import cpp
+private import semmle.code.cpp.internal.ResolveClass
 
 /**
  * The asked places, from `--external=askedPlaces=places.csv`: `path` in lower case, relative to the source root or absolute.
@@ -75,13 +76,17 @@ private class AskedInvocation extends MacroInvocation {
   }
 }
 
-/** `n` was expanded in the expansion of `m`, `depth` levels deeper. */
+/**
+ * `n` was expanded in the expansion of `m`, `depth` levels deeper. The macros that are built into the compiler, as `__LINE__`, are
+ * left out: the extractor records them without a name, and only in some of the equal records of a place.
+ */
 private predicate nested(AskedInvocation m, MacroInvocation n, int depth) {
-  n.getParentInvocation() = m and depth = 1
+  n.getParentInvocation() = m and n.getMacroName() != "" and depth = 1
   or
   exists(MacroInvocation between |
     nested(m, between, depth - 1) and
-    n.getParentInvocation() = between
+    n.getParentInvocation() = between and
+    n.getMacroName() != ""
   )
 }
 
@@ -159,28 +164,85 @@ private predicate numbered(string key, int number) { key = rank[number](string e
 /** The number of the records that say the same: one place, one definition and the same nested definitions. */
 private int expansionOf(AskedInvocation m) { numbered(keyOf(m), result) }
 
-/** What a macro left in the program. The uses of a macro in the text of another one are too many, and don't belong to one place. */
-private predicate generated(AskedInvocation m, Locatable e) {
+/**
+ * `e` was made from the text of the macro. The uses of a macro in the text of another one are too many, and don't belong to one
+ * place.
+ */
+pragma[nomagic]
+private predicate inExpansion(AskedInvocation m, Locatable e) {
   not m.inDefinition() and
-  e = m.getAGeneratedElement() and
-  (e instanceof Expr or e instanceof Stmt or e instanceof Declaration or e instanceof DeclarationEntry)
-}
-
-/** What the macro is only a part of: `BEGIN` for `if (x) {` leaves half a statement. */
-private predicate affected(AskedInvocation m, Locatable e) {
-  not m.inDefinition() and
-  e = m.getAnAffectedElement() and
+  inmacroexpansion(unresolveElement(e), underlyingElement(m)) and
   not e instanceof MacroAccess
 }
 
+/** The macro is at least a part of what is at `l`: `BEGIN` for `if (x) {` leaves half a statement. */
+pragma[nomagic]
+private predicate boundTo(AskedInvocation m, Location l) {
+  not m.inDefinition() and
+  macrolocationbind(underlyingElement(m), l)
+}
+
+pragma[nomagic]
+private predicate partlyFromMacro(Location l, Locatable e) {
+  boundTo(_, l) and
+  l = e.getLocation() and
+  not e instanceof MacroAccess
+}
+
+/**
+ * The macro left something. With `inFunction` this is `getAnAffectedElement`, but not for all macros of the program, and by
+ * location: with thousands of records at one place, the pairs of a macro and an element would be a billion.
+ */
+private predicate leavesSomething(AskedInvocation m) {
+  inExpansion(m, _)
+  or
+  exists(Location l | boundTo(m, l) and partlyFromMacro(l, _))
+}
+
 private Function functionOf(Locatable e) {
-  affected(_, e) and
+  (inExpansion(_, e) or partlyFromMacro(_, e) or madeStatement(_, e)) and
   (result = e.(Expr).getEnclosingFunction() or result = e.(Stmt).getEnclosingFunction())
+}
+
+private predicate boundPlace(int expansion, Location l) {
+  exists(AskedInvocation m | expansionOf(m) = expansion and boundTo(m, l))
+}
+
+private predicate functionAt(Location l, Function f) { exists(Locatable e | partlyFromMacro(l, e) and f = functionOf(e)) }
+
+/** `f` has something that the macro left. */
+private predicate inFunction(int expansion, Function f) {
+  exists(AskedInvocation m, Locatable e | expansionOf(m) = expansion and inExpansion(m, e) and f = functionOf(e))
+  or
+  exists(Location l | boundPlace(expansion, l) and functionAt(l, f))
+}
+
+/** A statement of the macro, up to a semicolon behind it. */
+private predicate madeStatement(AskedInvocation m, Stmt s) { not m.inDefinition() and s.getGeneratingMacro() = m }
+
+/** What a macro left in the program as a whole. */
+private predicate generated(AskedInvocation m, Locatable e) {
+  (inExpansion(m, e) or madeStatement(m, e)) and
+  (e instanceof Expr or e instanceof Stmt or e instanceof Declaration or e instanceof DeclarationEntry) and
+  not templateText(functionOf(e))
+}
+
+/** The definition of `f` starts here, in an asked file. */
+private predicate definedAt(Function f, File file, int line, int column) {
+  exists(FunctionDeclarationEntry d, Location l |
+    d = f.getADeclarationEntry() and
+    d.isDefinition() and
+    l = d.getLocation() and
+    file = l.getFile() and
+    askedFile(file, _) and
+    line = l.getStartLine() and
+    column = l.getStartColumn()
+  )
 }
 
 /** `f` itself and the classes and functions around it. */
 private Element scopeOf(Function f) {
-  f = functionOf(_) and result = f
+  (f = functionOf(_) or definedAt(f, _, _, _)) and result = f
   or
   exists(Element e | e = scopeOf(f) |
     result = e.(Function).getDeclaringType() or
@@ -200,9 +262,57 @@ private predicate templateText(Function f) {
 
 /** All that is left of the macro is in the text of templates, and in no instance: the program may have none. */
 private predicate onlyTemplate(int expansion) {
-  exists(AskedInvocation m, Locatable e | expansionOf(m) = expansion and affected(m, e) and templateText(functionOf(e))) and
-  not exists(AskedInvocation m, Function f, Locatable e |
-    expansionOf(m) = expansion and affected(m, e) and f = functionOf(e) and not templateText(f)
+  exists(Function f | inFunction(expansion, f) and templateText(f)) and
+  not exists(Function f | inFunction(expansion, f) and not templateText(f))
+}
+
+private predicate unrecorded(AskedInvocation m, File f, int line, int column) {
+  not m.inDefinition() and
+  not leavesSomething(m) and
+  not generated(m, _) and
+  exists(Location l | l = m.getActualLocation() |
+    f = l.getFile() and line = l.getStartLine() and column = l.getStartColumn()
+  )
+}
+
+/** The last function that is defined before the macro is the text of a template, whose body the extractor left out. */
+private predicate inUnusedTemplate(AskedInvocation m) {
+  exists(File f, int line, int column, int start, int at |
+    unrecorded(m, f, line, column) and
+    start = max(int each | definedAt(_, f, each, _) and each <= line) and
+    at = max(int each | definedAt(_, f, start, each) and (start < line or each <= column)) and
+    exists(Function g | definedAt(g, f, start, at) and templateText(g)) and
+    not exists(Function g | definedAt(g, f, start, at) and exists(g.getBlock()))
+  )
+}
+
+/** No text is left: the macro is empty, or it is only another macro that leaves nothing. */
+private predicate empty(MacroInvocation m) {
+  (m instanceof AskedInvocation or nested(_, m, _)) and
+  exists(string body | body = m.getMacro().getBody().regexpReplaceAll("(?s)/\\*.*?\\*/|//.*", " ") |
+    body.regexpMatch("(?s)\\s*")
+    or
+    exists(MacroInvocation n |
+      n.getParentInvocation() = m and
+      empty(n) and
+      (
+        body.regexpMatch("(?s)\\s*" + n.getMacroName() + "\\s*(\\([^()]*\\))?\\s*")
+        or
+        // `LEVEL_ ## x(y)`, if the name of the inner macro can't come from an argument.
+        n.getMacroName().matches(body.regexpCapture("(?s)\\s*(\\w+)\\s*##\\s*\\w+\\s*(\\([^()]*\\))?\\s*", 1).replaceAll("_", "\\_") + "%") and
+        not m.getUnexpandedArgument(_).matches("%" + n.getMacroName().replaceAll("_", "\\_") + "%")
+      )
+    )
+  )
+}
+
+/** The macro is in an `#if` or another directive, which leaves no code. */
+private predicate inDirective(AskedInvocation m) {
+  exists(PreprocessorDirective d, File f, int line |
+    askedUse(m, f, line) and
+    f = d.getFile() and
+    line in [d.getLocation().getStartLine() .. d.getLocation().getEndLine()] and
+    not d instanceof Macro
   )
 }
 
@@ -236,18 +346,24 @@ private string told(int expansion) {
   if expansion = expansionOf(any(AskedInvocation m | m.inDefinition()))
   then result = "in_text_of_another_macro"
   else
-    if onlyTemplate(expansion)
+    if
+      onlyTemplate(expansion)
+      or
+      expansion = expansionOf(any(AskedInvocation m | inUnusedTemplate(m) and not empty(m))) and
+      not exists(AskedInvocation m | expansionOf(m) = expansion and generated(m, _))
     then result = "uninstantiated_template"
-    else (
-      numbered(_, expansion) and
+    else
       if
-        not exists(AskedInvocation m | expansionOf(m) = expansion and generated(m, _)) and
-        exists(AskedInvocation m, Locatable e |
-          expansionOf(m) = expansion and affected(m, e) and not e instanceof BlockStmt and not e instanceof EmptyStmt
-        )
-      then result = "part_of_code"
-      else result = "yes"
-    )
+        exists(AskedInvocation m | expansionOf(m) = expansion and generated(m, _))
+        or
+        forex(AskedInvocation m | expansionOf(m) = expansion | empty(m) or inDirective(m))
+      then result = "yes"
+      else (
+        numbered(_, expansion) and
+        if exists(AskedInvocation m | expansionOf(m) = expansion and leavesSomething(m))
+        then result = "part_of_code"
+        else result = "nothing_recorded"
+      )
 }
 
 /**
@@ -394,14 +510,26 @@ query predicate lookups(string path, int line, string name) {
   )
 }
 
-/** The asked name is a function or a variable in this line, for at least one unit. */
+pragma[nomagic]
+private Location onAskedLine(File f, int line) {
+  askedLine(f, line, _) and
+  f = result.getFile() and
+  line = result.getStartLine()
+}
+
+pragma[nomagic]
+private predicate codeOnAskedLine(Locatable e, File f, int line) { e.getLocation() = onAskedLine(f, line) }
+
+/** The asked name is a function, a variable or a parameter of a template in this line, for at least one unit. */
 query predicate plain_uses(string path, int line, string name) {
-  exists(Expr e, File f |
-    name = e.(Call).getTarget().getName() or
-    name = e.(Access).getTarget().getName()
-  |
-    f = e.getFile() and
-    line = e.getLocation().getStartLine() and
+  exists(Locatable e, File f |
+    codeOnAskedLine(e, f, line) and
+    (
+      name = e.(Call).getTarget().getName() or
+      name = e.(Access).getTarget().getName() or
+      name = e.(DeclarationEntry).getName() or
+      name = e.(TypeTemplateParameter).getName()
+    ) and
     askedLine(f, line, name) and
     not e.isInMacroExpansion() and
     path = pathOf(f)

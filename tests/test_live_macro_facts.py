@@ -25,6 +25,9 @@ inline void shared() {
 inline void through() {
   WRAPPED("through"); // ask: WRAPPED
 }
+#ifdef GONE
+inline void loud() { SAY("loud"); } // ask: SAY
+#endif
 """,
     "wrap.h": "#define WRAPPED(x) SAY(x) // ask: SAY WRAPPED\n",
     "forced.h": "void forced(const char *);\n#define FORCED(x) forced(x)\n",
@@ -34,6 +37,7 @@ void out(const char *);
 void silent(const char *) {}
 int number();
 #define SAY(x) out(x)
+#define GONE(x)
 #include "wrap.h"
 #include "shared.h"
 #define AGAIN(x) out(x)
@@ -42,9 +46,14 @@ void first() { AGAIN("1"); } // ask: AGAIN
 #define AGAIN(x) silent(x)
 void second() { AGAIN("2"); } // ask: AGAIN
 #define VOID(x) ((void)0)
-#define GONE(x)
+#define QUIET(x) GONE(x) /* nothing */
+#define PASS(x) x
+#define KIND int
 #define CONSTANT(x) do { if (0) { out(x); } } while (0)
 #define DROP(x) ((void)0)
+#define LEVEL_1(x)
+#define LEVEL(n, x) LEVEL_ ## n(x)
+#define PLACE(x) out(x), out(__FILE__)
 #define BEGIN if (number()) {
 #define VALUE 7
 #ifdef SWITCH
@@ -69,6 +78,11 @@ void third(Sink *s, void (*p)(int)) {
   PUT(s, number()); // ask: PUT
   LINE(p); // ask: LINE
   BEGIN } // ask: BEGIN
+  QUIET("15"); // ask: QUIET
+  PASS(AGAIN("16")); // ask: AGAIN PASS
+  KIND unused; // ask: KIND
+  LEVEL(1, "17"); // ask: LEVEL
+  PLACE("18"); // ask: PLACE
 #ifdef SWITCH
   NEVER("11"); // ask: NEVER
 #endif
@@ -84,7 +98,7 @@ template <class T> void used(T t) {
   AGAIN(t); // ask: AGAIN
 }
 void fourth() { used("13"); }
-void fifth() { out("\u00e4\u00f6\u20ac"); AGAIN("14"); } // ask: AGAIN
+void fifth() { out("\u00e4\u20ac\U0001f600"); AGAIN("14"); } // ask: AGAIN
 void sixth() { out("a"); } // ask: out
 """,
     "two.cpp": """\
@@ -190,6 +204,8 @@ def test_live_units_that_disagree_about_a_macro_or_a_nested_one(found: dict[str,
     text = _at(found, "wrap.h", "#define WRAPPED", "SAY")
     assert [use["generated"] for use in text["expansions"]] == [None, None] and text["reasons"] == ["in_text_of_another_macro"]
     assert _at(found, "wrap.h", "#define WRAPPED", "WRAPPED")["reasons"] == ["definition"]
+    some = _at(found, "shared.h", 'SAY("loud")', "SAY")
+    assert ([use["definition"]["body"] for use in some["expansions"]], some["reasons"]) == (["out(x)"], ["switched_off_in_some_units"])
 
 
 @pytest.mark.parametrize(("text", "macro", "body", "calls"), [
@@ -205,6 +221,11 @@ def test_live_units_that_disagree_about_a_macro_or_a_nested_one(found: dict[str,
     ('READY("10")', "READY", "ready(x)", {"calls": ["ready"]}),
     ("PUT(s, number())", "PUT", "(s)->put(x)", {"calls": ["Sink::put"], "argument_calls": ["number"]}),
     ("BEGIN }", "BEGIN", "if (number()) {", {"calls": ["number"]}),
+    ('QUIET("15")', "QUIET", "GONE(x)", {}),
+    ('LEVEL(1, "17")', "LEVEL", "LEVEL_ ## n(x)", {}),
+    ('PLACE("18")', "PLACE", "out(x), out(__FILE__)", {"calls": ["out"]}),
+    ('AGAIN("16")', "AGAIN", "silent(x)", {"calls": ["silent"]}),
+    ('AGAIN("16")', "PASS", "x", {"calls": ["silent"]}),
     ("AGAIN(t);", "AGAIN", "silent(x)", {"calls": ["silent"]}),
     ('AGAIN("14")', "AGAIN", "silent(x)", {"calls": ["silent"]}),
 ])
@@ -215,13 +236,20 @@ def test_live_one_definition(found: dict[str, dict[str, Any]], text: str, macro:
     assert (use["definition"]["origin"], use["definition"]["body"]) == ("file", body)
     kinds = ("calls", "argument_calls", "never_run_calls")
     assert {kind: use["generated"][kind] for kind in kinds} == dict.fromkeys(kinds, []) | calls
-    assert (use["generated"]["statements"] + use["generated"]["expressions"] > 0) == bool(body)
+    assert not use["generated"]["calls_through_pointer"]
+    assert (use["generated"]["statements"] + use["generated"]["expressions"] > 0) == (macro not in ("GONE", "LEVEL", "MAYBE", "QUIET"))
 
 
 def test_live_definition_on_the_command_line(found: dict[str, dict[str, Any]]) -> None:
-    (use,) = _at(found, "one.cpp", "LINE(p)", "LINE")["expansions"]
+    line = _at(found, "one.cpp", "LINE(p)", "LINE")
+    (use,) = line["expansions"]
     assert use["definition"] == {"origin": "command_line", "path": None, "line": None, "head": "LINE(p)", "body": "p(3)"}
-    assert use["generated"]["calls"] == [] and use["generated"]["calls_through_pointer"]
+    assert (line["reasons"], use["generated"]) == (["nothing_recorded"], None)
+
+
+def test_live_macro_that_is_only_a_part_of_code(found: dict[str, dict[str, Any]]) -> None:
+    kind = _at(found, "one.cpp", "KIND unused", "KIND")
+    assert (kind["state"], kind["reasons"], kind["expansions"][0]["generated"]) == ("expanded", ["part_of_code"], None)
 
 
 def test_live_template_without_an_instance_is_named(found: dict[str, dict[str, Any]]) -> None:
@@ -245,4 +273,5 @@ def test_live_a_directive_expands_and_a_file_with_errors_is_incomplete(found: di
     (tested,) = _at(found, "one.cpp", "#if VALUE > 3", "VALUE")["expansions"]
     assert tested["definition"]["body"] == "7" and tested["generated"]["expressions"] == 0
     broken = _at(found, "broken.cpp", "AGAIN(missing)", "AGAIN")
+    assert broken["expansions"][0]["generated"] is None
     assert (broken["state"], broken["extraction_errors"], len(broken["expansions"])) == ("incomplete", 1, 1)

@@ -90,9 +90,10 @@ def test_each_different_expansion_of_a_place_is_listed(tmp_path: Path) -> None:
     assert found["units"] is None
 
 
-def test_a_column_counts_characters_and_picks_one_of_two_uses_in_a_line(tmp_path: Path) -> None:
+@pytest.mark.parametrize("recorded", [12, 14])
+def test_a_column_picks_one_of_two_uses_in_a_line_and_counts_characters_or_bytes(tmp_path: Path, recorded: int) -> None:
     build = _build(tmp_path, files=FILES, definitions=[CALLS, EMPTY],
-                   expansions=[_use(1, CALLS[0]), _use(2, EMPTY[0], column=10), _use(3, CALLS[0], line=3, column=14)])
+                   expansions=[_use(1, CALLS[0]), _use(2, EMPTY[0], column=10), _use(3, CALLS[0], line=3, column=recorded)])
     bodies = [[use["definition"]["body"] for use in entry(_ask(*place), build)["expansions"]] for place in ((2, 2), (2, 10), (3, 12))]
     assert bodies == [["write(x)"], ["((void)0)"], ["write(x)"]]
 
@@ -108,6 +109,7 @@ def test_a_column_counts_characters_and_picks_one_of_two_uses_in_a_line(tmp_path
     (_ask(), {"files": [("src/a.cpp", 2, 1, 2)]}, "incomplete", "compilation_failed"),
     (_ask(), {}, "no_invocation", "unexplained"),
     (_ask(), {"definitions": []}, "no_invocation", "macro_not_defined"),
+    (_ask(column=3, macro="OG"), {"definitions": [_define(3, "OG", "")]}, "no_invocation", "part_of_another_word"),
     (_ask(), {"definitions": [("x", "LOG", "file", "src/a.cpp", 2, "LOG(x)", "")]}, "no_invocation", "definition"),
     (_ask(), {"lookups": [("src/a.cpp", 2, "LOG")]}, "no_invocation", "only_tested_by_directive"),
     (_ask(), {"plain_uses": [("src/a.cpp", 2, "LOG")]}, "no_invocation", "function_or_variable"),
