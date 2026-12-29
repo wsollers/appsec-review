@@ -19,7 +19,7 @@ and changed issues, whatever else is in their batches.
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from functools import lru_cache, partial, reduce
 from pathlib import Path
@@ -639,7 +639,7 @@ def _ask(context: Any, settings: Any, kind: _Kind, *, scope_id: str, lane: str, 
         return
     profiles, reach = _profiles(settings), _reach_of(context)
     shared = SharedArtifacts(Path(context.run_root), Path(getattr(context, "attempt_root", None) or context.run_root), {
-        "run_id": context.run_id, "job_id": JOB, "attempt_id": context.attempt_id})
+        "run_id": context.run_id, "job_id": getattr(context, "job_id", JOB), "attempt_id": context.attempt_id})
     accounting = _Accounting(context, stop)
     failed = True
     try:
@@ -697,7 +697,7 @@ def _estimate(settings: Any, issues: int, entries: Sequence[_Entry]) -> dict[str
 
 def _event(context: Any, name: str, scope_id: str, lane: str, **details: Any) -> None:
     PipelineLog(Path(context.run_root)).write(
-        name, run_id=context.run_id, job_id=JOB, attempt_id=context.attempt_id,
+        name, run_id=context.run_id, job_id=getattr(context, "job_id", JOB), attempt_id=context.attempt_id,
         task_id=SCORE.task, details={"package_id": scope_id, "lane": lane, **details})
 
 
@@ -781,14 +781,16 @@ def check_claims_usable(causes: Counter[str | None], settings: Any) -> None:
                  model=f"models.{settings.pre_vetting.model_profile}")
 
 
-def budget_end(stage: str, causes: Mapping[str, str | None]) -> dict[str, Any] | None:
+def budget_end(stage: str, causes: Mapping[str, str | None], *, ends: Collection[str] = ("budget",)
+               ) -> dict[str, Any] | None:
     """The accounting of ``stage`` if the review's call budget ended before every issue had a score, else None.
 
-    ``causes`` says for each issue why it has no score, None for a scored one. Issues that only a model left without a
+    ``causes`` says for each issue why it has no score, None for a scored one. ``ends`` are the causes that mean the
+    budget: a job whose budget is a deadline adds ``"stopped"``. Issues that only a model left without a
     score don't make a review incomplete: they were asked about, and their share has a limit of its own. They share one
     reason here, because the gap text names only the three most frequent ones and has to name the budget.
     """
-    if "budget" not in causes.values():
+    if set(ends).isdisjoint(causes.values()):
         return None
     never_asked = {key: CAUSES[cause] for key, cause in causes.items() if cause in {"budget", "stopped"}}
     return account(stage, causes, done=[key for key, cause in causes.items() if cause is None], waiting=never_asked,

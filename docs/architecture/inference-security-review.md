@@ -89,7 +89,9 @@ granting Blue a veto, and publishes neutral predicate propositions
 `job_inference_security_review` consumes `verifier_handoffs` through
 `NeutralVerifierProposition.verifier_view()`, which strips all club narratives, peer-exchange
 summaries, `disputed_by_embedded_blue`, `blue_disposition`, `lead_position`, and club participant
-identities (enforced against `forbidden_markers` and `origin_actor_records`). Because
+identities (enforced against `forbidden_markers` and `origin_actor_records`). The club has already rated its
+propositions and checked their reachability. This job decides on them again in its one
+[issue stream](filtered-issue-stream.md#the-clubs-propositions) and pays only for ratings that are missing. Because
 `job_independent_review_club` is already sealed before `job_inference_security_review` begins,
 `club_verification.verify_propositions` launches immediately after `scope.accept_manifest`—overlapping
 blind `independent_verifier` execution (`independent-club-verifier-bridge/1`,

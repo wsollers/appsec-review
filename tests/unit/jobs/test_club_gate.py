@@ -10,12 +10,13 @@ import pytest
 
 from appsec_review.inference import ModelResult
 from appsec_review.jobs.bound_artifacts import read_bound_json
-from appsec_review.jobs.job_inference_security_review.club_gate import ClaimPlaces, gate_propositions
 from appsec_review.jobs.job_inference_security_review.independent_club_bridge import (
     verify_independent_club_propositions,
 )
 from appsec_review.observability.findings.independent_club import _enrich_propositions
 from appsec_review.review.claims import claim_identity
+from appsec_review.review.club_gate import ClaimPlaces, gate_propositions
+from appsec_review.review.issue_stream import Rating
 from appsec_review.review.lead_first_check import LeadCheckOutageError
 from appsec_review.review.models import SecurityPredicate
 from appsec_review.review.pre_vetting import IssueLocation
@@ -270,6 +271,44 @@ def test_a_function_too_long_for_a_request_is_never_judged_by_its_start(
 def test_a_claim_without_a_place_goes_on_only_if_it_is_rated_severe(club, tmp_path, settings, severity, outcome) -> None:  # noqa: F811
     record = _gated(tmp_path, settings, Model(severity), ClaimPlaces(), {}, club["prop"])
     assert (record.outcome, record.locations) == (outcome, ())
+
+
+SECRET = {"cwe_id": "CWE-200", "security_predicate": SecurityPredicate.INFO_DISCLOSURE,
+          "neutral_predicate": "run_worker_cmd writes the admin password to the log."}
+
+
+@pytest.mark.parametrize(("change", "outcome"), [
+    ({}, "passed"),                                                                  # a secret, whatever its weakness type
+    ({"neutral_predicate": "run_worker_cmd writes the queue length to the log."}, "not_scored"),
+    ({"cwe_id": "CWE-78", "security_predicate": SecurityPredicate.COMMAND_INJECTION}, "not_scored"),
+])
+def test_a_secret_that_nobody_could_score_goes_on_and_is_marked(club, tmp_path, settings, change, outcome) -> None:  # noqa: F811
+    record = _gated(tmp_path, settings, Model("low"), ClaimPlaces(), {}, replace(club["prop"], **{**SECRET, **change}))
+    assert (record.outcome, record.rating.rated, record.rating.goes_on) == (outcome, False, outcome == "passed")
+
+
+def test_a_rated_claim_about_a_secret_is_still_checked_for_reachability(club, tmp_path, settings) -> None:  # noqa: F811
+    record = _gated(tmp_path, settings, Model("high"), ClaimPlaces((IssueLocation(WORKER, 5, 5),)), {WORKER: WORKER_LINES},
+                    replace(club["prop"], **SECRET), PathJudge({WORKER: "not_reachable"}))
+    assert (record.outcome, record.rating.rated) == ("not_reachable", True)
+
+
+@pytest.mark.parametrize(("rating", "asked"), [
+    (Rating(floor="low", ceiling="low", model="m", reason="As shown."), 0),
+    (Rating(cause="budget"), 2),          # the club had no budget left for it: asked now, and once more because it is low
+])
+def test_a_rating_that_the_club_published_is_not_paid_for_again(club, tmp_path, rating, asked) -> None:
+    prop, model = club["prop"], Model("low", cite="exec_shell_sink")
+    _publish_club_handoff(
+        club["run_root"], target_snapshot=SNAPSHOT, manifest_sha=club["scope"].manifest_sha256,
+        prod_pairs=(("job_target_catalog", "source"), ("job_code_graph_index", "graph")), propositions=[prop],
+        board_items=[{"area_id": prop.area_id, "component_id": "component:worker", "source_paths": [WORKER],
+                      "entity_ids": sorted({*prop.affected_entities, *prop.admitted_evidence_ids})}],
+        issue_decisions={prop.proposition_id: {"outcome": "", "label": "", "rating": rating.view(), "reachability": None}})
+    _verified, report = _verify(club, model, gate(tmp_path / "gate", PathJudge({})))
+
+    assert (len(model.rated), model.verified) == (asked, [])
+    assert [row["outcome"] for row in report["not_vetted"]] == ["below_severity"]
 
 
 def test_the_status_command_names_what_was_not_vetted() -> None:

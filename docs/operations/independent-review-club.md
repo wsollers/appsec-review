@@ -100,7 +100,7 @@ delivered evidence to a worker. Always verify
 
 In both Dagster's `wave1_review` job (`scripts/review-start.sh --profile <profile> --target <name>`)
 and direct `appsec-review start --target <path>`, `job_independent_review_club` runs after
-`job_review_data_indexing`, `job_document_issue_analysis`, and non-SAST producers and before
+`job_review_data_indexing`, `job_document_issue_analysis`, `job_program_reachability`, and non-SAST producers and before
 `job_inference_security_review` (see [`wave1-review.md`](wave1-review.md)). Board assembly packs the
 files of a component into `:m01..` areas and divides large files at function boundaries, so that the
 turns show every line of an area (`area_slices.py`), names every function, direct graph fact and guard
@@ -114,7 +114,8 @@ deterministically route `club_inside_out_reviewer` to the module's specialist se
 source paths and non-SAST behavior tags. Post-seal `reconcile_readings` runs tool-free at `medium`
 reasoning with `astra` rescue fallback, streaming propositions via `AtomicMaildirSpool` into
 parallel multi-proposition `club_blue_challenger` workers (`max_reanalysis_bounces = 2` in
-`copilot-prod-hybrid`).
+`copilot-prod-hybrid`). Before that, the
+[issue gate](../architecture/filtered-issue-stream.md#the-clubs-propositions) decides which of them are challenged.
 
 ### 2. Direct single-job dispatch against completed upstream `current` outputs
 
@@ -130,6 +131,9 @@ completed `jobs/<upstream>/<instance>/current/` outputs:
 (`src/appsec_review/jobs/artifacts.py`) through `runtime.artifacts.resolve_artifact_inputs` over
 completed upstream `current/out/<artifact_name>/` directories; it never reads unlinked `attempt_*`
 directories, never consumes SAST alert artifacts, and never bypasses `sast_blind`.
+
+While `[vetting] reachable_only` is on, the run also needs a program store for every C++ database. Without one the club stops
+before its first model call and [names what is missing](../architecture/filtered-issue-stream.md#when-reachability-cant-be-decided).
 
 ### 3. Read-only operator inspection (`observability.findings independent-club`)
 
@@ -182,17 +186,18 @@ Serialized by `ClubCohortAccounting` (`src/appsec_review/review/independent_club
 | `team_inbox_counts`, `cross_team_inbox_counts` | `map[InboxDeliveryState, int]` | Counts by `queued`, `included_in_dispatched_turn`, `answered`, `unanswered_at_cutoff`, `denied_access`; only `included_in_dispatched_turn` / `answered` reached a worker prompt |
 | `recipient_access_denials` | `int` | Inbox messages blocked by `ClubManager` recipient `CellCapability` checks |
 | `propositions_emitted`, `propositions_deduplicated`, `propositions_disputed_by_blue` | `int`, `int`, `int` | Dispute rate = `propositions_disputed_by_blue / propositions_emitted` (`null` when `propositions_emitted == 0`); `propositions_deduplicated` counts cross-team duplicate propositions suppressed after Base/Variant CWE refinement |
+| `propositions_set_aside` | `map[outcome, int]` | Propositions that the issue gate didn't let through, by [outcome](../architecture/filtered-issue-stream.md), after deduplication. They are part of `verifier_handoffs_emitted` and were never challenged. Empty when `[vetting]` filters nothing |
 | `blue_dispositions` | `map[BlueChallengeDisposition, int]` | Counts for `contradicts`, `narrows`, `unresolved` |
-| `zero_proposition_blue_skips`, `lead_blue_disagreements_preserved` | `int`, `int` | Areas skipping Embedded Blue because Lead emitted `0` propositions, and propositions forwarded to `verifier_handoffs` despite Blue challenge (`disagrees_proceed`) |
+| `zero_proposition_blue_skips`, `lead_blue_disagreements_preserved` | `int`, `int` | Areas skipping Embedded Blue because Lead emitted `0` propositions (not those where the issue gate set all of them aside), and propositions forwarded to `verifier_handoffs` despite Blue challenge (`disagrees_proceed`) |
 | `autonomous_followups_by_resolution` | `map[FollowupResolution, int]` | Counts across `dispatched_depth1`, `settled`, `unresolved_missing_evidence`, `denied_depth_limit`, `denied_expired`, `denied_out_of_scope` |
-| `verifier_handoffs_emitted` | `int` | Blinded `NeutralVerifierProposition` records published to `job_inference_security_review` (proposals, not confirmed findings) |
+| `verifier_handoffs_emitted` | `int` | Blinded `NeutralVerifierProposition` records published to `job_inference_security_review` (proposals, not confirmed findings), including those in `propositions_set_aside` |
 | `missing_sources_by_kind` | `map[str, int]` | Count of absent non-SAST dissection inputs by source kind across board items |
 
 ### 2. Execution metrics (`appsec-review/independent-club-metrics/1`) and sanitized timeline (`appsec-review/independent-club-timeline/1`)
 
 | Record / surface | Key fields | Interpretation rule |
 | --- | --- | --- |
-| `appsec-review/independent-club-metrics/1` | Per-role (`club_team_lead`, `club_outside_in_reviewer`, `club_inside_out_reviewer`, `club_blue_challenger`) and per-team call counts, succeeded/failed/timed-out counts, `input_tokens`, `output_tokens`, latency quantiles (`p50_ms`, `p95_ms`, `max_ms`), retrieval queries allowed/denied, area turnaround `ms` | `ClubManager` (`club_manager`) is deterministic Python and emits zero model-call rows; zero succeeded calls yields `null` quantiles rather than `0` |
+| `appsec-review/independent-club-metrics/1` | Per-role (`club_team_lead`, `club_outside_in_reviewer`, `club_inside_out_reviewer`, `club_blue_challenger`) and per-team call counts, succeeded/failed/timed-out counts, `input_tokens`, `output_tokens`, latency quantiles (`p50_ms`, `p95_ms`, `max_ms`), retrieval queries allowed/denied, area turnaround `ms` | `ClubManager` (`club_manager`) is deterministic Python and emits zero model-call rows; zero succeeded calls yields `null` quantiles rather than `0`. The calls that rate propositions aren't in here. They are in the run log (`PRE_VETTING_ESTIMATED`) and in the usage figures of the run |
 | `appsec-review/independent-club-timeline/1` (`TimelineEvent`) | `sequence`, `phase` (`assigned`, `evidence_shown`, `request_allowed`, `request_denied`, `results_returned`, `included_in_next_dispatch`, `cited_or_finished`), `timestamp_ns`, `team_id`, `participant_id`, `role`, `assignment_id`, `attempt_id`, `area_id`, `detail_code`, `evidence_refs` (capped at `128` + `evidence_refs_omitted`), `limits`, `receipt_sha256`, `historical_available` | Sanitized read-only audit: never contains source excerpts, secrets, or raw query strings. `results_returned` without a subsequent `included_in_next_dispatch` means the lookup completed before cutoff/termination and was **never** shown to the model |
 
 ### 3. Downstream reporting and benchmark surfaces

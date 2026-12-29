@@ -103,6 +103,7 @@ from appsec_review.review.claims import (
     normalize_entities,
     normalize_security_predicate,
 )
+from appsec_review.review.club_gate import SCORING_STAGE, ClaimPlaces, decision
 from appsec_review.review.compact import Expansion
 from appsec_review.review.identity import make_id, sha256_hex
 from appsec_review.review.independence import ActorRecord
@@ -139,6 +140,7 @@ from appsec_review.review.independent_club import (
     derive_club_model_inflight_caps,
     refine_club_proposition_cwe,
 )
+from appsec_review.review.issue_stream import IssueRecord
 from appsec_review.review.labels import LabelTable
 from appsec_review.review.models import (
     CellStatus,
@@ -149,6 +151,7 @@ from appsec_review.review.models import (
     Role,
     SecurityPredicate,
 )
+from appsec_review.review.pre_vetting import IssueLocation, budget_end
 from appsec_review.review.references import load_cwe_reference
 from appsec_review.review.streaming_pipeline import (
     AtomicMaildirSpool,
@@ -615,6 +618,21 @@ def _extract_entity_line_span(ent: Mapping[str, Any]) -> tuple[int, int] | None:
             if s_parsed >= 1:
                 return s_parsed, max(s_parsed, e_parsed)
     return None
+
+
+def proposition_places(core: Any, prop: NeutralVerifierProposition) -> ClaimPlaces:
+    """The source ranges that the issue gate rates and checks for a proposition."""
+    affected = prop.affected_entities or prop.admitted_evidence_ids
+    places = {}
+    for entity_id, meta in lookup_sast_blind_entity_meta(
+            core, tuple(dict.fromkeys((*affected, *prop.admitted_evidence_ids)))).items():
+        span = _extract_entity_line_span(meta)
+        if span is not None and meta.get("path"):
+            places[entity_id] = IssueLocation(_normalize_rel_path(str(meta["path"])), *span)
+    return ClaimPlaces(
+        affected=tuple(sorted({places[found] for found in affected if found in places})),
+        evidence=tuple(sorted({place for found, place in places.items()
+                               if found not in affected and not found.startswith("asr:source_file:")})))
 
 
 def _requested_line_ranges(*texts: str) -> list[tuple[int, int]]:
@@ -5506,6 +5524,9 @@ class _AreaChallengeState:
     all_blue_challenges: list[BlueChallengeRecord] = field(default_factory=list)
     latest_blue_by_idx: dict[int, BlueChallengeRecord] = field(default_factory=dict)
     reanalysis_ticket: ReanalysisTicket | None = None
+    # Propositions that the issue gate doesn't let through: published with the reason, never challenged.
+    set_aside: list[dict[str, Any]] = field(default_factory=list)
+    issue_records: dict[tuple[Any, ...], IssueRecord] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -5528,6 +5549,7 @@ class ClubRunResult:
     timeline_document: Mapping[str, Any]
     producer_gaps: tuple[dict[str, Any], ...]
     stage_transitions: tuple[StageTransitionEvent, ...] = ()
+    issue_decisions: Mapping[str, Mapping[str, Any]] | None = None      # by proposition id; None: nothing was filtered
 
 
 class ClubManager:
@@ -5552,7 +5574,10 @@ class ClubManager:
         retry_backoff_seconds: tuple[int, ...] = (2, 5),
         model_inflight_caps: Mapping[str, int] | None = None,
         response_remediation_attempts: int | None = None,
+        issue_gate: Callable[[Sequence[NeutralVerifierProposition], Callable[[], bool]], Sequence[IssueRecord]] | None = None,
     ) -> None:
+        """``issue_gate`` decides all propositions of an area at once, before any is challenged. It gets a function that
+        says whether to stop asking. ``None``: every proposition is challenged."""
         if not settings.sast_blind:
             raise IntegrityError("Independent Review Club requires sast_blind=True")
         if scope.leaked_sast_fields:
@@ -5572,6 +5597,7 @@ class ClubManager:
         self._clock_ns = clock_ns
         self._retry_backoff_seconds = tuple(retry_backoff_seconds)
         self._response_remediation_attempts = response_remediation_attempts
+        self._issue_gate = issue_gate
 
         self._registry = load_registry(self._repository_root)
         tax_root = self._repository_root / TAXONOMY_DIRECTORY
@@ -5644,6 +5670,7 @@ class ClubManager:
         self._blue_challenges: list[BlueChallengeRecord] = []
         self._followups: list[AutonomousFollowupRecord] = []
         self._propositions: list[NeutralVerifierProposition] = []
+        self._issue_records: dict[str, IssueRecord] = {}
         self._gaps: list[dict[str, Any]] = list(scope.producer_gaps)
 
         self._zero_proposition_blue_skips = 0
@@ -9245,6 +9272,35 @@ class ClubManager:
         if new_paths:
             state.extra_source_paths = tuple(sorted({*state.extra_source_paths, *new_paths}))
 
+    def _issue_decisions(
+        self, state: _AreaChallengeState, propositions: Sequence[NeutralVerifierProposition],
+    ) -> tuple[IssueRecord, ...]:
+        """The gate's record of each proposition. The gate is asked about the whole area, and only if a claim is new."""
+        assert self._issue_gate is not None
+
+        def claim(prop: NeutralVerifierProposition) -> tuple[Any, ...]:
+            return prop.claim_id, prop.neutral_predicate, prop.affected_entities, prop.admitted_evidence_ids
+
+        if any(claim(prop) not in state.issue_records for prop in propositions):
+            records = self._issue_gate(propositions, self._store.is_expired)
+            state.issue_records = dict(zip(map(claim, propositions), records, strict=True))
+        return tuple(state.issue_records[claim(prop)] for prop in propositions)
+
+    def _set_aside_unvetted(self, state: _AreaChallengeState) -> None:
+        """Leave only the propositions in ``props_list`` that the issue gate lets through."""
+        if self._issue_gate is None:
+            return
+        rows = [*state.props_list, *state.set_aside]
+        records = self._issue_decisions(state, self._normalize_verifier_propositions(
+            team=state.team, area=state.area, reconciliation={**state.current_rec, "propositions": rows},
+            sealed_pair=state.sealed_pair, blue_by_index={}, actors=(), extra_markers=()))
+        admitted = [idx for idx, record in enumerate(records) if record.goes_on]
+        state.props_list = [rows[idx] for idx in admitted]
+        state.set_aside = [row for row, record in zip(rows, records, strict=True) if not record.goes_on]
+        state.current_rec = {**state.current_rec, "propositions": state.props_list}
+        state.latest_blue_by_idx = {
+            new: state.latest_blue_by_idx[old] for new, old in enumerate(admitted) if old in state.latest_blue_by_idx}
+
     def _finalize_area_settlement(
         self,
         state: _AreaChallengeState,
@@ -9254,8 +9310,12 @@ class ClubManager:
     ) -> None:
         team = state.team
         area = state.area
+        challenged = state.props_list
         rec_outcome_kind = str(state.current_rec["outcome"])
-        props_list = list(state.props_list)
+        if state.set_aside and rec_outcome_kind != "propositions_emitted":
+            # The team withdrew what was challenged. The ones that the issue gate set aside were never up for that.
+            rec_outcome_kind, challenged = "propositions_emitted", []
+        props_list = [*challenged, *state.set_aside]
         key = (team.team_id, area.area_id)
         with self._lock:
             existing_doc = self._reconciliations_by_key.get(key)
@@ -9299,22 +9359,25 @@ class ClubManager:
 
             remapped_blue = {
                 idx: state.latest_blue_by_idx[idx]
-                for idx in range(len(props_list))
+                for idx in range(len(challenged))
                 if idx in state.latest_blue_by_idx
             }
             normalized_props = self._normalize_verifier_propositions(
                 team=team,
                 area=area,
-                reconciliation=state.current_rec,
+                reconciliation={**state.current_rec, "propositions": props_list},
                 sealed_pair=state.sealed_pair,
                 blue_by_index=remapped_blue,
                 actors=origin_actors,
                 extra_markers=extra_id_markers,
                 extra_narratives=all_narratives,
             )
+            records = self._issue_decisions(state, normalized_props) if self._issue_gate is not None else ()
             with self._lock:
                 self._propositions_emitted += len(normalized_props)
                 self._propositions.extend(normalized_props)
+                self._issue_records.update(
+                    (prop.proposition_id, record) for prop, record in zip(normalized_props, records))
 
         closed = self._close_reviewed_area(team.lead, area.area_id)
         dur_ms = max(0, (self._clock_ns() - state.area_started_ns) // 1_000_000)
@@ -9416,6 +9479,10 @@ class ClubManager:
         self._enqueue_next_discovery_if_eligible(team, iteration + 1, handle)
 
     def _on_verify_refute_turn(self, state: _AreaChallengeState, handle: PipelineHandle) -> None:
+        self._set_aside_unvetted(state)
+        if state.set_aside and not state.props_list:
+            self._finalize_area_settlement(state, handle, detail="all_set_aside_by_issue_gate")
+            return
         team = state.team
         area = state.area
         props_list = state.props_list
@@ -10678,8 +10745,24 @@ class ClubManager:
             ordered_props = deduplicate_verifier_propositions(
                 sorted_raw_props,
                 accepted_cwe_ids=self._accepted_cwe_ids,
+                preferred=None if self._issue_gate is None else {
+                    found for found, record in self._issue_records.items() if record.goes_on},
             )
             propositions_deduplicated = max(0, len(sorted_raw_props) - len(ordered_props))
+            issue_records = {
+                prop.proposition_id: self._issue_records[prop.proposition_id]
+                for prop in ordered_props if self._issue_gate is not None
+            }
+            scoring = budget_end(
+                SCORING_STAGE,
+                {found: record.rating.missing_because for found, record in issue_records.items()},
+                ends=("budget", "stopped"),
+            )
+            if scoring is not None:
+                self._add_gap(producer_gap(
+                    GapCode.TRUNCATED, unfinished_gap(scoring), unit_id=self._unit_id, scope_id=SCORING_STAGE,
+                    retryable=False,
+                ))
 
             followup_counts = {res.value: 0 for res in FollowupResolution}
             for frec in self._followups:
@@ -10744,6 +10827,8 @@ class ClubManager:
                 recipient_access_denials=int(summary["recipient_access_denials"]),
                 propositions_emitted=self._propositions_emitted,
                 propositions_deduplicated=propositions_deduplicated,
+                propositions_set_aside=dict(sorted(Counter(
+                    record.outcome.value for record in issue_records.values() if not record.goes_on).items())),
                 propositions_disputed_by_blue=self._propositions_disputed_by_blue,
                 blue_dispositions=blue_counts,
                 zero_proposition_blue_skips=self._zero_proposition_blue_skips,
@@ -10822,6 +10907,8 @@ class ClubManager:
                 timeline_document=timeline_doc,
                 producer_gaps=ordered_gaps,
                 stage_transitions=self._stage_transitions,
+                issue_decisions=None if self._issue_gate is None else {
+                    found: decision(record) for found, record in issue_records.items()},
             )
         finally:
             try:

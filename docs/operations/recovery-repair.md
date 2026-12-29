@@ -22,9 +22,9 @@ kept, without reasons. Report the job counts and reasons separately from any top
 `schedule_after` dependency boundary rather than choosing a new run or forcing the whole graph. New
 runs still require the operator's explicit decision.
 
-When `job_inference_security_review` runs again, read `vetting` in the plan first. It shows which severities are vetted and
+When `job_independent_review_club` or `job_inference_security_review` runs again, read `vetting` in the plan first. It shows which severities are vetted and
 whether reachability can be decided. `program_stores_note` says whether the run builds the program stores itself. If
-`reachability_limits` isn't empty, the review stops before its first model call until what it names is there. With `[vetting] allow_missing_reachability = true` it goes on, vets more and costs more:
+`reachability_limits` isn't empty, both stop before their first model call until what it names is there. With `[vetting] allow_missing_reachability = true` they go on, vet more and cost more:
 see [filtered issue stream](../architecture/filtered-issue-stream.md#when-reachability-cant-be-decided).
 
 A run that was frozen before the `[vetting]` table existed can't pay for a review with its old configuration, because it would
@@ -152,6 +152,9 @@ fingerprint changes cause whole-job recomputation, never partial or fallback out
   claims, sealed `outside_in`/`inside_out` observations, or partial propositions. Its requests don't
   name the attempt, team or assignment, so [paid answers](#reusing-paid-answers-after-a-restart)
   are reused.
+- **Changed `[vetting]` settings:** they don't make an accepted club output invalid. The review asks its issue gate about every
+  club proposition anyway. One that the club set aside and that the new settings let through is verified without the club's
+  challenge.
 - **Attempt-scoped `club_board.sqlite3`:** the SQLite coordination database and its
   `team_inbox` / `cross_team_inbox` mailbox rows are attempt-local operational state, never
   published under `out/` and never reused across attempts or read by downstream jobs.

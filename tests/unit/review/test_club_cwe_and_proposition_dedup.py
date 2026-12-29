@@ -377,6 +377,12 @@ def test_cross_team_dedup_merges_refined_propositions_and_enforces_dual_team_bli
         origin_actor_records=(actor_b,),
     )
 
+    # The issue gate let only the second one through: its proposition stays, so what was challenged is what is published.
+    assert [prop.proposition_id for prop in deduplicate_verifier_propositions([snap_a, snap_b])] == [snap_a.proposition_id]
+    kept, = deduplicate_verifier_propositions([snap_a, snap_b], preferred=frozenset({snap_b.proposition_id}))
+    assert kept.proposition_id == snap_b.proposition_id
+    assert set(kept.admitted_evidence_ids) == {sym_snapshot, file_bundle}
+
     # Distinct function sharing only a coarse source_file/component MUST NOT merge.
     sym_other_fn = _sym_id("parse_header_magic")
     prop_distinct_fn = NeutralVerifierProposition(

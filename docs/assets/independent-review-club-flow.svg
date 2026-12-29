@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" role="img" fill="#162b3a" aria-labelledby="title desc" font-family="sans-serif" viewBox="0 0 1666 2128">
+<svg xmlns="http://www.w3.org/2000/svg" role="img" fill="#162b3a" aria-labelledby="title desc" font-family="sans-serif" viewBox="0 0 1791 2276">
   <title id="title">Independent Review Club dataflow and blind verification</title>
   <desc id="desc">Four panels contrast SAST-blind dissection inputs against fixed-question SAST lanes, show sealed outside-in and inside-out readings with SQLite coordination and autonomous depth-1 follow-ups, trace Embedded Blue challenge into downstream blind verification and adjudication, and map sanitized operator timeline and benchmark telemetry records. Supported routes are structural contracts, not evidence that every path ran in a given run.</desc>
   <defs>
@@ -117,44 +117,49 @@
     <text x="28" y="22" font-size="20" fill="#5b3e82" font-weight="bold">03   Embedded Blue challenge &amp; downstream blind verification</text>
     <text x="28" y="45" font-size="13.5">Embedded Blue challenges without veto; blinded predicates route to independent_verifier and deterministic adjudication.</text>
     <g transform="translate(0 -4)">
-      <rect x="908" y="72" width="694" height="140" rx="10" fill="#f8fafc" stroke="#5b3e82" stroke-width="1.5" stroke-dasharray="6 4" fill-opacity="0.55" />
-      <text x="920.0" y="87.0" font-size="12" fill="#5b3e82" font-weight="bold">Downstream blind verification (job_inference_security_review)</text>
-      <rect x="18" y="143.56" width="694" height="126" rx="10" fill="#f8fafc" stroke="#5b3e82" stroke-width="1.5" stroke-dasharray="6 4" fill-opacity="0.55" />
-      <text x="30.0" y="158.56" font-size="12" fill="#5b3e82" font-weight="bold">Embedded Blue challenge (no veto; dissent preserved)</text>
-      <rect x="908" y="228" width="694" height="118" rx="10" fill="#f8fafc" stroke="#5b3e82" stroke-width="1.5" stroke-dasharray="6 4" fill-opacity="0.55" />
-      <text x="920.0" y="243.0" font-size="12" fill="#5b3e82" font-weight="bold">Protected challenge &amp; dissent audit</text>
-      <polyline points="1150,293 1360,293" fill="none" stroke="#5b3e82" stroke-width="2" marker-end="url(#arrow)" />
-      <polyline points="698,237.556 718,237.556 718,293 922,293" fill="none" stroke="#5b3e82" stroke-width="2" marker-end="url(#arrow)" />
-      <polyline points="698,187.556 758,187.556 758,157 922,157" fill="none" stroke="#5b3e82" stroke-width="2" marker-end="url(#arrow)" />
-      <polyline points="1150,157 1360,157" fill="none" stroke="#5b3e82" stroke-width="2" marker-end="url(#arrow)" />
-      <polyline points="260,212.556 470,212.556" fill="none" stroke="#5b3e82" stroke-width="2" marker-end="url(#arrow)" />
-      <rect x="32" y="169.556" width="228" height="86" rx="8" fill="#ffffff" stroke="#5b3e82" stroke-width="2" />
-      <text x="146.0" y="197.56" font-size="14" text-anchor="middle" font-weight="bold">Reconciled propositions</text>
-      <text x="146.0" y="216.56" font-size="11.5" text-anchor="middle">Neutral security predicates</text>
-      <text x="146.0" y="233.56" font-size="11" fill="#334155" text-anchor="middle">Zero-prop skips Embedded Blue</text>
-      <rect x="470" y="165.556" width="228" height="94" rx="8" fill="#f7fafc" stroke="#5b3e82" stroke-width="2" />
-      <text x="584.0" y="197.56" font-size="14" text-anchor="middle" font-weight="bold">Embedded Blue (no veto)</text>
-      <text x="584.0" y="216.56" font-size="11.5" text-anchor="middle">contradicts / narrows / unresolved</text>
-      <text x="584.0" y="233.56" font-size="11" fill="#334155" text-anchor="middle">Lead disagreement preserved</text>
-      <rect x="922" y="114" width="228" height="86" rx="8" fill="#f7fafc" stroke="#5b3e82" stroke-width="2" />
-      <text x="1036.0" y="142.0" font-size="14" text-anchor="middle" font-weight="bold">Blind verifier &amp; policy</text>
-      <text x="1036.0" y="161.0" font-size="11.5" text-anchor="middle">verifier-handoff/1 (no prose)</text>
-      <text x="1036.0" y="178.0" font-size="11" fill="#334155" text-anchor="middle">verify_independence + adjudicate</text>
-      <rect x="922" y="250" width="228" height="86" rx="8" fill="#f7fafc" stroke="#5b3e82" stroke-width="2" />
-      <text x="1036.0" y="278.0" font-size="14" text-anchor="middle" font-weight="bold">Challenge &amp; dissent audit</text>
-      <text x="1036.0" y="297.0" font-size="11.5" text-anchor="middle">Records Blue critique &amp;</text>
-      <text x="1036.0" y="314.0" font-size="11" fill="#334155" text-anchor="middle">Lead response position</text>
-      <rect x="1360" y="114" width="228" height="86" rx="4" fill="#f7fafc" stroke="#5b3e82" stroke-width="2" />
-      <text x="1474.0" y="142.0" font-size="14" text-anchor="middle" font-weight="bold">Ledger &amp; publication gate</text>
-      <text x="1474.0" y="161.0" font-size="11.5" text-anchor="middle">job_inference_security_review</text>
-      <text x="1474.0" y="178.0" font-size="11" fill="#334155" text-anchor="middle">-&gt; job_final_publication_gate</text>
-      <rect x="1360" y="250" width="228" height="86" rx="4" fill="#f7fafc" stroke="#5b3e82" stroke-width="2" />
-      <text x="1474.0" y="278.0" font-size="14" text-anchor="middle" font-weight="bold">Protected Blue challenges</text>
-      <text x="1474.0" y="297.0" font-size="11.5" text-anchor="middle">independent-club-challenge/1</text>
-      <text x="1474.0" y="314.0" font-size="11" fill="#334155" text-anchor="middle">Dispute &amp; skip accounting</text>
+      <rect x="908.1" y="72" width="850.8" height="148" rx="10" fill="#f8fafc" stroke="#5b3e82" stroke-width="1.5" stroke-dasharray="6 4" fill-opacity="0.55" />
+      <text x="920.1" y="87.0" font-size="12" fill="#5b3e82" font-weight="bold">Downstream blind verification (job_inference_security_review)</text>
+      <rect x="18.1" y="144" width="1146" height="218" rx="10" fill="#f8fafc" stroke="#5b3e82" stroke-width="1.5" stroke-dasharray="6 4" fill-opacity="0.55" />
+      <text x="30.1" y="159.0" font-size="12" fill="#5b3e82" font-weight="bold">Embedded Blue challenge (no veto; dissent preserved)</text>
+      <rect x="908.1" y="368" width="850.8" height="126" rx="10" fill="#f8fafc" stroke="#5b3e82" stroke-width="1.5" stroke-dasharray="6 4" fill-opacity="0.55" />
+      <text x="920.1" y="383.0" font-size="12" fill="#5b3e82" font-weight="bold">Protected challenge &amp; dissent audit</text>
+      <polyline points="1150.1,462 1366.9,462 1366.9,437 1516.9,437" fill="none" stroke="#5b3e82" stroke-width="2" marker-end="url(#arrow)" />
+      <polyline points="1150.1,330 1178.1,330 1178.1,412 1150.1,412" fill="none" stroke="#5b3e82" stroke-width="2" marker-end="url(#arrow)" />
+      <polyline points="1150.1,280 1202.1,280 1202.1,186 1150.1,186" fill="none" stroke="#5b3e82" stroke-width="2" marker-end="url(#arrow)" />
+      <polyline points="1150.1,136 1326.9,136 1326.9,157 1516.9,157" fill="none" stroke="#5b3e82" stroke-width="2" marker-end="url(#arrow)" />
+      <polyline points="698.1,257 878.1,257 878.1,305 922.1,305" fill="none" stroke="#5b3e82" stroke-width="2" marker-end="url(#arrow)" />
+      <polyline points="260.1,209 440.1,209 440.1,257 470.1,257" fill="none" stroke="#5b3e82" stroke-width="2" marker-end="url(#arrow)" />
+      <rect x="32.1" y="166" width="228" height="86" rx="8" fill="#ffffff" stroke="#5b3e82" stroke-width="2" />
+      <text x="146.1" y="194.0" font-size="14" text-anchor="middle" font-weight="bold">Reconciled propositions</text>
+      <text x="146.1" y="213.0" font-size="11.5" text-anchor="middle">Neutral security predicates</text>
+      <text x="146.1" y="230.0" font-size="11" fill="#334155" text-anchor="middle">Zero-prop skips Embedded Blue</text>
+      <rect x="470.1" y="214" width="228" height="86" rx="8" fill="#f7fafc" stroke="#5b3e82" stroke-width="2" />
+      <text x="584.1" y="242.0" font-size="14" text-anchor="middle" font-weight="bold">Issue gate</text>
+      <text x="584.1" y="261.0" font-size="11.5" text-anchor="middle">Severity, then reachability</text>
+      <text x="584.1" y="278.0" font-size="11" fill="#334155" text-anchor="middle">Set aside: kept with its reason</text>
+      <rect x="922.1" y="114" width="228" height="94" rx="8" fill="#f7fafc" stroke="#5b3e82" stroke-width="2" />
+      <text x="1036.1" y="146.0" font-size="14" text-anchor="middle" font-weight="bold">Blind verifier &amp; policy</text>
+      <text x="1036.1" y="165.0" font-size="11.5" text-anchor="middle">verifier-handoff/1 (no prose)</text>
+      <text x="1036.1" y="182.0" font-size="11" fill="#334155" text-anchor="middle">verify_independence + adjudicate</text>
+      <rect x="922.1" y="258" width="228" height="94" rx="8" fill="#f7fafc" stroke="#5b3e82" stroke-width="2" />
+      <text x="1036.1" y="290.0" font-size="14" text-anchor="middle" font-weight="bold">Embedded Blue (no veto)</text>
+      <text x="1036.1" y="309.0" font-size="11.5" text-anchor="middle">contradicts / narrows / unresolved</text>
+      <text x="1036.1" y="326.0" font-size="11" fill="#334155" text-anchor="middle">Lead disagreement preserved</text>
+      <rect x="922.1" y="390" width="228" height="94" rx="8" fill="#f7fafc" stroke="#5b3e82" stroke-width="2" />
+      <text x="1036.1" y="422.0" font-size="14" text-anchor="middle" font-weight="bold">Challenge &amp; dissent audit</text>
+      <text x="1036.1" y="441.0" font-size="11.5" text-anchor="middle">Records Blue critique &amp;</text>
+      <text x="1036.1" y="458.0" font-size="11" fill="#334155" text-anchor="middle">Lead response position</text>
+      <rect x="1516.9" y="114" width="228" height="86" rx="4" fill="#f7fafc" stroke="#5b3e82" stroke-width="2" />
+      <text x="1630.9" y="142.0" font-size="14" text-anchor="middle" font-weight="bold">Ledger &amp; publication gate</text>
+      <text x="1630.9" y="161.0" font-size="11.5" text-anchor="middle">job_inference_security_review</text>
+      <text x="1630.9" y="178.0" font-size="11" fill="#334155" text-anchor="middle">-&gt; job_final_publication_gate</text>
+      <rect x="1516.9" y="394" width="228" height="86" rx="4" fill="#f7fafc" stroke="#5b3e82" stroke-width="2" />
+      <text x="1630.9" y="422.0" font-size="14" text-anchor="middle" font-weight="bold">Protected Blue challenges</text>
+      <text x="1630.9" y="441.0" font-size="11.5" text-anchor="middle">independent-club-challenge/1</text>
+      <text x="1630.9" y="458.0" font-size="11" fill="#334155" text-anchor="middle">Dispute &amp; skip accounting</text>
     </g>
   </g>
-  <g transform="translate(0 1620)">
+  <g transform="translate(0 1768)">
     <text x="28" y="22" font-size="20" fill="#794a21" font-weight="bold">04   Operator-only records &amp; benchmark telemetry</text>
     <text x="28" y="45" font-size="13.5">Sanitized read-only timeline, cohort accounting, CLI inspection and equal-team model comparison.</text>
     <g transform="translate(0 -4.2222)">

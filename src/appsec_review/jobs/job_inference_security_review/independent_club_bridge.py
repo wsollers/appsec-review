@@ -44,13 +44,13 @@ from appsec_review.jobs.job_independent_review_club.manager import (
     CLUB_SCHEMA_DIRECTORY,
     ClubSchemaSet,
     _build_area_view,
-    _extract_entity_line_span,
     _infer_stack_profile,
     build_inline_module_excerpts,
     lookup_sast_blind_caller_entities,
     lookup_sast_blind_entity_meta,
     merge_partial_caller_lists,
     model_facing_area_entities,
+    proposition_places,
     ranges_holding,
     relabel_for_model,
 )
@@ -151,8 +151,10 @@ from appsec_review.review.scoring.factors import predicate_fallback_impact
 from appsec_review.jobs.bound_artifacts import artifact_ref, read_bound_json
 from appsec_review.jobs.job_independent_review_club.job import open_club_worker_core
 from appsec_review.review.budget import JobBudget
+from appsec_review.review.club_gate import SCORING_STAGE, RatingContext, gate_propositions, not_vetted
 from appsec_review.review.issue_gate import IssueGate
-from appsec_review.review.pre_vetting import IssueLocation, budget_end
+from appsec_review.review.issue_stream import Rating
+from appsec_review.review.pre_vetting import budget_end
 from appsec_review.review.risk_exceptions import job_policy, keep_propositions, review_tracker_exceptions
 from appsec_review.review.scope import AcceptedScope
 from appsec_review.review.warrants import PredicateWarrant, WarrantScope, warrant_from_json, warrant_json
@@ -169,7 +171,6 @@ from appsec_review.storage.validation import validation_scope
 
 from appsec_review.graph.contract import MAX_TOOL_DEPTH
 
-from .club_gate import SCORING_STAGE, ClaimPlaces, RatingContext, gate_propositions, not_vetted
 from .evidence_fulfillment import fulfill_evidence_requests
 from .schemas import SchemaSet
 from .teams import MAX_RESULT_BYTES as _TEAMS_MAX_RESULT_BYTES, has_binary_or_dissection_evidence
@@ -2436,20 +2437,6 @@ def _publish_request_check(run_root: Path, sidecar: Path, document: Mapping[str,
     }
 
 
-def _proposition_places(core: Any, prop: NeutralVerifierProposition) -> ClaimPlaces:
-    affected = prop.affected_entities or prop.admitted_evidence_ids
-    places = {}
-    for entity_id, meta in lookup_sast_blind_entity_meta(
-            core, tuple(dict.fromkeys((*affected, *prop.admitted_evidence_ids)))).items():
-        span = _extract_entity_line_span(meta)
-        if span is not None and meta.get("path"):
-            places[entity_id] = IssueLocation(_normalize_rel_path(str(meta["path"])), *span)
-    return ClaimPlaces(
-        affected=tuple(sorted({places[found] for found in affected if found in places})),
-        evidence=tuple(sorted({place for found, place in places.items()
-                               if found not in affected and not found.startswith("asr:source_file:")})))
-
-
 def preverify_independent_club_propositions(
     *,
     unit: UnitContext,
@@ -2572,13 +2559,15 @@ def preverify_independent_club_propositions(
             attempt_root = Path(unit.job.attempt_root)
             records = gate_propositions(
                 issue_gate, propositions,
-                places=[_proposition_places(blind_raw_core, prop) for prop in propositions],
+                places=[proposition_places(blind_raw_core, prop) for prop in propositions],
                 context=RatingContext(
                     run_root=run_root, run_id=unit.job.run_id, attempt_id=attempt_root.name,
                     attempt_root=attempt_root, repository_root=Path(repository_root).resolve(),
                     budget=JobBudget(attempt_root / "budget", settings.budgets, _new_timing_mode="active_v2"),
                     infer=infer, schemas=schemas),
-                settings=settings, open_sources=open_sources, slots=model_slots)
+                settings=settings, open_sources=open_sources, slots=model_slots,
+                ratings={str(found): Rating(**said["rating"])
+                         for found, said in (verifier_handoffs_doc.get("issue_decisions") or {}).items()})
             decided = list(zip(vetted, records, strict=True))
             vetted = [item for item, record in decided if record.goes_on]
             set_aside = [not_vetted(idx, prop, record) for (idx, prop), record in decided if not record.goes_on]

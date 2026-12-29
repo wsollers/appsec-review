@@ -97,6 +97,8 @@ def serialize_club_run_result(result: ClubRunResult) -> dict[str, Any]:
         "timeline_document": dict(result.timeline_document),
         "producer_gaps": [dict(g) for g in result.producer_gaps],
     }
+    if result.issue_decisions is not None:
+        state_doc["issue_decisions"] = {found: dict(said) for found, said in result.issue_decisions.items()}
     audit_published_sast_blindness(state_doc, label="club_run_state")
     return state_doc
 
@@ -197,6 +199,9 @@ def publish_club_artifacts(
         "propositions": prop_list,
         "verifier_views": view_list,
     }
+    if "issue_decisions" in state_doc:
+        # The issue gate's word on each proposition, by its id. The verifiers never see it.
+        verifier_doc["issue_decisions"] = dict(state_doc["issue_decisions"])
 
     accounting_doc = dict(state_doc["accounting"])
     if accounting_doc.get("schema") != COHORT_ACCOUNTING_SCHEMA:

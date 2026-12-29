@@ -508,6 +508,7 @@ class ClubCohortAccounting:
     areas_unfinished: int = 0
     work_complete: bool = True
     stage_stall_seconds: int = 0
+    propositions_set_aside: Mapping[str, int] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -551,6 +552,7 @@ class ClubCohortAccounting:
             "recipient_access_denials": self.recipient_access_denials,
             "propositions_emitted": self.propositions_emitted,
             "propositions_deduplicated": self.propositions_deduplicated,
+            "propositions_set_aside": dict(sorted(self.propositions_set_aside.items())),
             "propositions_disputed_by_blue": self.propositions_disputed_by_blue,
             "blue_dispositions": dict(sorted(self.blue_dispositions.items())),
             "zero_proposition_blue_skips": self.zero_proposition_blue_skips,
@@ -1072,9 +1074,11 @@ class _CanonicalizedPropositionItem:
     constructs: frozenset[str]
     was_refined: bool
     has_symbol: bool
+    preferred: bool = True
 
     def rank_key(self) -> tuple[Any, ...]:
         return (
+            0 if self.preferred else 1,
             1 if self.was_refined else 0,
             0 if self.has_symbol else 1,
             -len(self.prop.admitted_evidence_ids),
@@ -1177,8 +1181,13 @@ def deduplicate_verifier_propositions(
     propositions: Sequence[NeutralVerifierProposition],
     *,
     accepted_cwe_ids: Collection[str] | None = None,
+    preferred: Collection[str] | None = None,
 ) -> tuple[NeutralVerifierProposition, ...]:
-    """Refine umbrella CWEs and merge cross-team duplicate propositions deterministically."""
+    """Refine umbrella CWEs and merge cross-team duplicate propositions deterministically.
+
+    Among duplicates one whose proposition id is in ``preferred`` stays, so that an issue the gate let through is not
+    replaced by a copy that it set aside.
+    """
     if not propositions:
         return ()
 
@@ -1219,6 +1228,7 @@ def deduplicate_verifier_propositions(
                 constructs=constructs,
                 was_refined=was_refined,
                 has_symbol=has_sym,
+                preferred=preferred is None or prop.proposition_id in preferred,
             )
         )
 

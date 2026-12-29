@@ -1,0 +1,287 @@
+"""The club's propositions pass the issue gate before the embedded Blue challenge, and none of them gets lost."""
+from __future__ import annotations
+
+from collections.abc import Callable
+import hashlib
+import json
+from pathlib import Path
+import threading
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from appsec_review.config.independent_club import parse_independent_club_settings
+from appsec_review.config.vetting import SEVERITY_LEVELS, VettingSettings
+from appsec_review.inference import ModelResult
+from appsec_review.jobs.job_independent_review_club import job as club_job
+from appsec_review.jobs.job_independent_review_club.manager import ClubManager
+from appsec_review.jobs.job_independent_review_club.publication import serialize_club_run_result
+from appsec_review.review import cells
+from appsec_review.review.issue_stream import Rating, decide
+from appsec_review.review.lead_first_check import ReachabilityMissingError
+from appsec_review.review.models import IntegrityError
+from appsec_review.storage import canonical_json
+from tests.config_support import toml_document
+from tests.unit.job_independent_review_club.test_club_streaming_reanalysis import (
+    REPO_ROOT, _base_settings, _build_multi_area_fixture,
+)
+
+SCORE = "appsec-review/pre-vetting-score-result/1"
+FLAWED = 'def exec_sql(conn, raw):\n    return conn.execute("SELECT * FROM t WHERE k=\'" + raw)\n# end\n'
+SEVERE = ("exec_sql builds its query from raw.", "sql_injection", "CWE-89")
+MINOR = ("exec_sql opens the path that raw names.", "path_traversal", "CWE-22")
+OPEN = ("exec_sql hands raw to a shell.", "command_injection", "CWE-78")
+RATINGS = {"severe": Rating(floor="high", ceiling="high"), "minor": Rating(floor="low", ceiling="low"),
+           "refused": Rating(cause="refused"), "budget": Rating(cause="budget"), "stopped": Rating(cause="stopped")}
+
+
+class Club:
+    """Plays every role of the club. The Lead makes ``claims``, and ``again`` after the challenge."""
+
+    def __init__(self, claims: list[tuple[str, str, str]], again: list[tuple[str, str, str]] | None = None) -> None:
+        self.claims, self.again = claims, again
+        self.calls: list[str] = []
+        self.challenged: list[list[str]] = []
+        self.rated: list[str] = []
+        self._lock = threading.Lock()
+
+    def __call__(self, request: Any, *, timeout_seconds: int) -> ModelResult:
+        task = request.task_input
+        if request.schema == SCORE:
+            return self._rate(task)
+        given = dict(task.get("input") or {})
+        labels = {row.get("kind"): row["label"] for row in reversed(given.get("area_entities") or [])}
+        cited = [labels.get("symbol", "A1"), labels.get("sink_site", labels.get("symbol", "A1"))]
+        with self._lock:
+            self.calls.append(request.role)
+        if request.role == "club_team_lead" and task["task"] == "select_and_frame_area":
+            result = {"schema": "appsec-review/club-lead-selection/1", "area_id": given["available_areas"][0]["area_id"],
+                      "selection_reason": "It is open.", "outside_in_question": "Contract?",
+                      "inside_out_question": "Guards?", "shared_boundaries_noted": []}
+        elif request.role == "club_team_lead":
+            claims = self.claims if self.again is None or "prior_propositions" not in given else self.again
+            result = {"schema": "appsec-review/club-lead-reconciliation/1",
+                      "outcome": "propositions_emitted" if claims else "no_claim", "reconciliation_summary": "Read twice.",
+                      "propositions": [{"neutral_predicate": text, "security_predicate": predicate, "cwe_id": cwe,
+                                        "affected_entities": cited, "citations": cited,
+                                        "lead_position": "disagrees_proceed"} for text, predicate, cwe in claims],
+                      "cross_team_questions": [], "followup_requests": []}
+        elif request.role == "club_blue_challenger":
+            texts = [row["neutral_predicate"] for row in given["propositions"]]
+            with self._lock:
+                self.challenged.append(texts)
+            result = {"schema": "appsec-review/club-blue-challenge/1", "challenges": [
+                {"proposition_index": row["proposition_index"], "disposition": "contradicts", "scope_critique": "A caller checks raw.",
+                 "alternative_explanation": "It is bound.", "citations": cited[:1]} for row in given["propositions"]]}
+        else:
+            result = {"schema": "appsec-review/club-reviewer-observation/1",
+                      "direction": "outside_in" if request.role == "club_outside_in_reviewer" else "inside_out",
+                      "prediction": "Safe.", "observation_summary": "Read it.", "citations": cited,
+                      "strongest_counterevidence": "None.", "counterevidence_citations": [],
+                      "uncertainty_and_limits": "None.", "missing_fact": None, "missing_supplier": None}
+        answer = {"schema": request.schema, "action": "final", "result": result}
+        return ModelResult(proposal=answer, input_tokens=40, output_tokens=20, raw_response=json.dumps(answer))
+
+    def _rate(self, task: Any) -> ModelResult:
+        """High for the query, low for everything else."""
+        with self._lock:
+            self.calls.append("rating")
+            self.rated += [row["statement"] for row in task["issues"]]
+        return ModelResult({"schema": SCORE, "items": [{
+            "issue_id": row["issue_id"], "severity": "high" if row["statement"] == SEVERE[0] else "low", "ceiling": None,
+            "depends_on": None, "reason": "As the source shows.", "lines": [f"{label}:2" for label in row["sources"][:1]],
+        } for row in task["issues"]]}, input_tokens=100, output_tokens=10)
+
+
+class Gate:
+    """Rates each proposition as ``says`` has it by its text, and keeps what it was asked about."""
+
+    def __init__(self, says: dict[str, str]) -> None:
+        self.says, self.asked = says, []
+
+    def __call__(self, propositions: Any, stop: Callable[[], bool]) -> tuple[Any, ...]:
+        self.asked.append([prop.neutral_predicate for prop in propositions])
+        return tuple(decide(
+            issue_id=prop.claim_id, lane="club", package_id=prop.area_id, weaknesses=(prop.cwe_id,),
+            statement=prop.neutral_predicate, locations=(), rating=RATINGS[self.says[prop.neutral_predicate]],
+            vetting=VettingSettings()) for prop in propositions)
+
+
+@pytest.fixture
+def area(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
+    """One area with one function, in a file of the given name."""
+    monkeypatch.setattr(cells.time, "sleep", lambda _seconds: None)
+
+    def build(path: str = "alpha/query.py") -> SimpleNamespace:
+        run_root = tmp_path / "runs" / "2026-12-15-9120"
+        attempt_root = run_root / "jobs" / "job_independent_review_club" / "default" / "attempt_0001"
+        attempt_root.mkdir(parents=True)
+        core, scope, _ids = _build_multi_area_fixture(run_root, (("alpha", path, "exec_sql", FLAWED),))
+        return SimpleNamespace(run_root=run_root, attempt_root=attempt_root, core=core, scope=scope)
+
+    return build
+
+
+def _run(area: SimpleNamespace, club: Club, gate: Gate | None, *, bounces: int = 0) -> Any:
+    return ClubManager(
+        run_root=area.run_root, attempt_root=area.attempt_root, repository_root=REPO_ROOT, run_id=area.run_root.name,
+        attempt_id="attempt_0001", settings=_base_settings(teams=1, max_reanalysis_bounces=bounces), scope=area.scope,
+        core=area.core, infer=club, retry_backoff_seconds=(), issue_gate=gate).run()
+
+
+def _outcomes(result: Any) -> dict[str, str]:
+    """What was published, by text."""
+    return {prop.neutral_predicate: result.issue_decisions[prop.proposition_id]["outcome"]
+            for prop in result.verifier_propositions}
+
+
+def _settled(result: Any) -> list[str]:
+    return [event.detail for event in result.stage_transitions if event.stage == "claim_settled"]
+
+
+def test_only_what_the_gate_lets_through_is_challenged_and_all_of_it_is_published(area) -> None:
+    club = Club([MINOR, SEVERE, OPEN], again=[SEVERE])
+    gate = Gate({SEVERE[0]: "severe", MINOR[0]: "minor", OPEN[0]: "refused"})
+    result = _run(area(), club, gate)
+
+    assert club.challenged == [[SEVERE[0]]]
+    assert _outcomes(result) == {SEVERE[0]: "passed", MINOR[0]: "below_severity", OPEN[0]: "not_scored"}
+    assert {prop.neutral_predicate for prop in result.verifier_propositions if prop.disputed_by_embedded_blue} == {SEVERE[0]}
+    assert dict(result.accounting.propositions_set_aside) == {"below_severity": 1, "not_scored": 1}
+    assert (result.accounting.propositions_emitted, result.accounting.verifier_handoffs_emitted) == (3, 3)
+    document, = result.reconciliations
+    assert {row["neutral_predicate"] for row in document["propositions"]} == {SEVERE[0], MINOR[0], OPEN[0]}
+    assert serialize_club_run_result(result)["issue_decisions"] == result.issue_decisions
+
+
+def test_without_a_gate_every_proposition_is_challenged(area) -> None:
+    club = Club([MINOR, SEVERE])
+    result = _run(area(), club, None)
+
+    assert sorted(text for texts in club.challenged for text in texts) == sorted([MINOR[0], SEVERE[0]])
+    assert result.issue_decisions is None and "issue_decisions" not in serialize_club_run_result(result)
+    assert dict(result.accounting.propositions_set_aside) == {}
+
+
+def test_an_area_whose_propositions_are_all_set_aside_is_settled_without_a_challenge(area) -> None:
+    club = Club([MINOR, OPEN])
+    result = _run(area(), club, Gate({MINOR[0]: "minor", OPEN[0]: "refused"}), bounces=1)
+
+    assert club.challenged == [] and _settled(result) == ["all_set_aside_by_issue_gate"]
+    assert _outcomes(result) == {MINOR[0]: "below_severity", OPEN[0]: "not_scored"}
+    assert [row["outcome"] for row in result.reconciliations] == ["propositions_emitted"]
+    assert result.accounting.areas_closed == 1
+    assert result.accounting.zero_proposition_blue_skips == 0                        # the Lead did make propositions
+
+
+def test_a_withdrawal_takes_back_only_what_was_challenged(area) -> None:
+    club, gate = Club([SEVERE, MINOR], again=[]), Gate({SEVERE[0]: "severe", MINOR[0]: "minor"})
+    result = _run(area(), club, gate, bounces=1)
+
+    assert club.challenged == [[SEVERE[0]]] and len(gate.asked) == 1
+    assert _outcomes(result) == {MINOR[0]: "below_severity"}
+    kept, = result.verifier_propositions
+    assert (kept.disputed_by_embedded_blue, kept.blue_disposition) == (False, None)  # Blue spoke about the other one
+
+
+def test_a_claim_that_is_new_after_the_challenge_passes_the_gate_too(area) -> None:
+    club = Club([SEVERE, MINOR], again=[SEVERE, OPEN])
+    gate = Gate({SEVERE[0]: "severe", MINOR[0]: "minor", OPEN[0]: "minor"})
+    result = _run(area(), club, gate, bounces=1)
+
+    assert [sorted(texts) for texts in gate.asked] == [sorted([SEVERE[0], MINOR[0]]), sorted([SEVERE[0], OPEN[0], MINOR[0]])]
+    assert all(texts == [SEVERE[0]] for texts in club.challenged)
+    assert _outcomes(result) == {SEVERE[0]: "passed", MINOR[0]: "below_severity", OPEN[0]: "below_severity"}
+
+
+@pytest.mark.parametrize(("cause", "named"), [
+    ("budget", "club_claim_scoring_unfinished: 0 failed and 1 waiting of 2: the review's call budget is used up (1)"),
+    ("stopped", "club_claim_scoring_unfinished: 0 failed and 1 waiting of 2: "),
+    ("refused", None),                                                               # it was asked about
+])
+def test_a_proposition_that_nobody_was_asked_about_is_a_gap(area, cause, named) -> None:
+    result = _run(area(), Club([SEVERE, MINOR]), Gate({SEVERE[0]: "severe", MINOR[0]: cause}))
+
+    gaps = [gap for gap in result.producer_gaps if gap["scope_id"] == "club_claim_scoring"]
+    assert [(gap["code"], gap["reason"].startswith(named)) for gap in gaps] == ([("truncated", True)] if named else [])
+    assert _outcomes(result)[MINOR[0]] == "not_scored"
+
+
+def _unit(area: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, *, vetting: VettingSettings = VettingSettings(),
+          review: bool = True) -> SimpleNamespace:
+    """The context of a unit in a run whose configuration has the shipped settings."""
+    jobs = toml_document(REPO_ROOT / "appsec-review.toml")["jobs"]
+    resolved = canonical_json({"jobs": {
+        name: jobs[name] for name in ("job_independent_review_club", "job_inference_security_review")
+        if review or name != "job_inference_security_review"}})
+    digest = hashlib.sha256(resolved).hexdigest()
+    configuration = area.run_root / "data" / "configuration"
+    (configuration / "resolved.json").write_bytes(resolved)
+    (configuration / "manifest.json").write_bytes(canonical_json({
+        "schema": "appsec-review/run-configuration/2", "resolved_sha256": digest,
+        "resolved": {"path": "resolved.json", "sha256": digest}}))
+    monkeypatch.setattr(club_job, "_assemble_verified_scope", lambda _unit, _settings: area.scope)
+    monkeypatch.setattr(club_job, "_open_club_retrieval_core", lambda _unit, _scope: area.core)
+    settings = parse_independent_club_settings(jobs["job_independent_review_club"]["settings"])
+    unit_root = area.attempt_root / "steps" / "unit"
+    unit_root.mkdir(parents=True)
+    area.events = []
+    return SimpleNamespace(
+        unit_id="club.run_teams", unit_root=unit_root,
+        output=lambda _name: {"manifest_sha256": area.scope.manifest_sha256, "read_view_sha256": area.scope.read_view_sha256},
+        job=SimpleNamespace(
+            run_root=area.run_root, attempt_root=area.attempt_root, metadata_root=area.run_root / "metadata",
+            run_id=area.run_root.name, attempt_id="attempt_0001", repository_root=REPO_ROOT, trigger="cli", orchestration={},
+            resolved_config_sha256=digest, events=SimpleNamespace(write=lambda name, **row: area.events.append((name, row))),
+            config=SimpleNamespace(job_id=club_job.JOB_ID, vetting=vetting, settings={}, typed_settings=settings)))
+
+
+def _handler(name: str, infer: Any) -> Callable[[Any], Any]:
+    return next(unit.handler for unit in club_job.build_job(infer=infer, repository_root=REPO_ROOT).units
+                if unit.unit_id == name)
+
+
+@pytest.mark.parametrize("step", ["board.assemble_board", "club.run_teams"])
+def test_a_cpp_target_without_a_program_store_stops_the_club_before_its_first_call(area, monkeypatch, step) -> None:
+    club, target = Club([SEVERE]), area("alpha/query.cpp")
+    unit = _unit(target, monkeypatch)
+    with pytest.raises(ReachabilityMissingError, match="stopped before its first model call"):
+        _handler(step, club)(unit)
+    assert club.calls == [] and list(unit.unit_root.iterdir()) == []
+
+
+@pytest.mark.parametrize(("vetting", "limited"), [
+    (VettingSettings(severities=SEVERITY_LEVELS, reachable_only=False), False),      # filters nothing: no gate
+    (VettingSettings(allow_missing_reachability=True), True),
+])
+def test_a_run_that_allows_it_goes_on_without_a_store(area, monkeypatch, vetting, limited) -> None:
+    target = area("alpha/query.cpp")
+    result = _handler("board.assemble_board", Club([]))(_unit(target, monkeypatch, vetting=vetting))
+
+    assert result["item_count"] == 1
+    ready, = [row for name, row in target.events if name == "INDEPENDENT_CLUB_BOARD_READY"]
+    assert bool(ready["reachability_limits"]) is limited
+
+
+def test_a_run_that_filters_needs_the_settings_of_the_review_job(area, monkeypatch) -> None:
+    club = Club([SEVERE])
+    with pytest.raises(IntegrityError, match="has no job_inference_security_review"):
+        _handler("board.assemble_board", club)(_unit(area(), monkeypatch, review=False))
+    assert club.calls == []
+
+
+def test_the_club_job_rates_its_propositions_before_the_challenge(area, monkeypatch) -> None:
+    club, target = Club([SEVERE, MINOR]), area()
+    unit = _unit(target, monkeypatch)
+    published = _handler("club.run_teams", club)(unit)
+
+    assert sorted(set(club.rated)) == sorted([SEVERE[0], MINOR[0]])
+    assert club.challenged and all(texts == [SEVERE[0]] for texts in club.challenged)
+    assert club.calls.index("rating") < next(number for number, role in enumerate(club.calls) if "blue" in role)
+    state = json.loads((target.run_root / published["artifact"]["path"]).read_text(encoding="utf-8"))
+    outcomes = {row["neutral_predicate"]: state["issue_decisions"][row["proposition_id"]]["outcome"]
+                for row in state["verifier_propositions"]}
+    assert outcomes == {SEVERE[0]: "passed", MINOR[0]: "below_severity"}
+    done, = [row for name, row in target.events if name == "INDEPENDENT_CLUB_TEAMS_COMPLETED"]
+    assert done["propositions_set_aside"] == {"below_severity": 1}

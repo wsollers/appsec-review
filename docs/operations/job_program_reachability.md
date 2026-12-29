@@ -253,8 +253,7 @@ If a part fails for good, the others still run. The job gives up early only if n
 if the container itself keeps failing.
 
 `gaps`, `functions`, `calls` and `roots` are required. If one of them has no result after the last try, the job fails, and
-`job_inference_security_review` and everything after it don't start. `job_independent_review_club` runs beside this job and
-doesn't wait for it. If another query or a part of one has no result, the store is published with what there is and says what is
+`job_independent_review_club`, `job_inference_security_review` and everything after them don't start. If another query or a part of one has no result, the store is published with what there is and says what is
 missing.
 
 **Such a store holds no finding back.** Any missing query, and any table that is empty although every program has rows in it, can

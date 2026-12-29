@@ -277,13 +277,15 @@ The same limit holds for the claims of the hunt, the lead packages and the club,
 ([score before vetting](../architecture/inference-security-review.md#score-before-vetting)). Their number isn't known
 beforehand. So the job looks after each package, and the share is of all claims that this process has rated so far in the
 attempt. The hunt and the lead packages are rated in processes of their own, so `merge.claims` looks once more at the
-claims of both together, before anything else is paid for. The club keeps its own count. The message then says "scoring
+claims of both together, before anything else is paid for. `job_independent_review_club` rates its claims itself and has a
+count of its own, and so has the review when it rates the ones that the club left open. The message then says "scoring
 stopped" and names the claims.
 
 A budget that ends before every claim has a score doesn't stop the job, but it leaves the review incomplete. The job then
 ends `COMPLETED_WITH_GAPS` with the gap `claim_scoring_unfinished`, or `club_claim_scoring_unfinished` for the claims of the
 club. The gap gives the number of claims that were never asked about, and `merge.json` lists those of the hunt and the lead
-packages under `accounting.claim_scoring`.
+packages under `accounting.claim_scoring`. `job_independent_review_club` can end with `club_claim_scoring_unfinished`, too: when
+the budget for its ratings ends, or when its deadline passes before every claim has a score.
 
 The share is `0.1` in `appsec-review.toml`. With one lead in ten open, the model or the prompt is at fault and not the
 leads, and a review that passes over a tenth of them looks more complete than it is. It is a share and not a number, so

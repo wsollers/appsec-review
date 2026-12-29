@@ -151,6 +151,7 @@ def _publish_club_handoff(
     prod_pairs: tuple[tuple[str, str], ...],
     board_items: list[dict[str, Any]],
     propositions: list[NeutralVerifierProposition],
+    issue_decisions: dict[str, Any] | None = None,
 ) -> None:
     selection = IndexSelection(producer_indexes=prod_pairs, custody_outputs=())
     read_view_sha = selection.view_identity(manifest_sha)
@@ -193,6 +194,7 @@ def _publish_club_handoff(
             "schema": PROPOSITION_HANDOFF_SCHEMA,
             "propositions": [p.to_dict() for p in propositions],
             "verifier_views": [p.verifier_view() for p in propositions],
+            **({"issue_decisions": issue_decisions} if issue_decisions is not None else {}),
         },
     )
     acct_ref = _write_bound_ref(

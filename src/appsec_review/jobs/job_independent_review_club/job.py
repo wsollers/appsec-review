@@ -1,7 +1,7 @@
 """``job_independent_review_club``: autonomous SAST-blind code-dissection cohort producer."""
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping, Sequence
 import json
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -10,7 +10,12 @@ from appsec_review.config.independent_club import (
     IndependentClubSettings,
     parse_independent_club_settings,
 )
+from appsec_review.config.inference_review import (
+    InferenceSecurityReviewSettings,
+    parse_frozen_inference_review_settings,
+)
 from appsec_review.config.timeouts import retrieval_limits
+from appsec_review.graph.settings import run_configuration
 from appsec_review.indexing.store import accepted_handoff
 from appsec_review.interchange import ProducerStatus
 from appsec_review.jobs.artifacts import (
@@ -80,6 +85,7 @@ from appsec_review.jobs.artifacts import (
     PROBE_WORKSPACES,
     PROFILE_DATA,
     PROFILE_DATA_HANDOFF,
+    PROGRAM_REACHABILITY_SUMMARY,
     PROJECT_BUILD_DISPATCH,
     REVIEW_INDEX_MANIFEST,
     SEALED_OBSERVATIONS,
@@ -104,6 +110,9 @@ from appsec_review.jobs.artifacts import (
     VALIDATION_SNAPSHOT,
     VERIFIER_HANDOFFS,
 )
+from appsec_review.jobs.job_inference_security_review.schemas import SCHEMA_DIRECTORY, SchemaSet
+from appsec_review.reachability.published import published_stores
+from appsec_review.retrieval.cfg_index import SYNTAX_JOB
 from appsec_review.retrieval.core import (
     RetrievalCore,
     RetrievalIntegrityError,
@@ -112,13 +121,21 @@ from appsec_review.retrieval.core import (
 )
 from appsec_review.retrieval.index import IndexSelection
 from appsec_review.retrieval.workers import open_worker_core
+from appsec_review.review.budget import JobBudget
+from appsec_review.review.club_gate import RatingContext, gate_propositions
 from appsec_review.review.independent_club import (
     JOB_ID,
     JOB_NAME,
     JOB_SCHEMA,
+    NeutralVerifierProposition,
 )
+from appsec_review.review.issue_gate import IssueGate, open_issue_gate, require_configured, stores_of_target
+from appsec_review.review.issue_stream import IssueRecord
 from appsec_review.review.models import IntegrityError
+from appsec_review.review.reach_judgment_sources import AcceptedFunctionSources
+from appsec_review.review.scope import accept_manifest
 from appsec_review.runtime import Artifact, Job, Unit, UnitContext, UnitExecutor
+from appsec_review.runtime.capacity import model_slots
 from appsec_review.runtime.contracts import DispatchClass, TargetAccess
 from appsec_review.storage import atomic_json, file_sha256
 
@@ -129,7 +146,7 @@ from .dissection_scope import (
     assemble_dissection_board,
     is_dissection_admissible_shard,
 )
-from .manager import ClubManager
+from .manager import ClubManager, proposition_places
 from .publication import (
     artifact_ref,
     build_and_validate_handoff,
@@ -230,6 +247,7 @@ CONSUMES: tuple[Artifact, ...] = (
     DOCUMENT_VALIDATION_SNAPSHOT,
     DOCUMENT_ISSUE_LEDGER,
     DOCUMENT_DRIFT_ISSUES,
+    PROGRAM_REACHABILITY_SUMMARY,
 )
 
 TOPOLOGY: Mapping[str, tuple[str, ...]] = {
@@ -238,6 +256,7 @@ TOPOLOGY: Mapping[str, tuple[str, ...]] = {
     "publication": ("publish_ledger_and_timeline", "publish_handoff"),
 }
 
+_REVIEW_JOB = "job_inference_security_review"
 _REQUIRED_UPSTREAM: tuple[str, ...] = (
     "job_review_data_indexing",
     "job_target_catalog",
@@ -387,6 +406,16 @@ def _resolve_settings(context_or_unit: Any) -> IndependentClubSettings:
     return parse_independent_club_settings(cfg.settings)
 
 
+def _review_settings(unit: UnitContext) -> InferenceSecurityReviewSettings:
+    """The review's settings. Its models and limits rate the propositions here, too."""
+    document = run_configuration(unit.job.run_root, unit.job.resolved_config_sha256) or {}
+    review = (document.get("jobs") or {}).get(_REVIEW_JOB)
+    if review is None:
+        raise IntegrityError(f"[vetting] filters issues, but the run's configuration has no {_REVIEW_JOB}, whose settings "
+                             "say how the club's propositions are rated")
+    return parse_frozen_inference_review_settings(review["settings"])
+
+
 def _write_unit_json(unit: UnitContext, name: str, document: Any) -> dict[str, Any]:
     path = unit.unit_root / name
     atomic_json(path, document)
@@ -458,9 +487,58 @@ def build_job(
     def repo(unit: UnitContext) -> Path:
         return Path(repository_root or unit.job.repository_root).resolve()
 
+    def open_gate(unit: UnitContext, scope: DissectionBoardScope, core: RetrievalCore | None = None) -> IssueGate | None:
+        """The gate that every proposition passes before its challenge. ``None`` when the run's ``[vetting]`` table
+        filters nothing. Without the table, or when reachability can't be decided, the job stops here."""
+        vetting = unit.job.config.vetting
+        require_configured(vetting)
+        if not vetting.filters:
+            return None
+
+        def accepted_files() -> Iterator[str]:
+            for item in accept_manifest(unit.job.run_root, manifest_path=scope.manifest_path,
+                                        manifest_sha256=scope.manifest_sha256, selection=scope.index_selection).source_files:
+                yield item.path
+
+        stores = stores_of_target(published_stores(unit.job.run_root, unit.job.metadata_root), accepted_files())
+        gate = open_issue_gate(
+            unit.job, vetting=vetting, stores=stores, settings=_review_settings(unit),
+            parsed=any(job == SYNTAX_JOB for job, _index in scope.index_selection.producer_indexes),
+            infer=infer if infer is not None else _default_infer(), repository_root=repo(unit),
+            schemas=SchemaSet(repo(unit) / SCHEMA_DIRECTORY), slots=model_slots, open_sources=lambda: open_sources(core))
+        gate.require_reachability()
+        return gate
+
+    def open_sources(core: RetrievalCore | None) -> tuple[AcceptedFunctionSources, Callable[[], None]]:
+        return AcceptedFunctionSources(core, job_id=JOB_ID), lambda: None
+
+    def deciding(
+        unit: UnitContext, gate: IssueGate, core: RetrievalCore,
+    ) -> Callable[[Sequence[NeutralVerifierProposition], Callable[[], bool]], tuple[IssueRecord, ...]]:
+        """What the manager calls for the propositions of an area. The ratings have a call budget of their own."""
+        review = _review_settings(unit)
+        context = RatingContext(
+            run_root=unit.job.run_root, run_id=unit.job.run_id, attempt_id=unit.job.attempt_id,
+            attempt_root=unit.job.attempt_root, repository_root=repo(unit), job_id=JOB_ID,
+            budget=JobBudget(unit.job.attempt_root / "budget", review.budgets, _new_timing_mode="active_v2"),
+            infer=infer if infer is not None else _default_infer(), schemas=SchemaSet(repo(unit) / SCHEMA_DIRECTORY))
+        sources = open_sources(core)
+
+        def decide(propositions, stop):
+            return gate_propositions(
+                gate, propositions, places=[proposition_places(core, prop) for prop in propositions],
+                context=context, settings=review, open_sources=lambda: sources, slots=model_slots, stop=stop)
+
+        return decide
+
     def assemble_board(unit: UnitContext) -> Mapping[str, Any]:
         settings = _resolve_settings(unit)
         scope = _assemble_verified_scope(unit, settings)
+        issue_gate = open_gate(unit, scope)         # asked here, too: nothing is paid for before it
+        limits = []
+        if issue_gate is not None:
+            limits = list(issue_gate.limits)
+            issue_gate.close()
         board_doc = scope.to_dict()
         ref = _write_unit_json(unit, "dissection-board-scope.json", board_doc)
         untagged_count = sum(1 for item in scope.board_items if item.untagged_first_party)
@@ -473,6 +551,7 @@ def build_job(
             withheld_components=len(scope.withheld_items),
             available_sources=list(scope.available_sources),
             gap_count=len(scope.producer_gaps),
+            reachability_limits=limits,
         )
         gaps = list(scope.producer_gaps)
         return {
@@ -499,7 +578,9 @@ def build_job(
                 raise IntegrityError("dissection board identity changed between board.assemble_board and club.run_teams")
 
             core = _open_club_retrieval_core(unit, scope)
+        issue_gate = None
         try:
+            issue_gate = open_gate(unit, scope, core)
             manager_kwargs: dict[str, Any] = {
                 "run_root": unit.job.run_root,
                 "attempt_root": unit.job.attempt_root,
@@ -514,10 +595,14 @@ def build_job(
             }
             if clock_ns is not None:
                 manager_kwargs["clock_ns"] = clock_ns
+            if issue_gate is not None:
+                manager_kwargs["issue_gate"] = deciding(unit, issue_gate, core)
 
             manager = ClubManager(**manager_kwargs)
             result = manager.run()
         finally:
+            if issue_gate is not None:
+                issue_gate.close()
             core.close()
         state_doc = serialize_club_run_result(result)
         state_ref = _write_unit_json(unit, "club-run-state.json", state_doc)
@@ -536,6 +621,7 @@ def build_job(
             sealed_outside_in=acct.sealed_outside_in_count,
             sealed_inside_out=acct.sealed_inside_out_count,
             propositions_emitted=acct.propositions_emitted,
+            propositions_set_aside=dict(acct.propositions_set_aside),
             propositions_disputed_by_blue=acct.propositions_disputed_by_blue,
             zero_proposition_blue_skips=acct.zero_proposition_blue_skips,
             lead_blue_disagreements_preserved=acct.lead_blue_disagreements_preserved,

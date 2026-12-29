@@ -514,6 +514,26 @@ class ReachStep:
             sources[1]()
 
 
+def open_issue_gate(job: Any, *, vetting: VettingSettings, stores: PublishedStores, parsed: bool, settings: Any,
+                    infer: Callable[..., Any], repository_root: Path, schemas: Any, slots: Any,
+                    open_sources: Callable[[], tuple[Any, Callable[[], None]]]) -> IssueGate:
+    """The gate of a job's attempt with both reachability steps. ``settings`` are the review's, in every job."""
+    from appsec_review.graph.settings import run_configuration
+    from appsec_review.guidance.compose import pin_bundle
+    from appsec_review.storage.shared import SharedArtifacts
+
+    step = ReachStep(
+        settings=settings, infer=infer, repository_root=repository_root, schemas=schemas,
+        shared=SharedArtifacts.for_job(job), slots=slots, cache=Path(job.attempt_root) / "issue-gate" / "sweeps",
+        open_sources=open_sources,
+        pin=lambda guidance: pin_bundle(job.run_root, guidance.bundle, files={"prompt.md": guidance.text}),
+        calls_settle=not stores.gaps, not_reachable_is_proof=vetting.not_reachable_is_proof,
+        allow_files_not_built=vetting.allow_files_not_built)
+    configured = run_configuration(job.run_root, job.resolved_config_sha256) if stores.gaps else None
+    return IssueGate(job.attempt_root, vetting=vetting, stores=stores, judge=step, parsed=parsed, record=job.events.write,
+                     close=step.close, store_job=store_job(configured))
+
+
 def _together(calls: Mapping[str, Any], outside: Mapping[str, Any]) -> dict[str, Any]:
     """One summary for both steps. The second one decides, so the states are its own."""
     added = {name: calls[name] + outside[name] for name in (

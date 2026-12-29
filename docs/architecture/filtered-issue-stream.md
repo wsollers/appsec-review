@@ -3,7 +3,7 @@ title: "The filtered issue stream"
 kind: "architecture"
 subsystem: "review inference and guidance"
 status: "current"
-jobs: ["job_detailed_finding_report", "job_dossier_publication", "job_final_publication_gate", "job_final_report_publication", "job_inference_security_review", "job_lean_finding_verification", "job_poc_generation", "job_remediation_planning", "job_remediation_validation", "job_source_only_judgment"]
+jobs: ["job_detailed_finding_report", "job_dossier_publication", "job_final_publication_gate", "job_final_report_publication", "job_independent_review_club", "job_inference_security_review", "job_lean_finding_verification", "job_poc_generation", "job_remediation_planning", "job_remediation_validation", "job_source_only_judgment"]
 last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # The filtered issue stream
@@ -19,7 +19,7 @@ flowchart LR
   score -->|"reaches the setting, kept for its type, or can go without a score"| reach["Reachability"]
   score -->|"no valid score"| held
   score -->|"below the setting"| aside["Set aside, listed in the reports"]
-  reach -->|"reachable, or not known"| vet["Refutation, verification, judgment"]
+  reach -->|"reachable, or not known"| vet["Challenge, refutation, verification, judgment"]
   reach -->|"no route found, not ruled out"| held["Held, listed in the reports"]
   reach -->|"a model closed every way in"| aside
   vet --> final["Severity after vetting"]
@@ -120,7 +120,8 @@ as `unknown` and says so in `reasons`.
 
 The step needs a program store for every C++ database of the run, and tree-sitter's output. Without them it can set nothing
 aside or hold it, and every C++ issue that is severe enough would be paid for. So the review stops with
-`ReachabilityMissingError` before its first model call, also before the leads are scored, in each of these cases:
+`ReachabilityMissingError` before its first model call, also before the leads are scored, in each of these cases. The
+review club has the same check and stops in the same way before its own first model call.
 
 - **No C++ database:** the target has C or C++ files, but the run has no CodeQL result, or its result has no C++ database. That
   happens when the native build failed, for example. Every C or C++ file counts, headers and third-party code too.
@@ -225,11 +226,17 @@ If an issue names several functions, it goes on if one of them is `reachable` or
 
 ### The club's propositions
 
-The review club stays blind: it neither rates its propositions nor sees any rating. They are rated and checked for
-reachability when the inference review takes them over, before the blind verification
-([`club_gate.py`](../../src/appsec_review/jobs/job_inference_security_review/club_gate.py)). The propositions of one area are
-settled together, and the areas side by side. If the club raised the same claim in several areas, all of its propositions go on
-as soon as one of them does.
+`job_independent_review_club` rates its propositions and checks their reachability itself, after a team has settled an area
+and before Embedded Blue challenges anything ([`club_gate.py`](../../src/appsec_review/review/club_gate.py)). It uses the scorer,
+the models and the settings of `job_inference_security_review`, so an issue gets the same answer in both jobs. The club stays
+blind: no team member sees a rating or an answer about reachability.
+
+A proposition that doesn't go on gets no challenge. The club still publishes it in `verifier_handoffs`, and `issue_decisions`
+there gives the decision on each proposition with its rating and reachability. The review job then takes all of the propositions
+into its one stream. It keeps a valid rating from the club and asks only about claims without one.
+
+The propositions of one area are settled together, and the areas side by side. If the club raised the same claim in several
+areas, all of its propositions go on in the review as soon as one of them does.
 
 - **What the scorer sees:** the whole functions that the claim is about and those that hold the evidence the club admitted
   for it. A function longer than `reach_judgments.max_function_lines` is shown in consecutive parts of that length, not cut. If
@@ -237,6 +244,9 @@ as soon as one of them does.
 - **Reachability** is checked only at the places the claim is about. A claim without a place stays `unknown` and goes on.
 - **A rating without source** never counts as low, because a rating below the setting has to name a line it was shown. Such a
   claim has no valid score and is held as `not_scored`.
+- **An open password or key** goes on without a valid score and is marked as unscored, as in the other lanes. The club has no
+  scanner that could say what a claim is about, so its weakness type decides, or the claim's own words.
+- **Known exploitation** can't be taken into account, because the club doesn't see that list.
 
 A proposition that is set aside gets no verifier and causes no gap. The club verification report lists it under `not_vetted`
 with its rating and reason. `counts.not_vetted` counts these, and `counts.propositions_total` includes them.
@@ -251,7 +261,7 @@ weakness type if its severity after vetting is still below the setting. A findin
 
 | Reader | What it takes from the stream |
 | --- | --- |
-| Refuter, verifier and judge, club verification | The issues that go on, before they are vetted |
+| Refuter, verifier and judge, the club's challenge and its verification | The issues that go on, before they are vetted |
 | Attack chains | Issues whose severity after vetting still reaches the setting and that the gate didn't set aside; two of them need [a link](../operations/inference-security-review.md#which-findings-are-paired) to be composed |
 | [`job_source_only_judgment`](../operations/job_source_only_judgment.md) | All, except duplicates, claims outside the scope and coverage gaps |
 | [`job_poc_generation`](../operations/job_poc_generation.md) | The review's PoC candidates that are in the stream |
