@@ -272,3 +272,34 @@ def test_a_cell_may_follow_the_boundary_of_its_package_whatever_files_the_record
     assert granted(package["retrieval"]["entity_ids"]) == {fact_id(0).value}
     assert granted([item for item in package["retrieval"]["entity_ids"]
                     if item not in roles(package, "trust_boundary")]) == set()
+
+
+# Leads without a source file -----------------------------------------------------------------------------------------
+
+
+def test_a_lead_from_an_undecided_archive_says_so_in_its_menu_entry_and_view(linked) -> None:
+    lead_id = linked.fixture.ids["sast_unlocated"]
+    collection = collect_leads(linked.scope)
+    collection = replace(collection, leads=tuple(
+        replace(lead, unlocated_disposition="undecided", unlocated_detail="no published package matches " + "x" * 500)
+        if lead.observation_id == lead_id else lead for lead in collection.leads))
+    assembly = assemble_packages(linked.scope, settings=SETTINGS, collection=collection)
+    package = lead_package(assembly, lead_id)
+    entry, = package["lead_menu"]
+    assert entry["unlocated_disposition"] == "undecided"
+    assert entry["unlocated_detail"].startswith("no published package") and len(entry["unlocated_detail"]) == 400
+    schema = json.loads((SCHEMAS / "review-packages.schema.json").read_text(encoding="utf-8"))
+    jsonschema.Draft202012Validator({**schema["$defs"]["inference_lead"], "$defs": schema["$defs"]}).validate(entry)
+
+    core = RetrievalCore(linked.fixture.runs_dir, linked.fixture.run_id, manifest_path=linked.manifest)
+    view = build_view(package, core, ViewLimits(48 * 1024, 160, 6)).document
+    jsonschema.Draft202012Validator(json.loads((SCHEMAS / "review-package-view.schema.json").read_text(
+        encoding="utf-8"))).validate(view)
+    assert view["leads"][0]["unlocated_disposition"] == "undecided"
+    context = next(item.unit_context.document for item in assembly.packages if item.kind == "hunt" and any(
+        lead["observation_id"] == lead_id for lead in item.unit_context.document.get("scanner_leads", ())))
+    jsonschema.Draft202012Validator(json.loads((SCHEMAS / "review-package-unit-context.schema.json").read_text(
+        encoding="utf-8"))).validate(context)
+    assert {lead["observation_id"] for lead in context["scanner_leads"] if "unlocated_disposition" in lead} == {lead_id}
+    located = lead_package(assembly, linked.fixture.ids["sast_critical"])["lead_menu"][0]
+    assert not {"unlocated_disposition", "unlocated_detail"} & set(located)

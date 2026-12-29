@@ -345,6 +345,8 @@ class _Builder:
                    "duplicate_of": lead.get("duplicate_of"),
                    "weaknesses": [{"cwe": item.get("cwe_id"), "name": item.get("name")}
                                   for item in lead.get("weaknesses", ())]}
+            if lead.get("unlocated_disposition"):
+                row.update({key: lead[key] for key in ("unlocated_disposition", "unlocated_detail") if key in lead})
             if "admission_reasons" in lead:
                 row["admission"] = list(lead["admission_reasons"])
                 row["advisory"] = lead.get("advisory_context")
@@ -400,7 +402,9 @@ class _Builder:
             rows.append({"section": "leads", "ref": lead["observation_id"], "family": lead["lead_family"],
                          "scanner": lead.get("scanner"), "rule": lead.get("rule_id"),
                          "severity": lead.get("reported_severity"), "message": lead.get("message"),
-                         "cwe": list(lead.get("rule_cwe", ())), "where": {"path": path, "line": lead.get("line")}})
+                         "cwe": list(lead.get("rule_cwe", ())), "where": {"path": path, "line": lead.get("line")},
+                         **({"unlocated_disposition": lead["unlocated_disposition"]}
+                            if "unlocated_disposition" in lead else {})})
         return rows
 
     def source_rows(self, leads: Sequence[Mapping[str, Any]]) -> tuple[list[dict[str, Any]], list[str]]:

@@ -267,6 +267,8 @@
         "admission": {"type": "array", "items": {"type": "string"}},
         "advisory": {"type": ["object", "null"]},
         "artifacts": {"type": "array"},
+        "unlocated_disposition": {"description": "Whose code a scanner lead without a source file is in: undecided when its archive decides neither way. Absent on a lead with a source file.", "enum": ["first_party", "undecided"]},
+        "unlocated_detail": {"type": "string", "maxLength": 400},
         "control_assessment": {"type": "object"}
       }
     },

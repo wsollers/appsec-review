@@ -140,7 +140,8 @@
           "message": {"type": "string"},
           "rule_cwe": {"type": "array", "items": {"type": "string"}},
           "path": {"type": "string"},
-          "line": {"type": "integer", "minimum": 0}
+          "line": {"type": "integer", "minimum": 0},
+          "unlocated_disposition": {"description": "As in the lead menu: whose code a lead without a source file is in.", "enum": ["first_party", "undecided"]}
         }
       }
     },

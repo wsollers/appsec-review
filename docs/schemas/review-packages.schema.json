@@ -2066,6 +2066,15 @@
           "description": "The observation reports data-flow steps of its own that the correlation facts kept no identity for; absent otherwise.",
           "const": true
         },
+        "unlocated_disposition": {
+          "description": "Whose code a scanner lead without a source file is in: undecided when its archive decides neither way. Absent on a lead with a source file.",
+          "enum": ["first_party", "undecided"]
+        },
+        "unlocated_detail": {
+          "description": "Why, in one sentence; the archives are named here.",
+          "type": "string",
+          "maxLength": 400
+        },
         "control_assessment": {
           "$ref": "#/$defs/inference_control_assessment"
         }

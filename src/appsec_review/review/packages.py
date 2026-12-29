@@ -1924,6 +1924,9 @@ class _ScaReachabilityContext:
         return entries, source_ids, call_paths
 
 
+_MAX_UNLOCATED_DETAIL = 400
+
+
 def lead_record(lead: Lead, component_id: str, build_unit_id: str | None, *,
                 weaknesses: list[dict[str, Any]] | None = None,
                 admission: list[str] | None = None,
@@ -1948,6 +1951,9 @@ def lead_record(lead: Lead, component_id: str, build_unit_id: str | None, *,
         "suppression_status": lead.suppression_status if lead.suppression_status in SUPPRESSION_STATES else "unknown",
         "duplicate_of": duplicate, "location_exact": lead.location_exact, "flow_ids": list(lead.flow_ids),
         **({"reported_flow": True} if lead.reported_flow and not lead.flow_ids else {}),
+        **({"unlocated_disposition": lead.unlocated_disposition,
+            "unlocated_detail": _clip_control_text(lead.unlocated_detail or "", _MAX_UNLOCATED_DETAIL)}
+           if lead.unlocated_disposition is not None else {}),
     }
 
 
@@ -1955,7 +1961,8 @@ def _listed_lead(partition: int, lead: Lead) -> dict[str, Any]:
     """One scanner lead of a hunted unit as its unit context lists it, with the partition that shows its source."""
     record = {"partition": partition, "observation_id": lead.observation_id, "lead_family": lead.family,
               "scanner": lead.scanner, "rule_id": lead.rule_id, "reported_severity": lead.reported_severity,
-              "message": lead.message, "rule_cwe": list(lead.rule_cwe), "path": lead.path, "line": lead.start_line}
+              "message": lead.message, "rule_cwe": list(lead.rule_cwe), "path": lead.path, "line": lead.start_line,
+              "unlocated_disposition": lead.unlocated_disposition}
     return {name: value for name, value in record.items() if value is not None}
 
 
