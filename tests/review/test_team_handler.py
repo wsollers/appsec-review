@@ -24,11 +24,13 @@ from appsec_review.jobs.job_inference_security_review.job import (
 from appsec_review.jobs.job_inference_security_review.schemas import SchemaSet
 from appsec_review.jobs.job_inference_security_review.teams import lane_allocation, lane_failure, run_lane, run_team
 from appsec_review.review.accounting import exact_accounting
+from appsec_review.review.adjudication import adjudicate
 from appsec_review.review.budget import JobBudget
 from appsec_review.review.ledger import merge_shards, project
 from appsec_review.review.models import CellStatus, ClaimState, GapClass, Lane, Role
 from appsec_review.review.request_store import StoredRequests
 from appsec_review.review.scope import SourceFile
+from appsec_review.review.verifier_pair import VerifierPanel
 from tests.fixtures.inference_review.acceptance import JOB, ROOT, write_config
 from tests.fixtures.inference_review.builder import build_accepted_index_set
 from tests.fixtures.inference_review.fake_infer import NARRATIVES, ScriptedInfer
@@ -488,6 +490,94 @@ def test_a_verifier_citing_irrelevant_but_real_evidence_is_not_independent(prepa
         relation.admissibility.value == "direct" and relation.predicate.value in {
             "attacker_input_control", "source_to_sink_reachability", "missing_or_ineffective_guard"}
         for relation in cited)
+
+
+OPUS, NEON = "claude-opus-5.6", "gemini-4-neon"
+
+
+def _two_verifiers(prepared, answers, *, streaming: bool, **request):
+    """Run the CI claim's team with two verifiers; ``answers`` maps a model to what its verifier does."""
+    settings = prepared.settings
+    models = MappingProxyType({
+        **settings.models, "default": replace(settings.models["default"], model=NEON),
+        "verifier": replace(settings.models["verifier"], model=OPUS),
+        "verifier_second": replace(settings.models["verifier"], model=NEON)})
+
+    def infer(model_request, *, timeout_seconds):
+        answer = answers.get(model_request.model) if model_request.role == "independent_verifier" else None
+        if answer == "fail":
+            raise ProviderError("scripted verifier outage", retryable=False)
+        result = prepared.infer(model_request, timeout_seconds=timeout_seconds)
+        final = result.proposal.get("result")
+        if answer is not None and final:
+            stance = {"reject": "contradicts", "undecided": "unresolved"}[answer]
+            final["disposition"] = {"reject": "contradicted", "undecided": "insufficient_evidence"}[answer]
+            final["per_predicate"] = {
+                name: {"stance": stance, "cites": entry["cites"] if answer == "reject" else []}
+                for name, entry in final["per_predicate"].items()}
+        return result
+
+    recording = Recording(infer)
+    ctx = prepared.context(
+        recording, models=models,
+        verification=replace(settings.verification, independent_verifiers=("verifier", "verifier_second")),
+        rounds=replace(settings.rounds, max_rounds=1 if streaming else 2, stable_rounds_required=1), **request)
+    result = run_team(ctx, prepared.work("lead", "ci_high"), launch=True)
+    [claim] = result.claims
+    rows = result.independence[claim.claim_id]
+    panel = VerifierPanel.from_rows(ctx.settings.verifier_slots(), rows)
+    decision = adjudicate(claim, result.relations, any(row["independent"] for row in rows),
+                          claim.affected_entities,
+                          verifier_panel=panel, judge_verdicts=result.judge_verdicts, r3_tiebreak_enabled=True)
+    return recording, result, rows, decision
+
+
+@pytest.mark.parametrize("streaming", [True, False], ids=["streaming", "batch"])
+@pytest.mark.parametrize("answers,state,outcome", [
+    ({}, "confirmed", "confirmed"),
+    ({OPUS: "reject", NEON: "reject"}, "not_exploitable_in_observed_configuration", "refuted"),
+    ({NEON: "reject"}, "insufficient_evidence", "verifiers_disagree"),
+    ({OPUS: "undecided"}, "insufficient_evidence", "verifiers_disagree"),
+    ({OPUS: "fail"}, "insufficient_evidence", "verifier_missing"),
+], ids=["confirm", "reject", "split", "one-undecided", "one-missing"])
+def test_two_verifiers_decide_a_claim_together(prepared, streaming, answers, state, outcome) -> None:
+    recording, result, rows, decision = _two_verifiers(prepared, answers, streaming=streaming)
+    verifiers = [cell for cell in result.cells if cell.role is Role.INDEPENDENT_VERIFIER]
+    assert len({cell.cell_id for cell in verifiers}) == len(verifiers) and len(verifiers) >= 2
+    assert {row["verifier"]["name"] for row in rows} == {"verifier", "verifier_second"}
+    assert (decision.state.value, decision.verifier_panel["outcome"]) == (state, outcome)
+    assert decision.verifier_panel["finder_models"] == [f"claude-cli/{NEON}"]
+    # The finder's model alone never makes the pair independent of the finder.
+    assert decision.verifier_panel["distinct_from_finders"] is (OPUS not in answers)
+    if state == "insufficient_evidence":
+        assert decision.gaps
+
+
+@pytest.mark.parametrize("streaming", [True, False], ids=["streaming", "batch"])
+def test_two_verifiers_get_the_same_request_and_the_judge_learns_of_neither(prepared, streaming) -> None:
+    recording, result, rows, _decision = _two_verifiers(prepared, {}, streaming=streaming)
+    first = [item for item in recording.by_role("independent_verifier") if not item.transcript]
+    assert sorted({item.model for item in first}) == [OPUS, NEON]
+    assert len({json.dumps(item.task_input, sort_keys=True, default=str) for item in first}) == len(first) / 2
+    for item in recording.by_role("independent_verifier"):
+        text = json.dumps(asdict(replace(item, model="")), default=str)
+        assert OPUS not in text and NEON not in text and "verifier_second" not in text
+    marks = [mark for cell in result.cells if cell.role is Role.INDEPENDENT_VERIFIER
+             for mark in (cell.cell_id,)]
+    judged = recording.by_role("adjudication_judge")
+    assert judged
+    for item in judged:
+        text = json.dumps(item.task_input, default=str) + json.dumps(item.transcript, default=str)
+        assert not any(mark in text for mark in [*marks, OPUS, NEON])
+    assert all(row["independent"] for row in rows)
+
+
+def test_a_repeat_keeps_the_answers_of_both_verifiers(prepared) -> None:
+    _recording, _first, rows, _decision = _two_verifiers(prepared, {}, streaming=True)
+    recording, _second, again, decision = _two_verifiers(prepared, {}, streaming=True, attempt="b")
+    assert not recording.by_role("independent_verifier")
+    assert [row["verifier"] for row in again] == [row["verifier"] for row in rows]
+    assert decision.verifier_panel["outcome"] == "confirmed"
 
 
 # ------------------------------------------------------------------------------------------------ duplicates
