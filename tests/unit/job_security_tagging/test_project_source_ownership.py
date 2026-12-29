@@ -160,6 +160,24 @@ def test_incomplete_project_list_is_a_named_gap(text, unreadable, reason):
     assert owner(scope, "gen/x.cpp") == ("owned", ("app",))
 
 
+def _importing(path):
+    return msbuild("main.cpp").replace("</Project>", f'<Import Project="{path}" /></Project>')
+
+
+@pytest.mark.parametrize("path, owners, open_list", [
+    ("..\\Build\\gen.props", ("client",), False),
+    ("$(SolutionDir)build\\gen.props", (), True),
+    ("..\\build\\none.props", (), True),
+    ("$(VCTargetsPath)\\Microsoft.Cpp.props", (), False),
+], ids=["read", "macro", "absent", "toolchain"])
+def test_sources_of_an_imported_settings_file_are_the_projects_or_leave_its_list_open(path, owners, open_list):
+    _, scoped, gaps = product({"game/client.vcxproj": _importing(path), "game/main.cpp": PLAIN, "gen/x.cpp": PLAIN,
+                               "build/gen.props": msbuild("..\\gen\\x.cpp")}, {"client": "game/client.vcxproj"})
+    assert scoped.listing.owners.get("gen/x.cpp", ()) == owners
+    assert (scoped.listing.explicit == frozenset()) is open_list
+    assert bool([gap for gap in gaps if "unavailable imported files" in gap]) is open_list
+
+
 def test_each_project_file_is_read_once():
     files = {f"gen/p{number}.vcxproj": msbuild("../src/x.cpp") for number in range(4)} | {"src/x.cpp": PLAIN}
     indexes, scope, _ = product(files, {f"p{number}": f"gen/p{number}.vcxproj" for number in range(4)})

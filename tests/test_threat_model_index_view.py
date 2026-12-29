@@ -1067,6 +1067,28 @@ def test_build_projects_are_read_from_the_accepted_catalog_document(tmp_path: Pa
     assert IndexEvidenceView(_captured_run(tmp_path / "other")).build_projects() == ()
 
 
+def test_build_projects_follow_the_settings_files_of_the_source_index(tmp_path: Path) -> None:
+    run = Run(tmp_path)
+    out = _publish_instance(run.root, CATALOG, "default")
+    listed = '<Project><ItemGroup><ClCompile Include="..\\net\\net.cpp" /></ItemGroup></Project>'
+    shard = run.shard(CATALOG, "source", "default", [
+        entity(EntityKind.SOURCE_FILE, path, text=text, line=1, path=path)
+        for path, text in (("build/Net.PROPS", listed), ("net/net.cpp", "int net;"))])
+    (out / "source_files").mkdir()
+    shutil.move(run.root / shard.relative_path, out / "source_files" / "default.sqlite")
+    (out / "catalog_documents").mkdir()
+    atomic_json(out / "catalog_documents" / "build-targets.json", {"targets": [{
+        "build_unit_id": "msbuild-1", "build_system": "msbuild",
+        "build_points": [{"kind": "project", "name": name, "evidence": f"{name}/{name}.vcxproj:1", "sources": sources}
+                         for name, sources in (("client", ["client/a.cpp"]), ("server", ["net/net.cpp"]))],
+        "descriptor_package": {"documents": [
+            {"path": "client/client.vcxproj", "content": '<Project><Import Project="..\\build\\net.props" /></Project>'},
+            {"path": "server/server.vcxproj", "content": "<Project />"}]}}]})
+    client, server = IndexEvidenceView(run.root).build_projects()
+    assert client.sources == ("client/a.cpp", "net/net.cpp") and server.sources == ("net/net.cpp",)
+    assert client.open_names == server.open_names == ()
+
+
 def test_a_capture_that_differs_from_its_accepted_summary_lists_nothing_and_says_so(tmp_path: Path) -> None:
     (build,) = IndexEvidenceView(_captured_run(tmp_path, held=3)).captured_builds()
     assert (build.build_unit_id, build.scope_id, build.paths) == ("script_app", "scope-cpp", ())

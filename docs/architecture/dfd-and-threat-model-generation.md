@@ -539,7 +539,11 @@ How elements are established:
   because other components have them too. A project entry that names a known file in another case is that
   file. An entry that cannot be followed (a macro, an item list, a wildcard with exclusions, a shared
   items file whose text is not at hand, damaged text) is kept as a pattern, and no file it could name
-  is said to be another project's alone; an entry that could name anything blocks every file. The rule for
+  is said to be another project's alone; an entry that could name anything blocks every file. Imported
+  `.props` and `.targets` files are read too, with the nearest `Directory.Build.props` and
+  `Directory.Build.targets`; one that is imported but not in the reviewed source could name anything,
+  unless its import asks whether that file exists. Imports of the installed build tools, such as
+  `$(VCTargetsPath)`, add no project sources and are skipped. The rule for
   source files that only one project lists is the same. When the run has no `build-targets.json`, the
   project text is missing and such entries are not seen. An asset of code that two programs compiled is held by both
   and counts for both. Otherwise `held_by` is empty, the asset raises no threat's priority, and a

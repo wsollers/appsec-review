@@ -494,7 +494,7 @@ def _project_file(kind: str, *references: str, extra: str = "") -> str:
             + "</ItemGroup></Project>")
 
 
-def _described(files: dict[str, tuple[str, tuple[str, ...]]]) -> FakeEvidenceView:
+def _described(files: dict[str, tuple[str, tuple[str, ...]]], settings: dict[str, str] | None = None) -> FakeEvidenceView:
     """Client and Server built by one script; the projects as ``build-targets.json`` lists them."""
     document = {"targets": [{
         "build_unit_id": "msbuild-1", "build_system": "msbuild",
@@ -507,7 +507,7 @@ def _described(files: dict[str, tuple[str, tuple[str, ...]]]) -> FakeEvidenceVie
     view = FakeEvidenceView().add(*(_artifact(f"out/{name}.exe", unit="script_build") for name in ("Client", "Server")))
     view.add_captured_build(_capture(
         "script_build", "scope-cpp", "client/main.cpp", "server/main.cpp", "net/net.cpp", "engine/e.cpp", "loose/x.cpp"))
-    return view.add_build_project(*read_build_projects(document, record))
+    return view.add_build_project(*read_build_projects(document, record, settings))
 
 
 def _items(*entries: str, imports: str = "") -> str:
@@ -547,6 +547,46 @@ def test_a_file_another_project_may_name_is_not_said_to_be_the_servers_alone(cli
     assert "net/net.cpp" in found
     assert view(client).build_projects()[0].open_names == names
     assert ("server/main.cpp" in found) is (names == ("*",)), "a file no open entry fits stays the server's"
+
+
+_NET_SETTINGS = '<Project><ItemGroup><ClCompile Include="..\\Net\\net.cpp" /></ItemGroup></Project>'
+
+
+def _import(path: str, *, guard: str = "") -> str:
+    condition = f""" Condition="exists('{guard}')" """ if guard else ""
+    return _items("main.cpp").replace("</Project>", f'<Import Project="{path}"{condition} /></Project>')
+
+
+@pytest.mark.parametrize("client, settings, files, names", [
+    (_import(r"..\Build\net.props"), {"build/net.props": _NET_SETTINGS}, {"net/net.cpp"}, ()),
+    (_import(r"..\build\all.props"), {
+        "build/all.props": '<Project><Import Project="$(MSBuildThisFileDirectory)deep\\net.targets" /></Project>',
+        "build/deep/net.targets": _NET_SETTINGS}, {"net/net.cpp"}, ()),
+    (_items("main.cpp"), {"Directory.Build.props": _NET_SETTINGS}, {"net/net.cpp"}, ()),
+    (_import(r"$(SolutionDir)build\net.props"), {"build/net.props": _NET_SETTINGS}, set(), ("net/net.cpp",)),
+    (_import(r"$(SolutionDir)build\net.props"), {"build/net.props": "<Project />"}, set(), ()),
+    (_import(r"..\build\net.props"), {}, set(), ("*",)),
+    (_import(r"..\build\net.props"), {"build/net.props": ""}, set(), ("*",)),
+    (_import(r"$(Unknown)"), {"build/net.props": "<Project />"}, set(), ("*",)),
+    (_import(r"..\..\..\outside.props"), {}, set(), ("*",)),
+    (_import(r"..\build\net.props", guard=r"..\build\net.props"), {}, set(), ()),
+    (_import(r"..\build\net.props", guard=r"..\build\net.props"), None, set(), ("*",)),
+    (_import(r"..\build\net.props", guard=r"..\build\other.props"), {}, set(), ("*",)),
+    (_import(r"$(VCTargetsPath)\Microsoft.Cpp.props"), None, set(), ()),
+    (_import(r"$(VCTargetsPath14)\Microsoft.Cpp.targets"), None, set(), ()),
+    (_import(r"$(MSBuildExtensionsPath32)\Microsoft\x.targets"), None, set(), ()),
+    (_import(r"$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props"), None, set(), ()),
+], ids=["read", "nested", "folder", "macro", "macro-no-sources", "absent", "undecoded", "unknown", "outside", "guarded",
+        "guarded-inventory-unknown", "guard-of-another", "toolchain", "toolchain-version", "extensions", "user"])
+def test_a_project_that_imports_settings_has_their_files_or_stays_open(
+        client: str, settings: dict[str, str] | None, files: set[str], names: tuple[str, ...]) -> None:
+    view = _described({"Client": (client, ("client/main.cpp",)),
+                       "Server": (_items("main.cpp", r"..\net\net.cpp"), ("net/net.cpp", "server/main.cpp"))}, settings)
+    found = {item.name: item for item in view.build_projects()}["Client"]
+    assert (set(found.sources), found.open_names) == ({"client/main.cpp", *files}, names)
+    (program,) = [fact for fact in _facts(structure(view, Limits()), FactKind.PROCESS) if fact.name == "Client"]
+    paths = {*program.attributes["source_paths"], *program.attributes.get("unit_source_paths", ())}
+    assert ("net/net.cpp" in paths) is bool(files or names), "the server's alone only when nothing else can name it"
 
 
 def test_a_library_project_is_linked_into_the_programs_that_reference_it() -> None:
