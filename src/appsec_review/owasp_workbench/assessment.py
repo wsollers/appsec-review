@@ -1096,12 +1096,13 @@ def investigate(*, repository_root: Path, run_root: Path, batch: Mapping[str, An
 
     def _contained_part(idx: int, part_resolver: EvidenceResolver) -> dict[str, Any]:
         """One part's outcome; a failure of its own leaves its rows unassessed and its siblings running."""
+        spent: list[dict[str, Any]] = []
         try:
             return _investigate_part(
                 parts[idx], number=idx, parts=len(parts), run_root=run_root, batch=batch, role=role,
                 profile=profile, settings=settings, resolver=part_resolver, infer=infer, guidance=guidance,
                 text=text, log=log, correlation=correlation, rescue_profile=rescue_profile,
-                response_remediation_attempts=response_remediation_attempts, avoid_models=avoid_models)
+                response_remediation_attempts=response_remediation_attempts, avoid_models=avoid_models, spent=spent)
         except Exception as error:
             if not containable_failure(error):
                 raise
@@ -1109,7 +1110,9 @@ def investigate(*, repository_root: Path, run_root: Path, batch: Mapping[str, An
             log.write("OWASP_PART_FAILED", **correlation, details={
                 "batch_id": batch["batch_id"], "role": role, "part": idx, "row_ids": row_ids,
                 "error_class": type(error).__name__, "error": reason})
-            return {"status": PART_FAILED, "proposal": None, "attempts": [], "retrieval_requests": 0,
+            for attempt in spent:
+                attempt.setdefault("outcome", PART_FAILED)
+            return {"status": PART_FAILED, "proposal": None, "attempts": spent, "retrieval_requests": 0,
                     "split_gaps": {row_id: [reason] for row_id in row_ids}}
 
     def _run_one_part(idx: int) -> tuple[dict[str, Any], Mapping[str, int] | None]:
@@ -1317,7 +1320,10 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
                       response_remediation_attempts: int | None = None,
                       avoid_models: Sequence[str] = (),
                       refused_by: frozenset[str] = frozenset(),
-                      ask_refused: bool = True) -> dict[str, Any]:
+                      ask_refused: bool = True,
+                      spent: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    """``spent`` receives every attempt as it is made, so that a part which ends by an exception keeps its cost."""
+    spent = [] if spent is None else spent
     packages = part.packages
     key = _receipt_key(
         packages, part, guidance=guidance, profile=profile, settings=settings,
@@ -1456,6 +1462,7 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
                         part_label=sub_label,
                         response_remediation_attempts=response_remediation_attempts,
                         avoid_models=avoid_models,
+                        spent=spent,
                         **{"profile": profile, "rescue_profile": rescue_profile, "refused_by": refused_by,
                            "ask_refused": ask_refused, **changes},
                     )
@@ -1901,6 +1908,7 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
                     "duration_ms": 0,
                 }
                 attempts.append(attempt)
+                spent.append(attempt)
                 log.write("OWASP_MODEL_ATTEMPT", **correlation, details={
                     **{key: value for key, value in attempt.items() if key != "error"},
                     "max_input_tokens": max_tokens,
@@ -1916,6 +1924,7 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
                        "cache_tokens_reported": None,
                        "input_tokens_estimated": estimate, "output_tokens_estimated": None,
                        "turn": turn, "retry": retry, "request_sha256": request_sha256}
+            spent.append(attempt)
             call_started = time.monotonic()
             receipt_count = len(engine.receipts)
             retry_error = None
@@ -2060,11 +2069,12 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
                         and isinstance(salvaged_model_res.served_model, str)
                     ):
                         attempt["served_model"] = salvaged_model_res.served_model
-            measured = attempt["input_tokens_reported"]
-            attempt.update(estimated_input_tokens=estimate, input_tokens=measured,
-                           output_tokens=attempt["output_tokens_reported"], cache_tokens=attempt["cache_tokens_reported"],
-                           input_estimate_delta=estimate - measured if measured is not None else None)
-            attempt["duration_ms"] = max(0, int((time.monotonic() - call_started) * 1000))
+                measured = attempt["input_tokens_reported"]
+                attempt.update(estimated_input_tokens=estimate, input_tokens=measured,
+                               output_tokens=attempt["output_tokens_reported"],
+                               cache_tokens=attempt["cache_tokens_reported"],
+                               input_estimate_delta=estimate - measured if measured is not None else None)
+                attempt["duration_ms"] = max(0, int((time.monotonic() - call_started) * 1000))
             attempts.append(attempt)
             refused = retry_error is not None and is_cyber_refusal_exception(retry_error)
             asked_model = (engine.last_request or request).model
@@ -2445,6 +2455,7 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
             is_rescue=True,
             response_remediation_attempts=response_remediation_attempts,
             avoid_models=avoid_models,
+            spent=spent,
         )
         return {
             **rescue_outcome,
