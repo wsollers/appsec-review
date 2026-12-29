@@ -4795,6 +4795,25 @@ def _receipt_exists_with_sha(receipts_root: Path | None, cell_id: str, expected_
     return False
 
 
+def _account_unsettled_claims(team: TeamResult) -> None:
+    """Name the claims of a salvaged package that hadn't settled: the ledger has none of them, so no row may point there."""
+    settled = {claim.claim_id for claim in team.claims}
+    unsettled = set()
+    for row in team.audit_proposals:
+        claim_id = row.get("claim_id")
+        if claim_id is None or claim_id in settled:
+            continue
+        row["claim_id"] = None
+        if row["decision"] == "admitted":
+            unsettled.add(claim_id)
+            row["decision"], row["reason"] = "set_aside", f"lane_fault_before_settlement: {claim_id}"
+        else:
+            row["reason"] = f"{row['reason']}: {claim_id}"
+    for claim_id in sorted(unsettled):
+        team.gaps.append(make_gap(GapClass.WORKER_GAP, team.package_id,
+                                  f"claim {claim_id} hadn't settled before the lane fault and was not reviewed"))
+
+
 def harvest_settled_spool_claims(
     spool_root: Path | None,
     *,
@@ -4995,6 +5014,7 @@ def harvest_settled_spool_claims(
                 team.gaps.append(g_obj)
 
     for pkg_id, team in salvaged.items():
+        _account_unsettled_claims(team)
         team.claims.sort(key=lambda c: c.claim_id)
         team.cells.sort(key=lambda c: c.cell_id)
         team.relations.sort(key=lambda r: r.relation_id)
