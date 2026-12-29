@@ -52,8 +52,9 @@ COMPLETE = (*REQUIRED, "shapes")
 # These find something in every program that is this large, counted in its own functions with a body.
 LARGE = 1000
 FOUND_IN_LARGE = ("pointer_calls", "input_parameters", "input_returned")
-# The query pack follows only input of these kinds (``untrusted`` in its Inputs.qll).
-_FOLLOWED = frozenset(("network", "remote", "ipc", "file"))
+# The kinds of input in Inputs.qll of the query pack. It follows only the first ones (``untrusted``).
+FOLLOWED_INPUT = frozenset(("network", "remote", "ipc", "file"))
+OTHER_INPUT = frozenset(("user_interface", "environment", "command_line", "registry", "database", "local"))
 # What a missing or partial optional query means for the answers.
 WARNINGS = {
     "pointer_calls": "a call through a pointer may reach every function whose address is taken",
@@ -256,7 +257,7 @@ def build_export(results: Path | str, output: Path | str, *, database_sha256: st
         _facts(tables, records)
         with SourceArchive(Path(source_archive)) if source_archive else nullcontext() as archive:
             files, compile_list = _gaps(tables, root, reviewed, lists, has_shapes, windows_paths, archive)
-        unexpected, asked = _empty_in_large(tables, records), frozenset(accepted_empty)
+        (unexpected, expected), asked = _empty_in_large(tables, records), frozenset(accepted_empty)
         manifest = {
             "schema": SCHEMA, "key_version": KEY_VERSION, "database_sha256": database_sha256,
             "complete": all(records[query]["finished"] for query in COMPLETE) and joined and not empty
@@ -269,6 +270,9 @@ def build_export(results: Path | str, output: Path | str, *, database_sha256: st
             + [f"{name}.{name} is empty although {_large(tables)}: {WARNINGS[name]}"
                + (". The operator accepted that for this database (accepted_empty_tables)" if name in asked else "")
                for name in unexpected]
+            + ([f"{' and '.join(f'{name}.{name}' for name in expected)} may be empty although {_large(tables)}: the query inputs "
+                f"found only input of the kinds {', '.join(sorted(tables.input_kinds))}, which these queries don't follow"]
+               if expected else [])
             + [f"accepted_empty_tables names {name} of this database without need: "
                + ("the table has rows" if tables.written[name] else "nothing asks for rows in it, or the query didn't finish")
                for name in sorted(asked.difference(unexpected))]
@@ -297,13 +301,15 @@ def _empty_results(tables: _Tables) -> list[str]:
             if next(tables.rows(query, name), None) is None]
 
 
-def _empty_in_large(tables: _Tables, records: Mapping[str, dict[str, Any]]) -> list[str]:
-    """Tables without a row in a large program that should have some."""
+def _empty_in_large(tables: _Tables, records: Mapping[str, dict[str, Any]]) -> tuple[list[str], list[str]]:
+    """Tables without a row in a large program: those that should have some, and those that are rightly empty."""
+    empty = [query for query in FOUND_IN_LARGE
+             if tables.with_body >= LARGE and records[query]["finished"] and not tables.written[query]]
     # If all input is of a kind that isn't followed, such as the command line, two of the queries have nothing to follow.
-    nothing_to_follow = records["inputs"]["finished"] and tables.input_kinds and not tables.input_kinds & _FOLLOWED
-    return [query for query in FOUND_IN_LARGE
-            if tables.with_body >= LARGE and records[query]["finished"] and not tables.written[query]
-            and not (nothing_to_follow and query != "pointer_calls")]
+    # A kind that isn't known here could be followed.
+    if not records["inputs"]["finished"] or not tables.input_kinds or tables.input_kinds - OTHER_INPUT:
+        return empty, []
+    return [name for name in empty if name == "pointer_calls"], [name for name in empty if name != "pointer_calls"]
 
 
 def _large(tables: _Tables) -> str:

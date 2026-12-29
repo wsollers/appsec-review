@@ -267,8 +267,9 @@ missing queries: they are gaps of the program, make functions `unknown`, and don
 
 A program with 1000 or more functions of its own with a body nearly always has rows in `pointer_calls`, `input_parameters` and
 `input_returned`. If one of them is empty, the review stops, because the result may be wrong. There is one exception: the last two
-follow only input of the kinds `network`, `remote`, `ipc` and `file`. If `inputs` has rows, but none of these kinds, both are rightly
-empty and nothing stops.
+follow only input of the kinds `network`, `remote`, `ipc` and `file`. If `inputs` has rows and all are of the kinds `user_interface`,
+`environment`, `command_line`, `registry`, `database` or `local`, both are rightly empty. Then nothing stops, and a gap of the job
+names the tables and the kinds. An input of any other kind keeps the stop.
 
 An empty table can also be right if `inputs` is empty, for example if only declared functions get input. The result is kept, so a
 restart changes nothing and runs no query again. To go on:
@@ -294,6 +295,7 @@ database, the job writes the event `PROGRAM_ACCEPTED_TABLES_UNUSED`.
 | Gap or error | What to do |
 |---|---|
 | `no binary evidence` | Nothing, if there is none. Otherwise see [below](#binary-evidence). |
+| `may be empty although the query finished` | Nothing, if the program really gets no input of another kind than the gap names. See [empty tables](#empty-tables-in-a-large-program). |
 | `no compile list` | The build recorded no list of the files it compiled, so a file that the database lacks can hide a caller. |
 | `the query NAME has no result` | The reason is behind it. Give it more memory or time and restart the run. |
 | `the Windows container host has N MB of free memory` | Restart the run when the host is less busy, or raise `memory_wait_seconds`. |

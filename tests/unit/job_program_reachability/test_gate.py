@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import csv
 import json
+import re
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -12,6 +13,7 @@ from appsec_review.config import VettingSettings
 from appsec_review.config.inference_review import ReachJudgmentSettings
 from appsec_review.jobs.job_program_reachability import container
 from appsec_review.reachability.published import published_stores
+from appsec_review.reachability.tables import FOLLOWED_INPUT, OTHER_INPUT
 from appsec_review.review.issue_gate import IssueGate, ScoredIssue
 from appsec_review.review.issue_stream import merge_records
 from appsec_review.review.lead_first_check import ReachabilityMissingError
@@ -191,19 +193,32 @@ def test_an_accepted_table_covers_nothing_else(tmp_path: Path, monkeypatch, entr
     stops(run, " input_parameters: ")
 
 
-@pytest.mark.parametrize("kind, stopped", [("command_line", False), ("ipc", True), (None, True)])
-def test_empty_tables_are_right_if_no_input_is_of_a_kind_that_is_followed(tmp_path: Path, monkeypatch, kind, stopped: bool) -> None:
+@pytest.mark.parametrize("kinds, stopped", [(("local", "command_line"), False), (("command_line", "ipc"), True),
+                                            (("command_line", "comand_line"), True), ((), True)],
+                         ids=["not followed", "followed", "unknown", "none"])
+def test_empty_tables_are_right_if_no_input_is_of_a_kind_that_is_followed(tmp_path: Path, monkeypatch, kinds, stopped: bool) -> None:
     run = Run(tmp_path, monkeypatch, declared="src/parse.cpp:plugin_init")
     large(run, 1000)
     empty(run, "inputs.inputs", "input_parameters.input_parameters", "input_returned.input_returned")
-    if kind:
+    for kind in kinds:
         add(run, "inputs.inputs", [MAIN, kind, "main", "parameter", "src/main.cpp", 2])
     (document,) = run.go()["databases"]
     assert document["rows"]["input_parameters"] == document["rows"]["input_returned"] == 0
+    notices = [gap for gap in run.gaps() if "input_parameters.input_parameters and input_returned.input_returned may be empty" in gap]
     if stopped:
         stops(run, " input_parameters: ", " input_returned: ")
+        assert notices == []
     else:
         assert vet(run)[2] == () and document["producer"]["missing"] == []
+        assert len(notices) == 1 and "only input of the kinds command_line, local, which" in notices[0]
+
+
+def test_the_kinds_of_input_are_those_of_the_query_pack() -> None:
+    text = (Path(__file__).parents[3] / "rules/codeql-program-calls/cpp/Inputs.qll").read_text(encoding="utf-8")
+    (followed,) = re.findall(r"predicate untrusted\(string kind\) \{ kind = \[([^]]*)\] \}", text)
+    assert set(re.findall(r'"(\w+)"', followed)) == FOLLOWED_INPUT
+    named = {kind for kinds in re.findall(r'\b(?:kind|result) = (\[[^]]*\]|"[^"]*")', text) for kind in re.findall(r'"(\w+)"', kinds)}
+    assert named == FOLLOWED_INPUT | OTHER_INPUT and not FOLLOWED_INPUT & OTHER_INPUT
 
 
 def test_a_small_program_without_an_input_function_has_a_gap_that_stops_nothing(tmp_path: Path, monkeypatch) -> None:
