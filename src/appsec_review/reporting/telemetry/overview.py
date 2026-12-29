@@ -910,7 +910,7 @@ def appendix_sections(inputs: TelemetryInputs) -> tuple[Block, ...]:
             _field("Metrics summary source", inputs.summary_source),
             _field("Metrics summary sha256", inputs.summary_sha256, mono=True),
             _field("Event log sha256", inputs.events_sha256, mono=True),
-            Field("Events read", fmt.count(len(inputs.events)) if inputs.events_sha256 else fmt.UNAVAILABLE),
+            Field("Events read", fmt.count(inputs.events_read) if inputs.events_sha256 else fmt.UNAVAILABLE),
             _field("Run started", inputs.run_started_at, mono=True),
             _field("Run ended", inputs.run_ended_at, mono=True),
             _field("Report renderer", RENDERER, mono=True))
