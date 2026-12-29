@@ -432,8 +432,8 @@ The consumer boundary is explicit in [review behavior context](../../src/appsec_
 2. Read `threats[].priority_factors` for why a threat has its priority. Input from another machine or
    another user ranks above local input, for the part of a program that receives it first and one step
    lower for its other parts. "Local input only" is said only of a program with a build unit; code
-   grouped by folder next to code that receives remote input, in the same component and language, is
-   unknown. Test code and code that is not in the reviewed builds rank lower but stay listed; what
+   grouped by folder next to other such code that receives remote input is unknown when both share a
+   language and a component, or have no recorded component. Test code and code that is not in the reviewed builds rank lower but stay listed; what
    the evidence does not settle is called unknown and lowers nothing. "Not in the reviewed builds"
    means that the program's own build was captured without it, not that it is not shipped; a program
    that takes remote input or contacts another machine is unknown instead. A program whose own build

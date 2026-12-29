@@ -317,7 +317,7 @@ class _InputOrigins:
     def _receiving_neighbours(self, processes: Sequence[Element]) -> dict[str, str]:
         """For each program of unknown extent, one it may be the same program as and that may receive remote input.
 
-        Both are in the same component (or neither has one) and share a language.
+        Both share a language, and a component unless none is recorded for either. The text says which.
         """
         languages: dict[str, set[str]] = defaultdict(set)
         components: dict[str, set[str]] = defaultdict(set)
@@ -332,7 +332,9 @@ class _InputOrigins:
             components[program].update(item.component_ids)
             if item.id in self._receiving or program in possible:
                 receiving.setdefault(program, item.name)
-        return {program: name for program in sorted(languages) for other, name in sorted(
+        return {program: f"{name}, in the same " + ("component and language" if components[program] else
+                                                    "language (no component is recorded for either)")
+                for program in sorted(languages) for other, name in sorted(
                     receiving.items(), key=lambda found: (found[1], found[0]), reverse=True)
                 if other != program and languages[program] & languages[other]
                 and (components[program] & components[other] or not components[program] and not components[other])}
@@ -368,8 +370,8 @@ class _InputOrigins:
         if any(program in self._exposed for program in programs):
             return 2, "unknown: a declared deployment exposes it, but no flow shows who reaches it"
         if neighbours := [self._neighbour[program] for program in programs if program in self._neighbour]:
-            return 2, (f"unknown: no build says which program this code belongs to, and {neighbours[0]}, in the same "
-                       "component and language, receives or may receive input from another machine or another user")
+            return 2, (f"unknown: no build says which program this code belongs to, and {neighbours[0]}, "
+                       "receives or may receive input from another machine or another user")
         if any(program in self._list_open for program in programs):
             return 2, ("unknown: only local input is seen in the files its project names, but not every entry of that "
                        "project could be followed, so it may have code that receives other input")

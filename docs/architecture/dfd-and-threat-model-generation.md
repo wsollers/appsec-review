@@ -544,8 +544,11 @@ How elements are established:
   file: `holders_incomplete` is then `project_file_list_open`. Imported
   `.props` and `.targets` files are read too, with the nearest `Directory.Build.props` and
   `Directory.Build.targets`; one that is imported but not in the reviewed source could name anything,
-  unless its import asks whether that file exists. Imports of the installed build tools, such as
-  `$(VCTargetsPath)`, add no project sources and are skipped. A source file that such an entry could
+  unless its import, or the `ImportGroup` around it, asks whether that file exists. Imports of the
+  installed build tools, kits and package folders, such as `$(VCTargetsPath)` or `$(WindowsSdkDir)`, add
+  no project sources and are skipped; an import by any other macro stays open. File ownership of the
+  tagging and review jobs takes the sources a read settings file names, and reports a missing one as a
+  gap without calling the project's own list incomplete. A source file that such an entry could
   name is likewise not ruled out for the program of that project. When the run has no `build-targets.json`, the
   project text is missing and such entries are not seen. An asset of code that two programs compiled is held by both
   and counts for both. Otherwise `held_by` is empty, the asset raises no threat's priority, and a
@@ -600,10 +603,14 @@ How elements are established:
 
   "Takes local input only" is said only when the extent of the program is known, which its build unit
   shows. Code without a build unit is grouped by folder, so two folders of one program look like two
-  programs. When another such group of the same component shares a language with it and receives, or may
-  receive, remote input, the input is unknown (2 points) and the reason names that group. Groups of
-  another component or another language change nothing, so a folder of local scripts stays local. Without
-  such a neighbour the factor gives 1 point and says that no build shows which program the code belongs to.
+  programs. When another such group shares a language with it and receives, or may receive, remote
+  input, the input is unknown (2 points) and the reason names that group. This holds for two groups of
+  the same component, and for two groups without a recorded component, which is normal for code known
+  only from the code graph; the reason says which. So a folder of local scripts stays local beside a
+  receiver of another recorded component or another language, but not when neither has a component.
+  Without such a neighbour the factor gives 1 point and says that no build shows which program the code
+  belongs to. That is also the choice for a folder group whose only receiving neighbours are programs
+  with a build unit: their extent is known and does not contain it, so it ranks 1 point, not 2.
   A program known only by a project file with entries that could not be followed (`project_list_open`)
   may have further files too: without remote input its origin is unknown (2 points). For the same reason
   no declared sender is doubted while another program has such a list, because that needs handlers that

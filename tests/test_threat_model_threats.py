@@ -375,7 +375,8 @@ def test_a_folder_beside_one_that_receives_remote_input_is_unknown_not_local(com
             site(Interaction.DESERIALIZE, f"{folder}/orders.py", 9, unit=None))))
     split, together = service("models"), service("api")
     assert {points for points, _ in _origins(split, "models")} == {2}
-    assert all(why.startswith("unknown: no build says which program") and "api (" in why
+    said = "in the same component and language" if component else "in the same language (no component is recorded for"
+    assert all(why.startswith("unknown: no build says which program") and "api (" in why and said in why
                for _, why in _origins(split, "models"))
     flows = {(key, item.priority) for ranked in (together,) for (_, key), item in ranked.items() if item.flow_ids}
     apart = {(key, item.priority) for (_, key), item in split.items() if item.flow_ids}
