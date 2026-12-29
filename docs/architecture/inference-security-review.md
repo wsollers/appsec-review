@@ -467,8 +467,8 @@ to be exploited. Missing or invalid items are asked again in smaller
 batches and then left unscored. A rate limit is waited out. After a refusal the other model is asked once. When the
 configured model can't be reached, `first_check.outage_fallback_model` answers the rest; when neither can be reached the
 job stops with `LeadCheckOutageError`, because an outage says nothing about an issue. It stops with
-`UnusableAnswersError` when more than `first_check.max_unusable_share` of the tools' leads, or of the claims rated so far in
-the attempt, have no usable answer
+`UnusableAnswersError` when more than `first_check.max_unusable_share` of the tools' leads, or of the claims, have no usable
+answer. Each lane checks the claims it has rated so far, and `merge.claims` checks those of both lanes together
 ([why](../operations/lead-severity-triage.md#when-too-many-answers-cant-be-used)). Two issues with one id are each
 rated, the higher rating counts for the id, and the run log names it (`PRE_VETTING_DUPLICATE_ISSUE`).
 

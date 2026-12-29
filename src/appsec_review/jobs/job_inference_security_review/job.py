@@ -94,6 +94,7 @@ from appsec_review.review.package_view import audit_scanner_blind_leakage
 from appsec_review.review.accounting import describe_incomplete
 from appsec_review.review.sast_accounting import build_sast_alert_accounting
 from appsec_review.review.budget import JobBudget
+from appsec_review.review.claim_gate import check_lanes
 from appsec_review.review.claims import normalize_cwe
 from appsec_review.review.finding_links import AcceptedLinks
 from appsec_review.review.identity import sha256_hex
@@ -1642,6 +1643,7 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
         return paths
 
     def merge(unit: UnitContext) -> Mapping[str, Any]:
+        check_lanes(unit.job.attempt_root, _settings(unit), unit.job.config.vetting)     # before anything more is paid for
         lanes = lane_documents(unit)
         entities = {}
         for lane in ("lead", "hunt"):

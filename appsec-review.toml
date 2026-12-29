@@ -3745,7 +3745,8 @@ max_leads = 60
 # max_unusable_share: when more than this share of the asked leads (and at least 10) has no usable answer after all
 # tries (refused, invalid, missing, timed out), the job stops before vetting is paid for instead of holding them all
 # without a rating. 1 = never. A restart asks only about the open leads. A lead whose source can't be read doesn't count.
-# The same share holds for the claims that pre_vetting below rates, out of all that the attempt has rated so far.
+# The same share holds for the claims that pre_vetting below rates: in each lane for those rated so far, then for both
+# lanes together.
 [jobs.job_inference_security_review.settings.first_check]
 enabled = true
 admit_true_but_harmless = false

@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
+from pathlib import Path
 from typing import Any
+
+from appsec_review.config.vetting import VettingSettings
 
 from .capability import TOOL_OBSERVATION_PREFIX
 from .issue_gate import IssueGate, ScoredIssue
-from .issue_stream import NOT_RATED, IssueRecord, Rating
-from .pre_vetting import issues_from_package, leads_of_claim, score_issues
+from .issue_stream import NOT_RATED, IssueRecord, Rating, claim_causes
+from .pre_vetting import check_claims_usable, issues_from_package, leads_of_claim, score_issues
 from .without_input import SECRET_FAMILY
 
 
@@ -38,3 +41,12 @@ def gate_claims(gate: IssueGate, context: Any, work: Any, candidates: Sequence[t
             if entity.startswith(TOOL_OBSERVATION_PREFIX))),
         facts={"family": SECRET_FAMILY} if issue.issue_id in secrets else {},
     ) for issue in issues])
+
+
+def check_lanes(attempt_root: Path, settings: Any, vetting: VettingSettings) -> None:
+    """Stop when too large a share of the claims of both lanes together has no usable answer.
+
+    ``score_issues`` checks the same share, but each lane runs in a process of its own and knows only its own claims.
+    """
+    if vetting.rates:
+        check_claims_usable(claim_causes(attempt_root), settings)

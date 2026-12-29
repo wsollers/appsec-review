@@ -8,7 +8,7 @@ critical or high or the weakness type usually is, a second conversation that kno
 An issue without a valid answer is ``unscored`` with the cause and never reads as harmless. ``issue_stream.decide`` holds
 it, unless it is known to be exploited. What one model refuses, the other one is asked. When no configured model can be
 reached any more, the call raises ``LeadCheckOutageError`` and the job stops. A rate limit is waited for. The job also
-stops when too large a share of the attempt's issues has no usable answer (``check_usable``).
+stops when too large a share of the attempt's issues has no usable answer (``check_claims_usable``).
 
 One request holds issues of one scope (a review package) only. Everything in it follows from the issues themselves: no
 run or attempt id, no time, no running number. A restarted attempt that finds the same candidates therefore sends the
@@ -715,7 +715,7 @@ def score_issues(context: Any, settings: Any, *, scope_id: str, lane: Any, issue
     rate it; its rating stays. For another ``lane`` such as the club the run log counts what that would have kept.
 
     Raises ``UnusableAnswersError`` when more than ``first_check.max_unusable_share`` of all issues that this process has
-    rated for the attempt so far have no usable answer.
+    rated for the attempt so far have no usable answer. ``claim_gate.check_lanes`` does the same for both lanes together.
 
     An id that comes twice is rated once, or once per content when the rows differ; the higher rating then counts. The
     log names such an id.
@@ -738,7 +738,6 @@ def score_issues(context: Any, settings: Any, *, scope_id: str, lane: Any, issue
                                                  **_estimate(settings, len(rows), entries)))
     scores: dict[str, PreVettingScore] = {}
     doubted: dict[int, list[_Entry]] = {}
-    not_asked: dict[str, str] = {}              # issues whose second opinion is missing, but not because of the model
     for entry in entries:
         score = scores[entry.observation_id] = _score(entry)
         if needs_second_opinion(entry.issue.reported, entry.usual_impact) and score.status == SCORED:
@@ -750,9 +749,10 @@ def score_issues(context: Any, settings: Any, *, scope_id: str, lane: Any, issue
         ask(entries=again, not_first=model)
         for entry in again:
             second = settled(_score(entry), vetting, known_exploited=entry.issue.known_exploited)
-            scores[entry.observation_id] = with_second_opinion(scores[entry.observation_id], second, vetting)
-            if second.cause in NOT_THE_MODELS:
-                not_asked[entry.issue.issue_id] = second.cause
+            score = with_second_opinion(scores[entry.observation_id], second, vetting)
+            if second.cause in NOT_THE_MODELS:          # then that is why there is no rating, and not the model
+                score = replace(score, cause=second.cause)
+            scores[entry.observation_id] = score
     for entry in entries:
         scores[entry.observation_id] = settled(
             scores[entry.observation_id], vetting, reported=entry.issue.reported, usual_impact=entry.usual_impact,
@@ -769,15 +769,19 @@ def score_issues(context: Any, settings: Any, *, scope_id: str, lane: Any, issue
     _event(context, SCORED_EVENT, scope_id, lane, duplicate_ids=len(duplicates),
            **score_counts((lane, score) for score in found.values())[lane])
     if vetting.rates:
-        causes = _reach_of(context).rated(lane, scope_id, {
-            issue_id: None if score.status == SCORED else not_asked.get(issue_id, score.cause or INVALID)
-            for issue_id, score in found.items()})
-        check_usable(causes, checked=causes.total(), stopped=None, limit=settings.first_check.max_unusable_share,
-                     profiles=_profiles(settings), step="scoring", what="claims",
-                     model=f"models.{settings.pre_vetting.model_profile}")
+        check_claims_usable(_reach_of(context).rated(lane, scope_id, {
+            issue_id: None if score.status == SCORED else score.cause or INVALID
+            for issue_id, score in found.items()}), settings)
     return found
 
 
+def check_claims_usable(causes: Counter[str | None], settings: Any) -> None:
+    """Raise when too many claims have no usable answer. ``causes`` counts why, and the rated ones under ``None``."""
+    check_usable(causes, checked=causes.total(), stopped=None, limit=settings.first_check.max_unusable_share,
+                 profiles=_profiles(settings), step="scoring", what="claims",
+                 model=f"models.{settings.pre_vetting.model_profile}")
+
+
 __all__ = ["CONFIRMED", "CVSS", "IssueLocation", "MISSING", "MODEL", "PreVettingScore", "RAISED", "SCORED",
-           "ScoringIssue", "SourceExcerpt", "UNSCORED", "in_scope", "issues_from_package", "score_counts",
-           "score_issues", "settled", "source_excerpts"]
+           "ScoringIssue", "SourceExcerpt", "UNSCORED", "check_claims_usable", "in_scope", "issues_from_package",
+           "score_counts", "score_issues", "settled", "source_excerpts"]

@@ -276,7 +276,9 @@ while severity filters. When all five severities are vetted, such leads go to th
 The same limit holds for the claims of the hunt, the lead packages and the club, which `review/pre_vetting.py` rates
 ([score before vetting](../architecture/inference-security-review.md#score-before-vetting)). Their number isn't known
 beforehand. So the job looks after each package, and the share is of all claims that this process has rated so far in the
-attempt. The message then says "scoring stopped" and names the claims.
+attempt. The hunt and the lead packages are rated in processes of their own, so `merge.claims` looks once more at the
+claims of both together, before anything else is paid for. The club keeps its own count. The message then says "scoring
+stopped" and names the claims.
 
 The share is `0.1` in `appsec-review.toml`. With one lead in ten open, the model or the prompt is at fault and not the
 leads, and a review that passes over a tenth of them looks more complete than it is. It is a share and not a number, so
@@ -332,8 +334,8 @@ the check admits:
   held as `not_scored` while severity filters.
 - `admit_not_real` (default `false`): `true` admits the leads that don't look real as well. The model's answer stays on
   record. With fewer than all levels vetted, the rating can still set such a lead aside.
-- `max_unusable_share` (`0.1` in `appsec-review.toml`): the largest share of the asked leads, and of the claims rated so
-  far, that may stay without a usable answer, see [above](#when-too-many-answers-cant-be-used). `1` switches the limit off, and so does a
+- `max_unusable_share` (`0.1` in `appsec-review.toml`): the largest share of the asked leads, and of the claims, that may
+  stay without a usable answer, see [above](#when-too-many-answers-cant-be-used). `1` switches the limit off, and so does a
   configuration without it, as a run frozen before it existed has.
 - `outage_fallback_model` (default empty, no second model): the model that answers the remaining leads when the
   profile's model can't be reached or its rate limit never clears. It uses the same provider, reasoning and limits. `copilot-dev` asks

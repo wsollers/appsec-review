@@ -33,7 +33,7 @@ from appsec_review.storage import atomic_json, canonical_json
 from appsec_review.storage.atomic import atomic_chunks
 from appsec_review.storage.rows import read_document
 
-from .issue_scores import BASES, SCORED, PreVettingScore
+from .issue_scores import BASES, INVALID, SCORED, PreVettingScore
 from .models import IntegrityError
 from .ship_block import SEVERITY_PROVIDER
 from .without_input import MISSING_FACT_KEPT
@@ -623,8 +623,8 @@ def _limits(attempt_root: Path, total: _Counts) -> list[str]:
     return found
 
 
-def _written_rows(rows: Path) -> Iterator[tuple[IssueRecord, bytes]]:
-    for lane in LANES:
+def _written_rows(rows: Path, lanes: Iterable[str] = LANES) -> Iterator[tuple[IssueRecord, bytes]]:
+    for lane in lanes:
         for path in sorted((rows / lane).glob("*.jsonl")):
             with path.open("rb") as stream:
                 for number, line in enumerate(stream, start=1):
@@ -648,6 +648,20 @@ def gate_decisions(attempt_root: Path) -> dict[str, bool]:
         if not record.is_lead:
             decisions[record.issue_id] = decisions.get(record.issue_id, False) or record.goes_on
     return decisions
+
+
+def claim_causes(attempt_root: Path) -> Counter[str | None]:
+    """Why the claims of both lanes have no rating, with the rated ones under ``None``, read once the lanes are done.
+
+    A claim counts once for each package that proposed it, as when it was rated. The club may still be writing its rows,
+    so they aren't read.
+    """
+    causes: dict[tuple[str, str, str], str | None] = {}
+    for record, _line in _written_rows(_rows_root(attempt_root), SAST_LANES):
+        if not record.is_lead:
+            causes[record.lane, record.package_id, record.issue_id] = (
+                None if record.rating.rated else record.rating.cause or INVALID)
+    return Counter(causes.values())
 
 
 # ------------------------------------------------------------------------------------------------

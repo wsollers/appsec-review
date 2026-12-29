@@ -444,6 +444,18 @@ def test_the_share_counts_only_answers_that_a_model_owed_and_that_decide_somethi
         assert {score.status for score in scores.values()} == {"unscored"}
 
 
+def test_a_second_opinion_that_nobody_could_ask_for_is_not_the_models_fault(tmp_path, settings) -> None:
+    model = _Model(lambda _number: "low")
+
+    scores = score_issues(_context(tmp_path, settings, model), settings, scope_id="package-1", lane="lead",
+                          issues=[_issue(number, reported="high") for number in range(12)],
+                          stop=lambda: bool(model.requests))
+
+    assert len(model.requests) == 1
+    assert {(score.status, score.second_opinion, score.cause) for score in scores.values()} == {
+        ("unscored", "missing", "stopped")}
+
+
 def test_the_second_model_answers_while_the_first_is_gone(tmp_path, settings) -> None:
     model, tried = _Model(), Counter()
 

@@ -271,7 +271,7 @@ The score comes from a cheap model before the vetting starts:
 | `pre_vetting.batch_size` | 20 | how many issues of one package go into one question; more are split, none is dropped |
 | `models.first_check.*` | Haiku; `gemini-4-hydrogen` in `copilot-dev` | provider, model, reasoning and limits, shared with the first check of the leads |
 | `first_check.outage_fallback_model` | empty; `claude-haiku-5.5` in `copilot-dev` | the model that takes over when the first one can't be reached; it also gives the second opinion |
-| `first_check.max_unusable_share` | `0.1` | the largest share of the asked leads, and of the claims rated so far, that may stay without a usable answer; above it the job stops, see [when the job stops](lead-severity-triage.md#when-too-many-answers-cant-be-used) |
+| `first_check.max_unusable_share` | `0.1` | the largest share of the asked leads, and of the claims, that may stay without a usable answer; above it the job stops, see [when the job stops](lead-severity-triage.md#when-too-many-answers-cant-be-used) |
 | `first_check.admit_true_but_harmless` | `false` | only matters when all five levels are vetted, see [the first check](lead-severity-triage.md#configuration-and-recovery) |
 
 A continued run accepts changes to all of them. How the score works, and when it isn't used, is described in

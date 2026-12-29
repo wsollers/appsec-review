@@ -29,10 +29,10 @@ from appsec_review.review.decision_audit.publication import AuditUnavailable
 from appsec_review.review.lead_filters import LeadFilters, StylisticRuleClass
 from appsec_review.review.lead_first_check import (
     RESULT_SCHEMA as FIRST_CHECK_RESULT, ROLE as FIRST_CHECKER, LeadCheckOutageError, ReachabilityMissingError,
-    VettingNotConfiguredError,
+    UnusableAnswersError, VettingNotConfiguredError,
 )
 from appsec_review.review.lead_triage_settings import FirstCheckSettings
-from appsec_review.review.issue_stream import IssueGateWriter
+from appsec_review.review.issue_stream import IssueGateWriter, Rating
 from appsec_review.review.ledger import LedgerWriter
 from appsec_review.review.models import (
     CellRecord, CellStatus, Claim, ClaimState, IntegrityError, Lane, Role, SecurityPredicate,
@@ -460,6 +460,14 @@ def test_merge_adjudicate_and_score_units_and_tamper_guards(_early_units_templat
     }
     with pytest.raises(IntegrityError, match="lane ledger changed between merge and adjudication"):
         _run_unit(job, job_ctx, "adjudicate.apply_policy", bad_merge)
+
+    # Claims of both lanes that no model rated: few in each lane, too many together
+    for lane in ("lead", "hunt"):
+        writer = IssueGateWriter(job_ctx.attempt_root, lane)
+        for number in range(6):
+            writer.add(gate_record(f"{lane}-{number}", lane=lane, rating=Rating(cause="refused")))
+    with pytest.raises(UnusableAnswersError, match="scoring stopped: 12 of"):
+        _run_unit(job, job_ctx, "merge.claims", outputs)
 
 
 def test_triage_enabled_and_lane_exception_records_lane_failure(_index_template, tmp_path, monkeypatch) -> None:

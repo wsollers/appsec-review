@@ -6,6 +6,7 @@ import json
 import threading
 from collections import Counter
 from collections.abc import Mapping
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -13,15 +14,18 @@ from typing import Any
 import pytest
 
 from appsec_review.config import VettingSettings
+from appsec_review.config.inference_review import parse_inference_review_settings
 from appsec_review.inference import ModelResult
 from appsec_review.jobs.job_inference_security_review import teams
 from appsec_review.jobs.job_inference_security_review.teams import run_lane
 from appsec_review.review import claim_gate
 from appsec_review.review.issue_scores import SCORED, UNSCORED, PreVettingScore
-from appsec_review.review.issue_stream import merge_records, read_records
+from appsec_review.review.issue_stream import IssueGateWriter, Rating, merge_records, read_records
 from appsec_review.review.lead_first_check import LeadCheckOutageError, UnusableAnswersError
 from appsec_review.review.ledger import merge_shards, project
 from appsec_review.review.models import Lane, Role
+from tests.config_support import toml_document
+from tests.issue_stream_support import gate_record
 from tests.unit.review.test_issue_gate import Judge, gate
 from tests.unit.review.test_streaming_teams_reanalysis import (  # noqa: F401 - pytest fixtures
     TURN_SCHEMA, _build_ctx, _configure_settings, _fast_unit_fsync, _find_label_in_view, _make_hunt_work,
@@ -203,6 +207,32 @@ def test_too_many_claims_without_a_score_stop_the_lane(review, monkeypatch) -> N
     with pytest.raises(UnusableAnswersError, match="scoring stopped"):
         review.run(gate(review.root / "attempt", PathJudge({})))
     assert not VETTING_ROLES & set(review.model.roles)
+
+
+def test_too_many_claims_of_both_lanes_together_without_a_usable_answer_stop_the_job(tmp_path) -> None:
+    root = Path(__file__).resolve().parents[3]
+    limited = parse_inference_review_settings(
+        toml_document(root / "appsec-review.toml")["jobs"]["job_inference_security_review"]["settings"])
+    unlimited = replace(limited, first_check=replace(limited.first_check, max_unusable_share=1.0))
+
+    def attempt(name: str, *lanes: str, cause: str = "refused", unrated: int = 6, issues: int = 20) -> Path:
+        for lane in lanes:
+            writer = IssueGateWriter(tmp_path / name, lane)
+            for number in range(issues):
+                writer.add(gate_record(f"{lane}-{number}", lane=lane, rating=Rating(cause=cause) if number < unrated
+                                       else Rating("high", "high")))
+        return tmp_path / name
+
+    refused = attempt("refused", "lead", "hunt")
+    attempt("refused", "club", unrated=0, issues=100)       # another job's claims, which would make the share small enough
+    with pytest.raises(UnusableAnswersError, match="scoring stopped: 12 of 40 claims have no usable answer"):
+        claim_gate.check_lanes(refused, limited, VettingSettings())
+
+    claim_gate.check_lanes(refused, unlimited, VettingSettings())
+    claim_gate.check_lanes(refused, limited, EVERY_SEVERITY)
+    claim_gate.check_lanes(attempt("one-lane", "lead"), limited, VettingSettings())
+    claim_gate.check_lanes(attempt("budget", "lead", "hunt", cause="budget"), limited, VettingSettings())
+    claim_gate.check_lanes(tmp_path / "no-claims", limited, VettingSettings())
 
 
 @pytest.mark.parametrize(("family", "goes_on"), [("secret", True), ("source_sast", False)])
