@@ -213,7 +213,7 @@ OWNERS_BUILD += " && (g++ -c broken.cpp -o /tmp/broken.o || true)"
 OWNERS_BUILD += " && g++ -std=c++20 -c never.cpp -o /tmp/never.o && gcc -c never.c -o /tmp/never_c.o"
 QUERIES = {"functions": ["functions", "same_function"], "calls": ["calls", "compile_time"], "roots": ["roots"], "gaps": [
                "gaps", "files", "compile_time", "faulty_classes", "damage", "place_classes", "named_types", "class_parts",
-               "class_functions", "result_types", "template_heads", "default_calls", "command_macros", "namespaces"],
+               "class_functions", "result_types", "parameter_types", "template_heads", "default_calls", "command_macros", "namespaces"],
            "inputs": ["inputs"], "input_returned": ["input_returned"]}
 
 

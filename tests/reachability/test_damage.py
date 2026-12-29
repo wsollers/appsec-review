@@ -50,6 +50,11 @@ def lost_in(text, *lines, first=1, last=None, region="function", **rows):
     return damage(text, *(("expression", region, first, last or text.count("\n" if isinstance(text, str) else b"\n"), line, line) for line in lines), **rows)
 
 
+def around(*rows):
+    """class and kind, for the region in line 1"""
+    return table("path,first,column,class_name,kind", *((FILE, "1", "1", *row) for row in rows))
+
+
 USE = """\
 int before() { return near(); }
 int use(Table& t) {
@@ -164,7 +169,7 @@ def test_code_calls_operators_and_special_members_without_a_name():
     found = damage("void f() { item + 1; if (item != 2) {} }\n", ("expression", "function", 1, 1),
                    named_types=types(("item", "Box"), ("other", "Far")),
                    class_parts=table("class_name,part,kind", ("Box", "Part", "member")), class_functions=functions,
-                   default_calls=table("name,function_key", ("f", "default"), ("g", "other_default")))
+                   default_calls=table("name,function_key,called_key", ("f", "f()", "default"), ("g", "g()", "other_default")))
     assert found.unnamed.keys() == {"ctor", "plus", "part", "global_equal", "default"}
 
 
@@ -277,7 +282,7 @@ def test_only_objects_in_an_object_are_made_with_it():
 
 
 def test_code_in_a_class_only_needs_an_object_of_it_if_it_uses_one():
-    rows = {"place_classes": table("path,first,column,class_name", (FILE, "1", "1", "Box")), "class_functions": objects("Box", "Part"),
+    rows = {"place_classes": around(("Box", "around")), "class_functions": objects("Box", "Part"),
             "named_types": types(("part", "Part", "Box"))}
     assert lost_in("void Box::f() {\n 1 + bad;\n}\n", 2, **rows).unnamed.keys() == set()
     assert lost_in("void Box::f() {\n part + bad;\n}\n", 2, **rows).unnamed.keys() == {"Part()"}
@@ -290,7 +295,7 @@ def test_an_error_in_one_member_of_a_class_does_not_lose_the_others():
     text = "Box : public Base {\n int size[bad];\n void run() { other; }\n Lid lid;\n};\n"
     kinds = types(("Base", "Base"), ("bad", "Bad"), ("other", "Other"), ("Lid", "Lid"))
     found = lost_in(text, 2, region="class", named_types=kinds, class_functions=objects("Box", "Bad", "Other"),
-                    place_classes=table("path,first,column,class_name", (FILE, "1", "1", "Box")))
+                    place_classes=around(("Box", "around")))
     assert found.classes.keys() == {"Box", "Bad"} and found.unnamed.keys() == {"Box()", "Bad()"}
 
 
@@ -317,3 +322,127 @@ def test_a_name_can_have_letters_that_are_not_ascii():
 def test_a_file_with_an_unknown_encoding_or_unclear_comments_counts_whole(text):
     found = lost_in(text, 2, last=3)
     assert FILE in found.wide and "far" in found.words
+
+
+@pytest.mark.parametrize(("text", "line", "used"), [
+    ("Made f(int a)\n{\n if (a) {\n  return {bad, 1};\n }\n use();\n}\n", 4, True),
+    ("auto f(int a) -> Made {\n return {bad, 1};\n}\n", 2, True),
+    ("#define GIVE(x) BACK {x}\n#define BACK return\nMade f() {\n GIVE(bad);\n}\n", 4, True),
+    ("void f() {\n auto g = [] (int a) -> Made { return {bad, a}; };\n}\n", 2, True),
+    ("void f() {\n struct G {\n  Made g() {\n   return {bad, 1};\n  }\n };\n}\n", 4, True),
+    ("Made f(int a)\n{\n use(bad);\n return {a, 1};\n}\n", 3, False),
+])
+def test_a_lost_return_makes_the_result_of_the_functions_around_it(text, line, used):
+    """Its type is only in the head."""
+    first = 1 + text.count("#define")
+    rows = {"named_types": types(("Made", "Made")), "class_functions": objects("Made")}
+    assert lost_in(text, line, first=first, **rows).unnamed.keys() == ({"Made()"} if used else set())
+
+
+def test_a_lost_return_makes_a_result_whose_type_has_another_name_in_the_source():
+    rows = {"place_classes": around(("Made", "result")), "class_functions": objects("Made")}
+    text = "T f() {\n use(bad);\n return {bad, 1};\n}\n"
+    assert [lost_in(text, line, **rows).unnamed.keys() for line in (2, 3)] == [set(), {"Made()"}]
+
+
+@pytest.mark.parametrize("rows", [
+    {"place_classes": around(("Item", "argument"))},
+    {"place_classes": around(("Box<Item>{Item}", "around")),
+     "class_parts": table("class_name,part,kind", ("Box<Item>{Item}", "Item", "argument"), ("Box<Item>{Item}", "Base", "base"))}])
+def test_code_in_an_instance_has_other_names_for_the_arguments_of_the_template(rows):
+    functions = objects("Item", "Base", "Box<Item>{Item}")
+    assert lost_in("void f() {\n new (p) T(bad);\n}\n", 2, class_functions=functions, **rows).unnamed.keys() == {"Item()"}
+
+
+def test_every_instance_in_a_file_that_counts_whole_can_use_its_arguments():
+    rows = {"place_classes": table("path,first,column,class_name,kind", (FILE, "2", "9", "Item", "argument"), ("b.cpp", "2", "9", "Far", "argument"))}
+    found = damage("int a;\ntemplate<class T> void f(T* p) { p->~T(); }\n", ("nowhere", "", 0, 0), class_functions=objects("Item", "Far"), **rows)
+    assert found.wide and found.unnamed.keys() == {"Item()"}
+
+
+def test_objects_in_the_class_around_lost_code_are_made_with_an_object_that_has_them_too():
+    """The code is in `Box`, so that it can name what is in it. That is no reason to skip a `Box` in another object."""
+    parts = table("class_name,part,kind", ("Crate", "Box", "member"), ("Box", "Lid", "member"))
+    found = lost_in("void Box::f() {\n crate + bad;\n}\n", 2, place_classes=around(("Box", "around")), class_parts=parts,
+                    named_types=types(("crate", "Crate")), class_functions=objects("Crate", "Box", "Lid"))
+    assert found.unnamed.keys() == {"Crate()", "Box()", "Lid()"}
+
+
+def test_a_parameter_that_a_call_does_not_give_counts_for_calls_without_a_name():
+    functions = objects("Box") + table("class_name,function_key,token", ("Run", "run", "()"), ("Far", "far", "()"))
+    rows = {"named_types": types(("take", "Box"), ("run", "Run")), "class_functions": functions,
+            "default_calls": table("name,function_key,called_key", ("Box", "Box()", "helper"), ("", "run", "other"), ("", "far", "unused")),
+            "result_types": table("function_key,class_name", ("helper", "Part")), "class_parts": table(
+                "class_name,part,kind", ("Part", "Lid", "member"))}
+    rows["class_functions"] += objects("Part", "Lid")
+    assert lost_in("void f() { take(bad, 1); }\n", 1, **rows).unnamed.keys() == {"Box()", "helper", "Part()", "Lid()"}
+    assert lost_in("void f() { run(bad); }\n", 1, **rows).unnamed.keys() == {"run", "other"}
+
+
+@pytest.mark.parametrize(("text", "used"), [
+    ("item + \"x\" + bad;", "Item+ Str() Opt()"),       # one conversion to a parameter of the operator, and what is in that object
+    ("item + bad(Item{1, \"x\"});", "Item+ Str() Opt() Source()"),    # one more for each `{`
+    ("if (item + bad) { }", "Item+ Str() Opt()"),
+])
+def test_lost_code_can_make_the_parameters_of_what_it_calls_without_a_name(text, used):
+    rows = {"named_types": types(("item", "Item")), "class_parts": table("class_name,part,kind", ("Str", "Opt", "member")),
+            "class_functions": objects("Item", token="+") + objects("Str", "Opt", "Source", "Far"),
+            "parameter_types": table("function_key,class_name", ("Item()", "Str"), ("Str()", "Source"), ("Far()", "Item"))}
+    assert lost_in(f"void f() {{ {text} }}\n", 1, **rows).unnamed.keys() == {
+        name.replace("+", "()") for name in used.split()}
+
+
+def test_lost_code_can_make_the_parameters_of_a_function_that_it_names():
+    rows = {"named_types": types(("take", "Str")), "class_functions": objects("Str", "Source", "Far"),
+            "parameter_types": table("function_key,class_name", ("Str()", "Source"), ("Source()", "Far"))}
+    assert lost_in("void f() { take(\"x\", bad); }\n", 1, **rows).unnamed.keys() == {"Str()", "Source()"}
+
+
+def test_a_parameter_can_be_the_only_use_of_an_instance_of_a_template():
+    """The constructor is a template without an instance, so only its source tells what it calls."""
+    text = "void f() { take(bad); }\ntemplate <class U> Opt(U v) { fill(v); }\n"
+    rows = {"named_types": types(("take", "Item"), ("fill", "Filled", "Opt")), "class_functions": objects("Item", "Opt<Str>{Str}", "Str", "Filled"),
+            "template_heads": table("class_name,path,line", ("Opt", "none.h", "1")),
+            "class_parts": table("class_name,part,kind", ("Opt<Str>{Str}", "Str", "argument")),
+            "templates": [("Opt<Str>{Str}()", (FILE, 2, 2))],
+            "parameter_types": table("function_key,class_name", ("Item()", "Opt<Str>{Str}"))}
+    found = lost_in(text, 1, **rows, last=1)
+    assert {"Str()", "Opt<Str>{Str}()"} <= found.unnamed.keys() and "fill" in found.words
+    assert found.names("Opt<Str>::fill", False)
+
+
+@pytest.mark.parametrize("text", ["co_await start();", "WAIT(start());"])
+def test_a_coroutine_calls_the_functions_of_its_promise_and_of_what_it_waits_for(text):
+    rows = {"named_types": types(("promise_type", "Task::promise_type", "Task"), ("initial_suspend", "Waiter", "Task::promise_type"),
+                                 ("other", "Other", "Task")),
+            "class_functions": objects("Task::promise_type", "Waiter", "Other") + table("class_name,function_key,token", ("", "wait", "co_await"))}
+    found = damage(f"Task f() {{\n {text}\n}}\n", ("expression", "function", 1, 3, 2, 2), files={"a.h": "#define WAIT(x) co_await x\n"}, **rows)
+    assert found.wide.keys() >= {FILE} and found.unnamed.keys() == {"Task::promise_type()", "Waiter()", "wait"}
+    assert {"await_ready", "return_void", "unhandled_exception", "get_return_object_on_allocation_failure"} <= found.words.keys()
+    assert found.names("Waiter::await_resume", False) and not found.names("Other::await_resume", False)
+
+
+@pytest.mark.parametrize("text", [
+    "template <class A>\nMade\nBox<A>::\nf(Bad a) {\n}\n", "Made\n#if X\n__declspec(a)\n#endif\nf(Bad a) {\n}\n"])
+def test_the_lines_before_a_lost_name_are_lost_too(text):
+    line = text[:text.index("f(Bad")].count("\n") + 1
+    rows = {"named_types": types(("Made", "Made"), ("Far", "Far")), "class_functions": objects("Made", "Far")}
+    found = damage("int x = Far();\n" + text, ("signature", "function", line + 1, line + 2), **rows)
+    assert found.unnamed.keys() == {"Made()"}
+
+
+@pytest.mark.parametrize("text", [
+    "auto\n  [a, b] = bad;", "const auto& [a, b] = bad;", "auto const\n&\n[a, b] = bad;", "VALUE [a, b] = bad;", "auto PAIR = bad;"])
+def test_a_binding_calls_get_in_any_layout(text):
+    files = {"a.h": "#define VALUE const auto&\n#define PAIR [a, b]\n"}
+    count = text.count("\n") + 1
+    found = damage(f"void f() {{\n{text}\n}}\n", ("expression", "function", 1, count + 2, 2, 2), files=files)
+    assert "get" in found.words
+    assert "get" not in lost_in("void f() {\n auto x = a[bad];\n}\n", 2).words
+
+
+def test_the_arguments_of_a_macro_that_joins_names_can_start_in_another_line():
+    files = {"a.h": "#define JOIN(a, b) a##b\n"}
+    text = "void f() { bad(JOIN\n (one,\n two)()); }\nvoid g() { three; }\n"
+    found = damage(text, ("expression", "function", 1, 3), files=files, names=["onetwo", "onethree"])
+    assert "onetwo" in found.words and "onethree" not in found.words

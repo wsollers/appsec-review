@@ -210,13 +210,22 @@ query predicate damage(
   )
 }
 
-/** The classes that the code of a region of `damage` is in, or that it has as template arguments. */
-query predicate place_classes(string path, int first, int column, string class_name) {
+/**
+ * Classes that the code of a region can use without naming them. `kind` is `around` for a class that the code is in,
+ * `argument` for one in the arguments of a template, and `result` for what a function in the region returns. All regions in the
+ * files where code can be missing have rows, because all the code of such a file can count as lost.
+ */
+query predicate place_classes(string path, int first, int column, string class_name, string kind) {
   exists(Damage::Region r, File f |
-    (Damage::place(_, r, _, _) or r = Damage::regionOfMessage(_)) and
     r.lines(f, first, column, _) and
     path = Program::path(f) and
-    class_name = Damage::nameOf(r.around())
+    Damage::hasLostCode(path)
+  |
+    class_name = Damage::nameOf(r.around()) and kind = "around"
+    or
+    class_name = Damage::nameOf(r.argument()) and kind = "argument"
+    or
+    class_name = Damage::nameOf(r.returned()) and kind = "result"
   )
 }
 
@@ -234,10 +243,17 @@ query predicate named_types(string name, string class_name, string path, int lin
 /** Which names code can use without their namespace, see `Damage::namespaceName`, if there are errors. */
 query predicate namespaces(string path, string name, string kind) { Damage::namespaceName(path, name, kind) }
 
-/** The classes of what a function of `class_functions` gives, if there are errors. */
+/** The classes of what a function of `class_functions` or `default_calls` gives, if there are errors. */
 query predicate result_types(string function_key, string class_name) {
   exists(Function f |
     Program::inProgram(f) and Damage::resultType(f, class_name) and function_key = Program::key(f)
+  )
+}
+
+/** The classes that a call of a function of `class_functions` can make for its parameters, if there are errors. */
+query predicate parameter_types(string function_key, string class_name) {
+  exists(Function f |
+    Program::inProgram(f) and Damage::parameterType(f, class_name) and function_key = Program::key(f)
   )
 }
 
@@ -261,12 +277,16 @@ query predicate class_functions(string class_name, string function_key, string t
   )
 }
 
-/** The functions that a call of a function with this name can call for a parameter that it doesn't give, if there are errors. */
-query predicate default_calls(string name, string function_key) {
-  exists(Function f |
+/**
+ * A call of the function `function_key`, for which code uses the word `name`, can call the function `called_key` for a
+ * parameter that the call doesn't give, if there are errors. An operator has no word, and a template with instances no key.
+ */
+query predicate default_calls(string name, string function_key, string called_key) {
+  exists(Function caller, Function f |
     Program::inProgram(f) and
-    Damage::defaultCall(name, f) and
-    function_key = Program::key(f)
+    Damage::defaultCall(name, caller, f) and
+    called_key = Program::key(f) and
+    if Program::inProgram(caller) then function_key = Program::key(caller) else function_key = ""
   )
 }
 

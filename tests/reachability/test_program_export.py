@@ -41,10 +41,11 @@ DAMAGE = {        # results of an older pack don't have these
     "gaps.named_types": "name,class_name,path,line,scope,needs",
     "gaps.class_parts": "class_name,part,kind",
     "gaps.class_functions": "class_name,function_key,token",
-    "gaps.default_calls": "name,function_key",
+    "gaps.default_calls": "name,function_key,called_key",
     "gaps.command_macros": "text",
-    "gaps.place_classes": "path,first,column,class_name",
+    "gaps.place_classes": "path,first,column,class_name,kind",
     "gaps.result_types": "function_key,class_name",
+    "gaps.parameter_types": "function_key,class_name",
     "gaps.template_heads": "class_name,path,line",
     "gaps.namespaces": "path,name,kind",
 }

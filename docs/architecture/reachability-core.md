@@ -388,20 +388,26 @@ error expression there, or an expression whose type is made from the error. `gap
 - its name is in that code, or in a macro that the code uses (with every definition of the macro), and the lost code can use what
   the function belongs to: its class, or its namespace. A virtual function also runs for a name of its base class
 - the code can call it without its name: constructors, destructors, conversions, operators whose sign is there, suffixes of
-  literals, default arguments and member initialisers of a class that it can use; also those of the members and bases
+  literals, default arguments and member initialisers of a class that it can use; also those of the members and bases. In a
+  coroutine also what `co_await`, `co_yield` and `co_return` call, and in `auto [a, b] = ...` the function `get`
 
 Only the lost statement needs classes, operators and templates. The other statements around it are in the database with their
 calls, because the compiler goes on after the statement with the error; for these the names are enough. A statement ends at `;` or at
 a block. The head of an `if`, a loop or a constructor takes the whole code that belongs to it with it, and an error in a
-class takes one member.
+class takes one member. An error in the name of a declaration also takes the lines before it that belong to it.
 
-`gaps.named_types` says for each name which class a use of it can give, and what else the code needs for that. Every type
-in a lost expression comes from a name in it, so the search starts there and stops when nothing new comes in:
+`gaps.named_types` says for each name which class a use of it can give, and what else the code needs for that. The search
+starts with the names in the lost statement and stops when nothing new comes in:
 
 - a member counts if the code can use its class, and an instance of a template if it can use the classes in its arguments
 - the code around a use can be in the class (`place_classes`). That makes the members usable, but an object of the class only
   exists for `this`, for its name, and if the error is in a constructor's head or in the class itself
-- an operator or conversion that the code can call gives another class (`result_types`)
+- where the lost code is an instance of a template, the source has other names for the classes in its arguments, so these
+  always count
+- a lost `return` makes what the functions around it return
+- an operator or conversion that the code can call gives another class (`result_types`), and makes one for each parameter
+  (`parameter_types`). A value can be converted only once, so the constructor for that parameter adds no classes of its own
+  parameters, unless the lost code has a `{` with values
 - of a template with a name from the lost statement, the text counts as lost too, because the database has no instance that only lost
   code would make: its default arguments (`template_heads`), its virtual functions, and its other functions if they are named
 - the names in a namespace (`gaps.namespaces`) count if one of its classes is usable, if its name or another name for it is in the

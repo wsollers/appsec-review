@@ -79,7 +79,7 @@ _ABSENT = {"template_without_instance": "unresolved_calls_in_templates_without_i
            "library_pointer": "unresolved_calls_to_library_pointers"}
 _PLACE = re.compile(r"(.*?):(\d+):(\d+):(.*)", re.DOTALL)
 _NO_SHAPE = (-1, False, "")
-_KEY_COLUMNS = ("function_key", "caller_key", "callee_key", "detail")
+_KEY_COLUMNS = ("function_key", "caller_key", "callee_key", "called_key", "detail")
 
 
 class _Tables:

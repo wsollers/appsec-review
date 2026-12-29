@@ -203,13 +203,14 @@ module Damage {
       )
     }
 
-    /** The classes that this code is in, or that it has as template arguments. */
+    /** A function whose code belongs to this text, also a lambda or a member of a class in it. */
+    Function getAFunction() { this = regionOfFunction(result) }
+
+    /** The classes that this code is in. */
     Class around() {
       this = TClass(result)
       or
-      exists(Function f | this = TFunction(f) |
-        result = f.getDeclaringType() or result = usedClass(f.getATemplateArgument())
-      )
+      exists(Function f | this = TFunction(f) and result = f.getDeclaringType())
       or
       exists(DeclarationEntry d | this = TItem(d.getLocation()) and result = d.getDeclaration().getDeclaringType())
       or
@@ -219,6 +220,24 @@ module Damage {
       or
       result = this.around().(Closure).getLambdaExpression().getEnclosingFunction().getDeclaringType()
     }
+
+    /** A class in the arguments of a template that this code is an instance of. The text only has the name of the parameter. */
+    Operand argument() {
+      result = usedClass(this.getAFunction().getATemplateArgument())
+      or
+      exists(DeclarationEntry d |
+        this = TItem(d.getLocation()) and result = usedClass(d.getDeclaration().getATemplateArgument())
+      )
+      or
+      result = usedClass(this.around().getATemplateArgument())
+      or
+      result = usedClass(this.around().getEnclosingFunction().getATemplateArgument())
+      or
+      result = usedClass(this.around().(Closure).getLambdaExpression().getEnclosingFunction().getATemplateArgument())
+    }
+
+    /** A class that a `return` in this code makes. */
+    Operand returned() { result = usedClass(this.getAFunction().getType()) }
 
     string toString() { result = this.kind() }
   }
@@ -583,7 +602,8 @@ module Damage {
     )
   }
 
-  private predicate hasLostCode(string path) {
+  /** Code is missing in this file, or can be. */
+  predicate hasLostCode(string path) {
     Program::hasErrors(path)
     or
     exists(Region r, File f | faultyPlace(_, r, _, _) or droppedBranch(_, r) |
@@ -699,9 +719,23 @@ module Damage {
     )
   }
 
-  /** What code can call for an object of a class without a name gives an object of this class. */
+  /** What code can call for an object of a class without a name, or for a parameter, gives an object of this class. */
   predicate resultType(Function f, string class_name) {
-    classFunction(_, f, _) and class_name = nameOf(usedClass(f.getType()))
+    (classFunction(_, f, _) or defaultCall(_, _, f)) and class_name = nameOf(usedClass(f.getType()))
+    or
+    defaultCall(_, _, f) and f instanceof Constructor and class_name = nameOf(f.getDeclaringType())
+  }
+
+  /**
+   * A call of `f` can make an object of this class from another value, for a parameter. `f` is a function that code can call
+   * without its name; `namedType` has the parameters of the others.
+   */
+  predicate parameterType(Function f, string class_name) {
+    classFunction(_, f, _) and
+    exists(Type t | t = f.getAParameter().getType().getUnspecifiedType() |
+      class_name = nameOf(valueType(t)) or
+      class_name = nameOf(valueType(t.(ReferenceType).getBaseType()))
+    )
   }
 
   /** The class of the template is declared here. The code before it can name default arguments. */
@@ -722,18 +756,37 @@ module Damage {
     )
   }
 
-  /** Code that calls a function with the name can call `f`, for a parameter that the call doesn't give. */
-  predicate defaultCall(string name, Function f) {
+  /**
+   * A call of `caller` can call `f`, for a parameter that the call doesn't give. `name` is the word that code uses for
+   * `caller`; an operator has none.
+   */
+  predicate defaultCall(string name, Function caller, Function f) {
     anyError() and
-    exists(Parameter p | name = word(p.getFunction().getName()) and initialiserCalls(p, f))
+    exists(Parameter p |
+      (p.getFunction() = caller or p.getFunction() = inTemplate(caller)) and
+      initialiserCalls(p, f) and
+      if exists(word(caller.getName())) then name = word(caller.getName()) else name = ""
+    )
+  }
+
+  /** What follows `operator` in the name. An instance of a template can have its arguments after that. */
+  private string operatorName(Function f) {
+    result = f.getName().regexpCapture("operator\\s*([^\\w\\s].*|(new|delete|co_await)\\b.*)", 1) and
+    not f instanceof ConversionOperator
   }
 
   private string operatorToken(Function f) {
-    result = "\"\"" + f.getName().regexpCapture("operator\\s*\"\"\\s*(\\w+).*", 1)
+    result = "\"\"" + operatorName(f).regexpCapture("\"\"\\s*([\\w$\\u0080-\\uffff]+).*", 1)
     or
-    not f.getName().regexpMatch("operator\\s*\"\".*") and
-    result = f.getName().regexpCapture("operator\\s*(new|delete|[^\\w\\s]+).*", 1) and
-    not f instanceof ConversionOperator
+    result = operatorName(f).regexpCapture("(new|delete|co_await)\\b.*", 1)
+    or
+    // `operator<<` also gives `<`, because `<` can start the arguments. That only adds a function.
+    result =
+      [
+        "+", "-", "*", "/", "%", "^", "&", "|", "~", "!", "=", "<", ">", "+=", "-=", "*=", "/=", "%=", "^=", "&=", "|=", "<<",
+        ">>", ">>=", "<<=", "==", "!=", "<=", ">=", "<=>", "&&", "||", "++", "--", ",", "->*", "->", "()", "[]"
+      ] and
+    exists(string rest | operatorName(f) = result + rest | rest = "" or rest.regexpMatch("\\s*<.*"))
   }
 
   /**
