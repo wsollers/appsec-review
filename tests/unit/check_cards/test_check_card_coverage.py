@@ -6,33 +6,43 @@ from dataclasses import replace
 
 import pytest
 
-from appsec_review.check_cards.answers import ANSWERS_SCHEMA, Answer, FirstReading, build_question, settle, settle_tools
+from appsec_review.check_cards.answers import (
+    ANSWERS_SCHEMA, Answer, Citation, FirstReading, PlaceEvidence, Shown, build_questions, settle, settle_tools,
+)
 from appsec_review.check_cards.coverage import build_coverage, render
 from appsec_review.check_cards.library import CheckCardError
-from appsec_review.check_cards.selection import Finding, Settings, select
+from appsec_review.check_cards.selection import BuiltFile, Finding, Settings, select
 from tests.unit.check_cards.cards import LOG, card, item, library, place, tool
 
 LOGS = card("log", cwes=["CWE-532"], languages=["any"], applies_to=[LOG], items=[item("personal-data", controls=["V16.2.5"])])
 
 
-def answer_all(book, chosen, outcome="no_problem_found", skip=()):
+def one(book, chosen, name):
+    location = next(entry for entry in chosen.locations if entry.id == name)
+    seen = PlaceEvidence(FirstReading(name, "hypothesis_hunter", ()), (Shown(location.path, (1, 40)),))
+    return next(iter(build_questions(book, chosen, {name: seen})[0]), None)
+
+
+def answer_all(book, chosen, outcome="no_problem_found", skip=(), **changes):
     out = []
     for location in chosen.locations:
-        question = build_question(book, chosen, FirstReading(location.id, "r", ()), {location.path: [location.lines]})
+        question = one(book, chosen, location.id)
         if question is None or location.id in skip:
             continue
-        cited = [{"path": location.path, "lines": list(location.lines)}]
+        cited = [{"path": location.path, "lines": [12, 13]}]
         out += settle(question, {"schema": ANSWERS_SCHEMA, "anything_else": [], "items": [
-            {"item": name, "outcome": outcome, "citations": cited, "reason": "why"} for name in question.items]}).answers
+            {"place": "P1", "item": name, "outcome": outcome, "citations": cited, "reason": "why", **changes}
+            for name in question.parts["P1"].items]}).answers
     return out
 
 
 @pytest.fixture
 def case(tmp_path):
     book = library(tmp_path, card(items=[item(), item("lifetime", controls=["V1.4.3"]), tool()]), LOGS)
-    spots = [place("a", reach="reachable"), place("b"), place("c", component="tool", reach="reachable"),
+    spots = [place("a", reach="reachable"), place("b", reach="reachable"), place("c", component="tool", reach="reachable"),
              place("l1", LOG), place("other", "tag:func:net:dns"), place("go", component="tool", language="go")]
-    return book, select(book, spots, count_gaps={"server": ["2 files were not parsed"]})
+    return book, select(book, spots, count_gaps={"server": ["2 files were not parsed"]},
+                        built=[BuiltFile("server", "srv.exe", "pe", "1")])
 
 
 def test_every_total_balances_and_silence_is_not_checked(case):
@@ -67,9 +77,11 @@ def test_what_was_left_out_shows_its_size_setting_and_incomplete_count(case):
 
 def test_a_sample_balances_in_the_record(tmp_path):
     book = library(tmp_path, LOGS)
-    chosen = select(book, [place(f"p{n}", LOG) for n in range(100)], settings=Settings(sample_share={"log": 0.2}))
+    chosen = select(book, [place(f"p{n}", LOG) for n in range(200)], settings=Settings(sample_share={"log": 0.2}))
     row = build_coverage(book, chosen, answer_all(book, chosen))["total"]
-    assert (row["due"], row["outcomes"]["no_problem_found"], row["not_checked_reasons"]) == (100, 20, {"not_in_sample": 80})
+    assert (row["due"], row["outcomes"]["no_problem_found"], row["not_checked_reasons"]) == (
+        200, len(chosen.questions), {"not_in_sample": 200 - len(chosen.questions)})
+    assert 25 <= len(chosen.questions) <= 55
 
 
 def test_sampled_places_of_unknown_reachability_are_shown_apart(tmp_path):
@@ -79,16 +91,16 @@ def test_sampled_places_of_unknown_reachability_are_shown_apart(tmp_path):
     unknown = sum(entry.reach == "unknown" and entry.id not in chosen.questions for entry in spots)
     record = build_coverage(book, chosen, answer_all(book, chosen))
     assert record["total"]["not_in_sample_reachability_unknown"] == unknown > 0
-    assert f"80 (not_in_sample 80; {unknown} of not_in_sample with reachability unknown)" in render(record)
-    assert f"| log | server | 100 | 100 | 80 | {unknown} | sample_share=0.2" in render(record)
+    out = 100 - len(chosen.questions)
+    assert f"{out} (not_in_sample {out}; {unknown} of not_in_sample with reachability unknown)" in render(record)
+    assert f"| log | server | 100 | 100 | {out} | {unknown} | sample_share=0.2" in render(record)
 
 
 def test_unfinished_checklists_are_shown_plainly_and_apart_from_what_was_left_out(case):
     book, chosen = case
-    question = build_question(book, chosen, FirstReading("b", "r", ()), {"src/b.cpp": [(10, 19)]})
-    cut = settle(question, {"schema": ANSWERS_SCHEMA, "items": [
-        {"item": "copy.size", "outcome": "could_not_tell", "missing_fact": "the caller"}]}, "truncated").answers
-    off = settle(build_question(book, chosen, FirstReading("c", "r", ()), {}), None, "off").answers
+    cut = settle(one(book, chosen, "b"), {"schema": ANSWERS_SCHEMA, "items": [
+        {"place": "P1", "item": "copy.size", "outcome": "could_not_tell", "missing_fact": "the caller"}]}, "truncated").answers
+    off = settle(one(book, chosen, "c"), None, "off").answers
     record = build_coverage(book, chosen, [*cut, *off])
     # a: no reply; b: cut after one item; c: switched off by a setting; the tool items have no result yet
     assert record["unfinished"]["reasons"] == {"no_answer": 4, "truncated": 1}
@@ -112,10 +124,92 @@ def test_a_raised_problem_is_not_an_issue_until_it_is_confirmed(case):
     assert later["total"]["outcomes"] == raised["total"]["outcomes"]
 
 
-def test_an_answer_from_elsewhere_counts_even_where_the_item_was_left_out(case):
+def answer(book, chosen, subject, item, outcome="no_problem_found", source="inference", **rest):
+    given = {"citations": (Citation(f"src/{subject}.cpp", (12, 13)),), "source_sha256": chosen.sources[subject], **rest}
+    return Answer(book.sha256, subject, item, outcome, source, **given)
+
+
+@pytest.mark.parametrize(("subject", "item", "changes", "message"), [
+    ("component:server", "copy.protections", {}, "a inference answer to a tool item"),
+    ("a", "copy.size", {"source": "tool", "citations": (), "evidence": ("row",)}, "a tool answer to a inference item"),
+    ("a", "copy.size", {"citations": (), "evidence": ("row",)}, "without a citation"),
+    ("component:server", "copy.protections", {"source": "tool"}, "without a tool result"),
+    ("a", "copy.size", {"citations": (Citation("src/a.cpp", (30, 31)),)}, "neither at the place"),
+    ("a", "copy.size", {"source_sha256": "an older file"}, "about another source"),
+    ("a", "copy.size", {"source_sha256": ""}, "about another source"),
+    ("l1", "log.personal-data", {}, "left out \\(below_minimum_size\\)"),
+    ("go", "copy.size", {}, "left out \\(language_unsupported\\)"),
+    ("a", "copy.size", {"source": "reused"}, "reused for ''"),
+    ("a", "copy.size", {"source": "reused", "control": "V1.4.3"}, "reused for 'V1.4.3'"),
+], ids=["reviewer-to-tool", "tool-to-reviewer", "no-citation", "no-tool-row", "elsewhere", "moved", "no-hash",
+        "left-out", "language", "reused-for-nothing", "reused-for-another"])
+def test_an_answer_that_was_not_settled_for_this_selection_is_refused(case, subject, item, changes, message):
     book, chosen = case
-    reused = Answer(book.sha256, "l1", "log.personal-data", "does_not_apply", "reused", evidence=("procedure V16.2.5",))
-    assert build_coverage(book, chosen, [reused])["cards"][1]["items"][0]["outcomes"]["does_not_apply"] == 1
+    with pytest.raises(CheckCardError, match=message):
+        build_coverage(book, chosen, [answer(book, chosen, subject, item, **changes)])
+
+
+def test_a_citation_in_a_named_function_is_accepted(case):
+    book, chosen = case
+    far = answer(book, chosen, "a", "copy.size", citations=(Citation("src/z.cpp", (1, 2), "caller"),))
+    assert build_coverage(book, chosen, [far])["total"]["outcomes"]["no_problem_found"] == 1
+
+
+# OWASP controls
+
+BOTH = card(applies_to=["tag:func:db:sql-query", "tag:func:auth:ldap-query"], items=[
+    item("bound", controls=["V1.2.4", "V1.2.6"]), item("rights", controls=None, partial={"V13.2.2": "who reviews them"})])
+
+
+def two_kinds(tmp_path):
+    from appsec_review.check_cards.library import reference
+
+    sql, ldap = (sorted(fact for fact in reference().facts if fact.endswith(name))[0] for name in ("sql-query", "ldap-query"))
+    book = library(tmp_path, {**BOTH, "applies_to": [sql, ldap]}, control_facts={"V1.2.4": [sql], "V1.2.6": [ldap]})
+    return book, select(book, [place("a", sql, reach="reachable"), place("b", ldap, reach="reachable")])
+
+
+def test_a_control_counts_only_where_it_applies(tmp_path):
+    book, chosen = two_kinds(tmp_path)
+    controls = build_coverage(book, chosen, answer_all(book, chosen, skip={"b"}))["controls"]
+    assert controls["V1.2.4"]["outcomes"]["no_problem_found"] == controls["V1.2.4"]["due"] == 1
+    assert controls["V1.2.6"]["outcomes"]["not_checked"] == controls["V1.2.6"]["due"] == 1
+
+
+def test_a_control_asked_only_in_part_is_shown_apart_with_what_is_missing(tmp_path):
+    book, chosen = two_kinds(tmp_path)
+    record = build_coverage(book, chosen, answer_all(book, chosen))
+    assert "V13.2.2" not in record["controls"] and "V13.2.2" not in record["not_covered"]["controls_without_an_item"]
+    assert record["controls_partly"]["V13.2.2"]["items"] == {"copy.rights": "who reviews them"}
+    view = render(record)
+    assert view.index("## OWASP controls asked only in part") < view.index("| V13.2.2 | who reviews them | 2 |")
+    empty = build_coverage(book, select(book, []), [])["not_covered"]
+    assert empty["controls_without_a_place"] == ["V1.2.4", "V1.2.6", "V13.2.2"]
+
+
+def test_a_reused_answer_credits_only_the_control_that_was_judged(tmp_path):
+    book = library(tmp_path, card(items=[item(controls=["V1.4.1", "V1.4.2"])]))
+    chosen = select(book, [place("a", reach="reachable")])
+    record = build_coverage(book, chosen, [answer(book, chosen, "a", "copy.size", source="reused", control="V1.4.1")])
+    assert record["total"]["outcomes"]["no_problem_found"] == 1
+    assert record["controls"]["V1.4.1"]["outcomes"]["no_problem_found"] == 1
+    assert record["controls"]["V1.4.2"]["not_checked_reasons"] == {"answered_for_another_control": 1}
+
+
+def test_a_claimed_problem_that_was_rejected_stays_visible(case):
+    book, chosen = case
+    record = build_coverage(book, chosen, answer_all(book, chosen, "problem_found", skip={"b", "c"}, citations=[]))
+    assert record["total"]["outcomes"]["problem_found"] == 0
+    assert {(row["subject"], row["claimed"], row["reason"]) for row in record["rejected_answers"]} == {
+        ("a", "problem_found", "citation_rejected")}
+    assert "| server | a | copy.size | citation_rejected | why |" in render(record)
+
+
+def test_places_in_another_language_are_listed(case):
+    record = build_coverage(*case, [])
+    group = next(row for row in record["groups"] if row["component"] == "tool")
+    assert (group["places"], group["places_language_unsupported"]) == (1, 1)
+    assert "| copy | tool | 1 |" in render(record)
 
 
 @pytest.mark.parametrize(("change", "message"), [
@@ -158,7 +252,7 @@ def test_the_record_names_what_no_question_covers(case):
 
 def test_the_record_is_plain_json_and_promises_nothing(case):
     book, chosen = case
-    tools = settle_tools(book, chosen, {"server": [{"check_id": "pe.nx_compat", "status": "PASS", "scope": "a"}]})
+    tools = settle_tools(book, chosen, {"server": [{"check_id": "pe.nx_compat", "status": "PASS", "scope": "srv.exe"}]})
     record = build_coverage(book, chosen, [*answer_all(book, chosen), *tools], how_found={"recognizer": "by name"})
     assert json.loads(json.dumps(record)) == record
     view = render(record)

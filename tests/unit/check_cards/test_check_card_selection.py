@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 import random
+from dataclasses import replace
 
 import pytest
 
-from appsec_review.check_cards.library import CheckCardError
+from appsec_review.check_cards.library import CheckCardError, reference
 from appsec_review.check_cards.selection import (
-    ALL_COMPONENTS, Finding, Settings, locations_from_tags, select,
+    ALL_COMPONENTS, OUTSIDE_FACTS, BuiltFile, Finding, Settings, locations_from_tags, select,
 )
 from tests.unit.check_cards.cards import COPY, LOG, LOG_CARD, card, item, library, place, tool
 
@@ -69,7 +70,7 @@ def test_limits_leave_named_items_and_follow_the_rank(tmp_path):
 
 def test_a_tool_item_is_due_once_per_component(tmp_path):
     book = library(tmp_path, card(items=[item(), tool()]), LOG_CARD)
-    chosen = select(book, [place("a"), place("b"), place("c", LOG, component="web")], components=["tool"])
+    chosen = select(book, [place("a"), place("b"), place("c", LOG, component="web")], built=[BuiltFile("tool", "x", "elf", "1")])
     assert [row.subject for row in chosen.due if row.owner == "tool"] == ["component:server", "component:tool"]
 
 
@@ -94,9 +95,10 @@ def test_a_small_group_without_a_reason_is_left_out_with_its_size_and_setting(tm
     ({"reach": "unknown"}, [], "reachability_unknown"),
 ], ids=["finding-here", "weakness-in-component", "weakness-owner-unknown", "lead-is-the-place", "input", "reachable",
         "possibly", "unknown"])
-def test_each_reason_keeps_the_whole_small_group(tmp_path, spot, findings, reason):
+def test_a_reason_keeps_a_place_of_a_small_group(tmp_path, spot, findings, reason):
     chosen = select(library(tmp_path), [place("a", LOG, **spot), place("b", LOG)], findings=findings)
-    assert left_out(chosen) == {"a": {""}, "b": {""}}
+    everywhere = reason == "finding_of_this_weakness_in_component"  # it concerns every place there
+    assert left_out(chosen) == {"a": {""}, "b": {"" if everywhere else "below_minimum_size"}}
     assert (chosen.groups[0].decision, chosen.groups[0].reasons) == ("asked_for_a_reason", (reason,))
 
 
@@ -139,8 +141,8 @@ def test_a_sample_is_stable_and_keeps_places_with_a_reason(tmp_path):
     chosen = select(book, spots, settings=settings, findings=findings)
     asked = set(chosen.questions)
     assert {f"p{n:03}" for n in range(7)} | {"p050"} <= asked
-    assert len(asked) == 8 + 10  # a tenth of the 99 places without a reason, rounded up
-    assert chosen.groups[0].places_left_out == 107 - 18
+    assert 8 + 3 <= len(asked) <= 8 + 18  # about a tenth of the 99 places without a reason
+    assert chosen.groups[0].places_left_out == 107 - len(asked)
     assert {row.left_out for row in chosen.due if row.subject not in asked} == {"not_in_sample"}
     assert set(select(book, spots[::-1], settings=settings, findings=findings).questions) == asked
 
@@ -156,12 +158,13 @@ def sample(book, spots, findings=(), **changes):
 def test_in_a_large_group_a_reason_keeps_its_own_place_only(tmp_path, spot, findings):
     spots = [place(f"p{n:03}", LOG) for n in range(100)]
     chosen = sample(library(tmp_path), [*spots, place("kept", LOG, **spot)], findings)
-    assert "kept" in chosen.questions and len(chosen.questions) == 1 + 10
+    assert set(chosen.questions) == {"kept", *sample(library(tmp_path), spots).questions}
 
 
 def test_a_finding_elsewhere_in_the_component_keeps_no_place_of_a_large_group(tmp_path):
     finding = Finding("f", "sast", frozenset({"CWE-532"}), "server")
-    assert len(sample(library(tmp_path), [place(f"p{n:03}", LOG) for n in range(100)], [finding]).questions) == 10
+    book, spots = library(tmp_path), [place(f"p{n:03}", LOG) for n in range(100)]
+    assert sample(book, spots, [finding]).questions == sample(book, spots).questions
 
 
 def test_unknown_reachability_is_sampled_and_counted_apart_unless_the_setting_keeps_it(tmp_path):
@@ -169,12 +172,12 @@ def test_unknown_reachability_is_sampled_and_counted_apart_unless_the_setting_ke
     spots = [place(f"p{n:03}", LOG, reach="unknown" if n < 40 else "not_reachable") for n in range(100)]
     chosen = sample(book, spots)
     dropped = {f"p{n:03}" for n in range(40)} - set(chosen.questions)
-    assert len(chosen.questions) == 10 and dropped
+    assert 0 < len(chosen.questions) < 25 and dropped
     assert {row.subject for row in chosen.due if row.reach_unknown} == dropped
     assert {row.subject for row in chosen.due if row.detail.endswith("; reachability unknown")} == dropped
     assert chosen.groups[0].places_left_out_reach_unknown == len(dropped)
     kept = sample(book, spots, sample_keeps_unknown=True)
-    assert len(kept.questions) == 40 + 6 and kept.groups[0].places_left_out_reach_unknown == 0
+    assert set(kept.questions) == {f"p{n:03}" for n in range(40)} | set(chosen.questions) and kept.groups[0].places_left_out_reach_unknown == 0
 
 
 def test_a_high_impact_card_is_sampled_only_when_a_setting_says_so(tmp_path):
@@ -184,7 +187,56 @@ def test_a_high_impact_card_is_sampled_only_when_a_setting_says_so(tmp_path):
     whole = sample(book, spots)
     assert len(whole.questions) == 100 and whole.groups[0].decision == "asked_for_a_reason"
     assert whole.groups[0].setting.endswith("sample_always_ask=false")
-    assert len(sample(book, spots, sample_always_ask=True).questions) == 10
+    assert len(sample(book, spots, sample_always_ask=True).questions) < 25
+
+
+def test_an_entry_point_is_never_sampled_out_whatever_the_reachability_says(tmp_path):
+    assert OUTSIDE_FACTS <= reference().facts
+    book, spots = library(tmp_path), [place(f"p{n:03}", LOG) for n in range(100)]
+    facts = [*sorted(OUTSIDE_FACTS), "tag:surface:entry:rpc"]
+    entries = [place(f"entry{n}", LOG, facts=[fact], reach="unknown" if n % 2 else "not_reachable")
+               for n, fact in enumerate(facts)]
+    assert {entry.id for entry in entries} <= set(sample(book, [*spots, *entries]).questions)
+
+
+def test_new_places_and_moved_lines_do_not_change_the_rest_of_a_sample(tmp_path):
+    book, spots = library(tmp_path), [place(f"p{n:03}", LOG) for n in range(100)]
+    before = set(sample(book, spots).questions)
+    assert set(sample(book, [*spots, *(place(f"new{n}", LOG) for n in range(60))]).questions) >= before
+    moved = [replace(entry, lines=(entry.lines[0] + 200, entry.lines[1] + 200)) for entry in spots]
+    assert set(sample(book, moved).questions) == before
+
+
+def test_a_sample_keeps_at_least_one_place(tmp_path):
+    chosen = select(library(tmp_path), [place(f"p{n}", LOG) for n in range(60)],
+                    settings=Settings(sample_share={"log": 1e-9}))
+    assert len(chosen.questions) == 1
+
+
+def test_places_in_another_language_count_neither_for_the_size_nor_in_the_sample(tmp_path):
+    book = library(tmp_path)
+    chosen = select(book, [place("a"), *(place(f"go{n}", language="go", reach="reachable") for n in range(9))])
+    assert left_out(chosen) == {"a": {"below_minimum_size"}, **{f"go{n}": {"language_unsupported"} for n in range(9)}}
+    group, = chosen.groups
+    assert (group.places, group.places_in_target, group.places_language_unsupported) == (1, 1, 9)
+    only, = select(book, [place("go", language="go")]).groups
+    assert (only.decision, only.places, only.places_language_unsupported) == ("language_unsupported", 0, 1)
+
+
+@pytest.mark.parametrize(("path", "lines", "hit"), [
+    (".\\src\\A.cpp", (12, 12), True), ("./src/x/../a.cpp", (12, 12), True), ("src/a.cpp", (0, 0), True),
+    ("src\\a.cpp", (99, 99), False), ("src/b.cpp", (0, 0), False), ("", (0, 0), False),
+], ids=["windows", "dots", "no-lines", "other-lines", "other-file", "no-path"])
+def test_a_finding_is_matched_by_file_however_its_path_is_written(tmp_path, path, lines, hit):
+    chosen = select(library(tmp_path), [place("a", LOG)], findings=[Finding("f", "sast", path=path, lines=lines)])
+    assert left_out(chosen) == {"a": {"" if hit else "below_minimum_size"}}
+
+
+def test_a_limit_takes_the_places_with_a_reason_first(tmp_path):
+    spots = [place("a"), place("b", reach="unknown"), place("c", reach="reachable", rank=9)]
+    for limit, asked in ((1, {"c"}), (2, {"b", "c"})):
+        chosen = select(library(tmp_path), spots, settings=Settings(min_places_per_component=1, max_locations=limit))
+        assert set(chosen.questions) == asked
 
 
 def test_sampling_is_off_by_default_and_ignores_smaller_groups(tmp_path):
@@ -212,7 +264,11 @@ def test_places_come_from_tag_spans_and_not_from_component_tags(tmp_path):
             tag("func:telemetry:audit-log", 4, component_id="web"), tag("func:telemetry:app-log", component_id="web"),
             tag("func:net:dns", 9, component_ownership="shared", component_candidates=["web", "tool"]),
             tag("role:logging", 12, component_id="web"), tag("func:net:dns", 20)]
-    found = locations_from_tags(rows, library(tmp_path))
+    book = library(tmp_path)
+    found = locations_from_tags(rows, book, {"src/a.cpp": "abc"})
+    assert {entry.source_sha256 for entry in found} == {"abc"}
+    with pytest.raises(CheckCardError, match="no source hash"):
+        locations_from_tags(rows, book, {})
     assert [(entry.component, entry.lines[0], entry.language) for entry in found] == [
         ("tool", 9, "cpp"), ("unowned", 20, "cpp"), ("web", 4, "cpp"), ("web", 9, "cpp")]
     assert found[2].facts == {"tag:func:telemetry:app-log", "tag:func:telemetry:audit-log"}

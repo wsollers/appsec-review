@@ -27,6 +27,17 @@ class Procedure:
 
 
 @dataclass(frozen=True, slots=True)
+class ProcedureResult:
+    """What an existing procedure concluded at a place.
+
+    ``citations`` are those its own resolver accepted for this place; one in a caller or callee names the function.
+    """
+    outcome: str
+    citations: tuple[Citation, ...]
+    source_sha256: str
+
+
+@dataclass(frozen=True, slots=True)
 class Template:
     items: tuple[str, ...]
     rest: str = ""
@@ -64,7 +75,8 @@ def load_mapping(library: Library, directory: Path | None = None) -> CardMapping
             require(f"recognizer:{recognizer}" in library.card(item.split(".")[0]).applies_to,
                     f"mapping {key}: the card of {item} does not apply where the procedure does")
         for item in (*entry.satisfied, *entry.failed):
-            require(control in library.items[item].controls, f"mapping {key}: {item} does not ask about {control}")
+            require(control in library.items[item].controls or control in library.items[item].partial,
+                    f"mapping {key}: {item} does not ask about {control}")
         procedures[key] = entry
     templates = {}
     for key, row in data["templates"].items():
@@ -84,36 +96,44 @@ def _items(library: Library, where: str, items: Sequence[str]) -> tuple[str, ...
     return tuple(items)
 
 
-def reuse(mapping: CardMapping, selection: Selection, location: str,
-          results: Mapping[str, tuple[str, Sequence[Citation]]]) -> tuple[Answer, ...]:
+def reuse(library: Library, mapping: CardMapping, selection: Selection, location: str,
+          results: Mapping[str, ProcedureResult]) -> tuple[Answer, ...]:
     """Item answers that the accepted procedure results of this place already give.
 
-    ``results`` maps a procedure to its outcome and citations. Only ``satisfied`` and ``not_satisfied`` with a
-    citation settle an item; every other item is asked. A problem is never hidden by another procedure.
+    A result counts only where its recogniser found the place, for the same source, and with a citation at the
+    place or in a named function. It judged one control, so an item that settles another control here is asked.
+    Every other item is asked too. A problem is never hidden by another procedure.
     """
+    require(library.sha256 == selection.library_sha256, "the selection was made with another card release")
+    place = next((entry for entry in selection.locations if entry.id == location), None)
+    require(place is not None, f"unknown place {location!r}")
     asked, found = selection.asked(location), {}
     for key in sorted(results):
-        outcome, citations = results[key]
-        entry = mapping.procedures[key]
-        if not citations or outcome not in ("satisfied", "not_satisfied"):
+        result, entry, (control, recognizer) = results[key], mapping.procedures[key], key.split(" ")
+        if (result.outcome not in ("satisfied", "not_satisfied") or f"recognizer:{recognizer}" not in place.facts
+                or result.source_sha256 != place.source_sha256 or not result.citations
+                or not all(citation.belongs(place) for citation in result.citations)):
             continue
-        problem = outcome == "not_satisfied"
+        problem = result.outcome == "not_satisfied"
         for item in entry.failed if problem else entry.satisfied:
-            if item in asked and (item not in found or problem):
+            others = {name for name in library.items[item].controls if name != control
+                      and library.control_applies(name, place.facts, place.language)}
+            if item in asked and not others and (item not in found or problem):
                 found[item] = Answer(selection.library_sha256, location, item,
                                      "problem_found" if problem else "no_problem_found", "reused",
-                                     detail=f"answered by {key}", citations=tuple(citations))
+                                     detail=f"answered by {key}", citations=result.citations,
+                                     source_sha256=place.source_sha256, control=control)
     return tuple(found[item] for item in asked if item in found)
 
 
 def control_report(library: Library) -> dict[str, Any]:
-    """Every ASVS control: asked by an item, only linked to a card through a CWE, or without a card."""
+    """Every ASVS control: asked by items, partly asked, only linked to a card through a CWE, or without a card."""
     from appsec_review.owasp_workbench.crosswalk import DIRECTORY as CROSSWALK, load_mode_release
 
     release = load_mode_release(application_root(CROSSWALK / "release.toml"))
     root = application_root(Path("data/reference/owasp/catalogs/asvs-5.0.0.json"))
     catalog = json.loads((root / "data/reference/owasp/catalogs/asvs-5.0.0.json").read_text(encoding="utf-8"))
-    homes, rows = library.homes, []
+    homes, partly, rows = library.homes, library.partial, []
     for record in catalog["records"]:
         control = record["id"]
         weaknesses = sorted({mode.cwe for mode in release.modes.values() if control in mode.controls})
@@ -121,11 +141,12 @@ def control_report(library: Library) -> dict[str, Any]:
         cards = sorted({homes[cwe] for cwe in weaknesses if cwe in homes})
         reasons = [f"{cwe}: {library.left_out[cwe]}" for cwe in weaknesses if cwe in library.left_out]
         rows.append({"control": control, "level": min(record["levels"]), "text": record["text"],
-                     "state": "asked" if items else "linked" if cards else "no_card",
-                     "items": items, "cards": cards,
-                     "reason": "" if items or cards else " ".join(reasons) or "The crosswalk links no weakness to it."})
-    states = ("asked", "linked", "no_card")
-    return {"schema": "appsec-review/check-card-controls/1", "release": library.release_id,
+                     "state": "asked" if items else "partial" if control in partly else "linked" if cards else "no_card",
+                     "items": items or sorted(partly.get(control, ())), "cards": cards,
+                     "not_asked": partly.get(control, {}),
+                     "reason": "" if items or cards or control in partly else " ".join(reasons) or "The crosswalk links no weakness to it."})
+    states = ("asked", "partial", "linked", "no_card")
+    return {"schema": "appsec-review/check-card-controls/2", "release": library.release_id,
             "library_sha256": library.sha256, "catalog": f"ASVS {catalog['version']}",
             "counts": {state: sum(row["state"] == state for row in rows) for state in states},
             "controls": rows}
@@ -134,12 +155,15 @@ def control_report(library: Library) -> dict[str, Any]:
 def render_controls(report: Mapping[str, Any]) -> str:
     counts = report["counts"]
     lines = [f"# {report['catalog']} controls and check cards ({report['release']})", "",
-             f"{counts['asked']} controls are asked about by an item, {counts['linked']} are only linked to a card "
-             f"through a weakness, and {counts['no_card']} have no card.", ""]
-    for state, title in (("no_card", "Without a card"), ("linked", "Linked, but no item asks about it")):
-        lines += [f"## {title}", "", "| Control | Level | Requirement | " + ("Why |" if state == "no_card" else "Cards |"),
-                  "| --- | --- | --- | --- |"]
+             f"The items ask the core of {counts['asked']} controls and a part of {counts['partial']}. "
+             f"{counts['linked']} are only linked to a card through a weakness, and {counts['no_card']} have no card.", ""]
+    for state, title, last in (("no_card", "Without a card", "Why"),
+                               ("linked", "Linked, but no item asks about it", "Cards"),
+                               ("partial", "Partly asked", "Not asked")):
+        lines += [f"## {title}", "", f"| Control | Level | Requirement | {last} |", "| --- | --- | --- | --- |"]
         lines += [f"| {row['control']} | {row['level']} | {row['text'].replace('|', '/')} | "
-                  f"{row['reason'] or ', '.join(row['cards'])} |" for row in report["controls"] if row["state"] == state]
+                  + (row["reason"] or "; ".join(f"{item}: {rest}" for item, rest in row["not_asked"].items())
+                     or ", ".join(row["cards"])).replace("|", "/") + " |"
+                  for row in report["controls"] if row["state"] == state]
         lines.append("")
     return "\n".join(lines)

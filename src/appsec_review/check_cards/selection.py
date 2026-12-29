@@ -2,7 +2,8 @@
 from __future__ import annotations
 
 import hashlib
-import math
+import json
+import posixpath
 from collections import defaultdict
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
@@ -17,10 +18,22 @@ ALL_COMPONENTS = "*"
 REACH = ("outside_input", "reachable", "possibly_reachable", "unknown", "not_reachable")
 _REACH_REASON = {"outside_input": "takes_outside_input", "reachable": "reachable_from_outside",
                  "possibly_reachable": "possibly_reachable_from_outside", "unknown": "reachability_unknown"}
+# Facts that say the place itself takes input from outside, whatever the reachability analysis knows.
+OUTSIDE_FACTS = frozenset({
+    "recognizer:c_remote_request/1", "recognizer:c_input_entry/1", "recognizer:python_http_operation/1",
+    "interaction:network_receive", "interaction:network_listen", "interaction:http_request_handle",
+    "interaction:rpc_handle", "interaction:local_ipc", "source:remote", "source:ipc", "source:local_user",
+    "tag:func:net:http-route", "tag:func:mobile:deeplink"})
+_ENTRY = "tag:surface:entry:"
 # In a large group a reason keeps its own place only. A finding elsewhere in the component keeps none there.
 _KEEPS_PLACE = frozenset({"finding_at_place", "takes_outside_input", "reachable_from_outside",
                           "possibly_reachable_from_outside"})
 OUTSIDE_IN_READER = "club_outside_in_reviewer"
+
+
+def same_path(path: str) -> str:
+    """One spelling per file, as tools disagree about separators, ``./`` and, on Windows, case."""
+    return posixpath.normpath(path.replace("\\", "/")).lstrip("/").casefold() if path else ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -33,15 +46,32 @@ class Location:
     language: str = "unknown"
     reach: str = "unknown"
     rank: int = 0  # lower is asked first when a limit is reached
+    source_sha256: str = ""  # of the file's content; an answer about other content does not count
+    anchor: str = ""  # what stays when lines move, such as the function's name
 
     @property
     def place(self) -> tuple[str, int, int]:
-        return (self.path, *self.lines)
+        return (same_path(self.path), *self.lines)
+
+    def touches(self, path: str, lines: tuple[int, int]) -> bool:
+        return same_path(path) == self.place[0] and lines[0] <= self.lines[1] and self.lines[0] <= lines[1]
+
+
+@dataclass(frozen=True, slots=True, order=True)
+class BuiltFile:
+    """A binary of a component. Every tool check for its format needs a result for it."""
+    component: str
+    name: str  # the ``scope`` of the tool's rows
+    format: str  # elf | pe
+    sha256: str
 
 
 @dataclass(frozen=True, slots=True)
 class Finding:
-    """A finding or lead of any source. An empty component means its owner is unknown."""
+    """A finding or lead of any source. An empty component means its owner is unknown.
+
+    The path is relative to the source root. Without lines the finding concerns the whole file.
+    """
     id: str
     source: str
     cwes: frozenset[str] = frozenset()
@@ -52,8 +82,9 @@ class Finding:
     saw_cards: bool = False
 
     def at(self, location: Location) -> bool:
-        return (self.path == location.path and self.lines[0] <= location.lines[1]
-                and location.lines[0] <= self.lines[1])
+        if not self.path or same_path(self.path) != location.place[0]:
+            return False
+        return not self.lines[0] or location.touches(self.path, (self.lines[0], max(self.lines)))
 
 
 @dataclass(frozen=True, slots=True)
@@ -89,12 +120,13 @@ class Group:
     component: str
     places: int
     places_in_target: int
-    decision: str  # asked | asked_for_a_reason | sampled | below_minimum_size
+    decision: str  # asked | asked_for_a_reason | sampled | below_minimum_size | language_unsupported
     reasons: tuple[str, ...]
     setting: str
     count_gaps: tuple[str, ...]
     places_left_out: int = 0
     places_left_out_reach_unknown: int = 0
+    places_language_unsupported: int = 0  # not part of ``places``
 
     @property
     def count_complete(self) -> bool:
@@ -123,6 +155,17 @@ class Selection:
     groups: tuple[Group, ...]
     due: tuple[Due, ...]
     count_gaps: Mapping[str, tuple[str, ...]]
+    built: tuple[BuiltFile, ...] = ()
+
+    @cached_property
+    def sources(self) -> dict[str, str]:
+        """The hash of what each subject was when it was selected."""
+        files: dict[str, list[tuple[str, str]]] = defaultdict(list)
+        for file in self.built:
+            files[f"component:{file.component}"].append((file.name, file.sha256))
+        out = {row.subject: hashlib.sha256(json.dumps(files.get(row.subject, [])).encode()).hexdigest()
+               for row in self.due if row.owner == "tool"}
+        return out | {entry.id: entry.source_sha256 for entry in self.locations}
 
     def asked(self, location_id: str) -> tuple[str, ...]:
         return self.questions.get(location_id, ())
@@ -141,67 +184,96 @@ def _matched(card: Card, facts: frozenset[str]) -> int:
     return len(facts & (set(card.applies_to) | {f"cwe:{cwe}" for cwe in card.all_cwes}))
 
 
-def _reasons(card: Card, location: Location, findings: Iterable[Finding]) -> set[str]:
+def _reasons(card: Card, location: Location, at_place: bool, weaknesses: Mapping[str, set[str]]) -> set[str]:
     found = {_REACH_REASON[location.reach]} if location.reach in _REACH_REASON else set()
+    if location.facts & OUTSIDE_FACTS or any(fact.startswith(_ENTRY) for fact in location.facts):
+        found = {"takes_outside_input"}
     if card.always_ask_area:
         found.add("always_ask")
-    if any(fact.startswith("cwe:") for fact in location.facts):
+    if at_place or any(fact.startswith("cwe:") for fact in location.facts):
         found.add("finding_at_place")
-    for finding in findings:
-        if finding.at(location):
-            found.add("finding_at_place")
-        if finding.cwes & card.all_cwes and finding.component in ("", location.component):
-            found.add("finding_of_this_weakness_in_component")
+    if card.all_cwes & (weaknesses.get("", set()) | weaknesses.get(location.component, set())):
+        found.add("finding_of_this_weakness_in_component")
     return found
 
 
-def _sampled(card: Card, component: str, places: Iterable[tuple[str, int, int]], share: float) -> set[tuple]:
-    """The same share of the same places every time, whatever order they arrive in."""
-    ranked = sorted(places, key=lambda place: (
-        hashlib.sha256("\0".join((card.id, component, *map(str, place))).encode()).hexdigest(), place))
-    return set(ranked[:math.ceil(share * len(ranked))])
+def _sampled(card: Card, members: Iterable[Location], pool: set[tuple], share: float) -> set[tuple]:
+    """The places of ``pool`` whose hash lies below the share, and at least one of them.
+
+    Each place is decided on its own, from its file, anchor and position among the places there: a new place or
+    moved lines elsewhere change nothing. The number kept is therefore only close to the share.
+    """
+    seen: dict[tuple[str, str], int] = defaultdict(int)
+    scores: dict[tuple, float] = {}
+    for member in sorted(members, key=lambda entry: (entry.place, entry.anchor)):
+        if member.place in scores:
+            continue
+        key = member.place[0], member.anchor
+        digest = hashlib.sha256("\0".join((card.id, *key, str(seen[key]))).encode()).digest()
+        scores[member.place] = int.from_bytes(digest[:8], "big") / 2 ** 64
+        seen[key] += 1
+    kept = {place for place in pool if scores[place] < share}
+    return kept or set(sorted(pool, key=lambda place: (scores[place], place))[:1])
 
 
 def select(library: Library, locations: Iterable[Location], *, settings: Settings = Settings(),
            findings: Iterable[Finding] = (), count_gaps: Mapping[str, Iterable[str]] | None = None,
-           components: Iterable[str] = ()) -> Selection:
+           built: Iterable[BuiltFile] = ()) -> Selection:
     """Every due item of every place, asked or with the reason why not. Input order never matters.
 
-    A tool item is due once in every component with a place of its card, and in each of ``components`` (those with a
-    built binary). ``count_gaps`` says for a component (or ``ALL_COMPONENTS``) why its places may not all have been found.
+    A tool item is due once in every component with a place of its card or a built file. ``count_gaps`` says for a
+    component (or ``ALL_COMPONENTS``) why its places may not all have been found.
     """
     places = sorted(locations, key=lambda entry: (entry.rank, entry.id))
-    leads = sorted(findings, key=lambda entry: entry.id)
+    files = tuple(sorted(built))
     gaps = {key: tuple(sorted(set(value))) for key, value in sorted((count_gaps or {}).items())}
     require(len({entry.id for entry in places}) == len(places), "duplicate location id")
+    require(len({(file.component, file.name) for file in files}) == len(files), "duplicate built file")
+    require(all(file.format in ("elf", "pe") and file.component and file.name and file.sha256 for file in files),
+            "a built file needs a component, a name, a hash and the format elf or pe")
     unknown_cards = set(settings.sample_share) - {card.id for card in library.cards}
     require(not unknown_cards, f"sample_share names unknown cards {sorted(unknown_cards)}")
+    unknown_roles = set(settings.reviewers_without_cards) - library.reference.roles
+    require(not unknown_roles, f"reviewers_without_cards names unknown roles {sorted(unknown_roles)}")
     for entry in places:
-        require(entry.id and entry.component and entry.path and 0 < entry.lines[0] <= entry.lines[1],
-                f"location {entry.id!r} is incomplete")
+        require(entry.id and entry.component and entry.path and entry.source_sha256
+                and 0 < entry.lines[0] <= entry.lines[1], f"location {entry.id!r} is incomplete")
         require(entry.reach in REACH, f"location {entry.id}: unknown reach {entry.reach!r}")
         unknown = {fact for fact in entry.facts if not fact.startswith("cwe:")} - library.reference.facts
         require(not unknown, f"location {entry.id}: unknown facts {sorted(unknown)}")
+    by_path: dict[str, list[Finding]] = defaultdict(list)
+    weaknesses: dict[str, set[str]] = defaultdict(set)
+    for finding in findings:
+        by_path[same_path(finding.path)].append(finding)
+        weaknesses[finding.component] |= finding.cwes
 
     order = {card.id: index for index, card in enumerate(library.cards)}
     applies: dict[str, list[Card]] = {}
     grouped: dict[tuple[str, str], list[Location]] = defaultdict(list)
+    unspoken: dict[tuple[str, str], set[tuple]] = defaultdict(set)
+    why_asked: dict[str, dict[str, set[str]]] = {}
     for entry in places:
         found = [(-_matched(card, entry.facts), order[card.id], card) for card in library.cards]
         applies[entry.id] = [card for score, _, card in sorted(found, key=lambda row: row[:2]) if score]
+        at_place = any(finding.at(entry) for finding in by_path.get(entry.place[0], ()))
+        why_asked[entry.id] = {card.id: _reasons(card, entry, at_place, weaknesses)
+                               for card in applies[entry.id] if card.speaks(entry.language)}
         for card in applies[entry.id]:
-            grouped[card.id, entry.component].append(entry)
+            if card.speaks(entry.language):
+                grouped[card.id, entry.component].append(entry)
+            else:
+                unspoken[card.id, entry.component].add(entry.place)
 
     in_target: dict[str, set] = defaultdict(set)
     for (card_id, _), members in grouped.items():
         in_target[card_id].update(member.place for member in members)
     groups, volume = [], {}
     for card in library.cards:
-        for component in sorted(name for card_id, name in grouped if card_id == card.id):
-            members = grouped[card.id, component]
+        for component in sorted(name for card_id, name in {*grouped, *unspoken} if card_id == card.id):
+            members = grouped.get((card.id, component), [])
             own: dict[tuple, set[str]] = defaultdict(set)
             for member in members:
-                own[member.place] |= _reasons(card, member, leads)
+                own[member.place] |= why_asked[member.id][card.id]
             sites = set(own)
             why = tuple(sorted(set().union(*own.values())))
             missing = (*gaps.get(ALL_COMPONENTS, ()), *gaps.get(component, ()))
@@ -210,10 +282,12 @@ def select(library: Library, locations: Iterable[Location], *, settings: Setting
                 ("min_places_per_component", settings.min_places_per_component, len(sites))) if size < value]
             share = settings.sample_share.get(card.id)
             decision, setting, dropped, unknown_reach = "asked", "", set(), set()
-            if short:
+            if not sites:
+                decision = "language_unsupported"
+            elif short:
                 setting = ", ".join(short)
-                decision = "asked_for_a_reason" if why else "below_minimum_size"
-                dropped = set() if why else set(sites)
+                dropped = {site for site in sites if not own[site]}
+                decision = "below_minimum_size" if dropped == sites else "asked_for_a_reason"
             elif share is not None and len(sites) > settings.sample_above:
                 setting = f"sample_share={share}, sample_above={settings.sample_above}"
                 if card.always_ask_area and not settings.sample_always_ask:
@@ -224,10 +298,11 @@ def select(library: Library, locations: Iterable[Location], *, settings: Setting
                     keep = {site for site in sites if own[site] & _KEEPS_PLACE}
                     if settings.sample_keeps_unknown:
                         keep |= unknown_reach
-                    dropped = sites - keep - _sampled(card, component, sites - keep, share)
+                    dropped = sites - keep - _sampled(card, members, sites - keep, share)
                     decision = "sampled"
             groups.append(Group(card.id, component, len(sites), len(in_target[card.id]), decision, why, setting,
-                                missing, len(dropped), len(dropped & unknown_reach)))
+                                missing, len(dropped), len(dropped & unknown_reach),
+                                len(unspoken.get((card.id, component), ()))))
             reason = "not_in_sample" if decision == "sampled" else "below_minimum_size"
             detail = f"{len(sites)} places in the component, {len(in_target[card.id])} in the target; {setting}"
             if missing:
@@ -237,6 +312,12 @@ def select(library: Library, locations: Iterable[Location], *, settings: Setting
                     unseen = member.place in unknown_reach
                     volume[card.id, member.id] = reason, detail + "; reachability unknown" * unseen, unseen
 
+    def urgency(entry: Location) -> tuple[int, int, str]:
+        """A limit takes the places with a reason first; not knowing the reachability is the weakest one."""
+        found = set().union(*why_asked[entry.id].values())
+        return (0 if found - {"reachability_unknown"} else 1 if found else 2, entry.rank, entry.id)
+
+    places.sort(key=urgency)
     due, asked_locations = [], 0
     for entry in places:
         rows, asked = [], 0
@@ -256,21 +337,23 @@ def select(library: Library, locations: Iterable[Location], *, settings: Setting
                 rows.append(Due(entry.id, entry.component, card.id, item.id, item.owner, left_out, detail, unseen))
         asked_locations += bool(asked)
         due.extend(rows)
-    built = set(components)
+    with_file = {file.component for file in files}
     for card in library.cards:
-        for component in sorted(built | {name for card_id, name in grouped if card_id == card.id}):
+        for component in sorted(with_file | {name for card_id, name in grouped if card_id == card.id}):
             due.extend(Due(f"component:{component}", component, card.id, item.id, item.owner)
                        for item in card.items if item.owner == "tool")
     return Selection(library.sha256, settings, tuple(places),
-                     tuple(entry.id for entry in places if not applies[entry.id]), tuple(groups), tuple(due), gaps)
+                     tuple(entry.id for entry in places if not applies[entry.id]), tuple(groups), tuple(due), gaps,
+                     files)
 
 
-def locations_from_tags(assignments: Iterable[Mapping[str, Any]], library: Library, *,
+def locations_from_tags(assignments: Iterable[Mapping[str, Any]], library: Library, sources: Mapping[str, str], *,
                         reach: Mapping[tuple[str, int, int], str] | None = None) -> tuple[Location, ...]:
     """The distinct physical places of the tag assignments, by component, each with all its tags.
 
     A tag on a whole component or project has no place and is not counted. A file shared by several components
-    is a place of each. A place whose owner is unknown belongs to the component ``unowned``.
+    is a place of each. A place whose owner is unknown belongs to the component ``unowned``. ``sources`` maps
+    each path to the hash of its content.
     """
     facts: dict[tuple[str, tuple[str, int, int]], set[str]] = defaultdict(set)
     for row in assignments:
@@ -285,8 +368,9 @@ def locations_from_tags(assignments: Iterable[Mapping[str, Any]], library: Libra
                     facts[component, place].add(fact)
     out = []
     for (component, place), found in sorted(facts.items()):
+        require(place[0] in sources, f"no source hash for {place[0]}")
         location = Location(f"{component}:{place[0]}:{place[1]}-{place[2]}", component, place[0], place[1:],
-                            frozenset(found), _language(place[0]))
+                            frozenset(found), _language(place[0]), source_sha256=sources[place[0]])
         out.append(replace(location, reach=(reach or {}).get(place, "unknown")))
     return tuple(out)
 

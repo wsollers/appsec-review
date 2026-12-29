@@ -54,7 +54,8 @@ def test_volume_cards_are_not_marked_always_ask():
 def test_the_busiest_place_fits_in_one_question_without_a_limit():
     busy = Location("a", "server", "net/receive.cpp", (1, 90), frozenset({
         "interaction:network_receive", "recognizer:c_remote_request/1", "recognizer:c_copy_sink/1",
-        "recognizer:c_input_entry/1"}), "cpp")
+        "recognizer:c_input_entry/1"}), "cpp",
+        source_sha256="0" * 64)
     chosen = select(load_library(), [busy])
     assert not [row for row in chosen.due if row.left_out]
     assert len(chosen.questions["a"]) > 40

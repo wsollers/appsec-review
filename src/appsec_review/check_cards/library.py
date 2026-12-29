@@ -55,7 +55,8 @@ class Item:
     ruled_out: str
     facts: tuple[str, ...] = ()
     attacker: str = ""
-    controls: tuple[str, ...] = ()
+    controls: tuple[str, ...] = ()  # a correct answer settles the core of each (with the other items that name it)
+    partial: Mapping[str, str] = field(default_factory=dict)  # control -> what this item does not ask
     cwes: tuple[str, ...] = ()
     tool_checks: tuple[str, ...] = ()
 
@@ -83,6 +84,10 @@ class Card:
     def controls(self) -> tuple[str, ...]:
         return tuple(sorted({control for item in self.items for control in item.controls}))
 
+    @property
+    def partial_controls(self) -> tuple[str, ...]:
+        return tuple(sorted({control for item in self.items for control in item.partial}))
+
     def speaks(self, language: str) -> bool:
         """An unknown language is asked: leaving it out would hide a place."""
         return (ANY_LANGUAGE in self.languages or _spoken(language) in self.languages
@@ -100,6 +105,7 @@ class Reference:
     controls: frozenset[str]
     facts: frozenset[str]
     languages: frozenset[str]
+    roles: frozenset[str]  # the registered worker roles
 
 
 @dataclass(frozen=True, slots=True)
@@ -109,6 +115,7 @@ class Library:
     cards: tuple[Card, ...]
     left_out: Mapping[str, str]
     reference: Reference
+    control_facts: Mapping[str, frozenset[str]] = field(default_factory=dict)
 
     def card(self, card_id: str) -> Card:
         return next(card for card in self.cards if card.id == card_id)
@@ -120,6 +127,20 @@ class Library:
     @property
     def homes(self) -> dict[str, str]:
         return {cwe: card.id for card in self.cards for cwe in card.cwes}
+
+    @property
+    def partial(self) -> dict[str, dict[str, str]]:
+        """Control -> item -> what the item does not ask of it. No item asks the core of these controls."""
+        out: dict[str, dict[str, str]] = {}
+        for item in self.items.values():
+            for control, rest in item.partial.items():
+                out.setdefault(control, {})[item.id] = rest
+        return dict(sorted(out.items()))
+
+    def control_applies(self, control: str, facts: Collection[str], language: str) -> bool:
+        """Whether a control is in question at a place. Without an entry it is wherever its card applies."""
+        wanted = self.control_facts.get(control)
+        return wanted is None or bool(wanted & {*facts, f"lang:{_spoken(language)}"})
 
     def attack_labels(self, card: Card) -> tuple[str, ...]:
         """ATT&CK techniques of the card's patterns: labels for a report, never questions."""
@@ -138,6 +159,7 @@ def reference() -> Reference:
     asvs = json.loads((root / "data/reference/owasp/catalogs/asvs-5.0.0.json").read_text(encoding="utf-8"))
     spaces = json.loads((root / "data/reference/taxonomy/vocabulary.json").read_text(encoding="utf-8"))["namespaces"]
     graph = json.loads((root / "data/reference/threat-model/interaction-catalog.json").read_text(encoding="utf-8"))
+    registry = json.loads((root / "pipeline/guidance/registry.json").read_text(encoding="utf-8"))
     facts = {f"recognizer:{name}" for name in (*FAMILIES, *(rule.recognizer for rule in PROCEDURES))}
     facts |= {f"tag:{term}" for name in ("func", "infra", "data", "surface") for term in spaces[name]["terms"]}
     facts |= {f"interaction:{name}" for name in graph["boundary_for"]}
@@ -148,7 +170,8 @@ def reference() -> Reference:
         cwes=frozenset(mitre["weaknesses"]),
         capecs={key: tuple(value["attack"]) for key, value in mitre["patterns"].items()},
         controls=frozenset(row["id"] for row in asvs["records"]), facts=frozenset(facts),
-        languages=frozenset(term.removeprefix("lang:") for term in spaces["lang"]["terms"]))
+        languages=frozenset(term.removeprefix("lang:") for term in spaces["lang"]["terms"]),
+        roles=frozenset(registry["roles"]))
 
 
 def _keys(row: Mapping[str, Any], required: Collection[str], optional: Collection[str], where: str) -> None:
@@ -204,18 +227,39 @@ def parse_card(row: Mapping[str, Any], known: Reference, extra_cwes: Collection[
 def _item(row: Mapping[str, Any], card_id: str, known: Reference, cwes: Collection[str]) -> Item:
     where = f"item {card_id}.{row.get('id') if isinstance(row, Mapping) else row}"
     _keys(row, {"id", "owner", "question", "problem", "ruled_out"},
-          {"facts", "attacker", "controls", "cwes", "tool_checks"}, where)
+          {"facts", "attacker", "controls", "partial", "cwes", "tool_checks"}, where)
     require(isinstance(row["id"], str) and _ID.match(row["id"]), f"{where}: invalid id")
     require(row["owner"] in OWNERS, f"{where}: unknown owner {row['owner']!r}")
     checks = _list(row, "tool_checks", TOOL_CHECKS, where)
     require(bool(checks) == (row["owner"] == "tool"), f"{where}: tool_checks belong to every tool item and to no other")
     facts = _list(row, "facts", FETCHED_FACTS, where)
     require(facts or checks, f"{where}: names no fact to fetch")
+    controls, partial = _list(row, "controls", known.controls, where), row.get("partial", {})
+    _keys(partial, (), known.controls, f"{where} partial")
+    require(not set(partial) & set(controls), f"{where}: a control is both asked and partly asked")
     return Item(
         id=f"{card_id}.{row['id']}", owner=row["owner"], question=_text(row, "question", where),
         problem=_text(row, "problem", where), ruled_out=_text(row, "ruled_out", where), facts=facts,
         attacker=_text(row, "attacker", where) if "attacker" in row else "",
-        controls=_list(row, "controls", known.controls, where), cwes=_list(row, "cwes", cwes, where), tool_checks=checks)
+        controls=controls, partial={key: _text(partial, key, f"{where} partial") for key in sorted(partial)},
+        cwes=_list(row, "cwes", cwes, where), tool_checks=checks)
+
+
+def _control_facts(rows: Mapping[str, Any], cards: Collection[Card], known: Reference) -> dict[str, frozenset[str]]:
+    """The facts that put a control in question where its card also applies to other places."""
+    out = {}
+    for control in sorted(rows):
+        where = f"release control_facts {control}"
+        named = [card for card in cards if control in card.controls or control in card.partial_controls]
+        require(named, f"{where}: no item names the control")
+        facts = _list(rows, control, known.facts | {f"lang:{name}" for name in known.languages}
+                      | {f"cwe:{cwe}" for card in named for cwe in card.all_cwes}, where)
+        for card in named:
+            reached = {*card.applies_to, *(f"cwe:{cwe}" for cwe in card.all_cwes),
+                       *(f"lang:{name}" for name in (known.languages if ANY_LANGUAGE in card.languages else card.languages))}
+            require(reached & set(facts), f"{where}: card {card.id} never applies there")
+        out[control] = frozenset(facts)
+    return out
 
 
 def load_library(directory: Path | None = None, *, known: Reference | None = None) -> Library:
@@ -225,7 +269,7 @@ def load_library(directory: Path | None = None, *, known: Reference | None = Non
     known = known or reference()
     payload = (directory / "release.toml").read_bytes()
     release = tomllib.loads(payload.decode("utf-8"))
-    _keys(release, {"schema", "release_id", "cards", "extra_cwes", "left_out"}, (), "release")
+    _keys(release, {"schema", "release_id", "cards", "extra_cwes", "left_out"}, {"control_facts"}, "release")
     require(release["schema"] == RELEASE_SCHEMA, "release: wrong schema")
     extra = release["extra_cwes"]
     require(all(_CWE.match(cwe) and isinstance(name, str) and name for cwe, name in extra.items()),
@@ -251,7 +295,11 @@ def load_library(directory: Path | None = None, *, known: Reference | None = Non
             "release: left_out names an unknown CWE or one with a home")
     nowhere = sorted(known.cwes - set(homes) - set(left_out))
     require(not nowhere, f"release: CWEs without a card or a reason {nowhere}")
-    return Library(release["release_id"], hashlib.sha256(payload).hexdigest(), tuple(cards), left_out, known)
+    both = sorted({control for card in cards for control in card.controls}
+                  & {control for card in cards for control in card.partial_controls})
+    require(not both, f"release: controls both asked and partly asked {both}")
+    return Library(release["release_id"], hashlib.sha256(payload).hexdigest(), tuple(cards), left_out, known,
+                   _control_facts(release.get("control_facts", {}), cards, known))
 
 
 def pin(directory: Path) -> int:

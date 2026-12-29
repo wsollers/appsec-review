@@ -3,7 +3,7 @@ from __future__ import annotations
 import pytest
 
 from appsec_review.check_cards.library import TOOL_CHECKS, CheckCardError, load_library, pin
-from tests.unit.check_cards.cards import LOG_CARD, card, item, library, tool, write
+from tests.unit.check_cards.cards import COPY, LOG, LOG_CARD, card, item, library, tool, write
 
 
 def test_a_valid_release_loads_with_unique_item_ids(tmp_path):
@@ -30,6 +30,10 @@ def test_a_valid_release_loads_with_unique_item_ids(tmp_path):
     ({"items": [item(facts=[])]}, "names no fact"),
     ({"items": [item(facts=["weather"])]}, "unknown facts"),
     ({"items": [item(hint="x")]}, "unknown \\['hint'\\]"),
+    ({"items": [item(partial={"V99.1.1": "x"})]}, "unknown \\['V99.1.1'\\]"),
+    ({"items": [item(partial={"V1.4.3": " "})]}, "must be text"),
+    ({"items": [item(partial={"V1.4.1": "the rest"})]}, "both asked and partly asked"),
+    ({"items": [item(), item("b", controls=None, partial={"V1.4.1": "the rest"})]}, "both asked and partly asked"),
     ({"always_ask": {"area": "logging", "reason": "x"}}, "unknown always_ask area"),
     ({"always_ask": {"area": "injection", "reason": ""}}, "reason must be text"),
 ], ids=lambda value: value.replace(" ", "-")[:24] if isinstance(value, str) else None)
@@ -43,6 +47,21 @@ def test_every_crosswalk_cwe_needs_one_home_or_a_reason(tmp_path):
         load_library(write(tmp_path / "a", card(), left_out={}))
     with pytest.raises(CheckCardError, match="two home cards"):
         library(tmp_path / "b", card(), card("other"))
+
+
+def test_a_control_applies_only_at_its_facts_and_else_wherever_the_card_does(tmp_path):
+    book = library(tmp_path, card(applies_to=[COPY, LOG]), control_facts={"V1.4.1": [LOG, "lang:c", "cwe:CWE-787"]})
+    assert [book.control_applies("V1.4.1", *seen) for seen in (
+        ({COPY}, "cpp"), ({LOG}, "cpp"), ({COPY}, "c"), ({"cwe:CWE-787"}, "cpp"))] == [False, True, True, True]
+    assert book.control_applies("V1.4.3", {COPY}, "cpp")
+
+
+@pytest.mark.parametrize(("facts", "message"), [
+    ({"V1.2.4": [COPY]}, "no item names the control"), ({"V1.4.1": ["recognizer:other"]}, "unknown V1.4.1"),
+    ({"V1.4.1": [LOG]}, "never applies there")], ids=["control", "fact", "card"])
+def test_control_facts_that_do_not_fit_the_cards_are_refused(tmp_path, facts, message):
+    with pytest.raises(CheckCardError, match=message):
+        library(tmp_path, card(), control_facts=facts)
 
 
 def test_an_edited_card_is_refused_until_it_is_pinned_again(tmp_path):

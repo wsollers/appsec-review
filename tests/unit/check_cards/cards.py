@@ -35,13 +35,14 @@ LOG_CARD = card("log", cwes=["CWE-532"], languages=["any"], applies_to=[LOG],
 
 def toml(value) -> str:
     if isinstance(value, dict):
-        return "{" + ", ".join(f"{key} = {toml(entry)}" for key, entry in value.items()) + "}"
+        return "{" + ", ".join(f"{json.dumps(key) if '.' in key else key} = {toml(entry)}" for key, entry in value.items()) + "}"
     if isinstance(value, list):
         return "[" + ", ".join(map(toml, value)) + "]"
     return json.dumps(value)
 
 
-def write(directory: Path, *cards: dict, left_out: dict | None = None, extra: dict | None = None) -> Path:
+def write(directory: Path, *cards: dict, left_out: dict | None = None, extra: dict | None = None,
+          control_facts: dict | None = None) -> Path:
     """A release of ``cards`` in which every other CWE is left out, unless told otherwise."""
     (directory / "cards").mkdir(parents=True, exist_ok=True)
     rows = []
@@ -54,15 +55,18 @@ def write(directory: Path, *cards: dict, left_out: dict | None = None, extra: di
     release = {"schema": "appsec-review/check-card-release/1", "release_id": "test", "cards": rows,
                "extra_cwes": extra if extra is not None else {"CWE-121": "Stack-based Buffer Overflow"},
                "left_out": others if left_out is None else left_out}
+    if control_facts:
+        release["control_facts"] = control_facts
     (directory / "release.toml").write_text(
         "".join(f"{key} = {toml(value)}\n" for key, value in release.items()), encoding="utf-8")
     return directory
 
 
-def library(directory: Path, *cards: dict) -> Library:
-    return load_library(write(directory, *(cards or (card(), LOG_CARD))))
+def library(directory: Path, *cards: dict, **rest) -> Library:
+    return load_library(write(directory, *(cards or (card(), LOG_CARD)), **rest))
 
 
 def place(name: str, fact: str = COPY, *, component: str = "server", line: int = 10, language: str = "cpp",
           reach: str = "not_reachable", rank: int = 0, facts=()) -> Location:
-    return Location(name, component, f"src/{name}.cpp", (line, line + 9), frozenset({fact, *facts}), language, reach, rank)
+    return Location(name, component, f"src/{name}.cpp", (line, line + 9), frozenset({fact, *facts}), language, reach, rank,
+                    source_sha256=f"hash of {name}")

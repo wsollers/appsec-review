@@ -3,14 +3,14 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from typing import Any
 
-from .answers import BY_CHOICE, OUTCOMES, Answer
+from .answers import BY_CHOICE, CITED, OUTCOMES, REJECTED, Answer
 from .library import Library, require
-from .selection import Finding, Selection
+from .selection import Due, Finding, Location, Selection
 
-SCHEMA = "appsec-review/check-coverage/1"
+SCHEMA = "appsec-review/check-coverage/2"
 STATEMENT = (
     "This is the minimum that was looked at and what the answers were. It is not proof that a problem is absent. "
     "Every count is limited to the places that were found. An item with a raised problem is an issue only once the "
@@ -44,6 +44,25 @@ class _Tally:
                 "unfinished": sum(count for reason, count in self.reasons.items() if reason not in BY_CHOICE)}
 
 
+def _check(library: Library, selection: Selection, due: Due, location: Location | None, answer: Answer) -> None:
+    """Refuse an answer that did not come through ``settle``, ``settle_tools`` or ``reuse`` for this selection."""
+    where = f"{answer.subject} {answer.item}"
+    require(answer.release == library.sha256, f"{where}: answered with another card release")
+    require(not due.left_out, f"{where}: answered although it was left out ({due.left_out})")
+    require((answer.source == "tool") == (due.owner == "tool"), f"{where}: a {answer.source} answer to a {due.owner} item")
+    require(answer.source_sha256 == selection.sources[due.subject], f"{where}: the answer is about another source")
+    if location is None:
+        require(answer.outcome not in CITED or answer.evidence, f"{where}: {answer.outcome} without a tool result")
+        return
+    require(answer.outcome not in CITED or answer.citations, f"{where}: {answer.outcome} without a citation")
+    require(all(citation.belongs(location) for citation in answer.citations),
+            f"{where}: a citation is neither at the place nor in a named function")
+    if answer.source == "reused":
+        item = library.items[due.item]
+        require(answer.control in item.controls or answer.control in item.partial,
+                f"{where}: reused for {answer.control!r}, which the item does not ask")
+
+
 def _split(rows: Mapping[str, _Tally], where: str) -> dict[str, Any]:
     return {name: rows[name].row(f"{where} {name}") for name in sorted(rows)}
 
@@ -62,12 +81,13 @@ def build_coverage(library: Library, selection: Selection, answers: Iterable[Ans
     confirmed = dict(confirmations or {})
     require(set(confirmed.values()) <= set(CONFIRMATIONS), "unknown confirmation")
     settled: dict[tuple[str, str], Answer] = {}
-    due_keys = {(row.subject, row.item) for row in selection.due}
+    due_rows = {(row.subject, row.item): row for row in selection.due}
+    located = {entry.id: entry for entry in selection.locations}
     for answer in answers:
         key = answer.subject, answer.item
-        require(answer.release == library.sha256, f"{key}: answered with another card release")
-        require(key in due_keys, f"{key}: answered but never due")
+        require(key in due_rows, f"{key}: answered but never due")
         require(key not in settled, f"{key}: settled twice")
+        _check(library, selection, due_rows[key], located.get(answer.subject), answer)
         settled[key] = answer
     raised = {key for key, answer in settled.items() if answer.outcome == "problem_found"}
     require(set(confirmed) <= raised, "a confirmation without a raised problem")
@@ -78,20 +98,31 @@ def build_coverage(library: Library, selection: Selection, answers: Iterable[Ans
     known, final = library.items, {}
     for due in selection.due:
         key = due.subject, due.item
-        # An answer reused from elsewhere counts even where the item was not going to be asked.
         answer = settled.get(key) or Answer(
             library.sha256, *key, "not_checked", due.owner, due.left_out or "no_answer", due.detail)
         final[key] = answer
-        targets = [total, items[due.item], by_component[due.component], item_components[due.item][due.component]]
-        for control in known[due.item].controls:
-            targets += [controls[control], control_components[control][due.component]]
-        for tally in targets:
+        for tally in (total, items[due.item], by_component[due.component], item_components[due.item][due.component]):
             tally.add(answer, confirmed.get(key, ""), due.reach_unknown)
+        place = located.get(due.subject)
+        for control in (*known[due.item].controls, *known[due.item].partial):
+            if place and not library.control_applies(control, place.facts, place.language):
+                continue
+            judged = answer
+            if answer.source == "reused" and answer.control != control:
+                judged = replace(answer, outcome="not_checked", reason="answered_for_another_control")
+            for tally in (controls[control], control_components[control][due.component]):
+                tally.add(judged, confirmed.get(key, ""), due.reach_unknown)
 
     leads = sorted(findings, key=lambda entry: entry.id)
     all_gaps = {gap for reasons in selection.count_gaps.values() for gap in reasons}
-    with_places = {group.card for group in selection.groups}
+    with_places = {group.card for group in selection.groups if group.places}
     asked_controls = {control for card in library.cards for control in card.controls}
+    partly = library.partial
+
+    def control_rows(names: Iterable[str], asking: Any) -> dict[str, Any]:
+        return {control: {**controls[control].row(control), "items": asking(control),
+                          "components": _split(control_components[control], control)} for control in sorted(names)}
+
     without_card = set(selection.without_card)
     no_card = Counter(entry.component for entry in selection.locations if entry.id in without_card)
     return {
@@ -109,12 +140,12 @@ def build_coverage(library: Library, selection: Selection, answers: Iterable[Ans
             "card": card.id, "title": card.title, "version": card.version, "always_ask": card.always_ask_reason,
             "attack_labels": list(library.attack_labels(card)),
             "items": [{"item": item.id, "owner": item.owner, "question": item.question, "controls": list(item.controls),
+                       "controls_partly": dict(item.partial),
                        **items[item.id].row(item.id), "components": _split(item_components[item.id], item.id)}
                       for item in card.items]} for card in library.cards],
-        "controls": {control: {**controls[control].row(control),
-                               "items": sorted(item.id for item in known.values() if control in item.controls),
-                               "components": _split(control_components[control], control)}
-                     for control in sorted(asked_controls)},
+        "controls": control_rows(asked_controls, lambda control: sorted(
+            item.id for item in known.values() if control in item.controls)),
+        "controls_partly": control_rows(partly, partly.__getitem__),
         "groups": [{**asdict(group), "reasons": list(group.reasons), "count_gaps": list(group.count_gaps),
                     "count_complete": group.count_complete} for group in selection.groups],
         "not_covered": {
@@ -122,7 +153,12 @@ def build_coverage(library: Library, selection: Selection, answers: Iterable[Ans
             "cards_without_a_place": [card.id for card in library.cards if card.id not in with_places],
             "cards_without_a_place_count_complete": not all_gaps,
             "weaknesses_without_a_card": dict(library.left_out),
-            "controls_without_an_item": sorted(library.reference.controls - asked_controls)},
+            "controls_without_an_item": sorted(library.reference.controls - asked_controls - set(partly)),
+            "controls_without_a_place": sorted(name for name in asked_controls | set(partly) if not controls[name].due)},
+        "rejected_answers": [
+            {"component": due.component, "subject": due.subject, "item": due.item, "claimed": final[due.subject, due.item].claimed,
+             "reason": final[due.subject, due.item].reason, "detail": final[due.subject, due.item].detail}
+            for due in selection.due if final[due.subject, due.item].reason in REJECTED],
         "anything_else_not_answered": sorted(set(anything_else_missing)),
         "findings": _findings(library, selection, leads, final),
         "look_again": _look_again(library, selection, leads, final),
@@ -250,9 +286,13 @@ def render(record: Mapping[str, Any]) -> str:
         if due:
             out += [f"### {card['title']}", "", *_table(["Question", "Answered by", *heads], (
                 [item["question"], "tool" if item["owner"] == "tool" else "reviewer", *_cells(item)] for item in due))]
-    out += ["## OWASP controls", "", "A control is listed when at least one question asks about it. The questions may "
-            "cover only a part of the control.", "", *_table(["Control", *heads], (
+    out += ["## OWASP controls", "", "Together the questions ask for the core of each of these controls. A control "
+            "is counted only at the places where it applies.", "", *_table(["Control", *heads], (
                 [name, *_cells(row)] for name, row in record["controls"].items() if row["due"]))]
+    out += ["## OWASP controls asked only in part", "", "These answers do not settle the control.", "", *_table(
+        ["Control", "Not asked", *heads], (
+            [name, " ".join(dict.fromkeys(row["items"].values())), *_cells(row)]
+            for name, row in record["controls_partly"].items() if row["due"]))]
     out += ["## Left out because of size or sampling", "", *_table(
         ["Card", "Component", "Places", "In the target", "Places not asked", "Of these with reachability unknown",
          "Setting", "Count"], (
@@ -260,11 +300,20 @@ def render(record: Mapping[str, Any]) -> str:
              group["places_left_out_reach_unknown"], group["setting"],
              "complete" if group["count_complete"] else "incomplete: " + "; ".join(group["count_gaps"])]
             for group in record["groups"] if group["places_left_out"]))]
+    out += ["## Places in a language the card does not cover", "", *_table(["Card", "Component", "Places"], (
+        [group["card"], group["component"], group["places_language_unsupported"]]
+        for group in record["groups"] if group["places_language_unsupported"]))]
+    out += ["## Problems a reviewer claimed that could not be used", "", "The answer had no usable citation or reason. "
+            "The question counts as not checked, and someone should look.", "", *_table(
+                ["Component", "Location", "Item", "Why", "What was said"], (
+                    [row["component"], row["subject"], row["item"], row["reason"], row["detail"]]
+                    for row in record["rejected_answers"] if row["claimed"] == "problem_found"))]
     out += ["## Not covered by a question", "",
             f"- Cards for which no place was found: {', '.join(missing['cards_without_a_place']) or 'none'}."
             + ("" if missing["cards_without_a_place_count_complete"]
                else " The search was incomplete, so this does not show that there is none."),
             f"- OWASP controls without a question: {len(missing['controls_without_an_item'])}.",
+            f"- OWASP controls with a question but no place where they apply: {len(missing['controls_without_a_place'])}.",
             f"- Locations without a card: {sum(missing['locations_without_card'].values())}.",
             f"- Checklists without a reply to 'anything else': {len(record['anything_else_not_answered'])}.", "",
             *_table(["Weakness without a card", "Why"], missing["weaknesses_without_a_card"].items())]

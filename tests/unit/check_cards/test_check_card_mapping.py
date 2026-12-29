@@ -5,9 +5,9 @@ import shutil
 import pytest
 
 from appsec_review.application_paths import application_root
-from appsec_review.check_cards.answers import Citation, FirstReading, build_question
+from appsec_review.check_cards.answers import Citation, FirstReading, PlaceEvidence, Shown, build_questions
 from appsec_review.check_cards.library import DIRECTORY, CheckCardError, load_library
-from appsec_review.check_cards.mapping import control_report, load_mapping, render_controls, reuse
+from appsec_review.check_cards.mapping import ProcedureResult, control_report, load_mapping, render_controls, reuse
 from appsec_review.check_cards.selection import Location, select
 
 LINES = (Citation("a.cpp", (3, 5)),)
@@ -25,8 +25,13 @@ def mapping(book):
     return load_mapping(book)
 
 
-def chosen(book, recogniser):
-    return select(book, [Location("a", "server", "a.cpp", (1, 9), frozenset({f"recognizer:{recogniser}"}), "cpp")])
+def chosen(book, *recognisers):
+    return select(book, [Location("a", "server", "a.cpp", (1, 9), frozenset(f"recognizer:{name}" for name in recognisers), "cpp",
+                                  source_sha256="now")])
+
+
+def result(outcome, citations=LINES, source="now"):
+    return ProcedureResult(outcome, citations, source)
 
 
 def outcomes(answers):
@@ -35,26 +40,32 @@ def outcomes(answers):
 
 def test_a_satisfied_procedure_answers_its_items_and_only_the_rest_is_asked(book, mapping):
     selection = chosen(book, "c_memory_release/1")
-    reused = reuse(mapping, selection, "a", {RELEASE_OF_MEMORY: ("satisfied", LINES)})
+    reused = reuse(book, mapping, selection, "a", {RELEASE_OF_MEMORY: result("satisfied")})
     assert outcomes(reused) == {"object-lifetime.use-after-release": "no_problem_found",
                                 "object-lifetime.release-twice": "no_problem_found"}
-    assert {answer.source for answer in reused} == {"reused"}
-    question = build_question(book, selection, FirstReading("a", "r1", ()), {}, answered=outcomes(reused))
-    assert set(question.items) == set(selection.asked("a")) - set(outcomes(reused))
+    assert {(answer.source, answer.control) for answer in reused} == {("reused", "V1.4.3")}
+    seen = PlaceEvidence(FirstReading("a", "hypothesis_hunter", ()), (Shown("a.cpp", (1, 20)),))
+    (question,), _ = build_questions(book, selection, {"a": seen}, answered={"a": outcomes(reused)})
+    assert set(question.parts["P1"].items) == set(selection.asked("a")) - set(outcomes(reused))
 
 
-@pytest.mark.parametrize(("outcome", "citations"), [
-    ("not_satisfied", LINES), ("cannot_verify", LINES), ("satisfied", ())],
-    ids=["failure-of-one-of-two", "undecided", "uncited"])
-def test_an_answer_that_does_not_settle_an_item_leaves_it_to_be_asked(book, mapping, outcome, citations):
-    assert reuse(mapping, chosen(book, "c_memory_release/1"), "a", {RELEASE_OF_MEMORY: (outcome, citations)}) == ()
+@pytest.mark.parametrize("given", [
+    result("not_satisfied"), result("cannot_verify"), result("satisfied", ()), result("satisfied", source="older"),
+    result("satisfied", (Citation("a.cpp", (40, 41)),)), result("satisfied", (*LINES, Citation("b.cpp", (3, 5))))],
+    ids=["failure-of-one-of-two", "undecided", "uncited", "older-source", "elsewhere", "one-elsewhere"])
+def test_a_result_that_does_not_settle_an_item_leaves_it_to_be_asked(book, mapping, given):
+    assert reuse(book, mapping, chosen(book, "c_memory_release/1"), "a", {RELEASE_OF_MEMORY: given}) == ()
+
+
+def test_a_result_counts_only_where_its_recogniser_found_the_place(book, mapping):
+    assert reuse(book, mapping, chosen(book, "c_copy_sink/1"), "a", {RELEASE_OF_MEMORY: result("satisfied")}) == ()
 
 
 def test_a_problem_wins_over_another_procedure_in_any_order(book, mapping):
-    selection = chosen(book, "c_session_state/1")
-    results = {"V7.2.2 c_session_state/1": ("not_satisfied", LINES), "V7.2.3 c_session_state/1": ("satisfied", LINES)}
+    selection = chosen(book, "c_remote_request/1", "python_http_operation/1")
+    results = {"V8.2.1 c_remote_request/1": result("not_satisfied"), "V8.2.1 python_http_operation/1": result("satisfied")}
     for order in (results, dict(reversed(results.items()))):
-        assert outcomes(reuse(mapping, selection, "a", order)) == {"sessions.unguessable": "problem_found"}
+        assert outcomes(reuse(book, mapping, selection, "a", order)) == {"object-access.action-allowed": "problem_found"}
 
 
 @pytest.mark.parametrize(("old", "new", "message"), [
