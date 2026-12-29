@@ -153,7 +153,7 @@ flowchart TB
     cpp --> csa["job_clang_static_analysis (CSA + clang-tidy)"]
     cpp --> sym["job_cpp_symbol_index (clangd)"]
     cpp --> pbs["job_post_build_security_assessment"]
-    aidx --> cql["job_codeql_analysis (9 languages + 4x parallel graph export)"]
+    aidx --> cql["job_codeql_analysis (9 languages, graph export per database)"]
     sym --> cql
     ts --> cql
     cql --> cbmc["job_cbmc_analysis (seeded bounded model checking)"]
