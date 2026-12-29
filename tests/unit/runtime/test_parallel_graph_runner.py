@@ -478,3 +478,36 @@ def test_bounded_worker_cap_and_earliest_topological_failure_selection(tmp_path:
             )
     finally:
         unseal_tree(tmp_path)
+
+
+@pytest.mark.parametrize("removable", [True, False], ids=["removed", "still-there"])
+def test_failed_metrics_write_drops_the_summary_of_an_earlier_execution(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, removable: bool
+) -> None:
+    from appsec_review.reporting.telemetry.inputs import SUMMARY_PATH, load_inputs
+    from appsec_review.runtime import graph
+
+    cfg = load_config(_write_test_config(tmp_path, ("job_a",)))
+    runner = GraphRunner(cfg, (Job("job_a", "a", lambda _ctx: {"ok_count": 1}, target_access=TargetAccess.NONE),))
+    run_root = cfg.runtime.runs_dir / str(runner.run()["run_id"])
+    assert load_inputs(run_root).summary_source == "summary.json"
+
+    def full_disk(_run_root):
+        raise OSError(28, "No space left on device")
+
+    unlink = Path.unlink
+
+    def held_open(path, *args, **kwargs):
+        if path == run_root / SUMMARY_PATH:
+            raise PermissionError(13, "The file is in use by another process")
+        return unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(graph, "write_run_metrics", full_disk)
+    if not removable:
+        monkeypatch.setattr(Path, "unlink", held_open)
+    runner._finish(run_root)
+    inputs = load_inputs(run_root)
+    warning, = [record.getMessage() for record in caplog.records if "were not written" in record.getMessage()]
+    assert ("is still there" in warning) is not removable
+    assert inputs.summary_source == ("recomputed" if removable else "summary.json")
+    assert ("metrics_summary_missing" in inputs.named_gaps) is removable

@@ -2171,6 +2171,15 @@ def write_run_metrics(run_root: Path) -> Mapping[str, Any]:
     return report
 
 
+def discard_run_metrics(run_root: Path) -> str:
+    """Remove an earlier summary after a failed write; return a warning suffix when it is still there."""
+    try:
+        (Path(run_root) / "data" / "telemetry" / "summary.json").unlink(missing_ok=True)
+    except OSError as exc:
+        return f"; the old summary could not be removed ({type(exc).__name__}) and is still there"
+    return ""
+
+
 def emit_model_event(log: PipelineLog, *, event_type: str, run_id: str, invocation_id: str,
                      provider: str, model: str, reasoning_level: str,
                      guidance_bundle_sha256: str, request_sha256: str,

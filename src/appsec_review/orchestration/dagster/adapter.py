@@ -35,7 +35,7 @@ from appsec_review.config.collection import (
 from appsec_review.config.native_dagster import reject_uncommissioned_native_execution
 from appsec_review.config.run_selection import RunConfigurations, configurations
 from appsec_review.interchange import ProducerStatus
-from appsec_review.observability import EventLog, PipelineLog, write_run_metrics
+from appsec_review.observability import EventLog, PipelineLog, discard_run_metrics, write_run_metrics
 from appsec_review.observability.diagnostics import inventory_error_fields
 from appsec_review.orchestration.topology import (
     enabled_wave1_dependencies,
@@ -925,7 +925,8 @@ def _build_dagster_graph(
         try:
             write_run_metrics(run_root)
         except Exception as exc:  # noqa: BLE001
-            context.log.warning(f"run metrics for {run_id} were not written: {type(exc).__name__}")
+            context.log.warning(
+                f"run metrics for {run_id} were not written: {type(exc).__name__}{discard_run_metrics(run_root)}")
         finalize_telemetry_report(
             run_root,
             run_cfg.telemetry_report,
