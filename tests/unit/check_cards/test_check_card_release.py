@@ -12,6 +12,15 @@ from appsec_review.owasp_workbench.obligations import PROCEDURES
 
 CLAIMS = re.compile(r"\b(?:un|in)?(?:safe|secure)(?:ly)?\b|\bvulnerab|\bclean\b", re.IGNORECASE)
 
+LEADING = re.compile(r"^(?:\w+n't|Why)\b|\b(?:ever|really|obviously|surely|clearly|certainly|of course)\b",
+                     re.IGNORECASE)
+
+
+def test_every_question_is_one_question_without_a_leading_word():
+    questions = {item.id: item.question for item in load_library().items.values() if item.owner == "inference"}
+    assert {where: text for where, text in questions.items()
+            if LEADING.search(text) or text.count("?") != 1 or not text.endswith("?")} == {}
+
 
 def test_no_card_text_claims_that_something_is_free_of_problems():
     book = load_library()

@@ -18,7 +18,7 @@ reason = "A mistake where rights change hands over the higher right."
 [[items]]
 id = "needed-rights"
 owner = "inference"
-question = "Does this part need the higher rights it runs with?"
+question = "Does this part run with more rights than its work needs?"
 problem = "Work on outside data runs with administrator or system rights."
 ruled_out = "A small part keeps them and the rest runs without."
 facts = ["callers", "configuration"]

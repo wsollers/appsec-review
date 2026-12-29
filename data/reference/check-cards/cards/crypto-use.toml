@@ -109,3 +109,21 @@ ruled_out = "A suitable derivation is used and each purpose has its own key."
 facts = ["function", "value_source"]
 controls = ["V11.4.4"]
 cwes = ["CWE-326", "CWE-321"]
+
+[[items]]
+id = "tag-order"
+owner = "inference"
+question = "When encryption and a separate tag are combined, over what is the tag computed?"
+problem = "It covers the plain data, or decryption starts before the tag was checked."
+ruled_out = "It covers the encrypted data and start value and is checked first, or one method does both."
+facts = ["function", "callees"]
+controls = ["V11.3.5"]
+
+[[items]]
+id = "replaceable"
+owner = "inference"
+question = "What must change to replace this method or its key?"
+problem = "The method or key is fixed in many places, or stored data does not tell which one was used."
+ruled_out = "Both are chosen in one place and stored data names its method and key."
+facts = ["function", "callers", "value_source", "configuration"]
+controls = ["V11.2.2"]

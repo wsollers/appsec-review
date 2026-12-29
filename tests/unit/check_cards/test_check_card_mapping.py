@@ -78,7 +78,7 @@ def test_the_control_report_places_every_control_once_and_gives_a_reason_for_no_
     assert len({row["control"] for row in report["controls"]}) == len(report["controls"]) == sum(report["counts"].values())
     rows = {row["control"]: row for row in report["controls"]}
     assert rows["V1.4.1"]["state"] == "asked" and "received-sizes.destination-size" in rows["V1.4.1"]["items"]
-    assert rows["V3.4.1"]["state"] == "linked" and rows["V3.4.1"]["cards"] == ["encrypted-channel"]
+    assert rows["V12.2.2"]["state"] == "linked" and rows["V12.2.2"]["cards"] == ["encrypted-channel"]
     assert rows["V11.1.1"]["state"] == "no_card" and rows["V11.1.1"]["reason"].startswith("CWE-1059")
     assert all(row["reason"] for row in report["controls"] if row["state"] == "no_card")
     assert "| V11.1.1 | 2 |" in render_controls(report)

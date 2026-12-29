@@ -95,3 +95,49 @@ ruled_out = "The question names the program and the rights."
 facts = ["function", "callers"]
 controls = ["V10.7.1", "V10.7.2"]
 cwes = ["CWE-451", "CWE-862"]
+
+[[items]]
+id = "code-lifetime"
+owner = "inference"
+question = "How long can an authorization code be exchanged after it was issued?"
+problem = "No end is checked, or it is later than ten minutes (one minute at level 3)."
+ruled_out = "The age is checked at the exchange against a limit within that time."
+facts = ["function", "value_source", "configuration"]
+controls = ["V10.4.3"]
+
+[[items]]
+id = "grants-per-client"
+owner = "inference"
+question = "Which grant types does the authorization server accept from each client?"
+problem = "A client may use a grant that it has no need for, or the implicit or password grant is accepted."
+ruled_out = "A list per client is checked and holds neither of the two."
+facts = ["function", "value_source", "configuration"]
+controls = ["V10.4.4"]
+
+[[items]]
+id = "response-types"
+owner = "inference"
+question = "Which response types does the OpenID provider accept?"
+problem = "A type that returns an access token directly from the authorization request is accepted."
+ruled_out = "Only a fixed list without such types is accepted."
+facts = ["function", "value_source", "configuration"]
+controls = ["V10.6.1"]
+
+[[items]]
+id = "refresh-reuse"
+owner = "inference"
+question = "What happens when a refresh token that was already used is presented again?"
+problem = "It works again, or the other refresh tokens of that authorization stay usable."
+ruled_out = "It is refused and the rest are withdrawn, or each token is bound to a key of the client."
+attacker = "Copy a refresh token and use it after its owner has used it."
+facts = ["function", "callees"]
+controls = ["V10.4.5"]
+
+[[items]]
+id = "pushed-requests"
+owner = "inference"
+question = "Does the authorization server accept a code request whose parameters were not pushed to it before?"
+problem = "Parameters that came through the browser are accepted without an earlier push."
+ruled_out = "Only a reference to a pushed request is accepted."
+facts = ["function", "configuration"]
+controls = ["V10.4.13"]

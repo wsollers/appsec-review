@@ -85,3 +85,12 @@ ruled_out = "A fresh check is seen before the change."
 facts = ["function", "callers"]
 controls = ["V7.5.1", "V7.5.3"]
 cwes = ["CWE-304"]
+
+[[items]]
+id = "sign-out-reachable"
+owner = "inference"
+question = "From which signed-in pages or screens can the user reach the sign-out function?"
+problem = "A page or screen for signed-in users has no way to it."
+ruled_out = "The shared frame of all signed-in pages or screens has it."
+facts = ["callers", "callees"]
+controls = ["V7.4.4"]

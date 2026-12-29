@@ -68,3 +68,12 @@ ruled_out = "They are removed, or keeping them is intended."
 facts = ["function", "callees"]
 controls = ["V14.2.8"]
 cwes = ["CWE-212"]
+
+[[items]]
+id = "malware-scan"
+owner = "inference"
+question = "Is a received file scanned for known malicious content before others can get it?"
+problem = "It is passed on or offered without a scan, or despite a failed one."
+ruled_out = "A scan is called and only a passed file goes on, or no one else can get the file."
+facts = ["callers", "callees", "configuration"]
+controls = ["V5.4.3"]

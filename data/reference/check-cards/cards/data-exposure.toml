@@ -25,7 +25,7 @@ cwes = ["CWE-200", "CWE-201"]
 [[items]]
 id = "hidden-state"
 owner = "inference"
-question = "Does a client get information that it only hides from the user?"
+question = "Does a client get information that its user is not meant to see?"
 problem = "The state of others or of the server is sent and left to the client to hide."
 ruled_out = "It is sent only when this user may see it."
 attacker = "Read the traffic instead of the display."

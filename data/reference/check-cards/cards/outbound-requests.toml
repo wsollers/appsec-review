@@ -61,3 +61,24 @@ ruled_out = "Only own or listed targets are used."
 facts = ["function", "value_source"]
 controls = ["V3.7.2"]
 cwes = ["CWE-601"]
+
+[[items]]
+id = "request-length"
+owner = "inference"
+question = "How long can the address or a header field of a request built here become?"
+problem = "Outside data of any length goes in, and the receiver would refuse the request each time."
+ruled_out = "The length is limited before the request is built."
+attacker = "Store a very long value that is later put into a header."
+facts = ["function", "value_source", "sizes"]
+controls = ["V4.2.5"]
+cwes = ["CWE-770"]
+
+[[items]]
+id = "leaving-notice"
+owner = "inference"
+question = "What does the user see before being sent to an address outside the application's control?"
+problem = "The user is sent there without a notice or a way to stay."
+ruled_out = "A notice names the target and offers to cancel, or only own addresses are possible."
+facts = ["function", "callers"]
+controls = ["V3.7.3"]
+cwes = ["CWE-601"]

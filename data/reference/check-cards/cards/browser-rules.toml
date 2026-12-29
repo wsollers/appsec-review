@@ -52,3 +52,32 @@ ruled_out = "The headers are set for all pages."
 facts = ["configuration", "callees"]
 controls = ["V3.4.3", "V3.4.6", "V3.4.8", "V3.2.1"]
 cwes = ["CWE-830", "CWE-1021", "CWE-1022"]
+
+[[items]]
+id = "https-only-header"
+owner = "inference"
+question = "Which responses carry a Strict-Transport-Security header, and with what maximum age?"
+problem = "Some responses lack it, or the age is under a year."
+ruled_out = "One place sets it for all responses with at least a year, or the application is not reached by a browser."
+facts = ["callers", "configuration"]
+controls = ["V3.4.1"]
+
+[[items]]
+id = "without-preflight"
+owner = "inference"
+question = "Can a page of another site call this function with a request that the browser sends without asking first?"
+problem = "The function relies on the browser's preliminary request and also accepts a simple form or text request."
+ruled_out = "The origin, the content type or an own header is checked before the function runs."
+attacker = "Send the same body as an ordinary form from another site."
+facts = ["function", "callers", "configuration"]
+controls = ["V3.5.2"]
+cwes = ["CWE-352", "CWE-346", "CWE-942"]
+
+[[items]]
+id = "cookie-size"
+owner = "inference"
+question = "How large can the name and value of a cookie become together?"
+problem = "Data of variable length goes in and more than 4096 bytes are possible."
+ruled_out = "The content has a fixed or limited length below that."
+facts = ["function", "value_source", "sizes"]
+controls = ["V3.3.5"]

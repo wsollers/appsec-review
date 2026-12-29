@@ -80,7 +80,7 @@ cwes = ["CWE-863"]
 [[items]]
 id = "unique-id"
 owner = "inference"
-question = "Can two users, tenants or objects ever share the key that decides access?"
+question = "Can two users, tenants or objects share the key that decides access?"
 problem = "The key is reused, not unique across tenants or issuers, or compared inexactly."
 ruled_out = "The key is unique for its whole scope and never given out again."
 facts = ["function", "types", "value_source"]

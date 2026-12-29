@@ -23,7 +23,7 @@ go = "Ask this for the unsafe package and cgo; checked slices stop the goroutine
 [[items]]
 id = "destination-size"
 owner = "inference"
-question = "Can the number of bytes or elements written ever exceed the space left in the destination?"
+question = "Can the number of bytes or elements written exceed the space left in the destination?"
 problem = "A length, count or string longer than the space left reaches the write on some path."
 ruled_out = "A limit derived from the real destination size, in the same unit, holds on every path to the write."
 facts = ["function", "callers", "sizes"]
@@ -33,7 +33,7 @@ cwes = ["CWE-787", "CWE-119", "CWE-120", "CWE-121", "CWE-122"]
 [[items]]
 id = "source-size"
 owner = "inference"
-question = "Is no more read from the source than it really holds?"
+question = "Is no more read from the source than it holds?"
 problem = "The read length comes from a field or an expected size, while fewer bytes were received or stored."
 ruled_out = "The length is compared with the number of bytes actually present before the read."
 attacker = "State a length in the message that is larger than the message."
@@ -84,7 +84,7 @@ cwes = ["CWE-787", "CWE-125"]
 [[items]]
 id = "later-use"
 owner = "inference"
-question = "Do later users of the same length or pointer rely on a check that was made for something else?"
+question = "Does a length or pointer that is checked here still fit where later code uses it?"
 problem = "A callee or a later message uses the value for another buffer or after the buffer has changed."
 ruled_out = "The callee checks again, or gets the checked size of its own buffer."
 facts = ["function", "callers", "callees", "sizes"]

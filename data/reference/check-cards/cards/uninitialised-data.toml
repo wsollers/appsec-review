@@ -26,7 +26,7 @@ cwes = ["CWE-457", "CWE-824"]
 [[items]]
 id = "failed-fill"
 owner = "inference"
-question = "Is an output that a called function should fill used even if the call failed or filled only a part?"
+question = "Is an output that a called function should fill used when the call failed or filled only a part?"
 problem = "The result or the count is ignored and the rest of the buffer is used."
 ruled_out = "The result is checked and only the filled part is used."
 facts = ["function", "callees", "sizes"]

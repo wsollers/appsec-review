@@ -60,7 +60,7 @@ cwes = ["CWE-924", "CWE-345"]
 [[items]]
 id = "receiver"
 owner = "inference"
-question = "When something is sent or forwarded, is it certain that the intended receiver gets it?"
+question = "When something is sent or forwarded, is the receiver confirmed to be the intended one?"
 problem = "The address comes from outside or from an unprotected lookup and nothing confirms the receiver."
 ruled_out = "The receiver proves its identity, or the target is fixed."
 facts = ["function", "value_source", "configuration"]

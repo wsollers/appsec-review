@@ -192,25 +192,47 @@ missing, so a new procedure needs a decision.
 ## Controls without a card
 
 `python -m appsec_review.check_cards controls` prints every ASVS control in one of three states. In release
-`check-cards-r1` an item asks about 218 of the 345 controls. 77 are only linked to a card through a weakness, so the
-card is near the subject but no item asks for the control. 50 have no card:
-30 require documentation and 2 are answered by the dependency jobs. For the other 18 the crosswalk links no weakness.
-Some of those 18 could be read from code, for example the order of encryption and authentication (V11.3.5), so a
-review must name them as not checked by a card.
+`check-cards-r1` an item asks about 239 of the 345 controls. 70 are only linked to a card through a weakness, so the
+card is near the subject but no item asks for the control. 36 have no card: 30 require documentation, 2 are answered by
+the dependency jobs, and code cannot honestly answer the other 4:
+
+- V3.7.5 compares behaviour with a document, V6.4.5 is about reminders that people send, and V11.1.3 is about how the
+  project searches for its own cryptography.
+- V16.2.4 asks whether the log processor in use can read the logs. The processor is outside the code, and the question
+  would be repeated at every log call, the largest group of all.
+
+The 5 controls of level 1 among the 36 are V2.1.1, V6.1.1, V8.1.1 and V15.1.1 (documentation) and V15.2.1 (dependency
+jobs). Some items answer only the part of a control that code shows: replacing a method or key (V11.2.2), the way to
+sign out (V7.4.4) and the malware scan (V5.4.3), which may run outside the program and is then `could_not_tell`.
 
 ## Cost
 
 `estimate` gives the numbers for a selection. With the cards of release `check-cards-r1` one item is about 80 to 100
 input tokens, and 75 output tokens are assumed for its answer. The fixed part of a question is about 230 input tokens.
 
-| Place | Items | Input tokens | Output tokens |
-| --- | --- | --- | --- |
-| Format string call | 3 | 480 | 230 |
-| File path | 6 | 730 | 450 |
-| Buffer copy | 11 | 1,240 | 830 |
-| Input entry | 19 | 1,820 | 1,430 |
-| Network receive | 29 | 2,760 | 2,180 |
-| Remote request handler | 31 | 2,780 | 2,330 |
+The last column is the least that is left when every OWASP procedure at the place was answered as satisfied and
+`mapping.reuse` settled its items.
+
+| Place | Items | Input tokens | Output tokens | Least after reuse: items, input, output |
+| --- | --- | --- | --- | --- |
+| Format string call | 3 | 480 | 230 | 2, 390, 150 |
+| Log call | 5 | 620 | 380 | 2, 370, 150 |
+| File path | 6 | 730 | 450 | 5, 620, 380 |
+| Error path | 6 | 660 | 450 | 2, 400, 150 |
+| Memory release | 8 | 1,000 | 600 | 6, 840, 450 |
+| Buffer copy | 11 | 1,230 | 830 | 10, 1,140, 750 |
+| Allocation size | 12 | 1,210 | 900 | 12, 1,210, 900 |
+| Input entry | 19 | 1,820 | 1,430 | 18, 1,740, 1,350 |
+| Network receive | 29 | 2,760 | 2,180 | no procedure |
+| Remote request handler | 31 | 2,780 | 2,330 | 28, 2,500, 2,100 |
+| Login check | 32 | 2,530 | 2,400 | 30, 2,390, 2,250 |
+
+The optional OWASP follow-up turn costs the sum over the places of its batch, plus one more reading of the
+conversation at the cached price: at most the 24,000 input tokens of the committed setting. Without the turn the cost is
+zero and every item reads `not_checked: turned_off`. The committed output limit of 6,000 tokens holds about 80 items,
+which is 13 error paths or 2 remote request handlers. A batch with more needs a higher limit or a smaller batch;
+otherwise the rest is recorded as unfinished. Places of the same kind in one batch could share the text of the items, which
+these figures do not assume.
 
 `max_locations` and `max_items` cap the cost. What a cap leaves out is `not_checked: limit`. The source is already in the
 conversation for the follow-up turn; with prompt caching it is read again at the cached price.
@@ -220,6 +242,8 @@ conversation for the follow-up turn; with prompt caching it is read again at the
 - That an answer is right. The record proves that the question was asked and what was cited.
 - That every place was found. Recognition is by name and pattern: macros, generated code, unusual wrappers and
   excluded files can be missed. The denominator is what the recognisers found.
+- That the wording has no influence. About two thirds of the questions are phrased so that "yes" means no problem. The
+  answer is an outcome and not yes or no, and each item shows what proves a problem beside what rules it out.
 - That a model followed the order of thought. Code guarantees only that the reading was recorded first.
 - Design flaws that no single place shows.
 - Build pipelines, containers, cloud and deployment files. No card applies to `infra:` tags; their places are listed as
