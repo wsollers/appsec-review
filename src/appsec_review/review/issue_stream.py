@@ -624,7 +624,7 @@ def _limits(attempt_root: Path, total: _Counts) -> list[str]:
             found.append(f"{count} issue is held because {one}" if count == 1 else f"{count} issues are held because {more}")
     if count := total.places[NO_TRACE]:
         found.append(f"no program store has a function or a gap for the C or C++ file of {count} issue{'s' * (count > 1)}, which "
-                     "isn't held for that: the file has no function, or its path is spelled differently")
+                     "isn't held for that: the file was compiled but has no function, or no store has seen its path")
     return found
 
 

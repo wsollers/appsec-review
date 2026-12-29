@@ -297,7 +297,7 @@ def test_the_limits_of_a_review_say_how_many_issues_wait_for_a_file(tmp_path, pr
 
 @pytest.mark.parametrize(("several", "text"), [(False, "1 issue, which"), (True, "2 issues, which")])
 def test_the_places_without_a_function_are_counted_by_what_the_builds_know(tmp_path, several, text) -> None:
-    """Only a file that no build has can hold an issue. A path without a trace may be spelled differently, so it is a limit, too."""
+    """Only a file that no build has can hold an issue. A path that no store says anything about is a limit, too."""
     unseen, no_function = (replace(UNKNOWN, place=place) for place in ("path_without_function_or_gap", "no_function_at_the_place"))
     summary, found = _merge(
         tmp_path, gate_record("a", reachability=unseen), gate_record("b", lane="hunt", reachability=no_function),
@@ -306,8 +306,8 @@ def test_the_places_without_a_function_are_counted_by_what_the_builds_know(tmp_p
     assert summary["total"]["steps"]["reachability"]["without_a_function"] == {
         "file_not_built": 1, "no_function_at_the_place": 1, "path_without_function_or_gap": 1 + several}
     assert summary["reachability_limits"] == ["1 issue is held because its file is in no analysed build",
-        f"no program store has a function or a gap for the C or C++ file of {text} isn't held for that: the file has no function, or "
-        "its path is spelled differently"]
+        f"no program store has a function or a gap for the C or C++ file of {text} isn't held for that: the file was "
+        "compiled but has no function, or no store has seen its path"]
     assert Counter(row["outcome"] for row in found) == {"passed": 3 + several, "file_not_built": 1}
     assert [IssueRecord.from_view(row).reachability.place for row in found if row["issue_id"] in map(claim_id, "bd")] == (
         [place for _, place in sorted([(claim_id("b"), "no_function_at_the_place"), (claim_id("d"), "")])])
