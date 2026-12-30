@@ -18,6 +18,8 @@ import sqlite3
 import struct
 from typing import Any
 
+from . import unread_files
+from .damage import split_scope, without_arguments
 from .query import View, view_of
 from .store import KINDS, REASONS, Meter, Program, StoreError, numbers, short_name
 from .sweep import CERTAIN, DATA, HANDED_BACK, JUDGED, POSSIBLE, STARTS, Graph, sweep
@@ -37,6 +39,7 @@ MAX_BEYOND, _MAX_HOPS = 4, 8  # callers behind functions without source, and the
 _MAX_FAN_IN, _MAX_BETWEEN = 32, 200  # callers of a function in between, and such functions, that are followed
 _REACHED = (DATA, CERTAIN, JUDGED, POSSIBLE, HANDED_BACK)  # with outside input, the best first
 _FROM_INPUT = frozenset((DATA, CERTAIN, JUDGED))
+_UNREAD_FILES = "caller_files_missing"
 
 
 @dataclass(frozen=True, slots=True)
@@ -117,15 +120,16 @@ class Unrecorded:
     """Why a function can have calls that no store holds."""
 
     builds: tuple[str, ...]  # that have the function
-    here: tuple[str, ...]  # what a store says about this function, its name or its file
+    here: tuple[str, ...]  # what a store says about this function, its name or its file, and files that can name it
     anywhere: tuple[str, ...]  # what it says about its whole program
 
 
 class _Build:
     """One store with its calls turned round and its best way from the input to each function."""
 
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path, texts: unread_files.Texts | None = None) -> None:
         self.program = Program(path)
+        self._texts, self._unread = texts, None
         try:
             self.program.verify()
             graph = Graph(self.program, Meter())
@@ -191,6 +195,20 @@ class _Build:
         if self.program.store.execute(f"SELECT 1 FROM roots WHERE function=? AND kind IN ({','.join('?' * len(STARTS))})",  # noqa: S608
                                       (number, *STARTS)).fetchone():
             yield "code outside the program starts it"
+
+    def unread(self, number: int) -> dict[str, tuple[str, bool | None]]:
+        """The files that the analysis couldn't read fully, how to call each, and if it can name this function (None: unknown)."""
+        if self._unread is None:
+            rows = self.program.store.execute(
+                "SELECT coalesce(p.path,''),coalesce(g.detail,'') FROM gaps g LEFT JOIN files p ON p.id=g.file "
+                "WHERE g.kind=? AND coalesce(g.name,'')='' AND coalesce(g.function,-1)<0", (_UNREAD_FILES,))
+            self._unread = {path: (called, tuple(self._texts(str(self.program.meta.get("origin") or ""), path))
+                                   if self._texts is not None and tells else ())
+                            for path, (called, tells) in unread_files.places(rows).items()}
+        scope, name = split_scope(without_arguments(self.view.function(number)["name"]))
+        name = unread_files.written_name(short_name(scope), name)
+        return {path: (called, _any(unread_files.can_name(text, name) for text in texts) if texts and name else None)
+                for path, (called, texts) in self._unread.items()}
 
     def gaps(self) -> str:
         """What the store itself says it lacks, by kind."""
@@ -332,8 +350,8 @@ class _Build:
 class ProgramCallers:
     """The known callers over all builds. The stores are opened by the first question; ``gaps`` says what is missing."""
 
-    def __init__(self, stores: Sequence[Path], gaps: Iterable[str] = ()) -> None:
-        self._paths, self._builds = tuple(stores), None
+    def __init__(self, stores: Sequence[Path], gaps: Iterable[str] = (), texts: unread_files.Texts | None = None) -> None:
+        self._paths, self._builds, self._texts = tuple(stores), None, texts
         self.gaps = [gap.removeprefix("reachability: ") for gap in gaps]
 
     @property
@@ -345,7 +363,7 @@ class ProgramCallers:
             self._builds = []
             for path in self._paths:
                 try:
-                    build = _Build(path)
+                    build = _Build(path, self._texts)
                 except (OSError, StoreError, sqlite3.DatabaseError) as exc:
                     self.gaps.append(f"the program store {path.name[:12]} can't be used ({type(exc).__name__})")
                     continue
@@ -377,14 +395,32 @@ class ProgramCallers:
                      len(left_out - shown), best if best is not None and len(best.steps) > 1 else None)
 
     def unrecorded(self, path: str, first: int, last: int, name: str) -> Unrecorded | None:
-        """What the stores say about calls of this function that they can lack, or None if no store has it."""
-        builds, here, anywhere = [], set(), set()
+        """What the stores say about calls of this function that they can lack, or None if no store has it.
+
+        Files that a store couldn't read fully concern a function only if their text can name it, or if nobody can tell.
+        """
+        builds, here, anywhere, unread = [], set(), set(), {}
         for build in self._opened():
             if ids := build.find(path, first, last, short_name(name)):
                 builds.append(build.program.build)
-                anywhere.update(REASONS.get(kind, kind) for kind in build.view.anywhere)
+                anywhere.update(REASONS.get(kind, kind) for kind in build.view.anywhere if kind != _UNREAD_FILES)
                 for number in ids:
                     here.update(build.unrecorded(number))
+                    if _UNREAD_FILES not in build.view.anywhere:
+                        continue
+                    if not (found := build.unread(number)):
+                        here.add(REASONS[_UNREAD_FILES])
+                    for place, (called, names) in found.items():
+                        unread[place] = called, _any((names, unread.get(place, (called, False))[1]))
+        for names, why in ((True, "can't be read fully and can name this function, so code in it may call it"),
+                           (None, "can't be read fully, and it isn't known if its text names this function")):
+            if places := sorted(called for called, said in unread.values() if said is names):
+                more = len(places) - MAX_NAMED
+                here.update(f"{place} {why}" for place in places[:MAX_NAMED])
+                here.update([f"{more} more of these places"] if more > 0 else [])
+        if (silent := sum(said is False for _, said in unread.values())) and silent == len(unread):
+            anywhere.add(f"{silent} file(s) or command lines of these builds can't be read fully; their text doesn't name this "
+                         "function")
         return Unrecorded(tuple(builds), tuple(sorted(here)), tuple(sorted(anywhere - here))) if builds else None
 
     def callees(self, path: str, first: int, last: int, name: str) -> Called | None:
@@ -428,6 +464,12 @@ class ProgramCallers:
         for build in self._builds or ():
             build.program.store.close()
         self._builds = []
+
+
+def _any(said: Iterable[bool | None]) -> bool | None:
+    """True if one is, None if one of the others isn't known."""
+    said = set(said)
+    return True if True in said else None if None in said else False
 
 
 def _established(callee: Callee) -> tuple[bool, bool, int]:

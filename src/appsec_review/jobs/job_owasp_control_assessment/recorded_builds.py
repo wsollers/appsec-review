@@ -4,7 +4,7 @@ from __future__ import annotations
 from array import array
 import codecs
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
 import re
 import shlex
@@ -38,40 +38,27 @@ def recorded_build(database: Path, *, source_prefix: str | None, extraction: Map
     headers the database does not hold, so it proves nothing here.
     """
     extraction = extraction or {}
-    if (extraction.get("status") != "complete" or extraction.get("stopped_early")
-            or extraction.get("failures_without_source_file") or extraction.get("not_checked_reasons")):
-        raise NotRecorded("its extractor logs are not accepted as complete")
-    root = source_prefix or database_source_location_prefix(database)
-    if not root or root.lower().startswith("file:"):
-        raise NotRecorded("its CodeQL database does not name its source folder")
-    windows = not root.startswith("/")
+    root, windows = _source_folder(database, source_prefix)
     paths = PathMap((root,) if windows else (root, "/workspace", "/scratch/workspace"), windows)
     numbers: dict[Any, int] = {}
     compilations: list[Compilation] = []
     compiled: dict[str, list[int]] = {}
     first: set[str] = set()
-    problems: Counter[str] = Counter()
-    logs = 0
-    for path in extractor_logs.log_files(database / "log" / "extractor", problems):
-        logs += 1
-        directory, argv, system = _command(path, windows)
-        end = len(argv) - 1 - argv[::-1].index("--") if "--" in argv else len(argv)
-        compilation = _compilation(argv[1:end], system)
-        first |= {re.split(r"[\\/]", value)[-1] for option, value in zip(argv[1:end], argv[2:end])
+    for directory, options, sources, system in _commands(database, windows, extraction):
+        compilation = _compilation(options, system)
+        first |= {re.split(r"[\\/]", value)[-1] for option, value in zip(options, options[1:])
                   if option in {"--preinclude", "--preinclude_macros"}}
         shape = (tuple(compilation.defines.items()), compilation.removed, system, compilation.compiler_version,
                  compilation.clang)
         if shape not in numbers:
             numbers[shape] = len(compilations)
             compilations.append(compilation)
-        for source in argv[end + 1:]:
+        for source in sources:
             relative = paths.relative(source, directory)
             if relative is not None:
                 known = compiled.setdefault(relative.casefold() if windows else relative, [])
                 if numbers[shape] not in known:
                     known.append(numbers[shape])
-    if problems or not logs or logs != extraction.get("logs_read"):
-        raise NotRecorded("its extractor logs are not the ones that were accepted")
     files: list[ReadFile] = []
     sites: dict[str, array[int]] = {}
     # A compiled file that another one includes, or that a command line includes first, is not read by its own command
@@ -95,6 +82,45 @@ def recorded_build(database: Path, *, source_prefix: str | None, extraction: Map
         included |= alone & {_folded(item, windows) for item in _FILE_NAME.findall(text)}
     return Build(compilations, compiled, files, sites, included, folds_case=windows, names=archived,
                  outside=outside, complete=extraction.get("logs_with_failures") == 0)
+
+
+def command_macros(database: Path, *, source_prefix: str | None, extraction: Mapping[str, Any] | None) -> bytes:
+    """The macros that the command lines of a build define, with their values, as the lines of a source file."""
+    _, windows = _source_folder(database, source_prefix)
+    lines = set()
+    for _, options, _, system in _commands(database, windows, extraction or {}):
+        for name, value in _compilation(options, system).defines.items():
+            if value == UNKNOWN_VALUE:
+                raise NotRecorded("a command line has a macro with parameters")
+            lines.add(f"#define {name} {value}\n")
+    return "".join(sorted(lines)).encode()
+
+
+def _source_folder(database: Path, source_prefix: str | None) -> tuple[str, bool]:
+    """The folder of the source when the build ran, and if that was on Windows."""
+    root = source_prefix or database_source_location_prefix(database)
+    if not root or root.lower().startswith("file:"):
+        raise NotRecorded("its CodeQL database does not name its source folder")
+    return root, not root.startswith("/")
+
+
+def _commands(database: Path, windows: bool, extraction: Mapping[str, Any]) -> Iterator[tuple[str, list[str], list[str], str]]:
+    """The folder, the options, the source files and the target system of every compiler run.
+
+    Raises ``NotRecorded`` at the end too, so nothing counts before all of them are read.
+    """
+    if (extraction.get("status") != "complete" or extraction.get("stopped_early")
+            or extraction.get("failures_without_source_file") or extraction.get("not_checked_reasons")):
+        raise NotRecorded("its extractor logs are not accepted as complete")
+    problems: Counter[str] = Counter()
+    logs = 0
+    for path in extractor_logs.log_files(database / "log" / "extractor", problems):
+        logs += 1
+        directory, argv, system = _command(path, windows)
+        end = len(argv) - 1 - argv[::-1].index("--") if "--" in argv else len(argv)
+        yield directory, argv[1:end], argv[end + 1:], system
+    if problems or not logs or logs != extraction.get("logs_read"):
+        raise NotRecorded("its extractor logs are not the ones that were accepted")
 
 
 def _folded(name: str, windows: bool) -> str:

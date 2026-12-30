@@ -7,7 +7,7 @@ from appsec_review.reachability import Edge, Function, Gap, Root, Unresolved, ca
 from appsec_review.reachability.callers import ProgramCallers
 
 from .test_binary_evidence import FILE, ONE, candidates, key, program, row, target_set  # noqa: F401
-from .test_reachability_core import build
+from .test_reachability_core import MAIN, build
 
 INPUT = Root("serve", "untrusted_input", source="network", detail="receive")
 
@@ -164,7 +164,7 @@ def test_what_a_store_lacks_is_said_by_kind_and_build(tmp_path):
 @pytest.mark.parametrize("edges, lacking, roots, here, anywhere", [
     ((), (), (), 0, 0),
     ((), [Gap("callers_not_recorded", "load")], (), 1, 0),
-    ((), [Gap("caller_files_missing", path="src/lost.cpp")], (), 0, 1),
+    ((), [Gap("caller_files_missing", path="src/lost.cpp")], (), 1, 0),
     ((Edge("idle", "load", "address_taken", "src/a.cpp", 60),), [Gap("pointer_targets_missing", "check")], (), 1, 0),
     ((Edge("idle", "load", "address_taken", "src/a.cpp", 60),), (), (), 0, 0),
     ((), [Unresolved("check", "it->load", "src/a.cpp", 34, "template")], (), 1, 0),
@@ -182,3 +182,85 @@ def test_reasons_why_calls_can_be_missing(tmp_path, edges, lacking, roots, here,
         assert found.unrecorded("src/a.cpp", 900, 901, "gone") is None
     finally:
         found.close()
+
+
+LOST = Gap("caller_files_missing", path="src/lost.h", detail="has a backslash with blanks after it")
+COMMANDS = Gap("caller_files_missing", detail="a compiler argument can define a macro that nobody knows: @more")
+NAMES, SILENT, UNKNOWN = "can name this function", "their text doesn't name this function", "it isn't known if its text names"
+
+
+def lacks(tmp_path, texts, *gaps, name="Loader::load", function_name=None, twin=None):
+    """What is said about calls of the method when a build couldn't read these files fully; ``texts`` has what they hold."""
+    functions = FUNCTIONS if function_name is None else (*FUNCTIONS[:2], function(function_name, 21, 29, key="load"), FUNCTIONS[3])
+    paths = [build(tmp_path / "s", EDGES, [INPUT, MAIN], functions=functions, gaps=gaps or [LOST])]
+    if twin is not None:
+        paths.append(build(tmp_path / "t", EDGES, [INPUT, MAIN], functions=functions, gaps=twin, name="client"))
+    found = ProgramCallers(paths, texts=None if texts is None else lambda _, path: texts.get(path, ()))
+    try:
+        return found.unrecorded("src/a.cpp", 21, 29, name)
+    finally:
+        found.close()
+
+
+@pytest.mark.parametrize("text, said", [
+    (b"int reload; // loaded\n", SILENT), (b"#define USE(x) (x)->load(1)\n", NAMES), (b"// load\n", NAMES), (b"lo\\\nad();", NAMES),
+    (b"#define USE(x) lo##x(1)\n", NAMES), (b"#define USE(x) x##ad(1)\n", NAMES), (b"#define USE(x, y) x ## y\n", NAMES),
+    (b"#define USE(x) lo ## /* */ x\n", NAMES), (b"??=define USE(x) lo??=??=x\n", NAMES), (b"#define USE(x) on_##x()\n", SILENT),
+    (b"#define TEXT(x) L##x\n", SILENT), (b"\0\xff\xfe\0", UNKNOWN), (b"#include <a/* */b.h>\n", UNKNOWN), (b"import parts;\n", UNKNOWN)],
+    ids=["none", "whole-word", "comment", "joined-line", "made-from-start", "made-from-end", "made-from-both", "comment-between",
+         "trigraph", "another-start", "wide-text", "no-text", "comment-in-include", "module"])
+def test_a_file_that_was_not_read_fully_concerns_a_function_that_its_text_can_name(tmp_path, text, said):
+    found = lacks(tmp_path, {"src/lost.h": [text]})
+    assert [said in reason for reason in (*found.here, *found.anywhere)] == [True]
+    assert bool(found.here) is (said != SILENT) and all("src/lost.h" in reason for reason in found.here)
+
+
+@pytest.mark.parametrize("texts, detail", [
+    (None, ""), ({}, ""), ({"src/lost.h": [b"int a;"]}, "it includes a file that the database doesn't have: more.h")],
+    ids=["no-reader", "not-kept", "missing-include"])
+def test_without_the_text_a_file_can_name_every_function(tmp_path, texts, detail):
+    found = lacks(tmp_path, texts, LOST._replace(detail=detail))
+    assert len(found.here) == 1 and UNKNOWN in found.here[0] and not found.anywhere
+
+
+def test_the_macros_of_the_command_lines_are_a_text_too(tmp_path):
+    assert "1 file(s) or command lines" in lacks(tmp_path / "1", {"": [b"#define DEBUG 1\n"]}, COMMANDS).anywhere[0]
+    assert "the command lines of a build" in lacks(tmp_path / "2", {"": [b"#define RUN load(1)\n"]}, COMMANDS).here[0]
+    assert UNKNOWN in lacks(tmp_path / "3", {"": [b""]}, COMMANDS._replace(detail="something else")).here[0]
+
+
+@pytest.mark.parametrize("name", ["Loader::Loader()", "Loader::operator[](int)", "Loader::~Loader()", "Loader::begin()", "Loader::begin",
+                                  "Loader::operator()(int)", "Loader::operator int()", "Loader::Loader"])
+def test_a_function_that_is_called_without_its_name_is_never_ruled_out(tmp_path, name):
+    found = lacks(tmp_path, {"src/lost.h": [b"int a;"]}, name=name.partition("(")[0], function_name=name)
+    assert UNKNOWN in found.here[0] and not found.anywhere
+
+
+@pytest.mark.parametrize("name", ["Loader::load", "Loader<int (*)()>::load(int (*)())"])
+def test_the_parameters_are_no_part_of_the_name(tmp_path, name):
+    assert SILENT in lacks(tmp_path, {"src/lost.h": [b"int a;"]}, function_name=name).anywhere[0]
+
+
+def test_the_files_of_every_build_that_has_the_function_count(tmp_path):
+    other = LOST._replace(path="src/other.h")
+    texts = {"src/lost.h": [b"int a;"], "src/other.h": [b"void load();"]}
+    assert [NAMES in reason and "src/other.h" in reason for reason in lacks(tmp_path / "1", texts, twin=[other]).here] == [True]
+    both = lacks(tmp_path / "2", {**texts, "src/other.h": [b"int b;"]}, twin=[other])
+    assert (both.builds, both.here) == (("server", "client"), ()) and both.anywhere[0].startswith("2 file(s)")
+
+
+@pytest.mark.parametrize("held", [(b"void load();", b"int a;"), (b"int a;", b"void load();")], ids=["first", "second"])
+def test_a_file_can_differ_between_the_builds(tmp_path, held):
+    held = iter(held)
+    paths = [build(tmp_path / name, EDGES, [INPUT, MAIN], functions=FUNCTIONS, gaps=[LOST], name=name) for name in ("one", "two")]
+    found = ProgramCallers(paths, texts=lambda *_: [next(held)])
+    try:
+        assert NAMES in found.unrecorded("src/a.cpp", 21, 29, "Loader::load").here[0]
+    finally:
+        found.close()
+
+
+def test_only_some_of_many_such_files_are_named(tmp_path):
+    many = [LOST._replace(path=f"src/{number}.h") for number in range(callers.MAX_NAMED + 2)]
+    found = lacks(tmp_path, {}, *many)
+    assert len(found.here) == callers.MAX_NAMED + 1 and "2 more of these places" in found.here
