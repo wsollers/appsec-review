@@ -210,9 +210,13 @@ target with a basis of its own.
 - two rows for one call or one stub, or for one virtual set. Sets that differ only in `adjustment` are two sets
 - a call that uses a set that isn't there, or a call instruction of an unknown kind. Leaving such a call out would hide a caller
 
-Stores and evidence files that were made from an older index stay valid. They are only read by the loader, which doesn't use the index.
-Those from before the `open_call` rows don't show the calls that only the binary has: a pair whose first function leads to such a
-call can still be `not_reachable` there. Convert the index and load the export again to get them.
+Stores and evidence files that were made from an older index can still be read. That doesn't make their answers safe:
+
+- an **evidence file** without `open_calls_listed` in its header may leave out calls that only the binary has. A store that is loaded with it
+  gets the gap `open_calls_not_listed` and rules nothing out ([Format](reachability-core.md#format)). Convert the index again.
+- a **store** that was built from such a file before has no such gap, so a pair can still be `not_reachable` there although the binary has a call.
+  Load the export again. `job_program_reachability` does it by itself: the stores depend on this code, so after an update it builds
+  each of them once more. The CodeQL results stay valid and aren't made again.
 
 ## The summary
 

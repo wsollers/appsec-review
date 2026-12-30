@@ -856,7 +856,7 @@ class _Converter:
         index, meta = self.index, self.program.meta
         put({"schema": SCHEMA, "build": meta["build"], "key_version": KEY_VERSION, "database_sha256": meta["origin"],
              "tool": index.tool, "tool_version": index.tool_version, "binary": index.binary, "binary_sha256": index.binary_sha256,
-             "symbols_sha256": index.symbols_sha256})
+             "symbols_sha256": index.symbols_sha256, "open_calls_listed": True})
         self.rows.clear()
         with_row: set[_At] = set()
         with_targets: set[_At] = set()

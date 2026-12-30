@@ -184,6 +184,7 @@ The kinds are a closed list, and each is also a reason in the answers.
 | `pointer_targets_missing` | nothing | the possible targets of calls through pointers are missing or partial | nothing new for an item, because the core follows every address that is taken; for a pair, functions whose address is taken (see "Unresolved calls") |
 | `input_facts_missing` | nothing | a query about untrusted input is missing or didn't finish, such as `input_returned` | nothing new; added to `input_path_not_shown` (see "Missing data flow") |
 | `producer_gap` | anything | everything else, with `detail` | as `calls_cut_by_limit` |
+| `open_calls_not_listed` | anything | the evidence of a binary has no `open_calls_listed` ([Format](#format)); `detail` names the binary | as `calls_cut_by_limit` |
 
 ### What a gap does to an item
 
@@ -195,7 +196,7 @@ export is really incomplete, and there is nothing to show about it:
 | `callers_not_recorded` with a function or a name; `caller_files_missing`, `calls_cut_by_limit` and `producer_gap` with a name | a possible way into those functions | yes, by the question about the gap or about the item |
 | `callers_not_recorded` with only a path | a possible way into the functions of that file. The file itself is damaged, for example by a compile error, so an item in it is kept in. A row that also has a function or a name doesn't say this about its file: that is the file of the call, and it may be whole. | what they call: yes. An item in the file: no |
 | `caller_not_named_in_binary` | a possible way into that function | what it calls: yes. An item in the function: no, because there is no code of the caller to show |
-| `caller_files_missing`, `calls_cut_by_limit` and `producer_gap` without a name (with a function only if it may run), and a store without `complete` | anything may be called from code that nobody has seen | no: items that no certain path reaches pass unasked |
+| `caller_files_missing`, `calls_cut_by_limit`, `open_calls_not_listed` and `producer_gap` without a name (with a function only if it may run), and a store without `complete` | anything may be called from code that nobody has seen | no: items that no certain path reaches pass unasked |
 | `source_file_not_compiled` | none, except for an item in that file | no: the item isn't in this build |
 | a function without a body | none for other functions. An item in it isn't in this build | no |
 | no `main`, `entry_point` or `export` root | `not_reachable` isn't given, because unused code can't be told apart. Other roots don't show where the program starts: in a library with one listed handler, everything else would count as unused. | yes, by the question about the item |
@@ -671,7 +672,7 @@ python -m appsec_review.reachability load --export EXPORT --build server --outpu
 possible (`binary_call`). So a function can become `reachable` by it. A certain call says that it happens, not that input comes back
 from it, and a binary doesn't show that. So the caller gets the input back only by assumption (`input_returned_assumed`), as with a call in the source. It closes an open call or lifts a function's
 `callers_not_recorded` only if every binary of the build proves it. If a binary has a caller of a function that nobody can name,
-the function gets a gap. If a binary has a call through a pointer that the export lacks, the caller gets an open call. Evidence never removes a call of the export. If two sources
+the function gets a gap. If a binary has a call through a pointer that the export lacks, the caller gets an open call. If the file doesn't say that it lists those calls, the store gets a gap. Evidence never removes a call of the export. If two sources
 disagree, all their calls stay, the open call or the gap stays too, and the summary counts it.
 The tool is trusted to be honest about what it doesn't know: a row that says `complete` and isn't can't be detected in general.
 
@@ -681,7 +682,7 @@ One file per binary, `appsec-review/program-evidence/1`, one JSON object per lin
 `functions`. An example for a small server:
 
 ```jsonl
-{"schema": "appsec-review/program-evidence/1", "build": "server", "key_version": "k2", "database_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd", "tool": "example-reader", "tool_version": "1.0", "binary": "bin/server", "binary_sha256": "1111111111111111111111111111111111111111111111111111111111111111", "symbols_sha256": "2222222222222222222222222222222222222222222222222222222222222222"}
+{"schema": "appsec-review/program-evidence/1", "build": "server", "key_version": "k2", "database_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd", "tool": "example-reader", "tool_version": "1.0", "binary": "bin/server", "binary_sha256": "1111111111111111111111111111111111111111111111111111111111111111", "symbols_sha256": "2222222222222222222222222222222222222222222222222222222222222222", "open_calls_listed": true}
 {"kind": "target_set", "set": "void (Message *)", "targets": ["k2|src/chat.cpp:10:6:on_chat(Message *)", "k2|src/move.cpp:12:6:on_move(Message *)"]}
 {"kind": "call_targets", "caller": "k2|src/net.cpp:40:6:dispatch(Message *)", "path": "src/net.cpp", "line": 52, "target_set": "void (Message *)", "complete": true, "certainty": "candidate", "basis": "address-taken functions of this type"}
 {"kind": "call_targets", "caller": "k2|src/timer.cpp:8:6:tick()", "path": "src/timer.cpp", "line": 11, "targets": ["k2|src/timer.cpp:20:6:save()"], "complete": true, "certainty": "proven", "basis": "the pointer has one constant value"}
@@ -692,11 +693,11 @@ One file per binary, `appsec-review/program-evidence/1`, one JSON object per lin
 {"kind": "end", "rows": 7}
 ```
 
-Every field is required, and no other field is allowed.
+Every field is required, except for `shared_libraries` and `open_calls_listed` in the header. No other field is allowed.
 
 | Row | Meaning |
 |---|---|
-| header, the first line | `build` as given to `load`; `key_version` and `database_sha256` as in the export's manifest; `binary_sha256` and `symbols_sha256` in lower case, `symbols_sha256` may be `null`. `shared_libraries` may be left out: the names of all shared libraries that the binary loads |
+| header, the first line | `build` as given to `load`; `key_version` and `database_sha256` as in the export's manifest; `binary_sha256` and `symbols_sha256` in lower case, `symbols_sha256` may be `null`. `shared_libraries` may be left out: the names of all shared libraries that the binary loads. `open_calls_listed` may be left out: `true` if the file has a row for every open call, see below |
 | `target_set` | a list that several `call_targets` rows share. It must come before them. `set` is a text or a whole number. |
 | `call_targets` | the functions that calls through a pointer or virtual calls at this caller, `path` and `line` may run: `targets`, or `target_set` with the name of a set |
 | `no_other_callers` | `references`: every function in the binary that calls this function or takes its address. `without_key`: how many references belong to no function with a key, such as one in a table or a vtable. `image_gaps`: how many parts of the binary couldn't be read. `inlined_at`: the functions that hold a copy of its code, `null` if that isn't known |
@@ -711,8 +712,11 @@ in the whole process. If a target has no key, the row must say `complete: false`
 list by type leaves out a function of another type that a cast put into the pointer.
 
 **A tool must write `open_call` for every call through a pointer that it sees and the export doesn't record**, whether it knows a
-target or not. `load` can't notice that such a row is missing: a `call_targets` row at a place without an open call only adds
-its targets. Without the row, a pair could be `not_reachable` although nobody knows all that the caller calls.
+target or not, and for every function that may be the caller. The same goes for a direct call without a known target. `load` can't
+notice that such a row is missing: a `call_targets` row at a place without an open call only adds its targets. So the header has
+`"open_calls_listed": true` if the tool did this. If it is missing or `false`, as in files from before these rows, the store gets the
+gap `open_calls_not_listed`: nothing that isn't found is `not_reachable`, for the program and for pairs. A warning names the binary.
+Convert its index again.
 
 `basis` names the method, not the place: at most 500 characters, and at most 1,000 different texts per file.
 
@@ -1173,6 +1177,7 @@ This list is closed and stable. A name keeps its meaning; a new cause gets a new
 | `calls_incomplete` | the producer didn't state that the store is complete |
 | `no_program_roots` | no `main`, entry point or export of this build is known, so unused code can't be told apart |
 | `producer_gap` | another gap that the producer reported |
+| `open_calls_not_listed` | the evidence of a binary doesn't say that it lists every call whose targets aren't known |
 | `source_file_not_compiled` | the file isn't part of this build |
 | `ruled_out_by_model` | a model ruled out every step that leads here from untrusted input, and nothing else leads here |
 | `function_without_body` | only the declaration is in the program |

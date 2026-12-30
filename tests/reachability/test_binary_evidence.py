@@ -81,7 +81,7 @@ class Case:
         sha, rows, header = item if len(item) == 3 else (*item, {})
         path = self.folder / (name or f"{sha[:4]}.jsonl")
         head = {"schema": SCHEMA, "build": "b", "key_version": "k2", "database_sha256": "d" * 64, "tool": "reader",
-                "tool_version": "4", "binary": f"bin/{sha[0]}", "binary_sha256": sha, "symbols_sha256": None, **header}
+                "tool_version": "4", "binary": f"bin/{sha[0]}", "binary_sha256": sha, "symbols_sha256": None, "open_calls_listed": True, **header}
         rows = [head, *rows, {"kind": "end", "rows": len(rows)}]
         path.write_text("".join(json.dumps(item) + "\n" for item in rows if item is not None), encoding="utf-8")
         return path
@@ -144,6 +144,25 @@ def not_in_binary(function, inlined_at=None):
 
 
 # ---- calls through a pointer that the export doesn't have
+
+@pytest.mark.parametrize("header", [{"open_calls_listed": False}, {}], ids=("says-no", "older"))
+def test_evidence_that_may_leave_out_open_calls_rules_nothing_out(program, header):
+    """A file from before ``open_call`` rows looks like one of a binary that has no such call."""
+    export = program.export(gaps=(), base=KNOWN)
+    program.load((ONE, []), export=export)
+    assert program.results("lonely", "recv") == ["not_reachable", "reachable"]
+    path = program.write((ONE, [], header))
+    if not header:
+        path.write_text(path.read_text(encoding="utf-8").replace(', "open_calls_listed": true', ""), encoding="utf-8")
+        assert "open_calls_listed" not in path.read_text(encoding="utf-8")
+    [warning] = [text for text in program.load(path, (TWO, []), binaries=(ONE, TWO), export=export)["warnings"] if "open call" in text]
+    answer = program.ask("lonely", "recv")
+    assert (answer["lonely"]["result"], answer["lonely"]["reasons"]) == ("unknown", ["open_calls_not_listed"])
+    assert answer["recv"]["result"] == "reachable" and program.pair("helper", "second")["result"] == "unknown"
+    with Program(program.store) as store:
+        [detail] = [row[0] for row in store.store.execute("SELECT detail FROM gaps WHERE kind='open_calls_not_listed'")]
+    assert ONE in detail and detail in warning
+
 
 def test_an_open_call_of_a_binary_keeps_every_pair_of_its_caller_open(program):
     program.load((ONE, []))
@@ -555,6 +574,7 @@ REFUSED = {
     "older keys": ({"key_version": "k1"}, (), "key_version is 'k1'"), "database": ({"database_sha256": "e" * 64}, (), "database_sha256"),
     "hash": ({"symbols_sha256": "E" * 64}, (), "symbols_sha256 must be"), "header field": ({"note": 1}, (), "exactly these fields"),
     "libraries": ({"shared_libraries": "a.dll"}, (), "shared_libraries must"), "a library": ({"shared_libraries": ["bin/"]}, (), "shared_libraries must"),
+    "listed": ({"open_calls_listed": 1}, (), "open_calls_listed must"),
     "unlisted binary": ({"binary_sha256": THREE}, (), "doesn't list"),
     "kind": ({}, ({"kind": "guess"},), "line 2: unknown kind"), "row field": ({}, (not_in_binary("idle") | {"note": 1},), "exactly these"),
     "no field": ({}, ({"kind": "call_targets", "caller": "x"},), "exactly these"), "no list": ({}, (call_targets("idle", []) | {

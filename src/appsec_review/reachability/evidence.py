@@ -30,7 +30,7 @@ BASES, BASIS_CHARS = 1000, 500      # per file and per text: they stay in memory
 
 _HEADER = frozenset(("schema", "build", "key_version", "database_sha256", "tool", "tool_version", "binary", "binary_sha256",
                      "symbols_sha256"))
-_MORE = frozenset(("shared_libraries",))        # a header can be without them
+_MORE = frozenset(("shared_libraries", "open_calls_listed"))        # a header can be without them
 _CALL = frozenset(("kind", "caller", "path", "line", "complete", "certainty", "basis"))
 _FIELDS = {"target_set": frozenset(("kind", "set", "targets")),
            "no_other_callers": frozenset(("kind", "function", "references", "inlined_at", "without_key", "image_gaps", "basis")),
@@ -129,6 +129,9 @@ class Evidence:
         self._sets_unnamed: Counter[tuple[int, int, bytes]] = Counter()     # calls of a target set from an unknown caller
         self._names = [f"{header['binary']} sha256 {header['binary_sha256']} ({header['tool']} {header['tool_version']})"
                        for header, _ in self.sources]
+        # Files from before there were open calls have none, and that looks the same as a binary without such calls.
+        self._without_open_calls = [name for name, (header, _) in zip(self._names, self.sources, strict=True)
+                                    if not header.get("open_calls_listed")]
         self._waiting = 0
         self._hashes = []
         with builder._meter.phase("read_evidence"):
@@ -136,6 +139,7 @@ class Evidence:
                 self._read(number, header, path)
             self._write()
             builder.add_gaps(self._gaps())
+            builder.add_gaps(Gap("open_calls_not_listed", detail=name) for name in self._without_open_calls)
         with builder._meter.phase("close_calls"):
             self._close_calls(exported)
         builder.evidence = self
@@ -566,6 +570,8 @@ class Evidence:
             warnings.append("which binaries the build consists of isn't known, so the evidence only added possible calls")
         warnings += [f"the binary {sha} of this build has no evidence, so no call was closed and no gap was lifted"
                      for sha in sorted(self.binaries - given)]
+        warnings += [f"the evidence of {name} doesn't say that it lists every open call, so nothing is ruled out: convert the index "
+                     "of that binary again" for name in self._without_open_calls]
         if self._unknown:
             warnings.append(f"{self._unknown.total()} function keys of the evidence aren't in the export")
         if self._unnamed_functions:
@@ -621,6 +627,8 @@ def _header(path: Path, expected: dict[str, str]) -> dict[str, Any]:
         libraries = header.get("shared_libraries")
         if "shared_libraries" in header and not (type(libraries) is list and all(type(name) is str and _file_name(name) for name in libraries)):
             raise ValueError("shared_libraries must be a list of file names")
+        if type(header.get("open_calls_listed", False)) is not bool:
+            raise ValueError("open_calls_listed must be true or false")
         _sha(header["binary_sha256"], "binary_sha256")
         if header["symbols_sha256"] is not None:
             _sha(header["symbols_sha256"], "symbols_sha256")
