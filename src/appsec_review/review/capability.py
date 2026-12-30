@@ -50,14 +50,20 @@ EXPAND_SCHEMA: Mapping[str, Any] = {
         "ref": {"type": "string", "pattern": "^asr:[a-z][a-z0-9_]*:[0-9a-f]{64}$"},
         "files": {"type": "string", "minLength": 1, "maxLength": 64},
         "offset": {"type": "integer", "minimum": 0, "maximum": 100000}}}
-IN_PROCESS_TOOLS = (frozenset(tool["name"] for tool in TOOLS) - {"query_owasp_workbench"}) | {EXPAND_TOOL}
+# ``read_source`` is the same kind of navigation: the lines, whole function or uses of a name in the source snapshot
+# (review/source_reads.py). Only independent verifiers have it, so the requests of the other roles don't change.
+READ_SOURCE_TOOL = "read_source"
+READ_SOURCE_SCHEMA: Mapping[str, Any] = {
+    "type": "object", "required": [], "properties": {"name": {"type": "string", "minLength": 1, "maxLength": 512}}}
+NAVIGATION_TOOLS = frozenset({EXPAND_TOOL, READ_SOURCE_TOOL})
+IN_PROCESS_TOOLS = (frozenset(tool["name"] for tool in TOOLS) - {"query_owasp_workbench"}) | NAVIGATION_TOOLS
 TOOL_SCHEMAS: Mapping[str, Mapping[str, Any]] = {
     **{tool["name"]: tool["inputSchema"] for tool in TOOLS if tool["name"] in IN_PROCESS_TOOLS},
-    EXPAND_TOOL: EXPAND_SCHEMA}
+    EXPAND_TOOL: EXPAND_SCHEMA, READ_SOURCE_TOOL: READ_SOURCE_SCHEMA}
 # Tools that accept a ``locator`` {"path", "line"}: the application resolves it inside the package scope. Without
 # ``line`` it names the whole file, except for the tools that analyse one site.
 SITE_LOCATOR_TOOLS = frozenset({"query_cfg_function", "query_guard_dominators", "query_cpg_slice"})
-LOCATOR_TOOLS = frozenset({"find", "query_observations", "query_codeql", "query_cfg_function", "query_guard_dominators", "query_cpg_slice", "query_threat_boundaries", "query_doc_drift", "query_engineering_signals"})
+LOCATOR_TOOLS = frozenset({"find", "query_observations", "query_codeql", "query_cfg_function", "query_guard_dominators", "query_cpg_slice", "query_threat_boundaries", "query_doc_drift", "query_engineering_signals", READ_SOURCE_TOOL})
 
 # Indexes each tool reads when it takes no `indexes` parameter. Identity-addressed tools
 # (`read_excerpt`, `trace`, `resolve_evidence`) are bounded by entity scope instead.
@@ -454,12 +460,18 @@ class CellCapability:
             fields = {"path", "line"}
             if isinstance(locator, Mapping) and "line" not in locator and tool not in SITE_LOCATOR_TOOLS:
                 fields = {"path"}
+            elif tool == READ_SOURCE_TOOL and isinstance(locator, Mapping) and "end_line" in locator:
+                fields = {"path", "line", "end_line"}
             if (not isinstance(locator, Mapping) or set(locator) != fields or not isinstance(locator["path"], str)
                     or not 1 <= len(locator["path"]) <= 1024
                     or "line" in fields and (isinstance(locator["line"], bool) or not isinstance(locator["line"], int)
-                                             or not 1 <= locator["line"] <= 10_000_000)):
+                                             or not 1 <= locator["line"] <= 10_000_000)
+                    or "end_line" in fields and (type(locator["end_line"]) is not int
+                                                 or not locator["line"] <= locator["end_line"] <= 10_000_000)):
                 return deny("invalid_locator", 'a locator is {"path": <relative file path>, "line": <positive integer>}'
-                            + ("" if tool in SITE_LOCATOR_TOOLS else "; without line it names the whole file"))
+                            + ("" if tool in SITE_LOCATOR_TOOLS else "; without line it names the whole file")
+                            + ("; with end_line it names the lines from line to end_line"
+                               if tool == READ_SOURCE_TOOL else ""))
             if _PATH_LIKE.search(locator["path"]) or _REGEX_LIKE.search(locator["path"]) or _SQL_LIKE.search(locator["path"]):
                 return deny("path_like_value", "locator path must be a plain relative path named by the package")
             if self.read_view_sha256 is None and locator["path"] not in locator_paths:
@@ -504,6 +516,8 @@ class CellCapability:
             return deny("schema_violation", error)
         if tool == EXPAND_TOOL and len({"ref", "files"} & set(parameters)) != 1:
             return deny("schema_violation", "expand takes exactly one of label, ref or files")
+        if tool == READ_SOURCE_TOOL and locator is None and "name" not in parameters:
+            return deny("schema_violation", "read_source takes a locator, a name, or a name and the locator of a file")
         if tool == QUERY_CODE_GRAPH and (error := graph_request_error(parameters)):
             return deny("schema_violation", error)
         if tool == QUERY_DEBUG_SYMBOLS and (error := debug_symbol_request_error(parameters)):
@@ -546,6 +560,8 @@ class CellCapability:
             loc_line = int(locator["line"]) if "line" in locator else None
             if loc_line is None:
                 pass
+            elif tool == READ_SOURCE_TOOL:
+                normalized.update({key: locator[key] for key in ("line", "end_line") if key in locator})
             elif tool == "query_observations":
                 normalized.update(start_line=loc_line, end_line=loc_line)
                 line = loc_line
@@ -723,8 +739,8 @@ def _precondition_error(tool: str, normalized: Mapping[str, Any]) -> str | None:
 
 
 __all__ = ["AuthorityDenied", "Authorized", "CAPABILITY_SCHEMA", "CellCapability", "EXPAND_SCHEMA", "EXPAND_TOOL",
-           "GRAPH_ROW_KINDS", "IN_PROCESS_TOOLS", "LOCATOR_TOOLS", "SCANNER_BLIND_FORBIDDEN_INDEXES",
-           "SCANNER_BLIND_FORBIDDEN_TOOLS", "TOOL_INDEXES", "TOOL_OBSERVATION_PREFIX", "TOOL_SCHEMAS",
+           "GRAPH_ROW_KINDS", "IN_PROCESS_TOOLS", "LOCATOR_TOOLS", "NAVIGATION_TOOLS", "READ_SOURCE_SCHEMA",
+           "READ_SOURCE_TOOL", "SCANNER_BLIND_FORBIDDEN_INDEXES", "SCANNER_BLIND_FORBIDDEN_TOOLS", "TOOL_INDEXES", "TOOL_OBSERVATION_PREFIX", "TOOL_SCHEMAS",
            "normalize_request", "tool_has_granted_index"]
 
 

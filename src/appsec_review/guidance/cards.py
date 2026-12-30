@@ -163,8 +163,8 @@ def review_tool_catalog(tools: Sequence[str], *, lookup_page_size: int | None = 
                         scanner_blind: bool | None = None) -> list[dict[str, Any]]:
     from appsec_review.mcp.schema import TOOLS, _SARIF_PATH_NOTE
     from appsec_review.review.capability import (
-        EXPAND_SCHEMA, EXPAND_TOOL, FORBIDDEN_PARAMETERS, LOCATOR_TOOLS, SCANNER_BLIND_FORBIDDEN_TOOLS,
-        SITE_LOCATOR_TOOLS,
+        EXPAND_SCHEMA, EXPAND_TOOL, FORBIDDEN_PARAMETERS, LOCATOR_TOOLS, READ_SOURCE_SCHEMA,
+        READ_SOURCE_TOOL, SCANNER_BLIND_FORBIDDEN_TOOLS, SITE_LOCATOR_TOOLS,
     )
     if scanner_blind is not None and type(scanner_blind) is not bool:
         raise GuidanceError("invalid scanner_blind flag")
@@ -184,6 +184,16 @@ def review_tool_catalog(tools: Sequence[str], *, lookup_page_size: int | None = 
                 "More about one item you can already see: the labelled rows that bear on a label (a sink, guard, "
                 "function, flow, call site), within your grant. Give exactly one of label, ref or files; files "
                 "names a file listed under the package files and offset pages it.")})
+        elif name == READ_SOURCE_TOOL:
+            catalog.append({"name": name, "parameters": {**READ_SOURCE_SCHEMA, "properties": {
+                **READ_SOURCE_SCHEMA["properties"], "locator": {"type": "object", "required": ["path"], "properties": {
+                    **locator["properties"], "end_line": {"type": "integer", "minimum": 1}}}}}, "description": (
+                "Read source with line numbers, from any file of the source snapshot. locator {path, line} gives the "
+                "whole function around the line; {path, line, end_line} exactly those lines; {path} the file from its "
+                "start. name gives the definition of a function or type in full and every line that uses the name "
+                "(calls, reads, writes), each with its enclosing function; add locator {path} to keep to one file. "
+                "Where an answer was cut, read_on is the locator that continues it. Works where the graph and syntax "
+                "tools have nothing.")})
         elif name in by_name:
             schema = by_name[name]["inputSchema"]
             description = by_name[name].get("description", "")
@@ -422,7 +432,7 @@ def populated_review_tools(candidates: Sequence[str], indexes: Sequence[str], po
     """Only narrow the caller's role allowlist; the capability still enforces every request."""
     from appsec_review.review.capability import SCANNER_BLIND_FORBIDDEN_INDEXES, TOOL_INDEXES, tool_has_granted_index
     scanner_blind = not bool(set(indexes) & SCANNER_BLIND_FORBIDDEN_INDEXES)
-    generic = {"expand", "find", "search", "trace", "resolve_evidence"}
+    generic = {"expand", "read_source", "find", "search", "trace", "resolve_evidence"}
     return tuple(sorted(tool for tool in set(candidates)
                         if (tool not in TOOL_INDEXES or tool_has_granted_index(tool, indexes, scanner_blind=scanner_blind))
                         and (tool == "coverage" and bool(indexes) or

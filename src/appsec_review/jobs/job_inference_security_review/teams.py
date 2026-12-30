@@ -77,6 +77,8 @@ from appsec_review.review.budget import JobBudget
 from appsec_review.review.adjudication import adjudicate
 from appsec_review.review.capability import (
     EXPAND_TOOL,
+    NAVIGATION_TOOLS,
+    READ_SOURCE_TOOL,
     IN_PROCESS_TOOLS,
     SCANNER_BLIND_FORBIDDEN_INDEXES,
     SCANNER_BLIND_FORBIDDEN_TOOLS,
@@ -924,14 +926,16 @@ class ReviewContext:
         candidates = set(self.role_tools.get(role.value, ())) & IN_PROCESS_TOOLS
         if expand:
             candidates.add(EXPAND_TOOL)
+        if role is Role.INDEPENDENT_VERIFIER:
+            candidates.add(READ_SOURCE_TOOL)
         tools = populated_review_tools(sorted(candidates), indexes, population)
         return candidates, tools, population
 
     def bundle(self, *, role: Role, persona: str, stack: str, task: str, lane: Lane,
                capability: CellCapability, population: Mapping[str, Any] | None = None) -> dict[str, Any]:
         """Compose (once) and pin a hash-pinned guidance bundle; conflicting guidance raises."""
-        # ``expand`` is application navigation, not a registry tool: the role allowlist and the receipt omit it.
-        receipt = {"granted_tools": [name for name in capability.tools if name != EXPAND_TOOL],
+        # Navigation tools are the application's, not the registry's: the role allowlist and the receipt omit them.
+        receipt = {"granted_tools": [name for name in capability.tools if name not in NAVIGATION_TOOLS],
                    "max_queries": capability.max_queries,
                    "max_turns": capability.max_turns, "page_size": capability.page_size}
         if population is None:

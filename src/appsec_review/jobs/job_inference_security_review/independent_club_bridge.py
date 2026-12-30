@@ -70,7 +70,7 @@ from appsec_review.retrieval.core import RetrievalCore, RetrievalLimits, retriev
 from appsec_review.retrieval.index import IndexSelection
 from appsec_review.review.adjudication import DecidingRow, adjudicate
 from appsec_review.review.capability import (
-    EXPAND_TOOL,
+    NAVIGATION_TOOLS,
     IN_PROCESS_TOOLS,
     SCANNER_BLIND_FORBIDDEN_INDEXES,
     SCANNER_BLIND_FORBIDDEN_TOOLS,
@@ -2695,7 +2695,7 @@ def preverify_independent_club_propositions(
             if (tool != "search" or bool(admitted_indexes))
             and tool_has_granted_index(tool, admitted_indexes, scanner_blind=True)
         }
-        verifier_tools = tuple(sorted(verifier_role_tools | {EXPAND_TOOL}))
+        verifier_tools = tuple(sorted(verifier_role_tools | NAVIGATION_TOOLS))
         slots = panel_slots(settings)
         verifier_profile = settings.profile_for(Role.INDEPENDENT_VERIFIER)
         raw_models = getattr(settings, "models", None)
@@ -2788,7 +2788,7 @@ def preverify_independent_club_propositions(
                 depth_candidates.append(depth_candidate)
         effective_max_depth = max(1, min(depth_candidates))
 
-        default_granted_tools = tuple(sorted(name for name in verifier_tools if name != EXPAND_TOOL))
+        default_granted_tools = tuple(sorted(name for name in verifier_tools if name not in NAVIGATION_TOOLS))
         default_page_size = effective_page_size
         for _idx, prop in vetted:
             pre_area_entry = area_by_id.get(prop.area_id, {})
@@ -3056,7 +3056,7 @@ def preverify_independent_club_propositions(
             )
             bundle_sha, prompt_text = _get_or_pin_bundle(
                 spec.stack_profile,
-                tuple(sorted(name for name in other_capability.tools if name != EXPAND_TOOL)),
+                tuple(sorted(name for name in other_capability.tools if name not in NAVIGATION_TOOLS)),
                 other_capability.max_queries,
                 other_capability.max_turns,
                 other_capability.page_size,
@@ -3509,7 +3509,7 @@ def preverify_independent_club_propositions(
             stack = _infer_stack_profile(state.area_paths)
             bundle_sha, prompt_text = _get_or_pin_bundle(
                 stack,
-                tuple(sorted(name for name in capability.tools if name != EXPAND_TOOL)),
+                tuple(sorted(name for name in capability.tools if name not in NAVIGATION_TOOLS)),
                 capability.max_queries,
                 capability.max_turns,
                 capability.page_size,
