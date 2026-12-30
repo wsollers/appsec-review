@@ -20,7 +20,7 @@ from appsec_review.owasp_workbench.compiled_branches import load as load_branche
 from appsec_review.owasp_workbench.recorded_expansions import load
 from appsec_review.owasp_workbench.standards import load_catalogs
 from appsec_review.reporting import owasp_batches
-from appsec_review.runtime import capacity
+from appsec_review.runtime import capacity, oom_guard
 from appsec_review.runtime.registry import builtin_registry
 from appsec_review.runtime.runner import JobRunner
 from tests.unit.job_owasp_control_assessment.support import (
@@ -83,12 +83,16 @@ def linked(tmp_path, monkeypatch):
     assert registry == fresh, "a step changed the shared registry"
 
 
-def attempt(fixture, provider, *, last="publication.publish_handoff", **changes):
+def started(fixture, provider, **changes):
     settings = context_for(fixture, changes=changes).config
     base = _base_app_config()
     config = replace(base, runtime=replace(base.runtime, runs_dir=fixture.runs_dir), jobs={**base.jobs, JOB: settings})
     job, runner = build_job(infer=provider), JobRunner(config)
-    claim = runner.begin_attempt(job, run_id=fixture.run_id, trigger="manual_rerun")
+    return job, runner, runner.begin_attempt(job, run_id=fixture.run_id, trigger="manual_rerun")
+
+
+def attempt(fixture, provider, *, last="publication.publish_handoff", **changes):
+    job, runner, claim = started(fixture, provider, **changes)
     units = [unit.unit_id for unit in job.units]
     return {unit: runner.execute_or_reuse_unit(job, claim, unit) for unit in units[:units.index(last) + 1]}
 
@@ -132,6 +136,45 @@ def test_a_full_attempt_pays_only_for_the_batches_that_the_limited_one_left(link
 
     before, after = answered(first), answered(second)
     assert before and before.items() <= after.items() and len(after) > len(before)
+
+
+def test_a_step_that_fails_twice_stops_the_job_and_its_restart_pays_only_for_what_is_missing(linked, monkeypatch):
+    monkeypatch.setenv(recording.MODE_ENVIRONMENT, "reuse")
+    for name, value in ((oom_guard.OOM_WORKER_START_METHOD_ENV, "fork"),
+                        (oom_guard.OOM_QUIESCE_MAX_SECONDS_ENV, "0.05"),
+                        (oom_guard.OOM_QUIESCE_POLL_SECONDS_ENV, "0.01")):
+        monkeypatch.setenv(name, value)
+    jobs = linked.run_root / "jobs"
+
+    def finished():
+        return {str(path.parent.relative_to(jobs)): os.readlink(path) for path in jobs.glob("*/*/current")}
+
+    sealed, paid, new = finished(), Provider(), Provider()
+    job, runner, claim = started(linked, paid)
+    units = [unit.unit_id for unit in job.units]
+    faulty = units.index("verification.cell_01")
+    for unit in units[:faulty]:
+        runner.execute_unit(job, claim, unit)
+
+    def no_thread(*_args):
+        raise RuntimeError("can't start new thread")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(job_module, "_part_pool", no_thread)
+        with pytest.raises(oom_guard.JobStoppedByFaultError, match="cell_01 failed twice.*can't start new thread"):
+            runner.execute_unit(job, claim, units[faulty], oom_guard=True)
+    runner.fail_attempt(job, claim, RuntimeError("stopped"))
+    assert paid.calls and sealed and finished() == sealed
+
+    stopped = claim["attempt_id"]
+    job, runner, claim = started(linked, new)
+    assert claim["attempt_id"] > stopped
+    for unit in units:
+        runner.execute_unit(job, claim, unit)
+    runner.finalize_attempt(job, claim)
+    assert {call.role for call in paid.calls} == {"control_assessor"}
+    assert {call.role for call in new.calls} == {"independent_reviewer"}
+    assert finished() == {**sealed, f"{JOB}/default": claim["attempt_id"]}
 
 
 def test_a_limited_attempt_is_published_as_partial(linked):

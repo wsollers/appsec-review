@@ -1300,4 +1300,5 @@ def build_job(*, repository_root: Path | None = None,
         dispatch=DispatchClass.REVIEW_GRAPH,
         target_access=TargetAccess.ACCEPTED_EVIDENCE,
         propagate_handoff=True,
+        stop_on_fault=True,
     )

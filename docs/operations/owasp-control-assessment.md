@@ -330,8 +330,9 @@ the package's nested identities.
 
 A completed join must contain every selected control-component row exactly once. Missing,
 duplicate or unexpected rows block publication. Cell failure is a scoped gap, not permission to
-discard successful siblings. Resume the same application run through its normal accepted-handoff
-lifecycle; do not edit immutable publications or fabricate a successful reviewer record.
+discard successful siblings. A fault of a whole step is different: it is retried once, and a second
+fault fails the job and stops the review ([recovery runbook](recovery-repair.md#a-step-that-fails-twice)).
+Resume the same application run through its normal accepted-handoff lifecycle; do not edit immutable publications or fabricate a successful reviewer record.
 
 Semantic receipts bind mode, local evidence/routing, catalog/proof/rules, guidance, model policy,
 bounds and scope. Reuse verifies provenance and rebinds current accepted references. Unrelated

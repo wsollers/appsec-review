@@ -502,7 +502,8 @@ def build_job() -> Job:
                dispatch=DispatchClass.REVIEW_GRAPH,
                target_access=TargetAccess.CHECKOUT,
                always_execute=False,
-               propagate_handoff=True)
+               propagate_handoff=True,
+               stop_on_fault=True)
 
 
 __all__ = ["CONSUMES", "JOB_ID", "PRODUCES", "SCHEMA", "TOPOLOGY", "build_job", "publish_review_packages"]
