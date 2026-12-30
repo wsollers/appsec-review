@@ -145,6 +145,14 @@ def test_a_function_that_can_only_read_what_it_gets_does_not_matter(tmp_path):
     assert counts(tmp_path, files=files, **READ_INTO)[0]
 
 
+@pytest.mark.parametrize(("path", "whole"), [(None, True), ("/usr/include/atomic", True), ("", False), ("src/read.cpp", False)])
+def test_the_line_with_a_standard_method_shows_the_write_unless_the_project_has_one_of_that_name(tmp_path, path, whole):
+    files = {"src/load.cpp": "void load()\n{\n\tshared_sink.store(connect());\n}\n",
+             "src/read.cpp": "void CHolder::store(CSink *in)\n{\n\tm_pSink = in ? in : other();\n}\n"}
+    known = {} if path is None else {"functions": {"CHolder::store": (path, 1, 4)}, "edges": [("main", "CHolder::store", "direct_call", 4)]}
+    assert counts(tmp_path, files=files, **known)[0] == whole
+
+
 # -- functions that an answer names --------------------------------------------------------------------
 def getters(*classes, first=1):
     """``Get`` of these classes, one line each, all called by ``main``."""

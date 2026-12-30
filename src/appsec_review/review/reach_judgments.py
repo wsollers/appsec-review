@@ -75,7 +75,7 @@ from appsec_review.review.reach_judgment_evidence import (KEYWORDS, LINE_TOKENS,
 from appsec_review.review.reach_judgment_settings import ReachJudgmentSettings
 from appsec_review.review.reach_judgment_text import (MOST_REQUESTS, SIGNATURE_LINES, WHOLE, Evidence, More, Piece, Read, Text, Way,
                                                       hash_of, is_shortened, split, text_of, told_tokens, tokens)
-from appsec_review.review.reach_judgment_writes import HandedOn, declares, handed_on, is_constant, is_pointer, only_reads
+from appsec_review.review.reach_judgment_writes import HandedOn, declares, handed_on, is_constant, is_pointer, line_shows, only_reads
 from appsec_review.review.reach_missing_facts import GOES_ON, MissingFacts
 from appsec_review.review.without_input import MISSING_FACT_KEPT, reason_without_input
 from appsec_review.runtime.capacity import Slots, model_slots
@@ -1358,13 +1358,16 @@ class _Step:
         with self.lock:
             functions = [(program.function(number), has_body) for program in self.programs for number, has_body in program.store.execute(
                 "SELECT id,has_body FROM functions WHERE short=? ORDER BY id", (handed.receiver,))]
+        standard = line_shows(handed)
         for function, has_body in functions:
+            if standard and function["path"] and self.sources.text(function["path"]) is None:
+                continue                                    # not a method of the project with the same name
             path, first, last = function["path"], function["start_line"] or 0, function["end_line"] or 0
             if has_body and any(block.path == path and block.first_line <= first and last <= block.last_line for block in blocks):
                 continue
             if not only_reads(self._head(path, first), handed.argument):
                 return False
-        return bool(functions)
+        return standard or bool(functions)
 
     def _head(self, path: str, line: int) -> str:
         """The text of a function up to its body, or its declaration."""

@@ -23,14 +23,20 @@ _KNOWN = frozenset(("memcpy", "memmove", "memset", "memcmp", "memchr", "strlen",
 _READS = frozenset(("size", "empty", "length", "c_str", "count", "capacity", "contains", "load", "has_value", "value_or", "compare",
                     "starts_with", "ends_with", "substr"))
 _SAME_VALUE = frozenset(("move", "forward", "static_cast", "reinterpret_cast", "const_cast", "dynamic_cast", "ref", "addressof"))
+# Methods of the standard library that change only their own object, in the way that the line with the call shows. Not those that
+# return an iterator, a pointer or a reference, with which another line can change it.
+_LINE_SHOWS = frozenset(("clear", "push_back", "pop_back", "resize", "reserve", "store", "exchange", "compare_exchange_strong",
+                         "compare_exchange_weak", "fetch_add", "fetch_sub", "fetch_and", "fetch_or"))
 _NUMBER = re.compile(r"(?:const\s+)?(?:std\s*::\s*)?(?:(?:unsigned|signed|long|short|int|char|bool|float|double|size_t|ssize_t|ptrdiff_t|"
                      r"u?int(?:8|16|32|64|ptr)_t|time_t)\s*)+(?:const\s*)?(?:\b\w+)?\s*(?:=.*)?$")
 _READ_ONLY = re.compile(r"^\s*(?:const\b[^*&]*|[^*&]*\bconst\s*)[*&]\s*(?:const\s*)?(?:\w+\s*)?(?:\[[^\]]*\]\s*)?(?:=.*)?$")
-_BEFORE_ARGUMENT = re.compile(r"\s*(?:[*&]\s*|\([\w:\s*&<>]+\)\s*)*$")
+_BEFORE_ARGUMENT = re.compile(r"\s*(?:[*&]\s*|\((?:[\w:\s*&<>]|\([\w:\s*&<>,]*\)|\[\w*\])+\)\s*)*$")
 _AFTER_ARGUMENT = re.compile(r"\s*(?:[+-](?!=)[^=<>!&|?]*)?$")
 _ALIAS = re.compile(r"([\w:<>,\s]*[\w>])\s*(&&?|\*)\s*(?:const\s+)?\w+\s*(?:=|:(?!:))\s*(?:\([\w:\s*&<>]+\)\s*)?$")
 _BOUND = re.compile(r"\bauto\s*&&?\s*\[[^\]]*\]\s*(?:=|:)\s*$")
 _GETTER = re.compile(r"([\w:<>,\s]*[\w>])\s*([&*]+)\s*(?:\w+\s*::\s*)*\w+\s*\([^()]*\)\s*(?:const\s*)?(?:noexcept\s*)?\{\s*return\s*$")
+# ``void (*name)(int)`` looks like a call, but declares the variable. After such a type, it can never be one.
+_POINTER_TO_FUNCTION = re.compile(r"\b(?:void|bool|char|short|int|long|float|double|signed|unsigned)\s*\(\s*\*\s*(?:const\s+)?$")
 _OPERAND = re.compile(r"[\w\])]\s*$")
 _WORD_BEFORE = re.compile(r"(~?[A-Za-z_]\w*)\s*(?:<[^()<>]*(?:<[^()<>]*>[^()<>]*)*>)?\s*$")
 _CONSTANT = re.compile(r"^\s*(?:(?:static|inline|extern|export)\s+)*(?:constexpr\b|const\b[^*&]*$)")
@@ -61,6 +67,8 @@ def handed_on(name: str, lines: Sequence[str], number: int, *, pointer: bool = F
                 yield HandedOn(number, method)
             continue
         ahead = whole[:start]
+        if start == match.start() and _POINTER_TO_FUNCTION.search(ahead[-_NEAR:]):
+            continue
         address = ahead.rstrip().endswith("&") and _is_address(ahead.rstrip()[:-1])
         found = _argument(whole, start, end)
         if found is not None:
@@ -117,6 +125,11 @@ def only_reads(head: str, argument: int) -> bool:
         return False
     one = parameters[argument]
     return _NUMBER.fullmatch(one) is not None or _READ_ONLY.match(one) is not None
+
+
+def line_shows(handed: HandedOn) -> bool:
+    """Whether the line itself shows how the variable is changed, if the method is the one of the standard library."""
+    return handed.argument < 0 and handed.receiver in _LINE_SHOWS
 
 
 def _names_it(ahead: str, pointer: bool) -> bool:
@@ -243,4 +256,4 @@ def _argument(text: str, start: int, end: int) -> tuple[str, int] | None:
         start = _chain_start(text, start)
 
 
-__all__ = ["HandedOn", "declares", "handed_on", "is_constant", "is_pointer", "only_reads"]
+__all__ = ["HandedOn", "declares", "handed_on", "is_constant", "is_pointer", "line_shows", "only_reads"]

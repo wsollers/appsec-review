@@ -5,7 +5,7 @@ import time
 
 import pytest
 
-from appsec_review.review.reach_judgment_writes import declares, handed_on, is_constant, is_pointer, only_reads
+from appsec_review.review.reach_judgment_writes import declares, handed_on, is_constant, is_pointer, line_shows, only_reads
 
 
 def receivers(line, *, pointer=False, before=(), after=()):
@@ -29,6 +29,13 @@ def test_code_that_may_change_the_variable_is_named(line, found):
     "const int &other = size;", "// Read(&size);", 'Log("Read(&size)");', "resize(&other);", "sizeof(size);", "int Size() const { return size; }"])
 def test_code_that_only_reads_it_is_not(line):
     assert receivers(line) == []
+
+
+@pytest.mark.parametrize(("line", "found"), [
+    ("void (*size)(void *);", []), ("\tunsigned int (* const size)(int first) = nullptr;", []), ("void (*size[4])(int);", []), ("int n = int(*size);", []),
+    ("void (*other)(int size) = Read(&size);", [("Read", 0)]), ("Read(*size)(4);", [("Read", 0)]), ("Read((void (*)(int, char *))size);", [("Read", 0)]), ("Read((int (*)[4])&size);", [("Read", 0)])])
+def test_the_declaration_of_a_pointer_to_a_function_is_not_a_call(line, found):
+    assert [one for one in receivers(line) if one[0] != "other"] == found
 
 
 def test_a_statement_is_followed_over_its_lines():
@@ -59,7 +66,15 @@ def test_whether_a_function_can_change_what_it_gets(head, argument, reads):
     assert only_reads(head, argument) == reads
 
 
-@pytest.mark.parametrize("text", ["a, " * 60_000, "a<" * 90_000, "(" * 180_000, "x " * 90_000, "[1" * 90_000])
+@pytest.mark.parametrize(("line", "shows"), [
+    ("size.clear();", True), ("size.compare_exchange_strong(old, sink);", True), ("size.data();", False), ("size.begin();", False),
+    ("size.emplace_back(4);", False), ("size.fill(4);", False), ("clear(size);", False), ("clear(&size);", False)])
+def test_whether_the_line_with_a_standard_method_shows_what_it_does(line, shows):
+    (one,) = handed_on("size", [line], 1)
+    assert line_shows(one) == shows
+
+
+@pytest.mark.parametrize("text", ["a, " * 60_000, "a<" * 90_000, "(" * 180_000, "(()" * 60_000, "(a)" * 60_000, "x " * 90_000, "[1" * 90_000])
 def test_a_very_long_line_is_read_quickly(text):
     line = f"Read({text}&size);"
     started = time.perf_counter()
