@@ -40,6 +40,7 @@ from .executive_candidates import (
     _SHIP_BLOCK_RANK,
     _classify_poc,
 )
+from appsec_review.review import verifier_models
 from appsec_review.review.secret_redaction import redact_source_for_people
 from .executive_posture import build_attack_chain_cards, build_executive_posture
 from .html import _badge, _block, _radar_chart, csp_header_for_script, css as base_css
@@ -318,6 +319,7 @@ class _CardModel:
     severity_floor: str = ""
     is_slim_reproducer: bool = False
     dossier_html_href: str = ""
+    state_words: str = "supported (unconfirmed)"
 
 
 def _words(value: Any) -> str:
@@ -788,11 +790,15 @@ def _build_card_models(
         component = _derive_component(primary_file, item, dossier, domain_id)
 
         # Root cause statement (preserving exact unloaded/unavailable dossier phrasing)
+        unchecked = item.get("label") == verifier_models.UNCHECKED
         missing_dossier_msg = (
             "The certified protected dossier was not loaded into this rendering; see its certified reference."
             if bound and (bound.gap or "").startswith("executive_dossier_not_loaded:")
             else (
-                "Unconfirmed verification-backlog finding; protected confirmed-finding dossier not generated for unconfirmed claims."
+                f"Verification-backlog finding, {verifier_models.UNCHECKED_WORDS}; protected confirmed-finding dossiers are "
+                "generated for confirmed findings only."
+                if unchecked
+                else "Unconfirmed verification-backlog finding; protected confirmed-finding dossier not generated for unconfirmed claims."
                 if state != "confirmed"
                 else "The finding's dossier was not available to this report. Its narrative is unavailable, not evidence against the accepted finding."
             )
@@ -1189,6 +1195,8 @@ def _build_card_models(
             title=title,
             severity=sev,
             state=state,
+            state_words=("confirmed" if state == "confirmed" else f"supported ({verifier_models.UNCHECKED_WORDS})"
+                         if unchecked else "supported (unconfirmed)"),
             ship_block_status=sb_status,
             lane=lane,
             cwes=cwes,
@@ -1668,7 +1676,7 @@ def _render_card_html(card: _CardModel) -> str:
         "</div>"
         '<div class="fc-badges">'
         f'<span class="fc-pill {esc_line(sev_pill_cls)}">{esc_line(sev_pill_txt)}</span>'
-        f'{_badge(badge_state_tok, card.state if card.state == "confirmed" else "supported (unconfirmed)")}'
+        f'{_badge(badge_state_tok, card.state_words)}'
         f'<span class="fc-pill">Ship-block: {esc_line(_words(card.ship_block_status))}</span>'
         f"{cwe_pills}"
         f'<span class="fc-pill {poc_cls}">{esc_line(poc_badge_txt)}</span>'

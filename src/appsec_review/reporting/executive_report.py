@@ -102,6 +102,9 @@ def _verification(item: Mapping[str, Any]) -> str:
             text = "No: the accepted finding is confirmed, but its independence record explicitly says no."
         else:
             text = "Unknown: the accepted finding is confirmed, but verifier independence is not recorded."
+    elif item.get("label") == verifier_models.UNCHECKED:
+        text = (f"By every verifier ({verifier_models.finding_words(independence)}), but no machine check could judge "
+                "whether the bound is missing. It is not machine-proven and stays in the verification backlog.")
     else:
         text = f"No: this finding is {words(item.get('label'))} and stays in the verification backlog."
     verdict = item.get("judge_verdict")
@@ -641,7 +644,11 @@ def _attachment_blocks(report: Mapping[str, Any]) -> list[Any]:
 
 
 def _backlog_verification(row: Mapping[str, Any]) -> str:
-    independent = (row.get("independence") or {}).get("independent")
+    independence = row.get("independence") or {}
+    if row.get("label") == verifier_models.UNCHECKED:
+        return (f"{verifier_models.UNCHECKED_WORDS.capitalize()} ({verifier_models.finding_words(independence)}). "
+                "Not machine-proven; needs a human decision before shipping.")
+    independent = independence.get("independent")
     if "verification_review_id" not in row:
         link = "Review link unknown"
     elif row["verification_review_id"] is None:
@@ -655,9 +662,12 @@ def _backlog_verification(row: Mapping[str, Any]) -> str:
 
 def _backlog_blocks(report: Mapping[str, Any]) -> list[Any]:
     backlog, withheld = report["verification_backlog"], report["withheld"]
+    unchecked = verifier_models.unchecked_count(backlog)
     return [
         Heading(1, "Verification backlog and withheld packages", "backlog"),
-        Box(BoxKind.COUNTER, "Supported but not independently confirmed", items=(
+        Box(BoxKind.COUNTER, "Supported but not fully confirmed" if unchecked else
+            "Supported but not independently confirmed", items=(
+            *((Para(unchecked),) if unchecked else ()),
             Para("Missing predicates are requirements not established by the accepted evidence. "
                  "An empty list or a linked review does not establish confirmation."),
             _table(("Title / package", "Accepted state", "Missing predicates", "Verification record"),

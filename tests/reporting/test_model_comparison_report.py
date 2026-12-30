@@ -821,11 +821,11 @@ def test_the_report_names_the_verifiers_and_their_split_count_only_when_there_ar
                                           "terminal_status": "SUCCEEDED"})
     _write_json(attempt / "out" / "claims" / "verifier-results.json", {
         "schema": "appsec-review/verifier-results/1", "run_id": run.name, "claims": [],
-        "counts": {"review": {"confirmed": 2, "verifiers_disagree": 1}, "independent_club": {"verifiers_disagree": 3}}})
+        "counts": {"review": {"confirmed": 2, "confirmed_without_machine_check": 1, "verifiers_disagree": 1}, "independent_club": {"verifiers_disagree": 3}}})
     (attempt.parent / "current").unlink(missing_ok=True)
     (attempt.parent / "current").symlink_to("attempt_0009")
     telemetry = extract_run_model_telemetry(run)
     assert telemetry["independent_verifiers"] == {
-        "models": ["model-b", "model-a"], "decisions": {"confirmed": 2, "verifiers_disagree": 4}}
+        "models": ["model-b", "model-a"], "decisions": {"confirmed": 2, "confirmed_without_machine_check": 1, "verifiers_disagree": 4}}
     assert _verifier_rows([{"run_id": run.name, "telemetry": telemetry}, {"run_id": "old", "telemetry": {}}]) == [
-        (run.name, "model-b, model-a", "2", "0", "4", "0")]
+        (run.name, "model-b, model-a", "2", "1", "0", "4", "0")]

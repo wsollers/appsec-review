@@ -7,7 +7,7 @@ import pytest
 
 from appsec_review.review.models import ClaimState
 from appsec_review.review.ship_block import (
-    POLICY_VERSION, ShipBlockInputs, ShipBlockSettings, ShipBlockStatus, decide, policy_sha256, summarize,
+    CONFIRMED_WITHOUT_MACHINE_CHECK, POLICY_VERSION, ShipBlockInputs, ShipBlockSettings, ShipBlockStatus, decide, policy_sha256, summarize,
 )
 
 BASE = ShipBlockInputs(claim_state=ClaimState.CONFIRMED, technical_severity="high", severity_score_id="score-x",
@@ -121,6 +121,17 @@ def test_supported_that_would_qualify_needs_verification_and_never_blocks() -> N
     # A supported claim never blocks even with distinct verification and the requirement off.
     assert decide(replace(BASE, claim_state=ClaimState.SUPPORTED),
                   require_distinct_model=False).status is ShipBlockStatus.NEEDS_VERIFICATION
+
+
+def test_confirmed_by_all_verifiers_without_a_machine_check_has_its_own_reason_and_never_blocks() -> None:
+    unchecked = replace(BASE, claim_state=ClaimState.SUPPORTED, machine_check_missing=True)
+    for inputs, status in ((unchecked, ShipBlockStatus.NEEDS_VERIFICATION),
+                           (replace(unchecked, severity_missing_factors=("exposure",), technical_severity=None),
+                            ShipBlockStatus.DECISION_PENDING)):
+        decision = decide(inputs)
+        assert decision.status is status
+        assert CONFIRMED_WITHOUT_MACHINE_CHECK in decision.reasons and "claim_not_confirmed" not in decision.reasons
+        assert decision.policy_sha256 == decide(BASE).policy_sha256
 
 
 @pytest.mark.parametrize("state", [ClaimState.CONTRADICTED, ClaimState.INSUFFICIENT_EVIDENCE, ClaimState.NOT_REACHABLE])

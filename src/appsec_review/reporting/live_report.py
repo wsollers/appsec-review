@@ -910,7 +910,7 @@ def _discover_findings(
         pub_status = _clean_live((final_report.get("status") or {}).get("publication") or "published")
         note = (
             f"Source: published final report ({pub_status}). Confirmed publishable findings rank ahead of "
-            "unconfirmed supported verification-backlog items."
+            "supported verification-backlog items."
         )
         return "final_report", note, items
 

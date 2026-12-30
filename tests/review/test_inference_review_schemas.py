@@ -309,6 +309,8 @@ def test_claim_and_finding_conditionals() -> None:
                  "verification_review_id": None, "missing_predicates": ["source_to_sink_reachability"],
                  "ship_block": _ship_block("needs_verification", "supported")}
     assert valid("finding-package", supported)
+    assert valid("finding-package", {**supported, "label": "confirmed_without_machine_check"})
+    assert not valid("finding-package", {**_finding(), "label": "confirmed_without_machine_check"})
     assert not valid("finding-package", {**_finding(), "verification_review_id": None})
 
 

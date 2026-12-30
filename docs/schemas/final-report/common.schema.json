@@ -574,6 +574,7 @@
         "label": {
           "enum": [
             "confirmed",
+            "confirmed_without_machine_check",
             "not_independently_confirmed"
           ]
         },

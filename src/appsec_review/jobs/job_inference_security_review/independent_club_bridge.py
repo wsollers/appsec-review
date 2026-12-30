@@ -12,7 +12,7 @@ Embedded Blue) is evaluated in a fresh blinded ``independent_verifier`` session 
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import Future
 import contextlib
 from dataclasses import asdict, dataclass, field, replace
@@ -82,7 +82,10 @@ from appsec_review.review.cell_retrieval import bind_cell_core
 from appsec_review.review.cells import CellOutcome, CellSpec, cell_fingerprint, run_cell
 from appsec_review.review.compact import expand_verifier
 from appsec_review.review.evidence import (
+    BoundCheck,
+    bound_check,
     read_all_pages,
+    read_sinks,
     resolve_relation,
     resolve_warranted_relation,
     sinks_shown_unguarded,
@@ -163,7 +166,7 @@ from appsec_review.review.issue_stream import LaneClaim, lane_claims
 from appsec_review.review.pre_vetting import budget_end, scored_with
 from appsec_review.review.risk_exceptions import job_policy, keep_propositions, review_tracker_exceptions
 from appsec_review.review.scope import AcceptedScope
-from appsec_review.review.verifier_models import panel_slots, stand_ins_for
+from appsec_review.review.verifier_models import machine_check_missing, package_label, panel_slots, stand_ins_for
 from appsec_review.review.verifier_pair import VerifierPanel, cell_answer, record_answer, verifier_summary
 from appsec_review.review.warrants import (
     PredicateWarrant, WarrantScope, bind_warrant_claim_id, warrant_from_json, warrant_json,
@@ -291,6 +294,20 @@ def _tool_confirms_zero_bounds_guard(
     with (validation_scope(run_root) if run_root else contextlib.nullcontext(),
           retrieval_caller(job_id="job_inference_security_review", caller_kind="club_verifier_zero_guard", if_unset=True)):
         return _zero_guard_shown(blind_raw_core, rel, claim)
+
+
+def _recorded_bound_check(blind_raw_core: Any, rel: EvidenceRelation, claim: Claim,
+                          cited: Collection[str] = ()) -> BoundCheck | None:
+    """Why no scanner-blind tool artifact confirmed the missing bound ``rel`` cites."""
+    if blind_raw_core is None:
+        return BoundCheck.NOT_ANALYSED
+    run_root = getattr(blind_raw_core, "run_root", None)
+    reads = file_reads(blind_raw_core)
+    with (validation_scope(run_root) if run_root else contextlib.nullcontext(),
+          retrieval_caller(job_id="job_inference_security_review", caller_kind="club_verifier_zero_guard", if_unset=True)):
+        return bound_check(
+            bind_cell_core(blind_raw_core, scanner_blind=True), rel, claim, cited=cited,
+            sinks_of=lambda core, path: reads.get("sinks", path, lambda: read_sinks(core, path)))
 
 
 def _zero_guard_shown(blind_raw_core: Any, rel: EvidenceRelation, claim: Claim) -> bool:
@@ -772,8 +789,14 @@ def _qualify_sast_blind_verifier_relation(
     requested_kind: RelationKind,
     *,
     blind_raw_core: Any = None,
+    name_bound_check: bool = False,
+    cited: Collection[str] = (),
 ) -> EvidenceRelation:
-    """Apply SAST-blind independent_verifier construct admissibility while preserving numeric-reasoning-guardrail/1."""
+    """Apply SAST-blind independent_verifier construct admissibility while preserving numeric-reasoning-guardrail/1.
+
+    ``name_bound_check`` records why no machine check backs a cited missing bound, for the decision over several
+    verifiers; ``cited`` are the entities the same answer cites. The citation stays unqualified.
+    """
     from dataclasses import replace as _dc_replace
     from appsec_review.review.models import Admissibility
     from appsec_review.review.numeric_reasoning import is_numeric_weakness, normalize_cwe
@@ -810,7 +833,8 @@ def _qualify_sast_blind_verifier_relation(
                 and _tool_confirms_zero_bounds_guard(blind_raw_core, rel, claim)
             ):
                 return _dc_replace(rel, admissibility=Admissibility.DIRECT_FOR_MAPPED_PREDICATE)
-            return rel
+            check = _recorded_bound_check(blind_raw_core, rel, claim, cited) if name_bound_check else None
+            return rel if check is None else _dc_replace(rel, reason=check.value)
         return _dc_replace(rel, admissibility=Admissibility.DIRECT_FOR_MAPPED_PREDICATE)
 
     return rel
@@ -1691,6 +1715,7 @@ def synthesize_promoted_club_finding(
         {},
         (),
         bool(verifier_model_distinct),
+        machine_check_missing=machine_check_missing(verifier_panel),
     )
     sb_decision = ship_block.decide(
         sb_inputs,
@@ -1720,7 +1745,7 @@ def synthesize_promoted_club_finding(
         "claim_id": claim.claim_id,
         "lane": Lane.HUNT.value,
         "state": state_val,
-        "label": "confirmed" if state_val == ClaimState.CONFIRMED.value else "not_independently_confirmed",
+        "label": package_label(state_val, verifier_panel),
         "title": title_text,
         "adjudication_id": adjudication_id,
         "direct_evidence": direct_evidence,
@@ -1876,8 +1901,11 @@ def synthesize_promoted_club_finding(
         for r in counted_relations
         if r.predicate is Predicate.CONFIGURATION_ENABLES and str(r.locator or "").strip()
     ][:8]
+    unchecked = machine_check_missing(verifier_panel)
     unknowns = [
-        _bounded_text(f"Unconfirmed required predicate: {mp}", fallback=mp, limit=240)
+        _bounded_text(f"No machine check of the required predicate: {mp}"
+                      if unchecked and mp == Predicate.MISSING_OR_INEFFECTIVE_GUARD.value
+                      else f"Unconfirmed required predicate: {mp}", fallback=mp, limit=240)
         for mp in missing_predicates
     ][:8]
     brief_body: dict[str, Any] = {
@@ -3262,6 +3290,8 @@ def preverify_independent_club_propositions(
                     receipt_sha = outcome.record.receipt_sha256
                     w_scope = WarrantScope(target_snapshot=scope.target_snapshot) if warrants_enabled else None
 
+                    cited_ids = {str(item["entity_id"]) for item in outcome.result.get("proposed_relations", ())
+                                 if str(item["kind"]) == RelationKind.SUPPORTS.value}
                     for rel_item in outcome.result.get("proposed_relations", ()):
                         r_kind = RelationKind(str(rel_item["kind"]))
                         r_pred = Predicate(str(rel_item["predicate"]))
@@ -3304,6 +3334,8 @@ def preverify_independent_club_propositions(
                                         claim,
                                         r_kind,
                                         blind_raw_core=blind_raw_core,
+                                        name_bound_check=bool(slots),
+                                        cited=cited_ids,
                                     )
                                 )
 
