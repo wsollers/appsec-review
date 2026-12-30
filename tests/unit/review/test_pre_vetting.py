@@ -451,11 +451,80 @@ def test_a_count_that_cant_be_kept_stops_no_run_without_a_limit(tmp_path, settin
     assert failed["file"] == unusable_count.as_posix() and failed["error"]
 
 
-def test_a_count_that_cant_be_kept_stops_a_run_with_a_limit(tmp_path, settings, unusable_count) -> None:
+def test_a_count_that_cant_be_kept_stops_a_run_with_a_limit(request, tmp_path, settings, unusable_count) -> None:
     model = _Model()
-    with pytest.raises(ScoringLimitError, match="delete it. Then restart") as stopped:
+    damaged = "damaged" in request.node.name
+    with pytest.raises(ScoringLimitError, match="No limit can be kept in this run any more" if damaged else
+                       "Check that it can be written to and that no other process holds it. Then restart") as stopped:
         _score(_context(tmp_path, settings, model), _limited(settings, 100), (1, 2))
     assert str(unusable_count) in str(stopped.value) and is_fail_closed_exception(stopped.value) and not model.requests
+    assert (tmp_path / scoring_total.MARK).exists() == damaged     # deleting a damaged file brings no question back
+
+
+def _new_process(monkeypatch) -> None:
+    monkeypatch.setattr(scoring_total, "_UNUSABLE", set())
+
+
+def _counted(run_root: Path, limit: Any, *claims: str, log: Any = None) -> int | None:
+    return scoring_total.ScoringTotal(run_root, limit, log).add("hunt", dict.fromkeys(claims, False), asks=True)
+
+
+def test_a_count_that_failed_once_stays_unknown_for_the_rest_of_the_run(tmp_path, monkeypatch, unusable_count) -> None:
+    monkeypatch.setattr(scoring_total, "_UNUSABLE", set())
+    failures: list[dict[str, Any]] = []
+
+    def log(_event: str, **details: Any) -> None:
+        failures.append(details)
+
+    assert _counted(tmp_path, "all", *map(str, range(20)), log=log) is None
+
+    # What was wrong with the file is over, and another process counts.
+    unusable_count.unlink()
+    _new_process(monkeypatch)
+    assert _counted(tmp_path, "all", "21", log=log) is None
+    assert len(failures) == 2 and scoring_total.MARK in failures[1]["error"]
+    _new_process(monkeypatch)
+    with pytest.raises(ScoringLimitError, match="count of this run's questions is incomplete.*allows only 5.*to go on"):
+        _counted(tmp_path, 5, "22")
+
+
+@pytest.mark.parametrize("replaced", [False, True])
+def test_a_count_whose_file_was_deleted_or_replaced_is_incomplete(tmp_path, monkeypatch, replaced) -> None:
+    assert _counted(tmp_path, "all", "a", "b") == 2
+    (tmp_path / scoring_total.FILE).unlink()
+    if replaced:
+        _counted(tmp_path / "other-run", "all", "c")
+        (tmp_path / "other-run" / scoring_total.FILE).rename(tmp_path / scoring_total.FILE)
+
+    with pytest.raises(ScoringLimitError, match="deleted or replaced"):
+        _counted(tmp_path, 5, "d")
+    assert _counted(tmp_path, "all", "d") is None
+    _new_process(monkeypatch)
+    assert _counted(tmp_path, "all", "e") is None
+
+
+def test_a_mark_that_cant_be_written_leaves_the_count_unknown_in_this_process(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(scoring_total, "_UNUSABLE", set())
+    _counted(tmp_path, "all", "a")
+    (tmp_path / scoring_total.FILE).write_bytes(b"not a database" * 100)
+
+    def full(*_args: Any, **_options: Any) -> None:
+        raise OSError("no space left")
+
+    monkeypatch.setattr(scoring_total, "atomic_json", full)
+    failures: list[dict[str, Any]] = []
+    for name in ("b", "c"):
+        assert _counted(tmp_path, "all", name, log=lambda _event, **details: failures.append(details)) is None
+    failed, = failures
+    assert "a later one may count too few" in failed["effect"].lower() and "no space left" in failed["effect"]
+
+
+def test_a_count_from_before_the_file_had_a_name_goes_on(tmp_path) -> None:
+    _counted(tmp_path, "all", "a", "b")
+    (tmp_path / scoring_total.WITNESS).unlink()
+    with closing(sqlite3.connect(tmp_path / scoring_total.FILE)) as rows, rows:
+        rows.execute("DROP TABLE made")
+    assert (_counted(tmp_path, "all", "c"), _counted(tmp_path, 9, "d")) == (3, 4)
 
 
 def test_the_limit_counts_the_second_opinions_that_narrow_severities_can_need(tmp_path, settings) -> None:

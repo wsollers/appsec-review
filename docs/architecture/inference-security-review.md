@@ -479,7 +479,7 @@ rating, unless every model refused all of them: then the review goes on with a n
 rated, the higher rating counts for the id, and the run log names it (`PRE_VETTING_DUPLICATE_ISSUE`). A job also stops, with
 `ScoringLimitError`, before the run asks more scoring questions than `first_check.max_questions`
 ([what counts](../operations/lead-severity-triage.md#a-limit-on-the-questions-of-a-run)). The default is no limit.
-Without a limit, a job goes on when the file with the count can't be used, and the number is unknown.
+Without a limit, a job goes on when the file with the count can't be used, and the number is unknown for the rest of the run.
 
 The run log has `PRE_VETTING_ESTIMATED` before the first call of a scope (issues, questions, calls, and as
 `run_questions_at_most` the scoring questions of the whole run so far) and

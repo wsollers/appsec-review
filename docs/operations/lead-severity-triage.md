@@ -354,10 +354,16 @@ The questions are counted in `runs/<run-id>/data/scoring/questions.sqlite`. If t
 damaged, read-only or held by another process for more than a minute, it depends on the setting:
 
 - **With `"all"`** the job goes on. The run log has one `SCORING_QUESTION_COUNT_FAILED` with the file and the error, and
-  `run_questions_at_most` is `null` for the rest of that process. Later numbers of the run can then be too low.
-- **With a number** the job stops with `ScoringLimitError`, because nothing else can keep the limit. The message names the file.
-  Make it writable, or delete it if it is damaged, and restart. Stored answers aren't asked for again. A new file counts only
-  what the restarted jobs ask, and not the questions of jobs that are already finished.
+  `run_questions_at_most` is `null` for the rest of the run, also when the file works again later: the questions that were
+  asked meanwhile are missing in it. `data/scoring/incomplete.json` keeps this for later processes. If that can't be written
+  either, the log says so. Then only this process knows, and later numbers of the run can be too low.
+- **With a number** the job stops with `ScoringLimitError`, because nothing else can keep the limit. The message names the
+  file. If it is read-only or held by another process, repair that and restart. If questions are missing in it, because it is
+  damaged or was `"all"` before and couldn't be used, no limit can be kept in this run any more. Go on with `"all"`, or start a
+  new run with the limit. Stored answers aren't asked for again in either case.
+
+Don't delete the file. A deleted or replaced one counts as incomplete: its name is also in `questions.id` next to it. Only
+if the whole folder `data/scoring` is deleted, the run can't notice it and counts from zero.
 
 ### What the job records
 
