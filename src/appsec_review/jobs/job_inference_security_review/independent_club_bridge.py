@@ -4028,9 +4028,8 @@ def preverify_independent_club_propositions(
             if env.source is None:
                 nothing_new = new_granted_entities == old_granted
             else:
-                # A verifier can read all of the source. A further file or function that nobody named is no news to it.
-                nothing_new = not (env.source.new or any(
-                    eid in fulfilled_eids and not _names_a_place(eid) for eid in clean_new_ids))
+                # A further file, function or syntax node is no news to a verifier that can read all of the source.
+                nothing_new = not (env.source.new or any(not _names_a_place(eid) for eid in clean_new_ids))
             if nothing_new:
                 handle.record_transition(
                     "reanalysis_short_circuited_unchanged_scope",
