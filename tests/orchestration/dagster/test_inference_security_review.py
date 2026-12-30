@@ -440,7 +440,7 @@ def test_forcing_a_whole_lane_to_fail_publishes_a_degraded_incomplete_handoff(
 ) -> None:
     fixture, _config = _prepare(
         tmp_path / "review", tmp_path / "logs", monkeypatch, teams=4, template=_base_index_template,
-        config_overrides={"budget_team_packages": 10}, config_extra=FAST_REVIEW_SENTINEL, fail_roles=["hypothesis_hunter"],
+        config_overrides={"budget_team_packages": 10}, config_extra=FAST_REVIEW_SENTINEL, unusable_roles=["hypothesis_hunter"],
     )
     _in_process(fixture)
     handoff = _handoff(_attempt(fixture))
@@ -448,10 +448,21 @@ def test_forcing_a_whole_lane_to_fail_publishes_a_degraded_incomplete_handoff(
     lanes = {item["lane"]: item for item in handoff["accounting"]["lanes"]}
     assert handoff["status"] == "DEGRADED" and handoff["accounting"]["review_incomplete"] is True
     assert lanes["hunt"]["outcome"] == "FAILED" and lanes["hunt"]["review_incomplete"] is True
-    assert lanes["hunt"]["cells_by_status"]["failed"] == lanes["hunt"]["packages_expected"] >= 2
+    assert lanes["hunt"]["cells_by_status"]["invalid"] == lanes["hunt"]["packages_expected"] >= 2
     assert lanes["hunt"]["claims_total"] == 0
     assert lanes["lead"]["outcome"] == "DEGRADED" and handoff["accounting"]["claims_by_state"]["confirmed"] == 1
-    assert handoff["accounting"]["gaps_by_class"]["worker_gap"] >= 3
+    assert handoff["accounting"]["gaps_by_class"]["schema_error"] >= 2
+
+
+def test_a_provider_that_answers_no_hunter_stops_the_review(
+    tmp_path: Path, monkeypatch, _base_index_template, _schema_registry
+) -> None:
+    fixture, _config = _prepare(
+        tmp_path / "review", tmp_path / "logs", monkeypatch, teams=4, template=_base_index_template,
+        config_overrides={"budget_team_packages": 10}, config_extra=FAST_REVIEW_SENTINEL, fail_roles=["hypothesis_hunter"],
+    )
+    _in_process(fixture, success=False)
+    assert resolve_current_attempt(fixture.run_root, JOB, "default") is None
 
 
 def test_slice1_acceptance_handoff_contracts(

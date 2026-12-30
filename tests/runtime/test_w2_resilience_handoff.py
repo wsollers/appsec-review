@@ -716,7 +716,10 @@ def test_spool_requeues_orphans_and_writes_lane_completed_on_failure(
     monkeypatch.setattr(teams_mod, "_run_packages_streaming", lambda *_a, **_kw: (_ for _ in ()).throw(RuntimeError("boom")))
     ctx = SimpleNamespace(
         settings=settings,
+        run_root=tmp_path,
         attempt_root=att_root,
+        attempt_id="attempt_0001",
+        _outage_gates={},
         semaphore=None,
         cross_lane_seeds=None,
     )

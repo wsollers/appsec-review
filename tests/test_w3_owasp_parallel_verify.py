@@ -782,6 +782,8 @@ def test_w3_owasp_multiprocess_verification_spool_steals_straggler_batches_and_p
         monkeypatch, run_root, batch_count=6, orchestration={"system": "dagster"}
     )
     monkeypatch.setattr(owasp_job, "_resolver", lambda _u, _r=boundary.resolver: _r)
+    # The scripted model leaves no receipts that would show that the provider answers other questions.
+    monkeypatch.setattr(owasp_job, "answers_of_job", lambda *_args: lambda *_since: True)
 
     call_lock = threading.Lock()
     reviewer_calls: list[str] = []
@@ -809,7 +811,8 @@ def test_w3_owasp_multiprocess_verification_spool_steals_straggler_batches_and_p
             ver_uid = f"verification.{cell}"
             outputs[ver_uid] = handlers[ver_uid](_make_unit(ctx, ver_uid, outputs))
 
-        assert sorted(reviewer_calls) == [b["batch_id"] for b in batches]
+        # Only the batch that got no answer is asked once more.
+        assert sorted(reviewer_calls) == sorted([*(b["batch_id"] for b in batches), "batch-02"])
 
         synthetic_cell_gap = "cell_04 degraded retry fault synthetic gap"
         outputs["verification.cell_04"] = {
