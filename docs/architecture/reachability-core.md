@@ -694,7 +694,7 @@ Every field is required, and no other field is allowed.
 | `call_targets` | the functions that calls through a pointer or virtual calls at this caller, `path` and `line` may run: `targets`, or `target_set` with the name of a set |
 | `no_other_callers` | `references`: every function in the binary that calls this function or takes its address. `without_key`: how many references belong to no function with a key, such as one in a table or a vtable. `image_gaps`: how many parts of the binary couldn't be read. `inlined_at`: the functions that hold a copy of its code, `null` if that isn't known |
 | `not_in_binary` | the binary has no code of its own for this function. The functions in `inlined_at` hold a copy of it, so they become possible callers. The row closes and lifts nothing. |
-| `open_call` | the caller has this many calls (`calls`, at least 1) through a pointer that the export doesn't have as open calls. They have no place, so nothing closes them |
+| `open_call` | the caller has, or may have, this many calls (`calls`, at least 1) whose target isn't known and that the export doesn't have as open calls. They have no place, so nothing closes them |
 | `end`, the last line | how many rows are between the header and this one, so that a file that was cut off is noticed |
 
 `complete: true` says that the list has every function that *any* call through a pointer on that line of that caller can run,

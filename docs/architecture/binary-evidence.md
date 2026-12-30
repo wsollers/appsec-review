@@ -66,8 +66,11 @@ one. If not, it's an incomplete candidate, and nothing is said about callers or 
 | other call through a pointer | candidates: functions with the signature of the call whose address is used, not complete |
 | direct call whose caller has a match, but whose line is unknown, not the caller's, or one of several | `call_targets` without path and line, not complete |
 | direct call whose caller has no certain match | `call_targets` with a made-up caller, see below, not complete |
+| direct call whose target has no certain match, but may be functions of the store | a candidate for each of them, not complete, see below |
+| direct call without an address, or to an address that nothing names | `open_call` for its caller |
 | call through a pointer that the export doesn't have as an open call at its place, with or without known targets | `open_call`, one row per caller with the number of calls, beside the row with the targets |
-| import, call to a function without a match | no row, only counted |
+| import | as a direct call to a function with that linkage name. By number only: no row, only counted |
+| call to a function that can't be any of the store | no row, only counted |
 
 Calls in inlined code belong to the inlined function, not to the one around it. If the inlined function has no certain match, they
 belong to the function around it, because this copy runs only as a part of that one. Lists that several calls share are written
@@ -83,12 +86,28 @@ The source analysis can miss a call through a pointer. Its caller then looks lik
 store doesn't have as an open call leaves an `open_call` row for its caller:
 
 - also if its line is unknown or isn't in the caller, and if the store has a call at that place that it did resolve
-- if the caller has no certain match, for each function that it may be: the instances of a template, the lambdas of a line, all with
-  its linkage name
+- if the caller has no certain match, for each function that it [may be](#functions-that-it-may-be)
 - for a call in inlined code, for the inlined function, and also for the function around it if the inlined one has no certain match
 
-The row has no place, so nothing closes it. A call whose caller can't be any function of the store is only counted, as
-`open_calls_without_caller`. The store then has no function that a pair could start from or pass through.
+The row has no place, so nothing closes it. A direct call without a known target is treated the same way, and so is a call to a function
+that only checks a pointer and then calls it. A call whose caller can't be any function of the store is only counted, as
+`open_calls_without_caller`. That is normal for library code. If the caller is in the store after all, under a name and a place that
+both differ, nothing marks it.
+
+## Functions that it may be
+
+A function of the binary without a certain match can still be in the store: two store functions fit it, its line is missing or wrong, its
+file has another path, or a macro made its name. Leaving out a call to it, or a call that it makes, could rule out a path that exists. So these
+functions of the store count as possible:
+
+1. all with its linkage name
+2. those with its name at its place. If there are some, only they count
+3. otherwise all that contain its line, whatever their name, and all with the same last name, wherever they are. If the binary has only a
+   linkage name, every name that is spelled out in it counts
+
+A direct call gets a candidate for each function that its target may be, with a basis that ends in `the called function may be any of
+these, or none`. The list can hold functions of the same name that have nothing to do with the call. That only makes an answer less certain.
+What can't be any function of the store is only counted, and doesn't make other answers `unknown`: nearly all of those are libraries.
 
 ## Callers without a match
 
@@ -107,7 +126,8 @@ the evidence file for the target's key.
 
 - `basis` says why there is no match. The summary counts the calls by the same reasons, as `unnamed_caller_*`.
 - A caller that the store may or may not have gets this row too: joined code, and as a candidate a template instance or lambda.
-- There is one row for each call. The format has no field for a count, and the loader counts the rows.
+- There is one row for each call. The format has no field for a count, and the loader counts the rows. If the target isn't certain
+  either, there is one row for each list of possible targets and each reason.
 - The rows are written while the calls are read, so they aren't kept in memory.
 - A linker stub is no caller. The calls that go through it have rows of their own.
 
@@ -141,10 +161,9 @@ but only under assumptions, for example that no other binary changes the memory.
 - one target of a pointer call never means that it's the only one, and a missing target proves nothing
 - a function with a pointer call of which the export knows nothing gets an open call, so no pair is ruled out through it
 - a target whose direct caller has no match gets the gap `caller_not_named_in_binary`
-- **some callers stay hidden.** A direct call to a function that has no match itself is only counted (`target_*`). If that
-  function is in the export after all, for example because two store functions fit it, nothing marks it. The same is true for
-  imports, which can lead to another binary of the build, and for a function that only runs as an inlined copy in code that the
-  export doesn't have.
+- **some calls stay hidden.** A function whose name and place both differ from those in the export can't be found there, so calls to it
+  and from it are only counted. The same is true for an import by number, for library code outside the export that calls back through a
+  pointer, and for a function that only runs as an inlined copy in code that the export doesn't have.
 
 The converter can write the other rows already; an index that proves more only needs a change in `peelf_index.py`. A function without a
 caller in the index is no proof that nothing calls it.
@@ -230,10 +249,10 @@ Unmatched functions are normal: most belong to libraries that the store doesn't 
 | `direct`, `indirect`, `import` | all calls of that kind |
 | `direct_without_place` | rows with a matched caller and no line |
 | `unnamed_caller_*` | direct calls whose caller has no certain match, by reason |
-| `target_*` | direct calls to code that has no match, by reason. `target_partly_in_store`: joined code, of which some functions have one |
-| `direct_without_target` | direct calls for which the index has no address |
+| `target_*` | direct calls and imports to code that has no certain match, by reason. `target_partly_in_store`: joined code, of which some functions have one. They have a row if the target may be in the store |
+| `direct_without_target` | direct calls for which the index has no address. Each is an open call of its caller |
 | `left_out_*` | pointer calls whose targets got no row, by reason. The call itself may still be in an `open_call` row |
-| `open_calls_without_caller` | pointer calls without any row, because no function of the store can be the caller. Only there if there are some |
+| `open_calls_without_caller` | pointer calls, and direct calls without a target, without any row, because no function of the store can be the caller. Only there if there are some |
 | `rows_*` | rows by certainty and completeness |
 
 `unnamed_callers` helps to judge how many functions are open only because of such calls:

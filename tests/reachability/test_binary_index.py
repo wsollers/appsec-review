@@ -8,7 +8,7 @@ import pytest
 
 from appsec_review.reachability import Program, query, query_pairs
 from appsec_review.reachability.__main__ import main
-from appsec_review.reachability.binary_index import LAMBDAS, ONLY_HERE, SHARED, WEAK, write_evidence
+from appsec_review.reachability.binary_index import LAMBDAS, ONLY_HERE, SHARED, UNSURE, WEAK, _short_names, write_evidence
 from appsec_review.reachability.export import load_export
 from appsec_review.reachability.peelf_index import (
     ADDRESS, DIRECT, FOLLOWED, NO_TARGET, SIGNATURE, SINGLE, STORED, UNKNOWN_KIND, VIRTUAL, VIRTUAL_LACKING, WRITER, Absent, Callers,
@@ -190,12 +190,14 @@ def test_a_partly_known_name_gives_only_candidates(tmp_path):
     assert case.counts["functions_of_binary"]["matched_by_part_of_the_name"] == 1
 
 
-def test_an_ambiguous_function_is_no_target_and_a_caller_without_a_name(tmp_path):
+def test_an_ambiguous_function_may_be_any_of_them_and_is_a_caller_without_a_name(tmp_path):
     case = Case(tmp_path, [("run", 1), ("step", 2, {"label": "a"}), ("step", 2, {"label": "b"})])
-    assert case.convert(Fake({1: [[RUN]], 2: [[STEP]]}, [(RUN, 1, 2), (STEP, 2, 1)])) == []
+    assert case.convert(Fake({1: [[RUN]], 2: [[STEP]]}, [(RUN, 1, 2), (STEP, 2, 1)])) == [
+        ("run", 1, ["a", "b"], "candidate", False, DIRECT + UNSURE)]
     assert case.counts["functions_of_binary"]["ambiguous"] == 1
     assert [targets for _, targets, *_ in case.unnamed] == [["run"]]
-    assert case.counts["calls"] == {"direct": 2, "target_ambiguous": 1, "unnamed_caller_ambiguous": 1, "rows_proven_incomplete": 1}
+    assert case.counts["calls"] == {"direct": 2, "target_ambiguous": 1, "unnamed_caller_ambiguous": 1, "rows_proven_incomplete": 1,
+                                    "rows_candidate_incomplete": 1}
 
 
 @pytest.mark.parametrize(("names", "expected"), [
@@ -220,12 +222,6 @@ def test_the_summary_names_what_the_export_does_not_have(tmp_path):
     assert without["missing_in_export"] == {"linkage_name": 3, "column": 3, "full_name": 3}
 
 
-def test_two_functions_of_the_binary_are_not_one_of_the_store(tmp_path):
-    case = Case(tmp_path, [("run", 1), ("Box<T>::step", 2)])
-    index = Fake({1: [[RUN]], 2: [[at("Box<int>::step", 2)]], 3: [[at("Box<short>::step", 2)]]}, [(RUN, 1, 2)])
-    assert case.convert(index) == []
-
-
 def test_the_linkage_name_decides_before_the_place(tmp_path):
     functions = [("run", 1), ("step", 2, {"label": "int", "linkage_name": "?step@@YAXH@Z"}),
                  ("step", 2, {"label": "char", "linkage_name": "?step@@YAXD@Z"})]
@@ -234,16 +230,35 @@ def test_the_linkage_name_decides_before_the_place(tmp_path):
     assert case.convert(index) == [("run", 1, ["char"], "proven", True, DIRECT)]
 
 
-@pytest.mark.parametrize(("symbol", "reason"), [
-    (Symbol("step"), "without_source_line"), (Symbol("step", "D:\\Work\\Src\\b.cpp", 2), "file_not_in_store"),
-    (at("other", 2), "no_function_there"), (at("step", 5), "no_function_there"), (at("Shop::step", 3), "other_name_there"),
-    (at("step", 2, "?step@@YAXH@Z"), "names_disagree"),
-], ids=("line", "file", "name", "place", "scope", "linkage"))
-def test_functions_without_a_match_are_counted_by_reason(tmp_path, symbol, reason):
+SAME_NAME, HERE = ["step", "Cart::step"], ["step"]
+
+
+@pytest.mark.parametrize(("symbol", "reason", "targets"), [
+    (Symbol("step"), "without_source_line", SAME_NAME), (Symbol("step", "D:\\Work\\Src\\b.cpp", 2), "file_not_in_store", SAME_NAME),
+    (at("other", 2), "no_function_there", HERE), (at("step", 5), "no_function_there", SAME_NAME),
+    (at("Shop::step", 3), "other_name_there", ["Cart::step"]), (at("step", 2, "?step@@YAXH@Z"), "names_disagree", HERE),
+    (at("other", 5), "no_function_there", []), (Symbol("steps"), "without_source_line", []),
+], ids=("line", "file", "name", "place", "scope", "linkage", "neither", "other-name"))
+def test_functions_without_a_match_are_counted_by_reason(tmp_path, symbol, reason, targets):
+    """What the store may have of it is a possible target."""
     case = Case(tmp_path, [("run", 1), ("step", 2, {"linkage_name": "?step@@YAXD@Z"}), ("Cart::step", 3)])
-    assert case.convert(Fake({1: [[RUN]], 2: [[symbol]]}, [(RUN, 1, 2)])) == []
+    rows = [("run", 1, targets, "candidate", False, DIRECT + UNSURE)] if targets else []
+    assert case.convert(Fake({1: [[RUN]], 2: [[symbol]]}, [(RUN, 1, 2)])) == rows
     assert case.counts["functions_of_binary"]["unmatched"] == {reason: 1}
-    assert case.counts["calls"] == {"direct": 1, f"target_{reason}": 1}
+    assert case.counts["calls"] == {"direct": 1, f"target_{reason}": 1, **({"rows_candidate_incomplete": 1} if rows else {})}
+
+
+@pytest.mark.parametrize(("linkage", "expected"), [
+    ("?step@Cart@shop@@QEAAXH@Z", {"step"}), ("??$get@H@@YAXXZ", {"get"}), ("??0Cart@@QEAA@XZ", {"Cart"}),
+    ("??0?$Box@H@@QEAA@XZ", {"Box"}), ("??1Cart@shop@@QEAA@XZ", {"~Cart"}), ("??_GCart@@UEAAPEAXI@Z", {"~Cart"}),
+    ("??2@YAPEAX_K@Z", {"operator"}), ("??H@YA?AUv@@U0@0@Z", {"operator+"}), ("??$?HD@@YAXXZ", {"operator+"}),
+    ("_ZN4shop4stepEi", {"step"}), ("_ZN3BoxIiE4stepEv", {"step"}), ("_ZN4CartC2Ev", {"Cart"}), ("_ZN4CartD1Ev", {"~Cart"}),
+    ("_ZN4CartplERKS_", {"operator+"}), ("_Znwm", {"operator"}), ("_ZNK4CartclEv", {"operator("}), ("_ZN4CartaSERKS_", {"operator="}),
+    ("step", {"step"}), ("_step", {"step", "_step"}), ("_step@16", {"step"}), ("@step@8", {"step"}), ("step@@V_1.2", {"step"}),
+])
+def test_the_name_of_a_function_is_found_in_its_linkage_name(linkage, expected):
+    """There can be others too, since only the names of the store count."""
+    assert expected <= _short_names(linkage)
 
 
 # -- direct calls without a caller or a place in the store --------------------------------------------------
@@ -254,6 +269,65 @@ OPEN, NOT_REACHED = ["unknown"] * 2, ["not_reachable"] * 2
 def with_leaf(folder, *more, **step):
     """Nothing calls ``step``, and it calls ``leaf``."""
     return Case(folder, [("run", 1), ("step", 2, step), ("leaf", 3), ("idle", 4), *more], direct=[("step", "leaf")])
+
+
+def like(name, line):
+    """What the binary can have of a function on this line of the source that isn't surely that one."""
+    linkage = f"?{name}@@YAXXZ"
+    return {
+        "no-line": [[Symbol(name)]], "line-elsewhere": [[at(name, 60)]], "unknown-file": [[Symbol(name, "D:\\Work\\Src\\b.cpp", line)]],
+        "name-of-a-macro": [[at("made_by_macro", line)]], "instance": [[Symbol(f"{name}<int>")]],
+        "linkage-name-for-a-name": [[Symbol(linkage)]]}
+
+
+LIKE = sorted(like("", 0))
+
+
+@pytest.mark.parametrize("kind", [*LIKE, "only-linkage-name", "of-another-joined-function"])
+def test_a_call_to_what_may_be_a_function_of_the_store_can_reach_it(tmp_path, kind):
+    """The source analysis doesn't have this call, so without a row nothing would call ``step``."""
+    case = with_leaf(tmp_path)
+    code = {**like("step", 2), "only-linkage-name": [[], "?step@@YAXXZ"], "of-another-joined-function": [[at("foreign", 9)], "?step@@YAXXZ"]}[kind]
+    index = Fake({1: [[RUN]], 2: code, 3: [[LEAF]], 4: [[IDLE]]}, [(RUN, 1, 2)])
+    assert case.convert(index) == [("run", 1, ["step"], "candidate", False, DIRECT + UNSURE)]
+    assert case.open == {} and case.pair("run", "step") == case.pair("run", "leaf") == "unknown"
+    assert case.states("step", "leaf", "idle") == [*OPEN, "not_reachable"]
+
+
+@pytest.mark.parametrize(("name", "instances"), [
+    ("Box<T>::step", ("Box<int>::step", "Box<short>::step")), ("step", ("step<int>", "step<short>"))], ids=("class", "function"))
+def test_an_instance_of_a_template_can_be_the_one_of_the_store(tmp_path, name, instances):
+    case = with_leaf(tmp_path, name=name)
+    index = Fake({1: [[RUN]], **{address: [[at(name, 2)]] for address, name in enumerate(instances, 2)}}, [(RUN, 1, 2)])
+    assert case.convert(index) == [("run", 1, ["step"], "candidate", False, DIRECT + UNSURE)]
+    assert case.counts["functions_of_binary"]["matched"] == 1
+    assert case.pair("run", "step") == case.pair("run", "leaf") == "unknown" and case.states("step", "leaf") == OPEN
+
+
+def test_each_target_that_is_not_certain_has_its_own_list(tmp_path):
+    """Else the certain targets would share their fate, and the lists would grow with each other."""
+    case = with_leaf(tmp_path)
+    index = Fake({1: [[RUN]], 2: [[Symbol("step")]], 3: [[LEAF]], 4: [[Symbol("idle")]]}, [(RUN, 1, target) for target in (2, 3, 4)])
+    assert case.convert(index) == [("run", 1, ["leaf"], "proven", False, DIRECT), *(
+        ("run", 1, [name], "candidate", False, DIRECT + UNSURE) for name in ("step", "idle"))]
+
+
+def test_a_target_that_is_not_certain_stays_open_for_other_callers_too(tmp_path):
+    """Neither side of the call is certain. A row for each reason is enough, however many calls there are."""
+    case = with_leaf(tmp_path)
+    index = Fake({1: [[RUN]], 2: [[Symbol("step")]], 5: [[HIDDEN]]})
+    index._sites = [call((index.symbols.index(HIDDEN),))] * 3 + [call((index.symbols.index(RUN),))] * 2
+    assert case.convert(index) == [("run", 0, ["step"], "candidate", False, DIRECT + UNSURE)]
+    assert [(targets, certainty) for _, targets, certainty, *_ in case.unnamed] == [(["step"], "candidate")]
+    assert case.states("step", "leaf") == OPEN and case.counts["unnamed_callers"]["functions"] == 1
+
+
+def test_a_pointer_that_may_have_a_function_of_the_store_can_reach_it(tmp_path):
+    case = with_leaf(tmp_path)
+    index = through_pointer(RUN, 1, (2,))
+    index.code[2] = Code((), ("?step@@YAXXZ",))
+    case.convert(index)
+    assert case.open == {"run": 1} and case.pair("run", "leaf") == "unknown"
 
 
 def call(owners, target=2, lines=((BUILT, 50),), around=None):
@@ -390,12 +464,17 @@ def test_the_summary_tells_what_kinds_of_callers_a_target_has(tmp_path):
         "compiler_generated": 0, "without_owner": 1, "library": 1, "other": 0, "several": 1}}
 
 
-def test_a_direct_call_to_code_without_a_function_is_counted(tmp_path):
+def test_a_direct_call_to_code_without_a_name_can_reach_anything(tmp_path):
+    """A function that only the store lacks has a name, and is one of a library. The call is counted then."""
     case = with_leaf(tmp_path)
-    index = Fake({1: [[RUN]], 6: [[], "?other@@YAXXZ"]}, [(RUN, 1, 6), (RUN, 1, 7)])
-    index._sites += (Site("direct", (), ()),)
-    assert case.convert(index) == case.unnamed == []
-    assert case.counts["calls"] == {"direct": 3, "direct_without_target": 1, "target_with_linkage_name_only": 1, "target_without_function": 1}
+    index = Fake({1: [[RUN]], 6: [[], "?other@@YAXXZ"]}, [(RUN, 1, 6)])
+    assert case.convert(index) == case.unnamed == [] and case.open == {} and case.pair("run", "step") == "not_reachable"
+    index = Fake({1: [[RUN]], 6: [[], "?other@@YAXXZ"], 8: [[at("", 0)]]}, [(RUN, 1, target) for target in (6, 7, 8)], sha256=TWO)
+    index._sites += [Site("direct", (), owners) for owners in ((), (0,))]
+    assert index.symbols[0].name == "" and case.convert(index) == case.unnamed == []
+    assert case.open == {"run": 2} and case.pair("run", "step") == "unknown"
+    assert case.counts["calls"] == {"direct": 5, "direct_without_target": 2, "open_calls_without_caller": 2, "target_with_linkage_name_only": 1,
+                                    "target_without_function": 1, "target_without_source_line": 1}
 
 
 # -- pointer calls that the source analysis doesn't have ----------------------------------------------------
@@ -498,6 +577,27 @@ def test_a_pointer_call_is_open_for_the_function_with_the_linkage_name_of_the_ca
     index = Fake({1: [[RUN]], 2: [[caller]]})
     index._sites = [Site("indirect", ((BUILT, 50),), (index.symbols.index(caller),), (Result(frozenset(), NO_TARGET),))]
     assert case.convert(index) == [] and case.open == {"step": 1} and case.pair("step", "run") == "unknown"
+
+
+@pytest.mark.parametrize("target", [None, 9], ids=("pointer", "code-without-a-name"))
+@pytest.mark.parametrize("kind", LIKE)
+def test_a_call_is_open_for_what_may_be_its_caller(tmp_path, kind, target):
+    """The caller isn't surely one of the store, but a pair can start from each function that it may be."""
+    case = with_leaf(tmp_path)
+    index = Fake({1: [[RUN]], 2: [[STEP]], 4: like("idle", 4)[kind]})
+    owners = index.code[4].symbols
+    index._sites = [call(owners, target) if target else Site("indirect", ((BUILT, 60),), owners, (Result(frozenset(), NO_TARGET),))]
+    case.convert(index)
+    assert case.open == {"idle": 1} and [case.pair(caller, "step") for caller in ("idle", "leaf")] == ["unknown", "not_reachable"]
+
+
+def test_a_function_in_another_one_does_not_hide_that_as_the_caller(tmp_path):
+    case = with_leaf(tmp_path, ("outer", 10, {"end_line": 20}), ("inner", 12, {"end_line": 13}), ("later", 21))
+    caller = at("made_by_macro", 18)
+    index = Fake({1: [[RUN]], 2: [[STEP]], 4: [[caller]]})
+    index._sites = [Site("indirect", ((BUILT, 18),), (index.symbols.index(caller),), (Result(frozenset(), NO_TARGET),))]
+    case.convert(index)
+    assert case.open == {"outer": 1} and [case.pair(name, "step") for name in ("outer", "inner")] == ["unknown", "not_reachable"]
 
 
 def test_a_pointer_call_without_a_caller_is_only_counted(tmp_path):
@@ -681,10 +781,11 @@ def test_a_call_closes_and_a_gap_lifts_only_with_every_binary(tmp_path):
 # -- the reader of the tool's export ------------------------------------------------------------------------
 TABLES = {
     "address_use": "image_id,site,target,kind", "call_inline": "image_id,site,instance_id", "call_line": "image_id,site,line_id",
-    "call_signature": "image_id,site,evidence_id", "call_site": "image_id,site,kind,target,resolution,target_proof,target_reason",
+    "call_signature": "image_id,site,evidence_id", "call_site": "image_id,site,kind,target,resolution,target_proof,target_reason,import_id",
     "candidate_record": "image_id,site,target,kind",
     "debug_signature": "evidence_id,kind,instance_id,class_name,member,return_type,parameters,variadic,class_type_id,receiver_adjustment",
     "definition": "id,source_id,line,col", "external_candidate": "image_id,site,import_id", "gap": "id,family,code", "image": "id,sha256",
+    "import_slot": "evidence_id,name",
     "instance": "id,definition_id,body_id,start,kind", "line_span": "id,source_id,line", "name": "definition_id,kind,spelling",
     "source": "id,path", "thunk": "start,target,kind", "transfer": "image_id,site,kind", "transfer_body": "image_id,site,role,body_id",
     "virtual_import": "set_id,pure_virtual", "virtual_option": "set_id,target_image_id,target,receiver_offset",
@@ -726,7 +827,7 @@ class Export:
     def call(self, site, caller, line, target=None, inside=None, signature=None, pointer=None, proof=None, reason=None, transfer=None):
         where = "image-1", Address(site)
         pointer = target is None if pointer is None else pointer
-        self.add("call_site", *where, "indirect" if pointer else "direct", target and Address(target), "", proof, reason)
+        self.add("call_site", *where, "indirect" if pointer else "direct", target and Address(target), "", proof, reason, None)
         self.add("transfer", *where, transfer or ("indirect_call" if pointer else "direct_call"))
         self.add("transfer_body", *where, "caller", f"body:{caller}")
         self.add("line_span", f"line:{site}", "file", line)
@@ -1038,6 +1139,28 @@ def test_gaps_of_the_index_are_carried_over(tmp_path):
     assert gaps["open_calls"] == {"global_writes_incomplete": 1, "unknown": 2}
 
 
+@pytest.mark.parametrize(("name", "targets"), [("?step@@YAXXZ", ["step"]), ("other", []), ("", [])], ids=("store", "library", "number"))
+def test_an_imported_function_can_be_one_of_the_store(tmp_path, export, name, targets):
+    """The build can have several binaries, and the source analysis may not know who calls whom between them."""
+    case = with_leaf(tmp_path)
+    export.function(0x10, "run", 1)
+    export.add("import_slot", "slot", name)
+    export.call(0x11, "run", 1)
+    export.db.execute("UPDATE call_site SET kind='import', import_id='slot'")
+    with PeelfIndex(export.folder) as index:
+        assert [targets for _, _, targets, *_ in case.convert(index)] == [targets] * bool(targets)
+    assert case.open == {} and case.pair("run", "leaf") == ("unknown" if targets else "not_reachable")
+
+
+def test_a_direct_call_to_a_guard_function_can_reach_anything(export):
+    """It gets the real target in a register, and the source doesn't show such a call."""
+    export.function(0x10, "run", 1)
+    export.function(0x20, "_guard_dispatch_icall_nop", 7)
+    export.call(0x11, "run", 1, target=0x20)
+    with PeelfIndex(export.folder) as index:
+        assert [(site.kind, site.results) for site in index.sites()] == [("indirect", (Result(frozenset(), NO_TARGET),))]
+
+
 def test_a_guard_function_is_no_target(export):
     export.function(0x10, "run", 1)
     export.function(0x20, "_guard_dispatch_icall_nop", 7)
@@ -1100,7 +1223,7 @@ def test_a_call_twice_or_of_an_unknown_kind_is_refused(export):
     export.call(0x11, "run", 1, transfer="new_call")
     refuse(export, "is a new_call")
     export.db.execute("UPDATE transfer SET kind='indirect_call'")
-    export.add("call_site", "image-1", Address(0x11), "indirect", None, "", None, None)
+    export.add("call_site", "image-1", Address(0x11), "indirect", None, "", None, None, None)
     refuse(export, "two calls")
 
 

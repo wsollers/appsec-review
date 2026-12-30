@@ -18,8 +18,8 @@ SCHEMA = 3
 _FAMILIES = frozenset(("symbols", "lines", "inline", "transfers", "call", "indirect_call", "address_taken", "vtable", "vtable_slot",
                        "class_base", "function_type", "thunk"))
 _TABLES = frozenset(("address_use", "call_inline", "call_line", "call_signature", "call_site", "candidate_record", "debug_signature",
-                     "definition", "external_candidate", "gap", "image", "instance", "line_span", "name", "source", "thunk",
-                     "transfer", "transfer_body", "virtual_import", "virtual_option", "virtual_set", "virtual_source",
+                     "definition", "external_candidate", "gap", "image", "import_slot", "instance", "line_span", "name", "source",
+                     "thunk", "transfer", "transfer_body", "virtual_import", "virtual_option", "virtual_set", "virtual_source",
                      "virtual_unresolved"))
 # Schema 3 got these later, without another number. Without them, a call can have one wrong target that nothing marks.
 _NEWER = (("debug_signature", "receiver_adjustment"), ("virtual_set", "adjustment"))
@@ -74,6 +74,7 @@ class Symbol(NamedTuple):
 class Code(NamedTuple):
     """The code at one address: its functions, as numbers in ``symbols``, and all their linkage names.
 
+    An imported function has no address here, so it has a negative number instead, and only the name that the import has.
     Only code with one function and at most one linkage name is surely not shared: the linker can fold equal functions.
     """
 
@@ -90,7 +91,9 @@ class Result(NamedTuple):
 
 
 class Site(NamedTuple):
-    """A call. ``kind`` is direct, import or indirect. ``owners``: the innermost functions around it, one if code isn't shared.
+    """A call. ``kind`` is direct, import or indirect. An import without results has no name.
+
+    ``owners``: the innermost functions around it, one if code isn't shared.
 
     ``complete``: the results have every target. ``around``: for a call in inlined code, the functions that the machine code
     belongs to. None if those are the owners.
@@ -230,6 +233,10 @@ class PeelfIndex:
             self.code[start] = Code(tuple(number(Symbol(*place[:3], only, place[3])) for place in own), tuple(names))
         self._bodies = {body: tuple(sorted({symbol for start in starts for symbol in self.code[start].symbols}))
                         for body, starts in bodies.items()}
+        self._imports = {}
+        for number, (slot, name) in enumerate(self._db.execute("SELECT evidence_id,name FROM import_slot WHERE name<>''"), 1):
+            self._imports[slot] = Result(frozenset((-number,)), DIRECT, True)
+            self.code[-number] = Code((), (name,))
         self._inlined = {}
         for definition, *place in self._db.execute(self._instances("DISTINCT i.definition_id", "i.kind='inline'")):
             name, path, line, column = _place(*place)
@@ -262,8 +269,8 @@ class PeelfIndex:
                                "ORDER BY c.image_id,c.site")
         bodies = self._beside("SELECT site,body_id FROM transfer_body WHERE role='caller' ORDER BY image_id,site")
         last = None
-        for site, kind, target, resolution, proof, reason, transfer in self._db.execute(
-                "SELECT c.site,c.kind,c.target,c.resolution,c.target_proof,c.target_reason,t.kind FROM call_site c "
+        for site, kind, target, resolution, slot, proof, reason, transfer in self._db.execute(
+                "SELECT c.site,c.kind,c.target,c.resolution,c.import_id,c.target_proof,c.target_reason,t.kind FROM call_site c "
                 "LEFT JOIN transfer t USING(image_id,site) ORDER BY c.image_id,c.site"):
             if site == last:
                 raise ValueError(f"the index has two calls at {site}")
@@ -274,12 +281,13 @@ class PeelfIndex:
             owners, where = inner or body, (int(site, 16), body if inner else None)
             imported = kind in ("import", "delay_import") or resolution == "import_slot"
             if imported and target is None:
-                yield Site("import", places, owners, (), False, *where)
+                found = self._imports.get(slot)
+                yield Site("import", places, owners, (found,) if found else (), False, *where)
                 continue
             if transfer not in _FIXED | _POINTER:
                 raise ValueError(f"the call at {site} is a {transfer}, which this version doesn't know")
             address = _NOTHING if target is None else frozenset((self._entry(int(target, 16)),))
-            if transfer in _FIXED and address and not imported:
+            if transfer in _FIXED and address - self._guards and not imported:
                 if not owners and self._thunks.get(where[0], (0, ""))[1] == "incremental":
                     continue        # The jump of a linker stub. Calls to the stub count as calls to the function behind it.
                 yield Site("direct", places, owners, (Result(address, DIRECT, True),), True, *where)
