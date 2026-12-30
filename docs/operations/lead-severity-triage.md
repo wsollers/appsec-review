@@ -293,10 +293,12 @@ not one claim of the hunt, about the leads, or of the club has a rating. Each of
 - **Another try can help.** At least one claim failed for something that isn't on the list below: a timeout, a provider error,
   an invalid or empty answer, or a cause that the job doesn't know. The job stops with `UnusableAnswersError`. A switched-off
   model profile counts here too, although it needs a change first. The message gives the number per cause, and a restart asks
-  only about the open claims again.
-- **A restart with the same settings would end the same way for every claim.** So the job goes on. The claims are held as
-  `not_scored`, and the job records the gap `claim_scoring_unrated: none of the claims about leads (3) has a rating:
-  refused: 3`, or `club_claim_scoring_unrated` for the club. The final report names it under `claims_not_scored`. The causes:
+  only about the open claims again. It also names each model that didn't answer with what the call said, for example
+  `no answer from gpt-x (model_not_found)`. A model that doesn't exist can never answer, so change that setting first:
+  `models.first_check`, `first_check.outage_fallback_model` or `inference.refusal_fallback_models`.
+- **A restart with the same settings would end the same way for every claim.** So the job goes on and records
+  the gap `claim_scoring_unrated: none of the claims about leads (3) has a rating: refused: 3`, or
+  `club_claim_scoring_unrated` for the club. The final report names it under `claims_not_scored`. The causes:
   - `refused`: every configured model refused the claim.
   - `request_too_large`: the claim alone, without any source, is over the input limit of every configured model that
     didn't refuse it.
@@ -309,6 +311,12 @@ not one claim of the hunt, about the leads, or of the club has a rating. Each of
 
 Claims that a model left undecided or rated without a valid source line, and those that the budget didn't reach, are no
 reason to stop here.
+
+A group that has ratings for some of its claims never stops here either, and a restart doesn't ask about the others again.
+The same gap then says `4 of 9 claims about leads have no rating: timeout: 4`. It counts every claim without a rating,
+whatever the cause: also undecided answers, a missing source line, an unreadable source and an answer without a usable CVSS
+rating. Only what the budget didn't reach has a gap of its own (below). Claims without a rating are held as `not_scored` and not
+vetted, except those that are known to be exploited or about an open password or key: they go on.
 
 A model that breaks late would stay below that share for a long time, and in a large review until the end. So the share
 also holds for the last issues in a row. There are as many of them as it takes for 10 to be the share, 100 at `0.1`, and

@@ -185,7 +185,7 @@ disabled-by-policy capability and never change either. `compile_only_nonexecutio
 | `lane_degraded` | gap | A lane's outcome is `DEGRADED`, `FAILED` or `CANCELED`. |
 | `gaps_recorded` | gap | The claim ledger holds any gap, with counts by class. |
 | `coverage_incomplete` | gap | Any lane B coverage cell is not `reviewed` (`gap`, `not_launched`). |
-| `claims_not_scored` | gap | Claims were held and not vetted because they have no severity rating: every model refused all claims of a lane or of the club, or the budget ended first. The statement repeats the review's gap texts, and the count is the number of those texts. |
+| `claims_not_scored` | gap | Claims of a lane or of the club have no severity rating: models refused them or gave no usable answer, or the budget ended first. They were held and not vetted, except those that are known to be exploited or about an open password or key. The statement repeats the review's gap texts, and the count is the number of those texts. |
 | `pending_distinct_verification` | gap | A finding is `ship_blocking_pending_distinct_verification`; the handoff's verifier warning is repeated. |
 | `technical_severity_unrated` | gap | A package has no `application_risk_matrix/3` rating (`technical_severity_unrated`). |
 | `decision_pending` | gap | A package has ship-block status `decision_pending`: its severity is unrated because scoring factors are missing. The gate verifies and projects the status verbatim and recounts it in the handoff totals. |

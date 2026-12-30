@@ -244,6 +244,7 @@ class _Entry:
     cause: str | None = None
     problem: str | None = None                  # what was wrong with the last answer
     ends: list[str | None] = field(default_factory=list)    # how the conversations about it alone ended without one
+    silent: dict[str, str] = field(default_factory=dict)    # the models that gave no answer at all, and what the call said
 
     @property
     def usual_impact(self) -> str | None:
@@ -625,6 +626,14 @@ class _Questions:
         if gap is not None:
             cause = _over_limit(attempts[-1] if attempts else {}) or cause
         self.reach.limits.end(begun, None if cause == "refused" else gap)
+        last = attempts[-1] if attempts else {}
+        silent = {str(item["model"]): str(item["reason"])
+                  for item in (last.get("refusal_fallback") or {}).get("failed_models") or ()}
+        if cause not in REACHED | set(STUCK) | {None, "budget", "stopped", "model_profile_disabled"}:
+            silent[profile.model] = str(last.get("code") or cause)
+        for entry in entries:
+            entry.silent.pop(profile.model, None)
+            entry.silent.update(silent)
         if answers:
             record = _batch_record(request.cell_id, request, self.settings.pre_vetting, profile, entries,
                                    attempts=attempts, status="completed", gap=None)
@@ -761,7 +770,10 @@ def _shown(issue: ScoringIssue) -> dict[str, Any]:
 
 
 def _why(entry: _Entry) -> str:
-    return CAUSES.get(entry.cause or "", entry.cause or "no valid answer")
+    said = CAUSES.get(entry.cause or "", entry.cause or "no valid answer")
+    if not entry.silent or entry.cause in SAME_AGAIN | {"budget", "stopped"}:
+        return said
+    return f"{said}; no answer from " + ", ".join(f"{model} ({reason})" for model, reason in sorted(entry.silent.items()))
 
 
 def _score(entry: _Entry) -> PreVettingScore:
@@ -884,19 +896,27 @@ def score_issues(context: Any, settings: Any, *, scope_id: str, lane: Any, issue
         every, last = _reach_of(context).rated(lane, scope_id, {
             issue_id: None if score.status == SCORED else score.cause or INVALID
             for issue_id, score in found.items()}, settings.first_check.max_unusable_share)
-        check_claims_usable(every, settings)
-        check_claims_usable(last, settings, in_a_row=True)
+        reasons = [(score.cause or INVALID, score.reason) for score in found.values() if score.status != SCORED]
+        check_claims_usable(every, settings, reasons=reasons)
+        check_claims_usable(last, settings, reasons=reasons, in_a_row=True)
     return found
 
 
+def _reasons(found: Iterable[tuple[str | None, str]]) -> str:
+    """The three most frequent reasons that another try may change, for the message of a stop. They name the silent models."""
+    counts = Counter(reason[:MAX_REASON_CHARS] for cause, reason in found
+                     if reason and cause is not None and cause not in SAME_AGAIN | NOT_THE_MODELS)
+    return "; ".join(reason for reason, _count in sorted(counts.items(), key=lambda item: (-item[1], item[0]))[:3])
+
+
 def check_claims_usable(packages: Collection[Mapping[str | None, int]], settings: Any, *, in_a_row: bool = False,
-                        complete: bool = False) -> None:
+                        complete: bool = False, reasons: Iterable[tuple[str | None, str]] = ()) -> None:
     """Raise when too many claims have no usable answer. Each of ``packages`` counts why, and the rated ones under ``None``.
 
     One package that no model can answer about is no broken model, however many claims it has. So several packages must
     have such claims, and there must be too many of them without the package that has the most as well. ``in_a_row`` says
     that they are the claims that were rated last, and not all. ``complete`` says that no package comes after these, so
-    that a review of one or two packages stops too.
+    that a review of one or two packages stops too. ``reasons`` are causes and what was said about them, for the message.
     """
     limit = settings.first_check.max_unusable_share
     unusable = sorted((sum(count for cause, count in causes.items() if cause is not None and cause not in NOT_THE_MODELS),
@@ -909,32 +929,49 @@ def check_claims_usable(packages: Collection[Mapping[str | None, int]], settings
     causes = sum(map(Counter, packages), Counter())
     check_usable(causes, checked=causes.total(), stopped=None, limit=limit,
                  profiles=_profiles(settings), step="scoring", what="claims",
-                 model=f"models.{settings.pre_vetting.model_profile}", in_a_row=in_a_row)
+                 model=f"models.{settings.pre_vetting.model_profile}", in_a_row=in_a_row, reasons=_reasons(reasons))
 
 
-def check_scored(lanes: Mapping[str, Collection[Mapping[str | None, int]]], settings: Any, *, stage: str) -> list[str]:
-    """The last look at the claims of a stage, when no more of them come. Returns its gap texts, one per lane without a rating.
+def check_scored(lanes: Mapping[str, Collection[Mapping[str | None, int]]], settings: Any, *, stage: str,
+                 ends: Collection[str] = ("budget",), reasons: Iterable[tuple[str | None, str]] = ()) -> list[str]:
+    """The last look at the claims of a stage, when no more of them come. Returns its gap texts, one per lane with open claims.
 
     ``lanes`` has the counts of ``check_claims_usable`` per package (or area of the club) of each lane. That check lets fewer
     than 10 claims pass. But a finished job is never asked again, so a lane without a single rating raises
     ``UnusableAnswersError`` as well if another try can get one. When every claim was refused by every configured model, is
     too large for them or went over their output limit at every try (``SAME_AGAIN``), a restart would change nothing: the
-    review goes on and names the gap. With ``first_check.max_unusable_share`` = 1 it always does.
+    review goes on and names the gap. With ``first_check.max_unusable_share`` = 1 it always does, and a lane that has some
+    ratings too. ``ends`` are the causes that ``budget_end`` names, so a lane that misses ratings only for these has no text.
+    ``reasons`` are the causes of the claims with what was said about each, for the message of a stop.
     """
-    check_claims_usable([package for packages in lanes.values() for package in packages], settings, complete=True)
-    counts = {LANES.get(lane, lane): sum(map(Counter, packages), Counter()) for lane, packages in lanes.items()}
-    unrated = {lane: causes for lane, causes in counts.items() if not causes[None] and not NOT_THE_MODELS.issuperset(causes)}
-    texts = {lane: f"none of the {lane} ({causes.total()}) has a rating: "
-                   + ", ".join(f"{cause}: {count}" for cause, count in causes.most_common())
-             for lane, causes in unrated.items()}
-    again = [texts[lane] for lane, causes in unrated.items() if not (SAME_AGAIN | NOT_THE_MODELS).issuperset(causes)]
+    reasons = tuple(reasons)
+    check_claims_usable([package for packages in lanes.values() for package in packages], settings, complete=True,
+                        reasons=reasons)
+    texts, again = [], []
+    for lane, packages in lanes.items():
+        causes = sum(map(Counter, packages), Counter())
+        rated, claims = causes.pop(None, 0), LANES.get(lane, lane)
+        if not causes:
+            continue
+        named = ", ".join(f"{cause}: {count}" for cause, count in causes.most_common())
+        unrated = causes.total()
+        text = (f"{unrated} of {rated + unrated} {claims} {'have' if unrated > 1 else 'has'} no rating: {named}" if rated
+                else f"none of the {claims} ({unrated}) has a rating: {named}")
+        if not rated and not (SAME_AGAIN | NOT_THE_MODELS).issuperset(causes):
+            again.append(text)
+        if not set(ends).issuperset(causes):
+            texts.append(f"{stage}_unrated: {text}. Those that are held as not scored were not vetted")
     if again and settings.first_check.max_unusable_share < 1:
         names = ", ".join(f"{profile.provider}/{profile.model}" for profile in _profiles(settings))
+        said = _reasons(reasons)
         raise UnusableAnswersError(
-            f"scoring stopped: {'; '.join(again)}. Asked: {names}. Not all of these causes would come back with the "
-            "same settings. The answers so far are stored, so a restart asks only about the open claims again. To go on without "
-            "ratings, set first_check.max_unusable_share = 1.0; the claims are then held and reported as not scored.")
-    return [f"{stage}_unrated: {text}. They are listed as not scored and were not vetted" for text in texts.values()]
+            f"scoring stopped: {'; '.join(again)}. Asked: {names}. {f'Said about them: {said}. ' if said else ''}Not all of "
+            "these causes would come back with the same settings. The answers so far are stored, so a restart asks only about "
+            "the open claims again. If a model that is named here can never answer, change it first: "
+            f"models.{settings.pre_vetting.model_profile}, first_check.outage_fallback_model or "
+            "inference.refusal_fallback_models. To go on without ratings, set first_check.max_unusable_share = 1.0; the claims "
+            "are then held and reported as not scored.")
+    return texts
 
 
 def budget_end(stage: str, causes: Mapping[str, str | None], *, ends: Collection[str] = ("budget",)

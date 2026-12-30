@@ -47,8 +47,8 @@ Declarations describe possible work, not successful execution or consumed eviden
 | --- | --- | --- | --- | --- | --- |
 | `board` | `board.assemble_board` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_independent_review_club/job.py#L535) |
 | `club` | `club.run_teams` | 1 | `inference_teams` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_independent_review_club/job.py#L568) |
-| `publication` | `publication.publish_handoff` | 1 | `lifecycle` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_independent_review_club/job.py#L665) |
-| `publication` | `publication.publish_ledger_and_timeline` | 1 | `lifecycle` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_independent_review_club/job.py#L649) |
+| `publication` | `publication.publish_handoff` | 1 | `lifecycle` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_independent_review_club/job.py#L667) |
+| `publication` | `publication.publish_ledger_and_timeline` | 1 | `lifecycle` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_independent_review_club/job.py#L651) |
 
 ### Accepted input declarations
 
@@ -835,9 +835,10 @@ in `O(1)` memory:
   in `accounting.json`). An area left by the deadline, a used-up budget or a failed reading is
   reported with its reason, so the club cannot end `SUCCEEDED` with areas left over.
 - Unrated propositions: `club_claim_scoring_unfinished` gives the number of propositions that were never asked about, because the
-  budget for ratings or the time of the club was used up. `club_claim_scoring_unrated` says that no proposition has a rating
-  and a restart wouldn't change that: every model refused them, or they are over the models' token limits. They are held as
-  `not_scored`.
+  budget for ratings or the time of the club was used up. `club_claim_scoring_unrated` says how many others have no
+  rating, and why. If none has one, the job only finishes when a restart wouldn't change that: every model refused them, or
+  they are over the models' token limits. Propositions without a rating are held as `not_scored`, except those that are known
+  to be exploited or about an open password or key.
 - Partial caller lists: `caller_edges` ends with one `{"caller_list": "partial", "reasons": [...]}`
   entry when a caller lookup was unanswered, cut or joined to an incomplete graph. The verifier is
   told not to read such a list as all the callers.

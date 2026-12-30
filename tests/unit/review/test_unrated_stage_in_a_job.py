@@ -24,6 +24,7 @@ from tests.issue_stream_support import gate_record
 from tests.unit.review.test_pre_vetting import (  # noqa: F401 - pytest fixtures
     _context, _failing, _issue, _Model, _numbers, _over_output, _refusal, _too_large, fresh, settings,
 )
+from tests.unit.review_decision_audit_wiring.helpers import verified_document
 
 PAID = Artifact("job_paid", "paid_out", "paid.json", kind="json")
 OPEN, RATED = (1, 2, 3), (11, 12)
@@ -65,7 +66,7 @@ class Stage:
         for lane, number in [(beside, number) for number in RATED] + [(self.lane, number) for number in OPEN]:
             score, = score_issues(context, self.settings, scope_id=f"package-{number}", lane=lane,
                                   issues=[_issue(number)]).values()
-            ratings[lane].append((f"package-{number}", Rating(score.floor, score.ceiling, cause=score.cause)))
+            ratings[lane].append((f"package-{number}", Rating.from_score(score)))
         if self.lane == "club":
             gap = check_ratings(ratings["club"], self.settings)
             gaps = [gap] if gap else []
@@ -135,3 +136,37 @@ def test_a_job_whose_few_claims_can_never_be_rated_finishes_and_the_report_says_
     texts = classify.unscored_claim_gaps(iter_instance_gaps(resolve_current_attempt(run_root, "job_paid")))
     text, = texts
     assert f"none of the {NAMES[lane]} (3) has a rating: {causes}." in text
+
+
+@pytest.mark.parametrize(("missing", "text"), [
+    ((3,), "1 of 3 {} has no rating: timeout: 1"), ((2, 3), "2 of 3 {} have no rating: timeout: 2")])
+@pytest.mark.parametrize("lane", ["hunt", "lead", "club"])
+def test_a_job_that_some_claims_have_no_rating_in_finishes_and_the_report_says_so(
+        lane, missing, text, tmp_path, settings) -> None:  # noqa: F811
+    stage = Stage(tmp_path, lane, settings)
+    stage.fails = lambda number: ModelTimeout("no reply") if number in missing else None
+    stage.run()
+
+    run_root, = (tmp_path / "runs").glob("2026-12-16-*")
+    assert read_instance_status(run_root, "job_paid")["terminal_status"] == "COMPLETED_WITH_GAPS"
+    verified = {**verified_document(), "unscored_claim_gaps": classify.unscored_claim_gaps(
+        iter_instance_gaps(resolve_current_attempt(run_root, "job_paid")))}
+    row, = [row for row in classify.classify(verified)["limitations"] if row["limitation_id"] == "claims_not_scored"]
+    assert text.format(NAMES[lane]) + "." in row["statement"]
+
+
+@pytest.mark.parametrize("lane", ["hunt", "lead", "club"])
+def test_a_stop_names_the_model_that_can_never_answer(lane, tmp_path, settings) -> None:  # noqa: F811
+    """Every model that can be reached refuses, and the last one doesn't exist: a restart ends the same way."""
+    def unknown_fallback(_number: int) -> Exception:
+        error = _refusal()
+        error.refusal_fallback = {"refused_models": [], "failed_models": [{"model": "gone-1", "reason": "model_not_found"}]}
+        return error
+
+    stage = Stage(tmp_path, lane, settings)
+    stage.fails = lambda number: unknown_fallback(number) if number in OPEN else None
+    with pytest.raises(RuntimeError, match=rf"none of the {NAMES[lane]} \(3\) has a rating: .*"
+                                           r"no answer from gone-1 \(model_not_found\).*inference\.refusal_fallback_models"):
+        stage.run()
+    run_root, = (tmp_path / "runs").glob("2026-12-16-*")
+    assert resolve_current_attempt(run_root, "job_paid") is None

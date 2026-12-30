@@ -228,8 +228,9 @@ def limitations(verified: Mapping[str, Any], packages: Sequence[Mapping[str, Any
             "reviewed (" + ", ".join(f"{key} {value}" for key, value in sorted(summary.items())) + "). "
             + verified["coverage"]["statement"] + ".", uncovered)
     if unscored := verified.get("unscored_claim_gaps", ()):
-        add("claims_not_scored", "gap", "Claims without a severity rating were held and not vetted, which is not evidence "
-            "that the target is free of defects. " + "; ".join(unscored) + ".", len(unscored))
+        add("claims_not_scored", "gap", "Some claims have no severity rating. They were held and not vetted, except those that "
+            "are known to be exploited or about an open password or key. That is not evidence that the target is free of "
+            "defects. " + "; ".join(unscored) + ".", len(unscored))
     for item in (*repeated_pattern_limitations(verified.get("repeated_patterns", ())),
                  *package_limitations(packages, verified["verification"]["warning"])):
         found[item["limitation_id"]] = item

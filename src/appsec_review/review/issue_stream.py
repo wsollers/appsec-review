@@ -701,13 +701,13 @@ def gate_decisions(attempt_root: Path, claims: Mapping[str, Any] | None = None) 
     return decisions
 
 
-def claim_causes(attempt_root: Path) -> dict[tuple[str, str, str], str | None]:
-    """Why each claim of both lanes has no rating, None for a rated one, by lane, package and id, once the lanes are done.
+def claim_ratings(attempt_root: Path) -> dict[tuple[str, str, str], Rating]:
+    """The rating of each claim of both lanes, or why it has none, by lane, package and id, once the lanes are done.
 
     A claim counts once for each package that proposed it, as when it was rated. The club may still be writing its rows,
     so they aren't read.
     """
-    return {(record.lane, record.package_id, record.issue_id): record.rating.missing_because
+    return {(record.lane, record.package_id, record.issue_id): record.rating
             for record, _line in _written_rows(_rows_root(attempt_root), SAST_LANES) if not record.is_lead}
 
 

@@ -8,6 +8,7 @@ from contextlib import closing
 from dataclasses import replace
 import json
 from pathlib import Path
+import re
 import sqlite3
 import threading
 from types import SimpleNamespace
@@ -30,7 +31,7 @@ from appsec_review.review.lead_first_check import LeadCheckOutageError, ScoringL
 from appsec_review.review.lead_triage import request_sha256
 from appsec_review.review.references import CweConsequence, CweEntry, CweReference
 from appsec_review.review.pre_vetting import (
-    IssueLocation, PreVettingScore, ScoringIssue, SourceExcerpt, issues_from_package, score_issues,
+    IssueLocation, PreVettingScore, ScoringIssue, SourceExcerpt, check_scored, issues_from_package, score_issues,
 )
 from appsec_review.runtime.oom_guard import is_fail_closed_exception
 from tests.config_support import toml_document
@@ -610,6 +611,21 @@ def test_an_issue_counts_as_refused_only_if_every_model_refused_it(main, second,
     assert (score.status, score.cause) == ("unscored", cause)
 
 
+@pytest.mark.parametrize(("main", "second", "silent"), [
+    (_refusal, lambda: ProviderError("No such model.", retryable=False, code="model_not_found"), f"{SECOND} (model_not_found)"),
+    (lambda: ProviderError("No such model.", retryable=False, code="model_not_found"), _refusal, f"{MAIN} (model_not_found)"),
+    (lambda: _refused_with(failed_models=[{"model": "a-third", "reason": "model_not_found"}]), _refusal,
+     "a-third (model_not_found)")])
+def test_a_reason_names_the_model_that_did_not_answer(main, second, silent, tmp_path, settings) -> None:
+    infer = _failing(_Model(), lambda request: main() if request.model == MAIN else second())
+    score = _score(_context(tmp_path, settings, infer), settings, (1,))["claim-001"]
+    assert score.reason.endswith(f"; no answer from {silent}")
+    with pytest.raises(UnusableAnswersError, match=re.escape(silent)):
+        check_scored({"hunt": [{score.cause: 3}]}, settings, stage="claim_scoring", reasons=[(score.cause, score.reason)] * 3)
+    with pytest.raises(UnusableAnswersError, match=r"12 of 12 .*Said about them: .*" + re.escape(silent)):
+        check_scored({"hunt": [{score.cause: 12}]}, settings, stage="claim_scoring", reasons=[(score.cause, score.reason)] * 12)
+
+
 def _too_large() -> ExecutionLimit:
     return ExecutionLimit("model_token_cap")        # the provider's own count, so nothing here could tell before
 
@@ -835,7 +851,8 @@ def test_both_models_gone_stops_the_job(answered: int, tmp_path, settings, monke
 def test_models_that_only_time_out_stop_the_job_after_a_few_questions(tmp_path, settings) -> None:
     context = _context(tmp_path, settings, _failing(_Model(), lambda _request: ModelTimeout("no reply")))
 
-    assert _score(context, settings, (1,))["claim-001"].reason == pre_vetting.CAUSES["timeout"]
+    assert _score(context, settings, (1,))["claim-001"].reason == (
+        f"{pre_vetting.CAUSES['timeout']}; no answer from {SECOND} (timeout), {MAIN} (timeout)")
     with pytest.raises(LeadCheckOutageError):
         for package in range(3):
             _score(context, settings, (1,), f"package-{package}")
