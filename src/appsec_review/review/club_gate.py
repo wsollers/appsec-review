@@ -69,7 +69,8 @@ def gate_propositions(
 
     An area is settled in one call, as a package of a lane is. A claim that the club raised in several areas goes on
     if one of them does, and is only below the setting if all of them are. ``ratings`` has earlier ratings by
-    proposition id: a valid one is kept, any other claim is asked about. After ``stop`` no new question is asked.
+    proposition id: a valid one is kept, any other claim is asked about. After ``stop`` no new question is asked:
+    a claim without a rating stays without one, and one whose reachability wasn't asked about goes on as ``unknown``.
     """
     areas: dict[str, dict[str, _Claim]] = {}
     for prop, found in zip(propositions, places, strict=True):
@@ -91,7 +92,7 @@ def gate_propositions(
         return gate.settle(LANE, area_id, [
             _scored(claim_id, claim, claim.rating or (
                 Rating.from_score(scores[claim_id]) if claim_id in scores else NOT_RATED))
-            for claim_id, claim in claims.items()])
+            for claim_id, claim in claims.items()], stop=stop)
 
     try:
         settled = run_queue(settle, tuple(areas), slots=slots, name="club-gate")

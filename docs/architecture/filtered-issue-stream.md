@@ -244,7 +244,9 @@ areas, all of its propositions go on in the review as soon as one of them does.
 - **What the scorer sees:** the whole functions that the claim is about and those that hold the evidence the club admitted
   for it. A function longer than `reach_judgments.max_function_lines` is shown in consecutive parts of that length, not cut. If
   one request can't hold them all, the parts with the evidence stay.
-- **Reachability** is checked only at the places the claim is about. A claim without a place stays `unknown` and goes on.
+- **Reachability** is checked only at the places the claim is about. A claim without a place stays `unknown` and goes on. So
+  does one whose questions were still open when the club's time limit was over: no question starts after that, and the review
+  job asks them.
 - **A rating without source** never counts as low, because a rating below the setting has to name a line it was shown. Such a
   claim has no valid score and is held as `not_scored`.
 - **An open password or key** goes on without a valid score and is marked as unscored, as in the other lanes. The club has no

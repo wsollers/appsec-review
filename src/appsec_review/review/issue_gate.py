@@ -40,8 +40,11 @@ from .line_owners import C_FAMILY
 from .reach_outside_evidence import NOT_INPUT
 from .without_input import MISSING_FACT_KEPT, is_secret, types_without_input
 
-#: ``judge(stores, items, output)`` decides one line per item in ``output`` and returns the step's summary.
-Judge = Callable[[Sequence[Path], Sequence[Mapping[str, Any]], Path], Mapping[str, Any]]
+#: ``judge(stores, items, output)`` decides one line per item in ``output`` and returns the step's summary. If a pass can
+#: have to stop, it also gets ``stop``.
+Judge = Callable[..., Mapping[str, Any]]
+#: Says once no new question may be asked.
+Stop = Callable[[], bool]
 #: An issue at one of its places: where it is and what it says. Its key is the hash of these fields.
 Asked = Mapping[str, Any]
 Key = str
@@ -211,10 +214,10 @@ class ScoredIssue:
 class _Ticket:
     """What one caller asks about."""
 
-    __slots__ = ("asked", "done", "error", "found")
+    __slots__ = ("asked", "done", "error", "found", "stop")
 
-    def __init__(self, asked: Mapping[Key, Asked]) -> None:
-        self.asked = asked
+    def __init__(self, asked: Mapping[Key, Asked], stop: Stop | None) -> None:
+        self.asked, self.stop = asked, stop
         self.found: Mapping[Key, Reachability] = {}
         self.error: BaseException | None = None
         self.done = False
@@ -276,11 +279,14 @@ class IssueGate:
                 "allow_missing_reachability = true, every issue that is severe enough is vetted without it.")
 
     def settle(self, lane: str, package_id: str, issues: Sequence[ScoredIssue], *, scope: str = "",
-               ) -> dict[str, IssueRecord]:
-        """Decide the issues of one scope, write their records in place of an earlier try's, and return them by id."""
+               stop: Stop | None = None) -> dict[str, IssueRecord]:
+        """Decide the issues of one scope, write their records in place of an earlier try's, and return them by id.
+
+        Once ``stop`` says so, no new question is asked for them. The ones that need an answer go on as ``unknown``.
+        """
         self.require_reachability()
         reached = self.reachability([issue for issue in issues if issue.rating.reaches(self.vetting)
-                                     and not lacks_score(issue.rating, self.vetting)])
+                                     and not lacks_score(issue.rating, self.vetting)], stop)
         writer = self.writer(lane)
         scope = scope or package_id
         writer.start(scope)
@@ -291,20 +297,20 @@ class IssueGate:
         ), scope) for issue in issues}
 
     # -- reachability -----------------------------------------------------------------------------------
-    def reachability(self, issues: Sequence[ScoredIssue]) -> dict[str, Reachability]:
+    def reachability(self, issues: Sequence[ScoredIssue], stop: Stop | None = None) -> dict[str, Reachability]:
         """Whether untrusted input leads to each issue, or someone outside the project can influence it."""
         reason = SWITCHED_OFF if not self.vetting.reachable_only else (
             NO_STORE if self._judge is None or not self.stores.paths else None)
         if reason is not None:
             return {issue.issue_id: Reachability("unknown", reasons=(reason,)) for issue in issues}
         asked = {issue.issue_id: _asked(issue) for issue in issues if not issue.secret}
-        found = self._ask({key: item for group in asked.values() for key, item in group.items()})
+        found = self._ask({key: item for group in asked.values() for key, item in group.items()}, stop)
         return {issue.issue_id: Reachability("unknown", reasons=(NOT_INPUT,)) if issue.issue_id not in asked else
                 _without_build(issue, min((found[key] for key in asked[issue.issue_id]), key=_best_first))
                 for issue in issues}
 
-    def _ask(self, asked: Mapping[Key, Asked]) -> Mapping[Key, Reachability]:
-        ticket, leader = _Ticket(asked), False
+    def _ask(self, asked: Mapping[Key, Asked], stop: Stop | None = None) -> Mapping[Key, Reachability]:
+        ticket, leader = _Ticket(asked, stop), False
         with self._turn:
             if asked.keys() <= self._known.keys():
                 return {key: self._known[key] for key in asked}
@@ -317,8 +323,11 @@ class IssueGate:
         if leader:
             found: Mapping[Key, Reachability] = {}
             error: BaseException | None = None
+            stops = [each.stop for each in tickets if each.stop is not None]
             try:
-                found = self._pass({key: item for each in tickets for key, item in each.asked.items()})
+                # One caller that has to stop takes no answer from the others, who may have all the time they need.
+                found = self._pass({key: item for each in tickets for key, item in each.asked.items()},
+                                   (lambda: all(over() for over in stops)) if len(stops) == len(tickets) else None)
             except BaseException as exc:
                 error = exc
             with self._turn:
@@ -330,7 +339,7 @@ class IssueGate:
             raise ticket.error
         return ticket.found
 
-    def _pass(self, asked: Mapping[Key, Asked]) -> dict[Key, Reachability]:
+    def _pass(self, asked: Mapping[Key, Asked], stop: Stop | None = None) -> dict[Key, Reachability]:
         """One pass at a time, so nothing here needs the lock."""
         found = {key: self._known[key] for key in asked if key in self._known}
         # In the order of the files, so that questions about one file share a request and a restart asks the same ones.
@@ -342,7 +351,7 @@ class IssueGate:
         for number, pause in enumerate((*PAUSES, None), start=1):
             output = folder / f"try-{number}.jsonl"
             assert self._judge is not None
-            summary = self._judge(self.stores.paths, items, output)
+            summary = self._judge(self.stores.paths, items, output, **({"stop": stop} if stop is not None else {}))
             atomic_json(folder / f"try-{number}.totals.json", summary)
             silent = _silent(summary)
             if self._record is not None:
@@ -350,7 +359,7 @@ class IssueGate:
                              **{key: summary[key] for key in ("states", "missing_facts", "kept_in_by_reason",
                                                               "items_in_no_build", "places_without_a_function", "calls",
                                                               "reused_answers", "unanswered", "stopped", "seconds")})
-            if not silent or summary["stopped"] in _GONE or pause is None:
+            if not silent or summary["stopped"] in _GONE or pause is None or stop is not None and stop():
                 break
             self._pause(pause)
         self._check_outage(summary, silent)
@@ -492,13 +501,14 @@ class ReachStep:
         self._proof = not_reachable_is_proof
         self._sources: tuple[Any, Callable[[], None]] | None = None
 
-    def __call__(self, stores: Sequence[Path], items: Sequence[Mapping[str, Any]], output: Path) -> Mapping[str, Any]:
+    def __call__(self, stores: Sequence[Path], items: Sequence[Mapping[str, Any]], output: Path,
+                 stop: Stop | None = None) -> Mapping[str, Any]:
         from .reach_judgments import judge_reachability
         from .reach_outside_code import judge_outside_code
 
         if self._sources is None:
             self._sources = self._open()
-        turn = {**self._turn, "sources": self._sources[0], "not_reachable_is_proof": self._proof}
+        turn = {**self._turn, "sources": self._sources[0], "not_reachable_is_proof": self._proof, "stop": stop}
         by_calls = output.with_name(f"{output.stem}-calls.jsonl")
         with publication_scope_for_owner(self._shared):
             calls = judge_reachability(stores, items, by_calls, cache=self._cache, graphs=self._graphs, facts=self._facts,

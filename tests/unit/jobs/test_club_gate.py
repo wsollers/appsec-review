@@ -27,7 +27,7 @@ from tests.unit.jobs.test_club_bridge_streaming_concurrency import (  # noqa: F4
     REPO_ROOT, SNAPSHOT, _build_two_hop_club_fixture, _labels_by_kind, _no_fsync, _publish_club_handoff,
 )
 from tests.unit.review.test_claim_gate import EVERY_SEVERITY, PathJudge
-from tests.unit.review.test_issue_gate import gate
+from tests.unit.review.test_issue_gate import StopJudge, gate
 from tests.unit.review.test_pre_vetting import _context, fresh, settings  # noqa: F401 - pytest fixtures
 from tests.unit.review.test_reach_judgments import Core
 
@@ -96,11 +96,11 @@ def _verify(club: dict[str, Any], model: Model, issue_gate: Any, files: Any = No
 
 
 def _gated(root: Path, settings: Any, model: Model, places: ClaimPlaces, files: dict[str, list[str]], prop: Any,  # noqa: F811
-           judge: Any = None) -> Any:
+           judge: Any = None, stop: Any = None) -> Any:
     record, = gate_propositions(
         gate(root, judge or PathJudge({})), [prop], places=[places], context=_context(root, settings, model),
         settings=settings, open_sources=lambda: (AcceptedFunctionSources(Core(files), job_id="job"), lambda: None),
-        slots=1)
+        slots=1, stop=stop)
     return record
 
 
@@ -224,6 +224,14 @@ def test_a_claim_raised_in_two_areas_goes_on_if_one_of_them_does(club, tmp_path,
 
     assert outcomes(1, tmp_path / "all") == ["passed"] * 3
     assert outcomes(2, tmp_path / "dead") == ["not_reachable"] * 2
+
+
+def test_the_club_stops_asking_about_reachability_when_its_time_is_over(club, tmp_path, settings) -> None:  # noqa: F811
+    judge, model = StopJudge(), Model()
+    record = _gated(tmp_path, settings, model, ClaimPlaces(affected=(IssueLocation(WORKER, 1, 1),)), {WORKER: WORKER_LINES},
+                    club["prop"], judge, stop=lambda: bool(model.rated))
+    assert judge.stops == [True] and len(model.rated) == 1
+    assert record.rating.rated and record.goes_on and record.reachability.state == "unknown"
 
 
 @pytest.mark.parametrize("low", ["first", "second"])

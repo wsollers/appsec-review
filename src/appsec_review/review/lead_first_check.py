@@ -130,7 +130,7 @@ GAP_NO_SOURCE = "first_check_no_source"
 # Causes that don't mean the model is gone: it answered, was not asked, or has no room for the moment (``unreached``).
 REACHED = frozenset({"invalid_output", "invalid_item", "missing_item", "duplicate_item", "uncited_item",
                      "unbacked_rating", "refused", "model_token_limit", "request_too_large", "source_unreadable",
-                     "budget", RATE_LIMIT})
+                     "budget", "stopped", RATE_LIMIT})
 
 
 class FirstCheckAccountingError(IntegrityError):
@@ -437,6 +437,7 @@ class _Check:
     announce: Callable[[int, int], None] | None = None      # told once how many answers are stored and calls planned
     opinion: int = 0                                        # number of the group that is asked for a second opinion
     accounting: Any = None
+    stop: Callable[[], bool] | None = None                  # once it says so, no new request begins
     impact: ImpactCatalog | None = None
     catalog: dict[str, Any] = field(default_factory=dict)
     batches: list[dict[str, Any]] = field(default_factory=list)
@@ -608,6 +609,13 @@ class _Check:
             if entry.answer is None and entry.cause is None:
                 raise FirstCheckAccountingError(f"no result for lead {entry.lead.observation_id}")
 
+    def _over(self) -> bool:
+        """Whether no new request may begin."""
+        if self.stopped is None and self.stop is not None and self.stop():
+            with self._lock:
+                self.stopped = self.stopped or "stopped"
+        return self.stopped is not None
+
     def _batch(self, batch_id: str, group: list[_Entry], stage: str) -> tuple[list[dict[str, Any]], int]:
         """One batch until each of its leads has an answer or was asked alone without one."""
         records: list[dict[str, Any]] = []
@@ -618,7 +626,7 @@ class _Check:
         while queue:
             safety.check_running()
             current_id, entries = queue.pop(0)
-            if self.stopped is not None:
+            if self._over():
                 for entry in entries:
                     entry.cause, entry.detail = self.stopped, "the check stopped before this lead was answered"
                 continue
@@ -652,6 +660,8 @@ class _Check:
             del record["results"]                   # the lead rows hold the answers
             records.append({**record, "stage": stage, "answered": len(entries) - len(missing)})
             too_large, cause = failure_cause(gap, attempts)
+            if cause == "budget" and self.stop is not None and self.stop():
+                cause = "stopped"
             self.limits.end(begun, None if cause == "refused" else gap)
             if (cause == "provider_error" and self.limits.silent(begun) and attempts[-1].get("retryable", True)
                     and self.stopped is None and not safety.active() and (delay := next(delays)) <= patience):
@@ -689,7 +699,8 @@ class _Check:
     def _wait(self, seconds: float, begun: int) -> None:
         """Wait, but not longer than until another request is answered."""
         end = time.monotonic() + seconds
-        while (left := end - time.monotonic()) > 0 and self.limits.silent(begun):
+        while ((left := end - time.monotonic()) > 0 and self.limits.silent(begun)
+               and not (self.stop is not None and self.stop())):
             safety.check_running()
             time.sleep(min(1.0, left))
 
@@ -700,7 +711,7 @@ class _Check:
         return [(f"{batch_id}-{number}", part) for number, part in enumerate(parts, start=1)]
 
     def _watch(self, cause: str | None, *, answered: bool) -> None:
-        """Stop the dispatch when the call budget is gone or the provider stays down.
+        """Stop the dispatch when the call budget is gone, the caller has to stop or the provider stays down.
 
         Without it every lead of the queue would wait for its own timeouts. A refusal for load is not counted here: the
         dispatcher or ``_converse`` has waited and asked again, and ``limits`` tells whether that was in vain. Nor is a
@@ -708,7 +719,7 @@ class _Check:
         """
         spent = cause == "budget" and self.accounting is not None and self.accounting.exhausted()
         with self._lock:
-            if cause == "model_profile_disabled" or spent:
+            if cause in {"model_profile_disabled", "stopped"} or spent:
                 self.stopped = self.stopped or cause
             elif cause in BUSY:
                 self.stopped = self.stopped or self.limits.stopped

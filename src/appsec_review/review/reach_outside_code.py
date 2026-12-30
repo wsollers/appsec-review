@@ -69,7 +69,7 @@ def judge_outside_code(decisions: Path | str, items: Iterable[Mapping[str, Any]]
                        retry_on_timeout: bool = False, retry_on_provider_error: bool = False,
                        backoff_seconds: Sequence[int] = (), response_remediation_attempts: int | None = None,
                        log: Callable[[str], None] | None = None, estimate_only: bool = False,
-                       not_reachable_is_proof: bool = False) -> dict[str, Any]:
+                       not_reachable_is_proof: bool = False, stop: Callable[[], bool] | None = None) -> dict[str, Any]:
     """Write the rows of ``decisions`` to ``output``, with an answer for the issues that aren't in a C++ function.
 
     ``decisions`` is the output of ``judge_reachability`` and ``items`` are the ones it got, in the same order. An item is
@@ -77,7 +77,7 @@ def judge_outside_code(decisions: Path | str, items: Iterable[Mapping[str, Any]]
     are used as well, and for a dependency ``package``; ``AcceptedFunctionSources.facts`` gives a lead's facts except its
     weaknesses. The estimate, the questions and the returned summary are written beside ``output``. When the model can't be
     reached, the issues that wait for it go on as ``unknown``, and the summary says so in ``stopped`` and ``unanswered``, as
-    that of ``judge_reachability``.
+    that of ``judge_reachability``. ``stop`` is the same as there.
 
     ``library`` takes the rows of the library check's ``vulnerabilities.jsonl``. They are noted on the issue with the same
     CVE and change no decision, whatever their status is.
@@ -98,7 +98,7 @@ def judge_outside_code(decisions: Path | str, items: Iterable[Mapping[str, Any]]
         _OutsideJudge, settings=settings, profile=profile, infer=infer, guidance=guidance, schemas=schemas, sources=sources,
         shared=shared, budget=budget, slots=slots, max_attempts=max_attempts, retry_on_timeout=retry_on_timeout,
         retry_on_provider_error=retry_on_provider_error, backoff_seconds=backoff_seconds,
-        response_remediation_attempts=response_remediation_attempts)
+        response_remediation_attempts=response_remediation_attempts, stop=stop)
     failed = True
     try:
         with ExitStack() as stack:
