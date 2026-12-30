@@ -26,6 +26,7 @@ from appsec_review.review.verifier_models import UNCHECKED, VerifierSlot, normal
 
 DECISION_RULE_VERSION = "independent-verifiers/3"
 MAX_RATIONALE_CHARS = 1000
+MAX_MISSING, MAX_MISSING_CHARS = 3, 200      # what an answer keeps of the things the verifier named as missing
 
 # The predicates that say how the fault happens; ``affected_construct`` says where. Attacker control names the
 # input and is the same for many different faults, so it proves neither.
@@ -90,10 +91,11 @@ class VerifierAnswer:
     rationale: str = ""
     reason: str | None = None                # why there is no answer
     disposition: str | None = None           # the closed conclusion the verifier itself gave
+    missing: tuple[str, ...] = ()            # what it said it had not seen, shortened
 
 
 def cell_answer(slot: str, cell_id: str, *, result: Mapping[str, Any] | None, status: str, gaps: Iterable[Gap],
-                provider: str, model: str, position: int) -> VerifierAnswer:
+                provider: str, model: str, position: int, missing: Sequence[str] = ()) -> VerifierAnswer:
     """The answer of one verifier cell; ``result`` is ``None`` when it gave no valid one.
 
     ``gaps`` are those of the failed cell, or those of the independence check of its answer.
@@ -103,7 +105,8 @@ def cell_answer(slot: str, cell_id: str, *, result: Mapping[str, Any] | None, st
         slot, cell_id, answered=result is not None, blind=result is not None and not reasons,
         provider=provider, model=model, position=position, rationale=str((result or {}).get("rationale") or ""),
         reason=reasons[0] if reasons else None if result is not None else status,
-        disposition=(result or {}).get("proposed_disposition"))
+        disposition=(result or {}).get("proposed_disposition"),
+        missing=tuple(" ".join(text.split())[:MAX_MISSING_CHARS] for text in missing[:MAX_MISSING]) if result else ())
 
 
 def record_answer(answer: VerifierAnswer) -> dict[str, Any]:
@@ -111,7 +114,7 @@ def record_answer(answer: VerifierAnswer) -> dict[str, Any]:
     return {"name": answer.slot, "provider": answer.provider, "model": answer.model, "answered": answer.answered,
             "blind": answer.blind, "position": answer.position,
             "rationale": answer.rationale[:MAX_RATIONALE_CHARS], "reason": answer.reason,
-            "disposition": answer.disposition}
+            "disposition": answer.disposition, **({"missing": list(answer.missing)} if answer.missing else {})}
 
 
 def answer_from_row(row: Mapping[str, Any]) -> VerifierAnswer | None:
@@ -121,7 +124,8 @@ def answer_from_row(row: Mapping[str, Any]) -> VerifierAnswer | None:
         return None
     blind = value["blind"] is True and ("audit" not in row or blindness_receipt_passed(row["audit"]))
     return VerifierAnswer(str(value["name"]), str(row["verifier_cell_id"]), value["answered"] is True, blind, value.get("provider"), value.get("model"), int(value["position"]),
-                          str(value.get("rationale") or ""), value.get("reason"), value.get("disposition"))
+                          str(value.get("rationale") or ""), value.get("reason"), value.get("disposition"),
+                          tuple(map(str, value.get("missing") or ())))
 
 
 @dataclass(frozen=True, slots=True)
@@ -507,6 +511,8 @@ def _look(slot: VerifierSlot, answers: Sequence[VerifierAnswer], relations: Sequ
         reason = (limited if limited
                   else "no usable citation of its own for " + ", ".join(open_items) if open_items
                   else "its conclusion does not follow from its own citations")
+        if missing := list(dict.fromkeys(text for item in used for text in item.missing)):
+            reason += "; it said that this was missing: " + " / ".join(missing)
     return VerifierVerdict(
         slot, result, tuple(item.cell_id for item in used), used[0].provider, used[0].model, reason,
         next((item.rationale for item in used if item.rationale), "")[:MAX_RATIONALE_CHARS],
@@ -595,11 +601,15 @@ def every_verifier_answered(slots: Sequence[VerifierSlot], rows: Iterable[Mappin
 
 
 def verifier_summary(adjudication: Mapping[str, Any]) -> list[dict[str, Any]]:
-    """Per verifier: its name, the model that answered and its result; empty for a review with one verifier."""
+    """Per verifier: its name, the model that answered and its result; empty for a review with one verifier.
+
+    A verifier that looked more than once also has the reason, which says whether an earlier answer still stands.
+    """
     panel = panel_of(adjudication)
     return [] if panel is None else [
         {"verifier": item["verifier"], "provider": (item["answered_by"] or {}).get("provider"),
-         "model": (item["answered_by"] or {}).get("model"), "stand_in": item["stand_in"], "result": item["result"]}
+         "model": (item["answered_by"] or {}).get("model"), "stand_in": item["stand_in"], "result": item["result"],
+         **({"reason": item["reason"]} if item.get("looks") and item["reason"] else {})}
         for item in panel["verifiers"]]
 
 

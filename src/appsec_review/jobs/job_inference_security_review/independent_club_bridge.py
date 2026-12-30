@@ -2477,7 +2477,8 @@ def _verifier_row(run_root: Path, verifier: str, run: _VerifierCellRun, finders:
         "verifier": record_answer(cell_answer(
             verifier, record.cell_id, result=result, status=record.status.value,
             gaps=run.outcome.gaps if result is None else run.ind_gaps,
-            provider=actor.provider, model=actor.model, position=position)),
+            provider=actor.provider, model=actor.model, position=position,
+            missing=texts_of(run.outcome) if result is not None else ())),
         "finder_models": sorted({f"{item.provider}/{item.model}" for item in finders}),
     }
 

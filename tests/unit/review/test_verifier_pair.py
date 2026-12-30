@@ -24,7 +24,7 @@ from appsec_review.review.verifier_models import (
 )
 from appsec_review.review.verifier_pair import (
     PanelOutcome, VerifierAnswer, VerifierPanel, answer_from_row, every_verifier_answered, panel_counts,
-    record_answer,
+    cell_answer, record_answer, verifier_summary,
 )
 
 SLOTS = (VerifierSlot("verifier", "copilot-sdk", "claude-opus-5.6"),
@@ -421,6 +421,24 @@ def test_what_stands_when_a_verifier_looks_more_than_once(looks, outcome, reason
     assert second["changed"] == (len({said for said in looks if said in words}) > 1)
 
 
+def test_an_undecided_verifier_says_what_it_did_not_see():
+    result = {"rationale": "why b", "proposed_disposition": "insufficient_evidence"}
+    said = ["src/a.c:1-9\nis not shown", "x" * 500, "third", "fourth"]
+    answer = cell_answer(SLOTS[1].name, _cell("b"), result=result, status="succeeded", gaps=(), missing=said,
+                         provider=SLOTS[1].provider, model=SLOTS[1].model, position=0)
+    assert answer.missing == ("src/a.c:1-9 is not shown", "x" * 200, "third")
+    row = {"verifier_cell_id": answer.cell_id, "verifier": record_answer(answer)}
+    assert answer_from_row(row) == answer
+    decision = _decide([*_supports("a"), *_supports("b")[:1]], [_answer("a", SLOTS[0]), answer])
+    reason = decision.verifier_panel["verifiers"][1]["reason"]
+    assert reason.startswith("no usable citation of its own for ")
+    assert "; it said that this was missing: src/a.c:1-9 is not shown / xxx" in reason
+    # One that decided needs no excuse, and an answer without any keeps its record.
+    decision = _decide([*_supports("a"), *_supports("b")], [_answer("a", SLOTS[0]), _answer("b", SLOTS[1], missing=("x",))])
+    assert decision.verifier_panel["verifiers"][1]["reason"] is None
+    assert "missing" not in record_answer(_answer("b", SLOTS[1]))
+
+
 def test_the_tracker_shows_one_answer_per_verifier_and_its_change():
     first, second = _look(0, "confirm"), _look(1, "cannot tell")
     answers = [_answer("a", SLOTS[0]), first[0], second[0]]
@@ -429,6 +447,16 @@ def test_the_tracker_shows_one_answer_per_verifier_and_its_change():
     assert stance not in {"confirmed", "supported"}
     assert "why b1 (it confirmed the claim at look 1 and could not tell at look 2" in words
     assert "why a" in words and "why b0" not in words
+
+
+def test_the_tracker_says_that_an_earlier_confirmation_stands():
+    first, second = _look(0, "confirm"), _look(1, "failed")
+    answers = [_answer("a", SLOTS[0]), first[0], second[0]]
+    decision = _decide([*_supports("a"), *first[1]], answers)
+    _stance, words = _panel_words(VerifierPanel(SLOTS, tuple(answers), FINDER), decision.verifier_panel)
+    assert "why b0 (its answer at look 1 stands; look 2 gave none (timed out))" in words
+    said = verifier_summary({"verifier_panel": decision.verifier_panel})
+    assert [item.get("reason") for item in said] == [None, "its answer at look 1 stands; look 2 gave none (timed out)"]
 
 
 def test_one_verifier_keeps_its_policy_and_record():

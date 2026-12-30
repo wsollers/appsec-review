@@ -1145,6 +1145,7 @@ def test_a_verifiers_answer_of_an_earlier_round_is_never_lost(tmp_path: Path, se
     assert opus["changed"] is changed
     assert ("it confirmed the claim at look 1 and could not tell at look 2" if changed else
             "its answer at look 1 stands") in opus["reason"]
+    assert ("it said that this was missing: Which caller passes the value?" in opus["reason"]) is changed
 
 
 @pytest.mark.parametrize(("asked", "rounds"), [

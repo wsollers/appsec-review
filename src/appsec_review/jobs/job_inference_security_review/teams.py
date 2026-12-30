@@ -1370,7 +1370,7 @@ def _panel_row(verifier: _Cell, reds: Sequence[_Cell], gaps: Iterable[Gap] = ())
         "verifier": record_answer(cell_answer(
             verifier.verifier_slot, verifier.cell_id, result=result, gaps=gaps, position=verifier.spec.round,
             status=(record.status if record is not None else CellStatus.NOT_LAUNCHED).value,
-            provider=actor.provider, model=actor.model)),
+            provider=actor.provider, model=actor.model, missing=texts_of(outcome) if result is not None else ())),
         "finder_models": sorted({f"{item.provider}/{item.model}" for item in map(_actor, reds)}),
     }
 

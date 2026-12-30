@@ -880,11 +880,11 @@ def _panel_words(panel: VerifierPanel, decided: Mapping[str, Any] | None) -> tup
         stance = outcome.replace("_", " ") or None      # all confirm, but not together
     elif outcome == UNCHECKED:
         stance = UNCHECKED_WORDS
-    changed = {str(item["verifier"]): str(item["reason"]) for item in (decided or {}).get("verifiers", ())
-               if item.get("changed")}
+    several = {str(item["verifier"]): str(item["reason"]) for item in (decided or {}).get("verifiers", ())
+               if item.get("looks") and item["reason"]}
     return stance, "; ".join(
         f"{item.model}: {item.rationale or item.reason or 'no reason given'}"
-        + (f" ({changed[item.slot]})" if item.slot in changed else "") for item in answers) or None
+        + (f" ({several[item.slot]})" if item.slot in several else "") for item in answers) or None
 
 
 def _preverified_item_to_info(

@@ -343,7 +343,9 @@ A verifier can look at a claim again in a further round. Its last answer counts,
 lists every answer with its reason and citations, `changed` marks a verifier that answered differently, and its `reason`
 says how. A verifier that confirmed and can no longer tell has withdrawn its confirmation, so the claim is not confirmed;
 the same holds for a rejection. When a further look gives no answer at all, the last confirmation or rejection stands and
-the failed look is recorded; an earlier "cannot tell" is then a missing answer.
+the failed look is recorded; an earlier "cannot tell" is then a missing answer. The reason ("its answer at look 1 stands;
+look 2 gave none") is shown with the verifier in the finding package, the reports and the trackers. The reason of a
+verifier that cannot tell also names what it said was missing, up to three things.
 
 Every verifier, also a single one, can read the code it asks for. Its tool `read_source` takes a path with a line or line
 range, a path alone, or a function's name, and returns the numbered lines of the accepted snapshot with the item to cite.
