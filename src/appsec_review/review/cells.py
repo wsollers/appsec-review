@@ -57,6 +57,7 @@ from appsec_review.graph.contract import QUERY_CODE_GRAPH
 from appsec_review.retrieval import short_rows
 from appsec_review.retrieval.neighborhood import QUERY_CODEQL_NEIGHBORHOOD
 from appsec_review.retrieval.short_rows import SHORT_MODES
+from appsec_review.review.asked_source import places_read
 from appsec_review.review.capability import (
     EXPAND_SCHEMA, EXPAND_TOOL, GRAPH_ROW_KINDS, LOCATOR_TOOLS, READ_SOURCE_TOOL, TOOL_OBSERVATION_PREFIX,
     AuthorityDenied, CellCapability, TOOL_SCHEMAS, normalize_request,
@@ -3205,6 +3206,8 @@ def _query_result(decision: Any, response: Mapping[str, Any], capability: CellCa
     attempt.seen |= seen
     attempt.labels.know(seen)
     _label_rows(bounded["results"], attempt.labels)
+    if READ_SOURCE_TOOL in capability.tools and (shown := places_read(bounded["results"])):
+        call["places"] = shown
     for key in ("file", "count", "next_offset"):
         if key in response:
             bounded[key] = response[key]

@@ -208,6 +208,14 @@ class SourceReads(AcceptedFunctionSources):
         paths = (file.path,) if file is not None else self.named_in(word)
         return self._definitions(name, word, paths, file)
 
+    def indexed(self, name: str) -> list[tuple[_File, int, int, str | None]]:
+        """The definitions of the name with a body that the index has, without a search through the files."""
+        return self._definitions(name, short_name(name), (), None)[0]
+
+    def text(self, file: _File, line: int) -> str:
+        """One line as a package shows it."""
+        return _clean(file, line, line)[0].strip()
+
     def named_in(self, name: str) -> tuple[str, ...]:
         """The files that have the last part of the name as a word, code first."""
         word = short_name(name)

@@ -24,6 +24,7 @@ SOURCE_LINES = "source_lines"           # the key of the task input that holds t
 _USES_ROOM = 6 * 1024                   # of the lines that use one name
 _COMMON = 40                            # a name in more files than this tells nothing about the claim
 _MANY_DEFINITIONS = 3                   # above this, only those in files that the claim or the text names
+_AROUND = 60                            # lines before and after a line that is in no function
 _LEAST = 2_000                          # bytes that a further row needs at least
 
 Lines = dict[str, set[int]]
@@ -205,6 +206,14 @@ def ranges_of(lines: Iterable[int], *, join: int = 1) -> list[tuple[int, int]]:
     return [(first, last) for first, last in found]
 
 
+def together(*parts: Lines) -> Lines:
+    found: Lines = defaultdict(set)
+    for lines in parts:
+        for path, numbers in lines.items():
+            found[path] |= numbers
+    return dict(found)
+
+
 def places_read(rows: Iterable[Mapping[str, Any]]) -> list[list[Any]]:
     """The lines in the rows of one answer, for the receipt of the cell."""
     return [[path, first, last] for path, lines in sorted(lines_shown(rows).items()) for first, last in ranges_of(lines)]
@@ -244,7 +253,7 @@ def texts_of(outcome: Any) -> tuple[str, ...]:
 
 
 def next_source(reader: SourceReads, asked: Sequence[Sequence[str]], shown: Sequence[Lines], *, given: Lines,
-                read: Sequence[Lines], near: Sequence[str], indexes: Sequence[str], max_lines: int, room: int) -> NextSource:
+                read: Sequence[Lines], near: Sequence[str], indexes: Sequence[str], room: int) -> NextSource:
     """The rows for what the askers named, then the lines they had read before, within ``room`` bytes.
 
     ``shown`` holds, per asker, every line it has been shown, ``given`` what the next request holds anyway and ``read``
@@ -281,7 +290,7 @@ def next_source(reader: SourceReads, asked: Sequence[Sequence[str]], shown: Sequ
             around = reader.enclosing(file, want.first) if want.last is None else None
             first, last = (around[0], around[1]) if around is not None else (want.first, want.last)
             if last is None:
-                first, last = max(1, want.first - max_lines // 4), min(len(file.lines), want.first + max_lines // 4)
+                first, last = max(1, want.first - _AROUND), min(len(file.lines), want.first + _AROUND)
             last = min(last, len(file.lines))
             needed = {line for line in range(first, last + 1) if file.lines[line - 1].strip()}
             missing = {number: needed - shown[number].get(want.path, set()) for number in askers[want]}
@@ -342,4 +351,4 @@ def facing(rows: Iterable[Mapping[str, Any]], labels: Mapping[str, str]) -> list
 
 
 __all__ = ["SOURCE_LINES", "Lines", "NextSource", "Want", "facing", "lines_shown", "next_source", "places_read",
-           "ranges_of", "reads_of", "texts_of", "wants_in"]
+           "ranges_of", "reads_of", "texts_of", "together", "wants_in"]
