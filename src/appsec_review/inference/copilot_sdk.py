@@ -24,7 +24,7 @@ from .cyber_filter import build_policy_detail, is_cyber_policy_rejection, raise_
 from .request import ModelRequest, ModelResult, ReviewModelRequest, plan_prompt, review_user_text
 from .untrusted_boundary import sanitize_transport_request
 from .errors import (
-    PROCESS_LIMIT, CopilotRoutingError, ExecutionLimit, ModelTimeout, PromptLimitExceeded, ProviderError,
+    PROCESS_LIMIT, WORKER_DIED, CopilotRoutingError, ExecutionLimit, ModelTimeout, PromptLimitExceeded, ProviderError,
     is_start_refusal,
 )
 from ._copilot_worker import (
@@ -595,7 +595,7 @@ async def _send(request: ModelRequest | ReviewModelRequest, timeout_seconds: int
                 continue
             if not isinstance(exc, ProviderError):
                 raise
-            if exc.code in {"session_error", "network", PROCESS_LIMIT}:
+            if exc.code in {"session_error", "network", PROCESS_LIMIT, WORKER_DIED}:
                 taint_current_worker(exc.code)
             if observation.policy_refusal is not None:
                 raise observation.policy_refusal from None

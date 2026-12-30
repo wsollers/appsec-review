@@ -16,7 +16,8 @@ import pytest
 from appsec_review.config.capacity import CapacitySettings
 from appsec_review.inference import _copilot_worker as worker
 from appsec_review.inference.errors import (
-    ExecutionContractError, ProviderError, is_start_refusal, process_limit_error,
+    WORKER_DIED, ExecutionContractError, ProviderError, is_start_refusal, is_system_fault, process_limit_error,
+    worker_died_error,
 )
 from appsec_review.runtime import capacity, oom_guard
 from appsec_review.runtime.capacity import MIB, CapacityExecutor, Dispatcher, Room
@@ -176,6 +177,37 @@ def test_a_refused_start_is_sent_again_and_cuts_the_limit(refusal):
     assert dispatcher.send(send, _request(), 60).output_tokens == 7
     assert [(item["reason"], item["before"], item["after"]) for item in events] == [("process_limit_reached", 12, 5)]
     assert machine.forgotten == 1
+
+
+def test_a_call_whose_process_was_killed_is_sent_again_with_fewer_beside_it():
+    machine = Machine(tasks=5000)
+    dispatcher, events = _dispatcher(machine, Clock(step=0.5))
+    replies = iter([worker_died_error(-9), SimpleNamespace(output_tokens=7)])
+    dispatcher._lane("copilot-sdk", "m").most = 8
+
+    def send(request, *, timeout_seconds):
+        reply = next(replies)
+        if isinstance(reply, BaseException):
+            raise reply
+        return reply
+
+    assert dispatcher.send(send, _request(), 60).output_tokens == 7
+    assert [(item["reason"], item["before"], item["after"]) for item in events] == [("model_process_ended", 12, 5)]
+    assert machine.forgotten == 1
+
+
+def test_a_call_that_ends_its_process_every_time_is_given_up_after_two_more_tries():
+    dispatcher, _ = _dispatcher(Machine(tasks=5000), Clock(step=0.5))
+    sent = []
+
+    def send(request, *, timeout_seconds):
+        sent.append(request)
+        raise worker_died_error(137)
+
+    with pytest.raises(ProviderError) as raised:
+        dispatcher.send(send, _request(), 60)
+    assert raised.value.code == WORKER_DIED and len(sent) == 3
+    assert is_system_fault(raised.value)
 
 
 def test_a_lasting_shortage_ends_as_a_retryable_error():

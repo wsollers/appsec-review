@@ -453,6 +453,11 @@ def sample_memory_telemetry(
     )
 
 
+def oom_kill_count() -> int | None:
+    """How many processes the kernel has killed for memory in this container; ``None`` where that cannot be read."""
+    return sample_memory_telemetry().cgroup_oom_kill_count
+
+
 def reclaimable_file_cache_bytes(cgroup_root: Path = Path("/sys/fs/cgroup"),
                                  proc_cgroup_path: Path = Path("/proc/self/cgroup")) -> int:
     """File cache counted in ``memory.current`` that the kernel gives back when a process needs memory."""

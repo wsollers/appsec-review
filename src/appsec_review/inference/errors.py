@@ -170,6 +170,23 @@ def process_limit_error() -> ProviderError:
                          retryable=True)
 
 
+WORKER_DIED = "worker_died"
+_KILLED_EXITS = frozenset({-9, 137})
+
+
+def worker_died_error(returncode: int | None = None, *, out_of_memory: bool = False) -> ProviderError:
+    """The provider did not fail: the local process that talked to it was gone before it answered."""
+    killed = out_of_memory or returncode in _KILLED_EXITS
+    text = ("The local model process was killed, most likely because memory ran out" if killed
+            else "The local model process ended before it answered")
+    return ProviderError(text if returncode is None else f"{text} (exit {returncode})", code=WORKER_DIED,
+                         retryable=True)
+
+
+def is_worker_death(error: BaseException | None) -> bool:
+    return isinstance(error, ProviderError) and error.code == WORKER_DIED
+
+
 def is_start_refusal(error: BaseException | None, _seen: frozenset[int] = frozenset()) -> bool:
     """Whether a refused process or thread start is what ended the call; a contract failure never is one."""
     if (error is None or id(error) in _seen
@@ -197,8 +214,8 @@ def failure_category(error: BaseException) -> FailureCategory:
     return FailureCategory.CONTRACT
 
 
-# This machine or this installation could not make the call. No provider was asked.
-_LOCAL_PROVIDER_CODES = frozenset({PROCESS_LIMIT, "cli_io", "cli_unavailable", "sdk_unavailable"})
+# This machine or this installation could not make the call or hear the answer. No provider failed.
+_LOCAL_PROVIDER_CODES = frozenset({PROCESS_LIMIT, WORKER_DIED, "cli_io", "cli_unavailable", "sdk_unavailable"})
 # EAGAIN is not here: it also means that a lock is taken. ``shows_start_refusal`` knows when it is a shortage.
 _MACHINE_ERRNOS = frozenset({errno.ENOMEM, errno.EMFILE, errno.ENFILE, errno.ENOSPC, errno.EDQUOT})
 _MACHINE_SQLITE_TEXTS = ("disk i/o error", "database or disk is full", "unable to open database file")

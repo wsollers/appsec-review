@@ -18,7 +18,7 @@ from appsec_review.start_refusal import names_start_refusal
 
 from .errors import (
     ExecutionContractError, FailureCategory, ModelOutputError, ModelTimeout, ProviderError, failure_category,
-    is_start_refusal, process_limit_error,
+    is_start_refusal, process_limit_error, worker_died_error,
 )
 from .usage import Usage, reported_cache_write, token_count
 
@@ -276,6 +276,8 @@ def _run(executable: str, prompt: str, schema: str, *, model: str, reasoning: st
             )
         if names_start_refusal(completed.stderr or ""):
             raise process_limit_error()
+        if completed.returncode < 0 or completed.returncode == 137:  # ended by a signal, as the shell reports it too
+            raise worker_died_error(completed.returncode)
         raise ProviderError("Claude CLI exited with a nonzero status", code="cli_exit")
     try:
         proposal = parse_model_payload(completed.stdout, schema)
