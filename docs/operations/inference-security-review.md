@@ -325,7 +325,10 @@ record and are labelled "one verifier checked this claim".
 
 Each verifier is one call per claim for limits and budgets; the review pool grows with their number. When the list changes
 in a run that has answers, the finders' and refuters' requests stay the same and their recorded answers are used
-again; the verifiers and what follows them run again.
+again; the verifiers and what follows them run again. An answer belongs to its provider, model and reasoning, so an
+answer of the earlier verifier never counts for another one. A run that was frozen with one verifier adopts the list, the
+new models and OWASP's `failure_verifier` with a [restart](recovery-repair.md#operational-configuration-revisions).
+Only `job_inference_security_review` and `job_owasp_control_assessment`, and the jobs after them, become out of date.
 Lead triage (`triage.lead_severity`) runs in parallel, combining `binary-hardening-rules/1`
 and structural YAML/HCL/Dockerfile/JSON manifest excerpts, then gives every lead in scope a
 [first check](lead-severity-triage.md#first-check-of-every-lead), feeding deduplicated consolidated Lead

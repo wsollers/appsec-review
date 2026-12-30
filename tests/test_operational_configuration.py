@@ -2,6 +2,9 @@ from copy import deepcopy
 from dataclasses import replace
 from datetime import datetime, timezone
 import json
+from pathlib import Path
+import re
+import shutil
 
 import pytest
 
@@ -14,7 +17,7 @@ from appsec_review.runtime.configuration import (
     configuration_snapshot, context_configuration, persist_configuration_revision,
 )
 from appsec_review.runtime.repair import plan_repair
-from appsec_review.runtime.resume import ResumePlanner
+from appsec_review.runtime.resume import ResumePlanner, job_config_sha256
 from tests.test_repair_admission import fixture
 from tests.openvex_support import enabled_settings
 from tests.release_support import write_release
@@ -535,3 +538,77 @@ def test_all_other_new_job_tunables_load_and_validate_ranges():
     assert loaded.job("job_document_issue_analysis").settings["max_issue_records"] == 200000
     assert loaded.job("job_artifact_indexing").settings["max_artifacts"] == 100000
     assert loaded.job("job_tree_sitter_ast").settings["max_cfg_edges_per_function"] == 32768
+
+
+REPOSITORY = Path(__file__).resolve().parents[1]
+REVIEW, CONTROLS = "job_inference_security_review", "job_owasp_control_assessment"
+
+
+def _refused(before, after):
+    try:
+        operational_changes(before, after)
+    except MaterialConfigurationChange as error:
+        return str(error).split(": ", 1)[1].split(", ")
+    return []
+
+
+@pytest.mark.parametrize("profile", ["copilot-prod-neon", "copilot-prod-neon-no-build"])
+def test_a_run_with_one_verifier_adopts_two_and_repeats_only_the_two_jobs_that_ask_them(tmp_path, profile):
+    root = tmp_path / "repository"
+    root.mkdir()
+    for entry in REPOSITORY.iterdir():
+        if entry.name not in {"appsec-review.toml", "data", "profiles", "runs", "test", ".git"}:
+            (root / entry.name).symlink_to(entry)
+    shutil.copy(REPOSITORY / "appsec-review.toml", root)
+    shutil.copytree(REPOSITORY / "profiles", root / "profiles")
+    now = load_config(root / "appsec-review.toml", profile=profile)
+
+    # The same profile as it was with one verifier for claims and none for failed controls.
+    layer = root / "profiles" / f"{profile}.toml"
+    added = (f"[jobs.{REVIEW}.settings.models.verifier_second]", f"[jobs.{REVIEW}.settings.verification]",
+             f"[jobs.{CONTROLS}.settings.models.failure_verifier]")
+    tables = re.split(r"(?m)^(?=\[)", layer.read_text())
+    kept = [table for table in tables if not table.startswith(added)]
+    assert len(kept) == len(tables) - len(added)
+    verifier, = (number for number, table in enumerate(kept)
+                 if table.startswith(f"[jobs.{REVIEW}.settings.models.verifier]"))
+    kept[verifier] = re.sub(r'(?m)^model = .*$', 'model = "claude-sonnet-5.5"', kept[verifier])
+    layer.write_text("".join(kept).replace('failure_verifier_profile = "failure_verifier"\n', ""))
+    before = load_config(root / "appsec-review.toml", profile=profile)
+
+    old, new = json.loads(before.resolved_json), json.loads(now.resolved_json)
+    assert "independent_verifiers" not in old["jobs"][REVIEW]["settings"]["verification"]
+    changes = {(change["job_id"], *change["path"][1:]): (change["before"], change["after"])
+               for change in operational_changes(old, new) if change["category"] != "provenance"}
+    assert changes == {
+        (REVIEW, "models", "verifier", "model"): ("claude-sonnet-5.5", "claude-opus-5.6"),
+        (REVIEW, "verification", "independent_verifiers"): ([], ["verifier", "verifier_second"]),
+        (CONTROLS, "failure_verifier_profile"): ("", "failure_verifier"),
+        (CONTROLS, "models", "failure_verifier", "enabled"): (False, True)}
+    assert {job_id for job_id in new["jobs"] if job_config_sha256(before, job_id) != job_config_sha256(now, job_id)} == {
+        REVIEW, CONTROLS}
+    assert _refused(new, old) == []       # and back
+
+
+@pytest.mark.parametrize("names", [["verifier", "verifier"], ["../verifier"], "verifier", [1], None])
+def test_a_list_of_verifiers_that_cannot_be_read_is_not_adopted(names):
+    before = json.loads(load_config("appsec-review.toml", profile="copilot-prod-neon").resolved_json)
+    after = deepcopy(before)
+    after["jobs"][REVIEW]["settings"]["verification"]["independent_verifiers"] = names
+    with pytest.raises(MaterialConfigurationChange, match="independent_verifiers"):
+        operational_changes(before, after)
+
+
+# Settings of `copilot-prod-neon` that an existing run must not adopt, each with the reason. A path belongs here
+# only by decision; otherwise declare the setting, and its default for older runs, in `config/operational.py`.
+NOT_ADOPTABLE: dict[str, str] = {}
+
+
+def test_an_existing_run_can_adopt_everything_that_the_production_profile_has_changed_since():
+    """The frozen profile is the resolved one from before the review had two verifiers, without host image bindings."""
+    before = json.loads((REPOSITORY / "tests/fixtures/configuration/copilot-prod-neon-one-verifier.json").read_bytes())
+    after = json.loads(load_config(REPOSITORY / "appsec-review.toml", profile="copilot-prod-neon").resolved_json)
+    del after["configuration_host_pins"]
+    del after["configuration_release_sources"]["build_toolchain"]["host_pins_sha256"]
+    refused = [path.removeprefix("configuration_profile.document.") for path in _refused(before, after)]
+    assert sorted(set(refused)) == sorted(NOT_ADOPTABLE)

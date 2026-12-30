@@ -177,7 +177,7 @@ def test_an_answer_that_needed_a_retry_and_a_repair_is_reused_with_its_repair(tm
 
 
 @pytest.mark.parametrize("changes", [
-    {"task_input": {"note": "changed"}}, {"model": "model-b"}, {"guidance_text": "changed"},
+    {"task_input": {"note": "changed"}}, {"model": "model-b"}, {"provider": "other"}, {"guidance_text": "changed"},
     {"guidance_bundle_sha256": "5" * 64}, {"reasoning": "low"}, {"persona": "changed"}, {"cell_id": "cell-2"},
     {"transcript": ({"turn": 1},)}, {"max_output_tokens": 4000},
 ], ids=lambda changes: next(iter(changes)))

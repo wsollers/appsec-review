@@ -294,6 +294,11 @@ A change that adds a job to the review graph must also add its "switched off" se
 `_implicit_section_defaults` in `src/appsec_review/config/operational.py`. Without that entry the new
 settings count as a change that is not allowed, and every restart of an older run is refused.
 
+The same holds for a new setting or model section of an existing job: declare it in `OPERATIONAL_SETTINGS` and give
+the value that an older run behaved like in `_IMPLICIT_OPERATIONAL_DEFAULTS` or `_implicit_section_defaults`.
+`tests/test_operational_configuration.py` compares `copilot-prod-neon` with an earlier state of itself and names each
+setting that an existing run could not adopt.
+
 Choose an upstream producer as `--restart-from-job` whenever its computed artifacts need
 repair; do not retain known-bad upstream outputs merely to save time.
 

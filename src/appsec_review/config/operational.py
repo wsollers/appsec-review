@@ -322,7 +322,18 @@ OPERATIONAL_SETTINGS = (
     OperationalSetting('job_inference_security_review', ('settings', 'models', 'verifier', 'max_output_tokens'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_inference_security_review', ('settings', 'models', 'verifier', 'max_queries'), category='coverage', value_type='nonnegative_integer'),
     OperationalSetting('job_inference_security_review', ('settings', 'models', 'verifier', 'max_turns'), category='coverage', value_type='positive_integer'),
+    OperationalSetting('job_inference_security_review', ('settings', 'models', 'verifier', 'model'), category='coverage', value_type='identifier'),
     OperationalSetting('job_inference_security_review', ('settings', 'models', 'verifier', 'timeout_seconds'), category='coverage', value_type='positive_integer'),
+    OperationalSetting('job_inference_security_review', ('settings', 'models', 'verifier_second', 'max_input_tokens'), category='coverage', value_type='positive_integer'),
+    OperationalSetting('job_inference_security_review', ('settings', 'models', 'verifier_second', 'max_output_tokens'), category='coverage', value_type='positive_integer'),
+    OperationalSetting('job_inference_security_review', ('settings', 'models', 'verifier_second', 'max_queries'), category='coverage', value_type='nonnegative_integer'),
+    OperationalSetting('job_inference_security_review', ('settings', 'models', 'verifier_second', 'max_turns'), category='coverage', value_type='positive_integer'),
+    OperationalSetting('job_inference_security_review', ('settings', 'models', 'verifier_second', 'model'), category='coverage', value_type='identifier'),
+    OperationalSetting('job_inference_security_review', ('settings', 'models', 'verifier_second', 'provider'), category='coverage', value_type='identifier'),
+    OperationalSetting('job_inference_security_review', ('settings', 'models', 'verifier_second', 'reasoning'), category='coverage', value_type='identifier'),
+    OperationalSetting('job_inference_security_review', ('settings', 'models', 'verifier_second', 'thinking_min_output_tokens'), category='coverage', value_type='nonnegative_integer'),
+    OperationalSetting('job_inference_security_review', ('settings', 'models', 'verifier_second', 'timeout_seconds'), category='coverage', value_type='positive_integer'),
+    OperationalSetting('job_inference_security_review', ('settings', 'verification', 'independent_verifiers'), category='coverage', value_type='verifier_list'),
     OperationalSetting('job_inference_security_review', ('settings', 'packages', 'caller_depth'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_inference_security_review', ('settings', 'packages', 'max_behavior_artifact_bytes'), category='coverage', value_type='positive_integer_or_all'),
     OperationalSetting('job_inference_security_review', ('settings', 'packages', 'max_callers'), category='coverage', value_type='positive_integer'),
@@ -723,6 +734,14 @@ OPERATIONAL_SETTINGS = (
     OperationalSetting('job_owasp_control_assessment', ('settings', 'models', 'quick', 'reasoning'), category='coverage', value_type='identifier'),
     OperationalSetting('job_owasp_control_assessment', ('settings', 'models', 'quick', 'retries'), category='coverage', value_type='nonnegative_integer'),
     OperationalSetting('job_owasp_control_assessment', ('settings', 'models', 'quick', 'timeout_seconds'), category='coverage', value_type='positive_integer'),
+    OperationalSetting('job_owasp_control_assessment', ('settings', 'models', 'failure_verifier', 'enabled'), category='coverage', value_type='boolean'),
+    OperationalSetting('job_owasp_control_assessment', ('settings', 'models', 'failure_verifier', 'max_input_tokens'), category='coverage', value_type='positive_integer'),
+    OperationalSetting('job_owasp_control_assessment', ('settings', 'models', 'failure_verifier', 'max_output_tokens'), category='coverage', value_type='positive_integer'),
+    OperationalSetting('job_owasp_control_assessment', ('settings', 'models', 'failure_verifier', 'model'), category='coverage', value_type='identifier'),
+    OperationalSetting('job_owasp_control_assessment', ('settings', 'models', 'failure_verifier', 'provider'), category='coverage', value_type='identifier'),
+    OperationalSetting('job_owasp_control_assessment', ('settings', 'models', 'failure_verifier', 'reasoning'), category='coverage', value_type='identifier'),
+    OperationalSetting('job_owasp_control_assessment', ('settings', 'models', 'failure_verifier', 'retries'), category='coverage', value_type='nonnegative_integer'),
+    OperationalSetting('job_owasp_control_assessment', ('settings', 'models', 'failure_verifier', 'timeout_seconds'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_inference_security_review', ('settings', 'budgets', 'min_requests_per_turn'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_inference_security_review', ('settings', 'budgets', 'max_requests_per_turn'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_inference_security_review', ('settings', 'budgets', 'max_window_lines'), category='coverage', value_type='positive_integer'),
@@ -984,6 +1003,8 @@ _IMPLICIT_OPERATIONAL_DEFAULTS: dict[tuple[str, ...], int | float | str | list[s
     ('jobs', 'job_inference_security_review', 'settings', 'first_check', 'outage_fallback_model'): "",
     ('jobs', 'job_inference_security_review', 'settings', 'first_check', 'check_admitted'): "none",
     ('jobs', 'job_inference_security_review', 'settings', 'first_check', 'max_unusable_share'): 1.0,
+    # Empty: a run frozen before the setting asked one verifier.
+    ('jobs', 'job_inference_security_review', 'settings', 'verification', 'independent_verifiers'): [],
 }
 
 
@@ -1078,6 +1099,18 @@ def _implicit_section_defaults() -> dict[tuple[str, ...], Mapping[str, Any]]:
             "timeout_seconds": TimeoutSettings().quick_model_seconds,
             "thinking_min_output_tokens": 4096,
         },
+        # Used only when ``verification.independent_verifiers`` names it; a run frozen before it asked one verifier.
+        ("jobs", "job_inference_security_review", "settings", "models", "verifier_second"): {
+            "provider": "copilot-sdk",
+            "model": "gemini-4-neon",
+            "reasoning": "high",
+            "max_input_tokens": 200_000,
+            "max_output_tokens": 64_000,
+            "max_queries": 24,
+            "max_turns": 4,
+            "timeout_seconds": 360,
+            "thinking_min_output_tokens": 4096,
+        },
         # A run without control groups asked every control in full.
         ("jobs", "job_owasp_control_assessment", "settings", "control_groups"): {
             "low": [], "medium": [], "low_effort": "full", "medium_effort": "full", "high_effort": "full",
@@ -1092,6 +1125,17 @@ def _implicit_section_defaults() -> dict[tuple[str, ...], Mapping[str, Any]]:
             "max_input_tokens": 100_000,
             "max_output_tokens": 8_000,
             "timeout_seconds": 120,
+            "retries": 1,
+        },
+        # The second verifier of failed controls; a run without it has none.
+        ("jobs", "job_owasp_control_assessment", "settings", "models", "failure_verifier"): {
+            "enabled": False,
+            "provider": "copilot-sdk",
+            "model": "claude-opus-5.6",
+            "reasoning": "high",
+            "max_input_tokens": 256_000,
+            "max_output_tokens": 64_000,
+            "timeout_seconds": 600,
             "retries": 1,
         },
         # A run frozen before this job existed.
@@ -1161,6 +1205,12 @@ def _valid_operational_value(setting: OperationalSetting, value: Any) -> bool:
         from .owasp import batch_names
         try:
             return batch_names(value) is not None
+        except ValueError:
+            return False
+    if setting.value_type == "verifier_list":
+        from .inference_review import independent_verifier_names
+        try:
+            return value == [] or bool(independent_verifier_names(value, ".".join(setting.path)))
         except ValueError:
             return False
     if setting.value_type == "data_file_or_empty":
