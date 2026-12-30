@@ -376,6 +376,19 @@ def test_an_issue_kept_for_its_type_needs_the_severity_after_vetting_for_the_lat
         claim_id("now-high"): (KEPT_FOR_TYPE,), claim_id("no-score"): (SEVERITY_NOT_RATED, KEPT_FOR_TYPE)}
 
 
+def test_a_held_statement_with_the_id_of_one_that_goes_on_keeps_its_words_and_rating(tmp_path) -> None:
+    review = AcceptedReview(tmp_path / "run")
+    held = Rating("medium", "medium", "cheap-model", "only reads")
+    review.gate(gate_record("a"), replace(gate_record("a", package_id="package-2"), statement="a  writes past\nits buffer"),
+                replace(gate_record("a", lane="hunt", rating=held), statement="a reads past its buffer"))
+    review.sast("a", final="high")
+    [issue] = filtered_issues(review.publish(), vetting=HIGH_AND_ABOVE)
+    assert issue.record.statement == "a writes past its buffer"
+    assert [(item["lane"], item["outcome"], item.get("statement"), item.get("rating")) for item in issue.record.proposals] == [
+        ("hunt", "below_severity", "a reads past its buffer", held.view()),
+        ("lead", "passed", None, None), ("lead", "passed", None, None)]
+
+
 def test_a_cvss_score_stays_apart_from_a_models_rating(tmp_path) -> None:
     judged = Rating("high", "high", "m", "writes past the end", ("src/a.c:7", "src/a.c:9"))
     summary, found = _merge(tmp_path, gate_record("a", rating=judged),

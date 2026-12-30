@@ -342,7 +342,9 @@ When the review is published, `merge_records` joins these rows into the output `
   the review has a named gap.
 
 An issue that several packages or lanes proposed goes on if one of its proposals does. The one row then has the
-best outcome, and `proposals` lists all of them. If a claim names a lead that was set aside, both are one issue
+best outcome, and `proposals` lists all of them. Two lanes can give the same claim id to different statements about one place.
+A proposal that says something else than the row then also has its own `statement` and `rating`, so a version that was held
+stays readable beside the one that went on. If a claim names a lead that was set aside, both are one issue
 with the claim's id.
 
 ## How it is counted

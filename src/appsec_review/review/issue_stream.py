@@ -34,7 +34,7 @@ from appsec_review.storage import atomic_json, canonical_json
 from appsec_review.storage.atomic import atomic_chunks
 from appsec_review.storage.rows import read_document
 
-from .independent_club import ids_beside_lanes
+from .independent_club import ids_beside_lanes, statement_text
 from .issue_scores import BASES, INVALID, SCORED, PreVettingScore
 from .models import IntegrityError
 from .ship_block import SEVERITY_PROVIDER
@@ -295,7 +295,7 @@ class IssueRecord:
     marks: tuple[str, ...] = ()
     tools: tuple[str, ...] = ()
     leads: tuple[str, ...] = ()
-    proposals: tuple[Mapping[str, str], ...] = ()
+    proposals: tuple[Mapping[str, Any], ...] = ()
 
     @property
     def label(self) -> str:
@@ -473,6 +473,7 @@ def _merged(issue_id: str, group: list[IssueRecord]) -> IssueRecord:
                 record.package_id)
     named = {lead for item in group for lead in item.leads} | {item.issue_id for item in group if item.is_lead}
     best = min(group, key=order)
+    words = statement_text(best.statement)
     if best.outcome is Outcome.BELOW_SEVERITY:
         # The worst rating is shown, but a usually critical type may be on another one.
         usual = next((item.rating.critical_type for item in (best, *group) if item.rating.critical_type), None)
@@ -480,7 +481,10 @@ def _merged(issue_id: str, group: list[IssueRecord]) -> IssueRecord:
     return replace(
         best, issue_id=issue_id, tools=tuple(sorted({tool for item in group for tool in item.tools})),
         leads=tuple(sorted(named - {issue_id})), proposals=tuple(
-            {"lane": item.lane, "package_id": item.package_id, "outcome": item.outcome.value} for item in group))
+            {"lane": item.lane, "package_id": item.package_id, "outcome": item.outcome.value,
+             # Lanes give one id to different statements about a place. The issue has the words and rating of only one.
+             **({} if item.is_lead or statement_text(item.statement) == words else
+                {"statement": item.statement, "rating": item.rating.view()})} for item in group))
 
 
 class _Counts:
