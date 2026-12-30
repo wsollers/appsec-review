@@ -225,7 +225,7 @@ def test_copilot_prod_neon_configures_400k_inputs_and_consolidated_red_output_ca
     cfg = load_config(REPO_ROOT / "appsec-review.toml", profile="copilot-prod-neon", host_pins=pins)
     isr = cfg.job("job_inference_security_review").typed_settings
     assert isr.models["default"].max_input_tokens == 200_000
-    assert isr.models["verifier"].model == "claude-sonnet-5.5"
+    assert isr.models["verifier"].model == "claude-opus-5.6"
     assert isr.models["verifier"].max_input_tokens == 200_000
     assert isr.red_output.max_result_bytes == 196_608
     assert isr.red_output.max_evidence_refs == 192

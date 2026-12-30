@@ -8,6 +8,8 @@ from pathlib import Path
 import re
 from typing import Any, Mapping, Sequence
 
+from appsec_review.review.verifier_models import finding_words
+
 from .digest import (STATE_WORDS, abbrev, bullets, counts_text, digest_mapping, field, id_list, scalar, state_field,
                      table, val)
 from .evidence import package_boxes, package_title
@@ -195,6 +197,7 @@ def _finding_box(group: str, entry: Mapping[str, Any], limits: Limits) -> Box:
             field("claim", entry.get("claim_id"), limits, mono=True), field("lane", entry.get("lane"), limits),
             field("ship block", f"{scalar(ship.get('status'))} ({', '.join(clean(r) for r in ship.get('reasons', []) if isinstance(r, str)) or 'no reason'})", limits),
             field("independent verifier", independence.get("independent"), limits),
+            *([field("verifiers", finding_words(independence), limits)] if independence.get("verifiers") else []),
             field("direct evidence", len(entry.get("direct_evidence", [])) if isinstance(entry.get("direct_evidence"), list) else 0, limits),
             field("gaps", len(entry.get("gap_ids", [])) if isinstance(entry.get("gap_ids"), list) else 0, limits)]
     if entry.get("missing_predicates"):

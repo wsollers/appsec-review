@@ -864,3 +864,52 @@ def test_fast_path_skips_composer_and_makes_zero_model_calls(tmp_path: Path, sce
     assert manifest["items"] == []
     assert manifest["accounting"]["proposed"] == 0
     assert manifest["accounting"]["admitted"] == 0
+
+
+def test_two_verifiers_each_check_the_weakest_link(tmp_path: Path) -> None:
+    holder: dict[str, Any] = {}
+    asked: list[Any] = []
+
+    def scripted_infer(request: Any, *, timeout_seconds: int) -> ModelResult:
+        _ = timeout_seconds
+        task, payload = request.task_input["task"], request.task_input["input"]
+        if task == "chain_composer":
+            return _final({"candidates": [{
+                "objective": "Reach the session store", "component_claim_ids": [holder["leak"], holder["overflow"]],
+                "edges": [{"output_entity": holder["entities"]["leak"], "input_entity": holder["entities"]["overflow"]}],
+                "prerequisites": [], "rationale": "both steps connect"}], "gaps": []})
+        if task == "chain_weakest_link_verifier":
+            asked.append(request)
+        return _final({"chain_id": payload["chain"]["chain_id"], "checks": _all_checks(payload["chain"]["edges"]), "gaps": []})
+
+    ctx, entities, (leak, overflow), base_shard, base_proj, adjudications = _build_environment(tmp_path, infer_fn=scripted_infer)
+    holder.update(leak=leak.claim_id, overflow=overflow.claim_id, entities=entities)
+    models = dict(ctx.settings.models)
+    models["verifier"] = replace(models["verifier"], model="claude-opus-5.6")
+    models["verifier_second"] = replace(models["verifier"], model="gemini-4-neon")
+    ctx.settings = replace(ctx.settings, models=models, verification=replace(
+        ctx.settings.verification, independent_verifiers=("verifier", "verifier_second")))
+    attempt = ctx.run_root / "jobs" / JOB_ID / "default" / "attempt_0001"
+    ctx.receipts_root = attempt / "cells"
+    units, out_dir = attempt / "units" / "chains", attempt / "out" / "attack_chains"
+    composed = chains.compose(
+        ctx, base_proj, adjudications,
+        seeds=[{"seed": {"steps": [{"proposal_id": "p1"}, {"proposal_id": "p2"}]},
+                "proposal_claims": {"p1": leak.claim_id, "p2": overflow.claim_id}}],
+        out_dir=units / "proposals", ledger_path=units / "compose.jsonl", stream="attack_chains.compose_candidates",
+        component_units={leak.claim_id: "unit:front", overflow.claim_id: "unit:core"}, links=link_plausible)
+    refuted = chains.challenge(ctx, composed, None, kind="refuter", out_dir=out_dir, ledger_path=units / "refute.jsonl",
+                               stream="attack_chains.refute_edges")
+    verified = chains.challenge(ctx, composed, refuted, kind="weakest_link_verifier", out_dir=out_dir,
+                                ledger_path=units / "verify.jsonl", stream="attack_chains.verify_weakest_links")
+
+    assert sorted(request.model for request in asked) == ["claude-opus-5.6", "gemini-4-neon"]
+    assert len({json.dumps(request.task_input["input"], sort_keys=True) for request in asked}) == 1
+    assert len(verified["expected_cells"]) == 2 and verified["work_accounting"]["done"] == 2
+    final = project(merge_shards([base_shard, *(units / f"{name}.jsonl" for name in ("compose", "refute", "verify"))]).events)
+    assert stages.verify_receipts(final, ctx.receipts_root) == 4
+    manifest = chains.verify_publication(ctx.run_root, final, verified["attack_chain_manifest"], SCHEMAS, RUN_ID)
+    [item] = manifest["items"]
+    checks = [c for c in final.attack_chains[item["chain_id"]].challenges if c.kind == "weakest_link_verifier"]
+    assert len(checks) == 2 and all(check.independent for check in checks)
+    assert item["status"] == ChainStatus.QUALIFIED_SUPPORTED.value

@@ -24,6 +24,7 @@ from appsec_review.jobs.completion_contracts import DOSSIER_SCHEMA
 from appsec_review.observability.monitor import poll_run
 from appsec_review.observability.monitor_inputs import read_json
 from appsec_review.review.models import IntegrityError
+from appsec_review.review.verifier_models import finding_words
 from appsec_review.runtime.artifacts import completed_instances
 from appsec_review.storage import file_sha256
 
@@ -661,6 +662,8 @@ def _finding_from_dossier(dossier: Mapping[str, Any], *, pkg_override: Mapping[s
         indep_text = "No (same model / non-distinct verifier)"
     else:
         indep_text = "Unknown / pending"
+    if indep.get("verifiers"):
+        indep_text = f"{indep_text}; {clean(finding_words(indep))}"
 
     limits = tuple(
         _clean_live(x)
@@ -762,6 +765,8 @@ def _finding_from_package(
         indep_text = "No (same model / non-distinct verifier)"
     else:
         indep_text = "Unknown / pending"
+    if indep.get("verifiers"):
+        indep_text = f"{indep_text}; {clean(finding_words(indep))}"
 
     poc = pkg.get("poc") if isinstance(pkg.get("poc"), Mapping) else None
     poc_summary = f"{clean(poc['status'])} (compile-only policy; never executed)" if poc and poc.get("status") else None

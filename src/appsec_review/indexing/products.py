@@ -1586,7 +1586,9 @@ def _control_assessment(record: Mapping[str, Any], publication: Mapping[str, Any
                             if isinstance(citation, Mapping) else {}),
                          "resolved": resolved, "resolution_gap": reason})
     unresolved = sum(not item["resolved"] for item in evidence)
-    obligations = clean(record.get("obligations") or [])
+    # Prompts never say which models answered; the disposition, the gaps and the disagreements tell what came of it.
+    obligations = [{key: value for key, value in item.items() if key != "failure_check"}
+                   for item in clean(record.get("obligations") or [])]
     # The saved obligations hold the reviewer's full answer, also when the attempt recorded no observation for it.
     recorded = list(record.get("observations") or ())
     reviewer_only = missing_reviewer_only(str(record.get("row_id")), record.get("obligations") or (), recorded)

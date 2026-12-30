@@ -1072,7 +1072,8 @@ def compact_control_assessment(assessment: Mapping[str, Any], tier: int) -> dict
             if not isinstance(item, Mapping):
                 continue
             item_copy = dict(item)
-            for tkey in ("worker_rationale", "reviewer_rationale", "rationale", "reason"):
+            for tkey in ("worker_rationale", "reviewer_rationale", "second_verifier_rationale", "rationale",
+                         "reason"):
                 if isinstance(item_copy.get(tkey), str):
                     item_copy[tkey] = _clip_control_text(item_copy[tkey], 320)
             dis_out.append(item_copy)

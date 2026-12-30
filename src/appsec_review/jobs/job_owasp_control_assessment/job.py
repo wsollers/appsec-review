@@ -614,7 +614,8 @@ def _validate_config(context, _result) -> None:
         from appsec_review.inference import PROVIDERS
         if any(catalog.fixture for catalog in catalogs.values()):
             raise ValueError("assessment requires complete acquired catalogs, not qualification fixtures")
-        for model in (settings["model"], settings["models"][typed.reviewer_profile]):
+        for model in (settings["model"], *(settings["models"][name] for name in (
+                typed.reviewer_profile, typed.failure_verifier_profile) if name)):
             if model["provider"] not in PROVIDERS:
                 raise ValueError(f"unsupported OWASP inference transport: {model['provider']}")
 
@@ -999,6 +1000,7 @@ def _independent_review(unit: UnitContext, *, batch: Mapping[str, Any], packages
         repository_root=unit.job.repository_root, run_root=unit.job.run_root, batch=batch, packages=packages,
         settings=typed, worker_profile=settings["model"], reviewer_profile=reviewer, fallback_profile=reviewer,
         resolver=resolver, infer=infer, worker_result=validated["worker"],
+        failure_profile=settings["models"].get(typed.failure_verifier_profile),
         validation_retrieval=validated["metrics"].get("retrieval"), part_pool=part_pool,
         attempt_id=unit.job.attempt_id, unit_id=unit_id)
 
@@ -2572,7 +2574,8 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
                     unit.output("batching.build_packages")["packages"], review["batch_results"], results,
                     resolver=resolver, repository_root=unit.job.repository_root, run_root=unit.job.run_root,
                     settings=typed, worker_profile=settings["model"],
-                    reviewer_profile=settings["models"][typed.reviewer_profile])
+                    reviewer_profile=settings["models"][typed.reviewer_profile],
+                    failure_profile=settings["models"].get(typed.failure_verifier_profile))
             finally:
                 _close_resolver_core(resolver)
         joined = deterministic_join(
@@ -2604,7 +2607,8 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
         invocation_guidance = {}
         for batch in unit.output("verification.independent_review")["batch_results"]:
             roles = {}
-            for key, role in (("worker", "control_assessor"), ("independent_review", "independent_reviewer")):
+            for key, role in (("worker", "control_assessor"), ("independent_review", "independent_reviewer"),
+                              ("failure_check", "failure_verifier")):
                 result = batch.get(key, {})
                 if result.get("status") == "reused" or any(
                         part["status"] == "reused" for part in result.get("parts", ())) or any(

@@ -1,7 +1,7 @@
 """Review-team capacity: a cross-process team semaphore and the fair-share lane scheduler.
 
 A review team is ``red_per_team`` red cells, ``blue_per_team`` blue cells, and
-``verifier_per_team`` verifiers working one package (design: "Review teams"). ``review_teams`` is
+``verifier_per_team`` verifier slots working one package (design: "Review teams"). ``review_teams`` is
 the number of teams that may run at once on the host, whichever Dagster units are active; it is
 capacity, never semantics. Which package a lane launches next is decided deterministically by
 :class:`FairShareScheduler`; only wall-clock interleaving depends on the semaphore.

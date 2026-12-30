@@ -539,6 +539,7 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 | T-5319 | [Find the places for replay, workflow state and client-supplied state](#t-5319-find-the-places-for-replay-workflow-state-and-client-supplied-state) | review | open |
 | T-5320 | [Write check cards for build pipelines, containers and cloud files](#t-5320-write-check-cards-for-build-pipelines-containers-and-cloud-files) | review | open |
 | T-5321 | [Find the places for signal handlers, page protection and mail](#t-5321-find-the-places-for-signal-handlers-page-protection-and-mail) | review | open |
+| T-5322 | [Close two weak spots in how two verifiers agree and are replaced](#t-5322-close-two-weak-spots-in-how-two-verifiers-agree-and-are-replaced) | review | open |
 
 ## Active entries
 
@@ -7116,6 +7117,15 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 - **Scope:** Add facts for the registration of a signal handler, for calls that make memory executable on Windows and Linux, and for sending mail. Name them in `applies_to` of the cards that hold the items.
 - **Done when:** fixtures with each of the three get their item without another fact at the place, and the design document no longer lists them as kinds of place without a fact.
 - **Refs:** T-5318, T-5319, `data/reference/check-cards/cards/`, `docs/architecture/check-cards.md`
+
+### T-5322 — Close two weak spots in how two verifiers agree and are replaced
+
+- **State:** open
+- **Area:** review
+- **Why:** Two confirmations count as the same fault when both cite the same entity. For a build manifest cited as a whole that entity is the entire file, so two different faults in it would count as agreement. Separately, `stand_ins_for` gives each verifier models of another maker: when `refusal_fallback_models` offers one third family only, a second refused verifier has no stand-in and the claim ends as "only one of two verifiers answered".
+- **Scope:** In `_same_fault`, treat a citation that covers a whole build manifest like a whole source file: it names no place and no mechanism line. For the stand-ins, say at configuration load which verifier has none, or document that the list needs one family for each verifier.
+- **Done when:** a unit test with two different faults, both citing the whole manifest, gives "different faults" while two citations of the same manifest lines still agree, and a test covers a fallback list with one third family for two verifiers.
+- **Refs:** `src/appsec_review/review/verifier_pair.py`, `src/appsec_review/review/verifier_models.py`, `tests/unit/review/test_verifier_pair.py`, `docs/operations/inference-security-review.md`
 
 ## Legacy backlog
 
