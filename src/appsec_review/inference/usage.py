@@ -10,6 +10,9 @@ from .request import ModelResult
 
 UsageSource = Literal["provider", "replay"]
 
+#: The token counts are only a part: at least one request of this call was paid for and not reported.
+INCOMPLETE_USAGE = "incomplete_provider_usage"
+
 
 class _PeakModelResult(ModelResult):
     """ModelResult carrying per-subcall peak_output_tokens without widening dataclass fields."""
@@ -179,6 +182,19 @@ def total_reported(values: list[int | None]) -> int | None:
     if values and all(value is not None for value in values):
         return sum(value for value in values if value is not None)
     return None
+
+
+def usage_counts(event: Any) -> dict[str, Any]:
+    """The token counts of one SDK usage event, as reported."""
+    return {"input_tokens": getattr(event, "input_tokens", None),
+            "output_tokens": getattr(event, "output_tokens", None),
+            "cache_tokens": getattr(event, "cache_read_tokens", None),
+            "cache_write_tokens": reported_cache_write(event)}
+
+
+def total_counts(rows: Sequence[Mapping[str, Any]]) -> dict[str, int | None]:
+    return {name: total_reported([token_count(row[name]) for row in rows])
+            for name in ("input_tokens", "output_tokens", "cache_tokens", "cache_write_tokens")}
 
 
 def peak_reported(values: Sequence[object]) -> int | None:

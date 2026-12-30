@@ -101,15 +101,19 @@ class ModelTokenCapExceeded(ExecutionLimit):
 
 
 class PromptLimitExceeded(ExecutionLimit):
-    """``model_token_cap`` tripped before the prompt was sent, so there is no reply and no provider cost."""
+    """``model_token_cap`` tripped before the whole prompt was sent, so there is no reply to it.
+
+    That costs nothing, unless the runtime sent a shortened prompt first: then ``usage`` holds what that used."""
 
     dimension = "input"
     usage = {"input_tokens": 0, "output_tokens": 0, "cache_tokens": 0, "cache_write_tokens": 0}
 
-    def __init__(self, *, tokens: int, cap: int) -> None:
+    def __init__(self, *, tokens: int, cap: int, usage: Mapping[str, int | None] | None = None) -> None:
         super().__init__("model_token_cap")
         self.tokens = tokens
         self.cap = cap
+        if usage is not None:
+            self.usage = dict(usage)
 
 
 class ExecutionContractError(RuntimeError):

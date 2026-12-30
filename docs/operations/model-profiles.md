@@ -255,6 +255,33 @@ for a comparison of models, where an answer from another model would distort the
 The second model that some jobs try after a timeout (the club's reconciliation, the OWASP assessment)
 doesn't get requests that a Copilot model refused.
 
+## Conversations and the prompt cache
+
+A review cell asks its model several times, and every request states the whole conversation. Providers charge much
+less for text they have just seen, but only if the new request begins with exactly the same bytes. A new Copilot
+session per turn never does. So the adapter reopens the session of the turn before and sends only what changed:
+the new transcript entries and the changed fields.
+
+| Question | Answer |
+| --- | --- |
+| Which calls | Every `copilot-sdk` conversation of more than one turn, for all jobs and models. |
+| What the model gets | The first request in full, its own answers, and one message per later turn with the changes. Applied in order, the messages give exactly the request that would otherwise be sent; the adapter checks this before each turn. |
+| When a turn is sent in full again | The first turn; the first live turn after recorded answers; after a timeout, a failure or a refusal; for another model or reasoning level; when earlier text changed; when the session would pass 75% of the input limit. |
+| An invalid answer | The repair request follows it in the same session. The turn after the repair continues from before the invalid answer. |
+| What stays between turns | A copy of the session history in the memory of the worker. The session itself is closed and its files are removed after every turn. Cells never share one. |
+| Near the input limit | The runtime counts tokens differently from the provider, and at its own limit it removes or summarises the oldest messages. The larger of the two counts, plus the last answer and the new message, must therefore stay under 75% of the limit. If the runtime reports no count, the next turn is sent in full. |
+| If the runtime still removes messages | The answer is dropped and never recorded, its tokens are counted, and the turn is sent again in full. A full request that the runtime shortens fails as `model_token_cap`, like any request that is too long. |
+| If the runtime still summarises | The summary is a model call without a usage report. The usage of the call is marked `incomplete_provider_usage`, the budget keeps the full reservation as possible extra cost, and the next turn is sent in full. |
+| Recordings | Unchanged: they hold the whole request, so earlier recordings stay valid. |
+| Receipts | They hold the whole request too. `transport`, which is not part of the request hash, says how it was sent. |
+
+**In a run:** `cache_tokens` of a receipt is what was read from the cache, `cache_write_tokens` what was written.
+From the second turn on, most of the input should be read, until the conversation passes 75% of the input limit: from
+there every turn pays the full price. So does a turn that waits some minutes, because the cache expires.
+
+**Switch it off** with `continue_copilot_sessions = false` under `[inference]`, in `appsec-review.toml` or in a
+profile. Every turn is then sent in full in a new session.
+
 ## Copilot with a separate GitHub identity
 
 The optional `copilot-sdk` transport uses `github-copilot-sdk==1.0.25` and its checksum-verified
@@ -389,7 +416,7 @@ rejected with a message that names the key. Where a limit takes a time class by 
 | --- | --- |
 | `timeouts` | every [shared timeout](job-tuning.md#shared-timeouts) |
 | `capacity` | every `[capacity]` key of `appsec-review.toml` |
-| `inference` | `refusal_fallback_models` |
+| `inference` | `refusal_fallback_models`, `continue_copilot_sessions` |
 | `turn_limits` | `min_requests_per_turn`, `max_requests_per_turn`, `max_window_lines`, `response_remediation_attempts` |
 | `build_capture` | `mode` |
 | `jobs.job_source_only_judgment.settings` | `enabled`, `parallel_findings` (a number or `"auto"`), `finding_timeout_seconds`, and the review model keys below for `models.default` |

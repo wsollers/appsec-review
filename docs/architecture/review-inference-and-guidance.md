@@ -145,7 +145,10 @@ structures in Python before schema and integrity validation. On a Gemini deliber
 `gemini-4-hydrogen` at `high`). A request that a Copilot model refuses goes unchanged to the next model
 of `[inference].refusal_fallback_models`, through the one helper that all jobs share
 ([`refusal_fallback.py`](../../src/appsec_review/inference/refusal_fallback.py),
-[rules](../operations/model-profiles.md#when-a-copilot-model-refuses)), while
+[rules](../operations/model-profiles.md#when-a-copilot-model-refuses)). Between the turns of one `Execution`,
+[`conversation.py`](../../src/appsec_review/inference/conversation.py) lets the Copilot adapter reopen the last
+session and send only the changes, so that the provider's prompt cache applies; the request, its receipt and its
+recording stay whole ([rules](../operations/model-profiles.md#conversations-and-the-prompt-cache)).
 [`usage.py`](../../src/appsec_review/inference/usage.py) records per-subcall `peak_input_tokens` and
 `peak_output_tokens`. Every structured request embeds an up-front `response_contract` with closed
 JSON skeletons, enumerated-field allowed sets and per-value semantic meanings, and cross-field

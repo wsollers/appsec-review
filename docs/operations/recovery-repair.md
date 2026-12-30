@@ -92,6 +92,10 @@ over; it is lost only when that container is removed, or when `lifecycle.py relo
 containers. With `reuse` and `renew` a file holds the answer and a hash of the request, not the prompt. Answers can
 still quote target source. No job publishes this folder, and it isn't part of the results push.
 
+**A conversation that is only partly recorded:** the first call that goes to the provider again carries the whole
+conversation so far. The turns after it use the [prompt cache](model-profiles.md#conversations-and-the-prompt-cache)
+again.
+
 **What goes to the provider again:**
 
 - A request that differs in any way: prompt, model, reasoning, guidance, limits, lookup answers or cell. A change in
