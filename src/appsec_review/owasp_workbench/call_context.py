@@ -484,7 +484,8 @@ class CallContext:
         place = locator["path"], *locator["lines"], _short(name)
         lacks = self._stores.unrecorded(*place) if self._stores is not None else None
         because = [*([] if whole else ["the records don't hold all calls"]),
-                   *(["no program store has this function"] if lacks is None else lacks.here)]
+                   *(["no program store has this function"] if lacks is None else lacks.here),
+                   *(self._stores.missing if self._stores is not None else ())]
 
         def of_more_lines(call: Mapping[str, Any]) -> bool:
             body = self._body(call)

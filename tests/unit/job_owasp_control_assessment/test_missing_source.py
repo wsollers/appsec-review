@@ -191,6 +191,16 @@ def test_every_readable_file_is_searched_and_the_own_one_comes_first():
     assert told["results"][0]["obligations"][0]["limitations"] == [missing_source.NOT_FOUND + "Gone::check"]
 
 
+def test_a_failing_disk_is_not_a_function_that_is_nowhere():
+    proposal, packages, _ = undecided("The body of Gone::check() is missing.")
+
+    def broken(identity):
+        raise OSError("the disk doesn't answer")
+
+    with pytest.raises(OSError, match="doesn't answer"):
+        missing_source.with_not_found(proposal, packages, CLASSES, (), None, open_source=broken, max_items=9, max_chars=900)
+
+
 def test_the_function_that_an_established_call_leads_to_comes_first():
     reached = {"name": "Second::Validate", "identity": "app/a.cpp", "path": "app/a.cpp", "file_sha256": "s", "lines": [4, 6],
                "readable": True}

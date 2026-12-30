@@ -933,6 +933,10 @@ class EvidenceResolver:
             raise
 
 
+class QualifiedSubject(ValueError):
+    """A function with a class name: whether the text calls it can't be told here, not that it isn't called."""
+
+
 def prerequisite_binding(primary: Mapping[str, Any], context: Mapping[str, Any]) -> dict[str, Any]:
     """Bind already re-resolved C/C++ caller/callee context, not a call-graph or predicate proof."""
     first, second = primary["reference"], context["reference"]
@@ -947,7 +951,7 @@ def prerequisite_binding(primary: Mapping[str, Any], context: Mapping[str, Any])
             raise ValueError("prerequisite context requires complete C/C++ source functions")
         name = source.get("name")
         if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
-            raise ValueError("qualified source subjects require a semantic prerequisite adapter")
+            raise QualifiedSubject("qualified source subjects require a semantic prerequisite adapter")
         scan = c_subjects.scan_excerpt(record["excerpt"])
         if (scan.gaps or len(scan.functions) != 1 or scan.functions[0].kind != "function"
                 or scan.functions[0].name != name):

@@ -129,6 +129,26 @@ def test_a_store_that_cannot_be_used_is_a_gap(tmp_path):
     assert found.look_up("src/a.cpp", 21, 29, "Loader::load").calls
     assert found.gaps[0] == "no program store for the C++ database 1"
     assert found.gaps[1].startswith("the program store bad can't be used") and found.builds == ("server",)
+    assert found.missing == found.gaps[:2]
+
+
+def test_what_a_usable_store_lacks_is_no_missing_store(tmp_path):
+    found = ProgramCallers([build(tmp_path / "s", EDGES, [INPUT], functions=FUNCTIONS, gaps=[LOST])])
+    assert found.builds == ("server",) and "records 1 caller files missing" in found.gaps[0] and found.missing == []
+
+
+def test_the_text_of_many_files_is_read_once_for_all_functions(tmp_path, monkeypatch):
+    read = []
+    monkeypatch.setattr(callers.unread_files, "words", lambda data, words=callers.unread_files.words: read.append(data) or words(data))
+    lost = [LOST._replace(path=f"src/lost{at}.h") for at in range(300)]
+    found = ProgramCallers([build(tmp_path / "s", EDGES, [INPUT], functions=FUNCTIONS, gaps=lost)],
+                           texts=lambda _, path: [f"int in_{path[8:-2]};".encode()])
+    try:
+        assert all(SILENT in found.unrecorded("src/a.cpp", *lines, name).anywhere[0]
+                   for lines, name in (((21, 29), "Loader::load"), ((31, 39), "Tool::check"), ((11, 19), "Server::forward")))
+        assert len(read) == 300
+    finally:
+        found.close()
     found.close()
 
 
@@ -161,27 +181,35 @@ def test_what_a_store_lacks_is_said_by_kind_and_build(tmp_path):
     assert found.gaps[-1] == "the program store of build one records 1 callers not recorded, 2 pointer targets missing"
 
 
-@pytest.mark.parametrize("edges, lacking, roots, here, anywhere", [
-    ((), (), (), 0, 0),
-    ((), [Gap("callers_not_recorded", "load")], (), 1, 0),
-    ((), [Gap("caller_files_missing", path="src/lost.cpp")], (), 1, 0),
-    ((Edge("idle", "load", "address_taken", "src/a.cpp", 60),), [Gap("pointer_targets_missing", "check")], (), 1, 0),
-    ((Edge("idle", "load", "address_taken", "src/a.cpp", 60),), (), (), 0, 0),
-    ((), [Unresolved("check", "it->load", "src/a.cpp", 34, "template")], (), 1, 0),
-    ((), [Unresolved("check", "it->other", "src/a.cpp", 34, "template")], (), 0, 0),
-    ((), (), [Root("load", "export")], 1, 0)],
-    ids=["none", "function", "program", "pointer", "no-open-pointer", "by-name", "another-name", "started-outside"])
-def test_reasons_why_calls_can_be_missing(tmp_path, edges, lacking, roots, here, anywhere):
+@pytest.mark.parametrize("edges, lacking, roots, here", [
+    ((), (), (), 0),
+    ((), [Gap("callers_not_recorded", "load")], (), 1),
+    ((), [Gap("caller_files_missing", path="src/lost.cpp")], (), 1),
+    ((), [Gap("producer_gap", detail="code outside every function")], (), 1), ((), [Gap("calls_cut_by_limit")], (), 1),
+    ((Edge("idle", "load", "address_taken", "src/a.cpp", 60),), [Gap("pointer_targets_missing", "check")], (), 1),
+    ((Edge("idle", "load", "address_taken", "src/a.cpp", 60),), (), (), 0),
+    ((), [Unresolved("check", "it->load", "src/a.cpp", 34, "template")], (), 1),
+    ((), [Unresolved("check", "it->other", "src/a.cpp", 34, "template")], (), 0),
+    ((), (), [Root("load", "export")], 1)],
+    ids=["none", "function", "program", "any-code", "cut", "pointer", "no-open-pointer", "by-name", "another-name", "started-outside"])
+def test_reasons_why_calls_can_be_missing(tmp_path, edges, lacking, roots, here):
     idle = function("idle()", 60, 60, key="idle")
     found = ProgramCallers([build(tmp_path / "s", (*EDGES, *edges), [INPUT, Root("serve", "main"), *roots],
                                   functions=[*FUNCTIONS, idle], gaps=[gap for gap in lacking if isinstance(gap, Gap)],
                                   unresolved=[call for call in lacking if isinstance(call, Unresolved)])])
     try:
         lacks = found.unrecorded("src/a.cpp", 21, 29, "Loader::load")
-        assert (lacks.builds, len(lacks.here), len(lacks.anywhere)) == (("server",), here, anywhere), lacks
+        assert (lacks.builds, len(lacks.here), lacks.anywhere) == (("server",), here, ()), lacks
         assert found.unrecorded("src/a.cpp", 900, 901, "gone") is None
     finally:
         found.close()
+
+
+def test_a_store_that_is_not_declared_complete_can_lack_calls(tmp_path):
+    whole, part = (ProgramCallers([build(tmp_path / str(complete), EDGES, [INPUT], functions=FUNCTIONS, complete=complete)])
+                   for complete in (True, False))
+    assert whole.unrecorded("src/a.cpp", 21, 29, "Loader::load").here == ()
+    assert "didn't state that the store is complete" in part.unrecorded("src/a.cpp", 21, 29, "Loader::load").here[0]
 
 
 LOST = Gap("caller_files_missing", path="src/lost.h", detail="has a backslash with blanks after it")
