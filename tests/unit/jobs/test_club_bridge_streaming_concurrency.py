@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import threading
 from types import SimpleNamespace
 from typing import Any, Mapping
@@ -40,6 +41,7 @@ from appsec_review.retrieval import (
 )
 from appsec_review.retrieval.core import resolve_accepted_manifest
 from appsec_review.retrieval.index import IndexSelection
+from appsec_review.review.asked_source import lines_shown
 from appsec_review.review.capability import TOOL_OBSERVATION_PREFIX
 from appsec_review.review.claims import claim_identity
 from appsec_review.review.identity import sha256_hex
@@ -1149,10 +1151,12 @@ def test_a_verifiers_answer_of_an_earlier_round_is_never_lost(tmp_path: Path, se
     ("Lines 1-3 of src/service/limits.cpp are not shown.", [0, 1]),
     ("Lines 1-3 of src/generated/protocol.cpp are not shown.", [0]),
     ("Whether the operator exposes the port is not known.", [0]),
-], ids=["in-the-snapshot", "not-in-the-snapshot", "names-no-place"])
+    ("Lines 1-2000 of src/service/limits.cpp and lines 2001-4000 of src/service/limits.cpp are not shown.", [0, 1, 2]),
+], ids=["in-the-snapshot", "not-in-the-snapshot", "names-no-place", "more-than-a-request-holds"])
 def test_a_place_named_as_missing_starts_a_round_only_when_its_source_can_be_given(tmp_path: Path, asked, rounds) -> None:
     fx = _build_two_hop_club_fixture(tmp_path, include_second_hop=False, max_reanalysis_bounces=2, other_files={
-        "src/service/limits.cpp": "int command_allowed(const char* cmd) {\n    return cmd != nullptr;\n}\n"})
+        "src/service/limits.cpp": "int command_allowed(const char* cmd) {\n    return cmd != nullptr;\n}\n"
+                                  + "extern int limit_of_one_more_kind_of_command;\n" * 4000})
     seen: list[ReviewModelRequest] = []
 
     def infer(req: ReviewModelRequest, *, timeout_seconds: int) -> ModelResult:
@@ -1176,6 +1180,9 @@ def test_a_place_named_as_missing_starts_a_round_only_when_its_source_can_be_giv
     first, *later = (req.task_input["input"] for req in seen)
     assert "command_allowed" not in json.dumps(first) and first["calls_around_the_claim"]
     for given in later:
-        [row] = given["source_lines"]
-        assert "src/service/limits.cpp" in json.dumps(row)
-        assert "1| int command_allowed(const char* cmd) {" in row["excerpt"] and "3| }" in row["excerpt"]
+        rows = given["source_lines"]
+        window = fx["settings"].profile_for(Role.INDEPENDENT_VERIFIER).max_input_tokens
+        assert len(json.dumps(rows)) < window * 0.45    # about two fifths, so the verifier can still read more
+        assert {row["path"] for row in rows} == {"src/service/limits.cpp"}
+        assert {1, 2, 3} <= lines_shown([*given["module_source_excerpts"], *rows])["src/service/limits.cpp"]
+        assert all(re.match(r"\d+\| ", line) for row in rows for line in row["excerpt"].split("\n"))
