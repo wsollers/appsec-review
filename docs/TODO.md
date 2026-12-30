@@ -540,6 +540,7 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 | T-5320 | [Write check cards for build pipelines, containers and cloud files](#t-5320-write-check-cards-for-build-pipelines-containers-and-cloud-files) | review | open |
 | T-5321 | [Find the places for signal handlers, page protection and mail](#t-5321-find-the-places-for-signal-handlers-page-protection-and-mail) | review | open |
 | T-5322 | [Close two weak spots in how two verifiers agree and are replaced](#t-5322-close-two-weak-spots-in-how-two-verifiers-agree-and-are-replaced) | review | open |
+| T-5323 | [Give each part of an OWASP package only the rules that its own callers need](#t-5323-give-each-part-of-an-owasp-package-only-the-rules-that-its-own-callers-need) | review | open |
 | T-5324 | [Find every refusal of a restart before the run is stopped](#t-5324-find-every-refusal-of-a-restart-before-the-run-is-stopped) | pipeline | open |
 
 ## Active entries
@@ -7127,6 +7128,15 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 - **Scope:** In `_same_fault`, treat a citation that covers a whole build manifest like a whole source file: it names no place and no mechanism line. For the stand-ins, say at configuration load which verifier has none, or document that the list needs one family for each verifier.
 - **Done when:** a unit test with two different faults, both citing the whole manifest, gives "different faults" while two citations of the same manifest lines still agree, and a test covers a fallback list with one third family for two verifiers.
 - **Refs:** `src/appsec_review/review/verifier_pair.py`, `src/appsec_review/review/verifier_models.py`, `tests/unit/review/test_verifier_pair.py`, `docs/operations/inference-security-review.md`
+
+### T-5323 — Give each part of an OWASP package only the rules that its own callers need
+
+- **State:** open
+- **Area:** review
+- **Why:** `keep_links` hands the rule text of the whole package to every part that is cut from it. A part without a possible caller can therefore have the words about possible callers, which costs tokens and changes the key of its recorded answer.
+- **Scope:** Build the rule in `keep_links` from the links and the code that the part keeps. This changes request text, so do it together with another change that asks the questions anew anyway.
+- **Done when:** a test cuts a package with one possible caller in two, and only the part that keeps this caller has those words.
+- **Refs:** `src/appsec_review/owasp_workbench/call_context.py`, `docs/architecture/owasp-control-workbench.md`
 
 ### T-5324 — Find every refusal of a restart before the run is stopped
 
