@@ -15,8 +15,8 @@ from pathlib import PurePosixPath
 import re
 from typing import Any, NamedTuple
 
-from appsec_review.review.reach_judgment_evidence import (CODE_WORD, COMPILED, LINE_TOKENS, SCRIPTS, declared_names, is_code,
-                                                          suffix, whole_word)
+from appsec_review.review.reach_judgment_evidence import (CODE_WORD, COMPILED, LINE_TOKENS, SCRIPTS, declared_names,
+                                                          may_be_code, suffix, whole_word)
 from appsec_review.review.reach_judgment_text import MOST_REQUESTS, Evidence, Read, Way
 from appsec_review.review.reach_judgments import FunctionSources
 from appsec_review.review.secret_redaction import redact_message_for_request
@@ -52,6 +52,11 @@ _BUILD_KEY = re.compile(r"^\s*build\s*:")
 _FROM = re.compile(r"^\s*FROM\s+(?:--\S+\s+)*(\S+)(?:\s+AS\s+(\S+))?", re.IGNORECASE)
 _COMMIT = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", re.IGNORECASE)
 _DIGEST = re.compile(r"@sha(?:256:[0-9a-f]{64}|512:[0-9a-f]{128})$", re.IGNORECASE)
+
+# A script of one of these kinds can import one of the others in its group.
+_SAME_LANGUAGE = ((".py", ".pyw", ".pyx", ".pyi", ".ipynb"),
+                  (".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx", ".vue", ".svelte", ".html", ".htm"),
+                  (".sh", ".bash", ".zsh", ".ksh"), (".ps1", ".psm1", ".psd1"), (".pl", ".pm"))
 
 _MACRO_CALL = re.compile(r"^\s*([A-Z][A-Z0-9_]{2,})\s*\(")
 _PASTED = re.compile(r"(\w+)\s*##\s*(\w+)")
@@ -133,7 +138,7 @@ def _script_names(path: str, function: str | None) -> list[_Name]:
     module = place.parent.name if place.stem in ("__init__", "__main__") and place.parent.name else place.stem
 
     def imports(other: str) -> bool:
-        return suffix(other) == place.suffix.casefold()
+        return suffix(other) in next((family for family in _SAME_LANGUAGE if suffix(path) in family), (suffix(path),))
 
     names = [_named(place.name, _anywhere), _named(module, imports)]
     return [*names, _named(_short(function), imports, word=module)] if function else names
@@ -250,7 +255,7 @@ class Outside:
         elif suffix(path) in SCRIPTS:
             names = _script_names(path, function[0] if function else None)
         elif function is not None and _short(function[0]) not in ("main", "wmain", "WinMain", "wWinMain"):
-            names = [_named(_short(function[0]), is_code)]
+            names = [_named(_short(function[0]), may_be_code)]
         else:
             names = _file_names(path)
         if function is not None:
@@ -302,19 +307,19 @@ class Outside:
             names = [name for name in dict.fromkeys(CODE_WORD.findall(statement)) if name in declared]
         if not names:
             raise _Unasked(NOT_FOLLOWED)
-        return [_named(name, is_code) for name in names]
+        return [_named(name, may_be_code) for name in names]
 
     def _macro(self, macro: str, given: str) -> list[_Name]:
         """A macro call declares names that are made of its arguments, as the definitions of the macro say."""
         arguments = [part.strip() for part in re.split(r"[,()]", given)[:2]]
         names = {name for name in arguments if re.fullmatch(r"[A-Za-z_]\w*", name)}
-        for path in filter(is_code, self.naming(macro)[0]):
+        for path in filter(may_be_code, self.naming(macro)[0]):
             for parameters, body in _definitions(macro, self.sources.text(path) or ()):
                 values = dict(zip(parameters, arguments, strict=False))
                 names.update(before + values[after] for before, after in _PASTED.findall(body)
                              if after in values and before not in values)
-        definitions = _Name(f"#define {macro}", re.compile(rf"^\s*#\s*define\s+{macro}\b"), is_code, macro)
-        return [definitions, *(_named(name, is_code) for name in sorted(names))]
+        definitions = _Name(f"#define {macro}", re.compile(rf"^\s*#\s*define\s+{macro}\b"), may_be_code, macro)
+        return [definitions, *(_named(name, may_be_code) for name in sorted(names))]
 
     # -- dependencies -------------------------------------------------------------------------------------
     def _dependency(self, item: Mapping[str, Any], content: dict[str, Any], path: str, lines: Sequence[str]) -> Evidence:

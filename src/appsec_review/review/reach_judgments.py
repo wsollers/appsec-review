@@ -70,11 +70,12 @@ from appsec_review.review.lead_first_check_sources import Look, SourceBlock
 from appsec_review.review.lead_triage import (ROLE, UNTRUSTED_NOTICE, TriageGuidance, _TriageCallAccounting,
                                               estimated_tokens, load_triage_guidance, run_queue)
 from appsec_review.review.line_owners import C_FAMILY, FILE_NOT_PARSED, Function, ParsedFile
-from appsec_review.review.reach_judgment_evidence import (LINE_TOKENS, Places, declared_variables, identifiers, is_local,
-                                                          whole_word, words)
+from appsec_review.review.reach_judgment_evidence import (LINE_TOKENS, Place, Places, code_of, declared_names, declared_variables,
+                                                          identifiers, is_local, may_be_code, whole_word, without_comment, words)
 from appsec_review.review.reach_judgment_settings import ReachJudgmentSettings
 from appsec_review.review.reach_judgment_text import (MOST_REQUESTS, SIGNATURE_LINES, WHOLE, Evidence, More, Piece, Read, Text, Way,
-                                                      hash_of, split, text_of, told_tokens, tokens)
+                                                      hash_of, is_shortened, split, text_of, told_tokens, tokens)
+from appsec_review.review.reach_judgment_writes import HandedOn, declares, handed_on, is_constant, is_pointer, only_reads
 from appsec_review.review.reach_missing_facts import GOES_ON, MissingFacts
 from appsec_review.review.without_input import MISSING_FACT_KEPT, reason_without_input
 from appsec_review.runtime.capacity import Slots, model_slots
@@ -99,11 +100,10 @@ UNPROVED = "ruled_out_without_proof"         # a fault: the answers that count a
 ASKED_REASON_CHARS = 240
 
 # What one question names besides its evidence.
-READERS, VIA, VIA_LOOKED_AT = 8, 6, 200
+NAMES_SHARE = 2                             # the names of what has input may take one part in so many of a request
 PATH_SOURCES, PATH_SOURCE_LINES, PATH_STEPS = 6, 80, 40
 GAP_CONTEXT = 20                            # lines before and after a place where a caller may be missing
 CALL_CONTEXT = 2                            # the same for a call through a pointer or a place that takes an address
-KNOWN_SHARE = 8                             # one part in so many of a request is for what is looked up before the first answer
 MORE_TOKENS = 200                           # what the names of looked up source take besides it
 
 # What a question says about source that was looked up for it, and why other names have none.
@@ -113,10 +113,27 @@ WHAT_CALLERS = "its callers, as far as the analysis knows them"
 WHAT_DEFINITION = "every definition of it in the project's code"
 WHAT_LINES = ("every line of the project's code that names it. Code can also change it without the name: through a pointer, a "
               "reference, a copy of the object or a macro")
+WHAT_CHANGES = "code that isn't shown here gets it at these places and may change it"
 NOT_NAMED = "no line of the reviewed source names it"
 NO_BODY = "the program calls it, but the reviewed source doesn't have it"
 NOT_ALL = "not all of its places could be read"
 TOO_LONG = "its source doesn't fit into the request"
+OTHER_CLASS = "the program only has functions with this name in other classes"
+NOT_EVERY = "the reviewed source doesn't have every function with this name"
+MAY_CHANGE = "code that isn't shown may change it"
+MORE_CALLERS = "not all of its callers are known"
+OUTSIDE_NOTE = ("lines with this function's name in source files that are in none of the analysed builds. The analysis doesn't know "
+                "whether they call it")
+
+# Names on a line that say nothing about what a call goes through.
+PLAIN_NAMES = frozenset(("std", "auto", "unsigned", "signed", "long", "short", "NULL", "decltype", "noexcept", "alignof", "alignas",
+                         "static_cast", "reinterpret_cast", "const_cast", "dynamic_cast", "volatile", "register", "mutable", "explicit",
+                         "friend", "try", "catch", "and", "or", "not", "namespace", "class", "struct", "enum", "union", "BOOL", "BYTE",
+                         "DWORD", "WORD", "HANDLE", "LPVOID"))
+BUILT_IN_TYPE = re.compile(r"\w+_t$")
+PURE = re.compile(r"\)[^{;]*=\s*0\s*;")
+NEVER_NAMED = frozenset(("", "main", "wmain", "WinMain", "wWinMain", "operator", "lambda"))      # no call has the function's name
+HEAD_LINES = 12                             # a declaration is read over so many lines
 
 RELATION = {
     "virtual_call": "a virtual call that may run this override",
@@ -183,6 +200,8 @@ class _Found(NamedTuple):
     name: str
     told: dict[str, Any]
     reads: tuple[Read, ...]
+    lacks: str = ""                     # what it still doesn't show. A no then doesn't count
+    handed: tuple[tuple[str, HandedOn], ...] = ()   # path and place where other code gets the variable and may change it
 
 
 @dataclass(slots=True)
@@ -204,7 +223,9 @@ class _Question:
     parts: list[_Question] = field(default_factory=list)    # asked instead, because no request can hold it all
     found: tuple[_Found, ...] = ()      # what was looked up for it, while it is asked
     names: dict[str, str | None] = field(default_factory=dict)  # what was looked up, and why it isn't shown
-    unfound: tuple[str, ...] = ()       # what an answer missed and still isn't shown. A no then doesn't count
+    unfound: tuple[str, ...] = ()       # what decides it or an answer missed, and isn't shown. A no then doesn't count
+    local: list[str] = field(default_factory=list)      # what an answer named and the shown source itself declares
+    left_out: int = 0                   # callers and places that it can't show, not even in parts
 
     @property
     def units(self) -> list[_Question]:
@@ -213,11 +234,13 @@ class _Question:
 
     @property
     def more(self) -> More | None:
-        if not self.found:
+        partly = {one.name for one in self.found if one.lacks}
+        missing = [name for name in self.unfound if name not in partly]
+        if not self.found and not missing:
             return None
         return More(tuple(chain.from_iterable(one.reads for one in self.found)), {
-            "also_shown": [one.told for one in self.found],
-            **({"not_found_in_source": list(self.unfound)} if self.unfound else {})})
+            **({"also_shown": [one.told for one in self.found]} if self.found else {}),
+            **({"not_found_in_source": missing} if missing else {})})
 
 
 @dataclass(slots=True)
@@ -585,6 +608,7 @@ class _Step:
         self.questions: dict[str, _Question] = {}
         self.texts: dict[str, _Question] = {}               # what is asked: the questions, or the parts of one
         self.named = Places(sources, self._around, check.profile.max_input_tokens)
+        self.outside: dict[str, tuple[tuple[tuple[Place, tuple[int, ...]], ...], bool]] = {}    # by short name: ``_outside_build``
         self.by_subject: dict[Subject, _Question] = {}
         self.gap_keys: dict[int, dict[frozenset[_Place], tuple[str, ...]]] = {}     # per build: functions with the same gap
         self.cuts: dict[int, Cuts] = {}                     # per build, when the answers are complete
@@ -863,6 +887,9 @@ class _Step:
         planned = run_queue(self._plan, subjects, slots=self.check.slots, name="reach-judgment-source")
         for subject, question in zip(subjects, planned, strict=True):
             name = question.id
+            if name in self.questions and self.questions[name].whole != question.whole:
+                # The same text, but only one of the builds shows with it all that a no depends on. So a no counts only there.
+                name = question.id = f"{name}-{'whole' if question.whole else 'cut'}"
             if name in self.questions:              # builds with the same source share it
                 question = self.questions[name]
             else:
@@ -891,9 +918,9 @@ class _Step:
                 question.id = f"q-{sha256_hex({'parts': [part.id for part in question.parts]})[:16]}"
                 question.tokens = sum(part.tokens for part in question.parts)
                 return question
+        question.left_out = max(shown.left_out, text.left_out)
         if text.blocks and (shown.helpers or shown.places or shown.variables_of):
-            question.found = tuple(self._known(shown, text))
-            question.names.update(dict.fromkeys(one.name for one in question.found))
+            self._known(question, shown, text)
             text = text_of(shown, self._room(), more=question.more)
         question.id = _name(text)
         self._word(question, text)
@@ -934,6 +961,10 @@ class _Step:
 
     def _evidence(self, subject: Subject) -> Evidence:
         at, kind, keys = subject
+        if kind == ITEM:
+            with self.lock:
+                name = self._named(at, self._id(at, *keys))["name"]
+            self._outside_build(short_name(name))           # reads source
         with self.lock:
             return {HAND_BACK: self._hand_back, CALL: self._call, GAP: self._gap, ITEM: self._item}[kind](at, *keys)
 
@@ -965,8 +996,9 @@ class _Step:
         assert number is not None
         return number
 
-    def _input_from(self, at: int, number: int) -> tuple[list[dict[str, Any]], list[int], int | None]:
-        """Where the function gets untrusted input: by itself, from its caller, or from what it calls. And where in it."""
+    def _input_from(self, at: int, number: int) -> tuple[list[dict[str, Any]], list[int], int | None, bool]:
+        """Where the function gets untrusted input: by itself, from its caller, or from what it calls. The other functions of
+        these, where in this one that is, and whether a request has room for the names of all of them."""
         view, graph = self.builds[at].view, self.builds[at].graph
         found: list[dict[str, Any]] = []
         others: list[int] = []
@@ -985,29 +1017,36 @@ class _Step:
                 "it gets input back from this function" if back else
                 "this function has input and calls it" if view.marks[before] & HOLDS else "this function calls it")))
             lines.append(step["call_line"] if back else None)
+        left = self._room() // NAMES_SHARE
+        more = 0
         for target in graph.called(number):
             if view.marks[target] & HOLDS and target not in (before, number):
+                if left < 0:
+                    more += 1
+                    continue
                 others.append(target)
-                if len(others) <= READERS:
-                    edge = view.edge(number, target, True) or {}
-                    lines.append(edge.get("call_line"))
-                    found.append(self._named(at, target, how="it calls this function, which has input", call_line=lines[-1]))
-        if len(others) > READERS:
-            found.append({"how": f"{len(others) - READERS} more functions that it calls have input"})
-        return found, others[:READERS], next(filter(None, lines), None)
+                edge = view.edge(number, target, True) or {}
+                lines.append(edge.get("call_line"))
+                found.append(self._named(at, target, how="it calls this function, which has input", call_line=lines[-1]))
+                left -= told_tokens(found[-1])
+        if more:
+            found.append({"how": f"{more} more functions that it calls have input"})
+        return found, others, next(filter(None, lines), None), not more
 
     def _hand_back(self, at: int, key: str) -> Evidence:
         number = self._id(at, key)
-        sources, others, line = self._input_from(at, number)
+        sources, others, line, whole = self._input_from(at, number)
         view, graph = self.builds[at].view, self.builds[at].graph
         start = graph.middle[number]
-        receivers = graph.targets[start:start + min(VIA_LOOKED_AT, graph.returned_possible.get(number, 0))]
-        via = sorted({edge["via"] for receiver in receivers
-                      if (edge := view.program.edge(number, receiver)) is not None and edge["via"]})
+        ways = sorted(view.program.vias(number, graph.targets[start:start + graph.returned_possible.get(number, 0)]))
+        via = list(_that_fit(ways, self._room() // (2 * NAMES_SHARE)))
+        if len(via) < len(ways):
+            whole = False
+            via.append(f"{len(ways) - len(via)} more ways")
         content = {"question": HAND_BACK, "function": self._named(at, number), "input_from": sources,
-                   **({"suspected_through": via[:VIA]} if via else {})}
+                   **({"suspected_through": via} if via else {})}
         return Evidence(
-            content, self._function(at, number) or _no_source, extra=[self._signature(at, other) for other in others],
+            content, self._function(at, number) or _no_source, extra=[self._signature(at, other) for other in others], whole=whole,
             window=self._window(at, number, line), variables_of=content["function"]["path"] or "",
             helpers=[(view.function(other)["name"], read) for other in others if (read := self._function(at, other)) is not None])
 
@@ -1030,7 +1069,7 @@ class _Step:
         own = view.function(caller)["path"]
         lines = [call["call_line"] if call["call_path"] in (None, own) else None for call in found]
         if found and edge["edge"] != "binary_call":
-            places = ", ".join(f"line {line}" for line in sorted(set(filter(None, lines)))[:VIA])
+            places = ", ".join(f"line {line}" for line in sorted(set(filter(None, lines))))
             step = f"{step}; the compiled program also has a call or a reference that may run the target, at {places or 'an unknown place'}"
         return edge, step, None not in lines
 
@@ -1048,7 +1087,7 @@ class _Step:
         if edge["edge"] in ("virtual_call", "call_by_name"):
             return shown
         content["address_taken_at"] = []
-        shown.ways = self._listed(content, (
+        shown.ways, shown.left_out = self._listed(content, (
             Way("address_taken_at", {"path": path, "line": line},
                 lambda path=path, line=line: self.sources.lines(path, line, CALL_CONTEXT))   # type: ignore[misc]
             for path, line in self._address_taken(at, b)
@@ -1070,16 +1109,18 @@ class _Step:
                     found[place] = None
                     yield place
 
-    def _listed(self, content: Mapping[str, Any], ways: Iterable[Way]) -> list[Way]:
-        """All of them. If not even all parts of a question can hold their names, as many as they can, and that there are more."""
+    def _listed(self, content: Mapping[str, Any], ways: Iterable[Way]) -> tuple[list[Way], int]:
+        """All of them. If not even all parts of a question can hold their names, as many as they can, that there are more, and
+        how many."""
         left = MOST_REQUESTS * self._room() - tokens(content, ())
         listed: list[Way] = []
+        ways = iter(ways)
         for way in ways:
             left -= told_tokens(way.told)
             if left < 0:
-                return [*listed, Way(way.group, "there are more", _no_source)]
+                return [*listed, Way(way.group, "there are more", _no_source)], 1 + sum(1 for _ in ways)
             listed.append(way)
-        return listed
+        return listed, 0
 
     def _callers(self, at: int, number: int) -> list[int]:
         return sorted(set(self.builds[at].graph.callers_of(number)) - {number})
@@ -1087,8 +1128,8 @@ class _Step:
     def _gap(self, at: int, *keys: str) -> Evidence:
         numbers = [self._id(at, key) for key in keys]
         content = {"question": GAP, "functions": [self._named(at, number) for number in numbers], "places": []}
-        return Evidence(content, None, self._listed(content, self._unrecorded("places", self._gap_places(at, numbers[0]))),
-                        extra=[self._signature(at, number) for number in numbers[:READERS]])
+        ways, left_out = self._listed(content, self._unrecorded("places", self._gap_places(at, numbers[0])))
+        return Evidence(content, None, ways, last_signatures=[self._signature(at, number) for number in numbers], left_out=left_out)
 
     def _unrecorded(self, group: str, places: Iterable[_Place]) -> Iterator[Way]:
         """Places where a caller may be missing."""
@@ -1100,7 +1141,7 @@ class _Step:
     def _item(self, at: int, key: str) -> Evidence:
         number = self._id(at, key)
         view, graph = self.builds[at].view, self.builds[at].graph
-        sources, others, _line_in_it = self._input_from(at, number)
+        sources, others, _line_in_it, whole = self._input_from(at, number)
         content: dict[str, Any] = {"question": ITEM, "function": self._named(at, number), "input_from": sources}
         root = view.root(number, PROGRAM)
         if root["kind"] not in ("coverage_gap", "untrusted_input"):
@@ -1118,7 +1159,14 @@ class _Step:
             ways += [one], through
         content["callers"] = []
         ways.append(self._told_callers(at, number, callers))
-        shown = Evidence(content, self._function(at, number) or _no_source, self._listed(content, chain.from_iterable(ways)))
+        outside, searched = self._outside_build(short_name(content["function"]["name"]))
+        if outside:
+            content["named_outside_the_build"] = []
+            content["about_named_outside_the_build"] = OUTSIDE_NOTE
+            ways.append(Way("named_outside_the_build", {"path": place.path, "lines": list(lines)}, self._at(place))
+                        for place, lines in outside)
+        listed, left_out = self._listed(content, chain.from_iterable(ways))
+        shown = Evidence(content, self._function(at, number) or _no_source, listed, whole=whole and searched, left_out=left_out)
         if view.order[number] == NOTHING:
             return shown
         steps = view.chain(number)
@@ -1149,31 +1197,79 @@ class _Step:
                 (lambda path=path, line=line: self.sources.lines(path, line, CALL_CONTEXT))  # type: ignore[misc]
                 if path and line else _no_source))
 
-    # -- what is looked up for a question ---------------------------------------------------------------
-    def _known(self, shown: Evidence, text: Text) -> Iterator[_Found]:
-        """What decides a step and is known before the first answer, as far as there is room for all of it."""
-        blocks = list(text.blocks)
-        left = min(self._room() - text.tokens - MORE_TOKENS, self._room() // KNOWN_SHARE)
-        for one in chain((_Found(name, {"name": name, "what": WHAT_FUNCTIONS}, (read,)) for name, read in shown.helpers),
-                         self._variables(shown.variables_of, blocks[0]) if shown.variables_of else (),
-                         self._on_lines(shown, left)):
-            new = self._new(one, blocks, left)
-            # That these are all lines with a variable helps also if other source already shows them.
-            if not isinstance(new, str) and (new or one.told["what"] == WHAT_LINES):
-                blocks += new
-                left -= told_tokens(one.told) + sum(tokens({}, [block]) for block in new)
-                yield one
+    def _outside_build(self, of: str) -> tuple[tuple[tuple[Place, tuple[int, ...]], ...], bool]:
+        """Where source files that no analysed build has name a function, other than to declare it, with the lines. Such a file
+        can have a caller that the program doesn't know. And whether the index of the source could tell of all of them."""
+        if (known := self.outside.get(of)) is not None:
+            return known
+        name = of.removeprefix("~")                       # what makes an object also runs its destructor
+        if name in NEVER_NAMED:
+            return (), True
+        files, searched = self.sources.naming(name)
+        named = whole_word(name)
+        found: dict[Place, list[int]] = {}
+        for path in filter(may_be_code, files):
+            with self.lock:
+                if any(program.files(path) or program.in_build(path) for program in self.programs):
+                    continue
+            if (text := self.sources.text(path)) is None:
+                searched = False
+                continue
+            for number, line in enumerate(text, start=1):
+                if name in line and named.search(without_comment(line)) and (
+                        name not in declared_names(line) or re.match(r"\s*(?:co_await|co_yield|co_return|await|yield|case|delete|goto)\b", line)):
+                    found.setdefault(self.named.place(path, number), []).append(number)
+        self.outside[of] = tuple((place, tuple(lines)) for place, lines in sorted(found.items())), searched
+        return self.outside[of]
 
-    def _variables(self, path: str, block: SourceBlock) -> Iterator[_Found]:
+    def _at(self, place: Place) -> Read:
+        return lambda: self.sources.block(place.path, place.first, place.last, name="", limit=WHOLE)
+
+    # -- what is looked up for a question ---------------------------------------------------------------
+    def _known(self, question: _Question, shown: Evidence, text: Text) -> None:
+        """Look up what decides a step and is known before the first answer. What can't be shown is recorded."""
+        blocks = list(text.blocks)
+        left = self._room() - text.tokens - MORE_TOKENS
+        found: list[_Found] = []
+        for name, one in chain(((name, _Found(name, {"name": name, "what": WHAT_FUNCTIONS}, (read,))) for name, read in shown.helpers),
+                               self._variables(shown.variables_of, blocks[0]) if shown.variables_of else (),
+                               self._on_lines(shown, left)):
+            if one == NOT_NAMED:
+                continue                                    # only a type
+            new = one if isinstance(one, str) else self._new(one, blocks, left)
+            if isinstance(new, str):
+                question.names[name] = new
+                left -= told_tokens(name) + 1
+                continue
+            assert isinstance(one, _Found)
+            # That these are all lines with a variable helps also if other source already shows them.
+            if new or one.told["what"] == WHAT_LINES or one.lacks:
+                question.names[name] = question.names.get(name)     # one of several with the name may not fit
+                blocks += new
+                found.append(one)
+                left -= told_tokens(one.told) + sum(tokens({}, [block]) for block in new)
+        self._take(question, found, blocks)
+
+    def _take(self, question: _Question, found: Iterable[_Found], blocks: Sequence[SourceBlock]) -> None:
+        """Set what the question shows and what it lacks, now that these blocks are shown."""
+        question.found = tuple(self._still_changed(one, blocks) if one.handed else one for one in found)
+        for one in question.found:
+            if one.handed and question.names.get(one.name) == MAY_CHANGE:
+                question.names[one.name] = None             # what may change it can be shown by now
+            question.names[one.name] = question.names.get(one.name) or one.lacks or None
+        question.unfound = tuple(name for name, why in question.names.items() if why is not None)
+
+    def _variables(self, path: str, block: SourceBlock) -> Iterator[tuple[str, _Found | str]]:
         """The variables of the file that the function uses, with every line that names them."""
-        used = {name for line in block.lines for name in identifiers(line.partition("|")[2])}
-        declared = [name for number, line in enumerate(self.sources.text(path) or (), start=1)
+        text = self.sources.text(path) or ()
+        lines = text[block.first_line - 1:block.last_line] or [line.partition("|")[2] for line in block.lines]
+        used = {name for line in lines for name in identifiers(line)}
+        declared = [name for number, line in enumerate(text, start=1)
                     for name in declared_variables(line) if name in used and self._around(path, number) is None]
         for name in dict.fromkeys(declared):
-            if isinstance(found := self._lines_with(name), _Found):
-                yield found
+            yield name, self._lines_with(name)
 
-    def _on_lines(self, shown: Evidence, left: int) -> Iterator[_Found]:
+    def _on_lines(self, shown: Evidence, left: int) -> Iterator[tuple[str, _Found | str]]:
         """What a call goes through: the functions that get the pointer, and the variables and members it is in."""
         skip = {short_name(shown.content[name]["name"]) for name in ("caller", "target") if name in shown.content}
         for path, line in dict.fromkeys(shown.places):
@@ -1185,15 +1281,15 @@ class _Step:
             goes_on = line > 1 and re.search(r"[(,=&|+?]\s*$", text[line - 2]) is not None
             said = " ".join(text[line - 2 if goes_on else line - 1:line])
             for name in identifiers(said):
-                if name in skip or is_local(name, own):
+                if (name in skip or name in PLAIN_NAMES or BUILT_IN_TYPE.search(name) or is_local(name, own)
+                        or re.search(rf"\bstd\s*::\s*(?:\w+\s*::\s*)*{name}\b", said)):
                     continue
                 skip.add(name)
                 found = self._functions(name, left, helpers=True)
                 if found is None:
                     called = re.search(rf"{whole_word(name).pattern}\s*\(", said) is not None
                     found = self._lines_with(name, definitions=called)
-                if isinstance(found, _Found):
-                    yield found
+                yield name, found
 
     def _around(self, path: str, line: int) -> tuple[int, int] | None:
         """First and last line of the function around the line."""
@@ -1215,34 +1311,91 @@ class _Step:
             return NOT_ALL
         if not places.places or places.definition and not definitions:
             return NOT_NAMED
-        reads = tuple(lambda place=place: self.sources.block(   # type: ignore[misc]
-            place.path, place.first, place.last, name="", limit=WHOLE) for place in places.places)
-        return _Found(name, {"name": name, "what": WHAT_DEFINITION if places.definition else WHAT_LINES}, reads)
+        reads = tuple(map(self._at, places.places))
+        if places.definition:
+            return _Found(name, {"name": name, "what": WHAT_DEFINITION}, reads)
+        return _Found(name, {"name": name, "what": WHAT_LINES}, reads, handed=tuple(self._handed_on(name, places.places)))
 
-    def _named_functions(self, name: str, most: int) -> list[tuple[int, int, str, int, int]]:
-        """Build, id, name, has_body and is_virtual of the functions that a name in an answer or on a line can mean."""
+    def _handed_on(self, name: str, places: Iterable[Place]) -> Iterator[tuple[str, HandedOn]]:
+        """Where the lines with a variable give it to code that may change it."""
+        named = whole_word(name)
+        lines = [(place.path, number, text) for place in places if (text := self.sources.text(place.path)) is not None
+                 for number in range(place.first, place.last + 1) if named.search(text[number - 1])]
+        declared = [text[number - 1] for _path, number, text in lines if declares(text[number - 1], name)]
+        if declared and all(is_constant(line, name) for line in declared):
+            return
+        pointer = bool(declared) and all(is_pointer(line, name) for line in declared)
+        for path, number, text in lines:
+            for one in handed_on(name, text, number, pointer=pointer):
+                yield path, one
+
+    def _still_changed(self, one: _Found, blocks: Sequence[SourceBlock]) -> _Found:
+        """The lines with a variable, and which of the functions that get it may change it and aren't in the blocks."""
+        unclear: dict[str, dict[str, Any]] = {}
+        clear: set[tuple[str, int]] = set()
+        for path, handed in one.handed:
+            if (handed.receiver, handed.argument) in clear or handed.receiver in unclear:
+                continue
+            if handed.receiver and self._leaves_it(handed, blocks):
+                clear.add((handed.receiver, handed.argument))
+            else:
+                unclear[handed.receiver] = {**({"function": handed.receiver} if handed.receiver else {}), "path": path, "line": handed.line}
+        told = {name: value for name, value in one.told.items() if name not in ("may_also_change_it", "about_may_also_change_it")}
+        if unclear:
+            told.update(may_also_change_it=list(unclear.values()), about_may_also_change_it=WHAT_CHANGES)
+        return one._replace(told=told, lacks=MAY_CHANGE if unclear else "")
+
+    def _leaves_it(self, handed: HandedOn, blocks: Sequence[SourceBlock]) -> bool:
+        """Whether every function with the name of the receiver is shown, or can't change what it gets."""
+        with self.lock:
+            functions = [(program.function(number), has_body) for program in self.programs for number, has_body in program.store.execute(
+                "SELECT id,has_body FROM functions WHERE short=? ORDER BY id", (handed.receiver,))]
+        for function, has_body in functions:
+            path, first, last = function["path"], function["start_line"] or 0, function["end_line"] or 0
+            if has_body and any(block.path == path and block.first_line <= first and last <= block.last_line for block in blocks):
+                continue
+            if not only_reads(self._head(path, first), handed.argument):
+                return False
+        return bool(functions)
+
+    def _head(self, path: str, line: int) -> str:
+        """The text of a function up to its body, or its declaration."""
+        text = self.sources.text(path) if path and line else None
+        lines: list[str] = []
+        for one in (text or ())[max(0, line - 1):line - 1 + HEAD_LINES]:
+            lines.append(code_of(one))
+            if end := re.search("[{;]", lines[-1]):
+                lines[-1] = lines[-1][:end.end()]
+                break
+        return "\n".join(lines)
+
+    def _named_functions(self, name: str) -> list[tuple[int, int, str, int, int]] | str:
+        """Build, id, name, has_body and is_virtual of the functions that a name in an answer or on a line can mean. Or why the
+        ones with this name can't be meant."""
         short, of = short_name(name), name.rpartition("::")[0]
         with self.lock:
             found = [(at, *row) for at, program in enumerate(self.programs) for row in program.store.execute(
-                "SELECT id,name,has_body,is_virtual FROM functions WHERE short=? ORDER BY id LIMIT ?", (short, most))]
-        if of and not any(is_virtual for *_, is_virtual in found):      # an override has the name of another class
+                "SELECT id,name,has_body,is_virtual FROM functions WHERE short=? ORDER BY id", (short,))]
+        if of and found:
             of_class = whole_word(short_name(of))
-            found = [one for one in found if of_class.search(one[2].rpartition(short)[0])] or found
+            own = [one for one in found if of_class.search(one[2].rpartition(short)[0])]
+            if not own:
+                return OTHER_CLASS
+            if not any(is_virtual for *_, is_virtual in own):           # an override has the name of another class
+                found = own
         return found
 
     def _functions(self, name: str, left: int, *, helpers: bool = False) -> _Found | str | None:
         """The source of the functions with a name in all builds. Or why there is none to show; None: no function has it."""
-        most = max(1, left // LINE_TOKENS)
-        found = self._named_functions(name, most)
-        if not found:
-            return None
+        found = self._named_functions(name)
+        if isinstance(found, str) or not found:
+            return found or None
         with_body = {of for _at, _number, of, has_body, _virtual in found if has_body}
         if not with_body:
             return NO_BODY
-        if len(found) >= most:
+        if len(found) > max(1, left // LINE_TOKENS):
             return TOO_LONG
-        if any(of not in with_body and not is_virtual for _at, _number, of, _body, is_virtual in found):
-            return NOT_ALL
+        without = {of for at, number, of, _body, _virtual in found if of not in with_body and not self._pure(at, number)}
         reads: dict[tuple[str, int], Read] = {}
         with self.lock:
             for at, number, _of, has_body, _virtual in found:
@@ -1254,17 +1407,32 @@ class _Step:
                     function = program.function(other)
                     if function["path"] == own and (read := self._function(at, other)) is not None:
                         reads.setdefault((own, function["start_line"]), read)
-        return _Found(name, {"name": name, "what": WHAT_HELPERS if helpers else WHAT_FUNCTIONS}, tuple(reads.values()))
+        told: dict[str, Any] = {"name": name, "what": WHAT_HELPERS if helpers else WHAT_FUNCTIONS}
+        if without:
+            told["without_source"] = sorted(without)
+        return _Found(name, told, tuple(reads.values()), NOT_EVERY if without else "")
 
-    def _callers_of(self, name: str, left: int) -> _Found | None:
+    def _pure(self, at: int, number: int) -> bool:
+        """Whether the class only declares the function (``= 0``), so that there is no source of it to show."""
+        with self.lock:
+            function = self.programs[at].function(number)
+        return PURE.search(self._head(function["path"], function["start_line"] or 0)) is not None
+
+    def _callers_of(self, name: str, left: int) -> _Found | str | None:
         """What a question about a single function would say about who runs the functions with this name."""
         told: list[dict[str, Any]] = []
         reads: list[Read] = []
+        functions = self._named_functions(name)
+        if isinstance(functions, str) or not functions:
+            return functions or None
+        if len(functions) > max(1, left // LINE_TOKENS):
+            return TOO_LONG
+        self._outside_build(short_name(name))               # its search needn't hold the lock
+        whole = True
         with self.lock:
-            for at, number, _of, has_body, _virtual in self._named_functions(name, max(1, left // LINE_TOKENS)):
-                if not has_body:
-                    continue
+            for at, number, *_ in functions:
                 shown = self._item(at, self.programs[at].function(number)["key"])
+                whole = whole and shown.whole
                 lists: dict[str, list[Any]] = defaultdict(list)
                 for way in shown.ways:
                     lists[way.group].append(way.told)
@@ -1272,7 +1440,7 @@ class _Step:
                 said = {**{key: value for key, value in shown.content.items() if key not in ("question", "path")}, **lists}
                 if said not in told:
                     told.append(said)
-        return _Found(name, {"name": name, "what": WHAT_CALLERS, "functions": told}, tuple(reads)) if told else None
+        return _Found(name, {"name": name, "what": WHAT_CALLERS, "functions": told}, tuple(reads), "" if whole else MORE_CALLERS)
 
     def _new(self, one: _Found, blocks: Sequence[SourceBlock], left: int) -> list[SourceBlock] | str:
         """What it shows that isn't in ``blocks``. Or why it can't be shown: a part of it wouldn't do."""
@@ -1280,7 +1448,7 @@ class _Step:
         new: list[SourceBlock] = []
         for read in one.reads:
             block = read()
-            if block is None or block.partial is not None:
+            if block is None or is_shortened(block):
                 return NOT_ALL
             if not any(other.covers(block) for other in chain(blocks, new)):
                 left -= tokens({}, [block])
@@ -1293,7 +1461,8 @@ class _Step:
         """Look up what the last answer names as missing. Whether that gives something new to show."""
         place = question.looks[-1].place
         assert place is not None
-        said = [name for name in words(self.answers.at(place).get("reason") or "") if name not in question.names]
+        said = [name for name in words(self.answers.at(place).get("reason") or "")
+                if name not in question.names and name not in question.local]
         if not said:
             return False
         text = self._text(question)
@@ -1303,7 +1472,11 @@ class _Step:
         shown = [[line.partition("|")[2] for line in block.lines] for block in blocks]
         found: list[_Found] = []
         for name in said:
-            if name in own or name == short_name(name) and any(is_local(name, lines) for lines in shown):
+            if name in own:
+                continue
+            uses = [lines for lines in shown if any(whole_word(name).search(code_of(line)) for line in lines)]
+            if name == short_name(name) and uses and all(is_local(name, lines) for lines in uses):
+                question.local.append(name)                 # what there is to know of it is shown
                 continue
             question.names[name] = None
             for one in self._meant(question, text.content, name, left):
@@ -1311,17 +1484,22 @@ class _Step:
                 if isinstance(new, str):
                     question.names[name] = new
                     break
+                assert isinstance(one, _Found)
+                if one.handed:
+                    one = self._still_changed(one, [*blocks, *new])
+                question.names[name] = question.names[name] or one.lacks or None
                 if new:
-                    assert isinstance(one, _Found)
                     found.append(one)
                     blocks += new
                     left -= told_tokens(one.told) + sum(tokens({}, [block]) for block in new)
                     break                                   # otherwise all of it is shown already
-        unfound = tuple(name for name, why in question.names.items() if why is not None)
-        if not found or unfound and question.kind in self.only_whole:
-            return False                                    # the answer would be the same, or a no couldn't count
+        if not found:
+            return False                                    # the answer would be the same
         before = question.found, question.unfound
-        question.found, question.unfound = (*question.found, *found), unfound
+        self._take(question, (*question.found, *found), blocks)
+        if question.unfound and question.kind in self.only_whole:
+            question.found, question.unfound = before
+            return False                                    # a no couldn't count
         text = self._text(question)
         if not text.whole and question.kind in self.only_whole or text.tokens > self._room():
             question.found, question.unfound = before
@@ -1604,6 +1782,8 @@ class _Step:
         added = [name for name, why in question.names.items() if why is None]
         missing = {name: why for name, why in question.names.items() if why is not None}
         return {**({"looked_up": added} if added else {}), **({"not_shown": missing} if missing else {}),
+                **({"local": question.local} if question.local else {}),
+                **({"left_out": question.left_out} if question.left_out else {}),
                 "looks": [self._told(look) for look in question.looks]}
 
     def _told(self, look: _Looked) -> dict[str, Any]:
@@ -1651,6 +1831,15 @@ class _Step:
             "builds": {program.build: {"program_sha256": program.sha256, "judgments_sha256": (
                 self.builds[at].judgments.sha256 if self.builds else None)} for at, program in enumerate(self.programs)},
             "seconds": round(time.monotonic() - started, 1)}
+
+
+def _that_fit(names: Iterable[str], left: int) -> Iterator[str]:
+    """As many of the names as so many tokens can hold."""
+    for name in names:
+        left -= told_tokens(name) + 1
+        if left < 0:
+            return
+        yield name
 
 
 def _no_source() -> None:

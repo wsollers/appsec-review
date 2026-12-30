@@ -6,7 +6,7 @@ parts. Together the parts show every line of the main source and every place, so
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import json
 from typing import Any, NamedTuple
 
@@ -17,7 +17,7 @@ SIGNATURE_LINES = 8
 OVERLAP_LINES = 20                  # lines that two parts of a long function share
 MOST_REQUESTS = 8                   # what would take more than these isn't asked: nearly everything calls or names it
 WHOLE = 1_000_000_000               # a limit on lines that no function reaches
-LISTS = ("places", "address_taken_at", "callers_may_be_missing_at", "pointer_calls", "callers")
+LISTS = ("places", "address_taken_at", "callers_may_be_missing_at", "pointer_calls", "callers", "named_outside_the_build")
 
 _REST = ("The source is too long for one request, so it is asked about in parts. The rest is asked about separately: that it "
          "isn't shown here is no reason for cannot_tell.")
@@ -45,6 +45,7 @@ class Evidence:
     main: Read | None
     ways: list[Way] = field(default_factory=list)
     signatures: list[Read] = field(default_factory=list)    # the first lines are enough
+    last_signatures: list[Read] = field(default_factory=list)   # the same, shown after the ways
     extra: list[Read] = field(default_factory=list)
     whole: bool = True
     window: Callable[[int], SourceBlock | None] | None = None   # so many lines of a main source that is too long
@@ -53,6 +54,7 @@ class Evidence:
     helpers: list[tuple[str, Read]] = field(default_factory=list)   # functions, by name
     places: list[tuple[str, int]] = field(default_factory=list)     # what these lines name
     variables_of: str = ""                                          # the variables of this file that the main source uses
+    left_out: int = 0               # ways that not even all parts could show
 
 
 class Piece(NamedTuple):
@@ -76,6 +78,7 @@ class Text(NamedTuple):
     blocks: tuple[SourceBlock, ...]
     missing: bool                   # something isn't in the source or was cut
     too_large: bool                 # a request can't hold it all
+    left_out: int = 0               # ways that it doesn't show for that
 
     @property
     def whole(self) -> bool:
@@ -110,12 +113,13 @@ def text_of(shown: Evidence, room: int, *, piece: Piece | None = None, more: Mor
         content.update(more.content)
     left = room - tokens(content, ())
     listed: dict[str, list[Any]] = {}
-    too_large = False
+    too_large, left_out = False, 0
     for at, way in enumerate(ways):
         if way.group:
             left -= told_tokens(way.told)
             if left < 0:
                 listed.setdefault(way.group, []).append("there are more")
+                left_out = len(ways) - at
                 ways, too_large = ways[:at], True
                 break
             listed.setdefault(way.group, []).append(way.told)
@@ -126,7 +130,7 @@ def text_of(shown: Evidence, room: int, *, piece: Piece | None = None, more: Mor
         main = shown.main()
         if main is None:
             return Text(content, (), True, too_large)
-        missing = missing or main.partial is not None
+        missing = missing or is_shortened(main)
         if piece is not None:
             found.update(dict.fromkeys(_cut(main, piece)))
         else:
@@ -136,31 +140,44 @@ def text_of(shown: Evidence, room: int, *, piece: Piece | None = None, more: Mor
                 main = shown.window(lines) if shown.window is not None and lines else None
                 if main is None:
                     return Text(content, (), missing, True)
+                main = _within(main, left)
             found[main] = None
     for read in shown.signatures:
         block = read()
         if block is None:
             missing = True
         else:
+            missing = missing or bool(block.cut)
             found[block] = None
     left = room - tokens(content, tuple(found))
     for way in ways:
         if only_whole and (missing or too_large) and found:
             return Text(content, tuple(found), missing, too_large)
         block = way.read()
-        missing = missing or block is None or block.partial is not None
+        missing = missing or block is None or is_shortened(block)
         if block is not None and block not in found:
+            if (size := tokens({}, [block])) > left:
+                too_large = True
+                left_out += 1
+            else:
+                found[block] = None
+                left -= size
+    if not found:
+        return Text(content, (), True, too_large, left_out)
+    for read in shown.last_signatures:
+        block = read()
+        if block is None or block.cut:
+            missing = True
+        elif block not in found:
             if (size := tokens({}, [block])) > left:
                 too_large = True
             else:
                 found[block] = None
                 left -= size
-    if not found:
-        return Text(content, (), True, too_large)
     added = []
     for read in more.reads if more is not None else ():
         block = read()
-        if block is None or (size := tokens({}, [block])) > left:
+        if block is None or block.cut or (size := tokens({}, [block])) > left:
             missing = True                      # it was there and fitted when it was looked up
         elif not any(other.covers(block) for other in found):
             found[block] = None
@@ -173,7 +190,20 @@ def text_of(shown: Evidence, room: int, *, piece: Piece | None = None, more: Mor
         if (size := tokens({}, [block])) < left:
             found[block] = None
             left -= size
-    return Text(content, tuple(found), missing, too_large)
+    return Text(content, tuple(found), missing, too_large, left_out)
+
+
+def is_shortened(block: SourceBlock) -> bool:
+    return block.partial is not None or bool(block.cut)
+
+
+def _within(block: SourceBlock, room: int) -> SourceBlock:
+    """The block with as many of its long lines cut as it takes to fit, the longest first."""
+    for number in sorted(long := block.long_lines(), key=lambda number: -long[number]):
+        if tokens({}, [block]) <= room:
+            break
+        block = block.with_cut([number])
+    return block
 
 
 def split(shown: Evidence, room: int) -> list[Piece]:
@@ -181,10 +211,10 @@ def split(shown: Evidence, room: int) -> list[Piece]:
     if not shown.splits or not shown.whole:
         return []
     main = shown.main() if shown.main is not None else None
-    if shown.main is not None and (main is None or main.partial is not None):
+    if shown.main is not None and (main is None or is_shortened(main)):
         return []
-    signatures = [read() for read in shown.signatures]
-    if None in signatures:
+    signatures = [read() for read in (*shown.signatures, *shown.last_signatures)]
+    if any(block is None or block.cut for block in signatures):
         return []
     head = [*filter(None, signatures), *(_cut(main, Piece(0, 0, 0, 0)) if main is not None else ())]
     space = room - tokens(_part_of(shown.content, Piece(1, 1, 0, 1)), head) - 20
@@ -192,13 +222,14 @@ def split(shown: Evidence, room: int) -> list[Piece]:
     size = tokens({}, [main]) if main is not None else 0
     sizes = []
     left = MOST_REQUESTS * fill - size
-    for way in shown.ways:
+    for at, way in enumerate(shown.ways):
         block = way.read()
-        if block is None or block.partial is not None:
+        if block is None or is_shortened(block):
             return []
         sizes.append(tokens({}, [block]) + (told_tokens(way.told) if way.group else 0))
         left -= sizes[-1]
         if left < 0:
+            shown.left_out = max(shown.left_out, len(shown.ways) - at)
             return []
     if main is None or size <= fill // 2:
         groups = _groups(sizes, fill - size, space - size)
@@ -247,8 +278,8 @@ def _cut(main: SourceBlock, piece: Piece) -> Iterator[SourceBlock]:
         return
     beginning = main.first_line, min(main.last_line, main.first_line + SIGNATURE_LINES - 1)
     for first, last in dict.fromkeys((beginning, (piece.first, piece.last) if piece.first else beginning)):
-        yield SourceBlock(main.kind, main.path, first, main.lines[first - main.first_line:last - main.first_line + 1],
-                          main.name, f"lines {first}-{last} of lines {main.first_line}-{main.last_line}")
+        yield replace(main, first_line=first, lines=main.lines[first - main.first_line:last - main.first_line + 1],
+                      partial=f"lines {first}-{last} of lines {main.first_line}-{main.last_line}")
 
 
 def _part_of(content: Mapping[str, Any], piece: Piece) -> dict[str, Any]:
@@ -265,5 +296,5 @@ def _about(piece: Piece) -> dict[str, Any]:
     return {"note": f"{_REST} {_PLACES}"}
 
 
-__all__ = ["Evidence", "MOST_REQUESTS", "More", "Piece", "Read", "SIGNATURE_LINES", "Text", "WHOLE", "Way", "hash_of", "split", "text_of",
+__all__ = ["Evidence", "MOST_REQUESTS", "More", "Piece", "Read", "SIGNATURE_LINES", "Text", "WHOLE", "Way", "hash_of", "is_shortened", "split", "text_of",
            "told_tokens", "tokens"]

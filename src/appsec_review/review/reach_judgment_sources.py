@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 from contextlib import ExitStack, closing
+from dataclasses import replace
 from functools import cached_property
 from typing import Any
 
@@ -61,8 +62,8 @@ class AcceptedFunctionSources(AcceptedLookSources):
         if last - first + 1 <= limit:
             return found
         shown = found.around(min(max(around or first, first), last), limit)
-        return SourceBlock("code", shown.path, shown.first_line, shown.lines, name,
-                           f"lines {shown.first_line}-{shown.last_line} of a function from line {first} to {last}")
+        return replace(shown, kind="code", name=name, partial="; ".join(filter(None, (
+            f"lines {shown.first_line}-{shown.last_line} of a function from line {first} to {last}", found.partial))))
 
     def lines(self, path: str, line: int, context: int) -> SourceBlock | None:
         """``line`` and up to ``context`` lines on each side of it."""

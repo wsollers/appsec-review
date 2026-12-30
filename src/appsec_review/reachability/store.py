@@ -890,6 +890,17 @@ class Program:
         return {"edge": KINDS[kinds[at]], "certain": at < certain, "via": self.text("vias", "text", via) or None,
                 "call_path": self.text("files", "path", file) or None, "call_line": line or None}
 
+    def vias(self, source: int, targets: Iterable[int]) -> set[str]:
+        """What the strongest edges from a function to these go through, where that is known."""
+        row = self.store.execute("SELECT targets,sites FROM calls WHERE source=?", (source,)).fetchone()
+        if row is None:
+            return set()
+        first: dict[int, int] = {}
+        for at, target in enumerate(numbers(row[0])):
+            first.setdefault(target, at)
+        found = {struct.unpack_from("<I", row[1], 12 * first[target] + 8)[0] for target in targets if target in first}
+        return {self.text("vias", "text", via) for via in found} - {""}
+
     def call_lines(self, function: int) -> set[int]:
         """Lines of the function's own file where it calls something, one for each function that it calls."""
         file = self.store.execute("SELECT file FROM functions WHERE id=?", (function,)).fetchone()[0]

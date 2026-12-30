@@ -19,6 +19,10 @@ LINE_TOKENS = 8                     # a shown line takes at least about this muc
 
 COMPILED = C_FAMILY | {".rs", ".java", ".kt", ".go", ".swift", ".cs", ".scala"}
 SCRIPTS = frozenset((".py", ".sh", ".bash", ".bat", ".cmd", ".ps1", ".pl", ".rb", ".js", ".mjs", ".cjs", ".ts", ".lua", ".php"))
+DOCUMENTS = frozenset((                              # text that no program runs or includes
+    ".md", ".markdown", ".mdx", ".rst", ".adoc", ".asciidoc", ".txt", ".rtf", ".tex", ".log", ".csv", ".tsv", ".json", ".jsonl",
+    ".json5", ".xml", ".xsd", ".yaml", ".yml", ".toml", ".lock", ".ini", ".css", ".scss", ".less", ".po", ".pot", ".pdf", ".license"))
+DOCUMENT_NAMES = frozenset(("license", "licence", "copying", "readme", "changelog", "changes", "authors", "contributors", "notice"))
 KEYWORDS = frozenset((
     "public", "private", "protected", "default", "else", "return", "new", "delete", "throw", "case", "goto", "if", "for", "while",
     "switch", "do", "const", "constexpr", "static", "inline", "virtual", "override", "final", "operator", "using", "template",
@@ -26,7 +30,8 @@ KEYWORDS = frozenset((
     "true", "false", "nullptr", "break", "continue", "co_return", "await", "yield", "import", "package", "use"))
 CODE_WORD = re.compile(                             # not an English word: a_b, aB, CName, name(, name::, `name`
     r"\w*(?:_|[a-z0-9][A-Z]|[A-Z]{2}[a-z])\w*|\w+(?=\(|::)|(?<=::)\w+|(?<=`)\w+")
-_COMMENT_OR_TEXT = re.compile(r'"(?:\\.|[^"\\])*"|//.*|/\*.*?(?:\*/|$)|^\s*\*.*')
+_COMMENT_OR_TEXT = re.compile(r"""'(?:\\.|[^'\\])'|"(?:\\.|[^"\\])*"|//.*|/\*.*?(?:\*/|$)|^\s*\*(?=[\s/*]|$).*""")
+_COMMENT = re.compile(r"""('(?:\\.|[^'\\])'|"(?:\\.|[^"\\])*")|//.*|/\*.*?(?:\*/|$)|^\s*\*(?=[\s/*]|$).*""")
 _DEFINE = re.compile(r"^\s*#\s*define\s+(\w+)")
 _TYPE_NAME = re.compile(r"\b(?:class|struct|enum|union|interface|trait|namespace|mod|type|const|static)\s+(?:class\s+|mut\s+)?"
                         r"(?:[A-Z][A-Z0-9_]+(?:\([^)]*\))?\s+)*(\w+)\s*(?=[{;=(]|:(?!:)|$|final\b|for\b)")
@@ -44,8 +49,19 @@ def suffix(path: str) -> str:
     return PurePosixPath(path).suffix.casefold()
 
 
-def is_code(path: str) -> bool:
-    return suffix(path) in COMPILED or suffix(path) in SCRIPTS
+def may_be_code(path: str) -> bool:
+    """Whether the file isn't known to be only documentation or data. Code has many suffixes: ``.inc``, ``.def``, ``.y``, ``.hlsl``."""
+    file = PurePosixPath(path)
+    return file.name == "CMakeLists.txt" or not (file.suffix.casefold() in DOCUMENTS or file.name.casefold() in DOCUMENT_NAMES)
+
+
+def code_of(text: str) -> str:
+    """A line without its comments and the content of its strings."""
+    return _COMMENT_OR_TEXT.sub(lambda match: '""' if match[0][0] in "\"'" else " ", text)
+
+
+def without_comment(text: str) -> str:
+    return _COMMENT.sub(lambda match: match[1] or " ", text)
 
 
 def whole_word(name: str, part: str = r"\w") -> re.Pattern[str]:
@@ -141,7 +157,7 @@ class Places:
         lines: list[tuple[str, int, bool]] = []
         defined: list[Place] = []
         written = re.compile(rf"{named.pattern}[^=;]*(?<![=!<>])=(?!=)")
-        for path in filter(is_code, files):
+        for path in filter(may_be_code, files):
             if (text := self.sources.text(path)) is None:
                 complete = False
                 continue
@@ -154,13 +170,14 @@ class Places:
             return NamedPlaces(tuple(_merged(defined)), True, complete)
         if len(lines) > self.most:
             return NamedPlaces((), False, False)
-        first = [self._place(path, number) for path, number, says in lines if says]       # what sets it comes first
-        rest = [self._place(path, number) for path, number, says in lines if not says]
+        first = [self.place(path, number) for path, number, says in lines if says]       # what sets it comes first
+        rest = [self.place(path, number) for path, number, says in lines if not says]
         merged = list(_merged([*first, *rest]))
         merged.sort(key=lambda place: not any(place.path == one.path and place.first <= one.first <= place.last for one in first))
         return NamedPlaces(tuple(merged), False, complete)
 
-    def _place(self, path: str, number: int) -> Place:
+    def place(self, path: str, number: int) -> Place:
+        """The lines to show around one: a short function whole, otherwise some on each side."""
         function = self.around(path, number)
         if function is not None and (function[1] - function[0] < NAMED_FUNCTION_LINES or number - function[0] < NAMED_CONTEXT):
             return Place(path, *function)
@@ -212,4 +229,4 @@ def _merged(places: Iterable[Place]) -> Iterator[Place]:
 
 
 __all__ = ["CODE_WORD", "COMPILED", "KEYWORDS", "LINE_TOKENS", "SCRIPTS", "NamedPlaces", "Place", "Places", "declared_names",
-           "declared_variables", "identifiers", "is_code", "is_local", "suffix", "whole_word", "words"]
+           "code_of", "declared_variables", "identifiers", "is_local", "may_be_code", "suffix", "whole_word", "without_comment", "words"]
