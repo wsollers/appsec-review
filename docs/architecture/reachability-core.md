@@ -185,6 +185,7 @@ The kinds are a closed list, and each is also a reason in the answers.
 | `input_facts_missing` | nothing | a query about untrusted input is missing or didn't finish, such as `input_returned` | nothing new; added to `input_path_not_shown` (see "Missing data flow") |
 | `producer_gap` | anything | everything else, with `detail` | as `calls_cut_by_limit` |
 | `open_calls_not_listed` | anything | the evidence of a binary has no `open_calls_listed` ([Format](#format)); `detail` names the binary | as `calls_cut_by_limit` |
+| `open_calls_without_caller` | nothing | a binary has calls with unknown targets in code that may be no function of the store. `load` writes this one from evidence; `detail` has the binary and the number of calls | every function that nothing leads to, for the program and for each pair |
 
 ### What a gap does to an item
 
@@ -197,6 +198,7 @@ export is really incomplete, and there is nothing to show about it:
 | `callers_not_recorded` with only a path | a possible way into the functions of that file. The file itself is damaged, for example by a compile error, so an item in it is kept in. A row that also has a function or a name doesn't say this about its file: that is the file of the call, and it may be whole. | what they call: yes. An item in the file: no |
 | `caller_not_named_in_binary` | a possible way into that function | what it calls: yes. An item in the function: no, because there is no code of the caller to show |
 | `caller_files_missing`, `calls_cut_by_limit`, `open_calls_not_listed` and `producer_gap` without a name (with a function only if it may run), and a store without `complete` | anything may be called from code that nobody has seen | no: items that no certain path reaches pass unasked |
+| `open_calls_without_caller` | as an open call in code that runs (see "Unresolved calls"): what nothing leads to is `unknown` | yes, as if the store had the open call. It keeps no item in |
 | `source_file_not_compiled` | none, except for an item in that file | no: the item isn't in this build |
 | a function without a body | none for other functions. An item in it isn't in this build | no |
 | no `main`, `entry_point` or `export` root | `not_reachable` isn't given, because unused code can't be told apart. Other roots don't show where the program starts: in a library with one listed handler, everything else would count as unused. | yes, by the question about the item |
@@ -210,6 +212,13 @@ the program is `not_reachable`.** What nothing leads to is `unknown` with `open_
 "May run" means everything that the pass visits: over certain calls, over possible ones, and through a gap. Nobody knows the target,
 and the facts that would narrow it down can be missing too, such as the place that takes the address of a function. So most real
 programs have no `not_reachable` at all. That costs a question, and never hides a finding.
+
+**This also holds for a build without any evidence from a binary.** Older versions said `not_reachable` for a function there if its address wasn't taken in
+code that may run, although open calls were left. Such a function is `unknown` now. `job_program_reachability` depends on this code, so it builds
+each store once more after the update.
+
+Code that the store doesn't have can have such calls too. If a binary shows some, the store has the gap `open_calls_without_caller`. It
+counts like an open call of a function that runs, and for a pair whatever its first function is.
 
 The core still works out where such a call can lead. That gives a better reason and a path to ask about. It is also what an answer of a
 model is measured against: `open_calls_in_running_code` doesn't count for a function that the pass found, because the edges below show
@@ -690,7 +699,8 @@ One file per binary, `appsec-review/program-evidence/1`, one JSON object per lin
 {"kind": "no_other_callers", "function": "k2|src/admin.cpp:5:6:reset(int)", "references": ["k2|src/admin.cpp:30:6:admin_menu()"], "inlined_at": [], "without_key": 0, "image_gaps": 0, "basis": "all references to the function's address"}
 {"kind": "not_in_binary", "function": "k2|src/old.cpp:3:6:unused()", "inlined_at": null, "basis": "no symbol"}
 {"kind": "open_call", "caller": "k2|src/net.cpp:40:6:dispatch(Message *)", "calls": 2, "basis": "calls through a pointer that the export doesn't have"}
-{"kind": "end", "rows": 7}
+{"kind": "open_calls_without_caller", "calls": 5, "basis": "calls through a pointer in a library"}
+{"kind": "end", "rows": 8}
 ```
 
 Every field is required, except for `shared_libraries` and `open_calls_listed` in the header. No other field is allowed.
@@ -703,6 +713,7 @@ Every field is required, except for `shared_libraries` and `open_calls_listed` i
 | `no_other_callers` | `references`: every function in the binary that calls this function or takes its address. `without_key`: how many references belong to no function with a key, such as one in a table or a vtable. `image_gaps`: how many parts of the binary couldn't be read. `inlined_at`: the functions that hold a copy of its code, `null` if that isn't known |
 | `not_in_binary` | the binary has no code of its own for this function. The functions in `inlined_at` hold a copy of it, so they become possible callers. The row closes and lifts nothing. |
 | `open_call` | the caller has, or may have, this many calls (`calls`, at least 1) whose target isn't known and that the export doesn't have as open calls. They have no place, so nothing closes them |
+| `open_calls_without_caller` | the binary has this many such calls (`calls`, at least 1) in code that is, or may be, no function of the export. Nothing closes them either |
 | `end`, the last line | how many rows are between the header and this one, so that a file that was cut off is noticed |
 
 `complete: true` says that the list has every function that *any* call through a pointer on that line of that caller can run,
@@ -712,7 +723,8 @@ in the whole process. If a target has no key, the row must say `complete: false`
 list by type leaves out a function of another type that a cast put into the pointer.
 
 **A tool must write `open_call` for every call through a pointer that it sees and the export doesn't record**, whether it knows a
-target or not, and for every function that may be the caller. The same goes for a direct call without a known target, and for
+target or not, and for every function that may be the caller. If the caller may also be a function that the export doesn't have, the call counts in an
+`open_calls_without_caller` row too. The same goes for a direct call without a known target, and for
 every jump that may leave its function to a place that the tool can't tell, such as one through a table that isn't proven to stay in it. `load` can't
 notice that such a row is missing: a `call_targets` row at a place without an open call only adds its targets. So the header has
 `"open_calls_listed": true` if the tool did this. If it is missing or `false`, as in files from before these rows, the store gets the
@@ -755,7 +767,7 @@ It counts the rest and goes on with less:
 | the caller of a call isn't in the export | no call is added; each target gets the gap `caller_not_named_in_binary` | `rows_ignored` and `functions_with_unnamed_callers` |
 | a target, a reference or a function in `inlined_at` isn't in the export | the others are added; nothing is closed or lifted | `unknown_keys` |
 | the export has no open call at that place | the calls are added | `call_rows_without_open_call` |
-| the caller of an `open_call` isn't in the export | the row is ignored | `rows_ignored` |
+| the caller of an `open_call` isn't in the export | its calls count as `open_calls_without_caller` | `rows_ignored` and `open_calls_without_caller` |
 | the function has no such gap | the calls are added | `functions_without_that_gap` |
 | the binaries may have callers of the function without a name | the function gets that gap | `functions_with_unnamed_callers`, by what says so |
 | the row or the rows of all binaries don't prove enough | the calls are added; the call or gap stays | `open_calls_left_open` and `gaps_kept`, by the first reason that applies |
@@ -829,7 +841,8 @@ that cites it should add the store's `evidence` summary.
 
 `summary` prints that as `evidence`: the binaries with their hashes and tool, `binaries_of_build`, `rows_used`, `edges_added`
 (calls that the export doesn't have), `calls_with_target_set`, `open_calls_closed`, `open_calls_added` (calls in
-`open_call` rows; the store keeps one per caller), `open_calls_added_by_basis` (the same by the text of the row), `gaps_lifted`, `disagreements`, the counts above, `by_source` (what each `via` changed) and `warnings`.
+`open_call` rows; the store keeps one per caller), `open_calls_added_by_basis` (the same by the text of the row), `open_calls_without_caller` (calls in code that may be
+no function of the export), `gaps_lifted`, `disagreements`, the counts above, `by_source` (what each `via` changed) and `warnings`.
 
 #### What a binary can't prove
 
@@ -1144,7 +1157,8 @@ same fields, except that:
   certain calls lead from the first function to the second. It says nothing about untrusted input.
 - `from` and `to` in each build hold the function that was found, or `null`. `root` has the kind `pair_source`.
 - only calls are followed. Input that is handed back isn't a call, so two findings can share data without a call path.
-- the gap rules are the same, but unresolved and cut calls count only in code that the first function may reach.
+- the gap rules are the same, but unresolved and cut calls count only in code that the first function may reach. `open_calls_without_caller` counts for
+  every pair, because nobody knows from where that code runs.
 - **a pair is never `not_reachable` if the first function has an unresolved call, or may lead to a function with one**: over certain or
   possible calls, or through a gap, such as a function whose callers aren't recorded. That holds for every kind of call and every second function: nobody knows all that is called there. The
   reason is `unresolved_calls`. If the function fits the call, because its address is taken and its number of parameters
@@ -1179,6 +1193,7 @@ This list is closed and stable. A name keeps its meaning; a new cause gets a new
 | `no_program_roots` | no `main`, entry point or export of this build is known, so unused code can't be told apart |
 | `producer_gap` | another gap that the producer reported |
 | `open_calls_not_listed` | the evidence of a binary doesn't say that it lists every call whose targets aren't known |
+| `open_calls_without_caller` | nothing leads here, but a binary has a call whose targets aren't all known in code that may belong to no function of the store, such as a library |
 | `source_file_not_compiled` | the file isn't part of this build |
 | `ruled_out_by_model` | a model ruled out every step that leads here from untrusted input, and nothing else leads here |
 | `function_without_body` | only the declaration is in the program |

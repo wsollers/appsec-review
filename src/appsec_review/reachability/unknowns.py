@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from .store import CODES, FIRST_POSSIBLE, GAPS, KINDS, OWN, RETURNED, RETURNED_POSSIBLE, Meter, Program, numbers, short_name
-from .sweep import BY_NAME, CERTAIN, DATA, JUDGED, NOTHING, OPEN_CALLS, Graph, Sweep, _takes
+from .sweep import BY_NAME, CERTAIN, DATA, JUDGED, NOTHING, OPEN_ANYWHERE, Graph, Sweep, _takes
 
 # The facts that can be absent, and what can supply each of them.
 FACTS = {
@@ -234,7 +234,7 @@ class _Split:
         paths.only = self._only(complete, cost, gaps, inputs)
         # Without any path from a start, a function may hand input back to it, or the sweep didn't get there at all.
         rest = _NUMBER["input_path"] if inputs else _NUMBER["other_recorded_gap" if graph.anywhere else "input_is_handed_back"]
-        lost = rest if inputs or graph.anywhere or OPEN_CALLS not in self.found.anywhere else _NUMBER["target_of_an_open_call"]
+        lost = rest if inputs or graph.anywhere or OPEN_ANYWHERE.isdisjoint(self.found.anywhere) else _NUMBER["target_of_an_open_call"]
         for number, level in enumerate(complete):
             if not level and not paths.fact[number]:
                 fact = _NUMBER["source_not_in_the_database"] if number in graph.bodyless else (

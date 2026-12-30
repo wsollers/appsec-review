@@ -20,8 +20,8 @@ from pathlib import Path
 import threading
 from typing import Any
 
-from .store import (ANY, BINARY, BINARY_DIRECT, CODES, CORE_VERSION, GAPS, INPUT, KINDS, OWN, POINTER, RETURNED, RETURNED_POSSIBLE,
-                    Meter, Program, Progress, numbers, packed, publish, short_name)
+from .store import (ANY, BINARY, BINARY_DIRECT, CODES, CORE_VERSION, GAPS, INPUT, KINDS, OPEN, OWN, POINTER, RETURNED,
+                    RETURNED_POSSIBLE, Meter, Program, Progress, numbers, packed, publish, short_name)
 
 NOTHING, DATA, CERTAIN, POSSIBLE, HANDED_BACK, PROGRAM, UNCOVERED, JUDGED, CLOSED = range(9)
 ORDERS = ("not_reached", "data", "certain", "possible", "handed_back", "program", "uncovered", "judged", "ruled_out")
@@ -29,6 +29,8 @@ ORDERS = ("not_reached", "data", "certain", "possible", "handed_back", "program"
 # call through an unknown pointer in code that has input.
 HOLDS, GAP, OUTSIDE, POINTED = 1, 2, 4, 8
 OPEN_CALLS = "open_calls_in_running_code"   # why a function that nothing leads to may still run
+# The same for calls in code that the store doesn't have. Neither keeps judgments from setting a function aside.
+OPEN_ANYWHERE = frozenset((OPEN_CALLS, *(kind for kind, effect in GAPS.items() if effect == OPEN)))
 RULES = 6           # raise it when the same store gets another pass, so that kept passes aren't used
 STARTS = ("main", "entry_point", "export")   # without one of these nobody knows where the program starts
 BY_NAME = ("virtual", "template")   # unresolved calls that say what they call, but not of which class
@@ -187,6 +189,7 @@ class Graph:
         self.cut: dict[int, set[str]] = {}
         self.anywhere: set[str] = set() if self.program.meta["complete"] else {"calls_incomplete"}
         self.open_calls: set[str] = set()   # why a call may go to any function whose address is taken
+        self.hidden_calls: set[str] = set()     # why code outside the store may call any function
         self.input_facts_missing = False
         store = self.program.store
         # Something in a binary may take the address of these.
@@ -200,6 +203,8 @@ class Graph:
                 self.input_facts_missing = True
             elif effect == POINTER:
                 self.open_calls.add(kind)
+            elif effect == OPEN:
+                self.hidden_calls.add(kind)
             elif name:
                 self.own.update(set(self.named(short_name(name))).difference(lifted if kind == "callers_not_recorded" else ()))
             elif function >= 0:
@@ -633,9 +638,13 @@ class Pass:
                 self.parent[number] = parent[number]
 
     def count_open_calls(self, reason: str) -> None:
-        """If a function that may run has a call whose targets aren't all known, that call may be to any function."""
+        """If a function that may run has a call whose targets aren't all known, that call may be to any function.
+
+        Nobody knows from where the code outside the store runs, so its open calls count for every start.
+        """
         if any(map(and_, self.graph.open, map(bool, self.order))):
             self.anywhere.add(reason)
+        self.anywhere |= self.graph.hidden_calls
 
     def cover(self, runs: Iterable[int]) -> None:
         """Mark what a gap may hide, given the functions that may run.

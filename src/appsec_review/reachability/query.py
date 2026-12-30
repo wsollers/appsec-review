@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from .store import CORE_VERSION, Meter, Program, Progress, publish, short_name
-from .sweep import (CERTAIN, CLOSED, DATA, GAP, HANDED_BACK, HOLDS, JUDGED, NOTHING, OPEN_CALLS, OUTSIDE, POINTED, POSSIBLE,
+from .sweep import (CERTAIN, CLOSED, DATA, GAP, HANDED_BACK, HOLDS, JUDGED, NOTHING, OPEN_ANYWHERE, OUTSIDE, POINTED, POSSIBLE,
                     PROGRAM, UNCOVERED, Graph, Judgments, Pass, Sweep, sweep)
 
 ANSWER, PAIR = "appsec-review/reachability-answer/1", "appsec-review/reachability-pair/1"
@@ -157,7 +157,7 @@ class View:
             return sorted({"ruled_out_by_model", *self.kept_open(number)})
         if order == NOTHING:
             has_body, = self.program.store.execute("SELECT has_body FROM functions WHERE id=?", (number,)).fetchone()
-            return self.anywhere if has_body else sorted({*self.anywhere, "function_without_body"} - {OPEN_CALLS})
+            return self.anywhere if has_body else sorted({*self.anywhere, "function_without_body"} - OPEN_ANYWHERE)
         return []
 
     def kept_open(self, number: int) -> set[str]:
@@ -165,7 +165,7 @@ class View:
 
         The marks tell where an open call can lead if a function was found. If not, nothing does, and it counts as a reason.
         """
-        found = {*self.anywhere, *self.not_shown} - {"input_path_not_shown", OPEN_CALLS}
+        found = {*self.anywhere, *self.not_shown} - {"input_path_not_shown", *OPEN_ANYWHERE}
         if self.order[number] == UNCOVERED or self.marks[number] & (GAP | OUTSIDE | POINTED):
             found.add("caller_not_covered")
         if self.order[number] == NOTHING:

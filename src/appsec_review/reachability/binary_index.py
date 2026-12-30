@@ -32,6 +32,7 @@ UNSURE = "; the called function may be any of these, or none"
 LAMBDAS = "; lambdas of one line can't be told apart"
 LAMBDA = "<lambda>"
 ONLY_HERE = "calls without a known list of targets that the export doesn't have as open calls at their place"
+NO_CALLER = "calls without a known list of targets in code that may be of no function of the export"
 
 # Why a caller has no certain function in the store, as its row says it. If several fit, the first one counts.
 _UNNAMED = {
@@ -285,7 +286,8 @@ class _Converter:
                 match = self.matches[number] = found.get(symbol)
                 reasons[number] = "no_function_there" if match is None else "lambda_group" if match.group >= 0 else "matched"
         # The same function can be there with its own code and as inlined copies.
-        counts = Counter({symbol[:3]: reason for symbol, reason in zip(symbols, reasons, strict=True)}.values())
+        counts = Counter({symbol[:3]: reason for symbol, reason in zip(symbols, reasons, strict=True)
+                          if any(symbol)}.values())
         self.symbol_counts = {
             **{name: counts.pop(name, 0) for name in ("matched", "matched_by_part_of_the_name", "lambda_group", "ambiguous")},
             "unmatched": dict(sorted(counts.items()))}
@@ -462,6 +464,10 @@ class _Converter:
         places: dict[_Caller, _Place] = defaultdict(_Place)
         for site in self.index.sites():
             self.calls[site.kind] += 1
+            if site.kind == "import" and not site.results:
+                self.calls["import_without_name"] += 1
+                self._count_without_place(site, set())
+                continue
             if site.kind == "import" and not any(self._is_known(address) for result in site.results for address in result.targets):
                 continue        # a function of a library
             if site.kind == "direct" and not site.results:
@@ -514,18 +520,27 @@ class _Converter:
         return bool(found.every or found.unsure)
 
     def _is_nameless(self, address: int) -> bool:
-        """Whether nothing says which function is there, so it can be any. A function that only the store lacks has a name."""
+        """Whether nothing says which function is there, so it can be any. A function that only the store lacks has a name.
+
+        If several functions share the code, each of them needs a name.
+        """
         code = self.index.code.get(address)
-        return code is None or not code.linkage and not any(self.index.symbols[number].name for number in code.symbols)
+        if code is None or not code.linkage and not code.symbols:
+            return True
+        return len(code.linkage) < len(code.symbols) and not all(self.index.symbols[number].name for number in code.symbols)
 
     def _count_without_place(self, site: Site, placed: set[tuple[int, str]], why: str = ONLY_HERE) -> None:
-        """Count a call with unknown targets for each function that may make it and gets no row with a place for it."""
+        """Count a call with unknown targets for each function that may make it and gets no row with a place for it.
+
+        If the store may not have the caller, the call also counts for the whole binary: it can be to any function. A list of
+        what the caller may be doesn't change that, because none of them has to be the caller.
+        """
         callers = [number for number in site.owners if self.matches[number] is None or self._owner(number) not in placed]
         if site.around and any(self._why[number] for number in site.owners):
             callers += site.around
         if found := frozenset(functions for number in callers for functions in self.may_be(number)):
             self._only_among[found, why] += 1
-        elif not placed:
+        if self.unnamed(site.owners if site.around is None else site.around)[0] or not found and not placed:
             self.calls["open_calls_without_caller"] += 1
 
     def _may_be(self, number: int) -> tuple[frozenset[int], ...]:
@@ -680,7 +695,7 @@ class _Converter:
 
     def _names(self, numbers: Sequence[int]) -> str:
         first = self.index.symbols[numbers[0]]
-        name = first.name or first.linkage
+        name = first.name or first.linkage or "code without a name"
         return name[:_NAME_CHARS] + (f" and {len(numbers) - 1} more" if len(numbers) > 1 else "")
 
     def _place_in_binary(self, site: Site, names: str) -> str:
@@ -901,6 +916,8 @@ class _Converter:
             self._only_here.update(dict.fromkeys(((caller, why) for caller in frozenset().union(*lists)), calls))
         for (caller, why), calls in sorted(self._only_here.items()):
             put({"kind": "open_call", "caller": self.functions[caller].key, "calls": calls, "basis": why})
+        if hidden := self.calls["open_calls_without_caller"]:
+            put({"kind": "open_calls_without_caller", "calls": hidden, "basis": NO_CALLER})
         put({"kind": "end", "rows": self.rows.total()})
         del self.rows["end"]
         self.open_calls = {"places": len(self._open_calls), "with_row": len(with_row), "with_targets": len(with_targets)}

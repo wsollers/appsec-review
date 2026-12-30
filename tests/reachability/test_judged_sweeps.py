@@ -57,6 +57,21 @@ def test_an_open_call_keeps_what_nothing_leads_to_open_but_not_a_function_that_w
     assert result(apart) == ("unknown", None, [OPEN_CALLS])
 
 
+def test_an_open_call_outside_the_store_counts_like_one_of_a_function_that_runs(tmp_path):
+    """It keeps what nothing leads to open. A function that was found can still be ruled out, as with an open call of the store."""
+    edges = [("reader", "a", "virtual_call"), ("reader", "taken", "virtual_call"), ("main", "taken", "address_taken")]
+    apart = [Function("apart", "apart", "apart.cpp", 1, 9, True, False), Function("declared", "declared", "apart.cpp", 10, 10, False, False)]
+    found = []
+    for name, more in (("opened", {"unresolved": [Unresolved("reader", "(*p)")]}), ("hidden", {"gaps": [Gap("open_calls_without_caller", detail="app")]})):
+        store = build(tmp_path / name, edges, functions=apart, **more)
+        found.append(judged(store, "a", "taken", "apart", "declared", calls={("reader", "a"): False, ("reader", "taken"): False}))
+    opened, hidden = [[result(answer) for answer in answers] for answers in found]
+    assert hidden[0] == opened[0] == ("unknown", None, ["ruled_out_by_model"])
+    assert opened[1][0] == hidden[1][0] == "unknown"
+    assert opened[2] == ("unknown", None, [OPEN_CALLS]) and hidden[2] == ("unknown", None, ["open_calls_without_caller"])
+    assert opened[3] == hidden[3]
+
+
 def test_a_no_never_closes_a_certain_step_and_never_hides_a_gap(tmp_path):
     store = build(tmp_path / "s", [("reader", "a"), ("reader", "a", "address_taken"), ("reader", "b", "pointer_call")],
                   gaps=[Gap("callers_not_recorded", function="b")])

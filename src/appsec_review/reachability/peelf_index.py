@@ -7,7 +7,7 @@ here says that such a call is complete, that all callers of a function are known
 from __future__ import annotations
 
 from collections import Counter, defaultdict
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Collection, Iterable, Iterator
 from functools import lru_cache
 import json
 from pathlib import Path
@@ -31,8 +31,9 @@ _NOTHING: frozenset[int] = frozenset()
 _FIXED = frozenset(("direct_call", "tail_candidate"))
 _POINTER = frozenset(("indirect_call", "indirect_tail_candidate"))
 # Jumps that the index doesn't call calls. They can leave the function all the same: see _jumps().
-_JUMPS = frozenset(("conditional_jump", "unknown_jump", "dispatch", "unknown"))
-_HARMLESS = frozenset(("return", "intra_body_jump"))
+# The index says that an intra_body_jump stays in one stretch of code, but several functions can have a part of that.
+_JUMPS = frozenset(("conditional_jump", "unknown_jump", "dispatch", "unknown", "intra_body_jump"))
+_RETURN = "return"
 # The machine code has the target's address. The other proofs show that a list is complete, under assumptions.
 _EXACT = frozenset(("direct_operand", "address_operand", "thunk_chain", "import_binding"))
 _CLOSED = frozenset(("address_selection", "constant_lookup", "readonly_table", "receiver_tables"))
@@ -63,6 +64,7 @@ JUMP_START = "jump to the start of another function"
 JUMP_INTO = "jump into the middle of another function"
 # Why a jump is an open call.
 JUMP_NAMELESS = "jump to code whose function the index doesn't name"
+JUMP_IMPORT = "jump to an imported function that the index doesn't name"
 JUMP_OUTSIDE = "jump to an address outside all code that the index knows"
 JUMP_UNKNOWN = "jump whose target the index doesn't know"
 JUMP_REGISTER = "jump through a register or a table, which the index doesn't show to stay in its function"
@@ -236,6 +238,10 @@ class PeelfIndex:
         for body, start in self._db.execute("SELECT f.body_id,p.start FROM instance f JOIN instance p ON p.id=f.parent_id "
                                             "WHERE f.kind='fragment' AND p.kind='standalone' AND f.body_id IS NOT NULL"):
             bodies[body].add(int(start, 16))
+        # Code with a part of a function that the index doesn't name belongs to an unknown function too.
+        self._partly = {body for body, in self._db.execute(
+            "SELECT DISTINCT f.body_id FROM instance f LEFT JOIN instance p ON p.id=f.parent_id "
+            "WHERE f.kind='fragment' AND p.kind IS NOT 'standalone' AND f.body_id IS NOT NULL")}
         numbers: dict[Symbol, int] = {}
 
         def number(symbol: Symbol) -> int:
@@ -251,16 +257,24 @@ class PeelfIndex:
         self._bodies = {body: tuple(sorted({symbol for start in starts for symbol in self.code[start].symbols}))
                         for body, starts in bodies.items()}
         # Code that only has a public name can still be a function of the store, with that linkage name.
+        whole = not self._partly
         for body, start in self._db.execute("SELECT body_id,min(start) FROM body_range GROUP BY body_id"):
-            if body not in self._bodies and (names := linkage.get(int(start, 16))):
-                self._bodies[body] = tuple(sorted(number(Symbol("", linkage=name)) for name in sorted(names)))
+            if body not in self._bodies and (code := self.code.get(int(start, 16))):
+                self._bodies[body] = code.symbols or tuple(sorted(number(Symbol("", linkage=name)) for name in code.linkage))
+            whole &= body in self._bodies
+        # The function beside a known one that nothing names, for code that belongs to both.
+        self._nobody = () if whole else (number(Symbol("")),)
         self._imports = {}
         for at_slot, (slot, name) in enumerate(self._db.execute("SELECT evidence_id,name FROM import_slot WHERE name<>''"), 1):
             self._imports[slot] = Result(frozenset((-at_slot,)), DIRECT, True)
             self.code[-at_slot] = Code((), (name,))
-        # Stubs that jump to an imported function, with the function if it has a name.
-        self._import_stubs = {int(start, 16): self._imports.get(slot) for start, slot in self._db.execute(
-            "SELECT t.start,i.evidence_id FROM thunk t JOIN import_slot i USING(image_id,slot) WHERE t.target IS NULL")}
+        # Stubs that jump to an imported function, with all functions that it can be, and whether each of them has a name.
+        self._import_stubs: dict[int, tuple[frozenset[int], bool]] = {}
+        for start, slot in self._db.execute(
+                "SELECT t.start,i.evidence_id FROM thunk t JOIN import_slot i USING(image_id,slot) WHERE t.target IS NULL"):
+            targets, named = self._import_stubs.get(int(start, 16), (_NOTHING, True))
+            found = self._imports.get(slot)
+            self._import_stubs[int(start, 16)] = (targets | found.targets, named) if found else (targets, False)
         self._inlined = {}
         for definition, *place in self._db.execute(self._instances("DISTINCT i.definition_id", "i.kind='inline'")):
             name, path, line, column = _place(*place)
@@ -278,6 +292,15 @@ class PeelfIndex:
             seen.add(address)
             address = found[0]
         return address
+
+    def _is_whole(self, body: str) -> bool:
+        """Whether every function that this code belongs to is known."""
+        return body in self._bodies and body not in self._partly
+
+    def _functions_of(self, bodies: Collection[str]) -> tuple[int, ...]:
+        """The functions that this code belongs to, with ``_nobody`` if there may be more. Nothing if none is known."""
+        found = {symbol for body in bodies for symbol in self._bodies.get(body, ())}
+        return tuple(sorted(found if not found or all(map(self._is_whole, bodies)) else found.union(self._nobody)))
 
     # -- calls ------------------------------------------------------------------------------------------
     def sites(self) -> Iterator[Site]:
@@ -304,7 +327,7 @@ class PeelfIndex:
                 continue        # _jumps() has these
             places = tuple(sorted(set(lines(site))))
             inner = tuple(sorted({self._inlined[definition] for definition, in inlined(site)}))
-            body = tuple(sorted({symbol for name, in bodies(site) for symbol in self._bodies.get(name, ())}))
+            body = self._functions_of([name for name, in bodies(site)])
             owners, where = inner or body, (int(site, 16), body if inner else None)
             imported = kind in ("import", "delay_import") or resolution == "import_slot"
             if imported and target is None:
@@ -314,6 +337,9 @@ class PeelfIndex:
             if transfer not in _FIXED | _POINTER:
                 raise ValueError(f"the call at {site} is a {transfer}, which this version doesn't know")
             address = _NOTHING if target is None else frozenset((self._entry(int(target, 16)),))
+            for stub in address & self._import_stubs.keys():
+                targets, named = self._import_stubs[stub]
+                address = (address & self.code.keys()) | targets if named else _NOTHING
             if transfer in _FIXED and address - self._guards and not imported:
                 if not owners and self._thunks.get(where[0], (0, ""))[1] == "incremental":
                     continue        # The jump of a linker stub. Calls to the stub count as calls to the function behind it.
@@ -340,21 +366,22 @@ class PeelfIndex:
     def _jumps(self) -> Iterator[Site]:
         """The jumps that can leave their function and that aren't in the list of calls.
 
-        A jump to another function, also into the middle of it, runs that function's code. A jump with a target that has no
-        known function is an open call, and so is each jump through a register or a table: in this schema, nothing shows that
-        all targets of a jump table are in the function. A gap for a table that wasn't resolved doesn't show it for the others.
+        A jump to another function, also into the middle of it, runs that function's code, also if the code belongs to the
+        jump's own function too. A jump with a target that has no known function is an open call, and so is each jump through a
+        register or a table: in this schema, nothing shows that all targets of a jump table are in the function. A gap for a
+        table that wasn't resolved doesn't show it for the others.
         """
         rows = self._db.execute(
             "SELECT t.site,t.kind,t.target FROM transfer t LEFT JOIN call_site c USING(image_id,site) "                 # noqa: S608
-            f"WHERE (t.kind IS NULL OR t.kind NOT IN ({_quoted(_HARMLESS)})) "
+            f"WHERE t.kind IS NOT '{_RETURN}' "
             "AND NOT (t.kind IS 'unknown' AND t.resolution IS 'system') "
             f"AND (c.site IS NULL OR t.kind IN ({_quoted(_JUMPS)})) "
-            # Most jumps stay in their function. The code of several functions can overlap, so all of it has to have the target.
-            "AND (t.kind IS NOT 'conditional_jump' OR NOT EXISTS("
-            "SELECT 1 FROM transfer_body b WHERE b.image_id=t.image_id AND b.site=t.site AND b.role='caller') OR EXISTS("
-            "SELECT 1 FROM transfer_body b WHERE b.image_id=t.image_id AND b.site=t.site AND b.role='caller' AND NOT EXISTS("
-            "SELECT 1 FROM transfer_body g WHERE g.image_id=t.image_id AND g.site=t.site AND g.role='target' "
-            "AND g.body_id=b.body_id))) "
+            # Most jumps stay in their function. Code can belong to several, so that is sure only if both ends belong to the same.
+            "AND (t.kind IS NULL OR t.kind NOT IN ('conditional_jump','intra_body_jump') OR EXISTS("
+            "SELECT 1 FROM transfer_body b WHERE b.image_id=t.image_id AND b.site=t.site AND NOT EXISTS("
+            "SELECT 1 FROM transfer_body g WHERE g.image_id=t.image_id AND g.site=t.site AND g.role<>b.role "
+            "AND g.body_id=b.body_id)) OR t.kind='conditional_jump' AND NOT EXISTS("
+            "SELECT 1 FROM transfer_body b WHERE b.image_id=t.image_id AND b.site=t.site AND b.role='caller')) "
             "ORDER BY t.image_id,t.site")
         for site, kind, target in rows:
             if kind not in _JUMPS | _FIXED | _POINTER:
@@ -365,7 +392,7 @@ class PeelfIndex:
                                                (self.binary, site)):
                 within.setdefault(role, set()).add(name)
             callers = within["caller"]
-            body = tuple(sorted({symbol for name in callers for symbol in self._bodies.get(name, ())}))
+            body = self._functions_of(callers)
             if not body and (address in self._import_stubs or address in self._thunks):
                 continue        # The jump of a linker stub. Calls to the stub count as calls to the function behind it.
             inner = self._inlined_at(callers, address)
@@ -384,26 +411,38 @@ class PeelfIndex:
             yield "not_read", _NOTHING, JUMP_UNREAD
         elif target is None:
             yield "without_target", _NOTHING, JUMP_UNKNOWN
-        elif (entry := self._entry(target)) in self._import_stubs:
-            if found := self._import_stubs[entry]:
-                yield "to_imported_function", found.targets, JUMP_START
-        elif not callers or not callers <= bodies:
-            own, there = (set(self._function_starts(names)) for names in (callers, bodies))
-            unnamed = any(not self._function_starts({name}) for name in bodies)
-            if entry in self.code:
-                there, unnamed = there | {entry}, False
-            if own and own <= there and entry not in there - own and all(self._function_starts({name}) for name in callers):
-                return          # another part of the same function
-            if there & self._guards:
-                yield "through_register_or_table", _NOTHING, JUMP_REGISTER
-            for name, targets, basis in (("to_function_start", there & {entry}, JUMP_START),
-                                         ("into_function", there - {entry}, JUMP_INTO)):
-                if targets:
-                    yield name, frozenset(targets), basis
-            if unnamed:
-                yield "to_code_without_a_function", _NOTHING, JUMP_NAMELESS
-            elif not there:
-                yield "outside_known_code", _NOTHING, JUMP_OUTSIDE
+        else:
+            yield from self._fixed_jump(target, callers, bodies)
+
+    def _fixed_jump(self, target: int, callers: set[str], bodies: set[str]) -> Iterator[tuple[str, frozenset[int], str]]:
+        entry = self._entry(target)
+        imported, named = self._import_stubs.get(entry, (_NOTHING, True))
+        if imported:
+            yield "to_imported_function", imported, JUMP_START
+        if not named:
+            yield "to_import_without_a_name", _NOTHING, JUMP_IMPORT
+        own, there = (set(self._function_starts(names)) for names in (callers, bodies))
+        # The target can be in another part of the same function. That is sure only if nothing else can be the caller.
+        stays = bool(callers) and (callers <= bodies or bool(own) and own <= there and all(map(self._is_whole, callers)))
+        others = bodies - callers if callers <= bodies else bodies
+        known = entry in self.code or entry in self._import_stubs
+        # Behind a stub, only the function that it leads to counts.
+        behind = entry != target or entry in self._import_stubs
+        unnamed = bool(bodies) and not known if behind else not all(map(self._is_whole, others))
+        if entry in self.code:
+            there.add(entry)
+        if stays:
+            there -= own
+        if there & self._guards:
+            yield "through_register_or_table", _NOTHING, JUMP_REGISTER
+        for name, targets, basis in (("to_function_start", there & {entry}, JUMP_START),
+                                     ("into_function", there - {entry}, JUMP_INTO)):
+            if targets:
+                yield name, frozenset(targets), basis
+        if unnamed:
+            yield "to_code_without_a_function", _NOTHING, JUMP_NAMELESS
+        elif not there and not stays and not known:
+            yield "outside_known_code", _NOTHING, JUMP_OUTSIDE
 
     def _function_starts(self, bodies: Iterable[str]) -> list[int]:
         """The starts of the functions that these bodies belong to. A body can have several, and a part of one has another start."""

@@ -202,9 +202,36 @@ def test_an_open_call_leaves_the_calls_of_the_export_as_they_are(program):
     assert program.pair("parse", "second")["result"] == "unknown"
 
 
-def test_an_open_call_of_an_unknown_function_is_counted(program):
-    found = program.load((ONE, [open_call("nobody")]))
-    assert (found["rows_ignored"], found["open_calls_added"]) == ({"unknown_caller": 1}, 0)
+def hidden(calls=1):
+    """Open calls in code that no function of the export may have."""
+    return {"kind": "open_calls_without_caller", "calls": calls, "basis": "jumps of a library"}
+
+
+@pytest.mark.parametrize("rows", [[hidden(3)], [hidden(1), hidden(2)], [{**open_call("nobody"), "calls": 3}]],
+                         ids=("one-row", "two-rows", "unknown-caller"))
+def test_an_open_call_without_a_caller_in_the_export_can_reach_anything(program, rows):
+    export = program.export(gaps=(), base=KNOWN)
+    program.load((ONE, []), export=export)
+    before = program.ask("recv")["recv"]
+    assert program.results("lonely") == ["not_reachable"] and program.pair("helper", "second")["result"] == "not_reachable"
+    found = program.load((ONE, rows), (TWO, []), binaries=(ONE, TWO), export=export)
+    assert (found["open_calls_without_caller"], found["open_calls_added"]) == (3, 0)
+    assert found["rows_ignored"] == ({"unknown_caller": 1} if "caller" in rows[0] else {})
+    [warning] = [text for text in found["warnings"] if "3 calls" in text]
+    answer = program.ask("lonely", "recv")
+    assert (answer["lonely"]["result"], answer["lonely"]["reasons"]) == ("unknown", ["open_calls_without_caller"])
+    assert answer["recv"]["result"] == before["result"] == "reachable"
+    pair = program.pair("helper", "second")
+    assert (pair["result"], program.pair("recv", "parse")["result"]) == ("unknown", "reachable")
+    with Program(program.store) as store:
+        [detail] = [row[0] for row in store.store.execute("SELECT detail FROM gaps WHERE kind='open_calls_without_caller'")]
+    assert ONE in detail and detail.endswith(": 3 calls") and detail.partition(": 3")[0] in warning
+
+
+@pytest.mark.parametrize("changes", [{"calls": 0}, {"calls": True}, {"calls": None}, {"basis": ""}, {"caller": "x"}])
+def test_a_malformed_row_of_open_calls_without_a_caller_is_refused(program, changes):
+    with pytest.raises(ValueError, match="line 2"):
+        program.load((ONE, [{**hidden(), **changes}]))
 
 
 @pytest.mark.parametrize("changes", [
@@ -729,7 +756,8 @@ def test_the_example_in_the_page_loads(program):
     found = load_export(export, program.folder / "page", build="server", evidence=[program.folder / "page.jsonl"],
                         binaries=[ONE])["evidence"]
     assert (found["open_calls_closed"], found["open_calls_left_open"], found["gaps_lifted"]) == (1, {"candidate": 1, "not_complete": 1}, 1)
-    assert (found["edges_added"], found["calls_with_target_set"], found["open_calls_added"], found["warnings"]) == (3, 1, 2, [])
+    assert (found["edges_added"], found["calls_with_target_set"], found["open_calls_added"], found["open_calls_without_caller"]) == (3, 1, 2, 5)
+    assert ["5 calls" in warning for warning in found["warnings"]] == [True]
 
 
 def test_the_command_loads_and_reports_the_evidence(program, capsys):
