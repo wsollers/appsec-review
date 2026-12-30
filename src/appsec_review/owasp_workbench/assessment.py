@@ -69,7 +69,7 @@ from .batching import (
     reading_order,
     trim,
 )
-from . import c_subjects, relied_on, unmet_condition
+from . import c_subjects, named_code, relied_on, unmet_condition
 from .call_context import REACHED, exact_link, is_indirect, known_link, possible_links, reached_link
 from .containment import MAX_ERROR_CHARS, PART_FAILED, ReceiptIntegrityError, containable_failure, error_text
 from .control_groups import for_cheaper_model
@@ -1825,7 +1825,8 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
             open_source=_open, max_lines=settings.max_source_lines,
             most=min(max_requests, settings.max_queries - queries + refunded)),
             _clean(missing_definitions(final, packages, getattr(resolver, "definitions", None), listed=allowed,
-                                       transcript=transcript, open_source=_open, given=callers_given)))
+                                       transcript=transcript, open_source=_open, given=callers_given,
+                                       whole=getattr(resolver, "whole_source", None))))
 
     def _one_more_turn(needed: int) -> None:
         """Room to answer again after the reading, also when the settings leave no turn for it."""
@@ -1876,9 +1877,8 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
         last_answer = max((item for items in answered_in.values() for item in items.values()), default=0)
         kept = {row_id: turns for row_id, items in answered_in.items()
                 if (turns := {identity: made for identity, made in items.items() if made < last_answer})}
-        safe = _clean(with_not_found(final, packages, allowed, transcript, getattr(resolver, "definitions", None),
-                                     open_source=_open, max_items=settings.max_list_items,
-                                     max_chars=settings.max_text_chars))
+        safe = _clean(with_not_found(final, packages, transcript, getattr(resolver, "whole_source", None),
+                                     max_items=settings.max_list_items, max_chars=settings.max_text_chars))
         if unread:
             safe = add_limitations(safe, packages, unread, max_items=settings.max_list_items,
                                    max_chars=settings.max_text_chars)
@@ -2665,8 +2665,14 @@ def _names(text: Mapping[str, Any], function: Mapping[str, Any]) -> bool:
 def accept_obligations(package: Mapping[str, Any], proposal: Mapping[str, Any] | None,
                        resolver: EvidenceResolver | None, *,
                        refused: Mapping[str, str] | None = None,
-                       answered_by: Mapping[str, Mapping[str, Any]] | None = None) -> list[dict[str, Any]]:
-    """What each proposed answer is worth. ``answered_by`` says per question what it was answered from."""
+                       answered_by: Mapping[str, Mapping[str, Any]] | None = None,
+                       looked_up: Iterable[Mapping[str, Any]] = ()) -> list[dict[str, Any]]:
+    """What each proposed answer is worth. ``answered_by`` says per question what it was answered from.
+
+    Of what was ``looked_up`` for it, and of the context of its package, code that is only possibly meant carries no pass.
+    """
+    shown = named_code.shown([*(item.get("context") or {} for item in looked_up),
+                              *(package.get("call_context") or {}).get("context", ())])
     from_package: Mapping[str, Sequence[str]] | None = None
     proposals = {item["obligation_id"]: item for item in proposal["obligations"]} if proposal else {}
     accepted = []
@@ -2861,6 +2867,10 @@ def accept_obligations(package: Mapping[str, Any], proposal: Mapping[str, Any] |
                     value["limitations"].append(relied_on.called_limitation(called))
                 else:
                     value["gaps"].append(relied_on.called_gap(called))
+        if shown and outcome in {"satisfied", NOT_APPLICABLE} and (unsure := named_code.rests_on_possible(
+                named_code.only_possible(shown, obligation["evidence_ids"]), str(item["rationale"]),
+                str((obligation.get("subject") or {}).get("name") or ""))):
+            value["gaps"].append(named_code.POSSIBLE_GAP + ", ".join(unsure))
         if obligation["evidence_mode"] in {"dynamic_runtime", "manual_observation"}:
             value["gaps"].append("no accepted environment-bound runtime/manual evidence adapter is available")
         value["outcome"] = outcome if not value["gaps"] else "cannot_verify"
@@ -3100,7 +3110,8 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
     worker_rows = {row["row_id"]: row for row in worker["proposal"]["results"]} if worker["proposal"] else {}
     accepted = {package["row_id"]: accept_obligations(
         package, worker_rows.get(package["row_id"]), resolver,
-        refused=_refused_in(result, package["row_id"]), answered_by=result.get("answered_by", {}).get(package["row_id"]))
+        refused=_refused_in(result, package["row_id"]), answered_by=result.get("answered_by", {}).get(package["row_id"]),
+        looked_up=result.get("looked_up", ()))
         for package in packages for result in (worker if package["row_id"] in ready_ids else empty,)}
     # A failure of an earlier attempt that this assessor does not find; one that it finds is checked without a hint.
     # The first pass or an assessor without an answer keeps no such question from the verifiers.
@@ -3164,7 +3175,7 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
         reviewed_obligations = accept_obligations(
             verified, review_rows.get(package["row_id"]), resolver,
             refused=_refused_in(row_reviewer, package["row_id"]),
-            answered_by=row_reviewer.get("answered_by", {}).get(package["row_id"]))
+            answered_by=row_reviewer.get("answered_by", {}).get(package["row_id"]), looked_up=row_reviewer.get("looked_up", ()))
         answered_ids = {item["obligation_id"]
                         for item in (worker_rows.get(package["row_id"]) or {}).get("obligations", ())}
         reviewed_ids = {item["obligation_id"]
@@ -3175,7 +3186,7 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
         rechecked = {item["obligation"]["obligation_id"]: item for item in accept_obligations(
             verified, checker_rows.get(package["row_id"]), resolver,
             refused=_refused_in(checker, package["row_id"]),
-            answered_by=checker.get("answered_by", {}).get(package["row_id"]))} if failure_profile is not None else {}
+            answered_by=checker.get("answered_by", {}).get(package["row_id"]), looked_up=checker.get("looked_up", ()))} if failure_profile is not None else {}
         same_model: dict[str, int] = {}
         for first, second in zip(assessed, reviewed_obligations, strict=True):
             status = first["outcome"]

@@ -133,6 +133,7 @@ from appsec_review.owasp_workbench.compiled_branches import load as load_branche
 from appsec_review.owasp_workbench.recorded_expansions import load as load_macro_facts
 from appsec_review.owasp_workbench.repeats import ask_once, is_repeat, record_repeats
 from appsec_review.owasp_workbench.versions import implemented_parser_versions
+from appsec_review.owasp_workbench.whole_source import WholeSource
 from appsec_review.reachability.callers import ProgramCallers
 from appsec_review.reachability.published import published_stores
 from appsec_review.review.issue_gate import stores_of_target
@@ -683,6 +684,7 @@ def _resolver(unit: UnitContext) -> EvidenceResolver:
                                                       selection=core.selection),
                                 max_source_lines=typed.max_source_lines)
     resolver.definitions = (unit.outputs.get("batching.build_packages") or {}).get("definitions")
+    resolver.whole_source = WholeSource(resolver.scope.source_files, open_source=resolver.source_text, root=core.target_root)
     return resolver
 
 

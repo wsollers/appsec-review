@@ -27,7 +27,7 @@ from appsec_review.inference.cyber_filter import is_refused_answer
 from appsec_review.machine_faults import raise_machine_fault
 from appsec_review.storage import canonical_json
 
-from . import side_context
+from . import named_code, side_context
 from .c_subjects import blank
 from .call_context import REACHED
 from .evidence import redact
@@ -37,11 +37,12 @@ from .known_callers import (
 from .macros import MAX_PLACES, conditions_at, in_files, of_index
 from .read_focus import ReadFocus, SourceText, simple_name, subtract
 from .subject_selection import C_CPP
+from .whole_source import WholeSource
 
 MAX_LOOKUPS = 8
 MAX_FOLLOW_UPS = 2  # turns that one answer gets to read what it calls missing
 MAX_FILES = 256  # searched: every file that a part may read, so that none is called missing unsearched
-MAX_DEFINITIONS, MAX_DEFINITION_BYTES = 6, 6_000  # given from included files in one turn
+MAX_DEFINITIONS, MAX_DEFINITION_BYTES = 10, 16_000  # given from outside the readable files in one turn
 MAX_UNSENT = 12  # and those only named, because there is no room for more
 _SMALL, _STATEMENT_LINES = 20, 12
 DEFINITION = "definition"
@@ -53,7 +54,7 @@ side_context.register(DEFINITION, (
 READ_FIRST = ("An answer named source as missing that this request may read, and it had not been read. It is given "
               "below. Answer every obligation in scope again, from all the source you have now.")
 
-NOT_FOUND = "looked for in the source this review can read and not found: "
+NOT_FOUND = "looked for in the whole reviewed source and not defined there: "
 MAX_NOT_FOUND = 4  # names, per answer
 _EXACT, _SAME_CLASS, _BY_NAME, _NAMESAKE = range(4)  # how well a definition fits a name in an answer, best first
 
@@ -153,14 +154,15 @@ def missing_source(proposal: Mapping[str, Any], packages: Sequence[Mapping[str, 
 def missing_definitions(proposal: Mapping[str, Any], packages: Sequence[Mapping[str, Any]],
                         definitions: Mapping[str, Any] | None, *, open_source: Callable[[str], SourceText],
                         listed: Iterable[str], transcript: Sequence[Mapping[str, Any]] = (),
-                        given: Mapping[str, Mapping[str, Sequence[str]]] | None = None) -> list[dict[str, Any]]:
+                        given: Mapping[str, Mapping[str, Sequence[str]]] | None = None,
+                        whole: WholeSource | None = None) -> list[dict[str, Any]]:
     """What the files around each unanswered function define of the names that its answer calls missing.
 
     ``definitions`` is the macro table of the run with its ``files`` and, per path, the numbers of those ``around`` it.
     The ``listed`` files are left to the lookups, which give evidence that can be cited. A function of another
     component that established calls lead to is given too: it cannot be read as evidence of this one. An answer that
     speaks of callers gets the known ones that it had not been given, and if these are all. ``given`` holds those that it
-    had, see ``given_callers``.
+    had, see ``given_callers``. What is still missing then is looked for in the ``whole`` reviewed source.
     """
     given = given_callers(packages, transcript) if given is None else given
     definitions = definitions or {}
@@ -169,6 +171,7 @@ def missing_definitions(proposal: Mapping[str, Any], packages: Sequence[Mapping[
     listed, found, unsent, size = set(listed), [], [], 0
     callers: list[dict[str, Any]] = []
     before = [entry for turn in transcript for entry in turn.get("definitions", ())]
+    read = [record for turn in transcript for record in turn.get("evidence", ()) if record.get("source_subject")]
     sources: dict[str, SourceText | None] = {}
 
     def source_of(identity: str) -> SourceText | None:
@@ -203,6 +206,13 @@ def missing_definitions(proposal: Mapping[str, Any], packages: Sequence[Mapping[
                               [record["reference"]["source_identity"], *readable], source_of) if names else []
             entries += _defined_around(names - {simple_name(entry["name"]) for entry in (*entries, *behind) if "name" in entry},
                                        path, definitions, listed, source_of, classes, own)
+            if whole is not None:
+                macros = {entry["name"] for entry in entries if "definitions" in entry}
+                has = [*(str((one.get("source_subject") or {}).get("name") or "") for one in (*records.values(), *read)),
+                       *(entry["name"] for entry in (*behind, *beside, *before) if entry.get("name") and entry.get("text")), *macros]
+                entries += named_code.entries(
+                    whole, named_code.wanted(said, _named(said), has), own=own, path=path, listed=listed, hide=_hide,
+                    held=[*held, *map(_place, (*behind, *entries))])
             if SPEAKS_OF_CALLERS.search(_said(answer)):
                 _add_callers(callers, package, item, record, function,
                              given.get(package["row_id"], {}).get(item["obligation_id"], ()), [
@@ -278,63 +288,45 @@ def _add_callers(found: list[dict[str, Any]], package: Mapping[str, Any], item: 
             add(list_of(known, shown))
 
 
-def with_not_found(proposal: Mapping[str, Any], packages: Sequence[Mapping[str, Any]], identities: Iterable[str],
-                   transcript: Sequence[Mapping[str, Any]], definitions: Mapping[str, Any] | None, *,
-                   open_source: Callable[[str], SourceText], max_items: int, max_chars: int) -> dict[str, Any]:
-    """The proposal, its undecided answers saying which functions they call missing are in none of the readable source."""
-    definitions, allowed = definitions or {}, _own_files_first(packages, identities)[:MAX_FILES]
-    in_files: dict[tuple[str, tuple[str, ...]], bool] = {}
-    owners = {(package["row_id"], item["obligation_id"]): (package, item)
+def with_not_found(proposal: Mapping[str, Any], packages: Sequence[Mapping[str, Any]],
+                   transcript: Sequence[Mapping[str, Any]], whole: WholeSource | None, *,
+                   max_items: int, max_chars: int) -> dict[str, Any]:
+    """The proposal, its undecided answers saying which functions they call missing are not in the reviewed source.
+
+    Only a search of the ``whole`` source that nothing cut short can say so. Without one nothing is added.
+    """
+    if whole is None:
+        return dict(proposal)
+    owners = {(package["row_id"], item["obligation_id"]): package
               for package in packages for item in package["proof_obligations"]}
     given = [str((record.get("source_subject") or {}).get("name") or "") for turn in transcript
              for record in turn.get("evidence", ())]
     given += [str(entry.get("name") or "") for turn in transcript for entry in turn.get("definitions", ())]
 
-    def source_of(identity: str) -> SourceText | None:
-        try:
-            return open_source(identity)
-        except ValueError as exc:
-            raise_machine_fault(exc)  # A lookup that failed through the disk is such an error too.
-            return None
-
-    def found(name: str, package: Mapping[str, Any], item: Mapping[str, Any]) -> bool:
+    def known(name: str, package: Mapping[str, Any]) -> bool:
         short, classes = simple_name(name), _classes(name)
         subjects = [str((record.get("source_subject") or {}).get("name") or "") for record in package["evidence_references"]]
         subjects += [str(entry.get("name") or "") for entry in (package.get("call_context") or {}).get("context", ())]
-        if (any(simple_name(subject) == short and _fit(subject, classes, set()) != _NAMESAKE
-                for subject in (*subjects, *given)) or _reached([package], {short}, classes)
-                or short in definitions.get("defined", {})
-                or any(short in definitions.get("used", {}).get(identity, {}) for identity in item.get("evidence_ids", ()))):
-            return True
-        key = short, tuple(sorted(classes.get(short, ())))
-        if key not in in_files:
-            in_files[key] = any(rank != _NAMESAKE for identity in allowed if (source := source_of(identity)) is not None
-                                for rank, *_ in _ranked(source, {short}, set(), classes, set()))
-        if in_files[key]:
-            return True
-        paths = {str((record["reference"].get("locator") or {}).get("path")) for record in package["evidence_references"]
-                 if record.get("evidence_id") in item.get("evidence_ids", ())}
-        return any(_defined_around({short}, path, definitions, set(), source_of, classes) for path in paths)
+        return any(simple_name(subject) == short and _fit(subject, classes, set()) != _NAMESAKE
+                   for subject in (*subjects, *given)) or bool(_reached([package], {short}, classes))
 
     results = []
     for row in proposal["results"]:
         obligations = []
         for item in row["obligations"]:
-            owner = owners.get((row["row_id"], item["obligation_id"]))
-            if owner and item["outcome"] == "cannot_verify" and not is_refused_answer(item):
-                said = _said_missing(item)
+            package = owners.get((row["row_id"], item["obligation_id"]))
+            if package and item["outcome"] == "cannot_verify" and not is_refused_answer(item):
+                said = named_code.without_files(_said_missing(item))
                 names = [name for name in dict.fromkeys((*_QUALIFIED.findall(said), *_CALLED.findall(said)))
-                         if not name.startswith("std::")]
+                         if not name.startswith("std::") and ("::" in name or not named_code.is_a_word(name))]
                 names = [name for name in names if not any(other.endswith(f"::{name}") for other in names)]
-                absent = [name for name in names[:4 * MAX_NOT_FOUND] if not found(name, *owner)]
+                absent = [name for name in names[:4 * MAX_NOT_FOUND] if not known(name, package) and whole.nowhere(name)]
                 if absent and len(item["limitations"]) < max_items:
                     text = NOT_FOUND + ", ".join(absent[:MAX_NOT_FOUND])
                     item = {**item, "limitations": [*item["limitations"], text[:max_chars]]}
             obligations.append(item)
         results.append({**row, "obligations": obligations})
     return {**proposal, "results": results}
-
-
 def _own_files_first(packages: Sequence[Mapping[str, Any]], identities: Iterable[str]) -> list[str]:
     """The files that a request may read, those of the asked functions before the others."""
     listed = dict.fromkeys(identities)
@@ -409,7 +401,7 @@ def _behind(packages: Sequence[Mapping[str, Any]], names: set[str], classes: Map
         found.append({"kind": side_context.CALL, "relation": "callee", "name": entry["name"], "path": entry["path"],
                       "lines": list(entry["lines"]), "match": "exact",
                       **{key: entry[key] for key in ("through", "builds") if key in entry},
-                      "text": side_context.excerpt(source.lines, *entry["lines"], hide=_hide)})
+                      "text": side_context.excerpt(source.lines, *entry["lines"], hide=_hide, most=named_code.MAX_LINES)})
     return found
 
 

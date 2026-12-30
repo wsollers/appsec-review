@@ -102,16 +102,16 @@ def hidden(lines: Sequence[str], hide: Callable[[str], str]) -> list[str]:
 
 
 def excerpt(lines: Sequence[str], first: int, last: int, around: int | None = None, *,
-            hide: Callable[[str], str]) -> str:
+            hide: Callable[[str], str], most: int = MAX_WHOLE_LINES) -> str:
     """The lines ``first`` to ``last``; of a long function its head and the lines around one of its calls.
 
     ``hide`` takes out the credentials. It reads the whole function, before a part is left out.
     """
-    if last - first < MAX_WHOLE_LINES:
+    if last - first < most:
         return hide("\n".join(lines[first - 1:last]))
     lines = hidden(lines[first - 1:last], hide)
     if around is None:
-        shown = [(first, first + MAX_WHOLE_LINES - 1)]
+        shown = [(first, first + most - 1)]
     else:
         head, start = first + _HEAD - 1, max(first, around - _BEFORE)
         end = min(last, around + _AFTER)
