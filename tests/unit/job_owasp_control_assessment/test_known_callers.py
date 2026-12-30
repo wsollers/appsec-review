@@ -209,7 +209,17 @@ def test_an_answer_that_misses_callers_gets_their_code_and_if_they_are_all():
     assert "bool Second::Validate()" in code["text"] and "First" not in code["text"]
     assert (listed["complete"], listed["limits"], listed["text"]) == (True, ["lost"], "app/a.cpp:5 Second::Validate")
     assert _given("The callers are not shown.", known, before=[code, listed]) == []
-    assert _given("The size is not known.", known) == []
+
+
+@pytest.mark.parametrize("number, given", [(1, 1), (3, 3), (4, 0)])
+def test_an_answer_that_misses_something_else_gets_the_callers_if_they_are_few(number, given):
+    calls = [SERVE, DISPATCHER, {**SERVE, "name": "Own::Validate", "identity": "app/b.cpp", "path": "app/b.cpp",
+                                 "lines": [7, 9], "line": 8}, {**SERVE, "line": 6}][:number]
+    known, above = of_calls("Own::run", calls, because=(), limits=(), builds=()), {
+        **of_calls("Second::Validate", [DISPATCHER], because=(), limits=(), builds=()), "above": True}
+    found = _given("The size is not known.", known, above)
+    assert [entry["call_line"] for entry in found if entry["kind"] == side_context.CALL] == [call["line"] for call in calls][:given]
+    assert _given("The size is not known.", known, above, before=found) == []
 
 
 def test_known_callers_leave_the_lookups_for_other_missing_source():

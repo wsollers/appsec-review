@@ -27,7 +27,7 @@ from appsec_review.inference.cyber_filter import is_refused_answer
 from appsec_review.machine_faults import raise_machine_fault
 from appsec_review.storage import canonical_json
 
-from . import named_code, side_context
+from . import member_uses, named_code, queued, side_context
 from .c_subjects import blank
 from .call_context import REACHED
 from .evidence import redact
@@ -37,12 +37,13 @@ from .known_callers import (
 from .macros import MAX_PLACES, conditions_at, in_files, of_index
 from .read_focus import ReadFocus, SourceText, simple_name, subtract
 from .subject_selection import C_CPP
-from .whole_source import WholeSource
+from .whole_source import FUNCTION, Place, WholeSource
 
 MAX_LOOKUPS = 8
 MAX_FOLLOW_UPS = 2  # turns that one answer gets to read what it calls missing
 MAX_FILES = 256  # searched: every file that a part may read, so that none is called missing unsearched
 MAX_DEFINITIONS, MAX_DEFINITION_BYTES = 10, 16_000  # given from outside the readable files in one turn
+FEW_CALLERS = 3  # are given whatever the answer says is missing
 MAX_UNSENT = 12  # and those only named, because there is no room for more
 _SMALL, _STATEMENT_LINES = 20, 12
 DEFINITION = "definition"
@@ -161,7 +162,8 @@ def missing_definitions(proposal: Mapping[str, Any], packages: Sequence[Mapping[
     ``definitions`` is the macro table of the run with its ``files`` and, per path, the numbers of those ``around`` it.
     The ``listed`` files are left to the lookups, which give evidence that can be cited. A function of another
     component that established calls lead to is given too: it cannot be read as evidence of this one. An answer that
-    speaks of callers gets the known ones that it had not been given, and if these are all. ``given`` holds those that it
+    speaks of callers gets the known ones that it had not been given, and if these are all; one about a function with only
+    a few gets them in any case. One that speaks of later work gets what can do it, see `queued`. ``given`` holds those that it
     had, see ``given_callers``. What is still missing then is looked for in the ``whole`` reviewed source.
     """
     given = given_callers(packages, transcript) if given is None else given
@@ -213,9 +215,25 @@ def missing_definitions(proposal: Mapping[str, Any], packages: Sequence[Mapping[
                 entries += named_code.entries(
                     whole, named_code.wanted(said, _named(said), has), own=own, path=path, listed=listed, hide=_hide,
                     held=[*held, *map(_place, (*behind, *entries))])
-            if SPEAKS_OF_CALLERS.search(_said(answer)):
-                _add_callers(callers, package, item, record, function,
-                             given.get(package["row_id"], {}).get(item["obligation_id"], ()), [
+                source, subject = source_of(record["reference"]["source_identity"]), record["source_subject"]
+                first, last = record["reference"]["locator"]["lines"]
+                lines = subject.get("first", first), subject.get("last", last)
+                if source and member_uses.releases(item):
+                    released = member_uses.entries(whole, Place(
+                        function, FUNCTION, record["reference"]["source_identity"], source.path, lines), hide=_hide)
+                    shown = {(entry["name"], entry["path"]) for entry in released}  # with the declaration
+                    entries = [*released, *(entry for entry in entries if (entry.get("name"), entry.get("path")) not in shown)]
+                if source and queued.SPEAKS_OF_LATER.search(_said(answer)):
+                    called = [entry for entry in (*behind, *entries, *before, *beside) if entry.get("text")
+                              and entry["kind"] in {DEFINITION, side_context.CALL, named_code.NAMED_CODE}
+                              and entry.get("relation") != "caller"]
+                    entries = [*queued.entries(whole, [
+                        (function, "\n".join(source.lines[lines[0] - 1:lines[1]])),
+                        *((entry.get("name", ""), entry["text"]) for entry in called)],
+                        asked=Place(function, FUNCTION, source.path, source.path, lines), said=said, hide=_hide), *entries]
+            had = given.get(package["row_id"], {}).get(item["obligation_id"], ())
+            if SPEAKS_OF_CALLERS.search(_said(answer)) or _misses_one_of_few(package, record["evidence_id"], had):
+                _add_callers(callers, package, item, record, function, had, [
                     entry["name"] for entry in before if entry["kind"] == KNOWN_CALLERS and function in entry.get("asked", ())],
                              source_of)
             for entry in (*behind, *entries):
@@ -241,6 +259,13 @@ def missing_definitions(proposal: Mapping[str, Any], packages: Sequence[Mapping[
                                    "primary_evidence_ids": [record["evidence_id"]],
                                    "obligation_ids": [item["obligation_id"]]})
     return [*found, *unsent, *callers] if found or callers else []
+
+
+def _misses_one_of_few(package: Mapping[str, Any], evidence_id: str, had: Iterable[str]) -> bool:
+    """If the function has so few known calls that each answer about it can have them all, and one was not given."""
+    direct = [caller for known in package.get(KNOWN_CALLERS, {}).get(evidence_id, ()) if not known.get("above")
+              for caller in known["callers"]]
+    return len(direct) <= FEW_CALLERS and any("lines" in caller and place_of(caller) not in had for caller in direct)
 
 
 def _add_callers(found: list[dict[str, Any]], package: Mapping[str, Any], item: Mapping[str, Any],
@@ -408,7 +433,7 @@ def _behind(packages: Sequence[Mapping[str, Any]], names: set[str], classes: Map
 def _place(entry: Mapping[str, Any]) -> tuple[Any, ...]:
     if "definitions" in entry:
         return entry["kind"], entry["name"], canonical_json(entry["definitions"])
-    if "path" not in entry:
+    if "path" not in entry or entry["kind"] == named_code.MEMBER_USES:
         return entry["kind"], entry.get("name"), entry.get("text")
     return entry["path"], *(entry.get("lines") or ())
 

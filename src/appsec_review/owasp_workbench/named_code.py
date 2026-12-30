@@ -21,7 +21,9 @@ from .subject_selection import C_CPP
 from .whole_source import ONE_OF, Place, WholeSource, choose, fits
 
 NAMED_CODE = "named_code"
-KINDS = frozenset({NAMED_CODE})
+QUEUED_WORK = "queued_work"
+MEMBER_USES = "member_uses"
+KINDS = frozenset({NAMED_CODE, QUEUED_WORK})  # those of which one marked `possible` carries no pass
 POSSIBLE_GAP = "the answer relies on code that was only given as possibly what is meant: "
 DECLARED_ONLY = "declared"
 MAX_NAMES = 12  # looked for, per answer
@@ -129,7 +131,7 @@ def _macro(whole: WholeSource, name: str, hide: Callable[[str], str]) -> list[di
 
 
 def shown(context: Iterable[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
-    return [entry for entry in context if entry.get("kind") in KINDS]
+    return [entry for entry in context if entry.get("kind") in KINDS or entry.get("kind") == MEMBER_USES]
 
 
 def only_possible(given: Iterable[Mapping[str, Any]], primaries: Sequence[str]) -> list[str]:

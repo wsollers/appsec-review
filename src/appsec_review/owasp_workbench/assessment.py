@@ -69,7 +69,7 @@ from .batching import (
     reading_order,
     trim,
 )
-from . import c_subjects, named_code, other_flaws, own_links, relied_on, unmet_condition
+from . import c_subjects, member_uses, named_code, other_flaws, own_links, queued, relied_on, unmet_condition
 from .call_context import REACHED, exact_link, is_indirect, known_link, possible_links, reached_link
 from .containment import MAX_ERROR_CHARS, PART_FAILED, ReceiptIntegrityError, containable_failure, error_text
 from .control_groups import for_cheaper_model
@@ -2881,6 +2881,10 @@ def accept_obligations(package: Mapping[str, Any], proposal: Mapping[str, Any] |
         if shown and outcome in {"satisfied", NOT_APPLICABLE} and (unsure := named_code.rests_on_possible(
                 named_code.only_possible(shown, obligation["evidence_ids"]), str(item["rationale"]),
                 str((obligation.get("subject") or {}).get("name") or ""))):
+            value["gaps"].append(named_code.POSSIBLE_GAP + ", ".join(unsure))
+        elif shown and outcome in {"satisfied", NOT_APPLICABLE} and (unsure := [name for read in (queued, member_uses)
+                for name in read.rests_on([entry for entry in shown if set(entry.get("primary_evidence_ids", ()))
+                                           & set(obligation["evidence_ids"])], str(item["rationale"]))]):
             value["gaps"].append(named_code.POSSIBLE_GAP + ", ".join(unsure))
         if obligation["evidence_mode"] in {"dynamic_runtime", "manual_observation"}:
             value["gaps"].append("no accepted environment-bound runtime/manual evidence adapter is available")

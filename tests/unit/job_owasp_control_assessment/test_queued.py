@@ -1,0 +1,115 @@
+"""What can handle a request that a function only puts away for later."""
+from __future__ import annotations
+
+import pytest
+
+from appsec_review.owasp_workbench import named_code, queued, side_context, whole_source
+from tests.unit.job_owasp_control_assessment.test_whole_source import whole
+
+HEADER = """struct Request {
+    enum class Kind { SELL_ITEM, BUY_ITEM, DROP_ITEM };
+    Kind what;
+    int id;
+};
+"""
+PUTS = """void SellMessage::Execute(int id) {
+    Request request{ Request::Kind::SELL_ITEM, id };
+    if (state == Request::Kind::DROP_ITEM) return;
+    Add(std::move(request));
+}
+"""
+PUTS_ADD = "void SellMessage::Execute(int id) {\n    Add(id);\n}\n"
+WORK = """void Worker::Run(Request& request) {
+    int done = 0;
+    switch (request.what) {
+    case Request::Kind::SELL_ITEM:
+    case Request::Kind::BUY_ITEM: {
+        if (IsOwner(request.id)) Trade(request);
+        break;
+    }
+    default:
+        Refuse();
+    }
+}
+"""
+NAMES = """const char* NameOf(Request::Kind kind) {
+    switch (kind) {
+    case Request::Kind::SELL_ITEM: return "sell";
+    }
+}
+"""
+ALSO = """void Log::Note(Request& request) {
+    switch (request.what) {
+    case Request::Kind::SELL_ITEM: Count(request); break;
+    }
+}
+"""
+
+
+def found(files, text=PUTS, *, function="SellMessage::Execute", said="", asked=None, broken=None):
+    source = whole({"put.cpp": PUTS, "request.h": HEADER, **files}, broken)
+    codes = [(function, text)] if function in {"SellMessage::Execute", asked and asked.name} else [("SellMessage::Execute", PUTS_ADD), (function, text)]
+    asked = asked or whole_source.Place("SellMessage::Execute", whole_source.FUNCTION, "put.cpp", "put.cpp", (1, 5))
+    return queued.entries(source, codes, asked=asked, said=said, hide=lambda text: text)
+
+
+def test_the_code_that_works_on_the_constant_is_given_as_only_possible():
+    entry, = found({"work.cpp": WORK, "names.cpp": NAMES})
+    assert entry["name"] == "Worker::Run" and entry["path"] == "work.cpp" and entry["lines"] == [4, 8]
+    assert entry["constant"] == "Request::Kind::SELL_ITEM" and entry["match"] == "possible"
+    assert side_context.is_possible(entry)
+    assert "void Worker::Run(Request& request)" in entry["text"] and "IsOwner(request.id)" in entry["text"]
+    assert "Refuse" not in entry["text"]
+    assert entry["other_places"] == [{"path": "names.cpp", "line": 3, "name": "NameOf"}]
+
+
+def test_the_handler_that_does_most_comes_first_and_an_unreadable_file_hides_none():
+    entries = found({"also.cpp": ALSO, "broken.cpp": "", "work.cpp": WORK}, broken="broken.cpp")
+    assert [entry["name"] for entry in entries] == ["Worker::Run", "Log::Note"]
+PUSHES = "void Add(int id) {\n    Push(Request::Kind::SELL_ITEM, id);\n}"
+
+
+@pytest.mark.parametrize("function, text, given", [
+    ("Add", PUSHES, True),
+    ("Add", "void Add(int id) {\n    request.what = Request::Kind::SELL_ITEM;\n}", True),
+    ("Add", "void Add(int id) {\n    what = Request::Kind::SELL_ITEM;\n}", False),
+    ("Add", "Kind Add(int id) {\n    return Request::Kind::SELL_ITEM;\n}", False),
+    ("Deeper", PUSHES, False),
+], ids=["handed-on", "put-into-an-object", "own-state", "returned", "not-called-here"])
+def test_a_handler_found_through_a_called_function(function, text, given):
+    entries = found({"work.cpp": WORK}, text, function=function)
+    assert [(entry["through"], entry["match"]) for entry in entries] == ([("Add", "possible")] if given else [])
+
+
+@pytest.mark.parametrize("files, text", [
+    ({"names.cpp": NAMES}, PUTS),
+    ({"work.cpp": WORK}, "void f() {\n    if (state == Request::Kind::SELL_ITEM) return;\n}"),
+    ({"work.cpp": WORK}, "void f() {\n    // Add(Request::Kind::SELL_ITEM);\n}"),
+    ({"work.cpp": WORK.replace("Request::Kind::SELL_ITEM", "Nowhere::UNKNOWN")}, "void f() {\n    Add(Nowhere::UNKNOWN);\n}"),
+], ids=["only-named", "compared", "comment", "no-constant"])
+def test_nothing_is_given_without_a_link(files, text):
+    assert found(files, text) == []
+
+
+def test_the_asked_function_is_no_handler_of_its_own_request():
+    here = whole_source.Place("Worker::Run", whole_source.FUNCTION, "work.cpp", "work.cpp", (1, 12))
+    assert found({"work.cpp": WORK}, "Add(Request::Kind::SELL_ITEM);", function=here.name, asked=here) == []
+
+
+def test_a_function_or_object_that_is_handed_on_is_possible():
+    files = {"task.cpp": "void Shop::Later(int id) {\n    Trade(id);\n}\n",
+             "job.h": "class Base { virtual void Go(); };\nclass Job : public Base {\n    Job();\n    void Go() override {\n        Work();\n    }\n};\n"}
+    entries = found(files, "Post(this, &Shop::Later);\nPost(new Job(id));\n")
+    assert [(entry["linked_by"], entry["name"], entry["match"]) for entry in entries] == [
+        ("address", "Shop::Later", "possible"), ("override", "Job::Go", "possible")]
+
+
+@pytest.mark.parametrize("said, held", [
+    ("The queued handler checks the owner before it trades.", False),
+    ("work.cpp:6 refuses any other owner.", False),
+    ("Ownership is checked before the request is stored.", True),
+])
+def test_what_a_possible_handler_checks_carries_no_pass(said, held):
+    entry, = found({"work.cpp": WORK})
+    assert (not queued.rests_on([entry], said)) == held
+    assert named_code.shown([entry]) == [entry]

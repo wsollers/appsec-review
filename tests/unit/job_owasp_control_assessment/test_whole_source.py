@@ -188,3 +188,7 @@ def test_a_pass_that_names_what_was_only_possible_is_noticed():
     assert named_code.rests_on_possible(names, "Check bounds it", "Own::Run") == ["Check"]
     assert named_code.rests_on_possible(names, "Checked and rechecks", "Own::Run") == []
     assert named_code.rests_on_possible(names, "Check bounds it", "Own::Check") == []
+
+def test_only_files_with_every_whole_word_are_looked_at():
+    source = whole({"a.cpp": "int Rows;\nTable t;", "b.cpp": "int RowsLeft; Table t;", "c.cpp": "int Rows;", "d.cpp": ""}, "d.cpp")
+    assert [(path, text) for path, *_, text in source.holding("Rows", "Table")] == [("a.cpp", "int Rows;\nTable t;"), ("d.cpp", None)]

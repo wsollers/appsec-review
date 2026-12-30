@@ -9,6 +9,7 @@ that can't be read, code of another origin, a language that isn't parsed, a macr
 """
 from __future__ import annotations
 
+from array import array
 from bisect import bisect_right
 from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
@@ -33,6 +34,7 @@ _MAX_DECLARED = 4
 # Comments, texts and preprocessor lines, each up to where it ends.
 _NO_CODE = re.compile(r"""(?ms)//(?:\\\n|[^\n])*|/\*.*?(?:\*/|\Z)|^[ \t]*\#(?:\\\r?\n|/\*.*?\*/|[^\n])*|\bR"([^\s()\\]{0,16})\(.*?\)\1"|"""
                       r""""(?:\\.|[^"\\\n])*"|(?<![0-9A-Fa-f])'(?:\\.|[^'\\\n])+'|(?<=\b[LuU])'(?:\\.|[^'\\\n])+'""")
+_WORD = re.compile(rb"[A-Za-z_]\w*")
 _NOT_A_LINE = re.compile(r"[^\n]")
 _ARMS = re.compile(r"(?m)^[ \t]*#[ \t]*(if|ifdef|ifndef|elif|elifdef|elifndef|else|endif)\b")
 _SCOPE = re.compile(r"\b(class|struct|union|namespace|enum(?:\s+(?:class|struct))?)\b([^;{}()=]*(?:\([^()]*\)[^;{}()=]*)*)\{")
@@ -255,6 +257,7 @@ class WholeSource:
         self._open, self._root = open_source, root
         self._found: dict[tuple[str, str], Found] = {}
         self._codes: dict[str, Code] = {}
+        self._index: tuple[dict[bytes, array[int]], set[int]] | None = None
         self._lock = threading.RLock()
 
     def source(self, identity: str) -> SourceText:
@@ -268,21 +271,33 @@ class WholeSource:
                 self._codes[identity] = Code(self._open(identity))
             return self._codes[identity]
 
-    def texts(self) -> Iterator[tuple[str, str, bool, str | None, str | None]]:
-        """Path, identity, whether it is the reviewed code, language and text of every file; no text if it can't be read."""
-        for path, identity, own, language in self._files:
-            yield path, identity, own, language, self._text(path, identity)
-
     def holding(self, *words: str) -> Iterator[tuple[str, str, bool, str | None, str | None]]:
-        """The files that hold all these words, and those that can't be read."""
-        wanted = [word.encode() for word in words]
-        for path, identity, own, language in self._files:
-            data = self._bytes(path)
-            if data is not None:
-                if all(word in data for word in wanted):
-                    yield path, identity, own, language, data.decode("utf-8", "replace")
-            elif (text := self._text(path, identity)) is None or all(word in text for word in words):
-                yield path, identity, own, language, text
+        """Path, identity, whether it is the reviewed code, language and text of the files with all these words.
+
+        Those that can't be read are among them, without a text.
+        """
+        with self._lock:
+            if self._index is None:
+                self._index = self._words()
+        having, unread = self._index
+        hits = [set(having.get(part, ())) for word in words for part in _WORD.findall(word.encode())]
+        for number in sorted((set.intersection(*hits) if hits else set(range(len(self._files)))) | unread):
+            path, identity, own, language = self._files[number]
+            yield path, identity, own, language, None if number in unread else self._text(path, identity)
+
+    def _words(self) -> tuple[dict[bytes, array[int]], set[int]]:
+        """The files that hold each word, by number, and those that can't be read: a name is not worth reading them all."""
+        having: dict[bytes, array[int]] = {}
+        unread = set()
+        for number, (path, identity, *_) in enumerate(self._files):
+            if (data := self._bytes(path)) is None:
+                if (text := self._text(path, identity)) is None:
+                    unread.add(number)
+                    continue
+                data = text.encode()
+            for word in set(_WORD.findall(data)):
+                having.setdefault(word, array("I")).append(number)
+        return having, unread
 
     def _bytes(self, path: str) -> bytes | None:
         if self._root is None:
