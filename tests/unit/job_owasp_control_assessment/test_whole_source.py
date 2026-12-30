@@ -95,6 +95,8 @@ def test_what_only_has_the_name_is_no_definition(name):
 @pytest.mark.parametrize("name, nowhere", [
     ("Missing", True), ("Queue::Lost", True), ("Queue::Stop", True), ("Gone::Check", True), ("Nowhere::Never", True),
     ("Queue::Size", False), ("Queue::Ready", False), ("Check", False),
+    ("engine", False), ("m_size", False), ("Queue::m_count", False), ("size", False),  # declared, though not defined
+    ("engine", False), ("m_size", False), ("Queue::m_count", False), ("size", False),  # declared, though not defined
     ("MadeBy", False),  # a macro can define it
     ("Spoken", False),  # in a file that isn't parsed
     ("ROWS", False),

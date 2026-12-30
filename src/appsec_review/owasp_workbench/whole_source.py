@@ -63,10 +63,11 @@ class Found(NamedTuple):
     places: tuple[Place, ...]
     complete: bool  # every file was searched, and nothing else can define the name
     macros: tuple[str, ...] = ()  # the files that define a macro of this name
+    declared: bool = False  # a namespace or variable has the name
 
     @property
     def nowhere(self) -> bool:
-        return self.complete and not self.places
+        return self.complete and not self.places and not self.declared
 
 
 def blank(text: str) -> str:
@@ -200,6 +201,14 @@ def _maybe_defined(name: str) -> re.Pattern[str]:
                       rf"|(?<![\w.~]){word}\s*(?:(?://[^\n]*+|/\*(?:[^*]++|\*(?!/))*+\*/)\s*)*+(?:[\[={{}},;<]|:(?!:)|(?:final|sealed|abstract)\b)")
 
 
+def _declares(name: str) -> re.Pattern[str]:
+    """A namespace, parameter, member or variable of this name: it is no definition to show, but the source has it."""
+    word = re.escape(name)
+    return re.compile(rf"\bnamespace\s+(?:\w+\s*::\s*)*{word}(?!\w)"
+                      rf"|(?<![\w.])(?!(?:return|class|struct|enum|union|else|new|delete|throw|case|goto|typename)\b)[A-Za-z_][\w>]*"
+                      rf"(?:\s*[*&>]+\s*|\s+)(?:const\s+)?{word}\s*(?:[;,)=\[{{]|:(?!:))")
+
+
 def _definitions(text: str, name: str) -> Iterator[tuple[str, int, int, str]]:
     """What seems to define the name: its kind, where the name is, where it ends, and the classes written before it.
 
@@ -207,6 +216,8 @@ def _definitions(text: str, name: str) -> Iterator[tuple[str, int, int, str]]:
     """
     for found in re.finditer(rf"(?<![\w~]){re.escape(name)}(?!\w)", text):
         at, after = found.start(), found.end()
+        if re.search(r"\boperator\s+(?:const\s+)?(?:\w+\s*::\s*)*\Z", text[max(0, at - 200):at]):
+            continue  # what converts to a type of this name
         written = _WRITTEN.search(text, max(0, at - 200), at)[1]
         outer = re.sub(r"\s|<[^<>]*>", "", written).rstrip(":")
         if re.compile(r"\s*\(").match(text, after):
@@ -301,6 +312,7 @@ class WholeSource:
 
     def _look(self, name: str, holder: str) -> Found:
         word, maybe, complete = re.compile(rf"(?<!\w){re.escape(name)}(?!\w)"), _maybe_defined(name), True
+        declared = False
         made = re.compile(  # a macro that gets the name, at the start of a line and as no statement, or one that says so
             rf"(?m)^[ \t]*[A-Z][A-Z0-9_]{{2,}}[ \t]*\([^()\n;]*(?<!\w){re.escape(name)}(?!\w)[^()\n;]*\)[ \t]*(?:$|[^\s;,)])"
             rf"|\b\w*(?:DEFINE|DECLARE|IMPLEMENT|INSTANTIATE|GENERATE|define|declare|implement)\w*[ \t]*\([^()\n;]*(?<!\w){re.escape(name)}(?!\w)")
@@ -323,6 +335,7 @@ class WholeSource:
                     complete = False
                     macros += [identity] if own else []
                 complete = complete and not (made.search(text) and made.search(blank(text)))
+                declared = declared or bool(_declares(name).search(blank(text)))
                 if maybe.search(text) and any(True for _ in _definitions(blank(text), name)):
                     if own:
                         likely.append((path, identity, language))
@@ -339,7 +352,7 @@ class WholeSource:
             except (ValueError, OSError, UnicodeError) as exc:
                 raise_machine_fault(exc)
                 complete = False
-        return Found(tuple(dict.fromkeys(places)), complete, tuple(macros[:MAX_PARSED]))
+        return Found(tuple(dict.fromkeys(places)), complete, tuple(macros[:MAX_PARSED]), declared)
 
     def _places(self, name: str, identity: str, language: str) -> list[Place]:
         if language != C_CPP:
@@ -390,9 +403,13 @@ class WholeSource:
             levels.append(level)
         return levels
 
-    def declared(self, holder: str, name: str) -> list[Place]:
+    def is_one_class(self, name: str) -> bool:
+        """If the source has one class of this name, and its body can be read."""
+        return self._type(name) is not None
+
+    def declared(self, holder: str, name: str, *, inherited: bool = True) -> list[Place]:
         """Where this class, or the nearest of its bases, declares a member of this name."""
-        for level in self.family(holder):
+        for level in self.family(holder) if inherited else [[holder]]:
             found = [place for one in level for place in self._declared(one, name)]
             if found:
                 return found[:_MAX_DECLARED]
@@ -438,7 +455,7 @@ class WholeSource:
             return self.look(short).nowhere
         for one in (one for level in self.family(holder) for one in level):
             found, outer = self.look(short, one), self.look(one)
-            if not found.complete or self.members(one, short) or not outer.complete:
+            if not found.complete or found.declared or self.members(one, short) or not outer.complete:
                 return False
             if len([place for place in outer.places if place.kind == TYPE]) > 1 or any(
                     place.kind == VALUE for place in outer.places):

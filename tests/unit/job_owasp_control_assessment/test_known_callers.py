@@ -95,11 +95,11 @@ def _known(*callers, name="Loader::parse", complete=True, above=False):
             **({"above": True} if above else {})}
 
 
-def _gap(rationale, *known, cited=(), asked="Loader::parse", given=None):
+def _gap(rationale, *known, cited=(), asked="Loader::parse", given=None, local=False):
     """What is against an answer that has the code of all callers, or only of those ``given``."""
     record = {"evidence_id": "e1", "source_subject": {"name": asked},
               "reference": {"locator": {"path": "src/loader.cpp", "lines": [40, 60]}}}
-    callers = relied_on.callers({"context": []}, {"e1": record}, ["e1"], known=known)
+    callers = relied_on.callers({"context": []}, {"e1": record}, ["e1"], known=known, local=local)
     places = [known_callers.place_of(caller) for level in known for caller in level["callers"]] if given is None else given
     return relied_on.all_callers(callers, rationale, cited, places)[0]
 
@@ -126,6 +126,36 @@ def test_a_cited_caller_counts_as_named_when_the_rationale_speaks_of_callers():
 def test_words_for_what_callers_get_hide_no_check_that_they_do(rationale, rests):
     known = _known(("Server::forward", 10), ("Tool::check", 20))
     assert bool(_gap(rationale, known)) is rests
+
+
+@pytest.mark.parametrize("rationale, local, rests", [
+    ("The size is a constant, regardless of callers.", True, False),
+    ("The size is a constant, irrespective of what callers pass.", True, False),
+    ("The size is a constant, regardless of callers.", False, True),
+    ("This does not hold; it is not independent of its callers.", True, True),
+    ("Regardless of callers it is safe, and each caller checks the size.", True, True),
+    ("Regardless of callers it is safe, as Server::forward checks the size.", True, True)])
+def test_an_answer_that_holds_whoever_calls_rests_on_no_caller(rationale, local, rests):
+    known = _known(("Server::forward", 10), ("Tool::check", 20))
+    assert bool(_gap(rationale, known, local=local)) is rests
+
+
+@pytest.mark.parametrize("asked, caller, rests", [
+    ("Loader::~Loader", "Loader::Loader", False), ("Loader::parse", "Loader::Loader", True),
+    ("Loader::~Loader", "Saver::Saver", True)])
+def test_a_constructor_is_no_caller_of_the_destructor_of_its_class(asked, caller, rests):
+    known = _known((caller, 10), ("Tool::check", 20), name=asked)
+    assert bool(_gap(f"{caller} alone sets the member.", known, asked=asked)) is rests
+
+
+@pytest.mark.parametrize("caller, named", [("Loader::Loader", False), ("Saver::Saver", True)])
+def test_a_constructor_is_no_possible_caller_of_the_destructor_of_its_class(caller, named):
+    known = _known((caller, 10), name="Loader::~Loader")
+    known["callers"][0]["match"] = "possible"
+    record = {"evidence_id": "e1", "source_subject": {"name": "Loader::~Loader"},
+              "reference": {"locator": {"path": "src/loader.cpp", "lines": [40, 60]}}}
+    callers = relied_on.callers({"context": []}, {"e1": record}, ["e1"], known=[known])
+    assert callers.possible and bool(relied_on.only_possible(callers, f"{caller} alone sets the member.")) is named
 
 
 def test_with_a_cited_caller_no_word_about_callers_is_passed_over():
