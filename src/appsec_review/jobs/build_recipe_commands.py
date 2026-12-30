@@ -11,6 +11,10 @@ from typing import Any
 from appsec_review.jobs.build_discovery import ensure_declared_build_dir, recipe_execution_cwd
 
 
+class BuildUnitRefused(ValueError):
+    """The accepted source or recipe of one build unit cannot be built here, and no retry changes that."""
+
+
 @dataclass(frozen=True, slots=True)
 class _CommandPlan:
     argv: tuple[str, ...]

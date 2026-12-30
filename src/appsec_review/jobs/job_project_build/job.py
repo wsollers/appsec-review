@@ -76,6 +76,7 @@ from appsec_review.jobs.build_discovery import (
 from appsec_review.jobs.build_output_scope import BuildOutputDispositions
 from appsec_review.jobs.build_iterations import selected_graph
 from appsec_review.jobs.build_outcome import build_succeeded
+from appsec_review.jobs.build_recipe_commands import BuildUnitRefused
 from appsec_review.jobs.cataloging import source_fingerprint, write_json
 from appsec_review.inference import Infer, ModelRequest
 from appsec_review.jobs.job_target_analysis_plan import load_accepted_plan
@@ -1253,6 +1254,16 @@ def _probe_with_repairs(unit: UnitContext, entry: Mapping[str, Any], *, profile:
             "attempts": attempts, "repair_attempt_count": repair_limit}
 
 
+def _blocked_receipt(unit: UnitContext, action: Mapping[str, Any], gaps: Sequence[Any]) -> dict[str, Any]:
+    """Return the receipt of a unit that could not be built; its siblings go on."""
+    return {
+        "build_unit_id": action["build_unit_id"], "family": action["family"],
+        "root": action["root"], "build_system": action["build_system"],
+        "terminal_status": "BLOCKED", "probe_disposition": "BLOCKED",
+        "artifacts": [], "commands": [],
+        "gaps": scoped_gaps(gaps, unit.unit_id, str(action["build_unit_id"]))}
+
+
 def _execute_native_probe_with_repairs(
     unit: UnitContext,
     entry: Mapping[str, Any],
@@ -1277,6 +1288,10 @@ def _execute_native_probe_with_repairs(
         first_receipt = _execute_one(
             unit, dispatch, {}, executor_factory,
             input_handoff_sha256=plan_handoff_sha)
+    except BuildUnitRefused as error:
+        unit.job.events.write("PROJECT_NATIVE_BUILD_REFUSED", unit_id=unit.unit_id,
+                              build_unit_id=build_unit_id, reason=str(error))
+        return _blocked_receipt(unit, action, [f"native build refused: {error}"]), None
     except (OSError, ValueError, RuntimeError) as error:
         atomic_json(unit.unit_root / build_unit_id / "failure.json", {
             "gaps": [producer_gap("producer_failed", str(error), scope_id=build_unit_id)],
@@ -1542,7 +1557,8 @@ def _execute_native_probe_with_repairs(
             if inference_pending and not isinstance(
                     exc, (ExecutionLimit, ModelOutputError, CopilotRoutingError, ProviderError, TimeoutError, subprocess.TimeoutExpired)):
                 raise
-            if probe_executing and isinstance(exc, (OSError, ValueError, RuntimeError)):
+            if (probe_executing and isinstance(exc, (OSError, ValueError, RuntimeError))
+                    and not isinstance(exc, BuildUnitRefused)):
                 atomic_json(unit.unit_root / build_unit_id / "failure.json", {
                     "gaps": [producer_gap("producer_failed", str(exc), scope_id=build_unit_id)],
                     "terminal_status": "FAILED"})
@@ -2544,12 +2560,7 @@ def build_job(*, executor_factory=None, image_resolver_factory=None, unity_execu
                     if action["build_unit_id"] in connected:
                         continue  # Product-connected units retain the shared-workspace iteration owner.
                     if entry["terminal_status"] != "SUCCEEDED":
-                        receipts.append({
-                            "build_unit_id": action["build_unit_id"], "family": family,
-                            "root": action["root"], "build_system": action["build_system"],
-                            "terminal_status": "BLOCKED", "probe_disposition": "BLOCKED",
-                            "artifacts": [], "commands": [],
-                            "gaps": scoped_gaps(entry["gaps"], unit.unit_id, action["build_unit_id"])})
+                        receipts.append(_blocked_receipt(unit, action, entry["gaps"]))
                         continue
                     if entry["image"].get("executor_kind") == "windows-container":
                         continue  # Only job_language_build executes this admitted project.
