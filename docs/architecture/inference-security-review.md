@@ -448,10 +448,11 @@ is vetted. A range whose upper end lies below its lower end is an invalid answer
 
 - It names lines of the source that was shown (`path:line`). Otherwise the worker is asked once more, and then the issue
   counts as unscored.
-- When a tool reported the issue as critical or high, or its CWE usually has that impact, the other model is asked in a
-  second conversation that doesn't mention the first one. The higher rating counts. Without a second answer the issue is
-  unscored. In the first check of the leads, "does not look real" needs a second answer under the same condition, and
-  a high severity that CERT gives the lead's rule asks for one too.
+- When a tool reported the issue as critical or high, or its CWE usually has that impact, or the rating itself says so
+  (possible only where `[vetting] severities` leaves out high), the other model is asked in a second conversation that
+  doesn't mention the first one. The higher rating counts. Without a second answer the issue is unscored. In the first
+  check of the leads, "does not look real" needs a second answer when the tool or the CWE says critical or high, and a
+  high severity that CERT gives the lead's rule asks for one in both cases.
 - A claim of the hunt or of a lead package whose weakness type usually has a critical impact is never set aside by model
   ratings alone. It goes on with its real rating, `goes_on` is set, and the reason says so. This is only about the
   severity: what is known about reachability still applies to it. Raw scanner leads and club propositions don't have

@@ -207,8 +207,9 @@ set a lead aside (`review/issue_scores.py`, shared with the
 
 - It names source lines that were shown. Otherwise the lead is asked about once more and then counts as unrated.
 - When a tool reported the lead as critical or high, or its CWE usually has that impact, or its rule has the tag
-  `external/cert/severity/high`, the other model is asked in a second conversation that doesn't mention the first
-  one. The higher rating counts, and it is enough when one of the two names lines. Without a second answer the lead
+  `external/cert/severity/high`, or the rating itself says critical or high, the other model is asked in a second
+  conversation that doesn't mention the first one. The last case only exists where `[vetting] severities` leaves out
+  high: then each lead rated high takes a second question, and the estimate counts one for every lead. The higher rating counts, and it is enough when one of the two names lines. Without a second answer the lead
   is unrated. The CWE's impact is the worst one of all the lead's CWEs. The CERT tag rates the rule in general, so it
   is not used as the lead's reported severity and not shown to the model.
 - A usually critical CWE asks for the second opinion and does nothing more: two low ratings set the lead aside. (A claim
