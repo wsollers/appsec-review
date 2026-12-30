@@ -81,7 +81,7 @@ class Judge:
             "items": len(items), "states": {state: states[state] for state in self.STATES}, "items_in_no_build": 0,
             "items_without_a_function": 0, "outside": {},
             "in_no_build_by_reason": {}, "places_without_a_function": {}, "kept_in_by_reason": {}, "missing_facts": {}, "calls": 1, "reused_answers": 0, "second_looks": 0,
-            "second_look_disagreements": 0, "citations_not_found": 0, "tokens": {"input": 10}, "stopped": None,
+            "second_look_disagreements": 0, "citations_not_found": 0, "noes_not_about_the_path": 0, "tokens": {"input": 10}, "stopped": None,
             "seconds": 0.1, "answers": {"yes": 1} if not unanswered else {"yes": 0}, "unanswered": unanswered, **given}
         return summary
 
@@ -539,9 +539,10 @@ class Attempts:
         names = ("main", "reader", "left", "right")
         self.root = tmp_path
         source_folder(tmp_path, {
-            f"src/{name}.cpp": f"int {name}(char *arg)\n{{\n\treturn use(arg);\n}}\n" for name in names})
+            "src/use.cpp": "int use(char *arg)\n{\n\treturn 0;\n}\n",
+            **{f"src/{name}.cpp": f"int {name}(char *arg)\n{{\n\treturn use(arg);\n}}\n" for name in names}})
         self.store = build(tmp_path / "calls.sqlite", [("main", "reader"), ("main", "left"), ("main", "right")],
-                           functions=[Function(name, name, f"src/{name}.cpp", 1, 4) for name in names])
+                           functions=[Function(name, name, f"src/{name}.cpp", 1, 4) for name in (*names, "use")])
         self.issues = [*(ScoredIssue(name, (), name, ({"path": f"src/{name}.cpp", "start_line": 3},), HIGH)
                          for name in names[2:]), scored(SCRIPT_READ)]
         self.requests: list[int] = []           # per attempt
@@ -558,7 +559,8 @@ class Attempts:
             for finding in request.task_input["findings"]:
                 asked.append(json.dumps({key: value for key, value in finding.items() if key not in ("lead_id", "sources")}))
                 source = finding["sources"][0]
-                items.append({"lead_id": finding["lead_id"], "answer": "yes" if '"right"' in asked[-1] else "no", "through": None,
+                items.append({"lead_id": finding["lead_id"], "answer": "yes" if '"right"' in asked[-1] else "no",
+                              "through": "fixed_values" if "through_of_a_no" in request.task_input["answer"] else None,
                               "reason": "The line shows it.",
                               "evidence": [{"source": source, "line": request.task_input["sources"][source]["first_line"]}]})
             return ModelResult({"schema": "appsec-review/reach-judgment-result/1", "items": items}, input_tokens=100, output_tokens=10)

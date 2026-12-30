@@ -497,6 +497,7 @@ def _trim_manifest_window_chars(
 ) -> tuple[int, list[str]]:
     if not window:
         return first, window
+    # A long line counts for no more than this, so that it doesn't push the others out. It is shown whole all the same.
     lengths = [min(len(item.rstrip()), MAX_LINE_CHARS) + 1 for item in window]
     if sum(lengths) <= max_chars:
         return first, window
@@ -528,6 +529,23 @@ def excerpt_window(lines: Sequence[str], line: int, max_lines: int) -> tuple[int
     return first, [str(lines[number - 1]) for number in range(first, last + 1)]
 
 
+def manifest_block_bounds(lines: Sequence[str], path: str | None, line: int) -> tuple[int, int]:
+    """First and last line of the part of a manifest that ``line`` belongs to, such as its YAML document or section."""
+    total = len(lines)
+    anchor = max(1, min(total, line))
+    kind = manifest_kind(path)
+    if kind == "yaml":
+        return _yaml_document_bounds(lines, anchor)
+    if kind == "hcl":
+        return _hcl_block_bounds(lines, anchor)
+    if kind == "dockerfile":
+        return _dockerfile_stage_bounds(lines, anchor)
+    if kind == "structured_config":
+        return _section_bounds(lines, anchor)
+    first, last = (1, total) if total <= MANIFEST_MAX_EXCERPT_LINES else _hcl_block_bounds(lines, anchor)
+    return (1, total) if last - first < 2 else (first, last)
+
+
 def read_manifest_or_source_excerpt(
     lines: Sequence[str], *, path: str | None, line: int, max_excerpt_lines: int
 ) -> tuple[int, list[str]]:
@@ -535,20 +553,8 @@ def read_manifest_or_source_excerpt(
     kind = manifest_kind(path)
     if kind is None or not lines:
         return excerpt_window(lines, line, max_excerpt_lines)
-    total = len(lines)
-    anchor = max(1, min(total, line))
-    if kind == "yaml":
-        block_start, block_end = _yaml_document_bounds(lines, anchor)
-    elif kind == "hcl":
-        block_start, block_end = _hcl_block_bounds(lines, anchor)
-    elif kind == "dockerfile":
-        block_start, block_end = _dockerfile_stage_bounds(lines, anchor)
-    elif kind == "structured_config":
-        block_start, block_end = _section_bounds(lines, anchor)
-    else:
-        block_start, block_end = (1, total) if total <= MANIFEST_MAX_EXCERPT_LINES else _hcl_block_bounds(lines, anchor)
-        if block_end - block_start < 2 and total > MANIFEST_MAX_EXCERPT_LINES:
-            block_start, block_end = 1, total
+    anchor = max(1, min(len(lines), line))
+    block_start, block_end = manifest_block_bounds(lines, path, line)
 
     limit = max(max_excerpt_lines, MANIFEST_MAX_EXCERPT_LINES)
     limit = min(limit, MANIFEST_MAX_EXCERPT_LINES)
@@ -671,7 +677,8 @@ def finding_input(lead: Lead, *, settings: TriageSettings, reader: ExcerptReader
                 max_excerpt_lines=settings.max_excerpt_lines,
             )
             secret = lead.family == "secret"
-            excerpt = [f"{first + offset}| {(redact_source_line(text) if secret else text).rstrip()[:MAX_LINE_CHARS]}"
+            # Lines are never cut: a finding that is too large for a request on its own gets no rating.
+            excerpt = [f"{first + offset}| {(redact_source_line(text) if secret else text).rstrip()}"
                        for offset, text in enumerate(window)]
     payload: dict[str, Any] = {
         "lead_id": lead.observation_id, "family": lead.family, "scanner": _short(lead.scanner, 80),

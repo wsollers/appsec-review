@@ -2,10 +2,11 @@
 
 The first look at a lead shows the whole function around its line when the language's text
 rule knows it and it is short enough, and otherwise a window around the line. The second look, for
-leads the model could not judge from that, is a larger packet that the application assembles: the function in full,
-the definitions of the functions it calls near the line, its callers and the types it names, as far as the accepted
-indexes hold them, and a note of what is left out. The model gets no retrieval tool: a review cell's bounded queries
-are authorized by the review package they belong to, and a lead that is only checked has no package.
+leads the model could not judge from that or would set aside without having seen all of their own code, is a larger
+packet that the application assembles: the function in full, however long, the definitions of the functions it calls
+near the line, its callers and the types it names, as far as the accepted indexes hold them, and a note of what is
+left out. Without a function it shows the whole file. The model gets no retrieval tool: a review cell's bounded
+queries are authorized by the review package they belong to, and a lead that is only checked has no package.
 
 A lead without source text, and every dependency advisory, comes with its producer's record instead
 (``review.lead_evidence_record``); an advisory in a manifest or lock file shows the entries that name the package. A
@@ -22,6 +23,7 @@ from collections import OrderedDict
 from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from itertools import count
+from pathlib import PurePosixPath
 import re
 import sys
 import threading
@@ -32,11 +34,14 @@ from appsec_review.review.fact_summary import is_own_declaration
 from appsec_review.review.lead_evidence_record import evidence_record
 from appsec_review.review.lead_families import Lead
 from appsec_review.review.lead_triage import (
-    MAX_LINE_CHARS, manifest_kind, no_source_line, non_text_artifact_context, read_manifest_or_source_excerpt,
+    MAX_LINE_CHARS, manifest_block_bounds, manifest_kind, no_source_line, non_text_artifact_context,
+    read_manifest_or_source_excerpt,
 )
 from appsec_review.review.lead_triage_settings import FirstCheckSettings
 from appsec_review.review.models import IntegrityError
+from appsec_review.review.line_owners import C_FAMILY
 from appsec_review.review.neighborhood import function_extent, type_names
+from appsec_review.review.reach_judgment_code import Code, end_is_sure
 from appsec_review.review.secret_redaction import redact_source_line
 from appsec_review.review.slicing import spans
 from appsec_review.retrieval.core import RetrievalIntegrityError, retrieval_caller
@@ -45,13 +50,14 @@ from appsec_review.runtime.oom_guard import sample_memory_telemetry
 from appsec_review.storage.verify import ArtifactIntegrityError
 
 MAIN_KINDS = ("enclosing_function", "manifest_block", "manifest_entry", "window")
-WHOLE_KINDS = ("enclosing_function", "manifest_block")     # without ``partial``: the lead's own code is complete
+WHOLE_KINDS = ("enclosing_function", "manifest_block")     # what ``Look.source`` calls ``full`` when it is ``whole``
 # Why a lead has no source text. Any other reason means that the text could not be read.
 NO_TEXT = frozenset({"the lead has no source line", "entity has no resolving source location",
                      "source excerpt is not UTF-8 text",
                      "identifiable-data routing records expose metadata, not source text"})
 ENTRY_BEFORE, ENTRY_AFTER = 3, 6    # lines around a manifest line that names the package, up to a blank line
 FIRST_ENTRIES = 3                   # manifest entries of the first look
+PREPROCESSED = C_FAMILY | {".cs"}
 RELATED_KINDS = ("callee", "caller", "type")
 MAX_CALLEES = 6
 MAX_CALLERS = 4
@@ -77,7 +83,7 @@ FUNCTION_KINDS = frozenset({"function", "method", "member", "instancemethod", "s
                             "destructor"})
 ALIAS_KINDS = frozenset({"typedef", "typealias"})
 TYPE_KINDS = ALIAS_KINDS | {"class", "struct", "union", "enum", "interface", "trait"}
-_CUT = " ...[line cut]"
+LINE_CUT = " ...[line cut]"
 
 
 @dataclass(frozen=True, slots=True)
@@ -90,6 +96,8 @@ class SourceBlock:
     lines: tuple[str, ...]
     name: str | None = None
     partial: str | None = None          # what the block leaves out, in words
+    cut: tuple[int, ...] = ()           # the lines of which only the start is shown
+    whole: bool = False                 # all of the lead's own code: its function, else its file or manifest section
 
     @property
     def last_line(self) -> int:
@@ -106,7 +114,8 @@ class SourceBlock:
         """What the model sees of the block."""
         return {"kind": self.kind, "path": self.path, "first_line": self.first_line, "last_line": self.last_line,
                 **({"name": self.name} if self.name else {}), "lines": list(self.lines),
-                **({"partial": self.partial} if self.partial else {})}
+                **({"partial": self.partial} if self.partial else {}),
+                **({"cut_lines": list(self.cut)} if self.cut else {})}
 
     def citation(self) -> dict[str, Any]:
         return {"kind": "source", "path": self.path, "first_line": self.first_line, "last_line": self.last_line}
@@ -116,7 +125,21 @@ class SourceBlock:
         first, last = _window(line, count, self.first_line, self.last_line)
         offset = first - self.first_line
         return SourceBlock("window", self.path, first, self.lines[offset:offset + last - first + 1], self.name,
-                           f"shortened to lines {first}-{last} to fit the request limit")
+                           f"shortened to lines {first}-{last} to fit the request limit",
+                           tuple(number for number in self.cut if first <= number <= last))
+
+    def with_cut(self, numbers: Iterable[int]) -> "SourceBlock":
+        """The block with only the start of the given lines."""
+        lines = list(self.lines)
+        for number in numbers:
+            head, _, text = lines[number - self.first_line].partition("| ")
+            lines[number - self.first_line] = f"{head}| {text[:MAX_LINE_CHARS]}{LINE_CUT}"
+        return replace(self, lines=tuple(lines), cut=tuple(sorted({*self.cut, *numbers})))
+
+    def long_lines(self) -> dict[int, int]:
+        """The lines that can be cut, with the characters that this would save."""
+        return {number: over for number, line in enumerate(self.lines, self.first_line) if number not in self.cut
+                and (over := len(line.partition("| ")[2]) - MAX_LINE_CHARS - len(LINE_CUT)) > 0}
 
 
 @dataclass(frozen=True, slots=True)
@@ -135,8 +158,17 @@ class Look:
         """How much of the lead's own code the look shows: ``full``, ``partial`` or ``none``."""
         if not self.blocks:
             return "none"
-        main = self.blocks[0]
-        return "full" if main.kind in WHOLE_KINDS and main.partial is None else "partial"
+        return "full" if self.blocks[0].kind in WHOLE_KINDS and self.whole else "partial"
+
+    @property
+    def own(self) -> tuple[SourceBlock, ...]:
+        """The blocks that aren't related code; only the entries of a manifest are more than one."""
+        return tuple(block for block in self.blocks if block.kind not in RELATED_KINDS)
+
+    @property
+    def whole(self) -> bool:
+        """Whether an answer about the lead saw all of its own code."""
+        return bool(self.own) and all(block.whole and not block.cut for block in self.own)
 
 
 @dataclass(frozen=True, slots=True)
@@ -221,6 +253,12 @@ def _side(call: Mapping[str, Any], side: str) -> Mapping[str, Any]:
     result = (call.get("payload") or {}).get("result")
     value = result.get(side) if isinstance(result, Mapping) else None
     return value if isinstance(value, Mapping) else {}
+
+
+def _end_is_sure(file: _File, extent: spans.Extent) -> bool:
+    lines = file.lines[extent.first - 1:extent.last]
+    return PurePosixPath(file.path).suffix.casefold() not in PREPROCESSED or not any(
+        line.lstrip().startswith("#") for line in lines) or end_is_sure(Code(lines))
 
 
 def _window(line: int, count: int, first: int, last: int) -> tuple[int, int]:
@@ -312,7 +350,7 @@ class AcceptedLookSources:
                 self.core.prepare_graph_lookup()
                 self._prepared = True
         bound = self.settings.max_context_lines
-        main, extent = self._main_block(lead, file, whole=bound, window=bound)
+        main, extent = self._main_block(lead, file, whole=None, window=bound)
         related, not_shown = self._related(lead, file, main, extent)
         return replace(look, blocks=(main, *related), not_shown=not_shown)
 
@@ -357,13 +395,14 @@ class AcceptedLookSources:
                 found[-1] = (found[-1][0], last, found[-1][2] or declares)
             else:
                 found.append((first, last, declares))
-        room = self.settings.max_excerpt_lines if limit is not None else self.settings.max_context_lines
+        room = self.settings.max_excerpt_lines
         blocks = []
         for first, last, _declares in sorted(found, key=lambda entry: (not entry[2], entry[0])):
-            if (limit is None or len(blocks) < limit) and last - first < room:
+            if limit is None or len(blocks) < limit and last - first < room:
                 blocks.append(self._block("manifest_entry", file, first, last))
                 room -= last - first + 1
-        return tuple(blocks), len(found) - len(blocks)
+        further = len(found) - len(blocks)
+        return tuple(replace(block, whole=not further) for block in blocks), further
 
     # -- files ------------------------------------------------------------------------------------------
     def _lead_file(self, lead: Lead) -> tuple[_File | None, str | None]:
@@ -415,8 +454,12 @@ class AcceptedLookSources:
                      generated=location.get("producer_location") is not None), None
 
     # -- the lead's own code ----------------------------------------------------------------------------
-    def _main_block(self, lead: Lead, file: _File, *, whole: int, window: int
+    def _main_block(self, lead: Lead, file: _File, *, whole: int | None, window: int
                     ) -> tuple[SourceBlock, spans.Extent | None]:
+        """The lead's function, or a window when it is longer than ``whole`` lines; None is no limit.
+
+        Without a function it is a window, or with no limit the whole file.
+        """
         line = min(max(1, int(lead.start_line or 1)), max(1, len(file.lines)))
         redact = lead.family == "secret"
         if manifest_kind(file.path) is not None:
@@ -426,14 +469,22 @@ class AcceptedLookSources:
             wide = _window(line, window, 1, len(file.lines))
             if window > self.settings.max_excerpt_lines and wide[1] - wide[0] > last - first:
                 first, last = wide            # the second look goes past the structural block
-            return self._block("manifest_block", file, first, last, redact=redact), None
+            begins, ends = manifest_block_bounds(file.lines, file.path, line) if file.lines else (1, 0)
+            if whole is None:
+                first, last = min(first, begins), max(last, ends)
+            return self._block("manifest_block", file, first, last, redact=redact,
+                               whole=first <= begins and last >= ends), None
         extent = self._extent(file, line)
         if extent is None:
-            first, last = _window(line, window, 1, len(file.lines))
-            return self._block("window", file, first, last, redact=redact), None
-        if not extent.truncated and extent.last - extent.first < whole:
-            return self._block("enclosing_function", file, extent.first, extent.last, name=extent.name,
-                               redact=redact), extent
+            first, last = (1, len(file.lines)) if whole is None else _window(line, window, 1, len(file.lines))
+            return self._block("window", file, first, last, redact=redact,
+                               whole=(first, last) == (1, len(file.lines))), None
+        if extent.truncated and whole is None:
+            extent = self._to_its_end(file, line, extent)
+        if not extent.truncated and (whole is None or extent.last - extent.first < whole):
+            sure = _end_is_sure(file, extent)
+            return self._block("enclosing_function", file, extent.first, extent.last, name=extent.name, redact=redact, whole=sure,
+                               partial=None if sure else "may end too early: its braces differ between preprocessor branches"), extent
         first, last = _window(line, window, extent.begins, len(file.lines) if extent.truncated else extent.last)
         size = (f"starts at line {extent.begins} and is longer than {self.settings.max_context_lines} lines"
                 if extent.truncated else f"spans lines {extent.first}-{extent.last}")
@@ -447,15 +498,28 @@ class AcceptedLookSources:
             return None
         return found
 
+    def _to_its_end(self, file: _File, line: int, extent: spans.Extent) -> spans.Extent:
+        """The extent without a line limit. One that never closes stays as it is."""
+        size = len(file.lines)
+        macro = spans.macro_extent(file.lines, line, file.path, max_lines=size)
+        if macro is not None and macro.first == extent.begins:
+            return macro
+        # One more line, so that a function without an end counts as cut, as in ``spans``.
+        first, last, cut = spans.text_extent((*file.lines, ""), extent.begins, file.path, max_lines=size - extent.begins + 1)
+        if cut or not first <= line <= last:
+            return extent
+        return replace(extent, first=first, last=last, truncated=False, start=None)
+
     def _block(self, kind: str, file: _File, first: int, last: int, *, name: str | None = None,
-               partial: str | None = None, redact: bool = False) -> SourceBlock:
+               partial: str | None = None, redact: bool = False, whole: bool = False) -> SourceBlock:
+        """The lines whole, however long: only what a request can't hold is cut, and then the block says so."""
         redact = redact or file.path in self.secret_paths
         rendered = []
         for number in range(first, last + 1):
             text = file.lines[number - 1]
             text = (redact_source_line(text) if redact else text).rstrip()
-            rendered.append(f"{number}| {text if len(text) <= MAX_LINE_CHARS else text[:MAX_LINE_CHARS] + _CUT}")
-        return SourceBlock(kind, file.path, first, tuple(rendered), name, partial)
+            rendered.append(f"{number}| {text}")
+        return SourceBlock(kind, file.path, first, tuple(rendered), name, partial, whole=whole)
 
     # -- lookups ----------------------------------------------------------------------------------------
     def _rows(self, query: Callable[..., Mapping[str, Any]], *, pages: int | None = 1, **parameters: Any
@@ -508,7 +572,7 @@ class AcceptedLookSources:
     # -- related code -----------------------------------------------------------------------------------
     def _related(self, lead: Lead, file: _File, main: SourceBlock, extent: spans.Extent | None
                  ) -> tuple[tuple[SourceBlock, ...], tuple[str, ...]]:
-        """Callees, callers and types around the lead; together at most ``max_context_lines`` lines.
+        """Callees, callers and types around the lead; together at most ``max_context_lines`` lines besides its own.
 
         Whatever a section finds and does not show is counted in ``not_shown``.
         """
@@ -527,6 +591,8 @@ class AcceptedLookSources:
             else:
                 packet.notes.append("called functions and callers: the code graph does not hold the enclosing function")
         first, last = (main.first_line, main.last_line) if extent is None else (extent.first, extent.last)
+        if extent is None:                  # a file: the types near the line are enough
+            first, last = _window(line, self.settings.max_context_lines, first, last)
         self._types(packet, file, first, last)
         return tuple(packet.blocks), tuple(note[:300] for note in packet.notes)
 

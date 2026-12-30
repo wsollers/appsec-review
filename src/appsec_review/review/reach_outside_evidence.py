@@ -1,9 +1,10 @@
 """What a question about an issue outside C++ functions shows, found in the run's source by path and by name.
 
 The store of calls has nothing about a workflow, a Dockerfile, a lock file, a script or a declaration. So a question about
-one shows its file, or the part around the line if the file is long, and every place in the source that names what the
-issue is about: the function, the script, the declaration or the package. ``Outside.evidence`` says so when it can't show
-all of that. Then nothing is asked, because a no about a part of the evidence would mean nothing.
+one shows its file, or the function or the part around a declaration if the file is long, and every place in the source
+that names what the issue is about: the function, the script, the declaration or the package. If a request can't hold that,
+it is asked about in parts. ``Outside.evidence`` says so when it can't find all of it. Then nothing is asked, because a no
+about a part of the evidence would mean nothing.
 """
 from __future__ import annotations
 
@@ -12,10 +13,12 @@ from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from functools import lru_cache
 from pathlib import PurePosixPath
 import re
-from typing import Any, NamedTuple, Protocol
+from typing import Any, NamedTuple
 
-from appsec_review.review.line_owners import C_FAMILY
-from appsec_review.review.reach_judgments import FunctionSources, Read, _Evidence
+from appsec_review.review.reach_judgment_evidence import (CODE_WORD, COMPILED, LINE_TOKENS, SCRIPTS, declared_names,
+                                                          may_be_code, suffix, whole_word)
+from appsec_review.review.reach_judgment_text import MOST_REQUESTS, Evidence, Read, Way
+from appsec_review.review.reach_judgments import FunctionSources
 from appsec_review.review.secret_redaction import redact_message_for_request
 from appsec_review.review.without_input import reason_without_input
 
@@ -25,8 +28,6 @@ WORKFLOW, IMAGE, DEPENDENCY, DECLARATION, PROGRAM, CONFIG, NO_PLACE = KINDS = (
 WHOLE_FILE_LINES = 600              # a longer file is shown as the function, or the part around a declaration
 DECLARATION_CONTEXT = 20            # lines before and after a declaration in a longer file
 PLACE_CONTEXT = 8                   # the same for a place that names the subject
-PLACE_LINES = 1_200                 # lines of such places in one question
-NAMING_FILES = 200                  # files looked through for one name
 STATEMENT_CHARS = 1_000
 
 # Why nothing is asked about an issue.
@@ -37,8 +38,6 @@ NOT_INPUT = "not_about_input"
 NOT_FOLLOWED = "uses_not_followed"
 SHORTENED = "evidence_shortened"
 
-COMPILED = C_FAMILY | {".rs", ".java", ".kt", ".go", ".swift", ".cs", ".scala"}
-SCRIPTS = frozenset((".py", ".sh", ".bash", ".bat", ".cmd", ".ps1", ".pl", ".rb", ".js", ".mjs", ".cjs", ".ts", ".lua", ".php"))
 _WORKFLOW_FILE = re.compile(
     r"(?:^|/)(?:\.github/workflows/[^/]+\.ya?ml|action\.ya?ml|\.gitlab-ci\.ya?ml|\.gitlab/.+\.ya?ml|azure-pipelines[^/]*\.ya?ml|"
     r"\.circleci/config\.ya?ml|\.travis\.ya?ml|bitbucket-pipelines\.ya?ml|jenkinsfile[^/]*)$", re.IGNORECASE)
@@ -54,33 +53,13 @@ _FROM = re.compile(r"^\s*FROM\s+(?:--\S+\s+)*(\S+)(?:\s+AS\s+(\S+))?", re.IGNORE
 _COMMIT = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", re.IGNORECASE)
 _DIGEST = re.compile(r"@sha(?:256:[0-9a-f]{64}|512:[0-9a-f]{128})$", re.IGNORECASE)
 
-_KEYWORDS = frozenset((
-    "public", "private", "protected", "default", "else", "return", "new", "delete", "throw", "case", "goto", "if", "for", "while",
-    "switch", "do", "const", "constexpr", "static", "inline", "virtual", "override", "final", "operator", "using", "template",
-    "typename", "sizeof", "let", "mut", "pub", "fn", "extern", "typedef", "void", "int", "char", "bool", "float", "double",
-    "true", "false", "nullptr", "break", "continue", "co_return", "await", "yield", "import", "package", "use"))
-_COMMENT_OR_TEXT = re.compile(r'"(?:\\.|[^"\\])*"|//.*|/\*.*?(?:\*/|$)|^\s*\*.*')
-_DEFINE = re.compile(r"^\s*#\s*define\s+(\w+)")
-_TYPE_NAME = re.compile(r"\b(?:class|struct|enum|union|interface|trait|namespace|mod|type|const|static)\s+(?:class\s+|mut\s+)?"
-                        r"(?:[A-Z][A-Z0-9_]+(?:\([^)]*\))?\s+)*(\w+)\s*(?=[{;=(]|:(?!:)|$|final\b|for\b)")
-_FUNCTION_NAME = re.compile(r"^\s*(?:[\w:\[\]]+[\s*&]+)+?(?:\w+::)*(~?[A-Za-z_]\w*)\s*\(")
-_VALUE_OR_TYPE = re.compile(r"=|(?<!:):(?!:)")      # comes after the declared name
-_VARIABLE_NAME = re.compile(r"([A-Za-z_]\w*)\s*(?:\[[^\]]*\]\s*)*(?:[;{,]|$)")
+# A script of one of these kinds can import one of the others in its group.
+_SAME_LANGUAGE = ((".py", ".pyw", ".pyx", ".pyi", ".ipynb"),
+                  (".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx", ".vue", ".svelte", ".html", ".htm"),
+                  (".sh", ".bash", ".zsh", ".ksh"), (".ps1", ".psm1", ".psd1"), (".pl", ".pm"))
+
 _MACRO_CALL = re.compile(r"^\s*([A-Z][A-Z0-9_]{2,})\s*\(")
 _PASTED = re.compile(r"(\w+)\s*##\s*(\w+)")
-_CODE_WORD = re.compile(                            # not an English word: a_b, aB, CName, name(, name::, `name`
-    r"\w*(?:_|[a-z0-9][A-Z]|[A-Z]{2}[a-z])\w*|\w+(?=\(|::)|(?<=::)\w+|(?<=`)\w+")
-
-
-class OutsideSources(FunctionSources, Protocol):
-    """``FunctionSources``, and what finds the places that name something. Called from several threads."""
-
-    def text(self, path: str) -> tuple[str, ...] | None: ...
-
-    def function_at(self, path: str, line: int) -> tuple[str, int, int] | None: ...
-
-    def naming(self, word: str) -> tuple[tuple[str, ...], bool]:
-        """The files that have the word, maybe in a longer one, and whether these are all."""
 
 
 class Reference(NamedTuple):
@@ -135,41 +114,13 @@ def movable_references(path: str, lines: Sequence[str]) -> list[Reference]:
 
 
 # -- names -------------------------------------------------------------------------------------------------
-def _suffix(path: str) -> str:
-    return PurePosixPath(path).suffix.casefold()
-
-
-def _is_code(path: str) -> bool:
-    return _suffix(path) in COMPILED or _suffix(path) in SCRIPTS
-
-
 def _anywhere(_path: str) -> bool:
     return True
 
 
 def _named(name: str, among: Callable[[str], bool], *, word: str | None = None, part: str = r"\w") -> _Name:
     """The places with the name as a whole word. ``part`` is what a longer name can go on with."""
-    return _Name(name, re.compile(rf"(?<!{part}){re.escape(name)}(?!{part})"), among, word or name)
-
-
-def declared_names(text: str) -> list[str]:
-    """What a line outside any function declares. Empty if the line doesn't show that."""
-    if match := _DEFINE.match(text):
-        return [match[1]]
-    text = _COMMENT_OR_TEXT.sub(" ", text)
-    if text.lstrip().startswith("#"):
-        return []
-    before = None
-    while before != text:                               # template arguments
-        before, text = text, re.sub(r"<[^<>]*>", " ", text)
-    if match := _TYPE_NAME.search(text):
-        names = [match[1]]
-    elif (match := _FUNCTION_NAME.match(text)) and not {"return", "else", "new", "throw"} & set(text.split()):
-        names = [match[1]]
-    else:
-        text = _VALUE_OR_TYPE.split(text)[0].rstrip()
-        names = [] if "(" in text else _VARIABLE_NAME.findall(text)
-    return [name for name in dict.fromkeys(names) if name not in _KEYWORDS]
+    return _Name(name, whole_word(name, part), among, word or name)
 
 
 def _file_names(path: str) -> list[_Name]:
@@ -187,7 +138,7 @@ def _script_names(path: str, function: str | None) -> list[_Name]:
     module = place.parent.name if place.stem in ("__init__", "__main__") and place.parent.name else place.stem
 
     def imports(other: str) -> bool:
-        return _suffix(other) == place.suffix.casefold()
+        return suffix(other) in next((family for family in _SAME_LANGUAGE if suffix(path) in family), (suffix(path),))
 
     names = [_named(place.name, _anywhere), _named(module, imports)]
     return [*names, _named(_short(function), imports, word=module)] if function else names
@@ -237,9 +188,9 @@ def _needed_by(packages: Sequence[_Package], name: str) -> dict[str, list[str]]:
 class Outside:
     """Finds the evidence. It keeps no text: every read goes through ``sources``."""
 
-    def __init__(self, sources: OutsideSources, *, max_function_lines: int):
+    def __init__(self, sources: FunctionSources, *, max_input_tokens: int):
         self.sources = sources
-        self.max_function_lines = max_function_lines
+        self.most_lines = MOST_REQUESTS * max_input_tokens // LINE_TOKENS
         self.naming = lru_cache(maxsize=4_096)(sources.naming)
         self.has_lock = lru_cache(maxsize=4_096)(lambda folder: sources.text(f"{folder}/Cargo.lock") is not None)
 
@@ -253,9 +204,9 @@ class Outside:
             return WORKFLOW
         if _IMAGE_FILE.search(path):
             return IMAGE
-        if _suffix(path) in COMPILED:
+        if suffix(path) in COMPILED:
             return PROGRAM if self.sources.function_at(path, _line(item)) else DECLARATION
-        return PROGRAM if _suffix(path) in SCRIPTS else CONFIG
+        return PROGRAM if suffix(path) in SCRIPTS else CONFIG
 
     def moved_by_others(self, item: Mapping[str, Any], kind: str) -> Reference | None:
         """The reference on the issue's own line, if its owner can move it."""
@@ -264,7 +215,7 @@ class Outside:
         found = movable_references(item["path"], self.sources.text(item["path"]) or ())
         return next((reference for reference in found if reference.line == item.get("line")), None)
 
-    def evidence(self, item: Mapping[str, Any], kind: str) -> tuple[_Evidence, str | None]:
+    def evidence(self, item: Mapping[str, Any], kind: str) -> tuple[Evidence, str | None]:
         """What the question shows, and why it isn't asked, if it isn't."""
         path, line = str(item.get("path") or ""), _line(item)
         issue = {"path": path, "line": item.get("line"), "rule": item.get("rule"),
@@ -286,25 +237,25 @@ class Outside:
                 return self._dependency(item, content, path, lines), None
             return self._place(item, content, kind, path, lines), None
         except _Unasked as reason:
-            return _Evidence({**content, "not_asked": str(reason)}, None), str(reason)   # so that no other reason shares it
+            return Evidence({**content, "not_asked": str(reason)}, None), str(reason)   # so that no other reason shares it
 
-    def _place(self, item: Mapping[str, Any], content: dict[str, Any], kind: str, path: str, lines: Sequence[str]) -> _Evidence:
+    def _place(self, item: Mapping[str, Any], content: dict[str, Any], kind: str, path: str, lines: Sequence[str]) -> Evidence:
         line = _line(item)
         function = self.sources.function_at(path, line) if kind == PROGRAM else None
         first, last = 1, len(lines)
         if len(lines) > WHOLE_FILE_LINES:
-            if function is not None and function[2] - function[1] < self.max_function_lines:
+            if function is not None:
                 _name, first, last = function
             elif kind == DECLARATION and line > 1:
                 first, last = max(1, line - DECLARATION_CONTEXT), min(len(lines), line + DECLARATION_CONTEXT)
-            else:
-                raise _Unasked(SHORTENED)
+        if last - first >= self.most_lines:
+            raise _Unasked(SHORTENED)
         if kind == DECLARATION:
             names = self._declaration(str(item.get("statement") or ""), line, lines)
-        elif _suffix(path) in SCRIPTS:
+        elif suffix(path) in SCRIPTS:
             names = _script_names(path, function[0] if function else None)
         elif function is not None and _short(function[0]) not in ("main", "wmain", "WinMain", "wWinMain"):
-            names = [_named(_short(function[0]), _is_code)]
+            names = [_named(_short(function[0]), may_be_code)]
         else:
             names = _file_names(path)
         if function is not None:
@@ -314,9 +265,9 @@ class Outside:
         content["all_places_shown_that_name"] = sorted({found.said for found in names})
         own = {number for number, text in enumerate(lines, start=1)
                if not first <= number <= last and any(found.pattern.search(text) for found in names)}
-        return _Evidence(content, self._block(path, first, last), needed=self._reads(names, path, own))
+        return Evidence(content, self._block(path, first, last), self._reads(names, path, own))
 
-    def _reads(self, names: Iterable[_Name], path: str, own: Iterable[int] = ()) -> list[Read]:
+    def _reads(self, names: Iterable[_Name], path: str, own: Iterable[int] = ()) -> list[Way]:
         """Reads of all the places that name one of these outside the file ``path``, and of its lines ``own``."""
         found: dict[str, set[int]] = {path: set(own)}
         for name in names:
@@ -324,22 +275,22 @@ class Outside:
             files = tuple(other for other in files if other != path and name.among(other))
             if not complete:
                 raise _Unasked(NOT_FOLLOWED)
-            if len(files) > NAMING_FILES:
-                raise _Unasked(SHORTENED)
             for other in files:
                 if (lines := self.sources.text(other)) is None:
                     raise _Unasked(NOT_FOLLOWED)
                 found.setdefault(other, set()).update(
                     number for number, text in enumerate(lines, start=1) if name.pattern.search(text))
-        reads: list[Read] = []
+            if sum(map(len, found.values())) > self.most_lines:
+                raise _Unasked(SHORTENED)
+        ways: list[Way] = []
         shown = 0
         for other, numbers in sorted(found.items()):
             for first, last in _spans(numbers, len(self.sources.text(other) or ())):
                 shown += last - first + 1
-                reads.append(self._block(other, first, last))
-        if shown > PLACE_LINES:
+                ways.append(Way("", None, self._block(other, first, last)))
+        if shown > self.most_lines:
             raise _Unasked(SHORTENED)
-        return reads
+        return ways
 
     def _block(self, path: str, first: int, last: int) -> Read:
         return lambda: self.sources.block(path, first, last, name="", limit=last - first + 1)
@@ -353,25 +304,25 @@ class Outside:
         names = declared_names(text) if line > 1 else []
         if not names:
             declared = {name for own in lines for name in declared_names(own)}
-            names = [name for name in dict.fromkeys(_CODE_WORD.findall(statement)) if name in declared]
+            names = [name for name in dict.fromkeys(CODE_WORD.findall(statement)) if name in declared]
         if not names:
             raise _Unasked(NOT_FOLLOWED)
-        return [_named(name, _is_code) for name in names]
+        return [_named(name, may_be_code) for name in names]
 
     def _macro(self, macro: str, given: str) -> list[_Name]:
         """A macro call declares names that are made of its arguments, as the definitions of the macro say."""
         arguments = [part.strip() for part in re.split(r"[,()]", given)[:2]]
         names = {name for name in arguments if re.fullmatch(r"[A-Za-z_]\w*", name)}
-        for path in filter(_is_code, self.naming(macro)[0]):
+        for path in filter(may_be_code, self.naming(macro)[0]):
             for parameters, body in _definitions(macro, self.sources.text(path) or ()):
                 values = dict(zip(parameters, arguments, strict=False))
                 names.update(before + values[after] for before, after in _PASTED.findall(body)
                              if after in values and before not in values)
-        definitions = _Name(f"#define {macro}", re.compile(rf"^\s*#\s*define\s+{macro}\b"), _is_code, macro)
-        return [definitions, *(_named(name, _is_code) for name in sorted(names))]
+        definitions = _Name(f"#define {macro}", re.compile(rf"^\s*#\s*define\s+{macro}\b"), may_be_code, macro)
+        return [definitions, *(_named(name, may_be_code) for name in sorted(names))]
 
     # -- dependencies -------------------------------------------------------------------------------------
-    def _dependency(self, item: Mapping[str, Any], content: dict[str, Any], path: str, lines: Sequence[str]) -> _Evidence:
+    def _dependency(self, item: Mapping[str, Any], content: dict[str, Any], path: str, lines: Sequence[str]) -> Evidence:
         """The package's entry, what needs it, and where the project names it or the dependency that brings it along."""
         packages = _packages(lines) if PurePosixPath(path).name.casefold() == "cargo.lock" else []
         named = item.get("package") or next(
@@ -397,7 +348,7 @@ class Outside:
         entry, *entries = [self._block(path, package.first, package.last) for package in (*own, *local)]
         names = [_named(spelling, in_project, part=r"[\w-]") for name in direct
                  for spelling in dict.fromkeys((name, name.replace("-", "_")))]
-        return _Evidence(content, entry, needed=[*entries, *self._reads(names, path)])
+        return Evidence(content, entry, [*(Way("", None, read) for read in entries), *self._reads(names, path)])
 
 
 def _line(item: Mapping[str, Any]) -> int:
@@ -431,4 +382,4 @@ def _definitions(macro: str, lines: Sequence[str]) -> Iterator[tuple[list[str], 
             yield [name.strip() for name in match[1].split(",")], "\n".join(body)
 
 
-__all__ = ["KINDS", "Outside", "OutsideSources", "Reference", "declared_names", "movable_references"]
+__all__ = ["KINDS", "Outside", "Reference", "declared_names", "movable_references"]

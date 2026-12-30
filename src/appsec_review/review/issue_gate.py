@@ -71,7 +71,7 @@ SILENT_QUESTIONS = 3
 
 #: The counts of a pass, and those that are split by a reason, a state or an answer.
 SINGLE = ("items", "items_in_no_build", "items_without_a_function", "calls", "reused_answers", "second_looks",
-          "second_look_disagreements", "citations_not_found")
+          "second_look_disagreements", "citations_not_found", "noes_not_about_the_path")
 GROUPS = ("states", "outside", "in_no_build_by_reason", "places_without_a_function", "kept_in_by_reason", "answers",
           "unanswered", "tokens", "missing_facts")
 
@@ -487,10 +487,10 @@ def reach_totals(attempt_root: Path) -> dict[str, Any]:
         for number, summary in enumerate(summaries, start=1):
             # A repeated pass decides the same issues again; only the calls add up.
             last = number == len(summaries)
-            totals.update({name: summary[name] for name in SINGLE if last or name == "calls"})
+            totals.update({name: summary.get(name, 0) for name in SINGLE if last or name == "calls"})
             for name in GROUPS:
                 if last or name == "tokens":
-                    split[name].update(summary.get(name, {}))       # an older attempt has no ``missing_facts``
+                    split[name].update(summary.get(name, {}))       # an older attempt lacks the newer counts
     return {"passes": passes, **{name: totals[name] for name in SINGLE},
             **{name: dict(sorted(counts.items())) for name, counts in split.items()}}
 
@@ -573,7 +573,8 @@ def open_issue_gate(job: Any, *, vetting: VettingSettings, stores: PublishedStor
 def _together(calls: Mapping[str, Any], outside: Mapping[str, Any]) -> dict[str, Any]:
     """One summary for both steps. The second one decides, so the states are its own."""
     added = {name: calls[name] + outside[name] for name in (
-        "calls", "reused_answers", "second_looks", "second_look_disagreements", "citations_not_found", "seconds")}
+        "calls", "reused_answers", "second_looks", "second_look_disagreements", "citations_not_found", "noes_not_about_the_path",
+        "seconds")}
     split = {name: dict(Counter(calls[name]) + Counter(outside[name])) for name in (
         "kept_in_by_reason", "answers", "unanswered", "tokens")}
     return {
