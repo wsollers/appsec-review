@@ -121,7 +121,8 @@ from appsec_review.owasp_workbench.engine import (
     review_batches,
 )
 from appsec_review.owasp_workbench.evidence import EvidenceResolver, accepted_inputs
-from appsec_review.owasp_workbench.observations import DISPUTED, NOT_APPLICABLE, REVIEWER_ONLY
+from appsec_review.owasp_workbench.earlier_failures import note_earlier, read_earlier
+from appsec_review.owasp_workbench.observations import DISPUTED, NO_FAILURE_FOUND, NOT_APPLICABLE, REVIEWER_ONLY
 from appsec_review.owasp_workbench.control_groups import (
     asked_beyond_sample, leave_out, leave_out_controls, refuse_unknown_controls,
 )
@@ -2579,16 +2580,25 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
                     failure_profile=settings["models"].get(typed.failure_verifier_profile))
             finally:
                 _close_resolver_core(resolver)
-        joined = deterministic_join(
-            unit.output("applicability.build_matrix")["rows"],
-            name_uncompiled_citations(results,
-                                      unit.output("characterization.load_inputs").get("evidence", ())))
+        rows = unit.output("applicability.build_matrix")["rows"]
+        results = name_uncompiled_citations(results,
+                                            unit.output("characterization.load_inputs").get("evidence", ()))
+        earlier, unread = read_earlier(Path(unit.job.attempt_root).parent, unit.job.attempt_id)
+        notes, without_row = note_earlier(rows, results, earlier)
+        joined = deterministic_join(rows, results, notes)
+        earlier_gaps = _gap_records(unit, {reason: set() for reason in (*unread, *without_row)})
         caller_gaps = unit.output("batching.build_packages").get("gaps", ())
-        gapped = bool(_characterization_gaps(unit)) or bool(caller_gaps) or any(item["gaps"] for item in joined["results"])
+        gapped = bool(_characterization_gaps(unit)) or bool(caller_gaps) or bool(earlier_gaps) or any(item["gaps"] for item in joined["results"])
         disposition = coverage_disposition(joined["results"], gaps=gapped)
         return {"joined": joined, "artifact": _artifact(unit, "control-results.json", joined),
                 "result_count": len(joined["results"]),
+                "earlier_failures": {
+                    "without_agreed_answer_now": len({text for note in notes.values() for text in note["gaps"]})
+                    + len(without_row),
+                    "decided_otherwise": len({text for note in notes.values() for text in note["limitations"]})},
+                "earlier_failure_gaps": [item["reason"] for item in earlier_gaps],
                 "gaps": _distinct_gaps([
+                    *earlier_gaps,
                     *unit.output("characterization.load_inputs").get("gaps", ()),
                     *unit.output("characterization.classify_components").get("gaps", ()),
                     *caller_gaps,
@@ -2706,6 +2716,9 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
             "not_applicable_rows": sum(row["control_status"] == NOT_APPLICABLE for row in results),
             "questions_that_do_not_apply": sum(
                 item.get("final_outcome") == NOT_APPLICABLE for row in results for item in row.get("obligations", ())),
+            "questions_without_a_failure_found": sum(
+                item.get("final_outcome") == NO_FAILURE_FOUND for row in results for item in row.get("obligations", ())),
+            "earlier_failures": unit.output("join.deterministic_join").get("earlier_failures", {}),
             "independent_review_attempted_rows": sum(row["reviewer_attempt_count"] > 0 for row in results),
             "independently_reviewed_rows": sum(row["verification_status"] in {
                 "independently_assessed", "dissent"} for row in results),
@@ -2750,6 +2763,7 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
         value["target_class_ledger"] = unit.output("applicability.build_matrix")["ledger"]
         value["gaps"] = sorted(set([*value["gaps"],
                                     *_characterization_gaps(unit),
+                                    *unit.output("join.deterministic_join").get("earlier_failure_gaps", ()),
                                     *(gap["reason"] for gap in
                                       unit.output("batching.build_packages").get("gaps", ())),
                                     *unit.output("standards_selection.ingest_catalogs")["manifest"]["gaps"]]))

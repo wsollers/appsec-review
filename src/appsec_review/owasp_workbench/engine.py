@@ -1144,7 +1144,9 @@ def verify_results(batch_results: Sequence[Mapping[str, Any]], *,
     return tuple(sorted(verified, key=lambda item: item["row_id"]))
 
 
-def deterministic_join(rows: Sequence[Mapping[str, Any]], verified_results: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+def deterministic_join(rows: Sequence[Mapping[str, Any]], verified_results: Sequence[Mapping[str, Any]],
+                       notes: Mapping[str, Mapping[str, Sequence[str]]] | None = None) -> dict[str, Any]:
+    """One record per selected row; ``notes`` adds gaps and limitations by row, for example of an earlier attempt."""
     by_row: dict[str, Mapping[str, Any]] = {}
     for result in verified_results:
         row_id = str(result["row_id"])
@@ -1156,6 +1158,7 @@ def deterministic_join(rows: Sequence[Mapping[str, Any]], verified_results: Sequ
         row_id = str(row["row_id"])
         dispatchable = row["outcome"] in {"applicable", "conditional"}
         result = by_row.pop(row_id, None)
+        note = (notes or {}).get(row_id, {})
         if dispatchable and result is None:
             raise ValueError(f"missing terminal control result: {row_id}")
         if not dispatchable and result is not None:
@@ -1182,8 +1185,8 @@ def deterministic_join(rows: Sequence[Mapping[str, Any]], verified_results: Sequ
             "lead_eligible": bool(result and result.get("lead_eligible")
                                   and row.get("assessment_mode") == "assessment"),
             "disagreements": result.get("disagreements", []) if result else [],
-            "gaps": list(row.get("gaps", ())) + (list(result.get("gaps", ())) if result else []),
-            "limitations": list(result.get("limitations", ())) if result else [],
+            "gaps": [*row.get("gaps", ()), *(result.get("gaps", ()) if result else ()), *note.get("gaps", ())],
+            "limitations": [*(result.get("limitations", ()) if result else ()), *note.get("limitations", ())],
         })
     if by_row:
         raise ValueError(f"validator returned results outside selection: {sorted(by_row)}")

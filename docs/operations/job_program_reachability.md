@@ -13,7 +13,7 @@ last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 `job_program_reachability` builds one program store for each finished C++ CodeQL database of the run. The store holds every
 function, call, untrusted input and known gap of that build. `job_inference_security_review` reads it to decide which issues
 untrusted input can reach before it pays for their vetting. `job_owasp_control_assessment` reads it to show a question the
-[callers of its function](../architecture/owasp-control-workbench.md#callers-from-the-program-stores). What the answers mean is in
+[callers of its function and what the function calls](../architecture/owasp-control-workbench.md#callers-from-the-program-stores). What the answers mean is in
 the [reachability core](../architecture/reachability-core.md).
 
 The finished database is never written. CodeQL writes only to a working copy, which is deleted in every case, also after a failure.
