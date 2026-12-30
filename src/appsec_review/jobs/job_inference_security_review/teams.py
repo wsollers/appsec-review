@@ -261,6 +261,9 @@ from appsec_review.review.teams import (
     TeamSlot,
     TeamUnavailable,
 )
+from appsec_review.review.asked_source import Lines, lines_shown, next_source, reads_of, texts_of, together
+from appsec_review.review.source_reads import source_reads
+from appsec_review.review.verifier_context import HANDED_SOURCE, VerifierContext, claim_context
 from appsec_review.review.verifier_models import (
     VerifierSlot, models_beside, panel_slots, stand_in_allowed, stand_ins_for,
 )
@@ -1305,6 +1308,50 @@ def _verifier_cells(ctx: ReviewContext, work: PackageWork, routing: Mapping[str,
                       origin_red_actors=origin_red_actors, **request),)
     return tuple(_cell(ctx, work, routing, role=Role.INDEPENDENT_VERIFIER, task=VERIFIER_TASK, kind="verifier",
                        verifier_slot=slot.name, **request) for slot in slots)
+
+
+@dataclass(frozen=True, slots=True)
+class _VerifierSource:
+    """What the verifiers of one round are given beside the package, and the lines each had been shown before it."""
+
+    context: VerifierContext
+    seen: tuple[Lines, ...] = ()
+
+    def request(self, view: PackageView, task_input: Mapping[str, Any]) -> dict[str, Any]:
+        """The arguments of the verifier cells. Only their view can name what is added here."""
+        handed = self.context.identities
+        labelled, labels = view.with_extra(handed) if handed else (view, {})
+        return {"view": labelled, "task_input": {**task_input, **self.context.task_input(labels)}, "extra_entities": handed}
+
+
+def _verifier_source(ctx: Any, work: PackageWork, claim: Claim, view: PackageView, *, reachability: Any = None,
+                     before: _VerifierSource | None = None, asked: Sequence[_Cell] = ()) -> _VerifierSource:
+    """The claimed functions, their calls and the known route; in a later round also what ``asked`` named as missing."""
+    reader = source_reads(ctx.core, job_id="job_inference_security_review")
+    if before is not None and (reader is None or not asked):
+        return before
+    given: Lines = {}
+    for row in view.document.get("source") or ():
+        lines = {int(match[0]) for text in row.get("text") or () if (match := re.match(r"\d+", str(text)))}
+        given = together(given, {str(row.get("path")): lines})
+    indexes = tuple(name for name in ctx.index_names if name in INDEX_NAMES)
+    room = min(HANDED_SOURCE, *(profile.max_input_tokens for profile in _verifier_profiles(ctx, lane=work.lane)))
+    if before is None:
+        places = {(str(at["path"]), int(at["start_line"]), int(at.get("end_line") or at["start_line"]))
+                  for entity in claim.affected_entities
+                  if (at := ctx.location(entity)) and at.get("path") and at.get("start_line")}
+        return _VerifierSource(claim_context(
+            reader, ctx.core, places=sorted(places), texts=claim.preconditions,
+            known_callers=ctx.issue_gate.known_callers if ctx.issue_gate is not None else None,
+            reachability=reachability, given=given, indexes=indexes, room=room))
+    context = before.context
+    in_request = together(given, lines_shown(context.rows))
+    earlier = before.seen if len(before.seen) == len(asked) else ({},) * len(asked)
+    seen = tuple(together(shown, in_request, reads_of(cell.outcome)) for shown, cell in zip(earlier, asked, strict=True))
+    near = {str(at["path"]) for entity in claim.affected_entities if (at := ctx.location(entity)) and at.get("path")}
+    return _VerifierSource(context.with_source(next_source(
+        reader, [texts_of(cell.outcome) for cell in asked], seen, given=together(given, lines_shown(context.claimed)),
+        read=seen, near=sorted(near), indexes=indexes, room=max(0, room - context.claimed_bytes))), seen)
 
 
 def _panel_row(verifier: _Cell, reds: Sequence[_Cell], gaps: Iterable[Gap] = ()) -> dict[str, Any]:
@@ -4022,8 +4069,8 @@ def _team_body(ctx: ReviewContext, work: PackageWork, routing: Mapping[str, Any]
                       task=BlueTask.REACHABILITY.value, kind="blue", claim=claim, view=claim_view,
                       task_input={**blue_input, "task": BlueTask.REACHABILITY.value}),
             )
-        verifiers = _verifier_cells(ctx, work, routing, persona=group["persona"], claim=claim, view=claim_view,
-                                    task_input=verifier_input,
+        verifiers = _verifier_cells(ctx, work, routing, persona=group["persona"], claim=claim,
+                                    **_verifier_source(ctx, work, claim, claim_view).request(claim_view, verifier_input),
                                     origin_red_actors=tuple(_actor(c) for c in group["cells"]))
         reviews.append((group, blues, verifiers))
     workers = _review_workers(ctx)
@@ -5658,6 +5705,8 @@ class _StreamingClaimState:
         default_factory=list
     )
     blind_verifier_cell_ids: set[str] = field(default_factory=set)
+    reachability: Any = None                    # what the gate found; None when it did not look
+    verifier_sources: dict[int, _VerifierSource] = field(default_factory=dict)      # by round
     judge_runs: list[tuple[int, _JudgePlan, list[EvidenceRelation], list[Gap]]] = field(default_factory=list)
     unselected_judging: dict[str, Any] | None = None
     provisional_verdicts: list[JudgeVerdict] = field(default_factory=list)
@@ -7771,12 +7820,14 @@ def _gate_package_claims(
         with pkg_state.lock:
             for cs in waiting:
                 record = records[cs.claim.claim_id]
+                cs.reachability = record.reachability
                 if not record.goes_on:
                     _set_claim_aside_under_lock(pkg_state, cs, record.outcome.value)
             to_dispatch = _flush_buffered_candidates_under_lock(pkg_state)
             for cs, tier, lead_ids in built:
                 _register_sca_claim_under_lock(pkg_state, cs, lead_ids)
                 record = records[cs.claim.claim_id]
+                cs.reachability = record.reachability
                 if not record.goes_on:
                     _set_claim_aside_under_lock(pkg_state, cs, record.outcome.value)
                 elif (dispatched := _admit_sca_claim_under_lock(pkg_state, cs, tier)) is not None:
@@ -8112,14 +8163,21 @@ def _on_streaming_verify_refute_inner(
                     task_input={**blue_input, "task": BlueTask.REACHABILITY.value},
                 ),
             )
+        with pkg_state.lock:
+            before = cs.verifier_sources.get(bounce_index - 1)
+            asked = [cell for bounce, _blues, cell, _found, _independent in cs.verifier_runs
+                     if bounce == bounce_index - 1]
+            reachability = cs.reachability
+        source = _verifier_source(ctx, cur_work, claim, claim_view, reachability=reachability, before=before, asked=asked)
+        with pkg_state.lock:
+            cs.verifier_sources[bounce_index] = source
         verifiers = _verifier_cells(
             ctx,
             cur_work,
             routing,
             persona=persona,
             claim=claim,
-            view=claim_view,
-            task_input=verifier_input,
+            **source.request(claim_view, verifier_input),
             origin_red_actors=origin_red_actors,
         )
 
