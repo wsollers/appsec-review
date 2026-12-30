@@ -518,6 +518,7 @@ def _build_two_hop_club_fixture(
             run_id=run_root.name,
             attempt_id="attempt_0001",
             attempt_root=isr_attempt,
+            events=EventLog(isr_attempt / "events.jsonl"),
             output_dir=lambda art: isr_attempt / "out" / art.name,
         )
     )

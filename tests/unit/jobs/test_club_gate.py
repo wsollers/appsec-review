@@ -1,6 +1,7 @@
 """The club's propositions are rated and checked for reachability before the blind verifiers see them."""
 from __future__ import annotations
 
+import json
 import threading
 from dataclasses import replace
 from pathlib import Path
@@ -9,6 +10,7 @@ from typing import Any
 import pytest
 
 from appsec_review.inference import ModelResult
+from appsec_review.jobs.artifacts import INDEPENDENT_CLUB_VERIFICATION
 from appsec_review.jobs.bound_artifacts import read_bound_json
 from appsec_review.jobs.job_inference_security_review.independent_club_bridge import (
     verify_independent_club_propositions,
@@ -19,7 +21,7 @@ from appsec_review.review.club_gate import ClaimPlaces, gate_propositions
 from appsec_review.review.issue_stream import Rating
 from appsec_review.review.lead_first_check import LeadCheckOutageError
 from appsec_review.review.models import SecurityPredicate
-from appsec_review.review.pre_vetting import IssueLocation
+from appsec_review.review.pre_vetting import IssueLocation, scored_with
 from appsec_review.review.reach_judgment_sources import AcceptedFunctionSources
 from tests.unit.jobs.test_club_bridge_streaming_concurrency import (  # noqa: F401 - _no_fsync is a fixture
     REPO_ROOT, SNAPSHOT, _build_two_hop_club_fixture, _labels_by_kind, _no_fsync, _publish_club_handoff,
@@ -303,22 +305,67 @@ def test_a_rated_claim_about_a_secret_is_still_checked_for_reachability(club, tm
     assert (record.outcome, record.rating.rated) == ("not_reachable", True)
 
 
-@pytest.mark.parametrize(("rating", "asked"), [
-    (Rating(floor="low", ceiling="low", model="m", reason="As shown."), 0),
-    (Rating(cause="budget"), 2),          # the club had no budget left for it: asked now, and once more because it is low
-])
-def test_a_rating_that_the_club_published_is_not_paid_for_again(club, tmp_path, rating, asked) -> None:
-    prop, model = club["prop"], Model("low", cite="exec_shell_sink")
+LOW = Rating(floor="low", ceiling="low", model="m", reason="As shown.")
+
+
+def _published_rating(club: dict[str, Any], rating: Rating, **scored: Any) -> None:
+    prop = club["prop"]
     _publish_club_handoff(
         club["run_root"], target_snapshot=SNAPSHOT, manifest_sha=club["scope"].manifest_sha256,
         prod_pairs=(("job_target_catalog", "source"), ("job_code_graph_index", "graph")), propositions=[prop],
         board_items=[{"area_id": prop.area_id, "component_id": "component:worker", "source_paths": [WORKER],
                       "entity_ids": sorted({*prop.affected_entities, *prop.admitted_evidence_ids})}],
-        issue_decisions={prop.proposition_id: {"outcome": "", "label": "", "rating": rating.view(), "reachability": None}})
-    _verified, report = _verify(club, model, gate(tmp_path / "gate", PathJudge({})))
+        issue_decisions={prop.proposition_id: {
+            "outcome": "", "label": "", "rating": rating.view(), "reachability": None, **scored}})
 
-    assert (len(model.rated), model.verified) == (asked, [])
+
+def _asked_again(club: dict[str, Any]) -> dict[str, int]:
+    """What the review's result and its run log say about ratings of the club that it didn't take over."""
+    folder = club["unit"].job.output_dir(INDEPENDENT_CLUB_VERIFICATION)
+    result = json.loads((Path(folder) / "preverified-propositions.json").read_text(encoding="utf-8"))
+    named = result.get("ratings_asked_again")
+    log = Path(club["unit"].job.attempt_root) / "events.jsonl"
+    rows = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()] if log.exists() else []
+    logged = [row for row in rows if row["event"] == "INFERENCE_REVIEW_CLUB_RATINGS_ASKED_AGAIN"]
+    assert len(logged) == (named is not None)
+    return named or {}
+
+
+@pytest.mark.parametrize(("rating", "asked"), [
+    (LOW, 0),
+    (Rating(cause="budget"), 2),          # the club had no budget left for it: asked now, and once more because it is low
+])
+def test_a_rating_that_the_club_published_is_not_paid_for_again(club, tmp_path, rating, asked) -> None:
+    model, issue_gate = Model("low", cite="exec_shell_sink"), gate(tmp_path / "gate", PathJudge({}))
+    _published_rating(club, rating, scored_with=scored_with(club["settings"], issue_gate.vetting, REPO_ROOT))
+    _verified, report = _verify(club, model, issue_gate)
+
+    assert (len(model.rated), model.verified, _asked_again(club)) == (asked, [], {})
     assert [row["outcome"] for row in report["not_vetted"]] == ["below_severity"]
+
+
+@pytest.mark.parametrize(("changed", "why"), [
+    (None, "not recorded"),                                                          # by a club that didn't record it yet
+    ({"models": [{"provider": "copilot", "model": "another"}]}, "models"),
+    ({"prompt_sha256": "0" * 64}, "prompt_sha256"),
+    ({"severities": ["critical"]}, "severities"),
+    ({"severities": ["critical"], "max_function_lines": 5}, "max_function_lines, severities"),
+])
+def test_a_club_rating_that_came_about_in_another_way_is_asked_again_and_named(club, tmp_path, changed, why) -> None:
+    model, issue_gate = Model("high"), gate(tmp_path / "gate", PathJudge({}))
+    origin = scored_with(club["settings"], issue_gate.vetting, REPO_ROOT)
+    _published_rating(club, LOW, **({} if changed is None else {"scored_with": {**origin, **changed}}))
+    _verify(club, model, issue_gate)
+
+    assert (len(model.rated), model.verified) == (1, [club["prop"].proposition_id])  # the old rating would have set it aside
+    assert _asked_again(club) == {why: 1}
+
+
+def test_ratings_that_decide_nothing_are_not_asked_again(club, tmp_path) -> None:
+    model = Model()
+    _published_rating(club, LOW)
+    _verify(club, model, gate(tmp_path / "gate", PathJudge({}), vetting=EVERY_SEVERITY))
+    assert (model.rated, model.verified, _asked_again(club)) == ([], [club["prop"].proposition_id], {})
 
 
 def test_the_status_command_names_what_was_not_vetted() -> None:

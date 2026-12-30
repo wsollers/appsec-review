@@ -155,9 +155,18 @@ fingerprint changes cause whole-job recomputation, never partial or fallback out
   claims, sealed `outside_in`/`inside_out` observations, or partial propositions. Its requests don't
   name the attempt, team or assignment, so [paid answers](#reusing-paid-answers-after-a-restart)
   are reused.
-- **Changed `[vetting]` settings:** they don't make an accepted club output invalid. The review asks its issue gate about every
-  club proposition anyway. One that the club set aside and that the new settings let through is verified without the club's
-  challenge.
+- **Changed `[vetting]` or scorer settings:** they don't make an accepted club output invalid, so the paid club hunt isn't
+  repeated. What they do change:
+  - A changed `[vetting]` table alone runs nothing again: it is no part of a finished job's identity, for the review job
+    neither. It counts when the review job runs again for another reason, or because it was chosen as the restart job.
+  - Each rating of the club says how it came about: the scoring models, a hash of the prompt, `severities` and the other
+    settings that decide it. A review job that would have asked in another way asks about that claim again. An older club
+    result doesn't say it, so all of its ratings are asked again. `INFERENCE_REVIEW_CLUB_RATINGS_ASKED_AGAIN` in the run log and
+    `ratings_asked_again` in `preverified-propositions.json` count them by reason.
+  - Asking again is cheap when model and prompt are the same: the run's stored answers are used, and only second opinions
+    that the new `severities` need are new calls. With another model or prompt it is one new question per claim, up to
+    `pre_vetting.batch_size` claims per call, plus the second opinions.
+  - A claim that the club set aside and that the new settings let through is verified without the club's challenge.
 - **Attempt-scoped `club_board.sqlite3`:** the SQLite coordination database and its
   `team_inbox` / `cross_team_inbox` mailbox rows are attempt-local operational state, never
   published under `out/` and never reused across attempts or read by downstream jobs.

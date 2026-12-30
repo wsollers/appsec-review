@@ -12,6 +12,7 @@ from typing import Any
 import pytest
 
 from appsec_review.config.independent_club import parse_independent_club_settings
+from appsec_review.config.inference_review import parse_inference_review_settings
 from appsec_review.config.vetting import SEVERITY_LEVELS, VettingSettings
 from appsec_review.inference import ModelResult
 from appsec_review.jobs.job_independent_review_club import job as club_job
@@ -21,6 +22,7 @@ from appsec_review.review import cells
 from appsec_review.review.issue_stream import Rating, Reachability, decide
 from appsec_review.review.lead_first_check import ReachabilityMissingError
 from appsec_review.review.models import IntegrityError
+from appsec_review.review.pre_vetting import scored_with
 from appsec_review.storage import canonical_json
 from tests.config_support import toml_document
 from tests.unit.job_independent_review_club.test_club_streaming_reanalysis import (
@@ -375,3 +377,9 @@ def test_the_club_job_rates_its_propositions_before_the_challenge(area, monkeypa
     assert outcomes == {SEVERE[0]: "passed", MINOR[0]: "below_severity"}
     done, = [row for name, row in target.events if name == "INDEPENDENT_CLUB_TEAMS_COMPLETED"]
     assert done["propositions_set_aside"] == {"below_severity": 1}
+
+    # Each rating says how it came about, exactly as the review job sees it, or that job would pay for all of them again.
+    review = parse_inference_review_settings(
+        toml_document(REPO_ROOT / "appsec-review.toml")["jobs"]["job_inference_security_review"]["settings"])
+    assert [said["scored_with"] for said in state["issue_decisions"].values()] == [
+        scored_with(review, VettingSettings(), REPO_ROOT)] * 2

@@ -132,6 +132,7 @@ from appsec_review.review.independent_club import (
 from appsec_review.review.issue_gate import IssueGate, open_issue_gate, require_configured, stores_of_target
 from appsec_review.review.issue_stream import IssueRecord
 from appsec_review.review.models import IntegrityError
+from appsec_review.review.pre_vetting import scored_with
 from appsec_review.review.reach_judgment_sources import AcceptedFunctionSources
 from appsec_review.review.scope import accept_manifest
 from appsec_review.runtime import Artifact, Job, Unit, UnitContext, UnitExecutor
@@ -605,6 +606,10 @@ def build_job(
                 issue_gate.close()
             core.close()
         state_doc = serialize_club_run_result(result)
+        if decisions := state_doc.get("issue_decisions"):
+            # The review job takes a rating over only if it would have asked for it in the same way.
+            origin = scored_with(_review_settings(unit), unit.job.config.vetting, repo(unit))
+            state_doc["issue_decisions"] = {found: {**said, "scored_with": origin} for found, said in decisions.items()}
         state_ref = _write_unit_json(unit, "club-run-state.json", state_doc)
 
         acct = result.accounting

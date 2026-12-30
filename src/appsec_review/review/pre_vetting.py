@@ -628,6 +628,24 @@ def _profiles(settings: Any) -> list[Any]:
     return [profile] + ([replace(profile, model=fallback)] if fallback and fallback != profile.model else [])
 
 
+def scored_with(settings: Any, vetting: VettingSettings, repository_root: Path) -> dict[str, Any]:
+    """What a rating rests on besides the issue and its source: the models in their order, the prompt and the settings.
+
+    It is published next to a rating that another job may take over. That job compares it with its own, and asks again
+    when they differ. ``vetting.severities`` belongs to it: the setting says which rating needs a second opinion.
+    """
+    return {
+        "models": [{key: getattr(profile, key) for key in (
+            "provider", "model", "reasoning", "max_input_tokens", "max_output_tokens")} for profile in _profiles(settings)],
+        "prompt_sha256": _guidance(Path(repository_root), SCORE.role, SCORE.task).prompt_sha256,
+        "answer_schema": SCORE.schema,
+        "severities": list(vetting.severities),
+        "max_function_lines": settings.reach_judgments.max_function_lines,
+        "cwe_impact_overrides_sha256": sha256_hex({
+            weakness: override.document() for weakness, override in settings.scoring.cwe_impact_overrides.items()}),
+    }
+
+
 def _ask(context: Any, settings: Any, kind: _Kind, *, scope_id: str, lane: str, entries: Sequence[_Entry],
          vetting: VettingSettings, stop: Callable[[], bool] | None, not_first: int | None = None,
          announce: Callable[[], None] | None = None) -> None:
@@ -800,4 +818,4 @@ def budget_end(stage: str, causes: Mapping[str, str | None], *, ends: Collection
 
 __all__ = ["CONFIRMED", "CVSS", "IssueLocation", "MISSING", "MODEL", "PreVettingScore", "RAISED", "SCORED",
            "ScoringIssue", "SourceExcerpt", "UNSCORED", "budget_end", "check_claims_usable", "in_scope",
-           "issues_from_package", "score_counts", "score_issues", "settled", "source_excerpts"]
+           "issues_from_package", "score_counts", "score_issues", "scored_with", "settled", "source_excerpts"]

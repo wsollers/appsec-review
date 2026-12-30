@@ -1,11 +1,13 @@
 """The gate for the club's propositions: rated, then checked for reachability, before anyone is paid to challenge them.
 
 ``job_independent_review_club`` asks here before an area goes to its Blue challenger, ``job_inference_security_review``
-before the blind verifiers see a proposition. The club publishes its ratings, so the review doesn't pay for them twice.
+before the blind verifiers see a proposition. The club publishes its ratings and how they came about (``scored_with``), so
+the review doesn't pay for them twice, and doesn't take over one that it would have asked for in another way.
 """
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -108,6 +110,30 @@ def decision(record: IssueRecord) -> dict[str, Any]:
     """What the gate said about a proposition, for the published result."""
     return {"outcome": record.outcome.value, "label": record.label, "rating": record.rating.view(),
             "reachability": record.reachability.view() if record.reachability is not None else None}
+
+
+def ratings_to_keep(
+    decisions: Mapping[str, Mapping[str, Any]], origin: Mapping[str, Any],
+) -> tuple[dict[str, Rating], Counter[str]]:
+    """The ratings of an earlier gate that came about as ``origin`` says, and why the others don't count.
+
+    ``decisions`` are ``decision`` rows by proposition id, each with its ``scored_with``. A reason names the settings that
+    differ, or is ``"not recorded"`` for the result of a club that didn't write down yet how it had rated.
+    """
+    kept: dict[str, Rating] = {}
+    others: Counter[str] = Counter()
+    for found, said in decisions.items():
+        rating, scored = said.get("rating") or {}, said.get("scored_with")
+        if not (rating.get("floor") or rating.get("ceiling")):
+            continue
+        if scored == origin:
+            kept[str(found)] = Rating(**rating)
+        elif not isinstance(scored, Mapping):
+            others["not recorded"] += 1
+        else:
+            others[", ".join(sorted(
+                key for key in {*scored, *origin} if scored.get(key) != origin.get(key)))] += 1
+    return kept, others
 
 
 def not_vetted(index: int, prop: NeutralVerifierProposition, record: IssueRecord) -> dict[str, Any]:

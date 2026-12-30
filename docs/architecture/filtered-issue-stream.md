@@ -233,7 +233,10 @@ blind: no team member sees a rating or an answer about reachability.
 
 A proposition that doesn't go on gets no challenge. The club still publishes it in `verifier_handoffs`, and `issue_decisions`
 there gives the decision on each proposition with its rating and reachability. The review job then takes all of the propositions
-into its one stream. It keeps a valid rating from the club and asks only about claims without one.
+into its one stream. It keeps a valid rating from the club if it would have asked for it in the same way: with the same
+scoring models, prompt and settings (`scored_with` in `issue_decisions`). It asks about all other claims, those of an older club
+result without `scored_with` included, and counts them by reason
+([restart costs](../operations/recovery-repair.md#whole-job-recovery-for-job_independent_review_club)).
 
 The propositions of one area are settled together, and the areas side by side. If the club raised the same claim in several
 areas, all of its propositions go on in the review as soon as one of them does.

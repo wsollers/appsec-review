@@ -153,10 +153,11 @@ from appsec_review.review.scoring.factors import predicate_fallback_impact
 from appsec_review.jobs.bound_artifacts import artifact_ref, read_bound_json
 from appsec_review.jobs.job_independent_review_club.job import open_club_worker_core
 from appsec_review.review.budget import JobBudget
-from appsec_review.review.club_gate import SCORING_STAGE, RatingContext, gate_propositions, not_vetted
+from appsec_review.review.club_gate import (
+    SCORING_STAGE, RatingContext, gate_propositions, not_vetted, ratings_to_keep,
+)
 from appsec_review.review.issue_gate import IssueGate
-from appsec_review.review.issue_stream import Rating
-from appsec_review.review.pre_vetting import budget_end
+from appsec_review.review.pre_vetting import budget_end, scored_with
 from appsec_review.review.risk_exceptions import job_policy, keep_propositions, review_tracker_exceptions
 from appsec_review.review.scope import AcceptedScope
 from appsec_review.review.warrants import PredicateWarrant, WarrantScope, warrant_from_json, warrant_json
@@ -2554,8 +2555,16 @@ def preverify_independent_club_propositions(
         vetted = list(enumerate(propositions))
         set_aside: list[dict[str, Any]] = []
         scoring = None
+        asked_again: dict[str, int] = {}
         if issue_gate is not None and propositions:
             attempt_root = Path(unit.job.attempt_root)
+            ratings, others = ratings_to_keep(
+                verifier_handoffs_doc.get("issue_decisions") or {},
+                scored_with(settings, issue_gate.vetting, Path(repository_root).resolve()))
+            if issue_gate.vetting.rates and others:
+                asked_again = dict(sorted(others.items()))
+                unit.job.events.write("INFERENCE_REVIEW_CLUB_RATINGS_ASKED_AGAIN", ratings=others.total(),
+                                      because=asked_again)
             records = gate_propositions(
                 issue_gate, propositions,
                 places=[proposition_places(blind_raw_core, prop) for prop in propositions],
@@ -2564,9 +2573,7 @@ def preverify_independent_club_propositions(
                     attempt_root=attempt_root, repository_root=Path(repository_root).resolve(),
                     budget=JobBudget(attempt_root / "budget", settings.budgets, _new_timing_mode="active_v2"),
                     infer=infer, schemas=schemas),
-                settings=settings, open_sources=open_sources, slots=model_slots,
-                ratings={str(found): Rating(**said["rating"])
-                         for found, said in (verifier_handoffs_doc.get("issue_decisions") or {}).items()})
+                settings=settings, open_sources=open_sources, slots=model_slots, ratings=ratings)
             decided = list(zip(vetted, records, strict=True))
             vetted = [item for item, record in decided if record.goes_on]
             set_aside = [not_vetted(idx, prop, record) for (idx, prop), record in decided if not record.goes_on]
@@ -3938,6 +3945,7 @@ def preverify_independent_club_propositions(
         "items": [_work_to_preverified_item(run_root, work) for work in verified_work],
         "set_aside": set_aside,
         "gaps": preverify_gaps,
+        **({"ratings_asked_again": asked_again} if asked_again else {}),
         **({"accepted_risk_propositions": accepted_risks} if accepted_risks else {}),
     }
     preverified_path = out_dir / "preverified-propositions.json"
