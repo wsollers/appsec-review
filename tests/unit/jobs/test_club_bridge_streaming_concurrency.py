@@ -1005,6 +1005,8 @@ def test_club_proposition_needs_both_verifiers(tmp_path: Path, answers, state, o
     seen: list[ReviewModelRequest] = []
 
     def infer(req: ReviewModelRequest, *, timeout_seconds: int) -> ModelResult:
+        if req.role == "provider-health":
+            return ModelResult({"status": "OK"})
         seen.append(req)
         shown = json.dumps([req.guidance_text, req.task_input], sort_keys=True, default=str)
         assert NEON not in shown and OPUS not in shown and "PRIVATE-WHY" not in shown
@@ -1124,6 +1126,8 @@ def test_a_verifiers_answer_of_an_earlier_round_is_never_lost(tmp_path: Path, se
     )
 
     def infer(req: ReviewModelRequest, *, timeout_seconds: int) -> ModelResult:
+        if req.role == "provider-health":
+            return ModelResult({"status": "OK"})
         by_kind, last = _labels_by_kind(req), req.task_input["round"] == 1
         assert "PRIVATE-WHY" not in json.dumps([req.guidance_text, req.task_input], default=str)
         if last and req.model == OPUS and second == "fail":

@@ -158,7 +158,7 @@ from appsec_review.review.models import (
     SecurityPredicate,
 )
 from appsec_review.review.pre_vetting import IssueLocation, budget_end
-from appsec_review.review.provider_outage import JobHistory, OutageGate, cell_reply, not_checked
+from appsec_review.review.provider_outage import HealthCheck, OutageGate, cell_reply, models_of, not_checked
 from appsec_review.review.references import load_cwe_reference
 from appsec_review.review.streaming_pipeline import (
     AtomicMaildirSpool,
@@ -5668,7 +5668,7 @@ class ClubManager:
         self._pipeline: CooperatingStagePipeline | None = None
         self._outages = OutageGate(
             outage_ratio, cancelled=lambda: self._pipeline is not None and self._pipeline.aborted,
-            history=JobHistory(self._run_root, JOB_ID, attempt_id))
+            health=HealthCheck(infer, self._run_root, run_id, JOB_ID, attempt_id))
 
         self._registry = load_registry(self._repository_root)
         tax_root = self._repository_root / TAXONOMY_DIRECTORY
@@ -7206,7 +7206,7 @@ class ClubManager:
             try:
                 # Without an answer to the selection the board's order decides, so nothing stays unchecked.
                 outcome = _ask() if task == TASK_SELECT_AREA else self._outages.ask(
-                    cid, _ask, cell_reply, group=area.area_id, providers=(spec.provider,),
+                    cid, _ask, cell_reply, group=area.area_id, models=models_of(spec),
                     fallback_follows=rescue_follows)
             except (IntegrityError, ReviewStopped, KeyboardInterrupt, SystemExit):
                 raise
@@ -10828,12 +10828,12 @@ class ClubManager:
                         self._settle_pending_cross_team_inbox()
                     finally:
                         self._helper_pool = None
-            for area_id, attempts in self._outages.finish(
+            for area_id in self._outages.finish(
                     stalled=bool(self._settings.stage_stall_seconds and self._store.is_expired()
                                  and not self._store.total_limit_reached()),
-                    never_asked=[entry["area_id"] for entry in self._store.list_board() if entry["uncovered"]]).items():
+                    never_asked=[entry["area_id"] for entry in self._store.list_board() if entry["uncovered"]]):
                 self._add_gap(producer_gap(
-                    GapCode.OUTPUT_MISSING, not_checked(self._unit_id, attempts), unit_id=self._unit_id, scope_id=area_id,
+                    GapCode.OUTPUT_MISSING, not_checked(self._unit_id), unit_id=self._unit_id, scope_id=area_id,
                     retryable=True,
                 ))
 

@@ -7,18 +7,23 @@ import errno
 import json
 import os
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from appsec_review.config import inference_settings, load_config
 from appsec_review.config.inference_settings import DEFAULT_REFUSAL_FALLBACK_MODELS, run_inference_setting
+from appsec_review.config.operational import operational_changes
 from appsec_review.inference import copilot_sdk
 from appsec_review.inference.execution import CallContext, Execution
 from appsec_review.inference.recording import MODE_ENVIRONMENT, RECORDINGS, recorded
 from appsec_review.inference.refusal_fallback import resolve_refusal_fallback_models
 from appsec_review.inference.response_remediation import resolve_response_remediation_attempts
+from appsec_review.jobs.job_independent_review_club.job import _review_settings
+from appsec_review.jobs.job_owasp_control_assessment.job import _outage_ratio
 from appsec_review.machine_faults import MachineFault
+from appsec_review.review import provider_outage
 from appsec_review.runtime import Job, JobRunner, Unit, configuration
 from appsec_review.runtime.configuration import AttemptConfigurationError, persist_configuration_revision
 from appsec_review.storage.shared import PublicationThreadPoolExecutor
@@ -27,6 +32,7 @@ from tests.unit.inference.test_copilot_session_continuation import _request, _re
 from tests.unit.inference.test_refusal_fallback import HELIUM, HYDROGEN, OPUS, _Models, _refusal
 from tests.unit.inference.test_refusal_fallback import _request as _plan_request
 
+ROOT = Path(__file__).resolve().parents[3]
 OFF, ON = "[inference]\ncontinue_copilot_sessions = false\n", "[inference]\ncontinue_copilot_sessions = true\n"
 
 
@@ -148,6 +154,37 @@ def test_the_number_of_repairs_is_the_one_adopted_at_the_restart(tmp_path, adopt
 
     assert run.attempt(lambda unit: resolve_response_remediation_attempts(run_root=unit.job.run_root)) == 1
     assert run.attempt(lambda _unit: resolve_response_remediation_attempts(), changed) == attempts
+
+
+def test_the_wait_for_the_provider_is_the_one_adopted_at_the_restart(tmp_path) -> None:
+    run = _Run(tmp_path)
+    changed = run.adopt("[inference]\nprovider_wait_seconds = 1800\n")
+
+    def wait(unit: Any) -> float:
+        return provider_outage.HealthCheck(copilot_sdk.send, unit.job.run_root, unit.job.run_id, "job_fixture", unit.job.attempt_id).wait_seconds()
+
+    assert run.attempt(wait) == provider_outage.WAIT_SECONDS
+    assert run.attempt(wait, changed) == 1800
+    assert [(item["path"], item["after"]) for item in operational_changes(
+        json.loads(run.original.resolved_json), json.loads(changed.resolved_json))] == [
+            (["inference", "provider_wait_seconds"], 1800)]
+
+
+def test_every_paid_job_uses_the_share_adopted_at_the_restart(tmp_path) -> None:
+    original, path = load_config(ROOT / "appsec-review.toml"), tmp_path / "appsec-review.toml"
+    text = original.source_path.read_text(encoding="utf-8")
+    assert text.count("incomplete_gap_ratio = 0.25") == 1
+    path.write_text(text.replace("incomplete_gap_ratio = 0.25", "incomplete_gap_ratio = 0.6"), encoding="utf-8")
+    changed, root = load_config(path), tmp_path / "run"
+    JobRunner(original, oom_guard=False)._bind_configuration(root)
+    persist_configuration_revision(changed, root)
+
+    for config, share in ((original, 0.25), (changed, 0.6)):
+        unit = SimpleNamespace(job=SimpleNamespace(run_root=root, resolved_config_sha256=config.resolved_sha256))
+        assert (_outage_ratio(unit), _review_settings(unit).lanes.incomplete_gap_ratio,
+                config.job("job_inference_security_review").typed_settings.lanes.incomplete_gap_ratio) == (share,) * 3
+    assert [(item["path"][-1], item["after"]) for item in operational_changes(
+        json.loads(original.resolved_json), json.loads(changed.resolved_json))] == [("incomplete_gap_ratio", 0.6)]
 
 
 @pytest.mark.parametrize("use", [

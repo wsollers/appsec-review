@@ -1074,21 +1074,46 @@ def _part_reply(outcome: Mapping[str, Any]) -> Reply:
     return Reply.SPENT if outcome["status"] in {"input_budget", "execution_deadline"} else Reply.ANSWERED
 
 
-def part_answered(part: Mapping[str, Any]) -> bool:
-    """Whether a published part ended by an answer, also an earlier one, a refusal or an unusable one."""
-    return not part.get("no_answer") and part.get("status") not in {
-        "input_budget", "execution_deadline", "not_dispatched", PART_FAILED}
-
-
-def _of_both_asks(asks: Sequence[dict[str, Any]], kept: dict[str, Any]) -> dict[str, Any]:
-    """``kept`` with the cost of both asks, or the first ask's answers if the second brought none."""
+def _of_both_asks(asks: Sequence[dict[str, Any]], kept: dict[str, Any], row_ids: Sequence[str]) -> dict[str, Any]:
+    """``kept`` with the cost of all asks and with the answers that it lacks and another ask got."""
     if len(asks) < 2:
         return kept
-    first = asks[0]
-    kept = first if kept["proposal"] is None and first["proposal"] is not None else kept
-    return {**kept, "attempts": [attempt for ask in asks for attempt in ask["attempts"]],
-            "retrieval_requests": sum(ask["retrieval_requests"] for ask in asks),
-            "looked_up": [item for ask in asks for item in ask.get("looked_up", ())]}
+    rows = {str(row["row_id"]): row for row in (kept["proposal"] or {}).get("results", ())}
+    status = {row_id: kept.get("row_status", {}).get(row_id, kept["status"]) for row_id in row_ids}
+    gaps, silent, used = dict(kept.get("split_gaps") or {}), set(kept.get("no_answer", ())), [kept]
+    for other in reversed(asks):
+        if other is kept or other["proposal"] is None:
+            continue
+        used.append(other)
+        for row in other["proposal"]["results"]:
+            row_id = str(row["row_id"])
+            if row_id in rows and row_id not in silent:
+                continue
+            found = {item.get("obligation_id"): item for item in row.get("obligations", ())}
+            found.update((item.get("obligation_id"), item) for item in rows.get(row_id, {}).get("obligations", ()))
+            rows[row_id] = {**row, **rows.get(row_id, {}), "obligations": list(found.values())}
+            if row_id not in other.get("no_answer", ()):
+                silent.discard(row_id)
+                gaps[row_id] = (other.get("split_gaps") or {}).get(row_id, [])
+                status[row_id] = other.get("row_status", {}).get(row_id, other["status"])
+    receipts = list(dict.fromkeys(item for ask in used for item in (
+        ask.get("receipts") or ([ask["receipt"]] if ask.get("receipt") else ()))))
+    merged = {**{key: ask[key] for ask in reversed(used) for key in ("stage_products", "unread_sources") if key in ask},
+              **kept, "attempts": [attempt for ask in asks for attempt in ask["attempts"]],
+              "retrieval_requests": sum(ask["retrieval_requests"] for ask in asks),
+              "looked_up": [item for ask in asks for item in ask.get("looked_up", ())]}
+    if len(used) == 1:
+        return merged
+    merged.pop("no_answer", None)
+    errors = [f"{attempt['error_class']}: {attempt['error']}" for attempt in asks[-1]["attempts"] if attempt.get("error")]
+    gaps.update((row_id, errors) for row_id in silent if not gaps.get(row_id))
+    return {**merged, "proposal": {"schema": TURN_SCHEMA, "action": "final", "results": list(rows.values())},
+            "row_status": status, "status": _merge_status([{"status": item} for item in status.values()]),
+            "split_gaps": {key: items for key, items in gaps.items() if items},
+            "answered_by": _merge_answered_by(used), "receipts": receipts,
+            "receipt": receipts[0] if len(receipts) == 1 else None,
+            "reuse_basis": [item for ask in used for item in ask.get("reuse_basis", ())],
+            **({"no_answer": sorted(silent)} if silent else {})}
 
 
 def investigate(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any],
@@ -1157,20 +1182,16 @@ def investigate(*, repository_root: Path, run_root: Path, batch: Mapping[str, An
         if outage_gate is None:
             return _asked_part(idx, part_resolver)
         asks: list[dict[str, Any]] = []
-        first_end: list[float] = []
 
         def ask() -> dict[str, Any]:
             asks.append(_asked_part(idx, part_resolver))
-            first_end.append(time.time())
             return asks[-1]
 
         name = "/".join((batch["batch_id"], role, str(profile["model"]), *parts[idx].row_ids[:1], str(idx)))
-        providers = sorted({str(asked["provider"]) for asked in (profile, rescue_profile) if asked is not None})
-        kept = _of_both_asks(asks, outage_gate.ask(name, ask, _part_reply, providers=providers))
-        if not kept.get("no_answer"):
-            return kept
-        return {**kept, "first_miss": {"at": first_end[0], "providers": providers, "question": name,
-                                       "attempts": outage_gate.attempts(name)}}
+        models = tuple((str(asked["provider"]), str(asked["model"]), str(asked["reasoning"]))
+                       for asked in (profile, rescue_profile) if asked is not None)
+        kept = outage_gate.ask(name, ask, _part_reply, models=models)
+        return _of_both_asks(asks, kept, parts[idx].row_ids)
 
     def _asked_part(idx: int, part_resolver: EvidenceResolver) -> dict[str, Any]:
         """One part's outcome; a failure of its own leaves its rows unassessed and its siblings running."""
@@ -1363,7 +1384,7 @@ def investigate(*, repository_root: Path, run_root: Path, batch: Mapping[str, An
                       settings.review_flow is ReviewFlow.STAGED and outcome.get("receipt") else {}),
                    **_calibration(outcome["attempts"]),
                    **({"unread_sources": outcome["unread_sources"]} if outcome.get("unread_sources") else {}),
-                   **{key: outcome[key] for key in ("no_answer", "first_miss") if outcome.get(key)},
+                   **({"no_answer": outcome["no_answer"]} if outcome.get("no_answer") else {}),
                    "dispatch": part.dispatch, "trimmed": part.view.get("trimmed"), "status": outcome["status"]}
                   for part, outcome in zip(parts, outcomes, strict=True)],
         "row_status": row_status, "row_gaps": {key: sorted(set(item)) for key, item in row_gaps.items()},
@@ -3363,10 +3384,8 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
                             + _lost_to_budget(package, role, role_status, answered_ids - unreviewed, reviewed_ids))
             gaps.extend(f"{role}: {_readable(gap, packages)}" for gap in result.get("row_gaps", {}).get(package["row_id"], ()))
         for role, result in (("worker", worker), ("reviewer", reviewer), ("second verifier", checker)):
-            attempts = [part.get("first_miss", {}).get("attempts", 1) for part in result.get("parts", ())
-                        if package["row_id"] in part.get("no_answer", ())]
-            if attempts:
-                gaps.append(f"{role}: {not_checked(_scope_name(package), max(attempts))}")
+            if any(package["row_id"] in part.get("no_answer", ()) for part in result.get("parts", ())):
+                gaps.append(f"{role}: {not_checked(_scope_name(package))}")
         results.append({
             "row_id": package["row_id"], "package_id": package["package_id"],
             "status": status, "execution_completion": row_completion,

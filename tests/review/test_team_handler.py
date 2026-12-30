@@ -33,7 +33,7 @@ from appsec_review.review.adjudication import adjudicate
 from appsec_review.review.budget import JobBudget
 from appsec_review.review.ledger import merge_shards, project
 from appsec_review.review.models import CellStatus, ClaimState, GapClass, Lane, Role
-from appsec_review.review.provider_outage import JobHistory, ProviderOutageError
+from appsec_review.review.provider_outage import ProviderOutageError
 from appsec_review.review.request_store import StoredRequests
 from appsec_review.review.scope import SourceFile
 from appsec_review.review.verifier_models import finding_words
@@ -310,7 +310,7 @@ def prepared(tmp_path: Path, monkeypatch, _prepared_template):
             _populations={},
             _population_lock=threading.Lock(),
             _outage_gates={},
-            unanswered={},
+            unanswered=set(),
         )
 
     def work(lane: str, lead_key: str):
@@ -357,7 +357,7 @@ def test_lane_dispatch_and_shared_reservations_follow_profile(tmp_path, monkeypa
     budget = JobBudget(tmp_path / "budget", settings.budgets, clock=_mono_clock)
     ctx = SimpleNamespace(settings=settings, budget=budget, run_root=tmp_path, attempt_id="attempt_0001",
                           semaphore=team_semaphore_for_run(tmp_path, settings.teams.review_teams),
-                          _red_pool=None, _review_pool=None, _judge_pool=None, _outage_gates={}, unanswered={})
+                          _red_pool=None, _review_pool=None, _judge_pool=None, _outage_gates={}, unanswered=set(), infer=None, run_id="run")
     counts = {Lane.LEAD: 485, Lane.HUNT: 114}
 
     def reserve_team(ctx, work, *, launch, not_launched_reason):
@@ -729,7 +729,7 @@ def test_a_lane_without_any_answer_stops_the_review(prepared) -> None:
     def outage(request, *, timeout_seconds):
         raise ProviderError("provider down", retryable=True)
 
-    with pytest.raises(ProviderOutageError, match="more than the allowed 40%"):
+    with pytest.raises(ProviderOutageError, match="The model provider is down"):
         run_lane(prepared.context(outage, lane="hunt"), Lane.HUNT,
                  package_works(prepared.fixture.run_root, prepared.documents("hunt")),
                  other_lane_count=9, ledger_path=prepared.tmp / "hunt.jsonl", stream="hunt_review.teams",
@@ -738,6 +738,8 @@ def test_a_lane_without_any_answer_stops_the_review(prepared) -> None:
 
 def test_an_allowed_provider_outage_leaves_every_cell_of_the_lane_accounted(prepared) -> None:
     def outage(request, *, timeout_seconds):
+        if request.role == "provider-health":
+            return ModelResult(request.task_input)
         raise ProviderError("provider down", retryable=True)
 
     ctx = prepared.context(outage, lane="hunt",
@@ -757,19 +759,26 @@ def test_an_allowed_provider_outage_leaves_every_cell_of_the_lane_accounted(prep
     assert document["counts"]["cells"] == reds * len(works)
 
 
-def _lane_step(prepared, monkeypatch, name: str, infer):
-    """One lane as a step: two packages, the same files at every try, and paid answers kept for the next one."""
+def _lane_step(prepared, monkeypatch, name: str, infer, *, healthy: bool = True):
+    """One lane as a step: two packages, the same files at every try, and paid answers kept for the next one.
+
+    ``infer`` sees the health question only without ``healthy``."""
     folder = prepared.tmp / name
     monkeypatch.setenv(recording.MODE_ENVIRONMENT, "reuse")
 
+    def answer(request, *, timeout_seconds):
+        if healthy and request.role == "provider-health":
+            return ModelResult(request.task_input)
+        return infer(request, timeout_seconds=timeout_seconds)
+
     def step():
-        ctx = prepared.context(recording.recorded(infer), attempt=name)
+        ctx = prepared.context(recording.recorded(answer), attempt=name)
         works = [prepared.work("lead", key) for key in ("sast_high", "sast_critical")]
         with recording.unit_scope(run_root=ctx.run_root, job_id=JOB, repository_root=ROOT, target_root=None,
                                   attempt_id=name, unit_id="lead_review"):
             document = run_lane(ctx, Lane.LEAD, works, other_lane_count=0, ledger_path=folder / "lead.jsonl",
                                 stream="lead_review.teams", signal_dir=folder / "lanes")
-        (folder / "unanswered.json").write_text(json.dumps(ctx.unanswered), encoding="utf-8")
+        (folder / "unanswered.json").write_text(json.dumps(sorted(ctx.unanswered)), encoding="utf-8")
         return {"done_count": len(document["launched"])}
     return folder, step
 
@@ -850,7 +859,7 @@ def _no_answer():
     return ProviderError("scripted outage", code="upstream_error")
 
 
-def _packages_without_answer(folder: Path) -> dict[str, int]:
+def _packages_without_answer(folder: Path) -> list[str]:
     return json.loads((folder / "unanswered.json").read_text(encoding="utf-8"))
 
 
@@ -858,20 +867,24 @@ def _about(prepared, request, lead: str) -> bool:
     return prepared.fixture.ids[lead] in json.dumps(request.task_input, default=str)
 
 
-def test_a_short_outage_leaves_no_gap(prepared, monkeypatch) -> None:
-    tries = Calls(prepared.tmp / "tries")
+@pytest.mark.parametrize("failed_checks", [0, 2], ids=["back at once", "back within the wait"])
+def test_a_short_outage_leaves_no_gap(prepared, monkeypatch, failed_checks) -> None:
+    tries, checks = Calls(prepared.tmp / "tries"), Calls(prepared.tmp / "checks")
 
     def infer(request, *, timeout_seconds):
+        if request.role == "provider-health" and checks.add("check") <= failed_checks:
+            raise _no_answer()
         if request.role == "independent_verifier" and tries.add(request.cell_id) == 1:
             raise _no_answer()
         return prepared.infer(request, timeout_seconds=timeout_seconds)
 
-    folder, step = _lane_step(prepared, monkeypatch, "short", infer)
+    folder, step = _lane_step(prepared, monkeypatch, "short", infer, healthy=False)
     assert run_step(prepared.tmp / "job", monkeypatch, JOB, step) is not None
     projection, cells = _lane_result(folder)
     assert tries.all() and set(cells.values()) == {CellStatus.SUCCEEDED} and projection.claims
+    assert len(checks.all()) >= failed_checks
     assert not [gap for gap in projection.gaps if gap.gap_class is GapClass.WORKER_GAP]
-    assert _packages_without_answer(folder) == {}
+    assert _packages_without_answer(folder) == []
 
 
 def test_an_outage_above_the_allowed_share_stops_and_the_restart_asks_only_what_is_missing(prepared, monkeypatch) -> None:
@@ -895,20 +908,35 @@ def test_an_outage_above_the_allowed_share_stops_and_the_restart_asks_only_what_
     folder, step = _lane_step(prepared, monkeypatch, "restarted", infer)
     assert run_step(prepared.tmp / "job-restarted", monkeypatch, JOB, step) is not None
     _projection, cells = _lane_result(folder)
-    assert set(cells.values()) == {CellStatus.SUCCEEDED} and _packages_without_answer(folder) == {}
+    assert set(cells.values()) == {CellStatus.SUCCEEDED} and _packages_without_answer(folder) == []
     assert len(answered.all()) > len(kept) and len(answered.all()) == len(set(answered.all())), "paid twice"
 
 
-def test_a_small_lane_without_any_answer_stops_once_and_is_named_gaps_the_next_time(prepared, monkeypatch) -> None:
+def test_a_dead_provider_stops_every_attempt_until_it_is_back(prepared, monkeypatch) -> None:
+    healed = prepared.tmp / "healed"
+
+    def infer(request, *, timeout_seconds):
+        if not healed.exists():
+            raise _no_answer()
+        return prepared.infer(request, timeout_seconds=timeout_seconds)
+
+    for name in ("attempt_0001", "attempt_0002", "attempt_0003"):
+        if name == "attempt_0003":
+            healed.touch()
+        folder, step = _lane_step(prepared, monkeypatch, name, infer, healthy=False)
+        status = run_step(prepared.tmp / f"job-{name}", monkeypatch, JOB, step)
+        assert (status is None) == (name != "attempt_0003")
+    assert set(_lane_result(folder)[1].values()) == {CellStatus.SUCCEEDED} and _packages_without_answer(folder) == []
+
+
+def test_a_small_lane_that_a_working_provider_never_answers_is_named_gaps_at_once(prepared, monkeypatch) -> None:
     def infer(_request, *, timeout_seconds):
         raise _no_answer()
 
-    _folder, step = _lane_step(prepared, monkeypatch, "attempt_0001", infer)
-    assert run_step(prepared.tmp / "job-1", monkeypatch, JOB, step) is None
-    folder, step = _lane_step(prepared, monkeypatch, "attempt_0002", infer)
-    assert run_step(prepared.tmp / "job-2", monkeypatch, JOB, step) is not None
-    assert _packages_without_answer(folder) == {
-        prepared.work("lead", key).package_id: 2 for key in ("sast_high", "sast_critical")}
+    folder, step = _lane_step(prepared, monkeypatch, "attempt_0001", infer)
+    assert run_step(prepared.tmp / "job-1", monkeypatch, JOB, step) is not None
+    assert _packages_without_answer(folder) == sorted(
+        prepared.work("lead", key).package_id for key in ("sast_high", "sast_critical"))
 
 
 @pytest.mark.parametrize("whole", [False, True], ids=["below the share", "one of two packages"])
@@ -924,9 +952,7 @@ def test_a_package_that_never_gets_an_answer_is_a_named_gap(prepared, monkeypatc
     assert run_step(prepared.tmp / "job", monkeypatch, JOB, step) is not None
     _projection, cells = _lane_result(folder)
     assert set(cells.values()) == {CellStatus.SUCCEEDED, CellStatus.FAILED}
-    assert _packages_without_answer(folder) == {hit: 1}
-    history = JobHistory(prepared.context(infer, attempt="partly").run_root, JOB, "partly")
-    assert history.answered({cell.provider for cell in prepared.settings.models.values()}, 0)
+    assert _packages_without_answer(folder) == [hit]
 
 
 def test_refusals_never_count_as_an_outage(prepared, monkeypatch) -> None:
@@ -936,7 +962,7 @@ def test_refusals_never_count_as_an_outage(prepared, monkeypatch) -> None:
     folder, step = _lane_step(prepared, monkeypatch, "refusals", infer)
     assert run_step(prepared.tmp / "job", monkeypatch, JOB, step) is not None
     _projection, cells = _lane_result(folder)
-    assert set(cells.values()) == {CellStatus.FAILED} and _packages_without_answer(folder) == {}
+    assert set(cells.values()) == {CellStatus.FAILED} and _packages_without_answer(folder) == []
 
 
 def test_budgets_end_cells_not_launched_or_timed_out_and_are_never_retried(prepared) -> None:

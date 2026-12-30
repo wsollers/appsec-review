@@ -417,7 +417,7 @@ rejected with a message that names the key. Where a limit takes a time class by 
 | --- | --- |
 | `timeouts` | every [shared timeout](job-tuning.md#shared-timeouts) |
 | `capacity` | every `[capacity]` key of `appsec-review.toml` |
-| `inference` | `refusal_fallback_models`, `continue_copilot_sessions` |
+| `inference` | `refusal_fallback_models`, `continue_copilot_sessions`, `provider_wait_seconds` |
 | `turn_limits` | `min_requests_per_turn`, `max_requests_per_turn`, `max_window_lines`, `response_remediation_attempts` |
 | `build_capture` | `mode` |
 | `jobs.job_source_only_judgment.settings` | `enabled`, `parallel_findings` (a number or `"auto"`), `finding_timeout_seconds`, and the review model keys below for `models.default` |

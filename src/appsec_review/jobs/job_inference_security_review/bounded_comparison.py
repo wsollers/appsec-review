@@ -26,7 +26,7 @@ from appsec_review.review.bounded_club import ClubQuestion
 from appsec_review.review.cells import CellBudgetExceeded
 from appsec_review.review.identity import make_id, sha256_hex
 from appsec_review.review.models import IntegrityError, Role
-from appsec_review.review.provider_outage import OutageGate, Reply
+from appsec_review.review.provider_outage import Model, OutageGate, Reply, Sent
 from appsec_review.runtime import execution_safety as safety
 
 from .teams import CellCallAccounting, PackageWork, ReviewContext, _can_afford_cell_turn
@@ -144,11 +144,11 @@ def comparison_reply(outcome: Mapping[str, Any]) -> Reply:
     return Reply.NO_CALL if outcome["execution"] == "not_dispatched" else Reply.ANSWERED
 
 
-def asked_together(gate: OutageGate, provider: str) -> tuple[
+def asked_together(gate: OutageGate, models: tuple[Model, ...]) -> tuple[
         Callable[[ReviewContext, PackageWork, ClubQuestion, Mapping[str, Mapping[str, Any]]], dict[str, Any]],
         Callable[[], dict[str, dict[str, Any]]]]:
     """``compare`` and ``ask_again`` for ``publish_club``: the questions without an answer are asked again together."""
-    waiting: dict[str, tuple[Callable[[], dict[str, Any]], dict[str, Any]]] = {}
+    waiting: dict[str, tuple[Callable[[], dict[str, Any]], Sent[dict[str, Any]]]] = {}
 
     def published(outcome: Mapping[str, Any]) -> dict[str, Any]:
         return {key: value for key, value in outcome.items() if key != "no_answer"}
@@ -162,14 +162,14 @@ def asked_together(gate: OutageGate, provider: str) -> tuple[
             with ctx.semaphore.acquire(work.lane):
                 return ask()
 
-        outcome = gate.ask_once(question.question_id, ask, comparison_reply, providers=(provider,))
-        if comparison_reply(outcome) is Reply.MISSING:
-            waiting[question.question_id] = (ask_later, outcome)
-        return published(outcome)
+        sent = gate.send(question.question_id, ask, comparison_reply, models=models)
+        if sent.missed_at is not None:
+            waiting[question.question_id] = (ask_later, sent)
+        return published(sent.result)
 
     def ask_again() -> dict[str, dict[str, Any]]:
-        asked = gate.ask_again(waiting, comparison_reply, providers=(provider,))
-        return {question_id: published(outcome) for question_id, outcome in asked.items()}
+        return {question_id: published(gate.ask_again(question_id, ask_later, comparison_reply, sent, models=models))
+                for question_id, (ask_later, sent) in waiting.items()}
     return compare, ask_again
 
 

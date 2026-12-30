@@ -88,40 +88,35 @@ This rule holds for the steps of the paid reviews that ask about packages, cells
 only the provider left open: a timeout, a network or server error, a rate limit or a failed login, after the configured
 retries and fallback models. Refusals, invalid answers, spent budgets and too large requests never count.
 
-1. A question without an answer waits until the step has asked nothing else for two minutes, then it is asked once more.
-   So a short outage leaves no gap.
-2. If more than `lanes.incomplete_gap_ratio` of the step's questions are still open, the job stops, provided that one of
-   these is also true:
-   - At least four packages have open questions.
-   - The provider seems to be down: this step got no answer at all, and neither did any other question that the job sent
-     to that provider since the first miss. This stops the job only once for the same questions, see below.
+1. An open question waits until the step has asked nothing else for two minutes. That wait happens once per step.
+2. The job then asks the same model a tiny health question ("reply with OK"). All workers of the job share it. It is
+   skipped if any other question was answered after the miss. Any reply shows that the provider works, also a refusal or an
+   unusable one. A machine fault during the check is a fault of the whole step, as above.
+3. Without a reply it asks again every 30 seconds, up to `inference.provider_wait_seconds` (default 600, at most 3600).
+   Still no reply means that the provider is down: the job stops and nothing is sealed. Restart the same run when the
+   provider works again. With `--recording reuse` only the open questions are paid for.
+4. When the provider works, each open question is asked once more. If the provider fails again in between, the job
+   checks its health again, and the open questions get one more try.
+5. What is still open then has to do with the question, not the provider. Its package gets the gap
+   `not checked: no answer from the provider`, also when it is the only one of its step. The final report counts and names
+   these packages (`packages_not_checked`). A finished job is reused at a restart, so they aren't asked again.
+6. After 30 misses in a row the step sends nothing new until the provider has answered a health question.
+7. At the end of the step the job stops if at least four packages have open questions and these are more than
+   `lanes.incomplete_gap_ratio` of everything the step had to ask. So many open questions while the provider works point to a
+   fault of ours. Find the cause, for example a timeout that is too short, or raise the ratio at the restart.
 
-   The setting of the inference review holds for all three jobs; without that review in the run it is 0.25. Nothing is
-   sealed. Restart the same run when the provider answers again, and only the open questions are paid for.
-3. Otherwise each package gets the gap `not checked: no answer from the provider`. If earlier attempts of the run got no
-   answer either, it adds `asked in N attempts of this run`. The final report counts and names them
-   (`packages_not_checked`). A finished job is reused at a restart, so they aren't asked again.
-4. After 30 failures in a row the step sends nothing new until it is quiet. It then tries at most 30 questions. If none
-   gets an answer and one of the two conditions of point 2 holds, the job stops without sending the rest.
+The share is the average over the packages of the step. A package is a lead, an area or a claim. The control assessment
+counts the rows without an answer instead, per cell and at the end over all its cells, and a control that was split into
+several requests counts once towards the four. The ratio of the inference review holds for all three jobs; without that
+review in the run it is 0.25.
 
-The share is taken per step, as the average over its packages. A package is a lead, an area or a claim, and in the
-control assessment one request about some controls. That job counts per cell, and at the end over all its cells.
+If a step ends because nothing finished any more (`stage_stall_seconds`), the packages that it never got to count as open in
+point 7. Below the limit they get their gaps, as after a step that ran out of budget. Waiting for the provider doesn't
+count towards `stage_stall_seconds`. It does count towards the total limits of a job (`budgets.timeout_seconds`,
+`club_deadline_seconds`), which are off by default.
 
-The two conditions are there because one question that always times out must not stop the review at every restart.
-One case needs more: a small step gets no answer at all while nothing else in the job is being asked. An outage then
-looks the same as a question that is too slow. The job stops the first time. If the next attempt again gets no answer to
-the same questions, their packages get the gap of point 3 and the review goes on. So restart only when the provider
-answers again: after a second attempt during the same outage these packages stay unchecked.
-
-- Each attempt notes its open questions in `jobs/<job>/default/attempt_<NNNN>/logs/events.jsonl` as
-  `PROVIDER_GAVE_NO_ANSWER`, with the packages by name and the questions as hashes. If the log of an earlier attempt can't
-  be read, or an attempt was killed before it wrote the note, that attempt doesn't count.
-- One open question that no earlier attempt noted is enough to stop the job again. That includes a question that is new
-  because an answer before it changed, so restart with `--recording reuse`.
-- Four or more packages above the share stop the job every time.
-
-If a step ends because nothing finished any more (`stage_stall_seconds`), the share doesn't matter, and the packages that
-it never got to count as open too.
+Health questions appear in the telemetry and the receipts with the role `provider-health`. They never use a recorded answer
+and aren't recorded. With `--recording replay` nothing is asked and the provider counts as working.
 
 Steps whose result everything later depends on have stricter rules of their own: the severity check of leads, the hunt
 plan, the rating of claims and the reachability judgments.
@@ -321,8 +316,8 @@ contract, custody, stopped-worker or publication-integrity checks.
 
 Code that has only the run's folder uses `runtime.configuration.attempt_configuration_revision(run_root)`.
 It gives the revision that the active attempt was admitted with, or nothing if the attempt uses the original
-configuration. This is how `inference.continue_copilot_sessions`, `inference.refusal_fallback_models` and
-`turn_limits.response_remediation_attempts` take effect after a restart:
+configuration. This is how `inference.continue_copilot_sessions`, `inference.refusal_fallback_models`,
+`inference.provider_wait_seconds` and `turn_limits.response_remediation_attempts` take effect after a restart:
 
 - A key that the revision leaves out has its default, whatever the original says.
 - A revision on disk that the attempt was not admitted with is never read.

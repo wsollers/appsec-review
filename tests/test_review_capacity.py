@@ -27,9 +27,10 @@ def settings(profile):
 
 
 def lane_context(tmp_path, configured):
-    return SimpleNamespace(settings=configured, budget=JobBudget(tmp_path / "budget", configured.budgets),
+    return SimpleNamespace(settings=configured, infer=None, run_root=tmp_path, run_id="run", attempt_id="attempt_0001",
+                           budget=JobBudget(tmp_path / "budget", configured.budgets),
                            semaphore=teams.team_semaphore_for_run(tmp_path, configured.teams.review_teams),
-                           _red_pool=None, _review_pool=None, _judge_pool=None)
+                           _red_pool=None, _review_pool=None, _judge_pool=None, unanswered={}, _outage_gates={})
 
 
 def work(lane, index, severity=None):
@@ -174,8 +175,10 @@ def test_resolved_team_capacity_is_reachable_and_shared_by_both_lane_executors(t
                 active -= 1
 
     monkeypatch.setattr(teams, "_run_rounds", hold_rounds)
-    contexts = [SimpleNamespace(settings=configured, budget=JobBudget(tmp_path / "budget", configured.budgets),
-                                 semaphore=ReviewTeamSemaphore.for_run(tmp_path, slots)) for _ in Lane]
+    contexts = [SimpleNamespace(settings=configured, infer=None, run_root=tmp_path, run_id="run",
+                                 attempt_id="attempt_0001", budget=JobBudget(tmp_path / "budget", configured.budgets),
+                                 semaphore=ReviewTeamSemaphore.for_run(tmp_path, slots), unanswered={},
+                                 _outage_gates={}) for _ in Lane]
     with ThreadPoolExecutor(max_workers=2) as executor:
         futures = [executor.submit(teams.run_lane, ctx, lane, [work(lane, index) for index in range(slots + 1)],
                                    other_lane_count=slots + 1, ledger_path=tmp_path / lane.value / "ledger.jsonl",

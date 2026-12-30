@@ -308,6 +308,8 @@ the models that get a request after a Copilot model refuses it, in this order, o
 whether a Copilot conversation stays in one session (`inference.continue_copilot_sessions`, category
 `execution`, default `true`, see
 [Conversations and the prompt cache](model-profiles.md#conversations-and-the-prompt-cache));
+how long a job waits for a model provider that is down (`inference.provider_wait_seconds`, category `execution`,
+default `600`, see [When the model provider gives no answer](recovery-repair.md#when-the-model-provider-gives-no-answer));
 and telemetry-render waits/output ceilings. Each still passes its typed parser and resource
 admission. Resource tuning cannot resize or bypass incompatible active, persistent or
 quarantined leases.

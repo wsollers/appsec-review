@@ -849,9 +849,9 @@ in `O(1)` memory:
 - Invariant violations: SAST producer leakage, evaluator-root access or a premature read of peer
   observations fail the attempt (`IntegrityError` or `ValueError`) rather than publishing degraded
   club outputs.
-- No answer from the provider: the question is asked once more. If more of a step's questions stay open than
-  `lanes.incomplete_gap_ratio` of the inference review allows, and not only in a few areas, the job stops. A few areas without any answer stop it once. Otherwise the area gets the
-  gap `not checked: no answer from the provider` ([recovery runbook](recovery-repair.md#when-the-model-provider-gives-no-answer)).
+- No answer from the provider: if the provider is down, the job waits for it and then stops. Otherwise the question is
+  asked once more. If at least four areas and more than `lanes.incomplete_gap_ratio` of the inference review stay open,
+  the job stops. Below that the area gets the gap `not checked: no answer from the provider` ([recovery runbook](recovery-repair.md#when-the-model-provider-gives-no-answer)).
 - Stops of the issue gate: a missing program store (`ReachabilityMissingError`), a run without a `[vetting]` table
   (`VettingNotConfiguredError`), an outage of the scorer (`LeadCheckOutageError`) and too many unusable ratings
   (`UnusableAnswersError`) end the attempt with the name of what is wrong.

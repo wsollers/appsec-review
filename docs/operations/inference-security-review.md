@@ -1422,8 +1422,9 @@ snapshot, not the review handoff independently. See [remediation](remediation.md
   one lane, exceeds `lanes.incomplete_gap_ratio`.
   This continuation applies only while the runtime permits it: an active first-error controller
   can raise `ReviewStopped` instead. Cancellation/admission refusal is not successful coverage.
-- Questions that the provider leaves open are asked once more. If more than `lanes.incomplete_gap_ratio` of a step's
-  questions stay open, and not only a few packages, the job stops; otherwise each package gets a gap ([recovery runbook](recovery-repair.md#when-the-model-provider-gives-no-answer)).
+- If the provider is down, the job waits for it and then stops. If it works, open questions are asked once more. When at
+  least four packages and more than `lanes.incomplete_gap_ratio` of a step's questions stay open, the job stops; otherwise
+  each package gets a gap ([recovery runbook](recovery-repair.md#when-the-model-provider-gives-no-answer)).
 - A failure of the machine or of our own code is never a gap, even when it hits only one package. It faults the
   whole step. A faulted step is retried once. A second fault fails the job,
   no handoff is published, and no job that needs the results starts. Fix the cause and restart the same run

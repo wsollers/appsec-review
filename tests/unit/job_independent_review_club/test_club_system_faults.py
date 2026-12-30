@@ -1,6 +1,6 @@
 """A fault of the machine or of our own code in one area runs the club's step again; if it lasts, the review stops.
 
-A provider that gives no answer is asked once more. The review stops if too much stays open after that."""
+If the provider gives no answer, the review stops only if it is down or if too much stays open."""
 from __future__ import annotations
 
 from dataclasses import replace
@@ -12,7 +12,7 @@ from types import SimpleNamespace
 import pytest
 
 from appsec_review.config.vetting import SEVERITY_LEVELS, VettingSettings
-from appsec_review.inference import recording
+from appsec_review.inference import ModelResult, recording
 from appsec_review.inference.errors import ProviderError, process_limit_error
 from appsec_review.review import cells, provider_outage
 from appsec_review.review.provider_outage import NOT_CHECKED
@@ -30,7 +30,7 @@ AREAS = 3
 @pytest.fixture
 def club(tmp_path, monkeypatch):
     """Run the club's step on three areas: ``run(attempt, fail)``, where ``fail`` may raise for one area's challenge,
-    or with ``whole_area`` for each of its questions."""
+    or with ``whole_area`` for each of its questions. ``health`` may raise for the health check."""
     monkeypatch.setattr(cells.time, "sleep", lambda _seconds: None)
     monkeypatch.setattr(recording.os, "fsync", lambda _descriptor: None)
     monkeypatch.setenv(recording.MODE_ENVIRONMENT, "reuse")
@@ -40,7 +40,7 @@ def club(tmp_path, monkeypatch):
         for n in range(AREAS)))
     paid = Calls(tmp_path / "paid")
 
-    def run(number: int, fail, *, whole_area: bool = False) -> dict | None:
+    def run(number: int, fail, *, whole_area: bool = False, health=lambda: None) -> dict | None:
         attempt_root, published = run_root / "jobs" / JOB / "default" / f"attempt_{number:04d}", tmp_path / f"{number}.json"
         attempt_root.mkdir(parents=True)
         unit = _unit(SimpleNamespace(run_root=run_root, attempt_root=attempt_root, core=core, scope=scope), monkeypatch,
@@ -48,6 +48,9 @@ def club(tmp_path, monkeypatch):
         unit.job.config.typed_settings = _base_settings(teams=2, max_reanalysis_bounces=0)
 
         def infer(request, *, timeout_seconds):
+            if request.role == "provider-health":
+                health()
+                return ModelResult(request.task_input)
             inner = request.task_input["input"]
             phase = inner.get("phase_name") or request.task_input["task"]
             if (whole_area or phase == "embedded_blue_challenge") and (inner.get("area") or {}).get("area_id") == "area:part1":
@@ -149,8 +152,16 @@ def test_a_lasting_outage_of_one_area_is_its_named_gap(club, whole_area) -> None
     result = club.run(1, fail, whole_area=whole_area)
     assert whole_area or len(club.faults.all()) == 2, "asked once more"
     assert [gap["scope_id"] for gap in result["gaps"] if NOT_CHECKED in gap["reason"]] == ["area:part1"]
-    again = club.run(2, fail, whole_area=whole_area)
-    assert [gap["scope_id"] for gap in again["gaps"] if f"{NOT_CHECKED}, asked in 2 attempts" in gap["reason"]] == ["area:part1"]
+
+
+def test_a_dead_provider_stops_every_attempt_until_it_is_back(club) -> None:
+    def fail() -> None:
+        raise _no_answer()
+
+    assert [club.run(number, fail, health=fail) for number in (1, 2)] == [None, None]
+    result = club.run(3, lambda: None)
+    assert result["gaps"] == [] and result["state"]["accounting"]["areas_closed"] == AREAS
+    assert len(club.paid.all()) == len(set(club.paid.all())), "a paid answer was asked for again"
 
 
 def test_an_outage_above_the_allowed_share_stops_and_the_restart_asks_only_what_is_missing(club, monkeypatch) -> None:

@@ -126,6 +126,8 @@ class ScriptedInfer:
         task = request.task_input.get("task")
         payload = request.task_input.get("input", {})
         self._log(request, "call")
+        if request.role == "provider-health":
+            return ModelResult(dict(request.task_input))
         if request.role in self.scenario.get("fail_roles", ()):
             raise ProviderError("scripted provider outage", retryable=True)
         if request.role in self.scenario.get("unusable_roles", ()):

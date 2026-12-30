@@ -28,7 +28,7 @@ from appsec_review.observability.events import MAX_RECORD_BYTES
 from appsec_review.inference.recording import share_answers_with
 from appsec_review.retrieval.core import RetrievalCore, resolve_context_manifest
 from appsec_review.retrieval.index import IndexSelection
-from appsec_review.review.provider_outage import DEFAULT_GAP_RATIO, JobHistory, OutageGate, require_answers
+from appsec_review.review.provider_outage import DEFAULT_GAP_RATIO, HealthCheck, OutageGate, require_answers
 from appsec_review.runtime import DispatchClass, Job, TargetAccess, Unit, UnitContext, UnitExecutor
 from appsec_review.runtime.capacity import CapacityExecutor, model_slots, share_calls
 from appsec_review.runtime.oom_guard import (
@@ -106,7 +106,6 @@ from appsec_review.owasp_workbench.assessment import (
     DYNAMIC_POOL_MAX_WORKERS,
     MAX_PART_WORKERS,
     gaps_before_review,
-    part_answered,
     prepare_guidance,
     run_batch,
 )
@@ -890,26 +889,21 @@ def _outage_ratio(unit: UnitContext) -> float:
         parse_frozen_inference_review_settings(review["settings"]).lanes.incomplete_gap_ratio)
 
 
-def _outage_gate(unit: UnitContext, failed: threading.Event) -> OutageGate:
-    return OutageGate(_outage_ratio(unit), cancelled=failed.is_set, history=JobHistory(
-        unit.job.run_root, "job_owasp_control_assessment", unit.job.attempt_id))
+def _outage_gate(unit: UnitContext, failed: threading.Event, infer: Infer) -> OutageGate:
+    return OutageGate(_outage_ratio(unit), cancelled=failed.is_set, health=HealthCheck(
+        infer, unit.job.run_root, unit.job.run_id, "job_owasp_control_assessment", unit.job.attempt_id))
 
 
 def _require_answers(unit: UnitContext, batches: Iterable[Mapping[str, Any]], *roles: str) -> None:
-    """Stop the job if the provider left too many parts of these batches without an answer."""
+    """Stop the job if the provider left too many rows of these batches without an answer."""
     parts = [part for batch in batches for role in roles for part in (batch.get(role) or {}).get("parts", ())
              if part.get("dispatch")]
     missing = [part for part in parts if part.get("no_answer")]
-    if not missing:
-        return
-    misses = [part["first_miss"] for part in missing]
-    history = JobHistory(unit.job.run_root, "job_owasp_control_assessment", unit.job.attempt_id)
-    history.record({row_id for part in missing for row_id in part["no_answer"]}, {miss["question"] for miss in misses})
-    require_answers(
-        len(missing), len(parts), _outage_ratio(unit), answered=any(map(part_answered, parts)),
-        answered_elsewhere=lambda: history.answered(
-            {provider for miss in misses for provider in miss["providers"]}, min(miss["at"] for miss in misses)),
-        repeated=lambda: all(miss["attempts"] > 1 for miss in misses))
+    if missing:
+        asked = {row_id for part in parts for row_id in part["row_ids"]}
+        silent = {row_id for part in missing for row_id in part["no_answer"]}
+        # One question about many rows is one question, and so are many about one row.
+        require_answers(min(len(missing), len(silent)), len(silent) / len(asked), _outage_ratio(unit))
 
 
 class _EarlyReviews:
@@ -1794,7 +1788,7 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
                 gate: OutageGate | None = None
                 failed = threading.Event()
                 if remaining_launched > 0 and typed.mode is AssessmentMode.ASSESSMENT:
-                    gate = _outage_gate(unit, failed)
+                    gate = _outage_gate(unit, failed, infer)
                     base_resolver = _resolver(unit)
                     _warm_resolver(base_resolver)
                     shared_part_pool = _part_pool(limit, "owasp-val-part")
@@ -2137,7 +2131,7 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
             gate: OutageGate | None = None
             failed = threading.Event()
             if base_resolver is not None:
-                gate = _outage_gate(unit, failed)
+                gate = _outage_gate(unit, failed, infer)
                 _warm_resolver(base_resolver)
                 review_part_pool = _part_pool(verify_workers, "owasp-rev-part")
             try:
@@ -2272,7 +2266,7 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
             base_resolver_box: list[Any] = []
             part_pool_box: list[CapacityExecutor] = []
             failed = threading.Event()
-            gate = _outage_gate(unit, failed)
+            gate = _outage_gate(unit, failed, infer)
 
             def _ensure_resources() -> tuple[Any, CapacityExecutor]:
                 with res_lock:

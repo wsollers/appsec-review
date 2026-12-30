@@ -719,6 +719,8 @@ def test_spool_requeues_orphans_and_writes_lane_completed_on_failure(
         run_root=tmp_path,
         attempt_root=att_root,
         attempt_id="attempt_0001",
+        run_id="run",
+        infer=None,
         _outage_gates={},
         semaphore=None,
         cross_lane_seeds=None,

@@ -783,13 +783,13 @@ def test_w3_owasp_multiprocess_verification_spool_steals_straggler_batches_and_p
         monkeypatch, run_root, batch_count=6, orchestration={"system": "dagster"}
     )
     monkeypatch.setattr(owasp_job, "_resolver", lambda _u, _r=boundary.resolver: _r)
-    # The scripted model leaves no receipts that would show that the provider answers other questions.
-    monkeypatch.setattr(owasp_job.JobHistory, "answered", lambda *_args: True)
 
     call_lock = threading.Lock()
     reviewer_calls: list[str] = []
 
     def mp_infer(request: Any, **_kwargs: Any) -> ModelResult:
+        if request.role == "provider-health":
+            return ModelResult(request.task_input)
         bid = str(request.cell_id).split(":")[1]
         if request.role == "independent_reviewer":
             with call_lock:

@@ -18,7 +18,7 @@ from appsec_review.jobs.job_inference_security_review.schemas import schema_set
 from appsec_review.review.bounded_club import ClubQuestion
 from appsec_review.review.budget import JobBudget
 from appsec_review.review.models import IntegrityError, Lane, Role
-from appsec_review.review.provider_outage import OutageGate
+from appsec_review.review.provider_outage import HealthCheck, OutageGate, models_of
 from appsec_review.storage.shared import verify_reference
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -76,6 +76,8 @@ def test_questions_without_an_answer_are_asked_again_after_all_others(cell):
     assert cell.ctx.budget.reserve(Lane.HUNT)
 
     def infer(request, *, timeout_seconds):
+        if request.role == "provider-health":
+            return ModelResult(request.task_input)
         question = request.task_input["question"]["question_id"]
         asked.append(question)
         if question == "q2" or asked.count(question) == 1:
@@ -84,14 +86,15 @@ def test_questions_without_an_answer_are_asked_again_after_all_others(cell):
 
     cell.ctx.infer = infer
     cell.ctx.semaphore = SimpleNamespace(acquire=lambda lane: slots.append(lane) or nullcontext())
-    gate = OutageGate(0.25)
-    compare, ask_again = asked_together(gate, cell.profile.provider)
+    gate = OutageGate(0.25, health=HealthCheck(infer, cell.ctx.run_root, cell.ctx.run_id, "job_inference_security_review",
+                                               cell.ctx.attempt_id))
+    compare, ask_again = asked_together(gate, models_of(cell.profile))
     cards = [cell.card, replace(cell.card, question_id="q2")]
     assert [compare(cell.ctx, cell.work, card, cell.evidence)["execution"] for card in cards] == 2 * ["exhausted"]
     second = ask_again()
     assert asked == ["q1", "q2", "q1", "q2"] and slots == 2 * [Lane.HUNT]
     assert {key: item["execution"] for key, item in second.items()} == {"q1": "valid_final", "q2": "exhausted"}
-    assert not any("no_answer" in item for item in second.values()) and set(gate.finish()) == {"q2"}
+    assert not any("no_answer" in item for item in second.values()) and gate.finish() == ["q2"]
 
 
 @pytest.mark.parametrize("disposition", ["property_supported", "mismatch_supported", "no_conclusion", "blocked"])

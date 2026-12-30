@@ -169,7 +169,7 @@ def test_packages_without_an_answer_are_counted_and_named() -> None:
     unanswered = gate_classify.unanswered_packages({
         review: [gap(f"{NOT_CHECKED} (hunt.a)", "pkg-2"), gap(f"{NOT_CHECKED} (verify.a)", "pkg-2"),
                  gap("the model declined", "pkg-3"),
-                 gap(f"{NOT_CHECKED}, asked in 3 attempts of this run (hunt.a)", "s99"), *(gap(f"{NOT_CHECKED} (hunt.a)", f"r{n:02}") for n in range(24))],
+                 gap(f"{NOT_CHECKED} (hunt.a)", "s99"), *(gap(f"{NOT_CHECKED} (hunt.a)", f"r{n:02}") for n in range(24))],
         club: [gap("budget spent", "area:a")],
         # The same control, once for each role without an answer.
         owasp: [gap(f"{role}: {NOT_CHECKED} (component api, control V1)", "row-1") for role in ("worker", "reviewer")]})
@@ -179,8 +179,16 @@ def test_packages_without_an_answer_are_counted_and_named() -> None:
     classified = gate_classify.classify(doc)
     row, = [row for row in classified["limitations"] if row["limitation_id"] == "packages_not_checked"]
     assert classified["status"] == "PUBLISHABLE_WITH_LIMITATIONS" and (row["kind"], row["count"]) == ("gap", 27)
-    assert "inference review: 26 (s99 (asked in 3 attempts), pkg-2, r00" in row["statement"] and "r17 and 6 more)" in row["statement"]
-    assert "OWASP control assessment: 1 (component api, control V1)" in row["statement"]
+    assert "(inference review 26, OWASP control assessment 1)" in row["statement"]
+    assert "inference review: pkg-2, r00" in row["statement"] and "r18 and 6 more; " in row["statement"]
+    assert "OWASP control assessment: component api, control V1." in row["statement"]
+
+
+def test_long_names_never_push_a_count_out_of_the_report() -> None:
+    doc = verified_document()
+    doc["unanswered_packages"] = {job: [f"{number}-{'n' * 300}" for number in range(9)] for job in gate_classify.ASKED_PACKAGES}
+    row, = [row for row in gate_classify.classify(doc)["limitations"] if row["limitation_id"] == "packages_not_checked"]
+    assert "(inference review 9, review club 9, OWASP control assessment 9)" in row["statement"]
 
 
 def test_load_accepted_gate_rejects_corrupt_missing_wrong_job_and_non_object_documents(

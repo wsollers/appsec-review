@@ -42,6 +42,7 @@ usage. Failed replay requests belong to the replaying run, not the immutable sou
 
 from __future__ import annotations
 
+from bisect import insort
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
@@ -698,6 +699,8 @@ def _came_in(scope: _Scope, name: str, outcome: ModelResult | BaseException, pat
     except Exception as error:
         scope.fault("not_marked", error)
         return
+    if not refused and path is not None and (noted := getattr(_answer, "noted", None)) is not None:
+        noted.append((scope, path, name))
     if refused:
         scope.count("rejected")
     elif isinstance(outcome, ModelOutputError):
@@ -1206,4 +1209,39 @@ def recorded(infer: Infer, *, cell: str | None = None, conversation: str | None 
         _came_in(scope, name, result, keep(result=result))
         return result
 
+    wrapper.live = infer  # type: ignore[attr-defined]
     return wrapper
+
+
+def unrecorded(infer: Infer) -> Infer:
+    """The provider call inside: it uses no recording and leaves none."""
+    while (live := getattr(infer, "live", None)) is not None:
+        infer = live
+    return infer
+
+
+@contextmanager
+def answers_to_reuse() -> Iterator[Callable[[], None]]:
+    """Note the answers that this thread gets inside, for a caller that may have to ask the same again.
+
+    After what it yields was called, they can be used once more, as they would be after a restart.
+    """
+    before, noted = getattr(_answer, "noted", None), []
+    _answer.noted = noted
+
+    def reuse() -> None:
+        for scope, path, name in noted:
+            scope.conversations.pop(name, None)
+            found = _RECORDING_NAME.fullmatch(path.name)
+            if found is None or scope.store is None or path.with_suffix(".rejected").exists():
+                continue
+            with scope.store.shards[found[1][:2]].lock:
+                earlier = _open_shard(scope.store, found[1][:2]).earlier
+                assert earlier is not None
+                insort(earlier.setdefault(found[1], []), (int(found[2]), path))
+        noted.clear()
+
+    try:
+        yield reuse
+    finally:
+        _answer.noted = before

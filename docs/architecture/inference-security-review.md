@@ -1049,8 +1049,8 @@ Every ordinary failure becomes a typed, recorded gap, and the job publishes with
 A failure of the machine or of our own code, even in one package, is not one of them: it faults its whole step. The
 step is retried once, and a second
 fault fails the job and the run (`Job.stop_on_fault`), so an empty review is never published as finished.
-If a step has more than `incomplete_gap_ratio` of its questions without an answer from the provider, and that isn't
-only a few packages, the job stops too (`review/provider_outage.py`, [rule](../operations/recovery-repair.md#when-the-model-provider-gives-no-answer)).
+If the provider is down, or leaves at least four packages and more than `incomplete_gap_ratio` of a step's questions
+without an answer, the job stops too (`review/provider_outage.py`, [rule](../operations/recovery-repair.md#when-the-model-provider-gives-no-answer)).
 
 Neither is a fault of the machine the review runs on: too many open files, a disk error or a full disk, no memory, no
 thread, a lookup process that was lost (`machine_faults.shows_machine_fault`). It says nothing about the target, so it
@@ -2993,6 +2993,7 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 | `settings.hunting.max_text_chars` | `2400` | coverage | 64..16000; cross-field checks apply |
 | `settings.lanes.hunt_max_claims_per_package` | `5` | coverage | 1..100; cross-field checks apply |
 | `settings.lanes.hunt_max_units` | `"all"` | coverage | `"all"` or 0..100000; cross-field checks apply |
+| `settings.lanes.incomplete_gap_ratio` | `0.25` | coverage | 0..1; cross-field checks apply |
 | `settings.lanes.lead_max_claims_per_package` | `3` | coverage | 1..100; cross-field checks apply |
 | `settings.models.default.max_input_tokens` | `128000` | coverage | 1..2000000; cross-field checks apply |
 | `settings.models.default.max_output_tokens` | `32000` | coverage | 1..1000000; cross-field checks apply |
@@ -3090,7 +3091,6 @@ Execution changes affect only new attempts. Coverage changes preserve accepted r
 | `settings.lanes.exploration_enabled` | Changes dispatch, required evidence, retry policy not explicitly declared, or selected feature behavior; not an execution capacity. |
 | `settings.lanes.exploration_reserve` | Changes scoring, lane allocation/termination, stable package identity or required reasoning semantics; not a simple exploration ceiling. |
 | `settings.lanes.lead_budget_share` | Changes scoring, lane allocation/termination, stable package identity or required reasoning semantics; not a simple exploration ceiling. |
-| `settings.lanes.incomplete_gap_ratio` | Changes scoring, lane allocation/termination, stable package identity or required reasoning semantics; not a simple exploration ceiling. |
 | `settings.ranking.lps` | Changes scoring, lane allocation/termination, stable package identity or required reasoning semantics; not a simple exploration ceiling. |
 | `settings.ranking.sii` | Changes scoring, lane allocation/termination, stable package identity or required reasoning semantics; not a simple exploration ceiling. |
 | `settings.ranking.hotspot` | Changes scoring, lane allocation/termination, stable package identity or required reasoning semantics; not a simple exploration ceiling. |

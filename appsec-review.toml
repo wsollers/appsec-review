@@ -352,6 +352,7 @@ allow_files_not_built = false
 # for example to compare models. Other providers and other errors are not affected.
 # continue_copilot_sessions = false sends every turn of a Copilot conversation in full in a new session,
 # which the provider's prompt cache does not recognize. The default is true.
+# provider_wait_seconds: how long a job waits for a model provider that is down before it stops. The default is 600.
 [inference]
 refusal_fallback_models = ["gemini-4-neon", "gemini-helium", "gemini-4-hydrogen", "claude-opus-5.5"]
 

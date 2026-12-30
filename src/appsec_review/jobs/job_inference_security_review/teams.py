@@ -59,7 +59,7 @@ from appsec_review.guidance.routing import unit_sources
 from appsec_review.guidance.routing import rank_personas
 from appsec_review.jobs.job_security_tagging.taxonomy import FACET_NAMESPACES
 from appsec_review.inference import ModelRequest, ModelResult, ReviewModelRequest
-from appsec_review.inference.errors import ExecutionContractError, is_system_fault, shows_machine_fault
+from appsec_review.inference.errors import ExecutionContractError, is_system_fault
 from appsec_review.inference.execution import CallContext
 from appsec_review.inference.refusal_fallback import resolve_refusal_fallback_models
 from appsec_review.inference.recording import MODE_ENVIRONMENT
@@ -226,7 +226,7 @@ from appsec_review.review.package_view import (
     build_view,
 )
 from appsec_review.review import red_discovery
-from appsec_review.review.provider_outage import JobHistory, OutageGate, cell_reply
+from appsec_review.review.provider_outage import HealthCheck, OutageGate, cell_reply, models_of
 from appsec_review.review.red_discovery import RED_ROLES, Citation, RedInvocation
 import heapq
 from appsec_review.review.packages import (
@@ -860,9 +860,8 @@ class ReviewContext:
         default=None, repr=False, compare=False
     )
     _outage_gates: dict[Lane, OutageGate] = field(default_factory=dict, repr=False, compare=False)
-    # The packages with a cell that got no answer from the provider, also when it was asked once more, and in how many
-    # attempts of the run.
-    unanswered: dict[str, int] = field(default_factory=dict, repr=False, compare=False)
+    # The packages with a cell that got no answer from the provider, also when it was asked once more.
+    unanswered: set[str] = field(default_factory=set, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         if self._had_prior_receipts is None:
@@ -2131,14 +2130,13 @@ def _store_requests(ctx: ReviewContext, cell: _Cell) -> None:
 @contextmanager
 def outage_gate(ctx: ReviewContext, lane: Lane) -> Iterator[None]:
     """Ask the unanswered cells of ``lane`` once more, and fail the step if too many stay without an answer."""
-    gate = OutageGate(ctx.settings.lanes.incomplete_gap_ratio, cancelled=lambda: _is_aborted(ctx),
-                      history=JobHistory(ctx.run_root, "job_inference_security_review", ctx.attempt_id))
+    gate = OutageGate(ctx.settings.lanes.incomplete_gap_ratio, cancelled=lambda: _is_aborted(ctx), health=HealthCheck(
+        ctx.infer, ctx.run_root, ctx.run_id, "job_inference_security_review", ctx.attempt_id))
     ctx._outage_gates[lane] = gate
     try:
         yield
         exhausted = getattr(ctx.budget, "usage_exhausted", lambda: None)()
-        for package, attempts in gate.finish(stalled=exhausted == "stage_stall_seconds").items():
-            ctx.unanswered[package] = max(attempts, ctx.unanswered.get(package, 1))
+        ctx.unanswered.update(gate.finish(stalled=exhausted == "stage_stall_seconds"))
     finally:
         del ctx._outage_gates[lane]
 
@@ -2259,8 +2257,9 @@ def _run_cell_inner(ctx: ReviewContext, cell: _Cell, validate: Callable[[Mapping
 
     gate = getattr(ctx, "_outage_gates", {}).get(cell.spec.lane)
     try:
-        outcome = ask() if gate is None else gate.ask(cell.cell_id, ask, cell_reply, group=cell.spec.package_id,
-                                                      providers=(cell.spec.provider,))
+        outcome = ask() if gate is None else gate.ask(
+            cell.cell_id, ask, cell_reply, group=cell.spec.package_id,
+            models=models_of(cell.spec, eff_fallback_model and replace(cell.spec, model=eff_fallback_model)))
     except CellNotLaunched:
         replay = os.environ.get(MODE_ENVIRONMENT) == "replay"
         exhausted = (
