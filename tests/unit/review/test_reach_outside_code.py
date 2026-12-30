@@ -362,6 +362,36 @@ def test_a_no_because_of_who_supplies_the_input_sets_no_issue_aside(tmp_path, gr
     assert (summary["noes_not_about_the_path"], summary["citations_not_found"]) == (1, 0)
 
 
+COMMENTED = {"scripts/units.py": """\
+# helper
+\"\"\"Reads units.
+
+Only fixed ones.
+\"\"\"
+def read(): return input()  # all
+\'\'\'x\'\'\'; run()
+else:
+)
+
+text = \"\"\"
+# in a text
+\"\"\"
+""", "src/run.js": "/* one\n * two */\n#own = 1;\n// three\n/* four */ go();\n<!-- five -->\n});\n", "scripts/run.sql": "-- one\nselect 1;\n"}
+
+
+@pytest.mark.parametrize(("path", "line", "counts"), [
+    *(("scripts/units.py", line, line in (6, 7, 11, 12)) for line in (1, 2, 4, 6, 7, 8, 11, 12)),
+    *(("src/run.js", line, line in (3, 5)) for line in (1, 2, 3, 4, 5, 6)), ("scripts/run.sql", 1, False), ("scripts/run.sql", 2, True)])
+def test_a_comment_is_no_ground_for_a_no(tmp_path, path, line, counts):
+    model = Model(lambda *_: "no", line=line)
+    decisions, summary = decide(tmp_path, model, {**SCRIPT_READ, "path": path, "line": 2}, folder=source_folder(tmp_path, {**FILES, **COMMENTED}))
+    assert states(decisions) == {"script": ASIDE if counts else KEPT}
+    if not counts:
+        record, = rows(tmp_path / "outside.judgments.jsonl")
+        look = record["looks"][-1]
+        assert (look["answer"], look["given"], look["refused"]) == ("cannot_tell", "no", "citation_not_found")
+
+
 def test_the_request_names_what_a_no_can_rest_on(tmp_path):
     model = always("no")
     decisions, _ = decide(tmp_path, model, SCRIPT_READ)

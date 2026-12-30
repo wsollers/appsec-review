@@ -21,16 +21,18 @@ from contextlib import ExitStack
 import json
 import logging
 from pathlib import Path, PurePosixPath
+import re
 import time
 from typing import Any, NamedTuple
 
 from appsec_review.reachability.query import NOT_HERE, OUTSIDE_FUNCTIONS
 from appsec_review.review.budget import JobBudget
+from appsec_review.review.lead_first_check_sources import SourceBlock
 from appsec_review.review.lead_triage import TriageGuidance, estimated_tokens, load_triage_guidance
 from appsec_review.review.line_owners import C_FAMILY
 from appsec_review.review.reach_judgment_settings import ReachJudgmentSettings
 from appsec_review.review.reach_judgment_text import Evidence
-from appsec_review.review.reach_judgments import (CANNOT_TELL, GUIDANCE_ROLE, JUDGMENT, NO, OFF_THE_PATH, YES, FunctionSources,
+from appsec_review.review.reach_judgments import (CANNOT_TELL, GUIDANCE_ROLE, JUDGMENT, NO, OFF_THE_PATH, UNCITED, YES, FunctionSources,
                                                   Subject, _Answers, _Judge, _no_call, _publish, _Question, _Step, judge_for,
                                                   states_of)
 from appsec_review.review.reach_outside_evidence import KINDS, NO_LOCATION, Outside, Reference
@@ -60,12 +62,54 @@ class _OutsideJudge(_Judge):
 
     def read(self, proposal: Any, entries: Sequence[Any], problems: dict[str, str]
              ) -> tuple[list[dict[str, Any] | None] | None, list[str]]:
-        """A no counts only on a ground in the shown code. Who supplies the input, or how likely that is, is none."""
+        """A no counts only on a ground in the shown code, not in a comment. Who supplies the input, or how likely that is, is none."""
         answers, errors = super().read(proposal, entries, problems)
-        for answer in filter(None, answers or ()):
-            if answer["answer"] == NO and answer["through"] not in PATH_GROUNDS:
+        for entry, answer in zip(entries, answers or ()):
+            if answer is None or answer["answer"] != NO:
+                continue
+            if answer["through"] not in PATH_GROUNDS:
                 answer.update(answer=CANNOT_TELL, given=NO, refused=OFF_THE_PATH)
+            elif not any(place["line"] in _lines_of_code(block) for place in answer["evidence"] for block in entry.look.blocks
+                         if block.path == place["path"]):
+                answer.update(answer=CANNOT_TELL, given=NO, refused=UNCITED)
         return answers, errors
+
+
+# Where a line that begins with ``#`` or ``--`` is a comment. The others are comments in nearly every language that has them.
+_NO_HASH = C_FAMILY | {".cs", ".css", ".scss", ".less", ".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx", ".rs"}
+_DASHES = frozenset((".sql", ".lua", ".hs", ".ada", ".adb", ".ads", ".vhd", ".vhdl"))
+_COMMENT = re.compile(r"//|;|\*(?:\s|/|$)|(?:rem|dnl)\b|::", re.IGNORECASE)
+_TEXTS = {"/*": "*/", "<!--": "-->", '"""': '"""', "'''": "'''"}
+_ONLY_ENDS = re.compile(r"[\W_]*(?:(?:else|end|endif|fi|done|esac|begin|then|do|pass|try|finally)[\W_]*)*", re.IGNORECASE)
+
+
+def _lines_of_code(block: SourceBlock) -> set[int]:
+    """The numbers of the block's lines that do something: no comments, and not only brackets or the end of a statement."""
+    kind = PurePosixPath(block.path).suffix.casefold()
+    found: set[int] = set()
+    ends, is_comment = "", False                        # of a comment or a text over several lines
+    for number, line in enumerate(block.lines, start=block.first_line):
+        text = line.partition("|")[2].strip()
+        if ends:
+            before, closed, after = text.partition(ends)
+            if not is_comment or closed and _ONLY_ENDS.fullmatch(after) is None:
+                found.add(number)
+            ends = "" if closed else ends
+            continue
+        begins = next((mark for mark in _TEXTS if text.startswith(mark)), "")
+        if begins:
+            _, closed, after = text[len(begins):].partition(_TEXTS[begins])
+            if closed and _ONLY_ENDS.fullmatch(after) is None:
+                found.add(number)
+            ends, is_comment = "" if closed else _TEXTS[begins], True
+            continue
+        if not (_ONLY_ENDS.fullmatch(text) or _COMMENT.match(text) or text.startswith("#") and kind not in _NO_HASH
+                or text.startswith("--") and kind in _DASHES):
+            found.add(number)
+        opened = [mark for mark in _TEXTS if text.count(mark) % 2 and (mark not in ("/*", "<!--") or _TEXTS[mark] not in text.rpartition(mark)[2])]
+        if opened and (kind in (".py", ".toml") or opened[0] in ("/*", "<!--")):
+            ends, is_comment = _TEXTS[opened[0]], opened[0] in ("/*", "<!--")
+    return found
 
 
 class _Case(NamedTuple):
