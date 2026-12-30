@@ -5,7 +5,7 @@ from functools import partial
 
 import pytest
 
-from appsec_review.owasp_workbench import batching, call_context, relied_on, side_context
+from appsec_review.owasp_workbench import assessment, batching, call_context, relied_on, side_context
 from appsec_review.owasp_workbench.assessment import accept_obligations
 from appsec_review.owasp_workbench.call_context import exact_link
 from appsec_review.reachability import Edge, Function, Root
@@ -234,6 +234,33 @@ def test_a_defect_that_also_cites_a_possible_caller_of_a_class_stands(world, sto
 def test_a_possible_caller_of_a_class_is_no_evidence_for_a_pass(world, stores, outcome):  # noqa: F811
     result = _answer(world, stores, "The own code decides it.", *WAY, outcome=outcome, cite="Server::forward")
     assert result["outcome"] == "cannot_verify" and result["gaps"]
+
+
+@pytest.mark.parametrize("outcome, taken", [("not_satisfied", "not_satisfied"), ("satisfied", "cannot_verify"),
+                                            ("not_applicable", "cannot_verify")])
+def test_a_citation_that_no_call_ties_to_the_asked_function_takes_no_defect_away(world, stores, outcome, taken):  # noqa: F811
+    result = _answer(world, stores, "The copy has no bound.", *WAY[:1], outcome=outcome, cite="Server::serve")
+    assert result["outcome"] == taken
+    said = [text for text in result["limitations"] if "no call between it and the asked function is known" in text]
+    assert len(said) == (outcome == taken) and bool(result["gaps"]) is not (outcome == taken)
+    assert all("src/serve.cpp lines 1-5" in text for text in said)
+    alone = _answer(world, stores, "The copy has no bound.", *WAY[:1], outcome=outcome, cite="Server::serve", own=False)
+    assert alone["outcome"] == "cannot_verify" and not alone["contradictory"]
+
+
+def test_a_defect_that_cites_code_with_a_call_of_that_name_needs_the_link(world, stores):  # noqa: F811
+    """The finding can rest on that caller, and nothing says that it calls the asked function and not another one."""
+    result = _answer(world, stores, "The copy has no bound.", *WAY[:1], outcome="not_satisfied", cite="Server::forward")
+    assert result["outcome"] == "cannot_verify" and "semantic prerequisite adapter" in " ".join(result["gaps"])
+
+
+@pytest.mark.parametrize("text, call", [
+    ("class Loader {\n  void parse(const char *text) const;\n};", False), ("  virtual bool parse(int a, int b) = 0;", False),
+    ("  void parse(int a);\n  void run() { parse(2); }", True), ("  return parse(text);", True), ("  loader.parse(text);", True),
+    ("  auto x = parse(text);", True), ("  else parse(text);", True), ("bool parse(const char *text) { return true; }", True),
+    ("  // parse(text)\n  int size;", False)])
+def test_a_declaration_of_the_asked_function_is_no_call_of_it(text, call):
+    assert assessment._may_call({"excerpt": text}, {"source_subject": {"name": "Loader::parse"}}) is call
 
 
 def test_a_defect_needs_a_citation_of_the_asked_function_itself(world, stores):  # noqa: F811

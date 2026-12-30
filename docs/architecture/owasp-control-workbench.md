@@ -628,6 +628,11 @@ place once, within the same bounds.
 - **Citing a possible caller or called function.** `satisfied` and `not_applicable` can't cite one that is reached by an indirect
   call as a prerequisite, also when the source has what looks like a plain call. This also holds for an indirect call that only
   the code graph has. For `not_satisfied` it becomes a limitation, but the answer still has to cite the asked function itself.
+- **A defect that also cites unrelated code.** If `not_satisfied` cites the asked function, and the only thing wrong with another
+  citation is that no call between it and the asked function is known, the answer stands with a limitation that names that place.
+  Otherwise one comparison with a sibling function would lose the defect. If the cited text has a call with the short name of the
+  asked function, the answer stays `cannot_verify`, because that call may mean another function; a declaration is no call. The
+  second model and the failure check still judge the answer. `satisfied` and `not_applicable` have no such exception.
 - **Behind library code.** Often the direct caller is code whose source can't be shown, such as the library function that runs a
   stored lambda. The reader then goes up to the nearest functions with readable source, for example the dispatcher that picks
   a handler from a table. Such a caller has `toward` with the functions between and is always `possible`. It goes up at most 8 calls, stops where a
@@ -660,6 +665,9 @@ its established callers (`known_callers`, `owasp_workbench/known_callers.py`), w
 the question if these are all. They are all (`complete`) only if
 
 - each known call is made by name, and the lines around each can be shown,
+- every build has a program store that can be used,
+- no store says that it lacks calls of its program as a whole: it isn't declared complete, the producer cut calls, or there is
+  code that belongs to no known function,
 - no program store has a gap about the function, such as a file with compile errors, a call without a known target that may
   mean it, a library that can call it, an address that is taken while calls through unknown pointers exist, or a start from
   outside the program,
@@ -678,14 +686,16 @@ are searched.
 | there is no text; the store says that another file is missing, or that a module is imported; or the function is called without its name (constructor, destructor, operator, conversion, `begin`, `end`, `get` and the functions of a coroutine) | the same, because nobody can tell |
 | no such file of any build with the function has the name | the list can be complete, and the answer has a limitation with the number of files |
 
-This search doesn't see a macro in such a file that calls the function by way of a macro in another file. What else a store
-lacks for its program as a whole, such as the insides of prebuilt libraries, isn't counted but stays a limitation of the answer.
+This search doesn't see a macro in such a file that calls the function by way of a macro in another file. What a
+prebuilt library calls inside isn't counted but stays a limitation of the answer.
 So `complete` means "nothing known speaks against it", not a proof.
 
 If the rationale of `satisfied` or `not_applicable` names a known caller, or speaks of callers and cites one, it must name or
 cite every one, and `complete` must hold; the same goes for the callers of a caller. If it speaks of callers without naming one, there may be
 only one known and `complete` must hold. Otherwise the answer becomes `cannot_verify` with a gap that says how many callers are
-missing or why there can be others. "Returns it to the caller" and "the caller's buffer" don't count as such words. A plain word
+missing or why there can be others. "Every call passes a constant" and "all entry points check it" are such words
+too. "Returns it to the caller" and "the caller's buffer" aren't, unless the answer cites a caller or the words are about a check
+that the caller makes or that is left to it ("the caller's permission check covers this", "caller-validated"). A plain word
 such as `check` names one of several callers only with its class, quoted or with a bracket. `not_satisfied` can rest on a single
 caller with an established call.
 
