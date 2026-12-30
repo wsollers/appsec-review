@@ -5,13 +5,14 @@ from types import SimpleNamespace
 
 import pytest
 
+from appsec_review.jobs.artifacts import ISSUE_GATE
 from appsec_review.jobs.job_inference_security_review import audit, job
 from appsec_review.review.decision_audit.publication import AuditUnavailable, PublishedAudit
 from appsec_review.review.identity import sha256_hex
-from appsec_review.review.issue_stream import IssueGateWriter
+from appsec_review.review.issue_stream import RECORDS_FILE, IssueGateWriter, Rating, read_records
 from appsec_review.review.lead_families import Lead, LeadCollection
 from appsec_review.review.lead_triage import assessments_from_document
-from appsec_review.review.models import IntegrityError
+from appsec_review.review.models import IntegrityError, Lane
 from appsec_review.storage import canonical_json
 from tests.issue_stream_support import claim_id, gate_record
 
@@ -205,6 +206,20 @@ def test_integrity_or_unexpected_failures_do_not_become_successful_descriptors(t
     assert (f.root / f.handoff_ref["path"]).read_bytes() == f.handoff_bytes
     assert not (f.root / AUDIT_DIR / "publication.json").exists()
     assert not any(event == "INFERENCE_REVIEW_PUBLISHED" for event, _ in f.unit.job.events.rows)
+
+
+def test_a_club_statement_beside_a_lane_claim_of_the_same_id_is_published(tmp_path, monkeypatch):
+    f = publication_fixture(tmp_path, monkeypatch, enabled=False)
+    held = gate_record("filtered", rating=Rating("low", "low"))
+    IssueGateWriter(f.unit.job.attempt_root, "lead").start(held.package_id)
+    IssueGateWriter(f.unit.job.attempt_root, "lead").add(held)
+    f.projection.claims = {held.issue_id: SimpleNamespace(
+        claim=SimpleNamespace(statement="the lane's words in the ledger", lane=Lane.LEAD), origin_lanes=(Lane.LEAD,))}
+    IssueGateWriter(f.unit.job.attempt_root, "club").add(gate_record("filtered", lane="club"))
+    f.handler(f.unit)
+    published = {record.lane: record for record in read_records(f.unit.job.output_dir(ISSUE_GATE) / RECORDS_FILE)}
+    assert {lane: record.outcome for lane, record in published.items()} == {"lead": "below_severity", "club": "passed"}
+    assert published["lead"].issue_id == held.issue_id != published["club"].issue_id
 
 
 def test_original_ledger_failure_prevents_even_starting_audit(tmp_path, monkeypatch):
