@@ -16,6 +16,12 @@ from .test_subject_acceptance import SQL, package_for, proposal_for
     "size + 1 uses unchecked 32-bit unsigned addition.",
     "The body of Session::LastOptions is not shown and is relied on to return only what was sent to this user.",
     "Rejection of negative amounts depends on the configured minimum being positive.",
+    "Boundedness relies on callers supplying the true capacity.",
+    "Assumes that callers bound the size.",
+    "The write is in range; this holds only if the caller has checked the length.",
+    "The copy fits provided that the index is below capacity.",
+    "The count is assumed to be within the array.",
+    "Authorization depends on the dispatcher.",
 ])
 def test_a_pass_that_names_an_unmet_condition_stays_open(accepted, limitation):
     boundary = accepted({"app.py": SQL})
@@ -38,9 +44,45 @@ def test_a_pass_that_names_an_unmet_condition_stays_open(accepted, limitation):
     "The other loop has no bounds check, which is unrelated to this copy.",
     "Only the static source was assessed; runtime configuration is not known.",
     "An allocation failure is not handled.",
+    "No explicit overflow check is needed because both operands are 8-bit.",
+    "The index is never out of range: it is clamped.",
+    "The length does not exceed the limit of the buffer.",
+    "The conclusion does not rely on callers checking the size.",
+    "The result does not depend on callers.",
+    "The assessment relies solely on checks inside Execute.",
+    "Assumes that the name is a non-null, NUL-terminated string.",
+    "No size is assumed.",
+    "Callers are not shown, but the conclusion depends only on the constant size in line 4.",
+    "The loop continues only while the index is in range.",
 ])
 def test_an_ordinary_limitation_leaves_the_pass(limitation):
     assert unmet_condition.gap([limitation]) is None
+
+
+@pytest.mark.parametrize(("limitation", "stands"), [
+    ("Assumes that the size is bounded; it is checked in line 3.", True),
+    ("Assumes that the size is bounded; it is checked in lines 3-30.", False),
+    ("Assumes that the size is bounded; it is not checked in line 3.", False),
+    ("Assumes that the size is bounded; Copy checks it.", True),
+    ("Assumes that the size is bounded; it is clamped in Copy().", True),
+    ("Assumes that the size is bounded; Resize checks it.", False),
+    ("Lacks a MAX_SLOTS check; Copy clamps externally.", False),
+])
+def test_a_condition_that_the_cited_code_enforces_is_met(limitation, stands):
+    assert (unmet_condition.gap([limitation], lines=[(2, 9)], names=["Store::Copy"]) is None) is stands
+
+
+@pytest.mark.parametrize("outcome", ["satisfied", "not_applicable"])
+def test_a_condition_in_the_cited_code_of_an_answer_is_met(accepted, outcome):
+    boundary = accepted({"app.py": SQL})
+    item = boundary.resolver.materialize(boundary.files[0].identity, component_id="api")
+    package = package_for(item)
+    line = item["reference"]["locator"]["lines"][0]
+    for where, expected in ((f"line {line}", outcome), ("line 9000", "cannot_verify")):
+        result, *_ = accept_obligations(package, proposal_for(
+            package, item["reference"], outcome, supporting=[item["reference"]], contradictory=[], limitations=[
+                f"Assumes that callers bound the size, which is checked in {where}."]), boundary.resolver)
+        assert result["outcome"] == expected
 
 
 def test_both_flows_tell_the_model_where_an_unshown_condition_goes(settings):
