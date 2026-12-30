@@ -100,13 +100,18 @@ class AcceptedFunctionSources(AcceptedLookSources):
 
     def function_range(self, path: str, line: int) -> tuple[int, int] | None:
         """First and last line of the function around the line, however long it is."""
+        found = self.function_span(path, line)
+        return found[1:] if found is not None else None
+
+    def function_span(self, path: str, line: int) -> tuple[str, int, int] | None:
+        """The same with the function's name, which is empty if the text shows none."""
         file = self._code_file(path.replace("\\", "/"), "")
         if file is None or not 1 <= line <= len(file.lines):
             return None
         found = spans.resolve(file.lines, line, file.path, file.sha256, max_lines=len(file.lines)).extent
         if found is None or found.truncated or not found.first <= line <= found.last:
             return None
-        return found.first, found.last
+        return found.name or "", found.first, found.last
 
     def naming(self, word: str) -> tuple[tuple[str, ...], bool]:
         """The files with the word, maybe as part of a longer one or in another case, and whether these are all."""

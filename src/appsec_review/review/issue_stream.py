@@ -281,6 +281,10 @@ class IssueRecord:
 
     ``issue_id`` is the claim id. A tool's lead that was set aside before it got a package never becomes a claim:
     it has its own id and no ``package_id``. ``leads`` names the tool leads that a claim is about.
+
+    ``locations`` are the finder's. ``places`` are those at which reachability was judged: who named each one (``from``), its
+    function, state, reasons and judgments. ``places_note`` says why the lines of the rating aren't among them. Both are
+    empty in older records and when no place was judged.
     """
 
     issue_id: str
@@ -296,6 +300,8 @@ class IssueRecord:
     tools: tuple[str, ...] = ()
     leads: tuple[str, ...] = ()
     proposals: tuple[Mapping[str, Any], ...] = ()
+    places: tuple[Mapping[str, Any], ...] = ()
+    places_note: str = ""
 
     @property
     def label(self) -> str:
@@ -329,7 +335,9 @@ class IssueRecord:
             "reachability": self.reachability.view() if self.reachability else None,
             "outcome": self.outcome.value, "marks": list(self.marks),
             "tools": list(self.tools), "leads": list(self.leads),
-            "proposals": [dict(item) for item in self.proposals]}
+            "proposals": [dict(item) for item in self.proposals],
+            **({"places": [dict(item) for item in self.places]} if self.places else {}),
+            **({"places_note": self.places_note} if self.places_note else {})}
 
     @classmethod
     def from_view(cls, row: Mapping[str, Any]) -> IssueRecord:
@@ -341,7 +349,8 @@ class IssueRecord:
             rating=Rating(**row["rating"]),
             reachability=None if row["reachability"] is None else Reachability.from_view(row["reachability"]),
             outcome=Outcome(row["outcome"]), marks=tuple(row["marks"]), tools=tuple(row["tools"]),
-            leads=tuple(row["leads"]), proposals=tuple(row["proposals"]))
+            leads=tuple(row["leads"]), proposals=tuple(row["proposals"]), places=tuple(row.get("places", ())),
+            places_note=row.get("places_note", ""))
 
 
 # ------------------------------------------------------------------------------------------------
@@ -355,7 +364,8 @@ def lacks_score(rating: Rating, vetting: VettingSettings) -> bool:
 
 def decide(*, issue_id: str, lane: str, package_id: str, weaknesses: Iterable[str], statement: str,
            locations: Iterable[Mapping[str, Any]], rating: Rating, reachability: Reachability | None = None,
-           tools: Iterable[str] = (), leads: Iterable[str] = (), vetting: VettingSettings) -> IssueRecord:
+           tools: Iterable[str] = (), leads: Iterable[str] = (), vetting: VettingSettings,
+           places: Iterable[Mapping[str, Any]] = (), places_note: str = "") -> IssueRecord:
     """Whether an issue goes on. This is the only place with the rule.
 
     Severity decides first, then the reachability step. An issue without a severity score waits, unless its rating says
@@ -383,7 +393,7 @@ def decide(*, issue_id: str, lane: str, package_id: str, weaknesses: Iterable[st
         locations=tuple({"path": item.get("path"), "start_line": item.get("start_line"),
                          "end_line": item.get("end_line"), "function": item.get("function")} for item in locations),
         rating=rating, reachability=reachability, outcome=outcome, marks=tuple(marks),
-        tools=tuple(sorted(set(tools))), leads=tuple(sorted(set(leads))))
+        tools=tuple(sorted(set(tools))), leads=tuple(sorted(set(leads))), places=tuple(places), places_note=places_note)
 
 
 # ------------------------------------------------------------------------------------------------
