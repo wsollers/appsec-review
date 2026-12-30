@@ -50348,7 +50348,7 @@
     "src/appsec_review/jobs/job_code_graph_index/sink_names.py": "3c19f324e6e2988c0466a263e96759a017f662ea118bfef6d66fda637d48528c",
     "src/appsec_review/jobs/job_code_graph_index/syntactic_models.py": "0b4135f48f23636f2df2bb48dbc4b163f0a1beb9fef591bccf4f33bbb912ec91",
     "src/appsec_review/jobs/job_codeql_analysis/__init__.py": "e619eef4ca93b9e7a9a20912e9384259e5bcac55217c156e8de375055ad89107",
-    "src/appsec_review/jobs/job_codeql_analysis/batch_export.py": "06b98b3b57a325e72ee16d2ab9b07a70c5d5afaec07c7ae9655d3450f2b40249",
+    "src/appsec_review/jobs/job_codeql_analysis/batch_export.py": "31f968e559b8b78e4a4bdd697f9a3cd4d580b14118694729225720a42211a2db",
     "src/appsec_review/jobs/job_codeql_analysis/job.py": "7ee129ae4c8752c4343a46c4b1fe9e94c959bf2ed636b1dc54576f064ed33326",
     "src/appsec_review/jobs/job_codeql_analysis/planning.py": "7825c8ba49955790b7710b38b32b6608d30b82c5e3bc8a1faeff274cc9bdcfab",
     "src/appsec_review/jobs/job_codeql_analysis/sarif.py": "67e986fe6932243b6f80f3c40a6123c02ac88ec86ebcdd11b941630f6f718592",
