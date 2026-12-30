@@ -9,6 +9,7 @@ import json
 import re
 from typing import Any
 
+from appsec_review.review.secret_redaction import holds_hidden_part
 from .dimensions import DIMENSIONS, Dimension, dimension_of_package, owasp_of_cwe_or_domain
 
 SARIF_SCHEMA_URI = (
@@ -18,7 +19,6 @@ SARIF_VERSION = "2.1.0"
 
 _CWE_NUM_RE = re.compile(r"\bCWE-([1-9]\d*)\b", re.IGNORECASE)
 _HUNK_RE = re.compile(r"^@@\s+-(\d+)(?:,(\d+))?\s+\+(\d+)(?:,(\d+))?\s+@@")
-_REDACTED = re.compile(r"(?i)\[redacted\]|<redacted(?::\d+ chars?)?>")
 _VALIDATED_TIERS = frozenset({
     "validated",
     "build_checked",
@@ -350,7 +350,7 @@ def build_sarif_fixes(
 
     diff_text = _clean_str(merged.get("unified_diff") or merged.get("proposed_patch") or merged.get("patch"))
     replacement = _clean_str(merged.get("replacement_text") or merged.get("patched_code"))
-    if _REDACTED.search(diff_text) or _REDACTED.search(replacement):
+    if holds_hidden_part(diff_text) or holds_hidden_part(replacement):
         return []  # applied, it would write the placeholder into the code
     target_uri = _normalize_uri(merged.get("target_path") or primary_uri)
     artifact_changes: list[dict[str, Any]] = []
