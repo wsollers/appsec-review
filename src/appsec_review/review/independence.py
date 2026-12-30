@@ -38,6 +38,18 @@ def _unwrap_check_value(item: object) -> object:
     return getattr(item, "value", item)
 
 
+BLINDNESS_FAILURE_REASONS: frozenset[str] = frozenset({
+    "verifier_actor_not_distinct",
+    "verifier_conversation_has_prior_response",
+    "verifier_conversation_not_fresh",
+    "verifier_shares_cache_entry",
+    "verifier_request_check_unavailable",
+    "verifier_request_contains_forbidden_marker",
+    "verifier_provider_not_distinct",
+})
+"""Gaps of a verifier whose request or conversation was not proven its own."""
+
+
 def _is_valid_source_ref(ref: object) -> bool:
     val = _unwrap_check_value(ref)
     if val is None:

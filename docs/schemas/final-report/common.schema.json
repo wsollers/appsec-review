@@ -693,6 +693,34 @@
                 "boolean",
                 "null"
               ]
+            },
+            "finder_models": {
+              "type": "array",
+              "maxItems": 64,
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "maxLength": 400
+              },
+              "description": "provider/model of every cell that proposed the claim. Only with several verifiers."
+            },
+            "verifiers": {
+              "type": "array",
+              "minItems": 2,
+              "maxItems": 8,
+              "description": "What each configured verifier decided and the model that answered. Absent when the review had one verifier.",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["verifier", "provider", "model", "stand_in", "result"],
+                "properties": {
+                  "verifier": {"type": "string", "maxLength": 200},
+                  "provider": {"type": ["string", "null"], "maxLength": 200},
+                  "model": {"type": ["string", "null"], "maxLength": 200},
+                  "stand_in": {"type": "boolean"},
+                  "result": {"enum": ["confirm", "reject", "undecided", "missing"]}
+                }
+              }
             }
           }
         },

@@ -909,6 +909,8 @@ def load_accepted_review(run_root: Path, schemas: SchemaSet, *, max_packages: in
         resolved_status_path = (run_root / status_rel).resolve()
         if resolved_status_path.is_file():
             extra_handoff_refs.append(artifact_ref(run_root, resolved_status_path))
+    if review.get("verifier_results") is not None:
+        extra_handoff_refs.append(_ref(review["verifier_results"], "verifier results"))
     repeated_patterns: list[dict[str, Any]] = []
     raw_sast_acc = review.get("sast_alert_accounting")
     if (

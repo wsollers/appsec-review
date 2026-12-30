@@ -8,8 +8,10 @@ max_tokens: 650
 ## Question
 Reconstruct the weakest link of this neutral ordered path independently from accepted native
 evidence. Check all five continuity dimensions on every edge, starting with the least-supported
-ones. The component findings do not establish that their connection exists. Explicitly identify
-missing deployment, privilege or temporal facts.
+ones, and try to break each: look for the check, the boundary or the missing step that defeats it. A
+dimension whose code or facts were not available to you is `unresolved`. The component findings do
+not establish that their connection exists. Explicitly identify missing deployment, privilege or
+temporal facts.
 
 ## Expected result
 The chain-challenge-result object: chain_id, checks and gaps. Each check names edge_index,

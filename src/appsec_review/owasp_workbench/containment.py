@@ -80,7 +80,7 @@ class FailureTally:
         self.parts = self.failed_parts = self.batches = self.failed_batches = 0
 
     def add(self, result: Mapping[str, Any]) -> None:
-        parts = [part for role in ("worker", "independent_review")
+        parts = [part for role in ("worker", "independent_review", "failure_check")
                  for part in (result.get(role) or {}).get("parts", ()) if part.get("dispatch")]
         contained = bool(result.get("contained_failure"))
         with self._lock:

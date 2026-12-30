@@ -14,12 +14,14 @@ import pytest
 
 from appsec_review.config import load_config
 from appsec_review.config.inference_review import parse_inference_review_settings
-from appsec_review.inference import ModelResult, ReviewModelRequest
+from appsec_review.inference import ModelResult, ProviderError, ReviewModelRequest
 from appsec_review.jobs.artifacts import INDEPENDENT_CLUB_VERIFICATION
 from appsec_review.jobs.bound_artifacts import read_bound_json
+from appsec_review.jobs.job_inference_security_review import independent_club_bridge as club_bridge
 from appsec_review.jobs.job_inference_security_review.independent_club_bridge import (
     INDEPENDENT_CLUB_VERIFICATION_SCHEMA,
     PREVERIFIED_CLUB_PROPOSITIONS_SCHEMA,
+    load_promoted_club_findings,
     verify_independent_club_propositions,
 )
 from appsec_review.jobs.job_inference_security_review.job import JOB_ID, PRODUCES, _read, build_job
@@ -52,7 +54,7 @@ from appsec_review.review.independent_club import (
     NeutralVerifierProposition,
 )
 from appsec_review.review.ledger import Projection
-from appsec_review.review.models import Predicate, SecurityPredicate
+from appsec_review.review.models import Predicate, Role, SecurityPredicate
 from appsec_review.review.scope import AcceptedScope, SourceFile
 from appsec_review.runtime.artifacts import flip_current_symlink, write_instance_status
 from appsec_review.runtime.job import JobContext
@@ -968,3 +970,125 @@ def test_club_bridge_reanalysis_short_circuits_when_no_new_sast_blind_entities_e
     assert captured_rounds == [0]
     assert res.counts["supported"] == 1
     assert res.counts["confirmed"] == 0
+
+
+NEON, OPUS = "gemini-4-neon", "claude-opus-5.6"
+
+
+@pytest.mark.parametrize(("answers", "state", "outcome"), [
+    ({}, "confirmed", "confirmed"),
+    ({NEON: "reject", OPUS: "reject"}, "not_reachable", "refuted"),
+    ({OPUS: "reject"}, "insufficient_evidence", "verifiers_disagree"),
+    ({NEON: "undecided"}, "insufficient_evidence", "verifiers_disagree"),
+    ({OPUS: "fail"}, "insufficient_evidence", "verifier_missing"),
+])
+def test_club_proposition_needs_both_verifiers(tmp_path: Path, answers, state, outcome) -> None:
+    fx = _build_two_hop_club_fixture(tmp_path, include_second_hop=True, max_reanalysis_bounces=2)
+    base = fx["settings"]
+    verifier = base.profile_for(Role.INDEPENDENT_VERIFIER)
+    settings = replace(
+        base,
+        models={**base.models, "verifier": replace(verifier, model=OPUS, max_turns=verifier.max_turns + 1),
+                "verifier_second": replace(verifier, model=NEON)},
+        verification=replace(base.verification, independent_verifiers=("verifier", "verifier_second")),
+        retry=replace(base.retry, max_attempts=1),
+    )
+    seen: list[ReviewModelRequest] = []
+
+    def infer(req: ReviewModelRequest, *, timeout_seconds: int) -> ModelResult:
+        seen.append(req)
+        shown = json.dumps([req.guidance_text, req.task_input], sort_keys=True, default=str)
+        assert NEON not in shown and OPUS not in shown and "PRIVATE-WHY" not in shown
+        by_kind = _labels_by_kind(req)
+        entry = by_kind.get("entry_point")
+        answer = answers.get(req.model) if entry else None
+        if answer == "fail":
+            raise ProviderError("scripted verifier outage", retryable=False)
+        stance = {"reject": "contradicts", "undecided": "unresolved"}.get(answer, "supports")
+        cites = {
+            "affected_construct": [by_kind["sink_site"], by_kind["symbol"]],
+            "attacker_input_control": [entry] if entry else [],
+            "source_to_sink_reachability": [by_kind["call_site"]],
+            "missing_or_ineffective_guard": [by_kind["symbol"]],
+        }
+        return ModelResult(proposal={"action": "final", "result": {
+            "schema": "appsec-review/verifier-compact/1",
+            "disposition": {"reject": "contradicted", "undecided": "insufficient_evidence"}.get(
+                answer, "confirmed" if entry else "supported"),
+            "why": f"PRIVATE-WHY {req.model}",
+            "per_predicate": {
+                name: {"stance": stance if labels else "unresolved",
+                       "cites": labels if stance != "unresolved" else [], "why": "Read."}
+                for name, labels in cites.items()},
+        }}, input_tokens=90, output_tokens=45)
+
+    res = verify_independent_club_propositions(
+        unit=fx["unit"], scope=fx["scope"], settings=settings, repository_root=REPO_ROOT, infer=infer,
+        schemas=fx["schemas"], projection=fx["projection"],
+    )
+    assert {(req.model, int(req.task_input["round"])) for req in seen} == {
+        (OPUS, 0), (OPUS, 1), (NEON, 0), (NEON, 1)}
+    assert len({req.cell_id for req in seen}) == 4
+
+    report = read_bound_json(fx["run_root"], res.report_ref)
+    record = report["propositions"][0]
+    assert record["state"] == state
+    assert record["verifier_panel"]["outcome"] == outcome
+    assert res.counts["verifier_decisions"] == {outcome: 1}
+    assert res.counts["promoted_findings"] == (1 if outcome == "confirmed" else 0)
+    rows = {row["verifier"]["model"]: row for row in record["verifiers"]}
+    assert set(rows) == {NEON, OPUS}
+    assert {row["verifier_cell_id"] for row in rows.values()} == {
+        req.cell_id for req in seen if req.task_input["round"] == 1}
+    for model, row in rows.items():
+        failed = answers.get(model) == "fail"
+        assert row["verifier"]["answered"] is not failed
+        assert (row["verifier_request_check"] is None) is failed
+        assert row["finder_models"] == ["origin-provider/origin-club-model"]
+        if not failed:
+            assert row["verifier"]["rationale"].startswith(f"PRIVATE-WHY {model}")
+            check = read_bound_json(fx["run_root"], row["verifier_request_check"])
+            assert check["contains_forbidden_marker"] is False
+    relation_ids = [row["relation_id"] for row in record["resolved_relations"]]
+    assert len(relation_ids) == len(set(relation_ids))
+    if outcome == "verifier_missing":
+        assert any("only one of two verifiers answered" in str(gap) for gap in record["gaps"])
+        assert any(":verifier:failed" in str(gap) for gap in res.gaps)
+    if outcome == "confirmed":
+        assert {row["producing_cell_id"] for row in record["resolved_relations"]} == {
+            row["verifier_cell_id"] for row in rows.values()}
+        _publish_completed_instance(fx["run_root"], JOB_ID)
+        (finding,) = load_promoted_club_findings(fx["run_root"]).findings.values()
+        independence = finding["independence"]
+        assert [row["result"] for row in independence["verifiers"]] == ["confirm", "confirm"]
+
+
+def test_club_verifier_request_must_not_name_the_other_verifiers_cell(tmp_path: Path, monkeypatch) -> None:
+    fx = _build_two_hop_club_fixture(tmp_path, include_second_hop=False, max_reanalysis_bounces=0)
+    base = fx["settings"]
+    verifier = base.profile_for(Role.INDEPENDENT_VERIFIER)
+    settings = replace(
+        base,
+        models={**base.models, "verifier": replace(verifier, model=OPUS, max_turns=verifier.max_turns + 1),
+                "verifier_second": replace(verifier, model=NEON)},
+        verification=replace(base.verification, independent_verifiers=("verifier", "verifier_second")),
+    )
+    others: dict[str, set[str]] = {}
+    real = club_bridge.verify_independence
+
+    def spy(verifier_actor, other_actors, *args, **kwargs):
+        others[verifier_actor.conversation_id] = {actor.conversation_id for actor in other_actors}
+        return real(verifier_actor, other_actors, *args, **kwargs)
+
+    monkeypatch.setattr(club_bridge, "verify_independence", spy)
+    unresolved = {"stance": "unresolved", "cites": [], "why": "Not shown."}
+    verify_independent_club_propositions(
+        unit=fx["unit"], scope=fx["scope"], settings=settings, repository_root=REPO_ROOT, schemas=fx["schemas"],
+        projection=fx["projection"],
+        infer=lambda req, *, timeout_seconds: ModelResult(proposal={"action": "final", "result": {
+            "schema": "appsec-review/verifier-compact/1", "disposition": "insufficient_evidence", "why": "Not shown.",
+            "per_predicate": {name.value: unresolved for name in fx["prop"].required_predicates}}},
+            input_tokens=1, output_tokens=1),
+    )
+    first, second = others
+    assert second in others[first] and first in others[second]

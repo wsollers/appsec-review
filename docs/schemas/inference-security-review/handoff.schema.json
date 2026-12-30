@@ -38,6 +38,10 @@
     "bounded_club_report": {
       "$ref": "chain-records.schema.json#/$defs/artifact"
     },
+    "verifier_results": {
+      "$ref": "chain-records.schema.json#/$defs/artifact",
+      "description": "The joint results of several independent verifiers. Absent when the review had one verifier."
+    },
     "independent_club_verification": {
       "oneOf": [
         {
@@ -491,6 +495,32 @@
               "type": "null"
             }
           ]
+        },
+        "verifiers": {
+          "description": "Every configured independent verifier, in order; present only when a review has several.",
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 8,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "profile",
+              "provider",
+              "model"
+            ],
+            "properties": {
+              "profile": {
+                "$ref": "common.schema.json#/$defs/short_text"
+              },
+              "provider": {
+                "$ref": "common.schema.json#/$defs/short_text"
+              },
+              "model": {
+                "$ref": "common.schema.json#/$defs/short_text"
+              }
+            }
+          }
         }
       }
     },

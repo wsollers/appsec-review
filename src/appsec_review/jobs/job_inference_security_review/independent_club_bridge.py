@@ -29,7 +29,7 @@ from appsec_review.graph.bounds import compiled_function_has_no_guard
 from appsec_review.guidance.compose import compose_bundle, load_registry, pin_bundle, render_prompt
 from appsec_review.inference import ModelResult, ReviewModelRequest
 from appsec_review.inference.execution import CallContext
-from appsec_review.inference.refusal_fallback import FALLBACK_PROVIDER
+from appsec_review.inference.refusal_fallback import FALLBACK_PROVIDER, resolve_refusal_fallback_models
 from appsec_review.inference.response_remediation import resolve_response_remediation_attempts
 from appsec_review.jobs.job_independent_review_club.dissection_scope import (
     DISSECTION_ENTITY_PREFIXES,
@@ -157,6 +157,8 @@ from appsec_review.review.issue_gate import IssueGate
 from appsec_review.review.pre_vetting import IssueLocation, budget_end
 from appsec_review.review.risk_exceptions import job_policy, keep_propositions, review_tracker_exceptions
 from appsec_review.review.scope import AcceptedScope
+from appsec_review.review.verifier_models import panel_slots, stand_ins_for
+from appsec_review.review.verifier_pair import VerifierPanel, cell_answer, record_answer, verifier_summary
 from appsec_review.review.warrants import PredicateWarrant, WarrantScope, warrant_from_json, warrant_json
 from appsec_review.runtime.artifacts import resolve_artifact_inputs
 from appsec_review.runtime.capacity import model_slots
@@ -1225,6 +1227,7 @@ def synthesize_promoted_club_finding(
     cwe_catalog: Any | None = None,
     evidence: Any | None = None,
     warrants: Sequence[PredicateWarrant] | None = None,
+    verifier_panel: Mapping[str, Any] | None = None,
 ) -> SynthesizedPromotedClubFinding | None:
     """Synthesize hash-bound downstream review-package, finding-package/2, PocCandidate, and relations."""
     from appsec_review.jobs.job_poc_generation.candidates import (
@@ -1725,6 +1728,14 @@ def synthesize_promoted_club_finding(
             "provider_distinct": bool(provider_distinct),
             "verifier_model_distinct": bool(verifier_model_distinct),
             "judge_model_distinct": None,
+            **(
+                {
+                    "finder_models": list(verifier_panel["finder_models"]),
+                    "verifiers": verifier_summary({"verifier_panel": verifier_panel}),
+                }
+                if verifier_panel is not None
+                else {}
+            ),
         },
         "judge_verdict": None,
         "lead_severities": [],
@@ -2277,6 +2288,7 @@ class _VerifiedPropositionWork:
     v_model_distinct: bool
     v_provider_distinct: bool
     bounces_executed: int = 0
+    verifiers: tuple[_VerifierCellRun, ...] = ()  # each verifier's own run, when a claim has several
 
 
 @dataclass(frozen=True, slots=True)
@@ -2292,6 +2304,8 @@ class _VerifierCellRun:
     request_check_ref: dict[str, str] | None
     independent: bool
     ind_gaps: tuple[Gap, ...]
+    row: Mapping[str, Any] | None = None          # its independence row, when a claim has several verifiers
+    verifiers: tuple[_VerifierCellRun, ...] = ()  # of a joined run
 
 
 @dataclass(frozen=True, slots=True)
@@ -2318,6 +2332,7 @@ class _VerifierSliceState:
     peer_excerpts: tuple[Mapping[str, Any], ...]
     prior_digests: tuple[str, ...] = ()
     prior_verifier_actors: tuple[ActorRecord, ...] = ()
+    verifier: str | None = None  # which of several verifiers this unit asks
 
 
 @dataclass(frozen=True, slots=True)
@@ -2364,15 +2379,61 @@ def _bound_artifact_ref(run_root: Path, path: Path) -> dict[str, Any]:
     }
 
 
-def _work_to_preverified_item(run_root: Path, work: _VerifiedPropositionWork) -> dict[str, Any]:
-    receipt_ref = (
+def _receipt_ref(run_root: Path, outcome: CellOutcome) -> dict[str, Any] | None:
+    return (
         {
-            "path": work.outcome.receipt_paths[-1].resolve().relative_to(run_root).as_posix(),
-            "sha256": work.outcome.record.receipt_sha256,
+            "path": outcome.receipt_paths[-1].resolve().relative_to(run_root).as_posix(),
+            "sha256": outcome.record.receipt_sha256,
         }
-        if work.outcome.receipt_paths and work.outcome.record.receipt_sha256
+        if outcome.receipt_paths and outcome.record.receipt_sha256
         else None
     )
+
+
+def _verifier_row(run_root: Path, verifier: str, run: _VerifierCellRun, finders: Sequence[ActorRecord],
+                  position: int) -> dict[str, Any]:
+    """What one of several verifiers did with a claim: the row the joint decision reads."""
+    record, answered = run.outcome.record, run.outcome.record.status is CellStatus.SUCCEEDED
+    result = run.outcome.result if answered else None
+    actor = run.verifier_actor
+    return {
+        "verifier_cell_id": record.cell_id,
+        "verifier_status": record.status.value,
+        "verifier_receipt": _receipt_ref(run_root, run.outcome),
+        "verifier_request_check": run.request_check_ref,
+        "verifier_independent": run.independent,
+        "provider_distinct": run.v_provider_distinct,
+        "verifier_model_distinct": run.v_model_distinct,
+        "verifier": record_answer(cell_answer(
+            verifier, record.cell_id, result=result, status=record.status.value,
+            gaps=run.outcome.gaps if result is None else run.ind_gaps,
+            provider=actor.provider, model=actor.model, position=position)),
+        "finder_models": sorted({f"{item.provider}/{item.model}" for item in finders}),
+    }
+
+
+def _join_verifiers(runs: Sequence[_VerifierCellRun]) -> _VerifierCellRun:
+    """One proposition's runs as one: all evidence and gaps, and independent only when every run is."""
+    shown = next((run for run in runs if run.outcome.record.status is not CellStatus.SUCCEEDED), runs[0])
+    return _VerifierCellRun(
+        outcome=shown.outcome,
+        verifier_actor=shown.verifier_actor,
+        v_model_distinct=any(run.v_model_distinct for run in runs),
+        v_provider_distinct=all(run.v_provider_distinct for run in runs),
+        relations=tuple({item.relation_id: item for run in runs for item in run.relations}.values()),
+        rel_gaps=tuple({item.gap_id: item for run in runs for item in run.rel_gaps}.values()),
+        claim_warrants={key: value for run in runs for key, value in run.claim_warrants.items()},
+        verifier_worker_gap=next((run.verifier_worker_gap for run in runs if run.verifier_worker_gap), None),
+        request_check_ref=shown.request_check_ref,
+        independent=all(run.independent for run in runs),
+        ind_gaps=tuple({item.gap_id: item for run in runs for item in run.ind_gaps}.values()),
+        verifiers=tuple(runs),
+    )
+
+
+def _work_to_preverified_item(run_root: Path, work: _VerifiedPropositionWork) -> dict[str, Any]:
+    receipt_ref = _receipt_ref(run_root, work.outcome)
+    outcome_gaps = {gap.gap_id: gap for run in work.verifiers or (work,) for gap in run.outcome.gaps}
     return {
         "idx": int(work.idx),
         "proposition": work.prop.to_dict(),
@@ -2385,7 +2446,7 @@ def _work_to_preverified_item(run_root: Path, work: _VerifiedPropositionWork) ->
         "rel_gaps": [gap_json(g) for g in work.rel_gaps],
         "claim_warrants": {str(k): warrant_json(v) for k, v in sorted(work.claim_warrants.items())},
         "verifier_worker_gap": None if work.verifier_worker_gap is None else gap_json(work.verifier_worker_gap),
-        "outcome_gaps": [gap_json(g) for g in work.outcome.gaps],
+        "outcome_gaps": [gap_json(g) for g in (outcome_gaps.values() if work.verifiers else work.outcome.gaps)],
         "ind_gaps": [gap_json(g) for g in work.ind_gaps],
         "request_check_ref": work.request_check_ref,
         "verifier_receipt_ref": receipt_ref,
@@ -2395,6 +2456,7 @@ def _work_to_preverified_item(run_root: Path, work: _VerifiedPropositionWork) ->
         "v_model_distinct": bool(work.v_model_distinct),
         "v_provider_distinct": bool(work.v_provider_distinct),
         "bounces_executed": int(work.bounces_executed),
+        **({"verifiers": [dict(run.row or {}) for run in work.verifiers]} if work.verifiers else {}),
     }
 
 
@@ -2614,6 +2676,7 @@ def preverify_independent_club_propositions(
             and tool_has_granted_index(tool, admitted_indexes, scanner_blind=True)
         }
         verifier_tools = tuple(sorted(verifier_role_tools | {EXPAND_TOOL}))
+        slots = panel_slots(settings)
         verifier_profile = settings.profile_for(Role.INDEPENDENT_VERIFIER)
         raw_models = getattr(settings, "models", None)
         raw_fallback_profile = raw_models.get("fallback") if isinstance(raw_models, Mapping) else None
@@ -2729,6 +2792,9 @@ def preverify_independent_club_propositions(
                     int(fallback_profile.max_turns),
                     default_page_size,
                 )
+            for profile in (settings.models[slot.name] for slot in slots):
+                _get_or_pin_bundle(pre_stack, default_granted_tools, int(profile.max_queries),
+                                   int(profile.max_turns), default_page_size)
 
         entity_meta_cache: dict[str, dict[str, Any]] = {}
         entity_meta_lock = threading.RLock()
@@ -2738,9 +2804,37 @@ def preverify_independent_club_propositions(
         inflight_cells: dict[str, Future[_VerifierCellRun]] = {}
         settled_lock = threading.Lock()
         settled_by_idx: dict[int, _VerifiedPropositionWork] = {}
+        answered: dict[tuple[int, int], dict[str, _VerifierCellRun]] = {}  # by proposition and round
         max_bounces = int(getattr(settings.rounds, "max_reanalysis_bounces", 0) or 0)
         call_step_id = str(getattr(unit, "step_id", None) or "club_verification")
         call_task_id = str(getattr(unit, "task_id", None) or "verify_propositions")
+
+        def _submit_verifiers(state: _VerifierSliceState, handle: PipelineHandle) -> None:
+            for name in [slot.name for slot in slots] or [None]:
+                handle.submit_verify_refute(
+                    replace(state, verifier=name),
+                    bounce_index=state.round_index,
+                    spool_payload={
+                        "kind": "verify_proposition",
+                        "proposition_id": state.prop.proposition_id,
+                        "claim_id": state.prop.claim_id,
+                        "round": state.round_index,
+                        **({"verifier": name} if name is not None else {}),
+                    },
+                )
+
+        def _all_verifiers(state: _VerifierSliceState, run: _VerifierCellRun) -> _VerifierCellRun | None:
+            """The joined run once every verifier of this round is back; ``None`` while one is still at work."""
+            if state.verifier is None:
+                return run
+            finders = _select_club_origin_red_actors(state.prop.origin_actor_records, blue_attempt_ids=blue_attempt_ids)
+            row = _verifier_row(run_root, state.verifier, run, finders, state.round_index)
+            with settled_lock:
+                runs = answered.setdefault((state.idx, state.round_index), {})
+                runs[state.verifier] = replace(run, row=row)
+                if len(runs) < len(slots):
+                    return None
+            return _join_verifiers([runs[slot.name] for slot in slots])
 
         def _settle_work(work: _VerifiedPropositionWork, handle: PipelineHandle) -> None:
             settled_payload = _work_to_preverified_item(run_root, work)
@@ -2916,16 +3010,64 @@ def preverify_independent_club_propositions(
                 ver_excerpts=tuple(ver_excerpts),
                 peer_excerpts=tuple(peer_excerpts),
             )
-            handle.submit_verify_refute(
-                state,
-                bounce_index=0,
-                spool_payload={
-                    "kind": "verify_proposition",
-                    "proposition_id": prop.proposition_id,
-                    "claim_id": prop.claim_id,
-                    "round": 0,
-                },
+            _submit_verifiers(state, handle)
+
+        def _for_profile(spec: CellSpec, capability: CellCapability, profile: Any) -> tuple[CellSpec, CellCapability]:
+            """The same question put to another model profile."""
+            other_capability = CellCapability.issue(
+                run_id=unit.job.run_id,
+                manifest_sha256=scope.manifest_sha256,
+                package_id=spec.package_id,
+                package_sha256=spec.package_sha256,
+                role=Role.INDEPENDENT_VERIFIER,
+                round=spec.round,
+                tools=capability.tools,
+                indexes=capability.indexes,
+                entities=spec.evidence_set,
+                entity_prefixes=capability.entity_prefixes,
+                graph_scopes=capability.graph_scopes,
+                max_queries=profile.max_queries,
+                max_turns=profile.max_turns,
+                page_size=capability.page_size,
+                max_depth=capability.max_depth,
+                max_result_bytes=capability.max_result_bytes,
+                read_view_sha256=expected_read_view,
+                scanner_blind=True,
             )
+            bundle_sha, prompt_text = _get_or_pin_bundle(
+                spec.stack_profile,
+                tuple(sorted(name for name in other_capability.tools if name != EXPAND_TOOL)),
+                other_capability.max_queries,
+                other_capability.max_turns,
+                other_capability.page_size,
+            )
+            clear_kwargs: dict[str, Any] = {}
+            for fname in ("fallback_provider", "fallback_model", "fallback_reasoning"):
+                if fname in getattr(CellSpec, "__dataclass_fields__", {}):
+                    clear_kwargs[fname] = None
+            return replace(
+                spec,
+                guidance_bundle_sha256=bundle_sha,
+                guidance_text=prompt_text,
+                provider=profile.provider,
+                model=profile.model,
+                reasoning=profile.reasoning,
+                max_input_tokens=profile.max_input_tokens,
+                max_output_tokens=profile.max_output_tokens,
+                timeout_seconds=profile.timeout_seconds,
+                **clear_kwargs,
+            ), other_capability
+
+        def _peer_actors(state: _VerifierSliceState, spec: CellSpec, capability: CellCapability) -> tuple[ActorRecord, ...]:
+            """The other verifiers of the same round, whose cells this one's request must not name."""
+            peers = []
+            for slot in slots:
+                if state.verifier is None or slot.name == state.verifier:
+                    continue
+                cell_id = cell_fingerprint(*_for_profile(spec, capability, settings.models[slot.name]))
+                peers.append(ActorRecord(actor_id=make_id("actor", 1, {"cell_id": cell_id}), provider=slot.provider,
+                                         model=slot.model, conversation_id=cell_id))
+            return tuple(peers)
 
         def _execute_verifier_cell(
             *,
@@ -2939,6 +3081,8 @@ def preverify_independent_club_propositions(
             prior_verifier_actors: tuple[ActorRecord, ...],
             effective_fallback: Any | None = fallback_profile,
             last_resort_non_distinct: bool = False,
+            verifier: str | None = None,
+            peer_actors: tuple[ActorRecord, ...] = (),
         ) -> _VerifierCellRun:
             own_fut: Future[_VerifierCellRun] | None = None
             with inflight_guard:
@@ -2967,6 +3111,8 @@ def preverify_independent_club_propositions(
                         req_log.append(json.dumps(asdict(req), sort_keys=True, default=str).encode("utf-8"))
                         return infer(req, timeout_seconds=timeout_seconds)
 
+                    stand_ins: dict[str, Any] = {} if verifier is None else {"refusal_models": stand_ins_for(
+                        slots, verifier, resolve_refusal_fallback_models(run_root=run_root))}
                     eff_remediation = (
                         0
                         if attempts_cap <= 1 or not retry.retry_on_invalid_output
@@ -3001,6 +3147,7 @@ def preverify_independent_club_propositions(
                             call_task_id,
                             package_id=active_spec.package_id,
                         ),
+                        **stand_ins,
                     )
 
                 retry = settings.retry
@@ -3040,49 +3187,7 @@ def preverify_independent_club_propositions(
                     and (executed_provider, executed_model) != (effective_fallback.provider, effective_fallback.model)
                     and (active_spec.provider, active_spec.model) != (effective_fallback.provider, effective_fallback.model)
                 ):
-                    fb_capability = CellCapability.issue(
-                        run_id=unit.job.run_id,
-                        manifest_sha256=scope.manifest_sha256,
-                        package_id=active_spec.package_id,
-                        package_sha256=active_spec.package_sha256,
-                        role=Role.INDEPENDENT_VERIFIER,
-                        round=round_index,
-                        tools=capability.tools,
-                        indexes=capability.indexes,
-                        entities=granted_entities,
-                        entity_prefixes=capability.entity_prefixes,
-                        graph_scopes=capability.graph_scopes,
-                        max_queries=effective_fallback.max_queries,
-                        max_turns=effective_fallback.max_turns,
-                        page_size=capability.page_size,
-                        max_depth=capability.max_depth,
-                        max_result_bytes=capability.max_result_bytes,
-                        read_view_sha256=expected_read_view,
-                        scanner_blind=True,
-                    )
-                    fb_bundle_sha, fb_prompt_text = _get_or_pin_bundle(
-                        active_spec.stack_profile,
-                        tuple(sorted(name for name in fb_capability.tools if name != EXPAND_TOOL)),
-                        fb_capability.max_queries,
-                        fb_capability.max_turns,
-                        fb_capability.page_size,
-                    )
-                    fb_clear_kwargs: dict[str, Any] = {}
-                    for fname in ("fallback_provider", "fallback_model", "fallback_reasoning"):
-                        if fname in getattr(CellSpec, "__dataclass_fields__", {}):
-                            fb_clear_kwargs[fname] = None
-                    fb_spec = replace(
-                        active_spec,
-                        guidance_bundle_sha256=fb_bundle_sha,
-                        guidance_text=fb_prompt_text,
-                        provider=effective_fallback.provider,
-                        model=effective_fallback.model,
-                        reasoning=effective_fallback.reasoning,
-                        max_input_tokens=effective_fallback.max_input_tokens,
-                        max_output_tokens=effective_fallback.max_output_tokens,
-                        timeout_seconds=effective_fallback.timeout_seconds,
-                        **fb_clear_kwargs,
-                    )
+                    fb_spec, fb_capability = _for_profile(active_spec, capability, effective_fallback)
                     fb_requests: list[bytes] = []
                     fb_attempts_cap = (
                         1
@@ -3118,7 +3223,7 @@ def preverify_independent_club_propositions(
                     prop.origin_actor_records,
                     blue_attempt_ids=blue_attempt_ids,
                 )
-                all_origin_actors = [*club_origin_actors, *prior_verifier_actors]
+                all_origin_actors = [*club_origin_actors, *prior_verifier_actors, *peer_actors]
                 verifier_actor = ActorRecord(
                     actor_id=make_id("actor", 1, {"cell_id": active_cid}),
                     provider=executed_provider,
@@ -3335,7 +3440,9 @@ def preverify_independent_club_propositions(
             selected_profile = verifier_profile
             effective_fallback = fallback_profile
             promoted_for_distinct = False
-            if (
+            if state.verifier is not None:       # each of several verifiers keeps its own model
+                selected_profile, effective_fallback = settings.models[state.verifier], None
+            elif (
                 settings.verification.require_distinct_model_for_ship_blocking
                 and fallback_profile is not None
                 and origin_reds_for_prop
@@ -3467,7 +3574,13 @@ def preverify_independent_club_propositions(
                 prior_verifier_actors=state.prior_verifier_actors,
                 effective_fallback=effective_fallback,
                 last_resort_non_distinct=promoted_for_distinct,
+                verifier=state.verifier,
+                peer_actors=_peer_actors(state, spec, capability),
             )
+            joined = _all_verifiers(state, cell_run)
+            if joined is None:
+                return
+            cell_run = joined
             cid = cell_run.outcome.record.cell_id
 
             work = _VerifiedPropositionWork(
@@ -3490,6 +3603,7 @@ def preverify_independent_club_propositions(
                 v_model_distinct=cell_run.v_model_distinct,
                 v_provider_distinct=cell_run.v_provider_distinct,
                 bounces_executed=state.round_index,
+                verifiers=cell_run.verifiers,
             )
 
             if max_bounces > 0 and cell_run.outcome.record.status is CellStatus.SUCCEEDED:
@@ -3503,13 +3617,15 @@ def preverify_independent_club_propositions(
                     round=state.round_index,
                     warrants=list(cell_run.claim_warrants.values()) if warrants_enabled else None,
                     warrant_policy_enabled=warrants_enabled,
+                    verifier_panel=VerifierPanel.from_rows(slots, [run.row or {} for run in cell_run.verifiers]),
                 )
                 if provisional_adj.deciding_row in {DecidingRow.SUPPORTED, DecidingRow.INSUFFICIENT_EVIDENCE}:
                     raw_requests = tuple(
                         dict(req)
+                        for run in cell_run.verifiers or (cell_run,)
                         for req in (
-                            cell_run.outcome.result.get("evidence_requests", ())
-                            if isinstance(cell_run.outcome.result, Mapping)
+                            run.outcome.result.get("evidence_requests", ())
+                            if isinstance(run.outcome.result, Mapping)
                             else ()
                         )
                         if isinstance(req, Mapping)
@@ -3549,7 +3665,10 @@ def preverify_independent_club_propositions(
                         next_base_state = replace(
                             state,
                             prior_digests=(*state.prior_digests, decision.evidence_digest),
-                            prior_verifier_actors=(*state.prior_verifier_actors, cell_run.verifier_actor),
+                            prior_verifier_actors=(
+                                *state.prior_verifier_actors,
+                                *(run.verifier_actor for run in cell_run.verifiers or (cell_run,)),
+                            ),
                         )
                         handle.record_transition(
                             "reanalysis_requested",
@@ -3816,16 +3935,7 @@ def preverify_independent_club_propositions(
                 package_id=env.ticket.package_id,
                 bounce_index=env.ticket.bounce_index,
             )
-            handle.submit_verify_refute(
-                next_state,
-                bounce_index=env.ticket.bounce_index,
-                spool_payload={
-                    "kind": "verify_proposition",
-                    "proposition_id": prop.proposition_id,
-                    "claim_id": prop.claim_id,
-                    "round": env.ticket.bounce_index,
-                },
-            )
+            _submit_verifiers(next_state, handle)
 
         if vetted:
             def _close_bridge_thread_pool() -> None:
@@ -3857,7 +3967,8 @@ def preverify_independent_club_propositions(
                 pool_size: dict[str, Any] = {"slots": model_slots}
             else:
                 worker_count = max(1, min(len(vetted), verifier_workers))
-                pool_size = {"analysis_workers": worker_count, "judging_workers": worker_count}
+                pool_size = {"analysis_workers": worker_count,
+                             "judging_workers": worker_count * max(1, len(slots))}
             pipeline = CooperatingStagePipeline(
                 **pool_size,
                 on_discovery=_wrapped_discovery,
@@ -3897,7 +4008,13 @@ def preverify_independent_club_propositions(
     verified_work = [settled_by_idx[idx] for idx in sorted(settled_by_idx)]
     preverify_gaps: list[str] = [unfinished_gap(scoring)] if scoring is not None else []
     for work in verified_work:
-        if work.outcome.record.status is not CellStatus.SUCCEEDED:
+        for run in work.verifiers:
+            if run.outcome.record.status is not CellStatus.SUCCEEDED:
+                preverify_gaps.append(
+                    f"independent_club_verifier:{work.prop.proposition_id}:{(run.row or {})['verifier']['name']}:"
+                    f"{run.outcome.record.status.value}"
+                )
+        if not work.verifiers and work.outcome.record.status is not CellStatus.SUCCEEDED:
             preverify_gaps.append(
                 f"independent_club_verifier:{work.prop.proposition_id}:{work.outcome.record.status.value}"
             )
@@ -4103,12 +4220,14 @@ def finalize_independent_club_verification(
             )
             club_evidence_source = AcceptedEvidenceSource(club_score_core, scope)
 
+    verifier_slots = panel_slots(settings)
     seen_club_claim_ids: set[str] = set()
     promoted_claim_ids: set[str] = set()
     proposition_records: list[dict[str, Any]] = []
     promoted_items: list[dict[str, Any]] = []
     promoted_poc_entries: list[dict[str, Any]] = []
     state_counts: Counter[str] = Counter()
+    verifier_decisions: Counter[str] = Counter()
     independent_count = 0
     disputed_verified_count = 0
 
@@ -4149,6 +4268,9 @@ def finalize_independent_club_verification(
           v_model_distinct = bool(raw_item["v_model_distinct"])
           v_provider_distinct = bool(raw_item["v_provider_distinct"])
           bounces_executed = int(raw_item.get("bounces_executed", 0))
+          verifier_rows = [dict(row) for row in raw_item.get("verifiers", ())]
+          if verifier_rows and not verifier_slots:
+              raise IntegrityError("club propositions were verified by several verifiers, but one is configured")
 
           if prop.disputed_by_embedded_blue:
               disputed_verified_count += 1
@@ -4166,7 +4288,11 @@ def finalize_independent_club_verification(
               round=bounces_executed,
               warrants=list(claim_warrants.values()) if warrants_enabled else None,
               warrant_policy_enabled=warrants_enabled,
+              verifier_panel=VerifierPanel.from_rows(verifier_slots, verifier_rows),
           )
+          if adj.verifier_panel is not None:
+              v_model_distinct = bool(adj.verifier_panel["distinct_from_finders"])
+              verifier_decisions[str(adj.verifier_panel["outcome"])] += 1
           seen_club_claim_ids.add(claim.claim_id)
           state_counts[adj.state.value] += 1
 
@@ -4229,6 +4355,7 @@ def finalize_independent_club_verification(
                       cwe_catalog=club_cwe_catalog,
                       evidence=club_evidence_source,
                       warrants=list(claim_warrants.values()) if warrants_enabled else None,
+                      verifier_panel=adj.verifier_panel,
                   )
               if synthesized is not None:
                   promoted_claim_ids.add(claim.claim_id)
@@ -4293,6 +4420,14 @@ def finalize_independent_club_verification(
                       "admissibility": r.admissibility.value,
                       "complete": r.complete,
                       "locator": r.locator,
+                      **(
+                          {
+                              "producing_cell_id": r.producing_cell_id,
+                              "retrieval_receipt_sha256": r.retrieval_receipt_sha256,
+                          }
+                          if verifier_slots
+                          else {}
+                      ),
                   }
                   for r in relations
               ],
@@ -4303,6 +4438,12 @@ def finalize_independent_club_verification(
               "promoted_package_id": None if synthesized is None else synthesized.package_id,
               "gap_ids": list(adj.gap_ids),
               "gaps": prop_gaps,
+              **(
+                  {"statement": prop.neutral_predicate, "verifier_panel": dict(adj.verifier_panel),
+                   "verifiers": verifier_rows}
+                  if adj.verifier_panel is not None
+                  else {}
+              ),
           })
     finally:
         if club_score_core is not None:
@@ -4337,6 +4478,7 @@ def finalize_independent_club_verification(
         ),
         "promoted_findings": len(promoted_items),
         "promoted_poc_candidates": len(promoted_poc_entries),
+        **({"verifier_decisions": dict(sorted(verifier_decisions.items()))} if verifier_slots else {}),
     }
 
     ordered_promoted_items = sorted(promoted_items, key=lambda item: str(item["claim_id"]))
