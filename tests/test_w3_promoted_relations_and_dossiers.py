@@ -1158,7 +1158,7 @@ def _sast_obs_payload(*, scanner: str, rule_id: str, path: str, line: int, cwe: 
     }
 
 
-def test_trackers_join_poc_status_across_claim_id_finding_id_source_claim_ids_and_path_line(
+def test_trackers_join_poc_status_across_claim_id_finding_id_source_claim_ids_only(
     tmp_path: Path,
 ) -> None:
     run_root = tmp_path / "runs" / "2026-12-18-poc-join"
@@ -1468,8 +1468,8 @@ def test_trackers_join_poc_status_across_claim_id_finding_id_source_claim_ids_an
     assert sast_by_loc[("src/request.cpp", 40)]["status"] == STATUS_REAL_ISSUE
     assert sast_by_loc[("src/request.cpp", 40)]["poc_status"] == "compile_verified"
 
-    # 2) Joined via normalized (/target/source/src/protocol.cpp:77 -> src/protocol.cpp:77) + compatible memory_bounds CWE-120 <-> CWE-787
-    assert sast_by_loc[("src/protocol.cpp", 77)]["poc_status"] == "compile_verified"
+    # 2) Another claim's PoC at the same path and line is not borrowed: outcomes join by claim and finding only
+    assert sast_by_loc[("src/protocol.cpp", 77)]["poc_status"] is None
 
     # 3) Unrelated CWE-416 (object_lifetime) 5 lines away at src/protocol.cpp:82 must NOT false-match CWE-787 PoC!
     assert sast_by_loc[("src/protocol.cpp", 82)]["poc_status"] is None
@@ -1493,6 +1493,6 @@ def test_trackers_join_poc_status_across_claim_id_finding_id_source_claim_ids_an
         if r["discovery_source"] == SOURCE_ISR_HUNT
     }
     assert isr_by_claim[raw_hunt_claim]["poc_status"] == "artifact_generated"
-    assert isr_by_claim[hunt_loc_peer_claim]["poc_status"] == "compile_verified"
+    assert isr_by_claim[hunt_loc_peer_claim]["poc_status"] is None
     assert "PoC: <code>artifact_generated</code>" in hunt_html
-    assert "PoC: <code>compile_verified</code>" in hunt_html
+    assert "PoC: <code>compile_verified</code>" not in hunt_html

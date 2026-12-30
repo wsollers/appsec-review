@@ -44,7 +44,7 @@ CALLS = [("main", "serve", "direct_call"), ("serve", "reader", "direct_call"),
          *(("serve", f"parse{number}", "direct_call") for number in range(3))]
 
 
-def build(path, edges=CALLS, *, roots=(MAIN, READER), gaps=(), name="server", complete=True, virtual=(), bodyless=(), unresolved=(), files=None):
+def build(path, edges=CALLS, *, roots=(MAIN, READER), gaps=(), name="server", complete=True, virtual=(), bodyless=(), unresolved=(), files=None, build_files=()):
     """Every function has a file of its own with nine lines, unless ``files`` names one."""
     names = sorted({end for edge in edges for end in edge[:2]})
     with Builder(path, build=name, producer="test") as builder:
@@ -53,6 +53,7 @@ def build(path, edges=CALLS, *, roots=(MAIN, READER), gaps=(), name="server", co
         builder.add_edges([Edge(*edge, path=f"{edge[0]}.cpp", line=5) for edge in edges])
         builder.add_roots(roots)
         builder.add_gaps(gaps)
+        builder.add_build_files(build_files)
         builder.finish(complete=complete)
     return path
 
@@ -716,6 +717,22 @@ def test_only_a_cpp_file_that_is_not_compiled_makes_an_issue_wait_for_a_build(tm
     assert decisions["a"]["state"] == state and model.asked == []
 
 
+@pytest.mark.parametrize(("lists", "path", "place"), [
+    ((("macros.h",),), "macros.h", "no_function_at_the_place"), ((("macros.h",),), "gone.h", "path_without_function_or_gap"),
+    (((), ("macros.h",)), "macros.h", "no_function_at_the_place"), (((), ("macros.h",)), "gone.h", "path_without_function_or_gap"),
+    (((),), "macros.h", "path_without_function_or_gap"),                # an older store has no list
+])
+def test_the_list_of_a_builds_files_tells_a_built_file_from_an_unknown_path(tmp_path, lists, path, place):
+    stores = [build(tmp_path / f"{at}.sqlite", name=str(at), build_files=files) for at, files in enumerate(lists)]
+    decisions, _ = judge(stores, Model(lambda *_: "no"), {"item": "a", "path": path, "line": 1}, not_reachable_is_proof=False)
+    assert states(decisions)["a"] == KEPT and decisions["a"]["place"] == place
+    # Another build that has the function decides alone, as before.
+    judged = build(tmp_path / "has.sqlite", name="has", files={"parse0": path})
+    decisions, _ = judge([*stores, judged], Model(lambda *_: "no"), {"item": "a", "path": path, "line": 1}, not_reachable_is_proof=False)
+    alone, _ = judge(judged, Model(lambda *_: "no"), {"item": "a", "path": path, "line": 1}, not_reachable_is_proof=False)
+    assert (decisions["a"]["state"], decisions["a"]["reasons"]) == (alone["a"]["state"], alone["a"]["reasons"])
+
+
 def test_without_a_program_root_nothing_is_ruled_out_unasked(tmp_path):
     store = build(tmp_path / "a.sqlite", [*CALLS, ("dead", "unused", "direct_call")], roots=(READER,))
     model = Model(lambda *_: "cannot_tell")
@@ -885,6 +902,7 @@ def test_a_store_that_was_replaced_is_verified_again_and_a_damaged_one_is_never_
     with sqlite3.connect(store) as damaged:
         damaged.execute("UPDATE functions SET end_line=end_line+1")
     damaged.close()
+    os.utime(store, ns=(0, os.stat(store).st_mtime_ns + 1))    # a clock tick may cover the check and this write
     model = Model(lambda *_: "no")
     for _ in range(2):              # a finished sweep of the sound store is still there, and a failure isn't kept
         with pytest.raises(StoreError):

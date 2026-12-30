@@ -61,7 +61,9 @@ def test_transport_errors_and_cancellation_have_one_terminal_event(tmp_path, err
     with pytest.raises(type(error)):
         dispatch(tmp_path, fail)
     records, _ = PipelineLog(tmp_path).read()
-    assert len(records) == 2 and records[-1]["details"]["terminal_status"] == status
+    assert [record["event_type"] for record in records] == [
+        "MODEL_CALL_STARTED", "FAULT_CONTEXT", "MODEL_CALL_COMPLETED"]
+    assert records[-1]["details"]["terminal_status"] == status
     assert records[-1]["details"]["error_class"] == type(error).__name__
     assert records[-1]["details"]["input_tokens"] is None
     assert "private" not in PipelineLog(tmp_path).path.read_text()
@@ -175,8 +177,8 @@ def test_owasp_denied_and_budgeted_retrievals_are_not_source_resolution(tmp_path
                                   "password = 'example-secret-9'"], ids=["cut", "error", "credential"])
 def test_owasp_expansion_records_truncation_or_error_without_source_text(tmp_path, monkeypatch, fails):
     args = investigate_fixture(tmp_path, monkeypatch)
-    args["packages"] = [{"component": {"component_id": "component"}, "evidence_references": [
-        {"reference": {"source_identity": "allowed"}}]}]
+    args["packages"] = [{"component": {"component_id": "component"}, "proof_obligations": [],
+                         "evidence_references": [{"reference": {"source_identity": "allowed"}}]}]
     def materialize(*args, **kwargs):
         # Probe the real resolver's query boundary: its evidence default must preserve the
         # assessment caller while inside the turn, then disappear after the dispatch.
@@ -213,11 +215,12 @@ def test_owasp_expansion_records_truncation_or_error_without_source_text(tmp_pat
             "source_identity": "allowed", "locator": {"kind": "artifact", "pointer": "/facts/3"}}
 
 
-def publication(root, *, attempt="attempt", rows=3):
+def publication(root, *, attempt="attempt", rows=3, **coverage):
     path = root / "data" / "metrics" / f"{attempt}.json"
     atomic_json(path, {
         "schema": "appsec-review/owasp-workbench-result/1", "assessment_mode": "assessment",
-        "coverage": {"selected_rows": rows, "dispatched_rows": 1, "reused_rows": 1, "unresolved_rows": 1},
+        "coverage": {"selected_rows": rows, "dispatched_rows": 1, "reused_rows": 1, "unresolved_rows": 1,
+                     **coverage},
         "index_manifest": {"sha256": "f" * 64}, "input_retrieval": {"attempts": 7},
         "telemetry": [{"model_calls": 2, "model_requested_retrievals": 1, "reused_model_results": 1,
                        "retrieval": {"attempts": 4, "denials": 1, "truncations": 2}}],
@@ -242,6 +245,21 @@ def test_metrics_resolve_publication_once_and_keep_denominators_separate(tmp_pat
     assert report["new_model_calls"] == 0  # a receipt never fabricates model dispatch events
     assert latest["manifest_sha256"] == "f" * 64
     assert "private gap text" not in str(report)
+
+
+def test_coverage_lists_beside_the_counts_do_not_lose_the_publication(tmp_path):
+    limited = {"setting": "max_batches", "batches_run": ["batch-1"], "batches_not_run": 4}
+    publication(tmp_path, limited_run=limited, questions_left_out_by_control={"ASVS:5.0.0:V1.1.1": 2},
+                questions_asked_beyond_sample=["ASVS:5.0.0:V1.1.2"])
+    report = aggregate_run_metrics(tmp_path)["owasp"]
+    assert report["gaps"] == [] and report["latest_publication"]["coverage"]["limited_run"] == limited
+
+
+@pytest.mark.parametrize("coverage", [{"reused_rows": None}, {"questions": "3"}, {"questions": -1}])
+def test_a_coverage_count_that_is_no_count_makes_the_receipt_a_gap(tmp_path, coverage):
+    publication(tmp_path, **coverage)
+    report = aggregate_run_metrics(tmp_path)["owasp"]
+    assert report["latest_publication"] is None and len(report["gaps"]) == 1
 
 
 @pytest.mark.parametrize("failure", ["missing", "tampered", "invalid_counts"])
@@ -340,9 +358,9 @@ def test_review_cell_terminal_metrics_cover_reuse_and_not_launched(tmp_path, mon
         ),
         infer=lambda *args, **kwargs: ModelResult({}), profile=lambda role: profile,
         core=None, receipts_root=tmp_path / "receipts", result_cache=None)
-    cell = SimpleNamespace(cell_id="cell", spec=SimpleNamespace(
+    cell = SimpleNamespace(cell_id="cell", verifier_slot=None, spec=SimpleNamespace(
         lane=Lane.HUNT, package_id="package", role=Role.INDEPENDENT_VERIFIER, persona="specialist",
-        stack_profile="stack", task="task", claim_id=None), capability=None)
+        stack_profile="stack", task="task", claim_id=None), capability=None, profile_override=None, promoted_for_distinct=False)
     record, _ = teams._not_launched(cell, "unit fixture")
     record = replace(record, status=CellStatus.SUCCEEDED, attempts=1)
     def reuse_or_run(spec, *, infer, **kwargs):
@@ -384,7 +402,8 @@ def test_publication_unit_emits_the_actual_resolving_metrics_receipt(tmp_path, m
     from appsec_review.observability import EventLog
     monkeypatch.setattr(job, "parse_settings", lambda settings: SimpleNamespace(mode=AssessmentMode.ASSESSMENT))
     monkeypatch.setattr(job, "_catalogs", lambda unit: {"ASVS": SimpleNamespace(records=[1, 2])})
-    row = {"applicability": "applicable", "worker_attempt_count": 0, "execution_completion": "reused",
+    row = {"row_id": "row-1", "component_id": "component", "control_identity": "ASVS:5.0.0:V1.1.1",
+           "applicability": "applicable", "worker_attempt_count": 0, "execution_completion": "reused",
            "assessment_mode": "assessment", "control_status": "satisfied", "reviewer_attempt_count": 0,
            "verification_status": "independently_assessed", "coverage_completeness": "scoped",
            "lead_eligible": False, "gaps": []}

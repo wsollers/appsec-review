@@ -23,22 +23,35 @@ _OF_DEFINITIONS = frozenset({"definitions", "further_definitions"})
 _QUESTIONS = "the questions of its `primary_evidence_ids`"
 _RULE = ("`{name}` holds code read from the reviewed source for {questions}. It has no "
          "evidence identity, so it cannot be cited: cite the asked function, and name the path and lines of the context "
-         "in the rationale. That is enough for a prerequisite or criterion it settles, and none of it needs to be "
-         "requested again.")
+         "in the rationale. That is enough for a prerequisite or criterion it settles, ")
+_ALL_COUNTS = "and none of it needs to be requested again."
+_SOME_POSSIBLE = "but what is marked `possible` settles none. Nothing of it needs to be requested again."
 _KINDS = {
     CALL: " A `caller` calls the asked function and a `callee` is called by it; one marked `possible` is not an "
           "established call. Lines that are not shown are said to be missing and can hold a check.",
 }
+_POSSIBLE: dict[str, Callable[[Mapping[str, Any]], bool]] = {
+    CALL: lambda entry: entry["relation"] == "caller" and entry["match"] == "possible"}
 
 
-def register(kind: str, text: str) -> None:
-    """What the entries of this kind mean; said only in a request that has one."""
+def register(kind: str, text: str, *, possible: Callable[[Mapping[str, Any]], bool] | None = None) -> None:
+    """What the entries of this kind mean; said only in a request that has one. ``possible`` finds an entry
+    with a caller, or a call on the way to one, that is only possible."""
     _KINDS[kind] = text
+    if possible:
+        _POSSIBLE[kind] = possible
+
+
+def is_possible(entry: Mapping[str, Any]) -> bool:
+    """If a caller in this entry is marked `possible`; the words for possible called functions are in every request."""
+    return entry["kind"] in _POSSIBLE and _POSSIBLE[entry["kind"]](entry)
 
 
 def rule(entries: Iterable[Mapping[str, Any]], *, questions: str | None = None) -> str:
     """What the entries of `context` are, or those of `definitions` when they come later with another scope."""
-    said = _RULE.format(name="definitions" if questions else "context", questions=questions or _QUESTIONS)
+    entries = list(entries)
+    said = _RULE.format(name="definitions" if questions else "context", questions=questions or _QUESTIONS) + (
+        _SOME_POSSIBLE if any(map(is_possible, entries)) else _ALL_COUNTS)
     kinds = {entry["kind"] for entry in entries}
     return said + "".join(text for kind, text in sorted(_KINDS.items()) if kind in kinds)
 

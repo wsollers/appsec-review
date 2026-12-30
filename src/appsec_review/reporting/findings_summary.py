@@ -13,7 +13,7 @@ import json
 import re
 from typing import Any, Mapping, Sequence
 
-from appsec_review.review.secret_redaction import redact_code_secrets, redact_prose_secrets
+from appsec_review.review.secret_redaction import redact_code_for_people, redact_prose_for_people
 from .executive_candidates import (
     _ACTIVE_CHAIN_STATUSES,
     _FIX_LABELS,
@@ -52,9 +52,7 @@ def _clean_cell(value: Any, *, code: bool = False, identity: bool = False, max_l
     if not raw:
         return ""
     if not (identity and _SAFE_TOKEN_RE.fullmatch(raw)):
-        if code:
-            raw = redact_code_secrets(raw)
-        raw = redact_prose_secrets(raw)
+        raw = redact_code_for_people(raw) if code else redact_prose_for_people(raw)
     raw = _REDACTED_MARKER_RE.sub("[REDACTED]", raw)
     raw = " ".join(raw.replace("\r", " ").replace("\n", " ").split())
     if len(raw) > max_len:

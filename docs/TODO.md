@@ -199,6 +199,7 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 | T-177 | [Rebuild and register container images compile CodeQL packs and refresh Dagster pins](#t-177-rebuild-and-register-container-images-compile-codeql-packs-and-refresh-dagster-pins) | images | done (2026-11-17, docs/tasks/2026-11-17-t177-wsl-container-dagster-smoke-readiness.md) |
 | T-178 | [Publish the delay-load imports of built Windows programs](#t-178-publish-the-delay-load-imports-of-built-windows-programs) | binary | open |
 | T-179 | [Hide credentials that an excerpt shows only in part](#t-179-hide-credentials-that-an-excerpt-shows-only-in-part) | review | open |
+| T-180 | [Hide short and plain passwords in text of model requests](#t-180-hide-short-and-plain-passwords-in-text-of-model-requests) | review | open |
 | T-5000 | [Hunt packages reference their unit's context once](#t-5000-hunt-packages-reference-their-units-context-once) | review | in-progress |
 | T-5001 | [Bound the run-wide pipeline log and stream its reporting consumers](#t-5001-bound-the-run-wide-pipeline-log-and-stream-its-reporting-consumers) | pipeline | open |
 | T-5002 | [Bind OWASP finding packages to their obligations so a batch fits the model input budget](#t-5002-bind-owasp-finding-packages-to-their-obligations-so-a-batch-fits-the-model-input-budget) | review | done (2026-11-25, T-5002 entry) |
@@ -539,6 +540,9 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 | T-5319 | [Find the places for replay, workflow state and client-supplied state](#t-5319-find-the-places-for-replay-workflow-state-and-client-supplied-state) | review | open |
 | T-5320 | [Write check cards for build pipelines, containers and cloud files](#t-5320-write-check-cards-for-build-pipelines-containers-and-cloud-files) | review | open |
 | T-5321 | [Find the places for signal handlers, page protection and mail](#t-5321-find-the-places-for-signal-handlers-page-protection-and-mail) | review | open |
+| T-5322 | [Close two weak spots in how two verifiers agree and are replaced](#t-5322-close-two-weak-spots-in-how-two-verifiers-agree-and-are-replaced) | review | open |
+| T-5323 | [Give each part of an OWASP package only the rules that its own callers need](#t-5323-give-each-part-of-an-owasp-package-only-the-rules-that-its-own-callers-need) | review | open |
+| T-5324 | [Find every refusal of a restart before the run is stopped](#t-5324-find-every-refusal-of-a-restart-before-the-run-is-stopped) | pipeline | open |
 
 ## Active entries
 
@@ -3173,6 +3177,15 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 - **Scope:** choose the excerpt's credentials from the whole file and hide them in the part that is shown, join assignments over lines and adjacent string parts, and keep line numbers and citations as they are. This changes the text of requests in several jobs, so recorded answers of those jobs are asked again.
 - **Done when:** unit tests show the value hidden for an excerpt that starts after the name, for a value on the next line and for a string in several parts, with the number of lines unchanged and no change to text without credentials.
 - **Refs:** `src/appsec_review/review/secret_redaction.py`, `src/appsec_review/review/named_credentials.py`, `src/appsec_review/owasp_workbench/evidence.py` (`redact`), `tests/unit/job_owasp_control_assessment/test_shared_redaction.py`.
+
+### T-180 — Hide short and plain passwords in text of model requests
+
+- **State:** open
+- **Area:** review
+- **Why:** In narrative text that goes into a model request, a value after a credential name stays readable when it looks like a short word or a snake-case name (`password=x`, `password = super_secret_fixture_pw`). Text for people hides it since the two uses have separate entry points. The request side was left as it is, because a changed byte in a request means that its paid answer is asked again.
+- **Scope:** for the next run that starts fresh, give `redact_prose_for_request` and `redact_message_for_request` the rules of text for people. Not in a run that is to be resumed. `_control_assessment` in `indexing/products.py` and the club's `_looks_unsafe_text`, which rejects a text instead of changing it, use the request side too; check the second for texts that it would newly refuse.
+- **Done when:** `test_products_preserves_diagnostic_token_cap_codes_and_openvex_declares_consumes`, which fails for exactly this until then, passes, and both entry points give the same text for the cases in `tests/unit/review/test_prose_for_people.py`.
+- **Refs:** `src/appsec_review/review/secret_redaction.py` (`_REQUEST_RULES`, `_PEOPLE_RULES`), `src/appsec_review/indexing/products.py`, `src/appsec_review/retrieval/package_view.py`, T-179.
 
 ### T-5000 — Hunt packages reference their unit's context once
 
@@ -7116,6 +7129,33 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 - **Scope:** Add facts for the registration of a signal handler, for calls that make memory executable on Windows and Linux, and for sending mail. Name them in `applies_to` of the cards that hold the items.
 - **Done when:** fixtures with each of the three get their item without another fact at the place, and the design document no longer lists them as kinds of place without a fact.
 - **Refs:** T-5318, T-5319, `data/reference/check-cards/cards/`, `docs/architecture/check-cards.md`
+
+### T-5322 — Close two weak spots in how two verifiers agree and are replaced
+
+- **State:** open
+- **Area:** review
+- **Why:** Two confirmations count as the same fault when both cite the same entity. For a build manifest cited as a whole that entity is the entire file, so two different faults in it would count as agreement. Separately, `stand_ins_for` gives each verifier models of another maker: when `refusal_fallback_models` offers one third family only, a second refused verifier has no stand-in and the claim ends as "only one of two verifiers answered".
+- **Scope:** In `_same_fault`, treat a citation that covers a whole build manifest like a whole source file: it names no place and no mechanism line. For the stand-ins, say at configuration load which verifier has none, or document that the list needs one family for each verifier.
+- **Done when:** a unit test with two different faults, both citing the whole manifest, gives "different faults" while two citations of the same manifest lines still agree, and a test covers a fallback list with one third family for two verifiers.
+- **Refs:** `src/appsec_review/review/verifier_pair.py`, `src/appsec_review/review/verifier_models.py`, `tests/unit/review/test_verifier_pair.py`, `docs/operations/inference-security-review.md`
+
+### T-5323 — Give each part of an OWASP package only the rules that its own callers need
+
+- **State:** open
+- **Area:** review
+- **Why:** `keep_links` hands the rule text of the whole package to every part that is cut from it. A part without a possible caller can therefore have the words about possible callers, which costs tokens and changes the key of its recorded answer.
+- **Scope:** Build the rule in `keep_links` from the links and the code that the part keeps. This changes request text, so do it together with another change that asks the questions anew anyway.
+- **Done when:** a test cuts a package with one possible caller in two, and only the part that keeps this caller has those words.
+- **Refs:** `src/appsec_review/owasp_workbench/call_context.py`, `docs/architecture/owasp-control-workbench.md`
+
+### T-5324 — Find every refusal of a restart before the run is stopped
+
+- **State:** open
+- **Area:** pipeline
+- **Why:** `review-restart` checks a restart before it stops the run, but a few rare cases are still refused only by the launch after the stop, or with a message that misleads. (1) An unfinished kept job (`reexecute_run.py`, "upstream job outside restart selection is incomplete"), including a finished former end job whose only reader is a new job that is left out, and (2) a kept unit whose `result.json` is missing or altered (`reexecute_run.py`, "failed SHA-256 verification", only when restarting from named steps) are looked at only by the launch. (3) `ops_restart.py`: the advice for a finished job whose settings changed, and the one for a parent without an execution plan, can name a step that does not help. (4) `ops.py`: an unreachable Dagster is reported without saying whether anything was stopped, and "Nothing was stopped" after `--update` does not say that the checkout has already moved, and can appear although the first process already stopped the run. (5) Also refused only by the launch: "requires retained upstream outputs" and "target source tree changed since retained upstream jobs executed" (`reexecute_run.py`). (6) `ops_restart.py`: a false refusal when two successive versions each add a job that is left out, and a Dagster error for one parent in the chain is ignored. (7) `ops.py`: a truncated HTTP answer ends in a traceback.
+- **Scope:** Make the launch checks of (1), (2) and (5) in the dry run and before the stop as well, from the same code. Let each refusal say what was stopped, reloaded or updated so far, and advise only what the next attempt accepts.
+- **Done when:** a test for each case gets its refusal before any stop, and a test with `--update` reads a message that names the new checkout.
+- **Refs:** `deploy/dagster/bin/reexecute_run.py`, `deploy/dagster/bin/ops_restart.py`, `deploy/dagster/bin/ops.py`, `tests/test_operator_scripts.py`, `docs/operations/operator-scripts.md`
 
 ## Legacy backlog
 

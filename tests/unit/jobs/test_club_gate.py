@@ -19,11 +19,12 @@ from appsec_review.observability.findings.independent_club import _enrich_propos
 from appsec_review.review.claims import claim_identity
 from appsec_review.review.club_gate import ClaimPlaces, gate_propositions
 from appsec_review.review.independent_club import deduplicate_verifier_propositions
-from appsec_review.review.issue_stream import Rating
+from appsec_review.review.issue_stream import Rating, filtered_issues, gate_records, merge_records, set_aside_issues
 from appsec_review.review.lead_first_check import LeadCheckOutageError
 from appsec_review.review.models import SecurityPredicate
 from appsec_review.review.pre_vetting import IssueLocation, scored_with
 from appsec_review.review.reach_judgment_sources import AcceptedFunctionSources
+from tests.issue_stream_support import complete, write_vetted
 from tests.unit.jobs.test_club_bridge_streaming_concurrency import (  # noqa: F401 - _no_fsync is a fixture
     REPO_ROOT, SNAPSHOT, _build_two_hop_club_fixture, _labels_by_kind, _no_fsync, _publish_club_handoff,
 )
@@ -262,6 +263,39 @@ def test_statements_with_one_claim_id_are_verified_and_reported_apart(club, tmp_
         "propositions_total", "supported", "contradicted", "places_total", "places_evaluated", "places_supported",
         "places_confirmed")} == {"propositions_total": 2, "supported": 1, "contradicted": 1, "places_total": 1,
                                  "places_evaluated": 1, "places_supported": 1, "places_confirmed": 0}
+
+
+@pytest.mark.parametrize("order", [1, -1])
+@pytest.mark.parametrize("held", ["", "twin", "known"])
+def test_later_stages_get_each_statement_of_two_areas_with_its_own_record(club, tmp_path, order, held) -> None:
+    prop = club["prop"]
+    raw = [replace(prop, proposition_id="prop-twin", area_id="area:other", neutral_predicate=TWIN), prop][::order]
+    assert len({given.claim_id for given in raw}) == 1
+    props = deduplicate_verifier_propositions(raw)
+    _publish_club_handoff(
+        club["run_root"], target_snapshot=SNAPSHOT, manifest_sha=club["scope"].manifest_sha256,
+        prod_pairs=(("job_target_catalog", "source"), ("job_code_graph_index", "graph")), propositions=list(props),
+        board_items=[{"area_id": area, "component_id": "component:worker", "source_paths": [WORKER],
+                      "entity_ids": sorted({*prop.affected_entities, *prop.admitted_evidence_ids})}
+                     for area in ("area:other", prop.area_id)])
+    names = {"twin": TWIN, "known": prop.neutral_predicate}
+    levels = {text: "low" if name == held else "high" for name, text in names.items()}
+    issue_gate, attempt = gate(tmp_path / "gate", PathJudge({})), Path(club["unit"].job.attempt_root)
+    _verify(club, Model(levels, cite="exec_shell_sink"), issue_gate)
+    merge_records(tmp_path / "gate", attempt / "out/issue_gate", vetting=issue_gate.vetting)
+    write_vetted(attempt / "out", [])
+    complete(attempt)
+
+    claim_ids = {given.neutral_predicate: given.claim_id for given in props}
+    assert len(set(claim_ids.values())) == 2 and prop.claim_id in claim_ids.values()
+    assert {(record.issue_id, record.statement, record.outcome, record.rating.floor, len(record.proposals))
+            for record in gate_records(club["run_root"])} == {
+        (claim_ids[text], text, "below_severity" if level == "low" else "passed", level, 1) for text, level in levels.items()}
+    issues = list(filtered_issues(club["run_root"], vetting=issue_gate.vetting))
+    assert sorted((issue.issue_id, issue.claim["statement"], issue.record.statement, issue.gate, issue.state)
+                  for issue in issues) == sorted(
+        (claim_ids[text], text, text, "passed", "supported") for text, level in levels.items() if level == "high")
+    assert [record.statement for record in set_aside_issues(club["run_root"])] == ([names[held]] if held else [])
 
 
 def test_no_model_for_the_reachability_question_stops_the_job(club, tmp_path) -> None:

@@ -30,6 +30,7 @@ from appsec_review.reporting.model_comparison_report import (
     TEX_NAME as MC_TEX_NAME,
     build_model_comparison_document,
     extract_run_model_telemetry,
+    _verifier_rows,
 )
 from appsec_review.reporting.run_over_run_report import MD_NAME as ROR_MD_NAME
 from appsec_review.reporting.smoke_score import DOSSIER_JOB, GATE_JOB, GRAPH_JOB, REPORT_JOB, REVIEW_JOB
@@ -802,3 +803,29 @@ def test_live_in_progress_preview_reads_pipeline_jsonl_without_mutating_history(
     assert "gemini-4-carbon (high)" in preview_md
     assert "0+1*" in preview_md
 
+
+def test_the_report_names_the_verifiers_and_their_split_count_only_when_there_are_several(tmp_path: Path) -> None:
+    run = _build_model_run(tmp_path / "runs", "2026-11-28-0001", profile_name="p", provider="copilot-sdk", model="model-a",
+                           findings_spec=[("F1", "src/http_server.cpp", 42, "CWE-78", "high", "lead")],
+                           calls=[(REVIEW_JOB, "independent_verifier", "copilot-sdk", "model-a", "SUCCEEDED", 8, 18, 12)])
+    assert "independent_verifiers" not in extract_run_model_telemetry(run)
+
+    path = run / "data" / "configuration" / "resolved.json"
+    document = json.loads(path.read_text(encoding="utf-8"))
+    settings = document["jobs"][REVIEW_JOB]["settings"]
+    settings["verification"] = {"independent_verifiers": ["verifier", "verifier_second"]}
+    settings["models"] |= {"verifier": {"model": "model-b"}, "verifier_second": {"model": "model-a"}}
+    _write_json(path, document)
+    attempt = run / "jobs" / REVIEW_JOB / "default" / "attempt_0009"
+    _write_json(attempt / "status.json", {"schema": "appsec-review/instance-status/1", "attempt_id": "attempt_0009",
+                                          "terminal_status": "SUCCEEDED"})
+    _write_json(attempt / "out" / "claims" / "verifier-results.json", {
+        "schema": "appsec-review/verifier-results/1", "run_id": run.name, "claims": [],
+        "counts": {"review": {"confirmed": 2, "verifiers_disagree": 1}, "independent_club": {"verifiers_disagree": 3}}})
+    (attempt.parent / "current").unlink(missing_ok=True)
+    (attempt.parent / "current").symlink_to("attempt_0009")
+    telemetry = extract_run_model_telemetry(run)
+    assert telemetry["independent_verifiers"] == {
+        "models": ["model-b", "model-a"], "decisions": {"confirmed": 2, "verifiers_disagree": 4}}
+    assert _verifier_rows([{"run_id": run.name, "telemetry": telemetry}, {"run_id": "old", "telemetry": {}}]) == [
+        (run.name, "model-b, model-a", "2", "0", "4", "0")]

@@ -406,7 +406,8 @@ def test_disabled_poc_requires_exact_explicit_admission_and_emits_bounded_metric
     audit = audit_fixture(reason="legacy_unrecorded",
                           handoff_sha256=fixture.review["inputs"]["job_handoff"]["sha256"])
     monkeypatch.setattr(job, "load_accepted_review",
-                        lambda *_args, **_kw: SimpleNamespace(document=deepcopy(fixture.review), decision_audit=audit))
+                        lambda *_args, **_kw: SimpleNamespace(document=deepcopy(fixture.review), decision_audit=audit,
+                                                              degraded_after_retry_fault=False))
     events = []
     settings = tomllib.loads((ROOT / "appsec-review.toml").read_text())["jobs"]["job_final_publication_gate"]["settings"]
 
@@ -415,12 +416,16 @@ def test_disabled_poc_requires_exact_explicit_admission_and_emits_bounded_metric
         out_path.parent.mkdir(parents=True, exist_ok=True)
         return out_path
 
+    pins = {} if admission == "absent" else {
+        "job_poc_generation": producer.sha256 if admission == "exact" else "0" * 64}
+    fixture.write("gate/claim.json", {"upstream_handoffs": pins})
     context = SimpleNamespace(
-        job=SimpleNamespace(run_root=fixture.root, repository_root=ROOT, config=SimpleNamespace(settings=settings),
+        job=SimpleNamespace(run_root=fixture.root, attempt_root=fixture.root / "data" / "gate", repository_root=ROOT, config=SimpleNamespace(settings=settings),
                             resolved_config_sha256=configuration["sha256"],
                             output_file=_gate_output_file,
-                            upstream_handoffs={} if admission == "absent" else {
-                                "job_poc_generation": producer.sha256 if admission == "exact" else "0" * 64},
+                            output_dir=lambda _artifact: _gate_output_file(_artifact, "gate").parent,
+                            iter_upstream_gaps=lambda _job: iter(()),
+                            upstream_handoffs=pins,
                             events=SimpleNamespace(write=lambda name, **fields: events.append((name, fields)))),
         unit_root=fixture.root / "data" / "gate")
     if admission == "mismatched":

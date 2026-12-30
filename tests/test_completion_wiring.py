@@ -58,7 +58,7 @@ def test_direct_completion_order_agrees_with_publication_dependencies() -> None:
     assert POST_INDEX_JOB_IDS.index("job_dossier_publication") < POST_INDEX_JOB_IDS.index(GATE)
     assert POST_INDEX_JOB_IDS.index(GATE) < POST_INDEX_JOB_IDS.index(REPORT)
     assert POST_INDEX_JOB_IDS.index(REPORT) < POST_INDEX_JOB_IDS.index("job_detailed_finding_report")
-    assert POST_INDEX_JOB_IDS[-1] == "job_detailed_finding_report"
+    assert POST_INDEX_JOB_IDS[-2:] == ("job_detailed_finding_report", "job_results_repository_push")
 
 
 def test_indexing_excludes_every_downstream_consumer_but_retains_file_ownership() -> None:

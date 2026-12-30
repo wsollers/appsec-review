@@ -9,7 +9,7 @@ last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 # Review package and finding-lead contract
 
 Status: implementation contract. Inference review packages are schema version 7
-(`appsec-review/review-package/7`, assembly rule `assemble-review-packages/18`); the catalog-derived
+(`appsec-review/review-package/7`, assembly rule `assemble-review-packages/20`); the catalog-derived
 document packages below stay at version 3. Accepted-manifest scope assembly, lane A
 finding-lead packages for every lead family, lane B review-unit ranking and hunt packages,
 membership audits and the package manifest are implemented in `src/appsec_review/review/`
@@ -43,7 +43,7 @@ packages. Inference does not consume those document hunts directly. Its `threat_
 has no scanner lead either: `model_checks` holds source locations that the generated threat model cites for
 an authentication or key-material step (`model_check` facts of `threat_boundaries`). Its packages name every
 candidate trust boundary in `scope.trust_boundaries` and set `trust_boundary_id` only when there is exactly
-one; the inference producer described below still leaves it `null`. A declared route, test assertion, or
+one; the inference producer described below follows the same rule (`review/threat_links.py`). A declared route, test assertion, or
 exact route registration is not proof of control enforcement.
 
 For this separate catalog-derived producer (`src/appsec_review/review_packages.py`), the
@@ -80,14 +80,15 @@ fact and are counted in `omitted_tokens`. When a file has both kinds of fact, it
 | Contract field | Accepted source and current query |
 |---|---|
 | `run_id`, `manifest_sha256`, `target_snapshot` | `resolve_accepted_manifest` and `load_verified_manifest` in `retrieval/core.py` and `retrieval/index.py`; verify each shard and the source snapshot before assembly. |
-| `scope`, `source_ids`, `artifact_ids` | Catalog component, source, build-unit and artifact entities; `find`, `query_artifacts`. No synthetic trust boundary: use `null` until an accepted producer provides it. On a hunt package (v7) `scope` has no `source_ids`: the unit's source identities are in the referenced unit context document. |
+| `scope`, `source_ids`, `artifact_ids` | Catalog component, source, build-unit and artifact entities; `find`, `query_artifacts`. `trust_boundary_id` is set only when every file of the package is in one accepted trust boundary and in no other (`trust_boundaries.basis: member_files`), or when the data flows of a hunted operation cross one (`data_flow`); otherwise it is `null` and `trust_boundaries.reason` says why. With `data_flow`, `state` and `candidates` still are the answer of the file map, and `reason` says so when that answer is another one. `trust_boundaries` (since `assemble-review-packages/19`) also gives the `state`, how many boundaries hold the files (`total`) and up to eight of them (`candidates`). A hunt package or its view that is too big leaves `package_files` and `candidates` out before it leaves out a lead, and joins the gaps about cut file lists into one with their number; the unit context document has every candidate and `omitted_rows.jsonl` lists those the package doesn't show (since `/20`). Their facts are `context` entries of role `trust_boundary`. A boundary whose file list the index cut leaves the answer open and is a gap of the package. These links are routing context, not evidence. On a hunt package (v7) `scope` has no `source_ids`: the unit's source identities are in the referenced unit context document. |
 | `unit_context` (v7) | `{schema, path, sha256, size_bytes, counts}`: the hash-pinned reference to the unit's context document (`package-unit-context/2`, `unit-context/<sha256>.json` beside the packages), published once per hunted unit and listed in the manifest under `unit_contexts`. It holds the unit's `context` entries, `scope.source_ids`, unit-wide `entity_ids` and, from `/2`, the unit's collation `facets` ([collation-pass.md](collation-pass.md)); the body's `context` is empty and its `retrieval.entity_ids` are the partition's own. The document also lists every coverage gap of the unit, every neighborhood row, every scanner lead with the partition that shows its source, and every function and entry point of its campaign area. A finding-lead package has such a document as soon as `max_context_entries` or `max_package_bytes` cuts anything from it: written before the first cut, it lists every context entry (tags by name), evidence gap and granted identity. `null` on a finding-lead package that is shown whole. Consumers read the body through `resolve_package_document`, which verifies and merges the document back ([dataflow-bounded-slices.md](dataflow-bounded-slices.md), "Package, view and manifest"). |
 | `lead_menu` | `review/lead_families.py`: one versioned rule per lead family (see gate 3). Source-SAST and CodeQL reuse `normalize_reported_severity` and the accepted `scanner_correlation` lead facts of `indexing/sast.py` for suppression, duplicate and flow identities. Each lead keeps its accepted identity, scanner, rule, bounded `message`, `rule_cwe` (from the scanner's CWE fields or its SARIF rule and result tags, else from the CERT rule; `retrieval/rule_tags.py`, `review/cert_weaknesses.py`), native severity, reported severity, `severity_rule` and `severity_basis`. `severity_record` preserves the original values, any audited assessment and reason, the effective value, and any unresolved triage gap. |
+| `lead_menu[].unlocated_disposition`, `lead_menu[].unlocated_detail` | Only on a lead whose scanner names no source file: `undecided` or `first_party`, and the reason from the accepted `scanner_correlation` lead fact's `origin` (`indexing/bytecode_origin.py`). An `undecided` lead may be in a library; the reviewer has to settle that first. The unit context's `scanner_leads` repeats the disposition without the reason. |
 | `lead_menu[].advisory_context` (lane A only) | `review/advisories.py` over the accepted `dependency_advisories` facts that cite the lead's observation: up to three advisories, each with the OSV summary, fixed versions and aliases; CVE ids; NVD records (status, dates, bounded description, CWEs, up to six CVSS metrics with family, version, vector, base score and severity); KEV entries (listed, date added, due date, ransomware use, name); EPSS entries (score, percentile, score date); per-join status; the snapshot id and staleness of each feed; and the fact's gaps. `null` when no accepted fact cites the lead. Reference context only (R3: indirect for every predicate). |
 | `lead_menu[].advisory_summary` | The compact form on every lead (the only advisory form on hunt menus): CVE ids, KEV flag (`null` when unknown), highest EPSS percentile and max CVSS base score; `null` without an advisory fact. |
 | `lead_menu[].weaknesses` | One block per CWE in `rule_cwe` (origin `rule` when the scanner states it, `cert_rule` when the scanner names only a CERT rule and [`data/reference/taxonomy/cert-cwe.json`](../../data/reference/taxonomy/cert-cwe.json) gives the CWE) and in the joined NVD records (origin `nvd`), at most eight: CWE id, name and abstraction from the run-pinned MITRE catalog (`source: mitre_catalog`), else from accepted `reference_intelligence` facts, else `unresolved`. |
 | `lead_menu[].admission_reasons` (lane A only) | `reported_severity` when the scanner-reported value is admitted, `assessed_severity` when an audited triage assessment is admitted (both when both qualify under `lanes.lead_admission_basis = "either"`), `kev_listed` when the advisory is KEV-listed and `lead_admission_kev` is on, and `first_check_looks_real`, `first_check_true_but_harmless`, `first_check_undecided`, `first_check_no_source`, `first_check_unchecked` or, with `first_check.admit_not_real`, `first_check_does_not_look_real` when the [first check](../operations/lead-severity-triage.md#first-check-of-every-lead) lets the lead through: alone when no severity qualifies, after the severity reasons when `first_check.check_admitted` had the lead checked first. A lead that the first check rates below the vetting setting is in no package. |
-| `lane`, `lead_family`, `rank` | `finding_lead` packages are lane `lead` with a non-null family and `rank: null`. `hunt` packages are lane `hunt` with `lead_family: null` and carry the unit's `review-unit-rank/5` rank and basis. |
+| `lane`, `lead_family`, `rank` | `finding_lead` packages are lane `lead` with a non-null family and `rank: null`. `hunt` packages are lane `hunt` with `lead_family: null` and carry the unit's `review-unit-rank/6` rank and basis. |
 | `persona`, `stack_profile` | Always `null` at assembly. Routing fills them later; assembly never guesses them. |
 | `evidence`, `context` | Accepted observation, priority, CodeQL, source, build and precomputed shard identities; `find`, `trace`, `resolve_evidence`, `query_codeql`, `query_hotspots`, `query_precomputed`. A cited relation is a nomination until it resolves to a source line or hash-verified run artifact. |
 | `proof_obligations` | Deterministic rule table keyed by lead class and observed prerequisites: affected construct, input control, reachability, guard/configuration state, and impact. Missing predicates stay open; model prose cannot close them. |
@@ -317,7 +318,7 @@ required keys, validated at load:
 | `max_slice_lines` | slice lines per package | 1–2000 |
 | `max_slice_lines_per_function` | slice lines per function | 1–`max_slice_lines` |
 
-**The model-facing view (`package-view/8`, `review/package_view.py`).** A cell is shown a view built at cell time
+**The model-facing view (`package-view/10`, `review/package_view.py`).** A cell is shown a view built at cell time
 from the stored package, never stored as an identity and never part of a reuse basis (the basis stays the hash of the
 stored package). Labels are assigned in a fixed order so one package always yields the same labels: `L` lead, `S`
 source, `K` sink, `R` range, `G` guard, `F` call site (chain hops first, then callers, then callees), `P` flow, `E`
@@ -350,7 +351,8 @@ View rule history: `/2` added the secret redaction; `/3` carries a lead's `artif
 artifact lead without a source path out of source rendering, and adds the scope's artifact ids to the retrieval
 terms; `/4` renders dataflow-bounded leads as slice lines and adds the slice summary (paths, lines, omitted lines,
 strategy states) to the neighborhood summary; `/8` adds `omitted_rows.jsonl`, the context entries of a cut
-finding-lead package in `unit_context.jsonl` and the campaign files to the paths a locator may name.
+finding-lead package in `unit_context.jsonl` and the campaign files to the paths a locator may name; `/10` drops the
+candidate trust boundaries before a hunt's leads and says beside every threat model check that it is a place to look.
 
 **Nothing that is cut is out of reach.** A package or view may show the start of a list; its gap then names a route
 that brings the rest, to the end: `expand` for the `.jsonl` files, `query_code_graph` for callers, callees, flows,
@@ -438,11 +440,18 @@ The three view bounds live next to the package bounds:
    **Secret-lead view redaction (`secret-redaction/1`, `review/secret_redaction.py`).** Secret scanners run
    with `--redact` and the intake keeps no match, secret or entropy field: a `secret` lead carries only scanner,
    rule id, location, `location_exact` and the stable observation id, and its scanner message is passed through
-   `redact_message`. The one remaining path is the source text of the model-facing view: for a `secret` lead the
+   `redact_message_for_request`. The one remaining path is the source text of the model-facing view: for a `secret` lead the
    flagged line(s) are shown with every quoted literal, unquoted value after `=` or `:`, and long mixed token
    replaced by `<redacted:n chars>`, indentation, names and call structure kept (a multi-line span is replaced line
    by line), so the model can reason about where the credential is used but never sees it. Residual: the typed
    retrieval tools (`read_excerpt`, locators) read the file themselves and are not redacted by this rule.
+   Narrative text has one entry point per reader over the same core: `redact_prose_for_request` (and
+   `redact_message_for_request`) for text that can reach a model request, whose output stays byte-identical because a
+   paid answer is found again by its request, and `redact_prose_for_people` (with `redact_message_for_people`,
+   `redact_code_for_people`, `redact_source_for_people` for target source and patches and, for log records,
+   `redact_assignments_for_people`) for logs, reports, dossiers and exported results. The second also hides a short or
+   plain password after its name (`password=x`) and keeps code that only names one (`password = get_password()`).
+   T-180 brings the same rule to requests.
    Outside a flagged line, in messages, reports and agent text, a source path or a code symbol is not a credential
    just because it is long and holds digits. A path with a known file suffix keeps its readable segments (either
    separator, with or without a line number), and only a segment that reads as random characters or matches a known
@@ -488,12 +497,13 @@ The three view bounds live next to the package bounds:
 4. **Lane B.** Build accepted graph-operation units with exact source sites and bounded generated
    boundary context when supplied; retain component/build-unit path batches (`unit_max_files`)
    as whole-file fallback. Assign a located lead to at most one operation or fallback unit.
-   Rank units by `review-unit-rank/5`: the sum of available signals
+   Rank units by `review-unit-rank/6`: the sum of available signals
    in integer points 0–1000 (LPS, SII, hotspot, distinct invoked operation sites under the retained
    `tag_density` setting name, lead hints by effective severity (`lead_hint_high` for critical and high,
    then medium/low/info; members of a repeated pattern add none),
    `advisory_kev` = 250 when any advisory lead in the unit is KEV-listed, and `advisory_epss` =
-   250 times the highest EPSS percentile), then the count of known signals, then the unit's lead count,
+   250 times the highest EPSS percentile, and `model_check` = 250 when the accepted threat model names a line
+   of the unit as an authentication or key-material step), then the count of known signals, then the unit's lead count,
    distinct scanners, first path and operation line, then unit key. A
    missing signal is `unknown` with reason `producer_unavailable`, `no_record`,
    `feed_unavailable` or `history_unavailable:<reason>`, never zero. `no_record` means the file's
@@ -505,8 +515,8 @@ The three view bounds live next to the package bounds:
    the following one. Its menu lists the leads at that source, those without a finding-lead package of
    their own first, then by reported severity and identity, and embeds no source or raw scanner
    output. There is no fixed number of leads per package. When a body exceeds `max_package_bytes`,
-   neighborhood and campaign routing rows go first and only as many as needed, then leads from the
-   end of the menu; the unit context document keeps all of them, the view lists what is left out in
+   neighborhood and campaign routing rows go first and only as many as needed, then the candidate trust
+   boundaries, then leads from the end of the menu; the unit context document keeps all of them, the view lists what is left out in
    `omitted_rows.jsonl`, and a `truncated` gap of the package names each cut with its count. Context beyond
    `max_context_entries`, or beyond the byte bound of a single-lead package, is omitted with a
    `truncated` gap and `omitted_context`. Leads are never dropped, and one lead never
@@ -579,7 +589,7 @@ equivalent in-process `review/capability.py::CellCapability`. Both apply the pac
 |---|---|---|
 | Red discovery (`hypothesis_hunter`, `red_team_analyst`) | Hunt slice and lead menu, accepted context and gaps; no adjudicated labels | Bounded `search`, `find`, `read_excerpt`, `trace`, `coverage`, `query_observations`, `query_precomputed` and relevant domain queries inside the package scope. |
 | Blue refutation | One normalized claim, original cited evidence, open obligations, relevant finding-lead package and scope; may seek counterevidence | Same bounded read routes for that claim's package, including contradicting evidence. No other claim transcript. |
-| Blind verifier | One normalized claim and original evidence IDs plus the minimum scope; no red/blue narratives, scores, dispositions or actor/cache IDs | Independent fresh retrieval context and the same read-only scope. Seal its result before joining red and blue records. |
+| Blind verifier | One normalized claim and original evidence IDs plus the minimum scope; no red/blue narratives, scores, dispositions or actor/cache IDs | Independent fresh retrieval context and the same read-only scope. Seal its result before joining red and blue records. With several `independent_verifiers`, each gets the same package and none is told about another. |
 
 No role receives arbitrary filesystem paths, shell, SQL, regex, target guidance, evaluator roots,
 raw argv/environment, network access or writes. Current MCP routes on `main` are core search,

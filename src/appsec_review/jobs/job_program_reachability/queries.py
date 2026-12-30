@@ -76,6 +76,7 @@ class ResultCache:
     def __init__(self, metadata_root: Path, database_identity: str, release: str) -> None:
         self.folder = metadata_root / FOLDER / database_identity
         self.release = release
+        self._origin = {"database_identity": database_identity, "codeql_release": release}
 
     def path(self, query: Query, page: Page = WHOLE) -> Path:
         key = hashlib.sha256(f"{query.sha256}\n{self.release}\n".encode()).hexdigest()
@@ -84,13 +85,20 @@ class ResultCache:
 
     def find(self, query: Query) -> Path | None:
         path = self.path(query)
-        return path if not problem(query, path) else None
+        return path if not self._problem(query, path) else None
+
+    def _problem(self, query: Query, folder: Path, page: Page = WHOLE) -> str:
+        # Results that were kept before the record had these fields are known only by the name of their folder.
+        record = _record(query, folder) or {}
+        if other := [name for name, value in self._origin.items() if record.get(name, value) != value]:
+            return f"its result has another {' and another '.join(other)}"
+        return problem(query, folder, page)
 
     def pages(self, query: Query) -> dict[Page, Path]:
         """The finished parts of a query that isn't finished."""
         found = {}
         for path in sorted(self.folder.glob(f"{self.path(query).name}.part-*")):
-            if (match := _PART.search(path.name)) and not problem(query, path, page := (int(match[1]), int(match[2]))):
+            if (match := _PART.search(path.name)) and not self._problem(query, path, page := (int(match[1]), int(match[2]))):
                 found[page] = path
         return found
 
@@ -102,6 +110,10 @@ class ResultCache:
         partial.mkdir(parents=True)
         for name in (*(f"{query.name}.{result_set}.csv" for result_set in query.result_sets), f"{query.name}.json"):
             shutil.move(output / name, partial / name)
+        record = partial / f"{query.name}.json"
+        text = json.dumps({**json.loads(record.read_text(encoding="utf-8")), **self._origin})
+        record.unlink()
+        record.write_text(text, encoding="utf-8")
         partial.rename(final)
         return final
 

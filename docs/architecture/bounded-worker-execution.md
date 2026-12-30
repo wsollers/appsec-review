@@ -192,7 +192,8 @@ always cover all parts.
 
 The Copilot adapter sends `max_input_tokens` and `max_output_tokens`, each lowered to what the model
 allows. The runtime refuses a prompt over the input limit before sending it: the call ends as
-`model_token_cap` with the prompt size, without a reply and without provider cost. Not every output limit
+`model_token_cap` with the prompt size, without a reply and without provider cost. If the runtime sends a
+shortened prompt instead, the reply is dropped and the call ends the same way, with the tokens it used. Not every output limit
 can be applied: the runtime fixes it for Opus models and sends none for GPT and Gemini models. The call
 receipt and `MODEL_CALL_COMPLETED` therefore record, in `model_limits`, the configured value of each limit,
 the value the runtime reported and a status: `applied`, `capped` (the runtime used less than configured),
@@ -205,6 +206,12 @@ reasoning tokens of each reply in order. Reasoning tokens are included in the ou
 A value the provider doesn't report is `null`, never an estimate: `reasoning_tokens` for the whole call is `null`
 as soon as one reply lacks it, and `parts` is `null` if the call failed before its last reply. The direct
 Anthropic and Claude CLI adapters don't fill `model_answer`.
+
+`transport` records how the Copilot adapter delivered the request: `sent` (`whole`, or `continued` in the session of
+the turn before), `runtime_tokens` (the size of the session by the runtime's own count), `messages_removed` and
+`compaction` (whether the runtime shortened or summarised the history) and `discarded_answers`. It is not part of
+the request hash and `null` for other adapters, replayed answers and older receipts. See
+[Conversations and the prompt cache](../operations/model-profiles.md#conversations-and-the-prompt-cache).
 
 `APPSEC_REVIEW_MODEL_RECORDING` selects the mode. Without a value nothing is recorded or reused.
 

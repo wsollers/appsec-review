@@ -146,7 +146,8 @@ def _final_report(run_root: Path, repository_root: Path, accepted: Any, gate: Ma
     club = pruned(view, club)
     source_only = pruned(view, reports._source_only_context(unit, gate))
     libraries = reports._library_context(unit, gate)
-    scoped = with_attached_records(report, review_scope=pruned(view, certified_scope(run_root, gate)))
+    scoped = with_attached_records(report, review_scope=pruned(view, certified_scope(run_root, gate)),
+                                   verifier_results=reports._verifier_results(run_root, gate, view))
     files = {
         reports.REPORT_JSON: canonical_json(report),
         SARIF_DOCUMENT_NAME: sarif.sarif_bytes,

@@ -12,8 +12,9 @@ last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 
 `job_program_reachability` builds one program store for each finished C++ CodeQL database of the run. The store holds every
 function, call, untrusted input and known gap of that build. `job_inference_security_review` reads it to decide which issues
-untrusted input can reach before it pays for their vetting. What the answers mean is in the
-[reachability core](../architecture/reachability-core.md).
+untrusted input can reach before it pays for their vetting. `job_owasp_control_assessment` reads it to show a question the
+[callers of its function](../architecture/owasp-control-workbench.md#callers-from-the-program-stores). What the answers mean is in
+the [reachability core](../architecture/reachability-core.md).
 
 The finished database is never written. CodeQL writes only to a working copy, which is deleted in every case, also after a failure.
 The job asks no model and runs no target code.
@@ -31,8 +32,8 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `acceptance` | `acceptance.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_program_reachability/job.py#L315) |
-| `analyse` | `analyse.databases` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_program_reachability/job.py#L284) |
+| `acceptance` | `acceptance.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_program_reachability/job.py#L325) |
+| `analyse` | `analyse.databases` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_program_reachability/job.py#L291) |
 
 ### Accepted input declarations
 
@@ -209,6 +210,8 @@ flowchart LR
   build --> store["program store"] --> summary["job_program_reachability summary"]
   summary --> gate["job_inference_security_review"]
   store --> gate
+  summary --> owasp["job_owasp_control_assessment"]
+  store --> owasp
 ```
 
 ## Settings
@@ -220,6 +223,7 @@ are meant for small programs and for programs with more than a million functions
 |---|---|---|
 | `enabled` | `true` | `false`: the job builds nothing. Stores that are already published are still read. |
 | `accepted_empty_tables` | `[]` | Tables that are rightly empty in one large database, see [below](#empty-tables-in-a-large-program). |
+| `clean_full_builds` | `[]` | Identities of imported databases that a clean full build made, see [below](#files-that-a-build-didnt-compile). |
 | `attempts` | 2 | Tries of a query, or of one part of it, within one attempt of the job. |
 | `max_memory_mb` | 16384 | The most memory for CodeQL. It also has to fit into `[review_policy.resources]` on Linux and into the memory of the container host on Windows. If that leaves less, the job writes the event `PROGRAM_MEMORY_LIMITED`. |
 | `query_timeout_seconds` | 7200 | Time for the first try of a query or part. |
@@ -232,10 +236,10 @@ are meant for small programs and for programs with more than a million functions
 
 The databases of a run are done one after another.
 
-**Cost.** The queries were run by hand on two builds of one program, with 0.9 and 1.1 million functions and databases of 2.6 GB. With
-14 threads, on a working copy that all queries shared, they took 25 to 40 minutes per database, with a peak of 5 to 7 GB. The
-export took about 20 minutes and loading 2. This job wasn't run on databases of that size yet. It has 4 threads by default and
-makes a new working copy for each container, so expect it to take longer. Other programs of that size can need more memory.
+**Cost.** The job was run on two builds of one program, with 0.9 and 1.1 million functions and databases of 2.6 GB, with 4 threads
+and a container of its own for each long query. The queries took 100 to 110 minutes per database, about 25 of them for each of the
+four long ones, with a peak of 7.5 GB. By hand with 14 threads, on a working copy that all queries shared, they took 25 to 40
+minutes. Making the store of the smaller build from the results took 8 minutes. Other programs of that size can need more memory.
 
 ## When a query fails
 
@@ -253,7 +257,9 @@ If a part fails for good, the others still run. The job gives up early only if n
 if the container itself keeps failing.
 
 `gaps`, `functions`, `calls` and `roots` are required. If one of them has no result after the last try, the job fails, and
-`job_independent_review_club`, `job_inference_security_review` and everything after them don't start. If another query or a part of one has no result, the store is published with what there is and says what is
+`job_inference_security_review`, `job_owasp_control_assessment` and everything after them don't start. That includes
+`job_independent_review_club`, which waits for the OWASP results, and the finding dossiers and the threat model. This is intended:
+the later jobs need the stores anyway, and results made without them would have to be paid for again. If another query or a part of one has no result, the store is published with what there is and says what is
 missing.
 
 **Such a store holds no finding back.** Any missing query, and any table that is empty although every program has rows in it, can
@@ -266,8 +272,9 @@ missing queries: they are gaps of the program, make functions `unknown`, and don
 
 A program with 1000 or more functions of its own with a body nearly always has rows in `pointer_calls`, `input_parameters` and
 `input_returned`. If one of them is empty, the review stops, because the result may be wrong. There is one exception: the last two
-follow only input of the kinds `network`, `remote`, `ipc` and `file`. If `inputs` has rows, but none of these kinds, both are rightly
-empty and nothing stops.
+follow only input of the kinds `network`, `remote`, `ipc` and `file`. If `inputs` has rows and all are of the kinds `user_interface`,
+`environment`, `command_line`, `registry`, `database` or `local`, both are rightly empty. Then nothing stops, and a gap of the job
+names the tables and the kinds. An input of any other kind keeps the stop.
 
 An empty table can also be right if `inputs` is empty, for example if only declared functions get input. The result is kept, so a
 restart changes nothing and runs no query again. To go on:
@@ -288,12 +295,38 @@ restart changes nothing and runs no query again. To go on:
 An entry holds for one table of one database only. If the table has rows, a gap says that the entry isn't needed. If the run has no such
 database, the job writes the event `PROGRAM_ACCEPTED_TABLES_UNUSED`.
 
+### Files that a build didn't compile
+
+A finding in a file that isn't part of the build is held back. For an imported database, the extractor's logs show which files the
+build compiled. They lack a file that an incremental or cached build took from an earlier one, and a file that a compiler built which
+CodeQL doesn't follow. So the list is used only if something shows that it has all files:
+
+- **The debug symbols (PDB) of the build**, if the run has them. They name the source files of the linked code. If they name a file
+  that would count as not built, the list isn't used, and a gap names the files. This holds for a declared build too. PDBs that
+  can't be read, or that name less than half of the compiled files, show nothing.
+- **Your word**, if there is no such PDB. If the database is from a clean full build, add its identity in the host's private file
+  `data/local-exclusions.toml` and restart the run. The gap has the entry to copy:
+
+  ```toml
+  [jobs.job_program_reachability.settings]
+  clean_full_builds = ["DATABASE-IDENTITY"]
+  ```
+
+Without the list, no finding is held back because its file isn't built, and everything else works as before. `whole_build` in the
+store's manifest and in the summary says what showed it: `debug symbols`, `operator` or `not shown`. It is empty if the run made the
+build itself, or if there is no list. If the run has no database with a declared identity, the job writes the event
+`PROGRAM_CLEAN_BUILDS_UNUSED`.
+
 ## Gaps
 
 | Gap or error | What to do |
 |---|---|
 | `no binary evidence` | Nothing, if there is none. Otherwise see [below](#binary-evidence). |
-| `no compile list` | The build recorded no list of the files it compiled, so a file that the database lacks can hide a caller. |
+| `may be empty although the query finished` | Nothing, if the program really gets no input of another kind than the gap names. See [empty tables](#empty-tables-in-a-large-program). |
+| `no compile list` | The build recorded no list of the files it compiled, or some of the extractor's logs of an imported database (`log/extractor`) are missing, cut or have more than one command. So a file that the database lacks can hide a caller, and no finding is held back because its file isn't built. |
+| `the list of the build's N compiled files comes from the extractor's logs` | Nothing, if the build's debug symbols name no other file. If it was only declared, check that the build was a clean full one: findings in files that it didn't compile are held back as not built. |
+| `the extractor's list of N compiled files isn't used, because nothing shows that it has all files` | [Declare the build](#files-that-a-build-didnt-compile) if it was a clean full one. Otherwise nothing is held back because its file isn't built. |
+| `the extractor's list of N compiled files isn't used: the build's debug symbols name N more source files` | Make the database again from a clean full build that uses only compilers that CodeQL follows. |
 | `the query NAME has no result` | The reason is behind it. Give it more memory or time and restart the run. |
 | `the Windows container host has N MB of free memory` | Restart the run when the host is less busy, or raise `memory_wait_seconds`. |
 | `the free memory of the Windows container host isn't known` | The queries got only 4096 MB. That is no problem if they finished. A query that needs more isn't tried again as a whole. For a large program, make sure that `docker info` on that host reports its memory. |
@@ -346,13 +379,17 @@ starts after a query did can still take the memory away from it.
 - Every finished query is kept in `<metadata directory>/program-results/`, with its hash. A restart, or another run with the same
   database, runs only what is missing. A restart runs this job again as long as a query or part is missing. If a Windows container
   is killed, its results are lost: those of the first five queries, or of one query or part. A Linux container keeps every query
-  that finished.
+  that finished. A result names its database and CodeQL release, and one of another database or release isn't used. Results of
+  earlier versions of this job name neither and are used.
 - A changed query pack, changed code that builds the store, another database, other declared entry points, other accepted empty
-  tables or other binary evidence need a new store. A changed query also runs again. None of them invalidates
+  tables, another declaration of a clean full build or other binary evidence need a new store. A changed query also runs again. None of them invalidates
   `job_codeql_analysis` or anything before it.
-- A run that was frozen before this job existed can be restarted. With `enabled = true`, this job, `job_inference_security_review`
-  and everything after it run; accepted jobs before that are kept. To keep the finished vetting too, set `enabled = false` in the
-  overlay of the host.
+- A run that was frozen before this job existed can be restarted with `review-restart`. With `enabled = true`, the plan shows this
+  job as `new in this version, runs for the first time` when a job that runs again reads it, or when you name it with
+  `--rerun-job`. The jobs that depend on it run again too, among them `job_inference_security_review` and
+  `job_owasp_control_assessment`; accepted jobs before that are kept. The OWASP job then asks the questions again whose package has
+  changed, and only identical requests use their paid answers. To keep the finished vetting and OWASP answers too, set
+  `enabled = false` in the overlay of the host.
 - Runs with the same database share a store only if everything else it is made from is the same too. The first run builds it, and
   the others wait. The wait ends when the run is stopped, and says every ten minutes what it waits for.
 - The summary of the job names the store files of its run with their hashes, and the run reads only those. Another run with other
@@ -371,8 +408,8 @@ python -m appsec_review.reachability import \
 ```
 
 The run's CodeQL job must have finished. The store is taken only if this run would build the same one: same database identity,
-query pack, code that builds stores, CodeQL release, source fingerprint, declared entry points, accepted empty tables and binary
-evidence. The content of the store is checked as well. There is no option to skip a check. A store that was loaded and published
+query pack, code that builds stores, CodeQL release, source fingerprint, declared entry points, accepted empty tables, declared
+clean full build and binary evidence. The content of the store is checked as well. There is no option to skip a check. A store that was loaded and published
 by hand has no record of what it was made from, so it is refused; let the job build a new one.
 
 The command also refuses while another process is making the store of that database. It prints under `next` what the run does with

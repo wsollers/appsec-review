@@ -37,7 +37,7 @@ from appsec_review.review.repeated_patterns import MIN_GROUP_SIZE, group_repeate
 from appsec_review.review.risk_exceptions import ExceptionPolicy
 from appsec_review.review.sast_accounting import build_sast_alert_accounting
 from appsec_review.review.scope import PRODUCERS, accept_manifest
-from appsec_review.review.secret_redaction import redact_message, redact_source_line
+from appsec_review.review.secret_redaction import redact_message_for_request, redact_source_line
 from appsec_review.storage import file_sha256
 from tests.fixtures.inference_review.builder import FIXTURE_SECRET, SNAPSHOT, build_accepted_index_set
 
@@ -291,7 +291,7 @@ def test_redaction_replaces_the_literal_and_keeps_the_line_structure() -> None:
     assert FIXTURE_SECRET not in redact_source_line(f"send({FIXTURE_SECRET});")          # a bare, mixed-class token
     assert redact_source_line("int send_key() { return post(kApiKey); }") == "int send_key() { return post(kApiKey); }"
     assert redact_source_line("    AKIAIOSFODNN7EXAMPLE", whole_line=True) == "    <redacted:20 chars>"
-    assert FIXTURE_SECRET not in (redact_message(f"found {FIXTURE_SECRET} here") or "")
+    assert FIXTURE_SECRET not in (redact_message_for_request(f"found {FIXTURE_SECRET} here") or "")
 
 
 def test_no_secret_value_reaches_any_artifact_the_intake_produces(secret_run, leaky_run, tmp_path) -> None:

@@ -22,6 +22,8 @@ from appsec_review.review.claims import normalize_cwe
 from appsec_review.review.ledger import claim_from_json, gap_from_json, relation_from_json
 from appsec_review.review.models import ClaimState
 from appsec_review.review.team_contracts import SAST_SET_ASIDE_PREFIX
+from appsec_review.review.verifier_models import VerifierSlot
+from appsec_review.review.verifier_pair import JOINT_OUTCOMES, VerifierPanel, answer_from_row
 from appsec_review.review.warrants import warrant_from_json
 
 STATUS_REAL_ISSUE = "real_issue"
@@ -816,6 +818,39 @@ def _normalize_judge_verdict(raw_jv: Any) -> tuple[str | None, str | None]:
     return None, None
 
 
+def _verifiers_required(run_root: Path) -> int:
+    """How many independent verifiers the run's configuration asks for each claim."""
+    document = safe_read_json(run_root / "data" / "configuration" / "resolved.json")
+    for key in ("jobs", "job_inference_security_review", "settings", "verification", "independent_verifiers"):
+        document = document.get(key) if isinstance(document, Mapping) else None
+    return max(1, len(document)) if isinstance(document, list) else 1
+
+
+def _joint_stance(stances: Sequence[str | None]) -> str | None:
+    """One stance when every verifier decided the same way, else what each said."""
+    names = [stance or "no answer" for stance in stances]
+    sides = {"confirmed" if name == "supported" else name for name in names}
+    return stances[0] if len(sides) == 1 else f"verifiers: {' / '.join(names)}"
+
+
+def _verifier_panel_of_item(raw_item: Mapping[str, Any]) -> VerifierPanel | None:
+    """The verifiers a pre-verified proposition records; ``None`` when one verifier checked it."""
+    rows = [row for row in raw_item.get("verifiers") or () if isinstance(row, Mapping)]
+    answers = [answer for row in rows if (answer := answer_from_row(row)) is not None]
+    return VerifierPanel.from_rows(
+        [VerifierSlot(item.slot, str(item.provider), str(item.model)) for item in answers], rows)
+
+
+def _panel_words(panel: VerifierPanel, decided: Mapping[str, Any] | None) -> tuple[str | None, str | None]:
+    """The joint stance and each verifier's reason; ``decided`` is what the adjudication recorded about them."""
+    stance = _joint_stance([item.disposition for item in panel.answers])
+    outcome = str((decided or {}).get("outcome") or "")
+    if outcome not in JOINT_OUTCOMES and stance in {"confirmed", "supported"}:
+        stance = outcome.replace("_", " ") or None      # all confirm, but not together
+    return stance, "; ".join(
+        f"{item.model}: {item.rationale or item.reason or 'no reason given'}" for item in panel.answers) or None
+
+
 def _preverified_item_to_info(
     run_root: Path,
     raw_item: Mapping[str, Any],
@@ -842,6 +877,7 @@ def _preverified_item_to_info(
         ]
         independent = bool(raw_item.get("verifier_independent", False))
         granted = set(str(e) for e in raw_item.get("granted_entities", ()))
+        panel = _verifier_panel_of_item(raw_item)
         adj = adjudicate(
             claim,
             relations,
@@ -852,6 +888,7 @@ def _preverified_item_to_info(
             round=int(raw_item.get("bounces_executed", 0)),
             warrants=warrants if warrants_enabled else None,
             warrant_policy_enabled=warrants_enabled,
+            verifier_panel=panel,
         )
         seen_claim_ids.add(claim.claim_id)
     except Exception:
@@ -863,7 +900,8 @@ def _preverified_item_to_info(
         if isinstance(receipt_ref, Mapping) and isinstance(receipt_ref.get("path"), str)
         else None
     )
-    v_disp, rationale = _extract_verifier_rationale(receipt_doc)
+    v_disp, rationale = _extract_verifier_rationale(receipt_doc) if panel is None else _panel_words(
+        panel, adj.verifier_panel)
     v_status_raw = str(raw_item.get("verifier_status") or "succeeded")
 
     primary_loc: str | None = None
@@ -890,6 +928,8 @@ def _preverified_item_to_info(
     v_disp_norm = (v_disp or "").strip().lower()
     if v_status_raw != "succeeded":
         tri_status = STATUS_UNDETERMINED
+    elif panel is not None:
+        tri_status = _status_from_claim_state(adj_state)
     elif adj.state in {
         ClaimState.CONTRADICTED,
         ClaimState.NOT_REACHABLE,
@@ -1581,7 +1621,9 @@ def collect_downstream_decisions(
                     if isinstance(rec_ref, Mapping) and isinstance(rec_ref.get("path"), str)
                     else None
                 )
-                v_disp, rationale = _extract_verifier_rationale(rec_doc)
+                panel = _verifier_panel_of_item(row)
+                v_disp, rationale = _extract_verifier_rationale(rec_doc) if panel is None else _panel_words(
+                    panel, row.get("verifier_panel"))
                 if rationale is None and prev is not None:
                     rationale = prev.rationale
                 if v_disp is None and prev is not None:
@@ -1648,7 +1690,7 @@ def collect_downstream_decisions(
         # 3. ISR cells + lead_review/hunt_review spool (sealed OR in-flight)
         adj_present = (isr_att.out_dir / "review_decisions" / "adjudications.json").is_file()
         if isr_att.is_sealed or include_inflight or not adj_present:
-            _collect_inflight_isr_cells(isr_att, snap)
+            _collect_inflight_isr_cells(run_root, isr_att, snap)
 
         # 4. ISR claim_ledger aliases / adjudications / blue-adjudication-summary / findings / sast-alert-accounting
         proj_doc = safe_read_json(isr_att.out_dir / "claim_ledger" / "projection.json")
@@ -2041,7 +2083,7 @@ def collect_downstream_decisions(
     return snap
 
 
-def _collect_inflight_isr_cells(isr_att: JobAttemptRef, snap: DownstreamDecisionSnapshot) -> None:
+def _collect_inflight_isr_cells(run_root: Path, isr_att: JobAttemptRef, snap: DownstreamDecisionSnapshot) -> None:
     basis_to_pkg: dict[str, str] = {}
     for fname in ("lead-packages.json", "hunt-packages.json"):
         pdoc = safe_read_json(isr_att.out_dir / "review_packages" / fname)
@@ -2072,7 +2114,9 @@ def _collect_inflight_isr_cells(isr_att: JobAttemptRef, snap: DownstreamDecision
                 pkg_spool_claims[pkg_id].add(cid)
 
     cells_dir = isr_att.attempt_dir / "cells"
-    verifier_by_claim: dict[str, list[tuple[str, str | None]]] = defaultdict(list)
+    # Several configured verifiers answer a claim each: the last answer of each one counts.
+    verifier_by_claim: dict[str, dict[str, tuple[str, str | None]]] = defaultdict(dict)
+    verifiers_required = _verifiers_required(run_root)
     blue_by_claim: dict[str, list[tuple[str, str | None]]] = defaultdict(list)
     judge_by_claim: dict[str, list[tuple[str, str | None]]] = defaultdict(list)
     red_cells: list[tuple[str | None, Mapping[str, Any]]] = []
@@ -2095,7 +2139,8 @@ def _collect_inflight_isr_cells(isr_att: JobAttemptRef, snap: DownstreamDecision
             elif rschema == "appsec-review/verifier-result/1" and res.get("claim_id"):
                 cid = str(res["claim_id"])
                 disp, rat = _extract_verifier_rationale(cdoc)
-                verifier_by_claim[cid].append((str(disp or res.get("proposed_disposition") or ""), rat))
+                verifier_by_claim[cid][str(cdoc.get("model")) if verifiers_required > 1 else ""] = (
+                    str(disp or res.get("proposed_disposition") or ""), rat)
             elif rschema == "appsec-review/blue-result/1" and res.get("claim_id"):
                 cid = str(res["claim_id"])
                 b_disp = str(res.get("disposition") or "")
@@ -2110,10 +2155,11 @@ def _collect_inflight_isr_cells(isr_att: JobAttemptRef, snap: DownstreamDecision
     all_cell_claims = set(verifier_by_claim) | set(blue_by_claim) | set(judge_by_claim)
     for cid in sorted(all_cell_claims):
         existing = snap.claims.get(cid)
-        v_list = verifier_by_claim.get(cid, [])
+        v_list = [*verifier_by_claim.get(cid, {}).values()]
         b_list = blue_by_claim.get(cid, [])
         j_list = judge_by_claim.get(cid, [])
-        v_stance = v_list[-1][0] if v_list else None
+        v_stance = (_joint_stance([item[0] for item in v_list]
+                                  + [None] * (verifiers_required - len(v_list))) if v_list else None)
         v_rat = v_list[-1][1] if v_list else None
         b_stance = b_list[-1][0] if b_list else None
         b_rat = b_list[-1][1] if b_list else None
@@ -2146,9 +2192,11 @@ def _collect_inflight_isr_cells(isr_att: JobAttemptRef, snap: DownstreamDecision
         j_norm = (j_verd or "").lower()
 
         if v_norm in {"contradicted", "refuted", "falsified"} or (
-            b_norm == "contradicts" and j_norm == "blue_correct"
+            verifiers_required == 1 and b_norm == "contradicts" and j_norm == "blue_correct"
         ):
             c_status = STATUS_NOT_AN_ISSUE
+        elif verifiers_required > 1:
+            c_status = STATUS_UNDETERMINED      # whether the confirmations belong together is not decided yet
         elif v_norm in {"confirmed", "supported"} and not (
             b_norm == "contradicts" and j_norm in {"", "blue_correct"}
         ):

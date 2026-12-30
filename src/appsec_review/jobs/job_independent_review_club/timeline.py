@@ -40,7 +40,7 @@ from appsec_review.review.independent_club import (
 )
 from appsec_review.review.labels import LABEL, LabelTable
 from appsec_review.review.models import IntegrityError, Role
-from appsec_review.review.secret_redaction import redact_prose_secrets
+from appsec_review.review.secret_redaction import redact_prose_for_request
 
 MAX_TIMELINE_EVIDENCE_REFS = 128
 _MAX_STORED_EVIDENCE_REFS = 10_000
@@ -207,7 +207,7 @@ def _looks_unsafe_text(value: str) -> bool:
         return False
     if _PATH_OR_URI_RE.search(value) or _EMAIL_OR_ACCOUNT_RE.search(value) or _KNOWN_CREDENTIAL_RE.search(value):
         return True
-    redacted = redact_prose_secrets(value, secret_context=False)
+    redacted = redact_prose_for_request(value, secret_context=False)
     return "<redacted:" in redacted
 
 

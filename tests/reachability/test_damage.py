@@ -386,6 +386,14 @@ def test_a_template_that_only_lost_code_uses_can_call_what_its_source_names():
     assert {"wrap", "lost"} <= found.words.keys() and "inner" not in found.words
 
 
+def test_two_templates_on_the_same_lines_both_give_what_is_around_them():
+    """The names come from sets, so the result cannot depend on which one is read first."""
+    text = "template <class T> void make(T v) { fill(v); }\nvoid f() { box; make(1); }\n"
+    found = damage(text, ("expression", "function", 2, 2), templates=[("make", (FILE, 1, 1)), ("Table<T>::fill", (FILE, 1, 1))],
+                   named_types=types(("box", "Table<Item>")), class_parts=table("class_name,part,kind", ("Table<Item>", "Outer", "around")))
+    assert "Outer" in found.classes
+
+
 def test_a_class_can_lose_an_override_only_with_an_error_in_its_head_or_in_a_signature():
     text = "struct A\n  : B {\n  int size[N];\n  void draw(C) override;\n};\n"
     overrides = [damage(text, place).overrides for place in (

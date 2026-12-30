@@ -89,6 +89,7 @@ def _job_ctx(
     cfg = JobConfig(job_id, name, 1, None, settings, step_map)
     attempt = root / "data" / "jobs" / job_id / "attempts" / attempt_name
     attempt.mkdir(parents=True, exist_ok=True)
+    atomic_json(attempt / "claim.json", {"upstream_handoffs": upstream_handoffs or {}})
     return JobContext(
         run_id=root.name,
         attempt_id=attempt_name,
@@ -97,7 +98,7 @@ def _job_ctx(
         run_root=root,
         attempt_root=attempt,
         metadata_root=attempt,
-        orchestration={"upstream_handoffs": upstream_handoffs} if upstream_handoffs else {},
+        orchestration={},
         config=cfg,
         events=EventLog(attempt / "events.jsonl"),
     )

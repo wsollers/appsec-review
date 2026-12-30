@@ -19,8 +19,8 @@ from appsec_review.reporting.model import (
 )
 from appsec_review.reporting.text import clean
 from appsec_review.review.secret_redaction import (
-    redact_code_secrets,
-    redact_prose_secrets,
+    redact_prose_for_people,
+    redact_source_for_people,
     redact_source_line,
 )
 from appsec_review.reporting.tokens import BoxKind, NEUTRALS, STYLE_BY_KIND
@@ -308,7 +308,7 @@ def _sanitize_code(text: str, *, secret_context: bool, limit: int = 68) -> str:
     redacted = (
         redact_source_line(raw, assignments=True, backticks=True)
         if secret_context
-        else redact_code_secrets(raw, secret_context=False)
+        else redact_source_for_people(raw)
     )
     return _truncate(clean(redacted), limit)
 
@@ -317,7 +317,7 @@ def _sanitize_label(text: str, *, secret_context: bool, limit: int = 44) -> str:
     if not text:
         return ""
     raw = re.sub(r"\s+", " ", text.strip())
-    redacted = redact_prose_secrets(raw, secret_context=secret_context)
+    redacted = redact_prose_for_people(raw, secret_context=secret_context)
     return _truncate(clean(redacted), limit)
 
 

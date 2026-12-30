@@ -14,7 +14,8 @@ after `job_artifact_indexing`, `job_cpp_symbol_index`, and `job_tree_sitter_ast`
 `job_evidence_collection` outputs, without waiting on unconsumed `job_clang_static_analysis`,
 `job_debug_symbol_indexing`, `job_artifact_security_analysis`, `job_post_build_security_assessment`,
 or `job_change_context_analysis`), in Dagster's `wave1_review`. Up to `settings.concurrency` (4 in the
-base recipe) database, query and export actions run at once. The job never
+base recipe) database, query and export actions run at once, as far as the resource budget admits them: with the
+shipped budget only one graph export runs at a time. The job never
 discovers a second target snapshot: it plans from declared `Job.consumes` `Artifact` inputs
 (`src/appsec_review/jobs/artifacts.py`, including `BUILD_WORKSPACES` with `kind="dir"`) and
 verifies every source hash before use. The shared implementation lives in `src/appsec_review/codeql/`

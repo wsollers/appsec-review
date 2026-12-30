@@ -88,6 +88,12 @@ STOPPED_CODES = {
     "judge_sided_with_blue": "the claim did not survive and the judge sided with blue",
     "verifier_insufficient_evidence": "the verifier found insufficient evidence",
     "claim_insufficient_evidence": "the claim ended insufficient_evidence",
+    "verifiers_disagree": "the independent verifiers did not reach the same conclusion",
+    "verifiers_confirm_different_faults": "the independent verifiers confirmed different faults",
+    "verifiers_undecided": "no independent verifier could decide",
+    "verifier_missing": "not every independent verifier answered",
+    "no_verifier_answered": "no independent verifier answered",
+    "verifiers_are_finders": "every independent verifier that confirmed the claim also found it",
     "claim_not_reachable": "the claim ended not_reachable",
     "claim_not_exploitable": "the claim ended not_exploitable_in_observed_configuration",
     "claim_duplicate": "the claim is a duplicate of another claim",
@@ -389,6 +395,8 @@ class _Run:
         self.judge = self._judge()
         self.report = self._report()
         self.recordings = self._recordings()
+        split = _mapping(_json(self._publication_file("verifier-results.json"))) if self.attempt else {}
+        self.verifier_outcomes = {str(row["claim_id"]): str(row["outcome"]) for row in split.get("claims", ())}
 
     # -- ledger
     def _events(self) -> list[dict[str, Any]]:
@@ -681,7 +689,7 @@ def _claim_chain(run: _Run, claim: Mapping[str, Any]) -> tuple[list[StageResult]
         elif state in ("supported", "confirmed"):
             not_reached("published", "not_in_final_report", f"claim {claim_id} is {state} but in no final-report bucket")
         else:
-            code, sentence = _terminal_explanation(claim_id, state, verdicts)
+            code, sentence = _terminal_explanation(claim_id, state, verdicts, run.verifier_outcomes.get(claim_id))
             not_reached("published", code, sentence)
     else:
         results.append(StageResult("published", NOT_REACHED, ""))
@@ -689,7 +697,8 @@ def _claim_chain(run: _Run, claim: Mapping[str, Any]) -> tuple[list[StageResult]
     return results, stop[0], stop[1], verdicts
 
 
-def _terminal_explanation(claim_id: str, state: str, verdicts: Mapping[str, Any]) -> tuple[str, str]:
+def _terminal_explanation(claim_id: str, state: str, verdicts: Mapping[str, Any],
+                          verifiers: str | None = None) -> tuple[str, str]:
     blue = verdicts.get("blue") or []
     judge = verdicts.get("judge") or []
     verifier = verdicts.get("verifier") or []
@@ -706,6 +715,7 @@ def _terminal_explanation(claim_id: str, state: str, verdicts: Mapping[str, Any]
         code = "verifier_insufficient_evidence" if "insufficient_evidence" in verifier else "claim_insufficient_evidence"
         if "blue_correct" in judge:
             code = "judge_sided_with_blue"
+        code = verifiers or code             # several verifiers decide together; the judge cannot settle them
     elif state == "not_reachable":
         code = "claim_not_reachable"
     elif state == "not_exploitable_in_observed_configuration":

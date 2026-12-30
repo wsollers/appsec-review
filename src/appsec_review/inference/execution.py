@@ -6,7 +6,7 @@ Infer implementations must honor their timeout and finish cancellation before re
 """
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
 import hashlib
 import json
@@ -19,6 +19,7 @@ import time
 from typing import Any, Protocol
 from uuid import uuid4
 
+from appsec_review.config.inference_settings import run_inference_setting
 from appsec_review.fault_context import fault_context_fields, model_activity
 from appsec_review.runtime import execution_safety as safety
 from appsec_review.stall import work_finished
@@ -26,6 +27,7 @@ from appsec_review.storage import canonical_json
 from appsec_review.storage.shared import current, immutable_bytes
 
 from ._copilot_worker import last_queue_delay_ms, reset_last_queue_delay_ms
+from .conversation import Conversation, conversation_scope
 from .cyber_filter import (
     ActiveDispatch,
     active_dispatch_scope,
@@ -267,6 +269,8 @@ class CallReceipt:
     model_answer: Mapping[str, Any] | None = None
     # The models that refused before this call; set only on calls to a refusal fallback model.
     refusal_fallback: Mapping[str, Any] | None = None
+    # How the Copilot adapter sent the request. Not part of the request, its hash or its recording.
+    transport: Mapping[str, Any] | None = None
 
 
 def _sanitize_provider_detail(error: BaseException | None) -> dict[str, Any] | None:
@@ -307,6 +311,7 @@ class Execution:
                  guidance_sha256: str | None = None,
                  accounting: CallAccounting | None = None,
                  refused_reply: Callable[[Any], bool] | None = None,
+                 refusal_models: Sequence[str] | None = None,
                  clock: Callable[[], float] = time.monotonic,
                  sleep: Callable[[float], None] = time.sleep,
                  check_cancelled: Callable[[], None] = safety.check_running) -> None:
@@ -329,12 +334,15 @@ class Execution:
         self.receipt_refs: list[dict[str, Any]] = []  # populated only after immutable publication
         self._last_error: BaseException | None = None
         self._retry_origin: tuple[str, str, str] | None = None
-        self.refusals = RefusalFallback(context=self.context, refused_reply=refused_reply)
+        self.refusals = RefusalFallback(refusal_models, context=self.context, refused_reply=refused_reply)
         self._call_start = 0
         self.fallback_calls = 0  # part of `calls` and `max_calls`; the asked calls are the rest
         self._call_fallback: dict[str, Any] | None = None
         # The request as last sent. A refusal or a timeout step can have moved it to another model.
         self.last_request: ModelRequest | ReviewModelRequest | None = None
+        run_root = self.context.run_root if self.context is not None else None
+        self.conversation = Conversation() if max_calls > 1 and run_inference_setting(
+            run_root, "continue_copilot_sessions") is not False else None
 
     @property
     def last_call_receipts(self) -> tuple[CallReceipt, ...]:
@@ -534,7 +542,7 @@ class Execution:
                 call_started = self.deadline.clock()
                 reset_last_queue_delay_ms()
                 try:
-                    with active_dispatch_scope(dispatch):
+                    with active_dispatch_scope(dispatch), conversation_scope(self.conversation):
                         dispatch_phase = "model.replay" if usage.source == "replay" else "model.dispatch"
                         try:
                             with model_activity(model_root, dispatch_phase, fields):
@@ -593,6 +601,8 @@ class Execution:
         except BaseException as exc:
             error = exc
             self._last_error = exc
+            if self.conversation is not None and not isinstance(exc, ModelOutputError):
+                self.conversation.clear()  # the next attempt starts again with the whole text
             if result is not None and failure_category(exc) is not FailureCategory.CANCELLED:
                 answer_rejected("limit" if isinstance(exc, ExecutionLimit) else "invalid")
             # First-error admission may have latched a stop around the original dispatch error.
@@ -602,12 +612,13 @@ class Execution:
             observed_usage = getattr(observed, "usage", None)
             if getattr(exc, "usage_source", None) == "replay":
                 usage = Usage(source="replay", unavailable_reason="recorded_replay")
-            if (isinstance(observed, (ModelOutputError, CopilotRoutingError, ProviderError, PromptLimitExceeded))
+            if (isinstance(observed, (ModelOutputError, CopilotRoutingError, ProviderError, ExecutionLimit, TimeoutError))
                     and result is None and isinstance(observed_usage, Mapping)):
                 usage = Usage.from_result(ModelResult(
                     {}, **{name: observed_usage.get(name) for name in
                            ("input_tokens", "output_tokens", "cache_tokens", "cache_write_tokens")},
-                    usage_source=usage.source))
+                    usage_source=usage.source,
+                    usage_unavailable_reason=getattr(observed, "usage_unavailable_reason", None)))
             safety.retain_failure("inference.execution", exc, request_sha256=request_hash,
                                   execution_id=self.execution_id)
             raise
@@ -655,7 +666,7 @@ class Execution:
                 queue_delay_ms, call_latency_ms, prompt_metrics, reused if type(reused) is bool else None,
                 token_count(getattr(connection, "client_cold_start_ms", None)),
                 provider_detail, getattr(connection, "model_limits", None),
-                getattr(connection, "model_answer", None), before)
+                getattr(connection, "model_answer", None), before, getattr(connection, "transport", None))
             self.receipts.append(receipt)
             if self.context is not None:
                 context = self.context
@@ -681,6 +692,7 @@ class Execution:
                     model_limits=receipt.model_limits,
                     model_answer=receipt.model_answer,
                     refusal_fallback=receipt.refusal_fallback,
+                    transport=receipt.transport,
                     accounting_error_class=receipt.accounting_error_class,
                     execution_mode="replay" if usage.source == "replay" else "inference",
                     usage_source=usage.source, usage_unavailable_reason=usage.unavailable_reason, **usage.actual)

@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 
+from appsec_review.reporting import _tracker_common
 from appsec_review.reporting.live_issue_trackers import (
     CRITICAL_SAST_HTML_NAME,
     CRITICAL_SAST_JSON_NAME,
@@ -512,6 +513,43 @@ def test_verifier_leads_three_state_progression_and_html_controls(tmp_path: Path
     # Safety guard: refusing to write into immutable jobs/ directory
     with pytest.raises(ValueError, match="refusing to write telemetry trackers inside immutable jobs directory"):
         refresh_run_issue_trackers(run_root, out_dir=run_root / "jobs" / "bad")
+
+
+@pytest.mark.parametrize(("second", "apart", "status", "stance"), [
+    ("confirmed", 0, STATUS_REAL_ISSUE, "confirmed"), ("supported", 0, STATUS_REAL_ISSUE, "confirmed"),
+    ("confirmed", 500, STATUS_UNDETERMINED, "verifiers confirm different faults"),
+    ("contradicted", 0, STATUS_UNDETERMINED, "verifiers: confirmed / contradicted"),
+    (None, 0, STATUS_UNDETERMINED, "verifiers: confirmed / no answer")])
+def test_a_lead_is_real_only_when_both_verifiers_say_so(
+    tmp_path: Path, second: str | None, apart: int, status: str, stance: str) -> None:
+    claim_id, entity = "claim-" + "1" * 64, "asr:symbol:one"
+    predicates = ("affected_construct", "attacker_input_control", "source_to_sink_reachability",
+                  "missing_or_ineffective_guard", "security_impact")
+    relations, rows = [], []
+    for index, (name, disposition) in enumerate((("verifier", "confirmed"), ("verifier_second", second))):
+        cell = f"cell-{index}" + "c" * 63
+        kind = "contradicts" if disposition == "contradicted" else "supports"
+        rows.append({"claim_id": claim_id, "verifier_cell_id": cell, "finder_models": ["p/finder"], "verifier": {
+            "name": name, "provider": "p", "model": f"model-{index}", "answered": disposition is not None,
+            "blind": disposition is not None, "position": index, "rationale": f"reason {index}",
+            "reason": None if disposition else "refused", "disposition": disposition}})
+        if disposition is not None:
+            for number, predicate in enumerate(predicates):
+                line = 40 + 10 * number + apart * index
+                relations.append({**_rel_json(claim_id, f"asr:source_span:{line}", predicate, kind, 10 * index + number + 1),
+                                  "entity_kind": "source_span", "producing_cell_id": cell,
+                                  "locator": f"src/auth.cpp:{line}-{line + 1}#b1-2@{'f' * 64}"})
+    item = {"proposition": {"proposition_id": "prop-1"}, "granted_entities": [entity], "relations": relations,
+            "claim": {"affected_entities": [entity], "claim_id": claim_id, "duplicate_of": None, "lane": "hunt",
+                      "origin_cell_ids": [], "package_id": "independent_club:prop-1", "preconditions": [],
+                      "schema": "appsec-review/claim/1", "security_predicate": "command_injection",
+                      "state": "proposed", "statement": "s", "weakness_cwe": "CWE-78"},
+            "verifier_independent": second is not None, "verifiers": rows}
+    info = _tracker_common._preverified_item_to_info(
+        tmp_path, item, seen_claim_ids=set(), all_board_entities={entity}, warrants_enabled=False,
+        stage_label="preverified")
+    assert (info.status, info.verifier_disposition) == (status, stance)
+    assert info.rationale == ("model-0: reason 0; model-1: reason 1")
 
 
 def test_critical_sast_strict_noise_exclusion_deduplication_and_status_transitions(tmp_path: Path) -> None:

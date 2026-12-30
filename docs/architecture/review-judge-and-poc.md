@@ -50,6 +50,7 @@ all of it            -> adjudication (R5, unchanged) -> ledger states -> poc_can
 - The blind verifier is **kept** for every claim, exactly as today. The judge is an addition, not a replacement, so
   R5 row 5 (`confirmed` needs R6 independence) is untouched. A judge sees red and blue and therefore can never be
   the R6 verifier.
+- With several `independent_verifiers`, a judge cannot turn their disagreement into `confirmed`.
 - The judge never sets a state. Its verdict is a **proposal and a routing signal**; the application still derives
   states from resolved evidence relations (section 4).
 

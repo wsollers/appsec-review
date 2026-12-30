@@ -198,7 +198,7 @@ These are job-level declarations; exact per-task selection is not declared ([T-1
 
 Dispatch: `review_graph`. Review graph member: **true**. Enabled graph member: **true**.
 
-Declared predecessors: `job_document_issue_analysis`, `job_program_reachability`.
+Declared predecessors: `job_document_issue_analysis`.
 
 ### Declared dataflow
 

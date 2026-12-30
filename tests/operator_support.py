@@ -74,7 +74,9 @@ if argv[:1] == ["logs"]:
     out("log line from " + argv[-1] + "\\n")
 if argv[:1] == ["exec"]:
     for rule in state.get("exec", []):
-        if rule["match"] in joined:
+        # A rule can hold only once a file exists ("from") or only until it does ("until").
+        if (rule["match"] in joined and os.path.exists(rule.get("from", "/"))
+                and not ("until" in rule and os.path.exists(rule["until"]))):
             out(rule.get("stdout", ""), rule.get("rc", 0), rule.get("stderr", ""))
 sys.exit(0)
 '''

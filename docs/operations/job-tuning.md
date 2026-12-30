@@ -305,6 +305,9 @@ the models that get a request after a Copilot model refuses it, in this order, o
 (`inference.refusal_fallback_models`, category `execution`, default `gemini-4-neon`, `gemini-helium`,
 `gemini-4-hydrogen`, `claude-opus-5.5`; an empty list switches it off, see
 [When a Copilot model refuses](model-profiles.md#when-a-copilot-model-refuses));
+whether a Copilot conversation stays in one session (`inference.continue_copilot_sessions`, category
+`execution`, default `true`, see
+[Conversations and the prompt cache](model-profiles.md#conversations-and-the-prompt-cache));
 and telemetry-render waits/output ceilings. Each still passes its typed parser and resource
 admission. Resource tuning cannot resize or bypass incompatible active, persistent or
 quarantined leases.

@@ -65,6 +65,7 @@ from appsec_review.review.packages import load_unit_context, merge_unit_context
 from appsec_review.runtime import Job, Unit, UnitContext, UnitExecutor
 from appsec_review.runtime.capacity import CapacityExecutor, model_slots
 from appsec_review.runtime.contracts import DispatchClass, TargetAccess
+from appsec_review.runtime.job import claimed_upstream_handoffs
 from appsec_review.runtime.work_accounting import account, unfinished_gap
 from appsec_review.storage import atomic_json, canonical_json
 
@@ -311,7 +312,7 @@ def build_job(*, infer: Callable[..., Any] | None = None, executor_factory: Exec
         run_root = unit.job.run_root
         verified = review_inputs.verify_inputs(
             run_root, review_schemas=SchemaSet(root / SCHEMA_DIRECTORY))
-        claimed_review = unit.job.upstream_handoffs.get(review_inputs.REVIEW_JOB)
+        claimed_review = claimed_upstream_handoffs(unit.job).get(review_inputs.REVIEW_JOB)
         if claimed_review is not None and claimed_review not in (
             accepted_handoff_digests(run_root, review_inputs.REVIEW_JOB, lookup=accepted_handoff)
             | {verified.review_job_handoff["sha256"]}

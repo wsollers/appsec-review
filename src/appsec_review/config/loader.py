@@ -15,13 +15,13 @@ from typing import Any, Mapping
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from urllib.parse import unquote, urlparse
 
-from .accepted_empty_tables import accepted_empty_tables
+from .accepted_empty_tables import ABOUT_DATABASES
 from .binary_decompilation import BinaryDecompilationSettings, parse_binary_decompilation
 from .target_acquisition import TargetAcquisitionSettings, parse_target_acquisition
 from .banned_functions import BannedFunctions, parse_banned_functions
 from .efficacy_report import EfficacyReportSettings, parse_efficacy_report
 from .telemetry_report import TelemetryReportSettings, parse_telemetry_report
-from .inference_settings import InferenceSettings, parse_inference_settings
+from .inference_settings import INFERENCE_KEYS, InferenceSettings, parse_inference_settings
 from .timeouts import TimeoutSettings, apply_shared_timeouts, names_timeout_class, parse_timeouts
 from .vetting import VettingSettings, parse_vetting
 from .turn_limits import TurnLimitSettings, parse_turn_limits
@@ -1065,9 +1065,9 @@ def profile_override_keys(document: object) -> tuple[str, ...]:
         parse_vetting(root["vetting"])
         keys += [f"vetting.{key}" for key in root["vetting"]]
     if "inference" in root:
-        table(root["inference"], "inference", {"refusal_fallback_models"})
+        table(root["inference"], "inference", set(INFERENCE_KEYS))
         parse_inference_settings(root["inference"])
-        keys.append("inference.refusal_fallback_models")
+        keys += [f"inference.{key}" for key in root["inference"]]
     jobs = (
         table(root["jobs"], "jobs", {
             "job_source_only_judgment",
@@ -1091,13 +1091,16 @@ def profile_override_keys(document: object) -> tuple[str, ...]:
             settings = table(
                 job["settings"],
                 f"{field}.settings",
-                {"model", "models", "review_flow", *PROFILE_OWASP_LIMIT_KEYS}
+                {"model", "models", "review_flow", "failure_verifier_profile", *PROFILE_OWASP_LIMIT_KEYS}
                 if job_id == "job_owasp_control_assessment" else {"model"},
             )
             if "review_flow" in settings:
                 from .owasp import ReviewFlow
                 ReviewFlow(settings["review_flow"])
                 keys.append(f"{field}.settings.review_flow")
+            if "failure_verifier_profile" in settings:
+                keys += typed({"failure_verifier_profile": settings["failure_verifier_profile"]}, f"{field}.settings",
+                              {"failure_verifier_profile": str})
             if job_id == "job_owasp_control_assessment":
                 owasp_limits = {key: settings[key] for key in PROFILE_OWASP_LIMIT_KEYS if key in settings}
                 if owasp_limits:
@@ -1108,8 +1111,8 @@ def profile_override_keys(document: object) -> tuple[str, ...]:
                     raise ValueError(f"configuration profile {field}.settings.model.enabled may not disable a model")
             if "models" in settings:
                 for name, model in table(settings["models"], f"{field}.settings.models").items():
-                    if name != "reviewer":
-                        raise ValueError("OWASP profiles may override only the reviewer model")
+                    if name not in {"reviewer", settings.get("failure_verifier_profile")}:
+                        raise ValueError("OWASP profiles may set only the reviewer and the failure verifier model")
                     keys += typed(model, f"{field}.settings.models.{name}", PROFILE_JOB_MODEL_KEYS)
                     if model.get("enabled") is False:
                         raise ValueError(
@@ -1262,11 +1265,16 @@ def profile_override_keys(document: object) -> tuple[str, ...]:
             if settings["retry"].get("max_attempts") == 0:
                 raise ValueError(f"configuration profile {field}.settings.retry.max_attempts must be >= 1")
         if "verification" in settings:
-            keys += typed(
-                settings["verification"],
-                f"{field}.settings.verification",
-                {"require_distinct_model_for_ship_blocking": bool},
-            )
+            verification = table(settings["verification"], f"{field}.settings.verification")
+            if "independent_verifiers" in verification:
+                from appsec_review.config.inference_review import independent_verifier_names
+                independent_verifier_names(verification["independent_verifiers"],
+                                           f"configuration profile {field}.settings.verification.independent_verifiers")
+                keys.append(f"{field}.settings.verification.independent_verifiers")
+            others = {key: item for key, item in verification.items() if key != "independent_verifiers"}
+            if others:
+                keys += typed(others, f"{field}.settings.verification",
+                              {"require_distinct_model_for_ship_blocking": bool})
         if "red_output" in settings:
             from appsec_review.review.red_discovery import _CEILINGS as _RED_CEILINGS
             keys += typed(settings["red_output"], f"{field}.settings.red_output", {k: int for k in _RED_CEILINGS})
@@ -1342,7 +1350,7 @@ def _apply_profile(document: dict[str, Any], profile: Mapping[str, Any]) -> None
     for job_id, job in profile.get("jobs", {}).items():
         settings = job["settings"]
         if job_id in PROFILE_MODEL_JOBS:
-            for key in ("review_flow", *PROFILE_OWASP_LIMIT_KEYS):
+            for key in ("review_flow", "failure_verifier_profile", *PROFILE_OWASP_LIMIT_KEYS):
                 if key in settings:
                     base_table(("jobs", job_id, "settings"))[key] = settings[key]
             if "model" in settings:
@@ -1353,6 +1361,10 @@ def _apply_profile(document: dict[str, Any], profile: Mapping[str, Any]) -> None
                     )
                 target.update(settings["model"])
             for name, values in settings.get("models", {}).items():
+                if name == settings.get("failure_verifier_profile"):
+                    # Only the profile that asks for a second check has this model.
+                    base_table(("jobs", job_id, "settings", "models")).setdefault(name, {}).update(values)
+                    continue
                 target = base_table(("jobs", job_id, "settings", "models", name))
                 if "enabled" in values and "enabled" not in target:
                     raise ValueError(
@@ -2017,10 +2029,11 @@ def local_exclusions_keys(document: object) -> tuple[str, ...]:
                             raise ValueError(f"jobs.{job_id}.settings.{lk} must be a positive integer")
                         keys.add(f"jobs.{job_id}.settings.{lk}")
                 elif job_id == "job_program_reachability":
-                    if not isinstance(jset, Mapping) or set(jset) != {"accepted_empty_tables"}:
-                        raise ValueError(f"local exclusions [jobs.{job_id}.settings] may set only accepted_empty_tables")
-                    accepted_empty_tables(jset["accepted_empty_tables"])
-                    keys.add(f"jobs.{job_id}.settings.accepted_empty_tables")
+                    if not isinstance(jset, Mapping) or not jset or set(jset) - set(ABOUT_DATABASES):
+                        raise ValueError(f"local exclusions [jobs.{job_id}.settings] may set only {' and '.join(ABOUT_DATABASES)}")
+                    for lk, lv in jset.items():
+                        ABOUT_DATABASES[lk](lv)
+                        keys.add(f"jobs.{job_id}.settings.{lk}")
                 elif job_id == "job_project_build":
                     if (
                         not isinstance(jset, Mapping)
@@ -2174,7 +2187,7 @@ def _apply_local_exclusions(document: dict[str, Any], exclusions_doc: Mapping[st
                         late["control_groups"] = {**jsettings.get("control_groups", {}), **late["control_groups"]}
                     jsettings.update(late)
                 elif job_id == "job_program_reachability":
-                    jsettings["accepted_empty_tables"] = list(job_in["settings"]["accepted_empty_tables"])
+                    jsettings.update({name: list(value) for name, value in job_in["settings"].items()})
                 elif job_id == "job_project_build":
                     if "windows_build_script" in job_in["settings"]:
                         wbs_in = copy.deepcopy(dict(job_in["settings"]["windows_build_script"]))

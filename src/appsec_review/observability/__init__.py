@@ -14,7 +14,9 @@ from .funnel import (
     model_call_usd,
     render_funnel_markdown_section,
 )
-from .telemetry import FindingLifecycle, aggregate_run_metrics, emit_model_event, validate_event, write_run_metrics
+from .telemetry import (
+    FindingLifecycle, aggregate_run_metrics, discard_run_metrics, emit_model_event, validate_event, write_run_metrics,
+)
 
 __all__ = [
     "DEFAULT_MODEL_RATES_USD_PER_MILLION",
@@ -29,6 +31,7 @@ __all__ = [
     "compute_critical_path",
     "compute_report_funnel",
     "compute_run_funnel",
+    "discard_run_metrics",
     "emit_model_event",
     "estimate_model_costs",
     "model_call_usd",

@@ -701,7 +701,8 @@ def test_clang_seed_selection_excludes_coverage_under_real_contract(tmp_path, fi
     input_manifest = json.loads((harness.root / harness.claim["input_manifest_path"]).read_bytes())
     clang_shards = [row for row in input_manifest["indexes"]
                     if row["producer"].get("job") == "job_clang_static_analysis"]
-    assert [row["shard_id"] for row in clang_shards] == ["clang-static-fixture"]
+    # The manifest names the producer's whole index set; the plan above took its seeds from the findings alone.
+    assert [row["shard_id"] for row in clang_shards] == ["clang-static-coverage-fixture", "clang-static-fixture"]
     assert any(a.name == "clang_static_observations" for a in harness.job.consumes)
     assert not any(a.name == "clang_static_scope_coverage" for a in harness.job.consumes)
 

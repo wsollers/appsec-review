@@ -521,6 +521,18 @@ def test_a_host_accepts_a_named_empty_table_of_a_named_database(tmp_path: Path) 
         with pytest.raises(ValueError, match="accepted_empty_tables"):
             load(wrong)
 
+    both = load(f'accepted_empty_tables = ["{entry}"]\nclean_full_builds = ["{entry[:64]}"]').job("job_program_reachability").settings
+    assert (both["accepted_empty_tables"], both["clean_full_builds"]) == ([entry], [entry[:64]])
+    declared = load(f'clean_full_builds = ["{entry[:64]}"]')
+    assert declared.job("job_program_reachability").settings["accepted_empty_tables"] == []
+    # A run that was frozen before the setting existed may take it too.
+    older = json.loads(base.resolved_json)
+    del older["jobs"]["job_program_reachability"]["settings"]["clean_full_builds"]
+    assert not operational_changes(older, json.loads(base.resolved_json))
+    assert operational_changes(older, json.loads(declared.resolved_json))
+    with pytest.raises(ValueError, match="clean_full_builds must be a list of database identities"):
+        load('clean_full_builds = ["server"]')
+
 
 def test_local_exclusions_raise_late_job_limits_as_a_same_run_change(tmp_path: Path) -> None:
     layer = tmp_path / "late.toml"

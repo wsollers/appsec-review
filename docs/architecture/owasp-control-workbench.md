@@ -585,6 +585,61 @@ name is no failure unless a rule of the product is shown, but it leaves the cont
 `cannot_verify`, so that a person can decide. An agreed `satisfied` would be a fact for other jobs, which do not read the
 rationale.
 
+### Callers from the program stores
+
+The code graph doesn't follow most calls through a base class or a function pointer. The stores of
+[`job_program_reachability`](../operations/job_program_reachability.md) have many of them, for every build with a finished C++
+database. `reachability/callers.py` reads them, and `call_context.py` puts them together with the callers from the graph, each
+place once, within the same bounds.
+
+- **How it is called.** `call` in a link, or the words in the brackets of a listed call, say `virtual`, `pointer`,
+  `binary only`, `thread start` or `reference`. A plain call by name has no such word. `builds` names the builds that have the
+  call, unless all have it.
+- **What is established.** Only a call by name, or one that the linked program shows, is `exact`. A call through a base class or
+  a pointer is always `possible`, also with a single known target and also when only the code graph has it, because other
+  functions can run there too. A caller further up is no better established than the weakest call between it and the asked
+  function. This holds for its link, its plain lines and its line in a list of calls.
+- **What a possible caller can settle.** Nothing: the asked function can run without it. `satisfied` and `not_applicable` are not
+  accepted when their rationale names such a caller, by its name or by its file and lines, unless an established call from the
+  same function is known. Functions of one file that share a name are told apart by their class or their lines. A list of calls
+  has names without a class, so an answer stays open if an established and a possible caller there have the same name.
+  The answer becomes `cannot_verify` with a named gap (`owasp_workbench/relied_on.py`, for both models). `not_satisfied` stands, with
+  the limitation that this way is not established. A name counts wherever it occurs as a word, so a caller called `check` can
+  leave a question open that was decided without it; the other mistake would pass a control. The request asks the models to name
+  a caller that the conclusion depends on in `assumptions`, which has the same effect, and one that it doesn't depend on only in
+  `limitations`.
+- **Callers without a name.** If every known caller is only possible, those two answers are also refused when their rationale
+  speaks of callers at all ("the callers check it", "call site", "upstream", "dispatcher", "called by", "input route"), with a
+  gap that has the word found. This also stops an answer that only says "returns the error to its caller". A rationale that rests on
+  such callers in other words can't be recognized. Functions that the asked one calls aren't part of this rule.
+- **Citing a possible caller or called function.** `satisfied` and `not_applicable` can't cite one that is reached by an indirect
+  call as a prerequisite, also when the source has what looks like a plain call. This also holds for an indirect call that only
+  the code graph has. For `not_satisfied` it becomes a limitation, but the answer still has to cite the asked function itself.
+- **Behind library code.** Often the direct caller is code whose source can't be shown, such as the library function that runs a
+  stored lambda. The reader then goes up to the nearest functions with readable source, for example the dispatcher that picks
+  a handler from a table. Such a caller has `toward` with the functions between and is always `possible`. It goes up at most 8 calls, stops where a
+  function has more than 32 callers, and names at most 4. If there are more, it names none. Then, and when it stops at 200 callers
+  of the asked function or at 8 calls, the line says that there can be more functions behind it than are named.
+- **A way of the input.** `input_route` lists one known way of outside input to the asked function, a line for each function
+  with its call of the next. Up to 2 functions further up go along as plain lines within 6,000 bytes, because a check is often
+  made there. A way in which no call has a place is left out. A handler that is only reached through a table has no such entry.
+- **Which come first.** Callers on that way, then those that input reaches, then established calls, then the others by number
+  of targets, place and line. `not_listed` counts what is left out, a caller once for all builds and instances of a template.
+
+A missing call shows nothing: the package never says that all callers are there or that there are none. The stores don't
+hold file hashes, so a call is used only if the function at its place in the accepted source is the one that the store names.
+
+The summary of the stores is an optional input. If a database has no store, or the job is off, the job has a gap that starts
+with `caller context:`, and the questions are asked with the callers from the graph alone. The gaps that a store records about
+itself are named in the same way, with a count per kind and build. The rules about possible callers and about lists of calls are part
+of a request that has some, also without a store. A package with no caller marked `possible`, such as one with only macros and
+called functions beside its evidence, has the same bytes as before. A part that is cut from a larger package keeps the rules of the
+whole one, so it can have these words although its own questions have no such caller (T-5323). A recorded answer to a request
+that has these words, or a `call_sites` entry, from before these rules isn't used again, and the question is paid for once more.
+
+If `job_program_reachability` fails, this job and everything after it aren't started. That is intended, because later jobs
+need the stores anyway. There is no cycle: that job needs only the target catalog, the build and the CodeQL databases.
+
 ### Macros and the builds that use them
 
 A log line such as `REPORT_ERROR("...")` does not show whether time and place are added, and in one build the macro can
@@ -752,7 +807,16 @@ order of the lookups, up to a quarter of the reviewer's input limit (`looked_up.
 the worker concluded from it, asked for in vain or cited.
 It answers every obligation the worker judged `satisfied` or `not_satisfied`. Of those without a verdict it
 answers the share set by `cannot_verify_review_share` (none by default); the others stay `cannot_verify` and
-are counted as not reviewed. `max_assessor_rounds` limits the worker's rounds in the direct flow;
+are counted as not reviewed.
+With `failure_verifier_profile` set, one more model checks each obligation that both answers call `not_satisfied`, and
+no other (`failure_check.py`). It is a fresh request with its own cell id, the reviewer's evidence and contract, and it
+is not told about any earlier answer. An obligation names one subject and one invariant and a citation must lie in that
+subject, so both checks judge the same fault. The failure stays independently assessed only when this answer is
+`not_satisfied` too. If the answer differs, or decides nothing, the obligation gets the gap "verifiers disagree" with
+both reasons; if there is no answer, or it came from a model that is not independent of the first two, the gap is "only
+one of two verifiers answered". In both cases the lead keeps the state `awaiting_independent_verification` and the row
+is no verified control gap. `failure_check` on the obligation records the answer and the models; it is left out of the
+index, so no later prompt shows it. `max_assessor_rounds` limits the worker's rounds in the direct flow;
 the last round of either role, and the last stage of the staged flow, accepts only verdicts.
 A `cannot_verify` answer of either role is not taken at once when it names a function, a file or the callers of
 the asked function, and that source is in the files the request may read but was not sent (`missing_source.py`). The

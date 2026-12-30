@@ -22,6 +22,7 @@ param(
     [string]$ParentRunId,
     [string[]]$RestartFromJob,
     [string[]]$RestartFromStep,
+    [string[]]$LeftOutJob,
     [double]$IdWait,
     [switch]$CollectionOnly,
     [switch]$NoBuild,

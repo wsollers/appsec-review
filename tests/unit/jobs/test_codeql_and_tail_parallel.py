@@ -48,7 +48,7 @@ from appsec_review.runtime.registry import builtin_registry
 from appsec_review.runtime.resources import Reservation, reserve_execution
 from appsec_review.storage import atomic_json, file_sha256
 from appsec_review.storage.shared import reference
-from tests.codeql_database_support import record_query_selection
+from tests.codeql_database_support import archive_workspace, record_query_selection
 from tests.dossier_fixture import seed as dossier_seed, settings as dossier_settings
 from tests.openvex_input_support import AcceptedInputDisk
 from tests.test_openvex_job_units import ExportUnits
@@ -97,7 +97,7 @@ def test_codeql_analysis_starts_without_unconsumed_p4_jobs_and_poc_parallels_rem
     remediation = build_remediation_planning_job()
     assert "job_poc_generation" not in remediation.schedule_after
     assert "job_poc_generation" not in remediation.consumed_jobs
-    assert deps["job_poc_generation"] == ("job_inference_security_review",)
+    assert deps["job_poc_generation"] == ("job_lean_finding_verification",)
     assert deps["job_remediation_planning"] == ("job_inference_security_review",)
     assert "job_poc_generation" not in upstream_closure("job_remediation_planning", deps, registered)
     assert {"job_poc_generation", "job_remediation_planning"} <= set(
@@ -108,7 +108,7 @@ def test_codeql_analysis_starts_without_unconsumed_p4_jobs_and_poc_parallels_rem
     )
 
 
-def test_codeql_export_admits_three_concurrent_exports_under_shipped_resource_budget(
+def test_codeql_export_runs_three_scopes_at_once_when_the_budget_holds_their_reservations(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from appsec_review.config.codeql import CodeQLExecutionMode
@@ -122,13 +122,14 @@ def test_codeql_export_admits_three_concurrent_exports_under_shipped_resource_bu
     export_runtime = codeql_job._export_execution_settings(shipped_settings)
     exp_threads, exp_ram = action_resources(export_runtime, "export")
     export_reservation = Reservation(exp_threads, exp_ram + 1024 + budget.staging_memory_mb)
-    assert export_reservation == Reservation(cpu=3, memory_mb=4096, io_slots=1)
-    assert 3 * export_reservation.cpu <= budget.cpu
-    assert 3 * export_reservation.memory_mb <= budget.memory_mb
+    assert (exp_threads, exp_ram) == (6, 8192)
+    assert export_reservation.cpu <= budget.cpu
+    assert export_reservation.memory_mb <= budget.memory_mb
     assert 3 * export_reservation.io_slots <= budget.io_slots
+    roomy = replace(budget, cpu=3 * export_reservation.cpu, memory_mb=3 * export_reservation.memory_mb)
 
     unit = _make_codeql_unit(tmp_path)
-    unit.job.review_policy = shipped.review_policy
+    unit.job.review_policy = replace(shipped.review_policy, resources=roomy)
     root, target = unit.job.run_root, unit.job.target_root
     repo_files = {
         "app/main.py": "def handle_py(x):\n    return x\n",
@@ -280,6 +281,7 @@ def test_codeql_export_admits_three_concurrent_exports_under_shipped_resource_bu
                     db = scratch_root / "database"
                     db.mkdir(parents=True, exist_ok=True)
                     (db / "codeql-database.yml").write_text(f"primaryLanguage: {lang}\n", encoding="utf-8")
+                    archive_workspace(scratch_root)
                     atomic_json(scratch_root / "executions/database/receipt.json", {"schema": "appsec-review/codeql-execution/2", "action": "database"})
                     return SimpleNamespace(exit_code=0, timed_out=False, duration_ms=1, stdout_truncated=False, stderr_truncated=False)
                 if action == "query":
@@ -320,7 +322,7 @@ def test_codeql_export_admits_three_concurrent_exports_under_shipped_resource_bu
 
     assert [item["export_status"] for item in out["exports"]] == ["SUCCEEDED", "SUCCEEDED", "SUCCEEDED"]
     assert max_concurrent_exports >= 3
-    assert seen_export_args == [(3, 2560), (3, 2560), (3, 2560)]
+    assert seen_export_args == [(6, 8192), (6, 8192), (6, 8192)]
 
 
 def _build_six_dossier_fixture(root: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
@@ -400,27 +402,28 @@ def test_dossier_publication_renders_six_dossiers_in_parallel_byte_identically(
     tpl_dir = REPO_ROOT / "containers" / "report" / "latex" / "template"
     tpl_ident = template_identity(tpl_dir)
 
-    def _run_mode(sub_name: str, *, max_workers: int, latency_base: float) -> tuple[bytes, dict[str, Any], int, float]:
+    def _run_mode(sub_name: str, *, max_workers: int, overlap: int) -> tuple[bytes, dict[str, Any], int]:
         run_root = tmp_path / sub_name / "run-1"
         fx = _build_six_dossier_fixture(run_root, monkeypatch)
         lock = threading.Lock()
         active = 0
         peak = 0
-        first_start: float | None = None
-        last_end: float = 0.0
+        # No render of the first group ends before all of the group have started; the last of them ends first.
+        started = threading.Barrier(overlap)
+        done = [threading.Event() for _ in range(overlap + 1)]
+        done[overlap].set()
 
         def _renderer(r_root: Path, out_dir: Path, model: Any, *, settings: Any, repository_root: Path) -> dict[str, Any]:
-            nonlocal active, peak, first_start, last_end
+            nonlocal active, peak
             pkg_id = str(model["finding"]["finding_package_id"])
             idx = int(pkg_id.rsplit("-", 1)[-1])
             with lock:
-                if first_start is None:
-                    first_start = time.monotonic()
                 active += 1
                 peak = max(peak, active)
             try:
-                if latency_base > 0:
-                    time.sleep(latency_base - idx * 0.005)
+                if idx < overlap:
+                    started.wait(timeout=10)
+                    assert done[idx + 1].wait(timeout=10)
                 out_dir.mkdir(parents=True, exist_ok=True)
                 doc = dossier_document(model)
                 json_p = out_dir / "dossier.json"
@@ -478,7 +481,8 @@ def test_dossier_publication_renders_six_dossiers_in_parallel_byte_identically(
             finally:
                 with lock:
                     active -= 1
-                    last_end = time.monotonic()
+                if idx < overlap:
+                    done[idx].set()
 
         cfg = SimpleNamespace(
             job_id=DOSSIER_JOB_ID,
@@ -510,9 +514,7 @@ def test_dossier_publication_renders_six_dossiers_in_parallel_byte_identically(
             max_workers=max_workers,
         )
         load_out = job.units[0].handler(SimpleNamespace(job=ctx, unit_id="load.verify_inputs", unit_root=attempt / "load", output=lambda _k: {}))
-        t0 = time.monotonic()
         create_out = job.units[1].handler(SimpleNamespace(job=ctx, unit_id="dossiers.create", unit_root=attempt / "create", output={"load.verify_inputs": load_out}.__getitem__))
-        elapsed = (last_end - first_start) if first_start is not None else (time.monotonic() - t0)
         pub_out = job.units[2].handler(SimpleNamespace(job=ctx, unit_id="acceptance.publish_handoff", unit_root=attempt / "publish", output={"load.verify_inputs": load_out, "dossiers.create": create_out}.__getitem__))
         result = {"failed_units": [], "outputs": {"acceptance.publish_handoff": pub_out}}
         assert not result["failed_units"], result
@@ -520,13 +522,12 @@ def test_dossier_publication_renders_six_dossiers_in_parallel_byte_identically(
         manifest_bytes = (run_root / pub_ref["path"]).read_bytes()
         summary = read_bound_json(run_root, pub_ref)
         verify_publication(run_root, summary)
-        return manifest_bytes, summary, peak, elapsed
+        return manifest_bytes, summary, peak
 
-    par_bytes, par_summary, par_peak, par_elapsed = _run_mode("parallel", max_workers=4, latency_base=0.12)
-    ser_bytes, ser_summary, ser_peak, _ser_elapsed = _run_mode("serial", max_workers=1, latency_base=0.0)
+    par_bytes, par_summary, par_peak = _run_mode("parallel", max_workers=4, overlap=4)
+    ser_bytes, ser_summary, ser_peak = _run_mode("serial", max_workers=1, overlap=1)
 
-    assert par_peak >= 3
-    assert par_elapsed < 0.40, f"expected concurrent 2-wave dossier render <0.40s, got {par_elapsed:.3f}s"
+    assert par_peak == 4
     assert ser_peak == 1
     assert par_bytes == ser_bytes
     assert [item["finding"]["finding_package_id"] for item in par_summary["items"]] == [

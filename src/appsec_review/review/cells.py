@@ -78,6 +78,8 @@ from appsec_review.storage import atomic_json, file_sha256
 
 TURN_SCHEMA = "appsec-review/worker-turn/1"
 RECEIPT_SCHEMA = "appsec-review/cell-attempt-receipt/1"
+_SUPERSEDED_FIELDS = ("turn", "request_sha256", "usage_source", "usage_unavailable_reason", "input_tokens",
+                      "output_tokens", "cache_tokens", "cache_write_tokens", "execution", "refusal_fallback")
 EXECUTOR_VERSION = "review-cell-executor/5"
 MIN_REQUESTS_PER_TURN = 1
 MAX_REQUESTS_PER_TURN = 32
@@ -296,6 +298,7 @@ class _Attempt:
     result: Mapping[str, Any] | None = None
     repair_errors: tuple[str, ...] = ()
     turns: list[dict[str, Any]] = field(default_factory=list)
+    superseded_turns: list[dict[str, Any]] = field(default_factory=list)   # asked again in place, but paid for
     gaps: list[Gap] = field(default_factory=list)
     security_events: list[dict[str, Any]] = field(default_factory=list)
     seen: set[str] = field(default_factory=set)
@@ -499,6 +502,7 @@ def _restore_turn_checkpoint(
     checkpoint: _TurnCheckpoint,
     attempt: _Attempt,
 ) -> tuple[list[dict[str, Any]], str | None, dict[str, Any] | None, bool]:
+    attempt.superseded_turns += attempt.turns[len(checkpoint.turns):]
     attempt.turns = deepcopy(checkpoint.turns)
     attempt.gaps = list(checkpoint.gaps)
     attempt.security_events = list(checkpoint.security_events)
@@ -861,12 +865,14 @@ def run_cell(spec: CellSpec, *, infer: Infer, core: Any, capability: CellCapabil
              accounting: CallAccounting | None = None,
              launch_allowed: Callable[[], bool] | None = None,
              refused_reply: Callable[[Any], bool] | None = None,
+             refusal_models: Sequence[str] | None = None,
              request_check: str | None = None,
              clock: Callable[[], float] | None = None, sleep: Callable[[float], None] | None = None) -> CellOutcome:
     """Run one cell to exactly one terminal status, retrying per policy without widening it.
 
     With ``request_check`` an earlier answer of this cell is only reused with its blindness check beside it
-    (``review.result_cache.find_reusable_receipt``).
+    (``review.result_cache.find_reusable_receipt``). ``refusal_models`` replaces the run's list of models that
+    may answer when the asked one refuses.
     """
     _validate_turn_limits(min_requests_per_turn, max_requests_per_turn, max_window_lines, max_transcript_bytes)
     safety.check_running()
@@ -899,6 +905,7 @@ def run_cell(spec: CellSpec, *, infer: Infer, core: Any, capability: CellCapabil
     execution = Execution(timeout_seconds=deadline_calls * spec.timeout_seconds,
                           max_calls=max_calls,
                           context=execution_context, accounting=accounting, refused_reply=refused_reply,
+                          refusal_models=refusal_models,
                           clock=clock or time.monotonic, sleep=sleep or time.sleep)
     for retry_index in range(policy.attempts):
         safety.check_running()
@@ -3784,6 +3791,9 @@ def _parse_turn(value: Any, *, min_requests: int = MIN_REQUESTS_PER_TURN,
 def _verifier_final_has_citations(final: Mapping[str, Any]) -> bool:
     if bool(final.get("proposed_relations")) or bool(final.get("evidence_relations")):
         return True
+    citations = final.get("citations")
+    if isinstance(citations, Mapping) and any(citations.values()):
+        return True
     per_pred = final.get("per_predicate")
     if isinstance(per_pred, Mapping):
         for item in per_pred.values():
@@ -3875,7 +3885,7 @@ def _usage(attempt: _Attempt, entry: dict[str, Any], usage: Usage, *, dispatched
         value = usage.actual[name] if dispatched and usage.source != "replay" else 0
         entry[name] = value
         setattr(attempt, name, _total(
-            item.get(name) for turn in turns
+            item.get(name) for turn in (*attempt.superseded_turns, *turns)
             for item in (turn, *(turn.get("refusal_fallback") or {}).get("earlier_calls", ()))))
 
 
@@ -3962,6 +3972,10 @@ def _write_receipt(cell_root: Path, spec: CellSpec, cell_id: str, capability: Ce
         "result": attempt.result,
         "result_sha256": sha256_hex(attempt.result) if attempt.result is not None else None,
     }
+    if attempt.superseded_turns:
+        # ``counts`` has the tokens of these calls too; ``turns`` is the conversation without them.
+        document["superseded_turns"] = [
+            {name: turn[name] for name in _SUPERSEDED_FIELDS if name in turn} for turn in attempt.superseded_turns]
     if attempt.effective_model is not None and attempt.effective_model != spec.model:
         document["effective_model"] = attempt.effective_model
     if attempt.refusal_fallback is not None:
@@ -3998,7 +4012,7 @@ _RECEIPT_KEYS = frozenset({"schema", "cell_id", "attempt", "attempt_id", "execut
                            "feedback", "repair_errors", "result", "result_sha256"})
 _OPTIONAL_RECEIPT_KEYS = frozenset({
     "reused_from", "admission", "verifier_metrics", "hunter_activity", "reasoning", "effective_model",
-    "failure_code", "refusal_fallback",
+    "failure_code", "refusal_fallback", "superseded_turns",
 })
 _REUSED_FROM_KEYS = frozenset({"cell_id", "attempt", "receipt_sha256", "memo_key"})
 

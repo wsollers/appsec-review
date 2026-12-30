@@ -45,7 +45,7 @@ from appsec_review.review.independent_club import (
     source_ranges_from,
 )
 from appsec_review.review.models import IntegrityError, Role
-from appsec_review.review.secret_redaction import redact_message, redact_prose_secrets
+from appsec_review.review.secret_redaction import redact_message_for_people, redact_prose_for_request
 from appsec_review.stall import StallClock
 
 CLUB_MANAGER_ROLE = "club_manager"
@@ -972,7 +972,7 @@ class ClubCoordinationStore:
         selection_reason: str,
     ) -> tuple[bool, AreaState]:
         _require_nonempty_str(area_id, "area_id")
-        clean_reason = redact_prose_secrets(
+        clean_reason = redact_prose_for_request(
             _require_nonempty_str(selection_reason, "selection_reason"),
             secret_context=False,
         )[:_MAX_REASON_CHARS]
@@ -1051,7 +1051,7 @@ class ClubCoordinationStore:
     ) -> str:
         _require_nonempty_str(primary_area_id, "primary_area_id")
         _require_nonempty_str(boundary_area_id, "boundary_area_id")
-        clean_reason = redact_prose_secrets(
+        clean_reason = redact_prose_for_request(
             _require_nonempty_str(reason, "reason"),
             secret_context=False,
         )[:_MAX_REASON_CHARS]
@@ -2014,7 +2014,7 @@ class ClubCoordinationStore:
                 final_json = None
                 final_sha = None
 
-            clean_error = redact_message(error_detail, bound=512) if error_detail is not None else None
+            clean_error = redact_message_for_people(error_detail, bound=512) if error_detail is not None else None
             now_ns = int(self._clock_ns())
             self._release_attempt_inflight(conn, resolved_attempt_id)
 
@@ -2497,10 +2497,10 @@ class ClubCoordinationStore:
         if not isinstance(subject, str) or not isinstance(body, str):
             raise TypeError("subject and body must be strings")
         clean_citations = _validate_citations(citations, field_name="citations")
-        safe_subject = redact_prose_secrets(subject, secret_context=False).replace("\n", " ")[
+        safe_subject = redact_prose_for_request(subject, secret_context=False).replace("\n", " ")[
             :_MAX_MESSAGE_SUBJECT_CHARS
         ]
-        safe_body = redact_prose_secrets(body, secret_context=False)[:_MAX_MESSAGE_BODY_CHARS]
+        safe_body = redact_prose_for_request(body, secret_context=False)[:_MAX_MESSAGE_BODY_CHARS]
 
         with self._write_tx() as conn:
             self._authenticate_token(conn, sender_token, require_team=True)
@@ -2586,7 +2586,7 @@ class ClubCoordinationStore:
         _require_nonempty_str(logical_key, "logical_key")
         _require_nonempty_str(boundary_question, "boundary_question")
         clean_citations = _validate_citations(citations, field_name="citations")
-        safe_question = redact_prose_secrets(boundary_question, secret_context=False)[
+        safe_question = redact_prose_for_request(boundary_question, secret_context=False)[
             :_MAX_MESSAGE_BODY_CHARS
         ]
         safe_subject = f"boundary_question:{target_area_id}"[:_MAX_MESSAGE_SUBJECT_CHARS]
@@ -2931,7 +2931,7 @@ class ClubCoordinationStore:
                 raise TypeError("answer_body must be a string or None")
             if TOOL_OBSERVATION_PREFIX in answer_body:
                 raise IntegrityError("answer_body contains forbidden SAST tool_observation identity")
-            stripped_ans = redact_prose_secrets(answer_body, secret_context=False).strip()
+            stripped_ans = redact_prose_for_request(answer_body, secret_context=False).strip()
             safe_ans_body = stripped_ans[:_MAX_MESSAGE_BODY_CHARS] if stripped_ans else None
 
         with self._write_tx() as conn:

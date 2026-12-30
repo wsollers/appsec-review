@@ -11,8 +11,9 @@ from dataclasses import dataclass
 import re
 from typing import Any, Iterable, Mapping, Sequence
 
-from appsec_review.jobs import library_reachability_view, source_only_view
+from appsec_review.jobs import library_reachability_view, source_only_view, verifier_results_view
 from appsec_review.jobs.completion_contracts import DOSSIER_SCHEMA
+from appsec_review.review import verifier_models
 from .dimensions import build_radar_tracker
 from .dossier_receipts import FORMAT_LEGACY, FORMAT_UNLOADED
 from .executive_candidates import (
@@ -92,7 +93,9 @@ def _verification(item: Mapping[str, Any]) -> str:
     independence = item.get("independence") or {}
     if item.get("state") == "confirmed":
         if independence.get("independent") is True:
-            text = ("Yes: an independent verifier confirmed this finding "
+            who = (f"all independent verifiers confirmed this finding: {verifier_models.finding_words(independence)}"
+                   if independence.get("verifiers") else "an independent verifier confirmed this finding")
+            text = (f"Yes: {who} "
                     f"(separate provider: {_yes(independence.get('provider_distinct'))}; "
                     f"distinct verifier model: {_yes(independence.get('verifier_model_distinct'))}).")
         elif independence.get("independent") is False:
@@ -538,6 +541,18 @@ def _source_only_box(document: Mapping[str, Any]) -> Box:
     return Box(BoxKind.GAP if document.get("gaps") else BoxKind.RESULT, source_only_view.TITLE, items=tuple(items))
 
 
+def _verifier_box(document: Mapping[str, Any]) -> Box:
+    """The claims on which the verifiers have no joint result, apart from the findings."""
+    rows, chains = verifier_results_view.table_rows(document), verifier_results_view.chain_lines(document)
+    items: list[Any] = [_fields(verifier_results_view.summary_lines(document)),
+                        Para(verifier_results_view.NOTE, muted=True)]
+    if rows:
+        items.append(_table(verifier_results_view.HEADINGS, rows, (.28, .16, .56)))
+    if chains:
+        items.append(_bullets(chains))
+    return Box(BoxKind.GAP if rows or chains else BoxKind.RESULT, verifier_results_view.TITLE, items=tuple(items))
+
+
 def _library_box(document: Mapping[str, Any]) -> Box:
     """Known vulnerabilities of bundled libraries, the reachable ones first."""
     rows, _left_out = library_reachability_view.table_rows(document)
@@ -593,6 +608,8 @@ def _attachment_blocks(report: Mapping[str, Any]) -> list[Any]:
                 muted=True,
             ),
         )))
+    if isinstance(report.get("verifier_results"), Mapping):
+        blocks.append(_verifier_box(report["verifier_results"]))
     if isinstance(report.get("source_only_judgment"), Mapping):
         blocks.append(_source_only_box(report["source_only_judgment"]))
     if isinstance(report.get("library_vulnerabilities"), Mapping):

@@ -21,6 +21,7 @@ from appsec_review.config.codeql import CodeQLAnalysisSettings, parse_codeql_set
 from appsec_review.container_runtime.identity import grant_runtime_user
 from appsec_review.container_runtime.project_images import derived_base_image_id
 from appsec_review.container_runtime.windows_codeql_build import _WindowsDockerClient
+from appsec_review.indexing.compile_facts import extracted_sources
 from appsec_review.jobs.artifacts import CODEQL_DATABASE, CODEQL_GRAPH_EXPORT, CODEQL_PLAN_AND_SUMMARY
 from appsec_review.jobs.job_codeql_analysis import batch_export
 from appsec_review.jobs.job_codeql_analysis import job as codeql_job
@@ -30,6 +31,7 @@ from appsec_review.reachability.pack import PAGE, Pack, Query, page_library
 from appsec_review.runtime import UnitContext
 from appsec_review.runtime.artifacts import resolve_artifact_inputs, sanitize_instance_slug
 from appsec_review.runtime.resources import Reservation, ResourceAdmission
+from appsec_review.storage.shared import safe_path
 
 from . import pack_runner
 from .queries import CONTAINER_TIME, WHOLE, Page
@@ -95,9 +97,12 @@ class Database:
         return f"{self.settings.version} {self.settings.commit}"
 
     @property
+    def source_prefix(self) -> str:
+        return self.scope.external_source_prefix or database_source_location_prefix(self.folder) or ""
+
+    @property
     def windows_paths(self) -> bool:
-        prefix = self.scope.external_source_prefix or database_source_location_prefix(self.folder) or ""
-        return _DRIVE.match(prefix) is not None
+        return _DRIVE.match(self.source_prefix) is not None
 
     @property
     def windows(self) -> bool:
@@ -116,12 +121,26 @@ class Database:
         return self.host_memory_mb - windows.memory_overhead_mb - HOST_RESERVE_MB
 
     def compiled_files(self) -> list[str] | None:
-        """The files that the build's own compile database lists. Only a scope that replayed the build has one."""
+        """The files that the build compiled: from its own compile database if the scope replayed the build, and from the
+        extractor's logs if the database was imported."""
+        if self.scope.mode == "imported":
+            return extracted_sources(self.folder, self.windows_paths)
         receipt = self.receipts.get(self.scope.build_unit_id or "") if self.scope.mode == "manual" else None
         if receipt is None:
             return None
         return sorted(set(_compile_commands(self.scope, receipt, lambda identity: codeql_job._safe_json(
             self.unit.job.run_root, identity)))) or None
+
+    def debug_symbols(self) -> list[dict[str, str]]:
+        """Path and hash of each PDB of the build that made the imported database, if a build of this run did."""
+        run_root, found = self.unit.job.run_root, []
+        for receipt in self.receipts.values():
+            captured = receipt.get("captured_codeql_database")
+            if isinstance(captured, Mapping) and self.scope.external_database_id == str(
+                    captured.get("id") or receipt.get("build_unit_id") or ""):
+                found += [{"path": str(safe_path(run_root, str(row["path"]))), "sha256": str(row["sha256"])}
+                          for row in receipt.get("artifacts") or () if str(row.get("path")).lower().endswith(".pdb")]
+        return found
 
     def resolved_image(self) -> CodeQLImage:
         if self.image is None:

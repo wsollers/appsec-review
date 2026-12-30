@@ -826,12 +826,16 @@ Lane B (hunt): ranked review units ─► hunt packages ─► configured panel 
   - distinct evidenced security-operation sites, not raw tag counts;
   - lead hints by effective severity (critical and high at `lead_hint_high`, then medium, low and info),
     which also appear on the hunt menu;
-  - advisory reference signals (`review-unit-rank/5`): `advisory_kev` is 250 points when any
+  - advisory reference signals (`review-unit-rank/6`): `advisory_kev` is 250 points when any
     dependency/artifact advisory in the unit is KEV-listed, and `advisory_epss` is the unit's highest
     EPSS percentile times 250. A unit with no advisory lead scores a true zero; an advisory whose KEV
     or EPSS feed was unavailable makes the signal `unknown` (`feed_unavailable`), never zero. Both
     weights sit below a full LPS or SII signal (1000) because they order hunting and are not evidence
-    that the target is affected.
+    that the target is affected;
+  - `model_check` (`review-unit-rank/6`): 250 points when the accepted threat model names a line of the unit
+    as an authentication or key-material step, so that such code is hunted early although no scanner reports
+    it. The points go to the operation on those lines, else to the whole-file unit. Without the
+    `threat_boundaries` facts of review-data indexing the signal is `unknown` (`producer_unavailable`).
 
   A unit's rank score is the sum of its known signal points, ties broken by the count of known
   signals, then the unit's lead count, distinct scanners, first path and operation line, and only then by
@@ -852,12 +856,14 @@ Lane B (hunt): ranked review units ─► hunt packages ─► configured panel 
   | `lead_hints_max` | 1000 | cap on the summed lead hints |
   | `advisory_kev` | 250 | any advisory in the unit is KEV-listed |
   | `advisory_epss` | 250 | times the unit's highest EPSS percentile |
+  | `model_check` | 250 | the threat model names a line of the unit as an authentication or key step; not in the shipped table, so that existing runs can continue |
 
   The weights reach `review/units.py` through `PackageSettings.rank_weights`. They are recorded in
   the package manifest's `settings` and are semantic settings, so they enter every fingerprint
-  derived from the settings. Changing a weight changes the order, not the rule; `RANK_RULE` is
-  `review-unit-rank/5`, which weighs high leads (`lead_hint_high`) and breaks ties by the unit's own
-  weight before its key, after `/4` added the `facets` signal (`facet_exposure`, `facet_trust`;
+  derived from the settings (`model_check` only when it isn't 250, so that reviews made before it keep their
+  identity). Changing a weight changes the order, not the rule; `RANK_RULE` is
+  `review-unit-rank/6`, which adds `model_check`; `/5` weighs high leads (`lead_hint_high`) and breaks ties
+  by the unit's own weight before its key, after `/4` added the `facets` signal (`facet_exposure`, `facet_trust`;
   [collation pass](collation-pass.md)).
 
   `lanes.hunt_max_units` is `"all"` in the shipped configuration: every review unit is hunted, highest risk first.
@@ -949,7 +955,7 @@ The unit of review capacity is the **review team**. The checked-in recipe has `r
 `blue_per_team = 1` and `verifier_per_team = 1`. These settings are not interchangeable task counts:
 discovery uses up to `red_per_team` routed cells (at most three lead lenses); a positive blue setting
 commissions both blue tasks, zero commissions neither; one verifier task is commissioned per admitted
-claim. The blue and verifier settings sum to the shared review executor's capacity. The verifier
+claim and entry of `verification.independent_verifiers` (one when it is empty). The blue and verifier settings sum to the shared review executor's capacity. The verifier
 role's `workers` field does not create another executor or extra verifiers. Judge multiplicity and
 capacity come separately from `judges_per_claim` and judge `workers`.
 
@@ -958,7 +964,7 @@ capacity come separately from `judges_per_claim` and judge `workers`.
   order is red, then package-local normalization (and triage in lane B), then blue and the
   verifier concurrently, for each admitted claim. Adjudication runs afterwards over the claims
   merged from all packages; it is deterministic and holds no team. The
-  selected red cells run once per package; the optional blue pair and one verifier run once per admitted
+  selected red cells run once per package; the optional blue pair and each configured verifier run once per admitted
   claim.
 - **Distinct lenses.**
   - *Lane A reds* use the lead's assigned persona with a configured prefix of three lenses: the stack
@@ -2454,7 +2460,8 @@ part of independence either: R6 and the R5 confirmation row are unchanged by it.
 separate, recorded condition. For every claim the team records
 `independence.verifier_model_distinct`, which is true when the verifier cell's model profile
 (provider and model) differs from every red cell's on the claim (`review/independence.py::
-model_distinct`). Each finding package records it next to `independence.provider_distinct`.
+model_distinct`). With [several verifiers](../operations/inference-security-review.md#two-independent-verifiers) it is
+true when at least one of those that confirmed differs from every finder. Each finding package records it next to `independence.provider_distinct`.
 `ship-block-policy/1` consumes it: with
 `settings.verification.require_distinct_model_for_ship_blocking = true` (the default), a confirmed
 finding that would block but was verified on a red cell's model is published as

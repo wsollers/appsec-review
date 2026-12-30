@@ -1263,7 +1263,8 @@ def control_evidence_references(record: Mapping[str, Any]) -> list[Any]:
     citations = list(record.get("evidence_used") or ())
     for obligation in record.get("obligations") or ():
         if isinstance(obligation, Mapping):
-            for assessment in (obligation, obligation.get("independent_assessment") or {}):
+            for assessment in (obligation, obligation.get("independent_assessment") or {},
+                               obligation.get("failure_check") or {}):
                 citations.extend(assessment.get("supporting") or ())
                 citations.extend(assessment.get("contradictory") or ())
     for observation in record.get("observations") or ():

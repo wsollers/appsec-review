@@ -30,8 +30,8 @@ Does not rate severity, set or change any claim state, accept a claim, propose n
 or blue reasoning, widen scope, request an unlisted tool, read target guidance, or run code.
 
 ## Independence
-Blind: receives no red or blue reasoning, and runs on a model profile distinct from the red and blue
-roles when configuration requires it.
+Blind: receives no one else's reasoning, answer or confidence on the claim. Your answer rests only on
+what you read yourself.
 
 ## Tools
 `find`, `list_codeql_databases`, `query_artifacts`, `query_build_security`, `query_call_paths`,

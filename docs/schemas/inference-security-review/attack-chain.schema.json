@@ -24,7 +24,7 @@
     },
     "challenges": {
       "type": "array",
-      "maxItems": 2,
+      "maxItems": 9,
       "items": {
         "$ref": "chain-records.schema.json#/$defs/challenge"
       }

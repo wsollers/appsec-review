@@ -8,13 +8,13 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
-from functools import lru_cache
-import json
 from pathlib import Path
 import subprocess
 from typing import TYPE_CHECKING, Any, TypeVar
 
-from appsec_review.config.inference_settings import DEFAULT_REFUSAL_FALLBACK_MODELS, valid_model_list
+from appsec_review.config.inference_settings import (
+    DEFAULT_REFUSAL_FALLBACK_MODELS, run_inference_setting, valid_model_list,
+)
 from appsec_review.runtime import execution_safety as safety
 
 from .cyber_filter import (
@@ -86,14 +86,6 @@ def fallback_profile(profile: Mapping[str, Any], model: str) -> dict[str, Any]:
             "max_output_tokens": min(most_output, limits.max_output_tokens or most_output)}
 
 
-@lru_cache(maxsize=16)
-def _run_models(path: str, _mtime_ns: int, _size: int) -> tuple[str, ...] | None:
-    document = json.loads(Path(path).read_text(encoding="utf-8"))
-    section = document.get("inference") if isinstance(document, Mapping) else None
-    models = section.get("refusal_fallback_models") if isinstance(section, Mapping) else None
-    return tuple(models) if valid_model_list(models) else None
-
-
 def resolve_refusal_fallback_models(
     explicit: Sequence[str] | None = None, *, run_root: Path | None = None,
 ) -> tuple[str, ...]:
@@ -106,17 +98,8 @@ def resolve_refusal_fallback_models(
         from appsec_review.storage.shared import current
         owner = current()
         run_root = owner.run_root if owner is not None else None
-    if run_root is not None:
-        for name in ("resolved-configuration.json", "resolved.json"):
-            path = Path(run_root) / "data" / "configuration" / name
-            try:
-                status = path.stat()
-                models = _run_models(str(path), status.st_mtime_ns, status.st_size)
-            except (OSError, ValueError):
-                continue
-            if models is not None:
-                return models
-    return DEFAULT_REFUSAL_FALLBACK_MODELS
+    models = run_inference_setting(run_root, "refusal_fallback_models")
+    return tuple(models) if valid_model_list(models) else DEFAULT_REFUSAL_FALLBACK_MODELS
 
 
 def refusal_fallback_of(value: Any) -> dict[str, Any] | None:

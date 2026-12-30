@@ -28,6 +28,7 @@ from appsec_review.storage import canonical_json
 
 
 ROOT = Path(__file__).resolve().parents[3]
+GITHUB_TOKEN = "ghp_" + "a1B2" * 9
 ATTEMPT = "data/jobs/job_inference_security_review/attempts/attempt-1"
 CELLS = "data/jobs/job_inference_security_review/cells"
 ENTITY = "asr:source_span:" + "a" * 64
@@ -163,7 +164,7 @@ def fixture(tmp_path, *, state="confirmed", red_status=CellStatus.SUCCEEDED, ver
     for cell in cells:
         writer.cell_terminal(cell)
     writer.judge_verdict(JudgeVerdict(f"judge-{digest('judge')}", claim_id, JudgeVerdictValue.BLUE_CORRECT,
-                                    (), "judge disagrees; token=ghp_SUPERSECRET", JUDGE, False))
+                                    (), f"judge disagrees; token={GITHUB_TOKEN}", JUDGE, False))
     writer.seal()
     initial = ledger_project(writer.events)
     request_check = document(root, f"{CELLS}/{VERIFIER}/independence-attempt-{verifier_attempt}.json", {

@@ -120,6 +120,18 @@ def test_normalized_usage_contract_and_known_partial_spend(tmp_path: Path) -> No
     assert receipt == _state(budget)["settlements"][first]
 
 
+def test_a_call_with_a_request_that_was_not_reported_keeps_its_reservation_beside_the_known_spend(
+        tmp_path: Path) -> None:
+    budget = JobBudget(tmp_path, _limits(max_input_tokens=200))
+    budget.settle_call(_reserve(budget), usage=Usage(30, 10, 5, unavailable_reason="incomplete_provider_usage"))
+    snapshot = budget.snapshot()
+    assert (snapshot.input_tokens, snapshot.output_tokens) == (30, 10)
+    assert (snapshot.actual_input_tokens, snapshot.liability_input_tokens, snapshot.liability_output_tokens) == (
+        None, 100, 50)
+    assert budget.reserve_call(owner_id="attempt-2", input_tokens=71, output_tokens=1) is None
+    assert budget.reserve_call(owner_id="attempt-2", input_tokens=70, output_tokens=1)
+
+
 @pytest.mark.parametrize("early_replay", [False, True])
 def test_replayed_tokens_are_reported_but_never_new_billing(tmp_path: Path, early_replay: bool) -> None:
     budget = JobBudget(tmp_path, _limits())

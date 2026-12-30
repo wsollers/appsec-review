@@ -437,3 +437,61 @@ def test_a_succeeded_independent_challenge_with_caveats_qualifies_instead_of_fai
     # A failed challenge is still insufficient evidence, caveat or not.
     failed = _replace(challenge(item, status="failed"), gaps=("x",))
     assert chain.decide(item, [failed])[0] is ChainStatus.INSUFFICIENT_EVIDENCE
+
+
+def _panel(item, **changed):
+    """Two verifiers beside a refuter on the composer's model; ``changed`` replaces options of one verifier."""
+    refuter = challenge(item)
+    return [refuter, *(challenge(item, "weakest_link_verifier", name=name, **changed.get(name, {}))
+                       for name in ("first", "second"))]
+
+
+def test_two_verifiers_confirm_a_chain_only_together(tmp_path):
+    item = proposal(accepted_core(tmp_path / "original"), extra=True)
+    against = proposal(accepted_core(tmp_path / "against", contradicted=(Dimension.PRIVILEGE,))).edges
+    assert chain.decide(item, _panel(item)) == (ChainStatus.CONFIRMED, ())
+    status, reasons = chain.decide(item, _panel(item, second={"edges": against}))
+    assert status is ChainStatus.INSUFFICIENT_EVIDENCE
+    assert "verifiers disagree" in reasons and any("privilege:contradicted" in reason for reason in reasons)
+    assert chain.decide(item, _panel(item, first={"edges": against}, second={"edges": against}))[0] is ChainStatus.REFUTED
+
+
+@pytest.mark.parametrize("changed", [{"status": "failed"}, {"independent": False}])
+def test_one_of_two_chain_verifiers_is_never_enough(tmp_path, changed):
+    item = proposal(accepted_core(tmp_path), extra=True)
+    status, reasons = chain.decide(item, _panel(item, second=changed))
+    assert status is ChainStatus.INSUFFICIENT_EVIDENCE and "only 1 of 2 verifiers answered" in reasons
+
+
+def test_chain_verifiers_need_two_models_and_one_that_did_not_work_on_the_chain(tmp_path):
+    item = proposal(accepted_core(tmp_path), extra=True)
+    refuter, first, second = _panel(item)
+
+    def on(entry, model):
+        worker = replace(entry.actor, model=model)
+        return replace(entry, actor=worker, challenge_id=chain.challenge_identity(item.chain_id, entry.kind, worker))
+
+    assert chain.decide(item, [refuter, on(first, "composer"), second])[0] is ChainStatus.CONFIRMED
+    for pair in ((on(first, "same"), on(second, "same")), (on(first, "composer"), on(second, refuter.actor.model))):
+        assert chain.decide(item, [refuter, *pair]) == (
+            ChainStatus.INSUFFICIENT_EVIDENCE, ("weakest_link_verifier:independence_not_established",))
+
+
+def test_ledger_reaches_the_same_decision_with_two_verifiers(tmp_path):
+    item = proposal(accepted_core(tmp_path / "index"), extra=True)
+    source = LedgerWriter(tmp_path / "claims.jsonl", "adjudication")
+    ledger_claims(source)
+    source.seal()
+    challenges = _panel(item)
+    writer = LedgerWriter(tmp_path / "chain.jsonl", "attack_chains")
+    writer.propose_chain(item, chain.Artifact("data/proposal.json", "a" * 64))
+    for entry in challenges:
+        writer.challenge_chain(entry)
+    status, reasons = chain.decide(item, challenges)
+    writer.decide_chain(chain.Decision(item.chain_id, status, reasons, tuple(sorted(e.challenge_id for e in challenges)),
+                                      chain.Artifact("data/chain.json", "b" * 64)))
+    writer.seal()
+    for event in verify_chain(writer.path):
+        SCHEMAS.validate("ledger-event", event)
+    view = project(merge_shards([source.path, writer.path]).events).attack_chains[item.chain_id]
+    assert view.decision.status is ChainStatus.CONFIRMED and len(view.challenges) == 3

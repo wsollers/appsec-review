@@ -14,11 +14,12 @@ import shutil
 import signal
 import subprocess
 import time
-from typing import Any, Mapping, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 from appsec_review.runtime import execution_safety as safety
 
 from .claude_cli import ModelOutputError, parse_model_payload
+from .conversation import Conversation, HistoryCut, SessionNotContinued, current_conversation
 from .cyber_filter import build_policy_detail, is_cyber_policy_rejection, raise_for_soft_cyber_refusal
 from .request import ModelRequest, ModelResult, ReviewModelRequest, plan_prompt, review_user_text
 from .untrusted_boundary import sanitize_transport_request
@@ -42,7 +43,9 @@ from ._copilot_worker import (
     shutdown_copilot_worker_pool,
     taint_current_worker,
 )
-from .usage import Usage, attach_peak_tokens, reported_cache_write, token_count, total_reported
+from .usage import (
+    INCOMPLETE_USAGE, Usage, attach_peak_tokens, peak_reported, token_count, total_counts, total_reported, usage_counts,
+)
 
 
 def _terminate_subprocess_group(proc: subprocess.Popen[Any]) -> None:
@@ -174,7 +177,8 @@ async def _session_scope(session, state: dict[str, bool]):
 
 
 @asynccontextmanager
-async def _delete_after_use(client, session_id: str, working: str, state: dict[str, bool]):
+async def _delete_after_use(client, session_id: str, working: str, state: dict[str, bool],
+                            on_closed: Callable[[], None]):
     # CopilotClient runs with base_directory=auth_home(), whereas each turn isolates
     # config_directory=working. On delete_session, Copilot CLI 1.0.25+ checks base_directory
     # and raises "Session file not found"; accept that exact error only after clean disconnect
@@ -182,6 +186,8 @@ async def _delete_after_use(client, session_id: str, working: str, state: dict[s
     # scratch state is unheld and removed.
     try:
         yield
+        if state["disconnected"]:
+            on_closed()
     finally:
         try:
             await client.delete_session(session_id)
@@ -535,23 +541,60 @@ def _is_unrequested_model_error(exc: ProviderError) -> bool:
     )
 
 
+def _whole_text_may_help(exc: BaseException, observation: ConnectionObservation) -> bool:
+    """Whether a continued session, not the request, may be why the provider answered nothing."""
+    if (observation.turn is None or observation.turn.continuation is None
+            or observation.model_answer is not None or observation.policy_refusal is not None):
+        return False
+    return (isinstance(exc, (SessionNotContinued, ExecutionLimit))
+            or (isinstance(exc, ProviderError) and not exc.retryable
+                and exc.code in {"session_error", "rpc_invalid_request"}))
+
+
 async def _send(request: ModelRequest | ReviewModelRequest, timeout_seconds: int,
-                observation: ConnectionObservation) -> ModelResult:
+                observation: ConnectionObservation, conversation: Conversation | None = None) -> ModelResult:
     started = time.monotonic()
     client, catalog = await _connection(observation)
     attempt = 0
     call_timeout: float = timeout_seconds
-    limit_output = True
+    limit_output = resume = True
     while True:
         try:
-            return await _send_once(client, catalog, request, call_timeout, observation, limit_output=limit_output)
-        except ProviderError as exc:
-            if exc.code == "output_limit_rejected" and limit_output:
+            return await _send_once(client, catalog, request, call_timeout, observation, limit_output=limit_output,
+                                    conversation=conversation, resume=resume)
+        except (ProviderError, ExecutionLimit, ModelOutputError) as exc:
+            continued = observation.turn is not None and observation.turn.continuation is not None
+            if observation.history_cut and (continued or isinstance(exc, HistoryCut)):
+                # Not an answer to this request, whatever it says.
+                observation.discard_answer()
+                if not continued:
+                    limit = observation.runtime_limit or request.max_input_tokens
+                    raise PromptLimitExceeded(tokens=max(observation.runtime_tokens or 0, limit + 1), cap=limit,
+                                              usage=total_counts(observation.spent)) from None
+                call_timeout = timeout_seconds - (time.monotonic() - started)
+                if call_timeout <= 1.0:
+                    raise ModelTimeout() from None
+                safety.check_running()
+                resume = False
+                if _current_worker_tainted():
+                    client, catalog = await _reset_connection(observation)
+                continue
+            if isinstance(exc, ProviderError) and exc.code == "output_limit_rejected" and limit_output:
                 # The runtime's own limit for this model is higher and fixed. It refused before sending anything.
                 safety.check_running()
                 limit_output = False
                 call_timeout = timeout_seconds - (time.monotonic() - started)
                 continue
+            if (resume and _whole_text_may_help(exc, observation)
+                    and timeout_seconds - (time.monotonic() - started) > 5.0):
+                safety.check_running()
+                resume = False
+                if isinstance(exc, SessionNotContinued) or _current_worker_tainted():
+                    client, catalog = await _reset_connection(observation)
+                call_timeout = timeout_seconds - (time.monotonic() - started)
+                continue
+            if not isinstance(exc, ProviderError):
+                raise
             if exc.code in {"session_error", "network", PROCESS_LIMIT}:
                 taint_current_worker(exc.code)
             if observation.policy_refusal is not None:
@@ -657,7 +700,8 @@ def _whole_answer(final: Any, usage: Sequence[Any],
 
 async def _send_once(client: Any, catalog: Mapping[str, Any],
                      request: ModelRequest | ReviewModelRequest, timeout_seconds: float,
-                     observation: ConnectionObservation, *, limit_output: bool = True) -> ModelResult:
+                     observation: ConnectionObservation, *, limit_output: bool = True,
+                     conversation: Conversation | None = None, resume: bool = True) -> ModelResult:
     async with _managed(_private_directory("appsec-copilot-turn-"), "turn directory") as working:
         from copilot.session import (
             ModelCapabilitiesOverride, ModelLimitsOverride, PermissionDecisionUserNotAvailable,
@@ -668,6 +712,10 @@ async def _send_once(client: Any, catalog: Mapping[str, Any],
         session_error_cls = getattr(session_events, "SessionErrorData", None)
         session_warning_cls = getattr(session_events, "SessionWarningData", None)
         raw_event_cls = getattr(session_events, "RawSessionEventData", None)
+        usage_info_cls, truncation_cls, compaction_start_cls, compaction_complete_cls = (
+            getattr(session_events, name, ()) for name in (
+                "SessionUsageInfoData", "SessionTruncationData", "SessionCompactionStartData",
+                "SessionCompactionCompleteData"))
 
         model = catalog.get(request.model)
         if model is None or not _available(model):
@@ -686,9 +734,17 @@ async def _send_once(client: Any, catalog: Mapping[str, Any],
         observation.model_answer = None
         observation.peak_input_tokens = None
         observation.peak_output_tokens = None
+        observation.start_send(conversation.next_turn(
+            wire_request, prompt, resume=resume,
+            max_input_tokens=min(expected_prompt_limit or request.max_input_tokens, request.max_input_tokens),
+        ) if conversation is not None and isinstance(wire_request, ReviewModelRequest) else None)
+        continuation = observation.turn.continuation if observation.turn is not None else None
+        answer_id: Any = None  # of an answer that the next turn can follow
         usage: list[AssistantUsageData] = []
+        observation.reports = usage
         messages: dict[str, list[Mapping[str, Any]]] = {}
         last_session_error: Any | None = None
+        summarized = False  # the runtime put a summary in the place of the history
 
         def classify_error(
             err_data: Any | None,
@@ -703,12 +759,13 @@ async def _send_once(client: Any, catalog: Mapping[str, Any],
             )
 
         def observe(event):
-            nonlocal last_session_error
+            nonlocal last_session_error, summarized
             if event.agent_id:
                 return
             data = event.data
             if isinstance(data, AssistantUsageData):
                 usage.append(data)
+                observation.history_cut |= summarized
                 observation.model_limits = _model_limits(request, data)
                 observation.model_answer = _model_answer(usage)
             elif raw_event_cls is not None and isinstance(data, raw_event_cls):
@@ -717,6 +774,28 @@ async def _send_once(client: Any, catalog: Mapping[str, Any],
                 if (raw_event.get("kind") == "message" and isinstance(message, Mapping)
                         and message.get("role") == "assistant" and isinstance(message.get("apiCallId"), str)):
                     messages.setdefault(message["apiCallId"], []).append(message)
+            elif isinstance(data, usage_info_cls):
+                observation.runtime_tokens = peak_reported(
+                    [observation.runtime_tokens, getattr(data, "current_tokens", None)])
+                observation.runtime_limit = _positive_int(getattr(data, "token_limit", None))
+            elif isinstance(data, truncation_cls):
+                removed = token_count(getattr(data, "messages_removed_during_truncation", None)) or 0
+                observation.messages_removed += removed
+                observation.history_cut |= bool(removed or getattr(data, "tokens_removed_during_truncation", None))
+                observation.runtime_tokens = peak_reported(
+                    [observation.runtime_tokens, getattr(data, "pre_truncation_tokens_in_messages", None)])
+            elif isinstance(data, compaction_start_cls):
+                # A model call of its own that has no usage event.
+                observation.compacting = observation.compaction_seen = observation.usage_incomplete = True
+            elif isinstance(data, compaction_complete_cls):
+                observation.compacting = observation.compaction_seen = observation.usage_incomplete = True
+                if getattr(data, "success", None) is not False:
+                    summarized = True
+                    observation.messages_removed += token_count(getattr(data, "messages_removed", None)) or 0
+                spent = getattr(data, "compaction_tokens_used", None)
+                if None not in (token_count(getattr(spent, name, None)) for name in ("input_tokens", "output_tokens")):
+                    row = usage_counts(spent)
+                    observation.spent.append({name: value or 0 for name, value in row.items()})
             elif session_error_cls is not None and isinstance(data, session_error_cls):
                 last_session_error = data
                 error = classify_error(data)
@@ -745,7 +824,7 @@ async def _send_once(client: Any, catalog: Mapping[str, Any],
         context_tier = _context_tier_for_request(model, request.max_input_tokens)
         if context_tier is not None:
             session_kwargs["context_tier"] = context_tier
-        session = await client.create_session(
+        options: dict[str, Any] = dict(
             model=request.model, reasoning_effort=request.reasoning,
             working_directory=working, config_directory=working,
             available_tools=[], tools=[], mcp_servers={}, custom_agents=[],
@@ -755,21 +834,46 @@ async def _send_once(client: Any, catalog: Mapping[str, Any],
             enable_on_demand_instruction_discovery=False, enable_file_hooks=False,
             enable_host_git_operations=False, enable_skills=False, enable_session_store=False,
             enable_session_telemetry=False, request_extensions=False,
-            infinite_sessions={"enabled": False},
+            # "enabled" alone does not stop the summary at 80%; both thresholds at the limit itself do.
+            infinite_sessions={"enabled": False, "background_compaction_threshold": 1.0,
+                               "buffer_exhaustion_threshold": 1.0},
             model_capabilities=ModelCapabilitiesOverride(limits=ModelLimitsOverride(
                 max_prompt_tokens=expected_prompt_limit or request.max_input_tokens,
                 max_output_tokens=output_limit)),
             on_event=observe,
             **session_kwargs,
         )
+        if continuation is None:
+            session = await client.create_session(**options)
+        else:
+            try:
+                continuation.restore(working)
+                session = await client.resume_session(continuation.session_id, **options)
+            except Exception as error:
+                if is_start_refusal(error):
+                    raise
+                raise SessionNotContinued() from error
         session_state = {"entered": False, "disconnected": False}
+
+        def keep_turn() -> None:
+            if observation.turn is not None:
+                # The runtime and the provider count differently, and the runtime's limit follows its own count.
+                size = None if observation.runtime_tokens is None or observation.compacting else total_reported(
+                    [peak_reported([observation.runtime_tokens, observation.peak_input_tokens]),
+                     observation.peak_output_tokens])
+                observation.turn = observation.turn.answered(
+                    working, session_id=session.session_id, message_id=answer_id, context_tokens=size,
+                    token_limit=observation.runtime_limit)
+
         async with (
-            _managed(_delete_after_use(client, session.session_id, working, session_state), "session deletion"),
+            _managed(_delete_after_use(client, session.session_id, working, session_state, keep_turn),
+                     "session deletion"),
             _managed(_session_scope(session, session_state), "session"),
         ):
             # The outer deadline covers authentication, catalog lookup, creation, and inference.
             try:
-                response = await _send_and_wait(session, prompt, timeout_seconds=timeout_seconds)
+                response = await _send_and_wait(session, prompt if continuation is None else continuation.text,
+                                                timeout_seconds=timeout_seconds)
             except (asyncio.CancelledError, TimeoutError) as original:
                 try:
                     # _run owns the single cleanup deadline; wait_for could itself wait forever
@@ -819,6 +923,9 @@ async def _send_once(client: Any, catalog: Mapping[str, Any],
                         taint_current_worker(classified.code)
                     raise classified from None
                 raise
+            if observation.history_cut or (summarized and not usage):
+                observation.history_cut = True
+                raise HistoryCut()
             if observation.policy_refusal is not None:
                 raise observation.policy_refusal
             if (
@@ -841,21 +948,16 @@ async def _send_once(client: Any, catalog: Mapping[str, Any],
             if final_model is not None and final_model != "":
                 reported.append(final_model)
 
-            def counts(item):
-                return {"input_tokens": getattr(item, "input_tokens", None),
-                        "output_tokens": getattr(item, "output_tokens", None),
-                        "cache_tokens": getattr(item, "cache_read_tokens", None),
-                        "cache_write_tokens": reported_cache_write(item)}
-
-            reports = [counts(item) for item in usage]
-            totals = {name: total_reported([token_count(row[name]) for row in reports])
-                      for name in ("input_tokens", "output_tokens", "cache_tokens", "cache_write_tokens")}
+            reports = [usage_counts(item) for item in usage]
+            own = total_counts(reports)
+            totals = total_counts([*observation.spent, *reports])
+            observation.usage_incomplete |= bool(observation.spent) and not usage
             invalid_usage = any(value is not None and token_count(value) is None
                                 for row in reports for value in row.values())
             peak_input_tokens, peak_output_tokens = observation.record_subcall_peaks(
                 reports,
-                fallback_input_tokens=totals["input_tokens"],
-                fallback_output_tokens=totals["output_tokens"],
+                fallback_input_tokens=own["input_tokens"],
+                fallback_output_tokens=own["output_tokens"],
                 invalid=invalid_usage,
             )
             if any(value is not None and not isinstance(value, str) for value in reported):
@@ -875,7 +977,7 @@ async def _send_once(client: Any, catalog: Mapping[str, Any],
                 raise ModelOutputError("Copilot requested tools in a tool-free inference session")
             raw, complete, parts = _whole_answer(data, usage, messages)
             observation.model_answer = _model_answer(usage, parts)
-            usage_payload = totals if usage else None
+            usage_payload = totals if usage or observation.spent else None
             if isinstance(raw, str) and "{" not in raw:
                 raise_for_soft_cyber_refusal(
                     raw,
@@ -918,18 +1020,23 @@ async def _send_once(client: Any, catalog: Mapping[str, Any],
                     raw_response=raw,
                     served_model=request.model,
                     served_provider="copilot-sdk",
-                    usage_unavailable_reason="invalid_provider_usage" if invalid_usage else None,
+                    usage_unavailable_reason=("invalid_provider_usage" if invalid_usage else
+                                              INCOMPLETE_USAGE if observation.usage_incomplete else None),
                     peak_input_tokens=peak_input_tokens,
                 ),
                 peak_input_tokens=peak_input_tokens,
                 peak_output_tokens=peak_output_tokens,
             )
-            return Usage.from_result(result).normalize(result)
+            result = Usage.from_result(result).normalize(result)
+            if parts == 1:
+                answer_id = getattr(data, "message_id", None)
+            return result
 
 def send(request: ModelRequest | ReviewModelRequest, *, timeout_seconds: int) -> ModelResult:
     observation = ConnectionObservation()
+    conversation = current_conversation()
     try:
-        result = _run(_send(request, timeout_seconds, observation), timeout_seconds)
+        result = _run(_send(request, timeout_seconds, observation, conversation), timeout_seconds)
         if observation.policy_refusal is not None:
             raise observation.policy_refusal
     except BaseException as error:
@@ -949,9 +1056,16 @@ def send(request: ModelRequest | ReviewModelRequest, *, timeout_seconds: int) ->
         failure.client_cold_start_ms = observation.client_cold_start_ms
         failure.model_limits = observation.model_limits
         failure.model_answer = observation.model_answer
+        failure.transport = observation.transport
+        observation.account_failure(failure)
         if failure is not error:
             raise failure from None
         raise
+    if conversation is not None and observation.turn is not None:
+        if observation.compacting:
+            conversation.clear()
+        else:
+            conversation.record(observation.turn)
     base = ModelResult(**{name: getattr(result, name) for name in ModelResult.__slots__})
     updated = replace(
         base,
@@ -959,6 +1073,7 @@ def send(request: ModelRequest | ReviewModelRequest, *, timeout_seconds: int) ->
         client_cold_start_ms=observation.client_cold_start_ms,
         model_limits=observation.model_limits,
         model_answer=observation.model_answer,
+        transport=observation.transport,
     )
     return attach_peak_tokens(
         updated,

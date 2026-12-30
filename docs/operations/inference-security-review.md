@@ -265,8 +265,8 @@ The checked-in `dev` configuration binds `independent_verifier` to `verifier` (`
 against `default` (`claude-haiku-5-5`), `prod` and `fast-triage` bind `independent_verifier` to
 `claude-opus-5-5` against `claude-fable-5-2` discovery and `claude-sonnet-5-5` `blue_team_refuter`,
 `copilot-fast-triage` binds `independent_verifier` to `gpt-6.3-astra` against `gemini-4-carbon`,
-and `copilot-prod-neon` / `copilot-prod-hybrid` bind `independent_verifier` to 3rd-family
-`claude-sonnet-5.5` against `gemini-4-neon` and `gpt-6.3-astra` discovery, so all of those profiles
+`copilot-prod-neon` and `copilot-prod-neon-no-build` use [two verifiers](#two-independent-verifiers),
+and `copilot-prod-hybrid` binds `independent_verifier` to 3rd-family `claude-sonnet-5.5` against `gemini-4-neon` and `gpt-6.3-astra` discovery, so all of those profiles
 satisfy distinct-model `ship_blocking`. In uniform profiles (`copilot-carbon-prod`,
 `copilot-prod-astra-6.2`, `copilot-prod-opus-5.5`, `copilot-dev-*`) where Red and `independent_verifier`
 share one model, every otherwise ship-blocking finding is published as
@@ -280,6 +280,55 @@ cross-lane team slot reclamation and pre-fanout claim deduplication while
 `club_verification.verify_propositions` overlaps `lead_review.teams` + `hunt_review.teams`), and
 dual-gated conflict tie-breaking on `roles.adjudication_judge`
 (`when = "conflict"` and `r3_tiebreak_enabled = true` under `r3-verifier-judge-tiebreak/1`).
+
+### Two independent verifiers
+
+`[...settings.verification].independent_verifiers` lists the model profiles that check every claim. Not set
+(the default) means one verifier, the profile of `roles.independent_verifier`. `copilot-prod-neon` and
+`copilot-prod-neon-no-build` list two:
+
+```toml
+[jobs.job_inference_security_review.settings.verification]
+independent_verifiers = ["verifier", "verifier_second"]  # claude-opus-5.6 and gemini-4-neon, both high
+```
+
+The list must contain the profile of `roles.independent_verifier`. Two profiles with the same model, or with models of the
+same family, are refused when the configuration loads. Each listed model checks the claims of both lanes, the club's
+claims and the weakest link of an attack chain in its own cell, a new conversation with the same evidence and tools. A
+verifier is not told about the finder's reasoning or another verifier, and no prompt names a model. Code decides
+(`review/verifier_pair.py`, `independent-verifiers/1`), not a model:
+
+| Answers | Result | Recorded as |
+| --- | --- | --- |
+| All confirm the same fault, each with its own resolving citations | `confirmed` | a verified issue |
+| All reject | `refuted` | refuted |
+| They differ, or one cannot tell | `insufficient_evidence` | "verifiers disagree" |
+| All confirm, but another place or mechanism | `insufficient_evidence` | "verifiers confirm different faults" |
+| None can tell | `insufficient_evidence` | "no verifier could decide" |
+| One gave no valid answer | `insufficient_evidence` | "only one of two verifiers answered" |
+| None gave a valid answer | `insufficient_evidence` | "no verifier answered", whatever the finder and refuter say |
+| All confirm, but every one of them is also a finder of the claim | `insufficient_evidence` | "every confirming verifier also found the claim" |
+
+The same fault means that the citations for the place (`affected_construct`) and for the mechanism (source to sink, guard,
+configuration) meet, at least one of them at the same or neighbouring lines. One verifier's place may be the other's
+mechanism. The same function counts as the same place; the mechanism must then be the very lines both cite, so two
+different faults in one function are no agreement. `same_fault` records how they met. A judge cannot change the
+result. If a verifier's model refuses a request, a model of `refusal_fallback_models` may answer for it only when its
+model and its model family differ from the other verifiers' and from the models that may stand in for them; the record
+names the model that answered (`answered_by`, `stand_in`).
+
+A claim that a dependency's version rules out afterwards is recorded as `confirmed_then_ruled_out`. Every claim's
+adjudication holds `verifier_panel` with the finders' models, each verifier's model, result, reason and citations. The
+handoff lists the claims that were not confirmed by all in `verifier-results.json`; the reports show them under "Not
+confirmed by all verifiers", with their own count, never among the issues. Results of a run with one verifier have no such
+record and are labelled "one verifier checked this claim".
+
+Each verifier is one call per claim for limits and budgets; the review pool grows with their number. When the list changes
+in a run that has answers, the finders' and refuters' requests stay the same and their recorded answers are used
+again; the verifiers and what follows them run again. An answer belongs to its provider, model and reasoning, so an
+answer of the earlier verifier never counts for another one. A run that was frozen with one verifier adopts the list, the
+new models and OWASP's `failure_verifier` with a [restart](recovery-repair.md#operational-configuration-revisions).
+Only `job_inference_security_review` and `job_owasp_control_assessment`, and the jobs after them, become out of date.
 Lead triage (`triage.lead_severity`) runs in parallel, combining `binary-hardening-rules/1`
 and structural YAML/HCL/Dockerfile/JSON manifest excerpts, then gives every lead in scope a
 [first check](lead-severity-triage.md#first-check-of-every-lead), feeding deduplicated consolidated Lead
@@ -398,10 +447,11 @@ both package-assembly tasks:
 1. **The briefs.** The application builds bounded, deterministic attack-surface briefs from accepted data only, as
    many as it takes to list everything, highest risk first: components and stack facts, first-party files with
    review-prioritization points, hotspot points, lead density (admitted, excluded and other leads), collation facets
-   and threat tags, the function inventory from the accepted graph symbols (names and lines, with sink and entry-point
+   and threat tags, the lines the threat model names as an authentication or key step (`model_checks`, with the
+   interactions they belong to and what they prove), the function inventory from the accepted graph symbols (names and lines, with sink and entry-point
    counts), the entry points with their source class, and the hunt units the rank produced (`candidate_units`, with
    `hunted_by_rank`). Everything is listed under short ids (`F` files, `N` functions, `E` entry points, `U` units); no
-   target text beyond paths, names and lines reaches the planner. `hunting.brief_bounds` (`max_functions`,
+   target text beyond paths, names and lines reaches the planner; the text of `model_checks` is the threat model's own. `hunting.brief_bounds` (`max_functions`,
    `max_files`, `max_leads`) is the size of one brief; what does not fit goes into the next one. They are written as
    `hunt-brief.json`, `hunt-brief-002.json` and so on beside the plan.
 2. **The planner.** The `hunt_planner` role (persona `generalist`, model profile `hunting.planner_profile`,
@@ -520,7 +570,7 @@ target class and facet-derived hunt obligations; `route_stack` reads `mechanism:
 managed-language scope with an HTTP or RPC listener selects its service stack without a
 `component:*` tag; personas may cover facets; `hunt_panel` tries `entry_down` first on a
 `trust:user-tainted` unit; and `ranking.facet_exposure`/`ranking.facet_trust` weight exposed,
-tainted units (`review-unit-rank/5`). All of these are implemented; the hunt view shows the facets,
+tainted units (`review-unit-rank/6`). All of these are implemented; the hunt view shows the facets,
 target classes and derived obligations under `facets` as closed ids.
 
 Teams run package-local follow-up rounds up to `rounds.max_rounds`. Each round applies the existing
@@ -719,7 +769,7 @@ The following assignments apply to the initial and subsequent rounds, including 
 | Hunt `variant`, `sink_up`, `entry_down`, `persona_sweep` / `hypothesis_hunter` | `default`, high | Ranked hunt-panel persona and accepted package stack | `generative-investigation` |
 | Hunt `control_gap` / `hypothesis_hunter` | `default`, high | Ranked hunt-panel persona and accepted package stack | `generative-investigation`, `effective-control-verification` |
 | `blue_control`, `blue_reachability` / `blue_team_refuter` | `default`, high (`blue` in `prod` and in the fast-triage, hybrid, neon and Opus 5.6 profiles) | Proposing claim's persona and package stack | `effective-control-verification` |
-| `blind_verifier` / `independent_verifier` | The profile named by `roles.independent_verifier.model_profile`: `verifier` in development and `prod`, `strong` in `copilot-prod` and `copilot-carbon-prod`; high | Proposing claim's persona and package stack | `predicate-verification` |
+| `blind_verifier` / `independent_verifier` | Every profile of `verification.independent_verifiers`, else the one named by `roles.independent_verifier.model_profile`: `verifier` in development and `prod`, `strong` in `copilot-prod` and `copilot-carbon-prod`; high | Proposing claim's persona and package stack | `predicate-verification` |
 | `adjudicate_claim` / `adjudication_judge` | `default` (development), `strong` (all production profiles), high | `generalist` and package stack, with blinded A/B sides | `conflict-resolution` |
 | Upstream `triage.lead_severity` / `lead_triager` | `triage`, medium (high for Carbon) | Lean governing-rule/role/task bundle; no routed persona or stack | None |
 | Upstream `triage.lead_severity` / `lead_triager`, first check | `first_check`, medium; a cheap model in every profile: Haiku, in `copilot-dev` `gemini-4-hydrogen` with Haiku as its outage model | Lean governing-rule/role/task bundle; no routed persona or stack | None |
@@ -775,8 +825,8 @@ Worker capacity and logical tasks are different:
 | --- | --- |
 | `teams.red_per_team` | Discovery executor width and maximum discovery cells; lane A takes this prefix of the three fixed lenses, lane B takes the routed panel. Values above three do not invent additional lead lenses. |
 | `teams.blue_per_team` | Zero disables blue cells. Any positive value commissions **both** `blue_control` and `blue_reachability` for each admitted claim; the value contributes slots to the shared review executor. |
-| `teams.verifier_per_team` | Contributes slots to that same executor; there is still exactly one blind-verifier task per admitted claim, not this many independent verifiers. |
-| `roles.independent_verifier.workers` | No separate executor or task multiplicity in this handler; the effective review width is `blue_per_team + verifier_per_team`. |
+| `teams.verifier_per_team` | Contributes slots to that same executor; it does not set the number of verifiers: each admitted claim gets one blind-verifier task for each entry of `independent_verifiers`, one when that is not set. |
+| `roles.independent_verifier.workers` | No separate executor or task multiplicity in this handler; the effective review width is `blue_per_team + verifier_per_team`, larger with more `independent_verifiers`. |
 | `roles.adjudication_judge.judges_per_claim` / `.workers` | Selected judge tasks per claim / per-team judge executor width, capped by available judge tasks. |
 
 The checked-in dev and production team recipes inherit `red_per_team = 1`,
@@ -1078,11 +1128,12 @@ signal (a missing producer or feed) still contributes nothing, whatever its weig
 
 The weights are semantic, not capacity: they are recorded in the package manifest's `settings`
 and change the settings fingerprint. Changing them reorders units and moves the hunt cutoff,
-which reassembles hunt packages. `review-unit-rank/5` weighs high leads and breaks ties by the
+which reassembles hunt packages. `review-unit-rank/6` adds `model_check`: 250 points for a unit
+with a line the threat model names as an authentication or key step. `/5` weighs high leads and breaks ties by the
 unit's own weight; `/4` replaced raw tag counting: language, gap,
 reported and derived tags do not add operation points; multiple labels/producers at one physical
 site count once. Missing or partial evidence remains unknown rather than proving absence.
-Fresh packages use `assemble-review-packages/17` and the model-facing `package-view/7`.
+Fresh packages use `assemble-review-packages/20` and the model-facing `package-view/10`.
 Preceding publications remain readable without being reused as the new semantic output.
 Generated-map bytes remain bound through final certification. Role counts, verifier independence,
 judge policy and execution authority are unchanged; see the

@@ -109,8 +109,9 @@ def infer(request: ModelRequest | ReviewModelRequest, *, timeout_seconds: int) -
             if planning and isinstance(exc, ExecutionLimit):
                 # Planning can shrink its request, so the limit and its token counts must reach it.
                 repairable = True
-                failure = (PromptLimitExceeded(tokens=exc.tokens, cap=exc.cap)
+                failure = (PromptLimitExceeded(tokens=exc.tokens, cap=exc.cap, usage=exc.usage)
                            if isinstance(exc, PromptLimitExceeded) else ExecutionLimit(exc.code))
+                failure.usage_unavailable_reason = getattr(exc, "usage_unavailable_reason", None)
             else:
                 evidence = ExecutionContractError("inference application contract failed")
                 safety.retain_failure("inference", evidence, provider=request.provider, model=request.model,
