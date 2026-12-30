@@ -156,14 +156,31 @@ def looked_up(*args, **answer):
     return [(request["source_identity"], request["locator"]["lines"]) for request in found]
 
 
-OWN, THIRD, FIRST = ("app/b.cpp", [7, 9]), ("app/b.cpp", [4, 6]), ("app/a.cpp", [1, 3])
+OWN, THIRD = ("app/b.cpp", [7, 9]), ("app/b.cpp", [4, 6])
 
 
 def test_a_function_of_another_class_does_not_take_the_place_of_the_missing_one():
     assert looked_up("The body of Third::Validate is missing.") == [THIRD]
     assert looked_up("Something is missing.", assumptions=["Third::Validate in b.cpp checks the owner."]) == [THIRD]
     assert looked_up("The body of `Validate` is missing.")[0] == OWN  # the class of the asked function
-    assert looked_up("The body of Gone::Validate is missing.")[0] == FIRST  # nothing better
+    assert looked_up("The body of Gone::Validate is missing.")[0] == THIRD  # nothing better
+
+
+def test_every_readable_file_is_searched_and_the_own_one_comes_first():
+    listed = [f"app/other{number}.cpp" for number in range(60)]
+    proposal, packages, source = undecided("The body of `Validate` and of Gone::check() is missing.")
+    opened = []
+
+    def read(identity):
+        opened.append(identity)
+        return source("app/a.cpp" if identity in listed else identity)
+
+    given = missing_source.missing_source(proposal, packages, (), (), [*listed, "app/b.cpp"], open_source=read, most=2,
+                                          max_lines=100)
+    assert (given[0]["source_identity"], given[0]["locator"]["lines"]) == OWN and len(set(opened)) == 61
+    told = missing_source.with_not_found(proposal, packages, [*listed, "app/b.cpp"], (), None, open_source=read,
+                                         max_items=9, max_chars=900)
+    assert told["results"][0]["obligations"][0]["limitations"] == [missing_source.NOT_FOUND + "Gone::check"]
 
 
 def test_the_function_that_an_established_call_leads_to_comes_first():

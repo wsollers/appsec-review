@@ -36,7 +36,7 @@ from .subject_selection import C_CPP
 
 MAX_LOOKUPS = 8
 MAX_FOLLOW_UPS = 2  # turns that one answer gets to read what it calls missing
-MAX_FILES = 24
+MAX_FILES = 256  # searched: every file that a part may read, so that none is called missing unsearched
 MAX_DEFINITIONS, MAX_DEFINITION_BYTES = 6, 6_000  # given from included files in one turn
 MAX_UNSENT = 12  # and those only named, because there is no room for more
 _SMALL, _STATEMENT_LINES = 20, 12
@@ -106,8 +106,8 @@ def missing_source(proposal: Mapping[str, Any], packages: Sequence[Mapping[str, 
     if limit < 1 or not (names or asked or _FILE.search(said)):
         return []
     focus = ReadFocus.of(packages, [*transcript, {"evidence": list(sent)}])
-    allowed = list(identities)
-    # How much each lookup is needed: what an answer calls missing first, then the best match.
+    allowed = _own_files_first(packages, identities)
+    # How much each lookup is needed: what an answer calls missing first, then the best match, nearest file first.
     found: list[tuple[bool, int, str, tuple[str, str], dict[str, Any], tuple[int, int] | None]] = []
     for entry in _reached(packages, names, classes):
         if entry["identity"] in allowed:
@@ -151,7 +151,7 @@ def missing_definitions(proposal: Mapping[str, Any], packages: Sequence[Mapping[
     component that established calls lead to is given too: it cannot be read as evidence of this one.
     """
     definitions = definitions or {}
-    readable = [*dict.fromkeys(listed)][:MAX_FILES]
+    readable = _own_files_first(packages, listed)[:MAX_FILES]
     listed, found, unsent, size = set(listed), [], [], 0
     answers = {(row["row_id"], item["obligation_id"]): item for row, item in _undecided(proposal)}
     before = [entry for turn in transcript for entry in turn.get("definitions", ())]
@@ -217,7 +217,8 @@ def with_not_found(proposal: Mapping[str, Any], packages: Sequence[Mapping[str, 
                    transcript: Sequence[Mapping[str, Any]], definitions: Mapping[str, Any] | None, *,
                    open_source: Callable[[str], SourceText], max_items: int, max_chars: int) -> dict[str, Any]:
     """The proposal, its undecided answers saying which functions they call missing are in none of the readable source."""
-    definitions, allowed = definitions or {}, list(identities)[:MAX_FILES]
+    definitions, allowed = definitions or {}, _own_files_first(packages, identities)[:MAX_FILES]
+    in_files: dict[tuple[str, tuple[str, ...]], bool] = {}
     owners = {(package["row_id"], item["obligation_id"]): (package, item)
               for package in packages for item in package["proof_obligations"]}
     given = [str((record.get("source_subject") or {}).get("name") or "") for turn in transcript
@@ -239,8 +240,11 @@ def with_not_found(proposal: Mapping[str, Any], packages: Sequence[Mapping[str, 
                 or short in definitions.get("defined", {})
                 or any(short in definitions.get("used", {}).get(identity, {}) for identity in item.get("evidence_ids", ()))):
             return True
-        if any(rank != _NAMESAKE for identity in allowed if (source := source_of(identity)) is not None
-               and any(short in line for line in source.lines) for rank, *_ in _ranked(source, {short}, set(), classes, set())):
+        key = short, tuple(sorted(classes.get(short, ())))
+        if key not in in_files:
+            in_files[key] = any(rank != _NAMESAKE for identity in allowed if (source := source_of(identity)) is not None
+                                for rank, *_ in _ranked(source, {short}, set(), classes, set()))
+        if in_files[key]:
             return True
         paths = {str((record["reference"].get("locator") or {}).get("path")) for record in package["evidence_references"]
                  if record.get("evidence_id") in item.get("evidence_ids", ())}
@@ -263,6 +267,15 @@ def with_not_found(proposal: Mapping[str, Any], packages: Sequence[Mapping[str, 
             obligations.append(item)
         results.append({**row, "obligations": obligations})
     return {**proposal, "results": results}
+
+
+def _own_files_first(packages: Sequence[Mapping[str, Any]], identities: Iterable[str]) -> list[str]:
+    """The files that a request may read, those of the asked functions before the others."""
+    listed = dict.fromkeys(identities)
+    own = {str(record["reference"].get("source_identity")): None for package in packages
+           for item in package["proof_obligations"] for record in package["evidence_references"]
+           if record.get("evidence_id") in item.get("evidence_ids", ())}
+    return [*(identity for identity in own if identity in listed), *(identity for identity in listed if identity not in own)]
 
 
 def _undecided(proposal: Mapping[str, Any]) -> list[tuple[Mapping[str, Any], Mapping[str, Any]]]:
@@ -423,10 +436,12 @@ def _spans(source: SourceText, names: set[str], asked: set[str]) -> list[tuple[i
 def _ranked(source: SourceText, names: set[str], asked: set[str], classes: Mapping[str, set[str]],
             own: set[str]) -> list[tuple[int, str, tuple[int, int]]]:
     """These definitions and callers, each with how well it fits and the name it is for."""
+    text = "\n".join(source.lines)
+    if not re.search(rf"(?<!\w)(?:{'|'.join(map(re.escape, sorted(names | asked)))})(?!\w)", text):
+        return []
     defined = [item for item in source.subjects if item.kind != "module"]
     found = [(_fit(item.name, classes, own), simple_name(item.name), (item.first, item.last)) for item in defined
              if simple_name(item.name) in names]
-    text = "\n".join(source.lines)
     lines = (blank(text) if source.language == C_CPP else text).split("\n")
     if names and source.language == C_CPP:
         inside = [(item.first, item.last) for item in defined if item.kind == "function"]
