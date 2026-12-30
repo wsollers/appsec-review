@@ -26,6 +26,7 @@ from appsec_review.review.verifier_models import UNCHECKED, VerifierSlot, normal
 
 DECISION_RULE_VERSION = "independent-verifiers/3"
 MAX_RATIONALE_CHARS = 1000
+MAX_REASON_CHARS = 1000                      # of a verifier's reason in the summary that packages and reports hold
 MAX_MISSING, MAX_MISSING_CHARS = 3, 200      # what an answer keeps of the things the verifier named as missing
 
 # The predicates that say how the fault happens; ``affected_construct`` says where. Attacker control names the
@@ -609,7 +610,7 @@ def verifier_summary(adjudication: Mapping[str, Any]) -> list[dict[str, Any]]:
     return [] if panel is None else [
         {"verifier": item["verifier"], "provider": (item["answered_by"] or {}).get("provider"),
          "model": (item["answered_by"] or {}).get("model"), "stand_in": item["stand_in"], "result": item["result"],
-         **({"reason": item["reason"]} if item.get("looks") and item["reason"] else {})}
+         **({"reason": item["reason"][:MAX_REASON_CHARS]} if item.get("looks") and item["reason"] else {})}
         for item in panel["verifiers"]]
 
 

@@ -25,7 +25,7 @@ from appsec_review.review.verifier_models import (
     VerifierSlot, allowed_stand_ins, model_family, same_model, stand_in_allowed, stand_ins_for,
 )
 from appsec_review.review.verifier_pair import (
-    PanelOutcome, VerifierAnswer, VerifierPanel, answer_from_row, every_verifier_answered, panel_counts,
+    MAX_REASON_CHARS, PanelOutcome, VerifierAnswer, VerifierPanel, answer_from_row, every_verifier_answered, panel_counts,
     cell_answer, record_answer, verifier_summary,
 )
 
@@ -479,6 +479,10 @@ def test_the_tracker_says_that_an_earlier_confirmation_stands():
     assert "why b0 (its answer at look 1 stands; look 2 gave none (timed out))" in words
     said = verifier_summary({"verifier_panel": decision.verifier_panel})
     assert [item.get("reason") for item in said] == [None, "its answer at look 1 stands; look 2 gave none (timed out)"]
+    failed = replace(second[0], reason="x" * 5000)
+    decision = _decide([*_supports("a"), *first[1]], [*answers[:2], failed])
+    [_first, long] = verifier_summary({"verifier_panel": decision.verifier_panel})
+    assert long["reason"].startswith("its answer at look 1 stands; ") and len(long["reason"]) == MAX_REASON_CHARS
 
 
 def test_one_verifier_keeps_its_policy_and_record():
