@@ -1934,6 +1934,7 @@ def build_job(*, providers: Providers = registry_providers,
         input_validators=(_validate,),
         schema_identity=SCHEMA,
         units=tuple(units),
+        stop_on_fault=True,
     )
 
 

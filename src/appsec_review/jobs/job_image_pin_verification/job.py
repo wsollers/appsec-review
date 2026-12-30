@@ -208,4 +208,5 @@ def build_job(*, runner: Runner | None = None) -> Job:
         schedule_after=("job_model_connectivity",),
         dispatch=DispatchClass.REVIEW_GRAPH, target_access=TargetAccess.NONE,
         always_execute=True, propagate_handoff=False, strict_gaps=True,
+        stop_on_fault=True,
     )

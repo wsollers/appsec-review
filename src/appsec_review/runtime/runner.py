@@ -1871,6 +1871,11 @@ class JobRunner:
 
             summarized = UnitExecutor.summarize(job.units, receipts, outputs)
             if degraded_units:
+                if job.stop_on_fault:
+                    # Its steps raise instead of leaving a placeholder, so this one is not theirs. Never seal it.
+                    raise oom_guard_mod.JobStoppedByFaultError(
+                        f"{job.job_id} has placeholder results of failed steps ({', '.join(degraded_units)}), "
+                        "and the review cannot continue without this job")
                 return self._seal_degraded_attempt(
                     job,
                     context,

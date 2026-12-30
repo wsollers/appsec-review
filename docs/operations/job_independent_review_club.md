@@ -850,6 +850,10 @@ in `O(1)` memory:
   (`VettingNotConfiguredError`), an outage of the scorer (`LeadCheckOutageError`) and too many unusable ratings
   (`UnusableAnswersError`) end the attempt with the name of what is wrong.
 
+A step that faults is retried once. A second fault of the same step fails the job and stops the review
+(`Job.stop_on_fault`): nothing is sealed as `current`, and no later job starts. Fix the cause and restart the
+same run ([recovery runbook](recovery-repair.md#a-step-that-fails-twice)).
+
 ## Acceptance
 
 1. **A. Inputs:** Verify consumed `current` attempt bindings come exclusively from declared

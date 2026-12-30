@@ -1042,8 +1042,10 @@ Every ordinary failure becomes a typed, recorded gap, and the job publishes with
 - a team failure;
 - a tool error;
 - a missing upstream shard;
-- a failed strategy;
-- an entire lane failing.
+- a failed strategy.
+
+A fault of a whole step, for example of an entire lane, is not one of them. The step is retried once, and a second
+fault fails the job and stops the review (`Job.stop_on_fault`), so an empty review is never published as finished.
 
 A model *requesting* a forbidden tool, path, or capability is expected adversarial input. It
 produces a security event and feedback to the model (review protocol v2: the denial code, a reason and the corrected
@@ -2102,7 +2104,7 @@ or timeout setting is embedded in a prompt.
 - With a number, the review-team semaphore admits at most `review_teams` concurrent teams across processes. The
   scheduler is fair-share and work-conserving. Changing `review_teams` changes no cell
   fingerprint.
-- A whole-lane failure publishes `DEGRADED` with gaps. `review_incomplete` is set above
+- A lane that fails as a whole is retried once and then stops the review. `review_incomplete` is set above
   `incomplete_gap_ratio`. A model requesting a forbidden capability yields a cell gap, while the
   application granting one blocks publication.
 - Package and MCP capability builders reject arbitrary path, shell, SQL, regex, network, and
@@ -2620,8 +2622,7 @@ resolve to the same model.
 - The Dagster acceptance run shows every R1 unit, with both lanes running in parallel. It passes
   with `review_teams = 1` and with `review_teams = 5`, and both runs produce identical canonical
   outputs.
-- Forcing an entire lane to fail publishes a `DEGRADED` handoff with gaps and
-  `review_incomplete = true`.
+- Forcing an entire lane to fail twice fails the job, and no handoff is published.
 - The handoff contains, in exact accounting:
   - one claim in each of `confirmed`, `supported`, `contradicted`, and `insufficient_evidence`;
   - one duplicate proposal (lane B finding a lane A claim);

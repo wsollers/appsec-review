@@ -1943,4 +1943,5 @@ def build_job(*, executor_factory: ExecutorFactory | None = None, fail_tool: str
         validation_identity=None,
         runtime_identity=None,
         units=tuple(units),
+        stop_on_fault=True,
     )

@@ -4456,4 +4456,5 @@ def build_job(*, executor_factory=None) -> Job:
         consumes=CONSUMES,
         target_access=TargetAccess.CHECKOUT,
         schedule_after=("job_language_build", "job_evidence_collection"),
+        stop_on_fault=True,
     )

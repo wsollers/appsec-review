@@ -2491,4 +2491,5 @@ def build_job(*, executor_factory=None) -> Job:
     return Job("job_language_build", "language_build", UnitExecutor(units).execute,
                input_validators=(_validate_config,), schema_identity=SCHEMA,
                implementation_identity=implementation, validation_identity=implementation, units=units,
-               produces=PRODUCES, consumes=CONSUMES)
+               produces=PRODUCES, consumes=CONSUMES,
+               stop_on_fault=True)
