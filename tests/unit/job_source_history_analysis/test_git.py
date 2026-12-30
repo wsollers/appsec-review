@@ -21,7 +21,7 @@ def test_log_parser_preserves_paths_binary_renames_and_authors():
     assert parsed[0]["files"] == [
         {"path": "a\tb\nc", "renamed_from": None, "added": 2, "deleted": 3, "binary": False},
         {"path": "bin", "renamed_from": None, "added": 0, "deleted": 0, "binary": True},
-        {"path": "new\udcff", "renamed_from": "old", "added": 1, "deleted": 0, "binary": False}]
+        {"path": "//bytes/new\\xff", "renamed_from": "old", "added": 1, "deleted": 0, "binary": False}]
     assert parsed[1]["files"] == [] and parsed[1]["parents"] == []
 
 

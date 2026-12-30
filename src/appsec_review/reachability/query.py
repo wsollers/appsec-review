@@ -11,8 +11,8 @@ from pathlib import Path
 from typing import Any
 
 from .store import CORE_VERSION, Meter, Program, Progress, publish, short_name
-from .sweep import (CERTAIN, CLOSED, DATA, GAP, HANDED_BACK, HOLDS, JUDGED, NOTHING, OUTSIDE, POINTED, POSSIBLE, PROGRAM,
-                    UNCOVERED, Graph, Judgments, Pass, Sweep, sweep)
+from .sweep import (CERTAIN, CLOSED, DATA, GAP, HANDED_BACK, HOLDS, JUDGED, NOTHING, OPEN_ANYWHERE, OUTSIDE, POINTED, POSSIBLE,
+                    PROGRAM, UNCOVERED, Graph, Judgments, Pass, Sweep, sweep)
 
 ANSWER, PAIR = "appsec-review/reachability-answer/1", "appsec-review/reachability-pair/1"
 RESULTS = ("reachable", "unknown", "not_reachable")
@@ -41,7 +41,7 @@ NOT_IN_ANY_BUILD = "No analysed build has the code of this place, so nothing was
 NOT_IN_A_FUNCTION = ("The file is in an analysed build, but the line isn't in a function there, so nothing was checked. "
                      "This doesn't say that it is safe.")
 # The export is really incomplete: what may lead to a function isn't known, and there is nothing to show about it.
-_INCOMPLETE = frozenset(("calls_incomplete", "caller_files_missing", "calls_cut_by_limit", "producer_gap"))
+_INCOMPLETE = frozenset(("calls_incomplete", "caller_files_missing", "calls_cut_by_limit", "producer_gap", "open_calls_not_listed"))
 _ROOT = """SELECT r.kind,r.basis,r.source,r.detail,p.path,r.line FROM roots r JOIN files p ON p.id=r.file WHERE r.function=?
 ORDER BY r.kind<>'untrusted_input',r.basis<>'data_flow',
   CASE r.source WHEN 'network' THEN 0 WHEN 'ipc' THEN 1 WHEN 'file' THEN 2 ELSE 3 END,r.rowid LIMIT 1"""
@@ -157,12 +157,15 @@ class View:
             return sorted({"ruled_out_by_model", *self.kept_open(number)})
         if order == NOTHING:
             has_body, = self.program.store.execute("SELECT has_body FROM functions WHERE id=?", (number,)).fetchone()
-            return sorted({*self.anywhere, *([] if has_body else ["function_without_body"])})
+            return self.anywhere if has_body else sorted({*self.anywhere, "function_without_body"} - OPEN_ANYWHERE)
         return []
 
     def kept_open(self, number: int) -> set[str]:
-        """Why judgments about single steps can't set this function aside (only with judgments). One about itself can."""
-        found = {*self.anywhere, *self.not_shown} - {"input_path_not_shown"}
+        """Why judgments about single steps can't set this function aside (only with judgments). One about itself can.
+
+        The marks tell where an open call can lead if a function was found. If not, nothing does, and it counts as a reason.
+        """
+        found = {*self.anywhere, *self.not_shown} - {"input_path_not_shown", *OPEN_ANYWHERE}
         if self.order[number] == UNCOVERED or self.marks[number] & (GAP | OUTSIDE | POINTED):
             found.add("caller_not_covered")
         if self.order[number] == NOTHING:
@@ -403,7 +406,10 @@ def _sweep_pairs(graph: Graph, places: list[tuple[Located, Located]], builds: li
             for number in group:
                 if program.store.execute("SELECT 1 FROM functions WHERE id=? AND has_body=0", (number,)).fetchone():
                     found.anywhere.add("function_without_body")
+            # Nobody knows all that these functions call. A target may be known by now, so without a gap the sweep can stop here.
+            found.count_open_calls("unresolved_calls")
             found.cover(reached)
+            found.count_open_calls("unresolved_calls")
         view = View(program, found.order, found.parent, found.anywhere, found.open_calls, pair=True)
         for index, targets in members:
             answer = _judge_all(view.judge, targets)

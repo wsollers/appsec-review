@@ -1499,7 +1499,9 @@ def test_sdk_mid_call_transport_disconnects_become_retryable_network_provider_er
     sdk.failure = failures[kind]
     with pytest.raises(ProviderError) as raised:
         copilot_sdk.send(request(), timeout_seconds=5)
-    assert raised.value.code == "network" and raised.value.retryable is True
+    # An ended local process is a fault of this machine, not of the provider.
+    assert raised.value.code == ("worker_died" if kind == "process_exited" else "network")
+    assert raised.value.retryable is True
     assert "raw stderr" not in str(raised.value)
 
 
@@ -1644,7 +1646,7 @@ def test_sdk_cli_startup_runtime_errors_become_typed_transport_errors(sdk, monke
     with pytest.raises(expected_cls) as raised:
         copilot_sdk.send(request(), timeout_seconds=5)
     if expected_cls is ProviderError:
-        assert raised.value.code == "network" and raised.value.retryable is True
+        assert raised.value.code == "worker_died" and raised.value.retryable is True
     assert "secret" not in str(raised.value)
 
 

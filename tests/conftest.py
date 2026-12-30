@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 import json
 from pathlib import Path
 import os
@@ -329,6 +330,29 @@ def _no_telemetry_report_container(request: pytest.FixtureRequest, monkeypatch: 
 
     monkeypatch.setattr(telemetry_finalize, "render_telemetry_report", lambda *args, **kwargs: None)
     monkeypatch.setattr(efficacy_finalize, "run_efficacy_finalization", lambda *args, **kwargs: None)
+
+
+@pytest.fixture(autouse=True, scope="session")
+def _short_provider_waits() -> Iterator[None]:
+    """A provider without an answer is waited for in tenths of a second, not for minutes.
+
+    For the whole session, since fixtures of a module run reviews before the first test's own fixtures.
+    """
+    from appsec_review.review import provider_outage
+
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        monkeypatch.setattr(provider_outage, "QUIET_SECONDS", 0.05)
+        monkeypatch.setattr(provider_outage, "CHECK_SECONDS", 0.05)
+        monkeypatch.setattr(provider_outage, "WAIT_SECONDS", 0.2)
+        yield
+
+
+@pytest.fixture(autouse=True)
+def _provider_of_this_test_only() -> None:
+    """Whether a provider seems down is known per process; the next test must not inherit it."""
+    from appsec_review.review import provider_outage
+
+    provider_outage._forget_services()
 
 
 @pytest.fixture

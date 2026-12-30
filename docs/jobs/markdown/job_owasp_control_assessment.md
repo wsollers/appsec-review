@@ -591,9 +591,10 @@ and default nonretryable metadata; nonretryable is not advisory. Inspect both `g
 `status.json` (`appsec-review/instance-status/1`) under [job interchange](../../architecture/job-interchange.md)
 and the bound workbench result in `out/owasp_documents/` and `out/owasp_control_gaps/`.
 
-A step that faults is retried once. A second fault of the same step fails the job and stops the review
-(`Job.stop_on_fault`): nothing is sealed as `current`, and no later job starts. Fix the cause and restart the
-same run ([recovery runbook](../../operations/recovery-repair.md#a-step-that-fails-twice)).
+A step that faults is retried once. A second fault of the same step fails the job (`Job.stop_on_fault`):
+nothing is sealed as `current`, and no job that needs its results starts. Independent jobs, also paid ones, go on. A batch that failed
+through the machine or our own code, not through a model answer, faults its step too. Fix the cause and restart
+the same run ([recovery runbook](../../operations/recovery-repair.md#a-step-that-fails-twice)).
 
 | Actual reason family | Scope and cost |
 | --- | --- |

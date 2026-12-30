@@ -59,11 +59,12 @@ from appsec_review.guidance.routing import unit_sources
 from appsec_review.guidance.routing import rank_personas
 from appsec_review.jobs.job_security_tagging.taxonomy import FACET_NAMESPACES
 from appsec_review.inference import ModelRequest, ModelResult, ReviewModelRequest
+from appsec_review.inference.errors import ExecutionContractError, is_system_fault
 from appsec_review.inference.execution import CallContext
 from appsec_review.inference.refusal_fallback import resolve_refusal_fallback_models
 from appsec_review.inference.recording import MODE_ENVIRONMENT
 from appsec_review.inference.usage import Usage
-from appsec_review.machine_faults import raise_machine_fault, shows_machine_fault
+from appsec_review.machine_faults import raise_machine_fault
 from appsec_review.retrieval.core import RetrievalGap, RetrievalIntegrityError, retrieval_caller
 from appsec_review.retrieval.index import INDEX_NAMES
 from appsec_review.retrieval.model import EntityKind
@@ -87,7 +88,6 @@ from appsec_review.review.capability import (
     TOOL_OBSERVATION_PREFIX,
     CellCapability,
     share_entity_sets,
-    with_entities,
 )
 from appsec_review.review.cells import (
     DEFAULT_MAX_WINDOW_LINES,
@@ -197,14 +197,10 @@ from appsec_review.review.judge import (
 from appsec_review.review.ledger import (
     EvidenceRequestOutcome,
     LedgerWriter,
-    cell_from_json,
     cell_json,
-    claim_from_json,
     claim_json,
-    gap_from_json,
     gap_json,
     judge_verdict_json,
-    relation_from_json,
     relation_json,
 )
 from appsec_review.review import hunter_activity
@@ -230,6 +226,7 @@ from appsec_review.review.package_view import (
     build_view,
 )
 from appsec_review.review import red_discovery
+from appsec_review.review.provider_outage import HealthCheck, OutageGate, cell_reply, models_of
 from appsec_review.review.red_discovery import RED_ROLES, Citation, RedInvocation
 import heapq
 from appsec_review.review.packages import (
@@ -276,7 +273,6 @@ from appsec_review.review.warrants import (
     PredicateWarrant,
     WARRANT_RULE_VERSION,
     WarrantScope,
-    warrant_from_json,
     warrant_json,
 )
 from appsec_review.runtime.capacity import CapacityExecutor, model_slots
@@ -863,6 +859,9 @@ class ReviewContext:
     _on_transition: Callable[[StageTransitionEvent], None] | None = field(
         default=None, repr=False, compare=False
     )
+    _outage_gates: dict[Lane, OutageGate] = field(default_factory=dict, repr=False, compare=False)
+    # The packages with a cell that got no answer from the provider, also when it was asked once more.
+    unanswered: set[str] = field(default_factory=set, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         if self._had_prior_receipts is None:
@@ -2128,6 +2127,20 @@ def _store_requests(ctx: ReviewContext, cell: _Cell) -> None:
             cell.requests = store.put(cell.requests)
 
 
+@contextmanager
+def outage_gate(ctx: ReviewContext, lane: Lane) -> Iterator[None]:
+    """Ask the unanswered cells of ``lane`` once more, and fail the step if too many stay without an answer."""
+    gate = OutageGate(ctx.settings.lanes.incomplete_gap_ratio, cancelled=lambda: _is_aborted(ctx), health=HealthCheck(
+        ctx.infer, ctx.run_root, ctx.run_id, "job_inference_security_review", ctx.attempt_id))
+    ctx._outage_gates[lane] = gate
+    try:
+        yield
+        exhausted = getattr(ctx.budget, "usage_exhausted", lambda: None)()
+        ctx.unanswered.update(gate.finish(stalled=exhausted == "stage_stall_seconds"))
+    finally:
+        del ctx._outage_gates[lane]
+
+
 def _run_cell_inner(ctx: ReviewContext, cell: _Cell, validate: Callable[[Mapping[str, Any]], list[str]], *,
                     capture: bool = False,
                     request_check: str | None = None,
@@ -2189,43 +2202,64 @@ def _run_cell_inner(ctx: ReviewContext, cell: _Cell, validate: Callable[[Mapping
             eff_fallback_model = None
         stand_ins["refusal_models"] = stand_ins_for(
             slots, cell.verifier_slot, resolve_refusal_fallback_models(run_root=ctx.run_root))
-    guard = _Guard(ctx, cell, profile, capture=capture)
-    try:
-        outcome = reuse_or_run(cell.spec, infer=guard.dispatch, core=ctx.core, capability=cell.capability,
-                               receipts_root=ctx.receipts_root, validate_final=validate, memo=_memo(ctx, cell),
-                               grant_population=(
-                                   (lambda core, cap: (
-                                       ctx.reported_issue_population(core, cap)
-                                       if cell.spec.uses_reviewer_directory(cap)
-                                       else ctx.cell_population(core, cap)
-                                   ))
-                                   if hasattr(ctx, "cell_population")
-                                   else None
-                               ),
-                               max_attempts=retry.max_attempts, retry_on_timeout=retry.retry_on_timeout,
-                               retry_on_provider_error=retry.retry_on_provider_error,
-                               retry_on_invalid_output=retry.retry_on_invalid_output,
-                               backoff_seconds=retry.backoff_seconds,
-                               fallback_model=eff_fallback_model,
-                               response_remediation_attempts=eff_remediation,
-                               request_check=request_check,
-                               **stand_ins,
-                               min_requests_per_turn=getattr(budgets, "min_requests_per_turn", MIN_REQUESTS_PER_TURN),
-                               max_requests_per_turn=getattr(budgets, "max_requests_per_turn", MAX_REQUESTS_PER_TURN),
-                               max_window_lines=getattr(budgets, "max_window_lines", DEFAULT_MAX_WINDOW_LINES),
-                               accounting=guard,
-                               launch_allowed=lambda: not _is_aborted(ctx)
-                                   and getattr(ctx, "allow_new_calls", True)
-                                   and _can_afford_cell_turn(
-                                       ctx.budget,
-                                       input_tokens=getattr(cell.spec, "max_input_tokens", getattr(profile, "max_input_tokens", 0)),
-                                       output_tokens=getattr(cell.spec, "max_output_tokens", getattr(profile, "max_output_tokens", 0)),
-                                       replay=os.environ.get(MODE_ENVIRONMENT) == "replay",
+    dispatches = 0
+
+    def ask() -> CellOutcome:
+        nonlocal dispatches
+        guard = _Guard(ctx, cell, profile, capture=capture)
+        try:
+            outcome = reuse_or_run(cell.spec, infer=guard.dispatch, core=ctx.core, capability=cell.capability,
+                                   receipts_root=ctx.receipts_root, validate_final=validate, memo=_memo(ctx, cell),
+                                   grant_population=(
+                                       (lambda core, cap: (
+                                           ctx.reported_issue_population(core, cap)
+                                           if cell.spec.uses_reviewer_directory(cap)
+                                           else ctx.cell_population(core, cap)
+                                       ))
+                                       if hasattr(ctx, "cell_population")
+                                       else None
                                    ),
-                               execution_context=CallContext(ctx.run_root, ctx.run_id,
-                                   "job_inference_security_review", ctx.attempt_id,
-                                   eff_step_id, eff_task_id,
-                                   package_id=cell.spec.package_id, lane=cell.spec.lane.value))
+                                   max_attempts=retry.max_attempts, retry_on_timeout=retry.retry_on_timeout,
+                                   retry_on_provider_error=retry.retry_on_provider_error,
+                                   retry_on_invalid_output=retry.retry_on_invalid_output,
+                                   backoff_seconds=retry.backoff_seconds,
+                                   fallback_model=eff_fallback_model,
+                                   response_remediation_attempts=eff_remediation,
+                                   request_check=request_check,
+                                   **stand_ins,
+                                   min_requests_per_turn=getattr(budgets, "min_requests_per_turn", MIN_REQUESTS_PER_TURN),
+                                   max_requests_per_turn=getattr(budgets, "max_requests_per_turn", MAX_REQUESTS_PER_TURN),
+                                   max_window_lines=getattr(budgets, "max_window_lines", DEFAULT_MAX_WINDOW_LINES),
+                                   accounting=guard,
+                                   launch_allowed=lambda: not _is_aborted(ctx)
+                                       and getattr(ctx, "allow_new_calls", True)
+                                       and _can_afford_cell_turn(
+                                           ctx.budget,
+                                           input_tokens=getattr(cell.spec, "max_input_tokens", getattr(profile, "max_input_tokens", 0)),
+                                           output_tokens=getattr(cell.spec, "max_output_tokens", getattr(profile, "max_output_tokens", 0)),
+                                           replay=os.environ.get(MODE_ENVIRONMENT) == "replay",
+                                       ),
+                                   execution_context=CallContext(ctx.run_root, ctx.run_id,
+                                       "job_inference_security_review", ctx.attempt_id,
+                                       eff_step_id, eff_task_id,
+                                       package_id=cell.spec.package_id, lane=cell.spec.lane.value))
+        finally:
+            dispatches += guard.dispatches
+        if outcome.reused:
+            work_finished()
+        elif outcome.counts.get("queries"):
+            ctx.budget.charge(retrieval_queries=int(outcome.counts["queries"]))
+        if guard.active_started:
+            terminal_receipt = outcome.receipt_paths[-1]
+            ctx.budget.pause_execution(guard.owner_id, cessation_evidence=(
+                f"{terminal_receipt.relative_to(ctx.run_root).as_posix()}#sha256={file_sha256(terminal_receipt)}"))
+        return outcome
+
+    gate = getattr(ctx, "_outage_gates", {}).get(cell.spec.lane)
+    try:
+        outcome = ask() if gate is None else gate.ask(
+            cell.cell_id, ask, cell_reply, group=cell.spec.package_id,
+            models=models_of(cell.spec, eff_fallback_model and replace(cell.spec, model=eff_fallback_model)))
     except CellNotLaunched:
         replay = os.environ.get(MODE_ENVIRONMENT) == "replay"
         exhausted = (
@@ -2252,19 +2286,11 @@ def _run_cell_inner(ctx: ReviewContext, cell: _Cell, validate: Callable[[Mapping
         raise
     except Exception as exc:
         _mark_aborted(ctx)
-        if shows_machine_fault(exc):
-            raise  # As an IntegrityError the step would not run again.
+        if is_system_fault(exc) and not isinstance(exc, ExecutionContractError):
+            raise
         raise IntegrityError(f"review execution contract failed: {type(exc).__name__}") from exc
-    if outcome.reused:
-        work_finished()
-    elif outcome.counts.get("queries"):
-        ctx.budget.charge(retrieval_queries=int(outcome.counts["queries"]))
-    if guard.active_started:
-        terminal_receipt = outcome.receipt_paths[-1]
-        ctx.budget.pause_execution(guard.owner_id, cessation_evidence=(
-            f"{terminal_receipt.relative_to(ctx.run_root).as_posix()}#sha256={file_sha256(terminal_receipt)}"))
     cell.outcome, cell.record = outcome, outcome.record
-    completed(outcome, guard.dispatches)
+    completed(outcome, dispatches)
 
 
 def _memo(ctx: ReviewContext, cell: _Cell) -> Memo | None:
@@ -3578,7 +3604,7 @@ def _run_team_scoped(ctx: ReviewContext, work: PackageWork, *, launch: bool,
         _mark_aborted(ctx)
         raise
     except Exception as exc:  # Preserve completed rounds and their accounting when later work fails.
-        if shows_machine_fault(exc):
+        if is_system_fault(exc):
             _mark_aborted(ctx)
             raise
         from appsec_review.runtime import execution_safety as safety
@@ -4825,53 +4851,54 @@ def _run_lane_scoped(ctx: ReviewContext, lane: Lane, packages: Sequence[PackageW
         else base_workers
     )
     try:
-        if _use_streaming_pipeline(ctx):
-            teams = _run_packages_streaming(
-                ctx,
-                lane,
-                ordered,
-                launches=launches,
-                spool_root=Path(ledger_path).parent / f"{lane.value}-handoff-spool",
-            )
-        else:
-            open_teams = isinstance(ctx.semaphore, OpenTeamSemaphore)
-            with _lane_worker_pools(ctx, lane=lane, boosted_teams=None if open_teams else boosted_workers):
-                limiter = _DynamicStageLimiter(
-                    base_limit=base_workers,
-                    boosted_limit=boosted_workers,
-                    is_boosted=(
-                        (lambda: ctx.semaphore.is_sibling_completed(lane))
-                        if isinstance(ctx.semaphore, CrossLaneTeamSemaphore)
-                        else (lambda: False)
-                    ),
+        with outage_gate(ctx, lane):
+            if _use_streaming_pipeline(ctx):
+                teams = _run_packages_streaming(
+                    ctx,
+                    lane,
+                    ordered,
+                    launches=launches,
+                    spool_root=Path(ledger_path).parent / f"{lane.value}-handoff-spool",
                 )
-                if isinstance(ctx.semaphore, CrossLaneTeamSemaphore):
-                    ctx.semaphore.add_listener(limiter.notify)
+            else:
+                open_teams = isinstance(ctx.semaphore, OpenTeamSemaphore)
+                with _lane_worker_pools(ctx, lane=lane, boosted_teams=None if open_teams else boosted_workers):
+                    limiter = _DynamicStageLimiter(
+                        base_limit=base_workers,
+                        boosted_limit=boosted_workers,
+                        is_boosted=(
+                            (lambda: ctx.semaphore.is_sibling_completed(lane))
+                            if isinstance(ctx.semaphore, CrossLaneTeamSemaphore)
+                            else (lambda: False)
+                        ),
+                    )
+                    if isinstance(ctx.semaphore, CrossLaneTeamSemaphore):
+                        ctx.semaphore.add_listener(limiter.notify)
 
-                def _run_team_gated(work_item: PackageWork, *, launch: bool, not_launched_reason: str) -> TeamResult:
-                    try:
-                        if not launch:
-                            return run_team(ctx, work_item, launch=False, not_launched_reason=not_launched_reason)
-                        with nullcontext() if open_teams else limiter.slot(should_abort=lambda: _is_aborted(ctx)):
-                            return run_team(ctx, work_item, launch=True, not_launched_reason=not_launched_reason)
-                    finally:
-                        _close_thread_retrieval_pools(ctx)
+                    def _run_team_gated(work_item: PackageWork, *, launch: bool, not_launched_reason: str) -> TeamResult:
+                        try:
+                            if not launch:
+                                return run_team(ctx, work_item, launch=False, not_launched_reason=not_launched_reason)
+                            with nullcontext() if open_teams else limiter.slot(should_abort=lambda: _is_aborted(ctx)):
+                                return run_team(ctx, work_item, launch=True, not_launched_reason=not_launched_reason)
+                        finally:
+                            _close_thread_retrieval_pools(ctx)
 
-                with (
-                    CapacityExecutor(model_slots, thread_name_prefix=lane.value) if open_teams
-                    else ThreadPoolExecutor(max_workers=boosted_workers, thread_name_prefix=lane.value)
-                ) as pool:
-                    futures = []
-                    for index, work in enumerate(ordered):
-                        futures.append(
-                            pool.submit(
-                                _run_team_gated,
-                                work,
-                                launch=index < launches,
-                                not_launched_reason=_allocation_exhausted(lane, launches),
+                    with (
+                        CapacityExecutor(model_slots, thread_name_prefix=lane.value) if open_teams
+                        else ThreadPoolExecutor(max_workers=boosted_workers, thread_name_prefix=lane.value)
+                    ) as pool:
+                        futures = []
+                        for index, work in enumerate(ordered):
+                            futures.append(
+                                pool.submit(
+                                    _run_team_gated,
+                                    work,
+                                    launch=index < launches,
+                                    not_launched_reason=_allocation_exhausted(lane, launches),
+                                )
                             )
-                        )
-                    teams = _await_ordered(futures, ctx=ctx)
+                        teams = _await_ordered(futures, ctx=ctx)
     except BaseException:
         lane_completed_status = "FAILED"
         raise
@@ -5005,370 +5032,6 @@ def _ordered_packages(packages: Sequence[PackageWork]) -> list[PackageWork]:
     interleaved = [work for pair in zip_longest(populations["medium"], populations["low"])
                    for work in pair if work is not None]
     return elevated + interleaved + lower + ordinary
-
-
-def _judge_verdict_from_json(raw: Mapping[str, Any]) -> JudgeVerdict:
-    return JudgeVerdict(
-        verdict_id=str(raw["verdict_id"]),
-        claim_id=str(raw["claim_id"]),
-        verdict=JudgeVerdictValue(str(raw["verdict"])),
-        per_predicate=tuple(
-            JudgePredicateVerdict(
-                Predicate(str(item["predicate"])),
-                JudgeVerdictValue(str(item["verdict"])),
-                tuple(sorted(str(c) for c in item.get("cites", ()))),
-            )
-            for item in raw.get("per_predicate", ())
-        ),
-        reason=str(raw.get("reason", "")),
-        cell_id=str(raw["cell_id"]),
-        judge_model_distinct=bool(raw.get("judge_model_distinct", False)),
-    )
-
-
-def _receipt_exists_with_sha(receipts_root: Path | None, cell_id: str, expected_sha: str | None) -> bool:
-    if expected_sha is None or receipts_root is None or not receipts_root.is_dir():
-        return True
-    cell_dir = receipts_root / cell_id
-    if not cell_dir.is_dir():
-        return False
-    for candidate in sorted(cell_dir.glob("attempt-*.json")):
-        if candidate.is_file():
-            try:
-                if file_sha256(candidate) == expected_sha:
-                    return True
-            except OSError:
-                continue
-    return False
-
-
-def _account_unsettled_claims(team: TeamResult) -> None:
-    """Name the claims of a salvaged package that hadn't settled: the ledger has none of them, so no row may point there."""
-    settled = {claim.claim_id for claim in team.claims}
-    unsettled = set()
-    for row in team.audit_proposals:
-        claim_id = row.get("claim_id")
-        if claim_id is None or claim_id in settled:
-            continue
-        row["claim_id"] = None
-        if row["decision"] == "admitted":
-            unsettled.add(claim_id)
-            row["decision"], row["reason"] = "set_aside", f"lane_fault_before_settlement: {claim_id}"
-        else:
-            row["reason"] = f"{row['reason']}: {claim_id}"
-    for claim_id in sorted(unsettled):
-        team.gaps.append(make_gap(GapClass.WORKER_GAP, team.package_id,
-                                  f"claim {claim_id} hadn't settled before the lane fault and was not reviewed"))
-
-
-def harvest_settled_spool_claims(
-    spool_root: Path | None,
-    *,
-    lane: Lane,
-    packages_by_id: Mapping[str, PackageWork],
-    receipts_root: Path | None = None,
-) -> tuple[dict[str, TeamResult], int]:
-    """Harvest valid ``settled_done/*.json`` claim records written to ``spool_root`` before a lane fault."""
-    if spool_root is None:
-        return {}, 0
-    done_dir = Path(spool_root) / "settled_done"
-    if not done_dir.is_dir():
-        return {}, 0
-
-    salvaged: dict[str, TeamResult] = {}
-    salvaged_claims_seen: set[tuple[str, str]] = set()
-
-    for done_file in sorted(done_dir.glob("*.json")):
-        if not done_file.is_file():
-            continue
-        try:
-            raw_doc = json.loads(done_file.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        if not isinstance(raw_doc, Mapping):
-            continue
-        payload = raw_doc.get("payload") if isinstance(raw_doc.get("payload"), Mapping) else raw_doc
-        if not isinstance(payload, Mapping) or payload.get("kind") != "settled":
-            continue
-        pkg_id = str(payload.get("package_id") or "")
-        work = packages_by_id.get(pkg_id)
-        if work is None or not isinstance(payload.get("claim"), Mapping):
-            continue
-        try:
-            claim = claim_from_json(payload["claim"])
-            if claim.lane is not lane or claim.package_id != pkg_id:
-                continue
-            cells = [cell_from_json(c) for c in payload.get("cells", ()) if isinstance(c, Mapping)]
-            relations = [relation_from_json(r) for r in payload.get("relations", ()) if isinstance(r, Mapping)]
-            warrants = [warrant_from_json(w) for w in payload.get("warrants", ()) if isinstance(w, Mapping)]
-            verdicts = [_judge_verdict_from_json(v) for v in payload.get("judge_verdicts", ()) if isinstance(v, Mapping)]
-            claim_gaps = [gap_from_json(g) for g in payload.get("gaps", ()) if isinstance(g, Mapping)]
-            entity_sets = payload.get("entity_sets") or {}
-            capabilities = [with_entities(c, entity_sets) for c in payload.get("capabilities", ()) if isinstance(c, Mapping)]
-        except Exception:  # noqa: BLE001
-            continue
-
-        if any(c.lane is not lane or c.package_id != pkg_id for c in cells):
-            continue
-        if not all(_receipt_exists_with_sha(receipts_root, c.cell_id, c.receipt_sha256) for c in cells):
-            continue
-
-        cell_id_set = {c.cell_id for c in cells}
-        raw_reqs = [dict(r) for r in payload.get("requests", ()) if isinstance(r, Mapping)]
-        referenced_cells = {
-            *claim.origin_cell_ids,
-            *(r.producing_cell_id for r in relations),
-            *(v.cell_id for v in verdicts),
-            *(str(req.get("origin_cell_id") or "") for req in raw_reqs if req.get("claim_id") == claim.claim_id),
-        }
-        if not referenced_cells.issubset(cell_id_set):
-            continue
-
-        team = salvaged.get(pkg_id)
-        if team is None:
-            team = TeamResult(
-                work.package_id,
-                lane,
-                work.unit_key,
-                leads=_lead_ids(work),
-                package_entities=frozenset(work.entities),
-                warrant_scope=_warrant_scope(work),
-                launched=True,
-            )
-            salvaged[pkg_id] = team
-
-        if isinstance(payload.get("routing"), Mapping) and not team.routing:
-            team.routing = dict(payload["routing"])
-
-        existing_claim_ids = {c.claim_id for c in team.claims}
-        if claim.claim_id not in existing_claim_ids:
-            team.claims.append(claim)
-            salvaged_claims_seen.add((pkg_id, claim.claim_id))
-
-        existing_cell_ids = {c.cell_id for c in team.cells}
-        for cell_rec in cells:
-            if cell_rec.cell_id not in existing_cell_ids:
-                existing_cell_ids.add(cell_rec.cell_id)
-                team.cells.append(cell_rec)
-
-        existing_cap_ids = {str(c.get("cell_id")) for c in team.capabilities}
-        for cap in capabilities:
-            if str(cap.get("cell_id") or "") in existing_cell_ids:
-                cid_str = str(cap["cell_id"])
-                if cid_str not in existing_cap_ids:
-                    existing_cap_ids.add(cid_str)
-                    team.capabilities.append(cap)
-        for cell_rec in cells:
-            if cell_rec.cell_id not in existing_cap_ids:
-                existing_cap_ids.add(cell_rec.cell_id)
-                team.capabilities.append({"cell_id": cell_rec.cell_id, "role": cell_rec.role.value, "round": 0})
-
-        existing_rel_ids = {r.relation_id for r in team.relations}
-        for rel in relations:
-            if rel.relation_id not in existing_rel_ids:
-                existing_rel_ids.add(rel.relation_id)
-                team.relations.append(rel)
-
-        for war in warrants:
-            team.warrants.setdefault(war.relation_id, war)
-
-        existing_req_ids = {str(r.get("request_id")) for r in team.requests}
-        for req in raw_reqs:
-            rid = str(req.get("request_id") or "")
-            if rid and rid not in existing_req_ids:
-                existing_req_ids.add(rid)
-                team.requests.append(req)
-
-        existing_verdict_ids = {v.verdict_id for v in team.judge_verdicts}
-        for ver in verdicts:
-            if ver.verdict_id not in existing_verdict_ids:
-                existing_verdict_ids.add(ver.verdict_id)
-                team.judge_verdicts.append(ver)
-
-        if isinstance(payload.get("judging"), Mapping) and payload["judging"]:
-            team.judging.setdefault(claim.claim_id, dict(payload["judging"]))
-
-        raw_indep = payload.get("independence")
-        if isinstance(raw_indep, list) and raw_indep:
-            cur_indep = team.independence.setdefault(claim.claim_id, [])
-            seen_vcids = {str(x.get("verifier_cell_id")) for x in cur_indep if isinstance(x, Mapping)}
-            for item in raw_indep:
-                if isinstance(item, Mapping) and str(item.get("verifier_cell_id") or "") not in seen_vcids:
-                    seen_vcids.add(str(item.get("verifier_cell_id") or ""))
-                    cur_indep.append(dict(item))
-
-        raw_vgaps = payload.get("verifier_gaps")
-        if isinstance(raw_vgaps, list) and raw_vgaps:
-            cur_vgaps = team.verifier_gaps.setdefault(claim.claim_id, [])
-            seen_vgids = {str(x.get("gap_id")) for x in cur_vgaps if isinstance(x, Mapping)}
-            for item in raw_vgaps:
-                if isinstance(item, Mapping) and str(item.get("gap_id") or "") not in seen_vgids:
-                    seen_vgids.add(str(item.get("gap_id") or ""))
-                    cur_vgaps.append(dict(item))
-
-        for b_item in payload.get("poc_basis", ()):
-            if isinstance(b_item, Mapping):
-                key = (str(b_item.get("claim_id")), str(b_item.get("cell_id")))
-                if not any((str(x.get("claim_id")), str(x.get("cell_id"))) == key for x in team.poc_basis):
-                    team.poc_basis.append(dict(b_item))
-
-        for s_item in payload.get("chain_seeds", ()):
-            if isinstance(s_item, Mapping) and str(s_item.get("cell_id") or "") in existing_cell_ids:
-                key = (str(s_item.get("package_id")), str(s_item.get("cell_id")), str(s_item.get("seed_local_id")))
-                if not any(
-                    (str(x.get("package_id")), str(x.get("cell_id")), str(x.get("seed_local_id"))) == key
-                    for x in team.chain_seeds
-                ):
-                    team.chain_seeds.append(dict(s_item))
-
-        for t_item in payload.get("triage", ()):
-            if isinstance(t_item, Mapping) and t_item.get("claim_id") == claim.claim_id:
-                if not any(x.get("claim_id") == claim.claim_id for x in team.triage):
-                    team.triage.append(dict(t_item))
-
-        for a_item in payload.get("audit_proposals", ()):
-            if isinstance(a_item, Mapping) and str(a_item.get("cell_id") or "") in existing_cell_ids:
-                key = (int(a_item.get("round", 0)), str(a_item.get("cell_id")), str(a_item.get("proposal_ref")))
-                if not any(
-                    (int(x.get("round", 0)), str(x.get("cell_id")), str(x.get("proposal_ref"))) == key
-                    for x in team.audit_proposals
-                ):
-                    team.audit_proposals.append(dict(a_item))
-
-        for le_item in payload.get("lead_entries", ()):
-            if isinstance(le_item, (list, tuple)) and len(le_item) == 3 and str(le_item[0]) in existing_cell_ids:
-                tup = (str(le_item[0]), str(le_item[1]), str(le_item[2]))
-                if tup not in team.lead_entries:
-                    team.lead_entries.append(tup)
-
-        for cov_item in payload.get("coverage", ()):
-            if isinstance(cov_item, Mapping):
-                c_cid = cov_item.get("cell_id")
-                if c_cid is None or str(c_cid) in existing_cell_ids:
-                    if dict(cov_item) not in team.coverage:
-                        team.coverage.append(dict(cov_item))
-
-        raw_ha = payload.get("hunter_assignments")
-        if isinstance(raw_ha, Mapping):
-            for ha_cid, ha_doc in raw_ha.items():
-                if str(ha_cid) in existing_cell_ids and isinstance(ha_doc, Mapping):
-                    team.hunter_assignments.setdefault(str(ha_cid), dict(ha_doc))
-
-        existing_gap_ids = {g.gap_id for g in team.gaps}
-        for g_obj in claim_gaps:
-            if g_obj.gap_id not in existing_gap_ids:
-                existing_gap_ids.add(g_obj.gap_id)
-                team.gaps.append(g_obj)
-
-    for pkg_id, team in salvaged.items():
-        _account_unsettled_claims(team)
-        team.claims.sort(key=lambda c: c.claim_id)
-        team.cells.sort(key=lambda c: c.cell_id)
-        team.relations.sort(key=lambda r: r.relation_id)
-        team.judge_verdicts.sort(key=lambda v: v.verdict_id)
-        team.counts["cells_run"] = sum(1 for c in team.cells if c.status is not CellStatus.NOT_LAUNCHED)
-        max_round = max((int(c.get("round", 0)) for c in team.capabilities), default=0)
-        accepted_ids = sorted(c.claim_id for c in team.claims)
-        team.rounds = [{
-            "round": max_round,
-            "state_sha256": sha256_hex({"salvaged_claims": accepted_ids}),
-            "stable_rounds": 0,
-            "accepted_claim_ids": accepted_ids,
-            "variant_seed_ids": [],
-            "seed_sha256": sha256_hex([]),
-            "stop_reason": "lane_salvaged_after_fault",
-        }]
-
-    return salvaged, len(salvaged_claims_seen)
-
-
-def lane_failure(
-    lane: Lane,
-    packages: Sequence[PackageWork],
-    reason: str,
-    ledger_path: Path,
-    stream: str,
-    *,
-    warrants_enabled: bool = False,
-    spool_root: Path | None = None,
-    receipts_root: Path | None = None,
-    ctx: ReviewContext | None = None,
-    reopen_core: Callable[[], Any] | None = None,
-) -> dict[str, Any]:
-    """Seal a degraded lane while harvesting any valid ``settled_done/*.json`` claims already spooled.
-
-    With ``reopen_core`` the core of ``ctx`` is closed: the files it held are free to read the spool and to write
-    the record. Only the open evidence requests of a salvaged package are looked up again; one of them opens a new
-    core, which the caller closes.
-    """
-    ordered_works = sorted(packages, key=lambda item: (item.rank, item.package_id))
-    effective_spool = (
-        Path(spool_root)
-        if spool_root is not None
-        else Path(ledger_path).parent / f"{lane.value}-handoff-spool"
-    )
-    salvaged_by_pkg, salvaged_claim_count = harvest_settled_spool_claims(
-        effective_spool,
-        lane=lane,
-        packages_by_id={w.package_id: w for w in ordered_works},
-        receipts_root=receipts_root,
-    )
-    no_core = ""
-    if ctx is not None and reopen_core is not None and any(team.requests for team in salvaged_by_pkg.values()):
-        try:
-            ctx.core = reopen_core()
-        except IntegrityError:
-            raise
-        except Exception as exc:  # noqa: BLE001 - the requests are then closed without an answer, by name
-            ctx.core, no_core = None, type(exc).__name__
-    teams: list[TeamResult] = []
-    unreviewed_packages: list[str] = []
-    for work in ordered_works:
-        salvaged_team = salvaged_by_pkg.get(work.package_id)
-        if salvaged_team is not None:
-            salvaged_team.gaps.append(
-                make_gap(
-                    GapClass.WORKER_GAP,
-                    work.package_id,
-                    f"lane degraded after partial settlement ({len(salvaged_team.claims)} claim(s) salvaged): {reason}",
-                )
-            )
-            if no_core and salvaged_team.requests:
-                salvaged_team.gaps.append(make_gap(
-                    GapClass.WORKER_GAP, work.package_id,
-                    f"evidence requests not looked up after the lane failed: {no_core}"))
-            teams.append(salvaged_team)
-            continue
-        unreviewed_packages.append(work.package_id)
-        team = TeamResult(work.package_id, lane, work.unit_key, leads=_lead_ids(work),
-                          package_entities=frozenset(work.entities), warrant_scope=_warrant_scope(work))
-        team.gaps.append(make_gap(GapClass.WORKER_GAP, work.package_id, f"lane failure: {reason}"))
-        if lane is Lane.HUNT:
-            team.coverage.append({
-                "unit_key": work.unit_key,
-                "package_id": work.package_id,
-                "round": 0,
-                "strategy": None,
-                "persona": None,
-                "status": "gap",
-                "cell_id": None,
-                "reason": f"lane_failure:{reason}"[:200],
-            })
-        teams.append(team)
-    sealed = _seal(
-        ctx,
-        lane,
-        teams,
-        {Lane.LEAD: sum(1 for t in teams if t.launched and lane is Lane.LEAD),
-         Lane.HUNT: sum(1 for t in teams if t.launched and lane is Lane.HUNT)},
-        ledger_path,
-        stream,
-        warrants_enabled=warrants_enabled,
-        queued=[work.package_id for work in ordered_works],
-    )
-    sealed["salvaged_claims"] = salvaged_claim_count
-    sealed["unreviewed_packages"] = unreviewed_packages
-    return sealed
 
 
 def _signal(signal_dir: Path, lane: Lane, ordered: Sequence[PackageWork], allocation: Mapping[Lane, int], *,
@@ -6497,10 +6160,10 @@ def _fast_resolve_unlaunched_package(pkg_state: _StreamingPackageState) -> bool:
 
 
 def _record_streaming_team_failure(pkg_state: _StreamingPackageState, exc: BaseException) -> None:
-    """Record the package's failure as a gap. A fault of this machine stops the lane instead, so that it runs again."""
+    """Name what a failed package leaves without a review; a fault of the system is raised and stops the lane."""
     from appsec_review.runtime import execution_safety as safety
 
-    if shows_machine_fault(exc):
+    if is_system_fault(exc):
         _mark_aborted(pkg_state.ctx)
         raise exc
     work = pkg_state.work
@@ -6561,7 +6224,7 @@ def _build_settled_claim_spool_payload(
     bounce_index: int,
     stop_reason: str,
 ) -> dict[str, Any]:
-    """Build a self-contained ``settled-lane-claim/1`` snapshot so ``lane_failure()`` can salvage it."""
+    """Build a self-contained ``settled-lane-claim/1`` snapshot."""
     base_payload: dict[str, Any] = {
         "schema": SETTLED_CLAIM_SPOOL_SCHEMA,
         "kind": "settled",

@@ -26,7 +26,7 @@ The binary call graph is a separate change that builds on this page.
 |---|---|
 | `reachable` | An unbroken chain of certain edges leads from a function that handles untrusted input to this function. |
 | `unknown` | Not shown either way. `reasons` says why, and `path` shows the best chain if there is one. |
-| `not_reachable` | Nothing in the program leads here, from any starting point over any edge, and no gap could hide a caller. |
+| `not_reachable` | Nothing in the program leads here, from any starting point over any edge, no gap could hide a caller, and no code that may run has an unresolved call. |
 
 `reachable` means that control gets there from code that handles untrusted input. **It doesn't prove that the bytes
 arrive unchanged**, that no check stops them, or that the finding is right. `basis` says how strong the evidence is:
@@ -53,7 +53,7 @@ keeps the step it came from. A finding is then a lookup.
 | 4 `handed_back` | callers that may run of functions that hold input, over any number of levels | certain and possible edges | `unknown` |
 | 5 `program` | every other root | certain and possible edges | `unknown` |
 | 6 `uncovered` | functions whose callers may be missing | certain and possible edges | `unknown` |
-| - | everything left | | `not_reachable`, or `unknown` if a gap applies to all functions or the build doesn't have the code |
+| - | everything left | | `not_reachable`, or `unknown` if a gap applies to all functions, code that may run has an unresolved call, or the build doesn't have the code |
 
 **Which path is shown.** The one with the fewest assumed returns, then the fewest possible edges. Among those a short
 one is taken, and ties go to the smaller function key. The order of the rows has no influence.
@@ -184,6 +184,8 @@ The kinds are a closed list, and each is also a reason in the answers.
 | `pointer_targets_missing` | nothing | the possible targets of calls through pointers are missing or partial | nothing new for an item, because the core follows every address that is taken; for a pair, functions whose address is taken (see "Unresolved calls") |
 | `input_facts_missing` | nothing | a query about untrusted input is missing or didn't finish, such as `input_returned` | nothing new; added to `input_path_not_shown` (see "Missing data flow") |
 | `producer_gap` | anything | everything else, with `detail` | as `calls_cut_by_limit` |
+| `open_calls_not_listed` | anything | the evidence of a binary has no `open_calls_listed` ([Format](#format)); `detail` names the binary | as `calls_cut_by_limit` |
+| `open_calls_without_caller` | nothing | a binary has calls with unknown targets in code that may be no function of the store. `load` writes this one from evidence; `detail` has the binary and the number of calls | every function that nothing leads to, for the program and for each pair |
 
 ### What a gap does to an item
 
@@ -195,7 +197,8 @@ export is really incomplete, and there is nothing to show about it:
 | `callers_not_recorded` with a function or a name; `caller_files_missing`, `calls_cut_by_limit` and `producer_gap` with a name | a possible way into those functions | yes, by the question about the gap or about the item |
 | `callers_not_recorded` with only a path | a possible way into the functions of that file. The file itself is damaged, for example by a compile error, so an item in it is kept in. A row that also has a function or a name doesn't say this about its file: that is the file of the call, and it may be whole. | what they call: yes. An item in the file: no |
 | `caller_not_named_in_binary` | a possible way into that function | what it calls: yes. An item in the function: no, because there is no code of the caller to show |
-| `caller_files_missing`, `calls_cut_by_limit` and `producer_gap` without a name (with a function only if it may run), and a store without `complete` | anything may be called from code that nobody has seen | no: items that no certain path reaches pass unasked |
+| `caller_files_missing`, `calls_cut_by_limit`, `open_calls_not_listed` and `producer_gap` without a name (with a function only if it may run), and a store without `complete` | anything may be called from code that nobody has seen | no: items that no certain path reaches pass unasked |
+| `open_calls_without_caller` | as an open call in code that runs (see "Unresolved calls"): what nothing leads to is `unknown` | yes, as if the store had the open call. It keeps no item in |
 | `source_file_not_compiled` | none, except for an item in that file | no: the item isn't in this build |
 | a function without a body | none for other functions. An item in it isn't in this build | no |
 | no `main`, `entry_point` or `export` root | `not_reachable` isn't given, because unused code can't be told apart. Other roots don't show where the program starts: in a library with one listed handler, everything else would count as unused. | yes, by the question about the item |
@@ -204,8 +207,22 @@ export is really incomplete, and there is nothing to show about it:
 
 ### Unresolved calls
 
-An unresolved call in code that may run could call a function that seems unused. It can't call just any function, though.
-What it can call depends on its `kind`:
+An unresolved call in code that may run could call a function that seems unused. **As long as there is one such call, no function of
+the program is `not_reachable`.** What nothing leads to is `unknown` with `open_calls_in_running_code`, whatever the kind of the call.
+"May run" means everything that the pass visits: over certain calls, over possible ones, and through a gap. Nobody knows the target,
+and the facts that would narrow it down can be missing too, such as the place that takes the address of a function. So most real
+programs have no `not_reachable` at all. That costs a question, and never hides a finding.
+
+**This also holds for a build without any evidence from a binary.** Older versions said `not_reachable` for a function there if its address wasn't taken in
+code that may run, although open calls were left. Such a function is `unknown` now. `job_program_reachability` depends on this code, so it builds
+each store once more after the update.
+
+Code that the store doesn't have can have such calls too. If a binary shows some, the store has the gap `open_calls_without_caller`. It
+counts like an open call of a function that runs, and for a pair whatever its first function is.
+
+The core still works out where such a call can lead. That gives a better reason and a path to ask about. It is also what an answer of a
+model is measured against: `open_calls_in_running_code` doesn't count for a function that the pass found, because the edges below show
+if an open call can get there. It depends on the `kind`:
 
 - **`pointer` and `thread`**: only a function whose address is taken: the target of an `address_taken`, `callback`,
   `pointer_call`, `data_table` or `thread_start...` edge, or an `address_in_global_data` root. The core follows those edges
@@ -221,15 +238,15 @@ What it can call depends on its `kind`:
   `unresolved_calls`.
 
 **Numbers of arguments.** A call through a pointer with n arguments fits a function with n parameters, and a variadic one
-with at most n named parameters. If either number isn't known (-1), it fits. The filter is used for pairs and for what a
-question shows. It isn't needed to decide whether something is `not_reachable`.
+with at most n named parameters. If either number isn't known (-1), it fits. The filter is used for what a question shows and for
+the path that a pair shows. It never makes anything `not_reachable`.
 
 **Code outside the database** can call exported functions, addresses in global data, the targets of `callback` edges, and
 overrides of its own virtual functions. The store can't say whether an override belongs to a class of a prebuilt library,
 so **a virtual function that nothing leads to is `unknown` with `unresolved_calls`, never `not_reachable`**. What it calls
 is `unknown` with `caller_not_covered`.
 
-Unresolved calls in code that never runs don't count.
+Unresolved calls in code that the pass doesn't visit don't count.
 
 ### Missing data flow
 
@@ -664,7 +681,7 @@ python -m appsec_review.reachability load --export EXPORT --build server --outpu
 possible (`binary_call`). So a function can become `reachable` by it. A certain call says that it happens, not that input comes back
 from it, and a binary doesn't show that. So the caller gets the input back only by assumption (`input_returned_assumed`), as with a call in the source. It closes an open call or lifts a function's
 `callers_not_recorded` only if every binary of the build proves it. If a binary has a caller of a function that nobody can name,
-the function gets a gap. Evidence never removes a call of the export. If two sources
+the function gets a gap. If a binary has a call through a pointer that the export lacks, the caller gets an open call. If the file doesn't say that it lists those calls, the store gets a gap. Evidence never removes a call of the export. If two sources
 disagree, all their calls stay, the open call or the gap stays too, and the summary counts it.
 The tool is trusted to be honest about what it doesn't know: a row that says `complete` and isn't can't be detected in general.
 
@@ -674,25 +691,29 @@ One file per binary, `appsec-review/program-evidence/1`, one JSON object per lin
 `functions`. An example for a small server:
 
 ```jsonl
-{"schema": "appsec-review/program-evidence/1", "build": "server", "key_version": "k2", "database_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd", "tool": "example-reader", "tool_version": "1.0", "binary": "bin/server", "binary_sha256": "1111111111111111111111111111111111111111111111111111111111111111", "symbols_sha256": "2222222222222222222222222222222222222222222222222222222222222222"}
+{"schema": "appsec-review/program-evidence/1", "build": "server", "key_version": "k2", "database_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd", "tool": "example-reader", "tool_version": "1.0", "binary": "bin/server", "binary_sha256": "1111111111111111111111111111111111111111111111111111111111111111", "symbols_sha256": "2222222222222222222222222222222222222222222222222222222222222222", "open_calls_listed": true}
 {"kind": "target_set", "set": "void (Message *)", "targets": ["k2|src/chat.cpp:10:6:on_chat(Message *)", "k2|src/move.cpp:12:6:on_move(Message *)"]}
 {"kind": "call_targets", "caller": "k2|src/net.cpp:40:6:dispatch(Message *)", "path": "src/net.cpp", "line": 52, "target_set": "void (Message *)", "complete": true, "certainty": "candidate", "basis": "address-taken functions of this type"}
 {"kind": "call_targets", "caller": "k2|src/timer.cpp:8:6:tick()", "path": "src/timer.cpp", "line": 11, "targets": ["k2|src/timer.cpp:20:6:save()"], "complete": true, "certainty": "proven", "basis": "the pointer has one constant value"}
 {"kind": "call_targets", "caller": "k2|src/timer.cpp:8:6:tick()", "path": "src/timer.cpp", "line": 14, "targets": ["k2|src/timer.cpp:30:6:log()"], "complete": false, "certainty": "candidate", "basis": "values found in one caller"}
 {"kind": "no_other_callers", "function": "k2|src/admin.cpp:5:6:reset(int)", "references": ["k2|src/admin.cpp:30:6:admin_menu()"], "inlined_at": [], "without_key": 0, "image_gaps": 0, "basis": "all references to the function's address"}
 {"kind": "not_in_binary", "function": "k2|src/old.cpp:3:6:unused()", "inlined_at": null, "basis": "no symbol"}
-{"kind": "end", "rows": 6}
+{"kind": "open_call", "caller": "k2|src/net.cpp:40:6:dispatch(Message *)", "calls": 2, "basis": "calls through a pointer that the export doesn't have"}
+{"kind": "open_calls_without_caller", "calls": 5, "basis": "calls through a pointer in a library"}
+{"kind": "end", "rows": 8}
 ```
 
-Every field is required, and no other field is allowed.
+Every field is required, except for `shared_libraries` and `open_calls_listed` in the header. No other field is allowed.
 
 | Row | Meaning |
 |---|---|
-| header, the first line | `build` as given to `load`; `key_version` and `database_sha256` as in the export's manifest; `binary_sha256` and `symbols_sha256` in lower case, `symbols_sha256` may be `null`. `shared_libraries` may be left out: the names of all shared libraries that the binary loads |
+| header, the first line | `build` as given to `load`; `key_version` and `database_sha256` as in the export's manifest; `binary_sha256` and `symbols_sha256` in lower case, `symbols_sha256` may be `null`. `shared_libraries` may be left out: the names of all shared libraries that the binary loads. `open_calls_listed` may be left out: `true` if the file has a row for every open call, see below |
 | `target_set` | a list that several `call_targets` rows share. It must come before them. `set` is a text or a whole number. |
 | `call_targets` | the functions that calls through a pointer or virtual calls at this caller, `path` and `line` may run: `targets`, or `target_set` with the name of a set |
 | `no_other_callers` | `references`: every function in the binary that calls this function or takes its address. `without_key`: how many references belong to no function with a key, such as one in a table or a vtable. `image_gaps`: how many parts of the binary couldn't be read. `inlined_at`: the functions that hold a copy of its code, `null` if that isn't known |
 | `not_in_binary` | the binary has no code of its own for this function. The functions in `inlined_at` hold a copy of it, so they become possible callers. The row closes and lifts nothing. |
+| `open_call` | the caller has, or may have, this many calls (`calls`, at least 1) whose target isn't known and that the export doesn't have as open calls. They have no place, so nothing closes them |
+| `open_calls_without_caller` | the binary has this many such calls (`calls`, at least 1) in code that is, or may be, no function of the export. Nothing closes them either |
 | `end`, the last line | how many rows are between the header and this one, so that a file that was cut off is noticed |
 
 `complete: true` says that the list has every function that *any* call through a pointer on that line of that caller can run,
@@ -700,6 +721,15 @@ in the whole process. If a target has no key, the row must say `complete: false`
 **each** of the targets is run from there: by a direct call, or because the pointer has this value on some path. It is
 `candidate` if they only fit, or if only one of several is right and the tool can't say which. **Candidates never close a call**, whatever `complete` says: a
 list by type leaves out a function of another type that a cast put into the pointer.
+
+**A tool must write `open_call` for every call through a pointer that it sees and the export doesn't record**, whether it knows a
+target or not, and for every function that may be the caller. If the caller may also be a function that the export doesn't have, the call counts in an
+`open_calls_without_caller` row too. The same goes for a direct call without a known target, and for
+every jump that may leave its function to a place that the tool can't tell, such as one through a table that isn't proven to stay in it. `load` can't
+notice that such a row is missing: a `call_targets` row at a place without an open call only adds its targets. So the header has
+`"open_calls_listed": true` if the tool did this. If it is missing or `false`, as in files from before these rows, the store gets the
+gap `open_calls_not_listed`: nothing that isn't found is `not_reachable`, for the program and for pairs. A warning names the binary.
+Convert its index again.
 
 `basis` names the method, not the place: at most 500 characters, and at most 1,000 different texts per file.
 
@@ -737,6 +767,7 @@ It counts the rest and goes on with less:
 | the caller of a call isn't in the export | no call is added; each target gets the gap `caller_not_named_in_binary` | `rows_ignored` and `functions_with_unnamed_callers` |
 | a target, a reference or a function in `inlined_at` isn't in the export | the others are added; nothing is closed or lifted | `unknown_keys` |
 | the export has no open call at that place | the calls are added | `call_rows_without_open_call` |
+| the caller of an `open_call` isn't in the export | its calls count as `open_calls_without_caller` | `rows_ignored` and `open_calls_without_caller` |
 | the function has no such gap | the calls are added | `functions_without_that_gap` |
 | the binaries may have callers of the function without a name | the function gets that gap | `functions_with_unnamed_callers`, by what says so |
 | the row or the rows of all binaries don't prove enough | the calls are added; the call or gap stays | `open_calls_left_open` and `gaps_kept`, by the first reason that applies |
@@ -809,8 +840,9 @@ gap of the function itself. `not_reachable` can also rest on calls and gaps of o
 that cites it should add the store's `evidence` summary.
 
 `summary` prints that as `evidence`: the binaries with their hashes and tool, `binaries_of_build`, `rows_used`, `edges_added`
-(calls that the export doesn't have), `calls_with_target_set`, `open_calls_closed`, `gaps_lifted`, `disagreements`, the counts
-above, `by_source` (what each `via` changed) and `warnings`.
+(calls that the export doesn't have), `calls_with_target_set`, `open_calls_closed`, `open_calls_added` (calls in
+`open_call` rows; the store keeps one per caller), `open_calls_added_by_basis` (the same by the text of the row), `open_calls_without_caller` (calls in code that may be
+no function of the export), `gaps_lifted`, `disagreements`, the counts above, `by_source` (what each `via` changed) and `warnings`.
 
 #### What a binary can't prove
 
@@ -929,7 +961,8 @@ rounds:
 
 1. For each unknown item, find the first step on its best path that nobody proved. Many items share such a step, so it is
    asked about once. The question is either "does this function hand untrusted input on, and through what?" or "can this
-   call happen?". It shows the functions' source and where the input comes from. Steps that most items wait for go first.
+   call happen?". It shows the functions' source, where the input comes from, and the source that decides the step (see
+   "What decides an answer is shown"). Steps that most items wait for go first.
    An item that an incomplete export keeps in, that no build has, or that is outside every function stays in scope whatever
    the answer, so a step that only such items wait for isn't asked about; `steps_only_for_items_with_gaps` counts these
    steps. The last two kinds get a question of their own afterwards (see "Issues outside functions"), except for an item in a
@@ -944,12 +977,22 @@ rounds:
    read, can't be shown, so that gap isn't asked about.
 4. An item that is still unknown gets one question about its own function. It shows every caller, the places where a
    caller may be missing, whether code outside the program may call it, and every call through an unknown pointer that fits.
-   A no must hold for all of them. So if they don't all fit into one request, or one can't be shown, the item isn't asked
-   about and stays in scope with the status `evidence_shortened`. There is no limit on rounds or
-   questions.
+   A no must hold for all of them. If they don't all fit into one request, the question is asked in parts (below). If one
+   can't be shown, the item isn't asked about and stays in scope with the status `evidence_shortened`. The same holds if the
+   list of callers may be incomplete (see "Callers outside the builds"). Source on the way to the caller that doesn't fit is named
+   in `source_not_shown_of`. There is no limit on rounds or questions.
+   If evidence was missing for an open step that input may come through to the item, a no about the item doesn't count: what a
+   model says about the item's own function can't make up for that. The question says so (`about_open_steps`) and lists at the
+   step what wasn't shown (`undecided_because_not_shown`). A yes counts. After any other answer the item stays `unknown`, with
+   `evidence_shortened` as the first reason.
+   "May come through" covers all that the analysis assumes behind such a step: recorded calls and returns; input that a function
+   gives back to its callers, and they to theirs, at any depth; calls through an unknown pointer that fit; and overrides and
+   callbacks that a library function without source may run. Not covered is input that gets to the item through stored data (reason
+   `input_path_not_shown`): that belongs to the question about the item.
 
 A `yes` or `no` must cite a line that was shown and isn't empty, or it counts as `cannot_tell`. A `no` counts only if the
-source was shown whole and a second request, which doesn't mention the first one, also says `no`. If the model can't be
+source was shown whole and a second request, which doesn't mention the first one, also says `no`. For a question in parts
+that holds for every part. If the model can't be
 reached, the budget is spent or an answer is invalid, the items that wait stay `unknown` and in scope; the summary counts
 them in `unanswered`. The same holds, with the cause `stopped`, if the caller's time is over (`stop`): no question starts
 after that. Answers are stored by the content of the question, so a restart doesn't pay for them again.
@@ -958,6 +1001,85 @@ A question's text is made once to plan it (id, hashes, token count) and dropped.
 free, and dropped with the answer, which goes to a temporary file beside the output. So at most slots × `batch_size`
 questions are in memory with their text, however many items wait. If the source changed in between, the question isn't
 asked (`source_unreadable`) and its items stay in scope.
+
+**What decides an answer is shown.** The program store and the source index often have what a step depends on, so a question
+shows it from the start:
+
+- "Does this function hand input on?": the functions of the same file that it calls, and each variable that it uses and doesn't
+  declare, with every line in the source that names the variable. What a macro in it uses is looked up, too.
+- "Can this call happen?": the functions that the call line or the place where the address is taken passes the pointer to,
+  with what they call in the same file, and the variables and members that the pointer goes through, with every line that
+  names them.
+
+If the answer is still `cannot_tell`, the names in its reason are looked up in all stores and in the source index: a function's
+body, who runs that function, or every line that names a variable, member, type or macro. If that gives something that wasn't
+shown, the question is asked again with it (`also_shown`), and so on until an answer names nothing new. A question about an item
+or a gap is only asked again if everything that its answer named was found, because otherwise a no couldn't count. The other two
+are also asked again with a part of it, and then only a yes counts.
+
+**What a no needs.** A no counts only if nothing that belongs to the evidence is missing. This holds for what is shown from the
+start and for what is looked up later:
+
+- Source lines are shown whole, however long they are. A line that no request can hold ends in `...[line cut]`, and the block says so.
+- All ways in, callers and places are listed as far as they fit. What doesn't fit is counted (`left_out`), and the question says
+  that there are more.
+- If the answer names `A::f`, a function `f` of another class isn't taken for it. Functions of that name without source are
+  listed in `without_source`, unless their declaration shows that they are pure virtual.
+- "Every line that names a variable" means every file that may hold code. Only files with a known ending for documents or data are
+  left out. If a file can't be read, the list isn't complete.
+- Every name that the function or the call line uses is shown or listed in `not_shown`. Not listed are its own local variables,
+  the function itself, and names of the standard library that the source doesn't define. If a name is both a type or
+  macro and a variable, its lines count, not only the definition. A variable whose declaration isn't clear, a name that only a
+  header of the system has, and a member of an object are listed: other code can set them under another name.
+- Code can also change a variable without its name on that line. So each mention of a variable counts as handed on, and is listed in
+  `may_also_change_it`, unless it is one of a short list of plain uses: the value in a calculation, comparison, condition or index,
+  a copy to a number, the variable set by the line itself, an argument whose declared type is a value or `const`,
+  and a few functions and methods of the standard library. A `const` method of the source isn't one of them, because it can
+  change `mutable` members and what its object points at. A function counts as one of the standard
+  library only if the source has none with its name, and a method only if the variable is declared with a type of `std`. A form that
+  the check doesn't know counts as handed on (`reach_judgment_writes.py`). A no doesn't count while anything is listed there, also
+  if the source of the function that gets the variable is shown.
+- An object can give itself away where it is declared, such as one that registers itself in its constructor. So a variable is
+  listed with the line of its declaration unless its type is plain: a number, a pointer, an `enum`, a `struct` that has only
+  variables of plain types and no base, constructor or method, a `typedef` or `using` of one of these, or a type of `std` that
+  owns its value, such as `std::string` or `std::vector<int>`. A `struct` isn't plain if a default value in it has `(`, `this` or
+  `&`. A `std` container is only plain if it holds numbers, enums or other plain types of `std`, because a pointer in it, or in a
+  `struct` that it holds, refers to something else. The same goes for `std::string_view`, `std::span`, smart pointers and
+  iterators. If the source doesn't show what a type is, it isn't plain. This also holds for `const`
+  objects and for `static` variables of the function (`reach_judgment_types.py`).
+- The functions that the main source calls are shown if they fit, also those of other files, or listed in `not_shown`. Common
+  functions of the C library, such as `strlen`, aren't listed if the source has none with the name.
+- If the code calls a type by its name, as in `CCheck(4)`, the type is listed unless it is plain: its constructor, destructor and
+  conversions can run without their name.
+
+Two limits remain, and the summary of each run names them in `limits`. What a called function uses itself, such as a global
+variable, is only looked up if a model names it. A constructor, destructor, operator or conversion that runs without a name in
+the source is only listed for a type that is called by its name, so not for `CLock lock(mutex);` or `a + b`.
+
+If one of these isn't met, a no about a step ends as `evidence_shortened`. A question about an item or a gap isn't asked at all if
+its own evidence is incomplete; if only a step on the way to the item lacked evidence, it is asked for a possible yes (step 4 above).
+The judgments file has `looked_up`, `not_shown` with the reason for each name that couldn't be shown, `local` for names that are
+local variables of shown code and so weren't looked up, and `left_out`.
+
+**Callers outside the builds.** The stores only know the callers in files that were compiled. So the question about an item also
+searches the source index for the function's name in the files that no build has, or that a store names only because of a
+gap. It also searches the parts of compiled files that `#if` may have left out. The lines found are shown as
+`named_outside_the_build`. Only a line that is clearly a comment or a declaration is dropped. The lines are evidence and don't
+decide anything: a call that only a test makes is for the model to weigh. If the index is incomplete or a file can't be read,
+the question isn't asked. Data and configuration files (`.xml`, `.json`, `.ini`, `.yaml`) aren't searched. Not searched for are `main` and its variants, lambdas and operators that convert to a built-in type,
+because no call has their name. The search doesn't see names that a macro puts together with `##`, macros defined on the command
+line, or a constructor called without its name. The summary of each run names the search limits for data files and for `##` in `limits`.
+
+**A question in parts.** There is no limit on the lines of a function: it is shown whole if it fits into the model's
+input. If it doesn't, the question is asked in parts. Each part shows the beginning of the function and a piece of the
+rest, and pieces overlap. Callers and other places are spread over parts, too, with the function's own source, or only its beginning if it is long.
+The parts together show every line and every place. A yes to one part is a yes to the question. A no needs a confirmed no to every
+part. Any other answer to a part leaves the item in scope. Parts are asked in groups of 1, 2, 4 and so on, and the rest isn't
+asked as soon as the answer is known. If the callers or places need more than 8 requests, or one of them fits into none, the
+question isn't asked (`evidence_shortened`), and `left_out` has the number of those that didn't fit.
+
+Two builds can give the same question while only one of them has everything that a no needs. Then these are two questions, and the
+ID of the second one ends in `-cut` or `-whole`.
 
 | `state` | `decision` | Meaning |
 |---|---|---|
@@ -974,7 +1096,8 @@ asked (`source_unreadable`) and its items stay in scope.
 A held item isn't vetted and gets no question ([held issues](filtered-issue-stream.md#held-issues)).
 
 Beside the output are `<name>.estimate.json` (written before the first call), `<name>.judgments.jsonl` (each question with
-both answers and their citations) and `<name>.summary.json`. The settings are in
+all answers and their citations, or its `parts`) and `<name>.summary.json` (among others `questions_in_parts` and
+`asked_again_with_more`). The settings are in
 `[jobs.job_inference_security_review.settings.reach_judgments]`. With `enabled = false` the decisions are the core's answers,
 with the check of the line below, and no call is made; that is also what runs with an older configuration get.
 
@@ -1001,7 +1124,9 @@ answer (`states`), the unknown items that no build has (`items_in_no_build`), th
 their place, by [kind](filtered-issue-stream.md#held-issues) (`places_without_a_function`), those that an incomplete export
 keeps in (`items_kept_in_by_gaps`), those that no answer is about (`items_kept_in_by_type_or_line`), the reasons of both in
 `kept_in_by_reason`, the most questions about gaps, the questions, calls and tokens of the first level, and the most
-questions about single items that can follow. Later levels depend on the answers, so the first level is a lower bound. If
+questions about single items that can follow. `level_1_questions_in_parts` and `level_1_requests` say how many of the first
+level are asked in parts and how many requests all of it takes. Questions that are asked again with more aren't in the
+estimate. Later levels depend on the answers, so the first level is a lower bound. If
 `level_1_without_source` is high, `--source-root` is probably not the folder that the paths in the stores start from.
 `--syntax` takes the SQLite files of the run's `job_tree_sitter_ast`. Without them every line counts as confirmed, so the
 estimate has more questions than a review asks.
@@ -1059,7 +1184,8 @@ never confirmed.
 
 A workflow, a Dockerfile, a lock file, a script or a declaration has no function in the program, so `judge_reachability`
 leaves an issue there `unknown`. `appsec_review.review.reach_outside_code.judge_outside_code` takes its rows with the same
-items and decides these. "Reachable" means here that somebody outside the project can influence it. A row is taken if it is
+items and decides these. "Reachable" means here that input can get to it: anything that isn't fixed in the shown code, whoever
+supplies it, also a file of the project itself, a command line or a download. A row is taken if it is
 `unknown`, no build found a function for it, and its only reasons are `file_not_in_program`, `path_unknown_to_every_build`,
 `compiled_file_without_function`, `source_file_not_compiled`,
 `function_without_body`, `line_not_in_a_function` and `item_has_no_location`. In a file that isn't C or C++,
@@ -1081,25 +1207,44 @@ itself, and a name with a variable in it don't count, and such an issue gets a q
 | `dependency` | the package's entry in `Cargo.lock`, the packages that need it, the advisory, and every place in that Rust project that names the package or the direct dependency that brings it along |
 | `program` | a script, or code that no build has: the file, and every place that names the script or the function |
 | `declaration` | the file, and every place in the code that names what the line declares; for a macro call also its definition |
-| `no_place` | nothing: there is no path, so it isn't asked |
+| `no_place` | nothing: there is no path in the reviewed source, so it isn't asked. The reason is in `open[].no_place` (below) |
 
 A file of more than 600 lines is shown as the function that holds the line, or as the 20 lines before and after a
-declaration. A place is shown with 8 lines before and after it. An answer counts as described above: only two noes that
+declaration. If there is no such function, all of the file is shown. Evidence that doesn't fit into one request is asked about
+in parts, by the rules above. A place is shown with 8 lines before and after it. An answer counts as described above: only two noes that
 cite shown lines give `set_aside_by_model`, with the reason `ruled_out_by_model`, and that never means that the issue is
 false or the code safe. A yes gives `model_judged`. Everything else stays `unknown` and goes on.
+
+A no must also name its ground in `through`: `fixed_values`, `not_used` or `not_passed_on`. With `supplier` (the input is
+trusted, or an attack unlikely), any other word or none, it counts as `cannot_tell`: who would attack is for the later review
+to judge. The record then has `given: no` and `refused: not_about_the_path`, and the summary counts it in
+`noes_not_about_the_path`. The same happens to a no that cites only comments, empty lines or brackets, with
+`refused: citation_not_found`. A model can still name the wrong ground, so the reason is stored beside it.
 
 A no about part of the evidence would mean nothing. So an issue isn't asked about, and goes on, if something is missing.
 `open` then has one of these statuses:
 
 | Status | Meaning |
 |---|---|
-| `item_has_no_location` | the issue has no path, such as a finding on a binary |
+| `item_has_no_location` | the issue has no path in the reviewed source; see below for the reasons |
 | `issue_text_missing` | the item has no `statement`, `rule` or `advisory` |
 | `source_unavailable` | the file or the line can't be read |
 | `not_about_input` | a secret in the source does harm without any input |
 | `wrong_whatever_the_input_is`, `depends_on_who_can_run_it` | the type of weakness, see "Items that no answer is about" |
 | `uses_not_followed` | it isn't clear what names the subject, the search didn't see every file, or the lock file isn't a `Cargo.lock` |
-| `evidence_shortened` | the evidence doesn't fit: a long file without a function around the line, or a name in more than 200 files or 1,200 lines |
+| `evidence_shortened` | the places that name the subject don't fit into 8 requests, or one place fits into none |
+
+An issue without a path keeps the reason `item_has_no_location`, and `open[].no_place` says why it has none. The summary counts
+them in `no_place`. The model never sees this.
+
+| `no_place.reason` | Meaning |
+|---|---|
+| `outside_reviewed_source` | the tool named a file outside the accepted source, such as a header of a dependency or a file that the build made. `file` has its name and `line` the line. Its text is never read |
+| `file_not_matched` | the tool named a file that matches none, or more than one, of the reviewed files |
+| `built_file` | the finding is about a built program or library |
+| `library` | the finding is about a package as a whole |
+| `bytecode_without_source` | the finding is about bytecode whose source isn't in the review; `detail` names it |
+| `tool_names_no_place` | the tool gave none, for example because a protection is missing in the whole app |
 
 The search reads the source index. Files that the run excluded and binary files aren't in it. Any gap of the index other
 than the version-control folder makes the search incomplete. The index holds only the first 131,072 characters of a file,
@@ -1125,9 +1270,13 @@ same fields, except that:
   certain calls lead from the first function to the second. It says nothing about untrusted input.
 - `from` and `to` in each build hold the function that was found, or `null`. `root` has the kind `pair_source`.
 - only calls are followed. Input that is handed back isn't a call, so two findings can share data without a call path.
-- the gap rules are the same, but unresolved and cut calls count only in code that the first function may reach. There,
-  a call through an unknown pointer may reach every function whose address is taken and whose number of parameters
-  fits. If the first function reaches code without a body, that code may call back: virtual functions and the targets of
+- the gap rules are the same, but unresolved and cut calls count only in code that the first function may reach. `open_calls_without_caller` counts for
+  every pair, because nobody knows from where that code runs.
+- **a pair is never `not_reachable` if the first function has an unresolved call, or may lead to a function with one**: over certain or
+  possible calls, or through a gap, such as a function whose callers aren't recorded. That holds for every kind of call and every second function: nobody knows all that is called there. The
+  reason is `unresolved_calls`. If the function fits the call, because its address is taken and its number of parameters
+  fits, `root` and the path also show it.
+- if the first function reaches code without a body, that code may call back: virtual functions and the targets of
   `callback` edges stay `unknown`.
 
 Pairs are grouped by their first function, and each group is swept once. The search stops when every second function of
@@ -1147,6 +1296,7 @@ This list is closed and stable. A name keeps its meaning; a new cause gets a new
 | `input_facts_missing` | a query about untrusted input is missing or didn't finish |
 | `caller_not_covered` | a function that leads here may have callers that aren't recorded |
 | `unresolved_calls` | a call without a known target may call this function |
+| `open_calls_in_running_code` | nothing leads here, but code that may run has calls whose targets aren't all known |
 | `pointer_targets_missing` | the targets of calls through pointers are missing or partial, and such a call may call this function |
 | `caller_files_missing` | functions of this build that may call this function couldn't be exported |
 | `callers_not_recorded` | the producer says that calls to this function may be missing |
@@ -1155,6 +1305,8 @@ This list is closed and stable. A name keeps its meaning; a new cause gets a new
 | `calls_incomplete` | the producer didn't state that the store is complete |
 | `no_program_roots` | no `main`, entry point or export of this build is known, so unused code can't be told apart |
 | `producer_gap` | another gap that the producer reported |
+| `open_calls_not_listed` | the evidence of a binary doesn't say that it lists every call whose targets aren't known |
+| `open_calls_without_caller` | nothing leads here, but a binary has a call whose targets aren't all known in code that may belong to no function of the store, such as a library |
 | `source_file_not_compiled` | the file isn't part of this build |
 | `ruled_out_by_model` | a model ruled out every step that leads here from untrusted input, and nothing else leads here |
 | `function_without_body` | only the declaration is in the program |

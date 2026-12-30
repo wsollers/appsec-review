@@ -32,6 +32,7 @@ from typing import Any
 
 from appsec_review.graph.contract import GRAPH_INDEX
 from appsec_review.indexing.store import _LOCATION, open_shard, shard_key
+from appsec_review.inference.errors import shows_machine_fault
 from appsec_review.review.memory_context import _is_svf_shard, is_c_family
 from appsec_review.review.scope import AcceptedScope
 from appsec_review.review.slicing.contract import GAP_TRUNCATED
@@ -111,6 +112,8 @@ class AcceptedSliceSources:
         try:
             found, reason = self._reader()(source.identity)
         except Exception as exc:  # noqa: BLE001 - an unreadable source is a named gap, never a package failure
+            if shows_machine_fault(exc):
+                raise
             return None, f"source read failed: {type(exc).__name__}"
         if found is None:
             return None, reason or "source is unavailable"

@@ -505,20 +505,6 @@ def _publish_shards(unit: UnitContext, records: list[dict[str, Any]], indexes: A
     return shards
 
 
-class SecurityTaggingError(RuntimeError):
-    """There is no complete tag index, so the run stops instead of reviewing a target without tags."""
-
-
-def _required(handler: Callable[[UnitContext], Mapping[str, Any]]) -> Callable[[UnitContext], Mapping[str, Any]]:
-    """Fail the job when this unit's retry fails too; a degraded receipt would publish an empty tag index."""
-    def fail(unit: UnitContext, *, reason: str = "", gap_record: Mapping[str, Any] | None = None) -> Mapping[str, Any]:
-        del gap_record
-        raise SecurityTaggingError(f"{unit.unit_id} failed twice and the later jobs need its tags: {reason}")
-
-    handler.salvage_degraded = fail  # type: ignore[attr-defined]
-    return handler
-
-
 def build_job(*, infer=None) -> Job:
     """``infer`` is the application's recorded model transport; the model pass uses it only when enabled."""
     def load_taxonomy(unit: UnitContext) -> Mapping[str, Any]:
@@ -743,21 +729,21 @@ def build_job(*, infer=None) -> Job:
 
     u = Unit
     units = (
-        u("taxonomy.load_taxonomy", _required(load_taxonomy)),
-        u("scope.resolve_inputs", _required(resolve_inputs), ("taxonomy.load_taxonomy",)),
+        u("taxonomy.load_taxonomy", load_taxonomy),
+        u("scope.resolve_inputs", resolve_inputs, ("taxonomy.load_taxonomy",)),
         *(u(unit_id, handler, ("taxonomy.load_taxonomy", "scope.resolve_inputs"))
           for unit_id, handler in zip(COLLECTORS, (source_facts, observation_facts, coverage_gaps), strict=True)),
-        u(COLLATION, _required(collate_facets), ("taxonomy.load_taxonomy", "scope.resolve_inputs", *COLLECTORS)),
+        u(COLLATION, collate_facets, ("taxonomy.load_taxonomy", "scope.resolve_inputs", *COLLECTORS)),
         u(MODEL_PASS, model_pass, ("taxonomy.load_taxonomy", "scope.resolve_inputs", COLLATION)),
-        u("crosswalk.apply_crosswalk", _required(apply_crosswalk),
+        u("crosswalk.apply_crosswalk", apply_crosswalk,
           ("taxonomy.load_taxonomy", "scope.resolve_inputs", *COLLECTORS, *COLLATION_UNITS)),
-        u("integrity.validate_assignments", _required(validate_assignments),
+        u("integrity.validate_assignments", validate_assignments,
           ("taxonomy.load_taxonomy", *COLLECTORS, *COLLATION_UNITS, "crosswalk.apply_crosswalk")),
-        u("publication.publish_index", _required(publish_index),
+        u("publication.publish_index", publish_index,
           ("taxonomy.load_taxonomy", "scope.resolve_inputs", "integrity.validate_assignments")),
-        u("publication.publish_tag_cloud", _required(publish_tag_cloud),
+        u("publication.publish_tag_cloud", publish_tag_cloud,
           ("taxonomy.load_taxonomy", "integrity.validate_assignments")),
-        u("publication.publish_handoff", _required(publish_handoff),
+        u("publication.publish_handoff", publish_handoff,
           ("taxonomy.load_taxonomy", "scope.resolve_inputs", *COLLECTORS, *COLLATION_UNITS,
            "integrity.validate_assignments",
            "publication.publish_index", "publication.publish_tag_cloud")),
@@ -773,6 +759,7 @@ def build_job(*, infer=None) -> Job:
         target_access=TargetAccess.CHECKOUT,
         always_execute=False,
         propagate_handoff=True,
+        stop_on_fault=True,
         input_validators=(_validate_config,),
         schema_identity=SCHEMA,
         units=units,

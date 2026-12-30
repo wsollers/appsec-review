@@ -60,6 +60,7 @@ from appsec_review.jobs.artifacts import (
 from appsec_review.jobs.build_discovery import (
     copied_source_symlink, ensure_declared_build_dir, recipe_execution_cwd, validate_build_recipe,
 )
+from appsec_review.jobs.build_recipe_commands import BuildUnitRefused
 from appsec_review.jobs.cataloging import source_fingerprint, write_json
 from appsec_review.jobs.delivery_scope import POLICY_IDENTITY, SCOPE_FIELDS, apply_scope
 from appsec_review.jobs.job_project_build import load_accepted_builds
@@ -384,7 +385,7 @@ def _copy_source(unit: UnitContext, dispatch: Mapping[str, Any], workspace: Path
     destination.parent.mkdir(parents=True, exist_ok=True)
     ignored = frozenset({".git", ".hg", ".svn"})
     if copied_source_symlink(source, ignored) is not None:
-        raise ValueError("build source contains an unsupported symlink")
+        raise BuildUnitRefused("build source contains an unsupported symlink")
     shutil.copytree(source, destination, ignore=shutil.ignore_patterns(*sorted(ignored)))
     root = str(dispatch["root"])
     recipe = dispatch.get("recipe")
@@ -394,7 +395,7 @@ def _copy_source(unit: UnitContext, dispatch: Mapping[str, Any], workspace: Path
             continue
         dependency = (target / Path(*logical.parts)).resolve(strict=True)
         if target not in dependency.parents or not dependency.is_file() or dependency.is_symlink():
-            raise ValueError("build dependency escaped the accepted target")
+            raise BuildUnitRefused("build dependency escaped the accepted target")
         retained = workspace / Path(*logical.parts)
         retained.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(dependency, retained)
@@ -1117,7 +1118,10 @@ def _interface_environment(interfaces: Sequence[Mapping[str, Any]],
 def _recipe_command(workspace: Path, recipe: Mapping[str, Any], phase: str,
                     raw: Sequence[str], validation_unit: Mapping[str, Any]) -> tuple[tuple[str, ...], str]:
     from appsec_review.jobs.build_iterations import prepare_recipe_command
-    return prepare_recipe_command(workspace, validation_unit, recipe, phase, raw)
+    try:
+        return prepare_recipe_command(workspace, validation_unit, recipe, phase, raw)
+    except ValueError as error:
+        raise BuildUnitRefused(str(error)) from error
 
 
 def _production_iteration(unit: UnitContext, request: Mapping[str, Any], dagster_run_id: str,

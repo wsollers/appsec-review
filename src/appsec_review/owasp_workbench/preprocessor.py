@@ -517,8 +517,11 @@ class _Expression:
             return value
         if kind == "number":
             digits = token.replace("'", "")
-            return frozenset({int(digits, 0) if digits[:2].lower() in {"0x", "0b"} or set(digits) == {"0"}
-                              else int(digits, 8) if digits[0] == "0" else int(digits)})
+            try:
+                return frozenset({int(digits, 0) if digits[:2].lower() in {"0x", "0b"} or set(digits) == {"0"}
+                                  else int(digits, 8) if digits[0] == "0" else int(digits)})
+            except ValueError:  # Such as 08, which is no octal number, or thousands of digits
+                raise _Unreadable from None
         if kind != "name":
             raise _Unreadable
         if token == "defined":

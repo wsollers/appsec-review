@@ -14,6 +14,7 @@ from appsec_review.owasp_workbench import assessment, macros, missing_source, si
 from appsec_review.owasp_workbench.assessment import ModelOutputError
 from appsec_review.owasp_workbench.evidence import EvidenceLookupError
 from appsec_review.owasp_workbench.macros import Macros
+from appsec_review.retrieval.source_resolution import SourceUnreadable
 from tests.unit.job_owasp_control_assessment.test_audit_assessment import (
     BATCH, PROFILE, ROOT, assessment_package, unknown_turn,
 )
@@ -39,7 +40,7 @@ def case(accepted, settings):
     return boundary, package, replace(settings, cannot_verify_review_share=0.0, max_turns=4, max_assessor_rounds=3)
 
 
-def assess(case, tmp_path, reason, *, fail_after=None, **limits):
+def assess(case, tmp_path, reason, *, fail_after=None, profile=PROFILE, **limits):
     boundary, package, settings = case
     calls = []
 
@@ -55,7 +56,7 @@ def assess(case, tmp_path, reason, *, fail_after=None, **limits):
 
     result = assessment.run_batch(
         repository_root=ROOT, run_root=tmp_path, batch=BATCH, packages=[package],
-        settings=replace(settings, **limits), worker_profile=PROFILE, reviewer_profile=None,
+        settings=replace(settings, **limits), worker_profile=profile, reviewer_profile=None,
         resolver=boundary.resolver, infer=infer)
     rationale, = {item["rationale"] for item in result["results"][0]["obligations"] if item.get("rationale")}
     return calls, result, rationale
@@ -120,6 +121,14 @@ def test_an_answer_that_then_misses_something_else_gets_that_too(case, tmp_path,
     assert rationale.endswith(f"(answer {taken})") and result["worker"]["status"] == "succeeded"
     if fail_after is None:
         assert len(calls) == 3 and "def unrelated" not in str([read(call) for call in calls])
+
+
+@pytest.mark.parametrize("limits", [{"max_turns": 1}, {"max_turns": 1, "max_assessor_rounds": 1}, {"max_assessor_rounds": 1}],
+                         ids=["one-turn", "one-turn-and-round", "one-round"])
+def test_both_readings_get_their_turn_when_the_settings_leave_none(case, tmp_path, limits):
+    calls, result, rationale = assess(case, tmp_path, IN_TURN, profile={**PROFILE, "retries": 0}, **limits)
+    assert len(calls) == 3 and rationale.endswith("(answer 3)") and result["worker"]["status"] == "succeeded"
+    assert any("def show_user" in text for text in read(calls[2]))
 
 
 def test_what_is_in_no_readable_source_is_named_in_the_answer(case, tmp_path):
@@ -258,7 +267,7 @@ def test_a_file_is_not_passed_over_through_a_fault_of_the_machine(fault):
         with pytest.raises(OSError) as raised:
             look(*asked, **options)
         assert raised.value is fault
-        errors[:] = [FileNotFoundError(errno.ENOENT, "gone")]
+        errors[:] = [SourceUnreadable("indexed source cannot be opened: gone")]
         assert not look(*asked, **options)
 
 

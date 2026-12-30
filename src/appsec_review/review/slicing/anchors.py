@@ -54,6 +54,7 @@ from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from appsec_review.inference.errors import shows_machine_fault
 from appsec_review.review.slicing import spans as function_spans
 from appsec_review.review.slicing.contract import (
     GAP_PATH_UNAVAILABLE, GAP_SOURCE_UNAVAILABLE, GAP_STEP_UNLOCATED, GAP_TRUNCATED, Anchor, FunctionSpan, LineKey,
@@ -99,6 +100,8 @@ def build_request(paths: Sequence[tuple[str, Mapping[str, Any]]], sources: Slice
         try:
             rows = SyntaxTable.of(sources.syntax_rows(path))
         except Exception as exc:  # noqa: BLE001 - spans fall back to text; the syntax strategy reports the failure
+            if shows_machine_fault(exc):
+                raise
             rows = None
             gaps.append(f"{function_spans.GAP_FUNCTION_FALLBACK}: tree_sitter rows for {path} could not be read "
                         f"({type(exc).__name__}); function spans use the text rules")

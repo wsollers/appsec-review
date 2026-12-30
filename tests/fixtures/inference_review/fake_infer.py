@@ -26,7 +26,7 @@ definition-of-done states arise from the fixture accepted index set:
 
 The scenario is a JSON file named by ``APPSEC_C7_SCENARIO`` (``ids``: fixture key -> identity;
 ``calls``: JSONL call log; ``captures``: directory for verifier request bytes; ``fail_roles``:
-roles whose provider always fails; ``gate``: glob that must exist before the first lane A red
+roles whose provider always fails; ``unusable_roles``: roles whose answer is never usable; ``gate``: glob that must exist before the first lane A red
 turn, proving the lanes overlap).
 """
 from __future__ import annotations
@@ -41,7 +41,7 @@ import time
 from typing import Any, Mapping
 
 from appsec_review.inference import ModelResult, ReviewModelRequest
-from appsec_review.inference.errors import ProviderError
+from appsec_review.inference.errors import ModelOutputError, ProviderError
 from tests.fixtures.inference_review.red import Proposal, red_result
 
 TURN = "appsec-review/worker-turn/1"
@@ -126,8 +126,12 @@ class ScriptedInfer:
         task = request.task_input.get("task")
         payload = request.task_input.get("input", {})
         self._log(request, "call")
+        if request.role == "provider-health":
+            return ModelResult(dict(request.task_input))
         if request.role in self.scenario.get("fail_roles", ()):
             raise ProviderError("scripted provider outage", retryable=True)
+        if request.role in self.scenario.get("unusable_roles", ()):
+            raise ModelOutputError("scripted unusable answer")
         if request.schema == "appsec-review/lead-first-check-result/1":
             # No lead earns its place back, so packages hold the leads the admission policy takes.
             return ModelResult({"schema": request.schema, "items": [

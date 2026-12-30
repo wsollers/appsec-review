@@ -45,10 +45,10 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `board` | `board.assemble_board` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_independent_review_club/job.py#L535) |
-| `club` | `club.run_teams` | 1 | `inference_teams` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_independent_review_club/job.py#L568) |
-| `publication` | `publication.publish_handoff` | 1 | `lifecycle` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_independent_review_club/job.py#L667) |
-| `publication` | `publication.publish_ledger_and_timeline` | 1 | `lifecycle` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_independent_review_club/job.py#L651) |
+| `board` | `board.assemble_board` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_independent_review_club/job.py#L540) |
+| `club` | `club.run_teams` | 1 | `inference_teams` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_independent_review_club/job.py#L573) |
+| `publication` | `publication.publish_handoff` | 1 | `lifecycle` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_independent_review_club/job.py#L679) |
+| `publication` | `publication.publish_ledger_and_timeline` | 1 | `lifecycle` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_independent_review_club/job.py#L663) |
 
 ### Accepted input declarations
 
@@ -849,13 +849,17 @@ in `O(1)` memory:
 - Invariant violations: SAST producer leakage, evaluator-root access or a premature read of peer
   observations fail the attempt (`IntegrityError` or `ValueError`) rather than publishing degraded
   club outputs.
+- No answer from the provider: if the provider is down, the job waits for it and then stops. Otherwise the question is
+  asked once more. If at least four areas and more than `lanes.incomplete_gap_ratio` of the inference review stay open,
+  the job stops. Below that the area gets the gap `not checked: no answer from the provider` ([recovery runbook](recovery-repair.md#when-the-model-provider-gives-no-answer)).
 - Stops of the issue gate: a missing program store (`ReachabilityMissingError`), a run without a `[vetting]` table
   (`VettingNotConfiguredError`), an outage of the scorer (`LeadCheckOutageError`) and too many unusable ratings
   (`UnusableAnswersError`) end the attempt with the name of what is wrong.
 
-A step that faults is retried once. A second fault of the same step fails the job and stops the review
-(`Job.stop_on_fault`): nothing is sealed as `current`, and no later job starts. Fix the cause and restart the
-same run ([recovery runbook](recovery-repair.md#a-step-that-fails-twice)).
+A step that faults is retried once. A second fault of the same step fails the job (`Job.stop_on_fault`):
+nothing is sealed as `current`, and no job that needs its results starts. Independent jobs, also paid ones, go on. A worker that failed
+through the machine or our own code, not through a model answer, faults its step too. Fix the cause and restart
+the same run ([recovery runbook](recovery-repair.md#a-step-that-fails-twice)).
 
 ## Acceptance
 

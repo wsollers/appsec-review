@@ -312,9 +312,9 @@ builds the first two; the document hunt package comes only from the separate
 `job_review_package_assembly` and is not yet consumed by this job:
 
 Both reviews wait for both lanes' packages. If accepting the scope, assessing the leads, planning the hunts or
-assembling either lane still fails after its one retry, the job fails with `PackageAssemblyError` instead of
+assembling either lane still fails after its one retry, the job stops on the fault instead of
 reviewing an empty lane: a restart is cheap at that point, a review without its hunts is not. A single
-malformed package is still skipped with its own gap.
+malformed package fails its step too: we write the packages ourselves, so it is our own fault, not a gap.
 
 The lead-lane assembly task also publishes `excluded-leads.json` beside `lead-packages.json`
 (`review/excluded_leads.py`, `inference-review-excluded-leads/1`): every lead the manifest did not admit to
@@ -1039,14 +1039,18 @@ and nothing semantic depends on it.
 
 Every ordinary failure becomes a typed, recorded gap, and the job publishes with status
 `DEGRADED`. This covers:
-- a provider outage, timeout, crash, or invalid output after retries;
-- a team failure;
+- invalid output after retries;
+- few packages without an answer from the provider, also when asked again;
+- a team that lacks an index or the budget it needs;
 - a tool error;
 - a missing upstream shard;
 - a failed strategy.
 
-A fault of a whole step, for example of an entire lane, is not one of them. The step is retried once, and a second
-fault fails the job and stops the review (`Job.stop_on_fault`), so an empty review is never published as finished.
+A failure of the machine or of our own code, even in one package, is not one of them: it faults its whole step. The
+step is retried once, and a second
+fault fails the job and the run (`Job.stop_on_fault`), so an empty review is never published as finished.
+If the provider is down, or leaves at least four packages and more than `incomplete_gap_ratio` of a step's questions
+without an answer, the job stops too (`review/provider_outage.py`, [rule](../operations/recovery-repair.md#when-the-model-provider-gives-no-answer)).
 
 Neither is a fault of the machine the review runs on: too many open files, a disk error or a full disk, no memory, no
 thread, a lookup process that was lost (`machine_faults.shows_machine_fault`). It says nothing about the target, so it
@@ -1460,7 +1464,8 @@ lead_max_claims_per_package = 3
 hunt_max_units = "all"
 hunt_max_claims_per_package = 5
 hunt_panel_rule = "hunt-panel/1"
-incomplete_gap_ratio = 0.25      # above this, the handoff is marked review_incomplete
+incomplete_gap_ratio = 0.25      # above this, the handoff is marked review_incomplete; also the
+                                 # share of a step's questions the provider may leave open
 
 [jobs.job_inference_security_review.settings.red_output]
 max_result_bytes = 65536         # closed red-discovery-result/1 limits (admission rule 1); they
@@ -2011,7 +2016,7 @@ Errors are split so operators can distinguish an incomplete review from a compro
 | `authority_error` | model output requesting target/evaluator-guide access, a widened readable root, or an unapproved tool/capability; conflicting guidance; unauthorized transition | cell gap plus security event; the job fails only if the application granted the request (an `integrity_error`) |
 | `routing_gap` | no persona or stack profile matched, a hunt strategy's required source is unavailable, a unit is below the hunt cutoff | `generalist`/`generic` routing or a skipped lens; recorded in the coverage matrix |
 | `schema_error` | malformed worker output, unknown enum, missing required identity, oversize output | bounded repair/retry, then exact cell gap |
-| `worker_gap` | provider unavailable, timeout, crash, budget denial, canceled/not launched cell | gap; siblings continue |
+| `worker_gap` | provider unavailable, timeout, budget denial, canceled/not launched cell | gap; siblings continue |
 | `coverage_gap` | missing/unavailable producer shard, truncated query, unsupported language/platform, incomplete graph | ledger gap; never clean evidence |
 | `evidence_gap` | unresolved locator, stale evidence, unsatisfied/unsatisfiable request, missing direct evidence, unresolved contradiction | claim remains proposed/supported/insufficient |
 | `independence_gap` | same actor/cache/provider where policy forbids it, verifier saw narratives, verifier produced no independent evidence | no confirmation; reroute or gap |
@@ -2113,7 +2118,7 @@ or timeout setting is embedded in a prompt.
 - With a number, the review-team semaphore admits at most `review_teams` concurrent teams across processes. The
   scheduler is fair-share and work-conserving. Changing `review_teams` changes no cell
   fingerprint.
-- A lane that fails as a whole is retried once and then stops the review. `review_incomplete` is set above
+- A lane that fails as a whole is retried once and then fails the job and the run. `review_incomplete` is set above
   `incomplete_gap_ratio`. A model requesting a forbidden capability yields a cell gap, while the
   application granting one blocks publication.
 - Package and MCP capability builders reject arbitrary path, shell, SQL, regex, network, and
@@ -2988,6 +2993,7 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 | `settings.hunting.max_text_chars` | `2400` | coverage | 64..16000; cross-field checks apply |
 | `settings.lanes.hunt_max_claims_per_package` | `5` | coverage | 1..100; cross-field checks apply |
 | `settings.lanes.hunt_max_units` | `"all"` | coverage | `"all"` or 0..100000; cross-field checks apply |
+| `settings.lanes.incomplete_gap_ratio` | `0.25` | coverage | 0..1; cross-field checks apply |
 | `settings.lanes.lead_max_claims_per_package` | `3` | coverage | 1..100; cross-field checks apply |
 | `settings.models.default.max_input_tokens` | `128000` | coverage | 1..2000000; cross-field checks apply |
 | `settings.models.default.max_output_tokens` | `32000` | coverage | 1..1000000; cross-field checks apply |
@@ -3085,7 +3091,6 @@ Execution changes affect only new attempts. Coverage changes preserve accepted r
 | `settings.lanes.exploration_enabled` | Changes dispatch, required evidence, retry policy not explicitly declared, or selected feature behavior; not an execution capacity. |
 | `settings.lanes.exploration_reserve` | Changes scoring, lane allocation/termination, stable package identity or required reasoning semantics; not a simple exploration ceiling. |
 | `settings.lanes.lead_budget_share` | Changes scoring, lane allocation/termination, stable package identity or required reasoning semantics; not a simple exploration ceiling. |
-| `settings.lanes.incomplete_gap_ratio` | Changes scoring, lane allocation/termination, stable package identity or required reasoning semantics; not a simple exploration ceiling. |
 | `settings.ranking.lps` | Changes scoring, lane allocation/termination, stable package identity or required reasoning semantics; not a simple exploration ceiling. |
 | `settings.ranking.sii` | Changes scoring, lane allocation/termination, stable package identity or required reasoning semantics; not a simple exploration ceiling. |
 | `settings.ranking.hotspot` | Changes scoring, lane allocation/termination, stable package identity or required reasoning semantics; not a simple exploration ceiling. |

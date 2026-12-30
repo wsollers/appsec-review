@@ -1396,7 +1396,7 @@ def _with_resolved_failures(row: Mapping[str, Any], resolver: Any) -> tuple[Mapp
     for answer in agreed or [None]:
         try:
             _extract_subject_spans({**row, "obligations": [answer]} if answer else row, resolver)
-        except (ValueError, OSError, UnicodeError) as exc:
+        except ValueError as exc:
             name = str(((answer or {}).get("obligation") or {}).get("obligation_id") or "")
             unresolved.append(f"{name}: {exc}" if name and len(agreed) > 1 else str(exc))
         else:

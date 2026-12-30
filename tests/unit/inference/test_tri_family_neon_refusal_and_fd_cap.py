@@ -419,7 +419,7 @@ def test_isr_review_lane_closes_core_before_it_records_and_raises_emfile_and_on_
         fc = _FakeCoreWithClose()
         fake_core_box.append(fc)
         budget = SimpleNamespace(take_back_launches=lambda lane: events_order.append(f"take_back:{lane.value}"))
-        return SimpleNamespace(core=fc, budget=budget, semaphore=kwargs["semaphore"], lookup_gaps=lambda: ())
+        return SimpleNamespace(core=fc, budget=budget, semaphore=kwargs["semaphore"], lookup_gaps=lambda: (), unanswered=set())
 
     def _fake_retain_failure(action: str, exc: BaseException, **_details: Any) -> None:
         events_order.append(f"retain_failure:{action}:{type(exc).__name__}")

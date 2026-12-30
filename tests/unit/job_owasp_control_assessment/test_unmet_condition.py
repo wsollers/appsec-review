@@ -83,6 +83,8 @@ def test_an_ordinary_limitation_leaves_the_pass(limitation):
     ("Assumes that the size is bounded; it is clamped in Copy().", True),
     ("Assumes that the size is bounded; Resize checks it.", False),
     ("Lacks a MAX_SLOTS check; Copy clamps externally.", False),
+    pytest.param(f"Assumes that the size is bounded; it is checked in line {'9' * 5000}.", False, id="endless-line"),
+    pytest.param(f"Assumes that the size is bounded; it is checked in lines 3-{'9' * 5000}.", False, id="endless-range"),
     ("The function has no explicit bounds check on the index; the pointer is checked in line 3.", False),
     ("There is no explicit capacity check on the count. Copy checks the pointer first.", False),
     ("The function has no explicit bounds check on the index; the count is checked in line 3.", False),

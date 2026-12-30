@@ -47,6 +47,7 @@ from appsec_review.jobs.job_code_graph_index.build_membership import (
     membership_gaps,
 )
 from appsec_review.process_launch import PROCESS_LAUNCHES, launch_family
+from appsec_review.python_source import parse_python
 from appsec_review.retrieval.model import (
     EntityKind,
     EntityRecord,
@@ -2158,7 +2159,7 @@ def _extract_python_file(
 ) -> None:
     try:
         text = source.data.decode("utf-8")
-        tree = ast.parse(text, filename=path)
+        tree = parse_python(text, path=path)
     except (UnicodeDecodeError, SyntaxError):
         return
 

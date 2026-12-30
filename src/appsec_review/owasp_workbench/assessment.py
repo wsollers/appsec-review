@@ -30,6 +30,9 @@ from appsec_review.inference.errors import (
     PromptLimitExceeded,
     ProviderError,
     failure_category,
+    is_provider_outage,
+    is_system_fault,
+    shows_machine_fault,
 )
 from appsec_review.runtime import execution_safety as safety
 from appsec_review.runtime.oom_guard import is_memory_retry, is_reduced_concurrency_enabled
@@ -52,9 +55,9 @@ from appsec_review.inference.response_remediation import (
     resolve_response_remediation_attempts,
 )
 from appsec_review.inference.usage import total_reported
-from appsec_review.machine_faults import raise_machine_fault
 from appsec_review.observability import PipelineLog
 from appsec_review.retrieval.core import retrieval_caller
+from appsec_review.review.provider_outage import OutageGate, Reply, not_checked
 from appsec_review.storage import canonical_json, file_sha256
 from appsec_review.storage.shared import PublicationThreadPoolExecutor, consume_named, publish_named, safe_path
 from .batching import (
@@ -1061,6 +1064,61 @@ def _close_part_resolver_thread_pool(resolver: Any) -> None:
         close_thread()
 
 
+def _part_reply(outcome: Mapping[str, Any]) -> Reply:
+    if outcome.get("no_answer"):
+        return Reply.MISSING
+    if outcome["status"] == "reused":
+        return Reply.STORED
+    if outcome["status"] == PART_FAILED:
+        return Reply.NO_CALL
+    if not any(attempt.get("dispatched") for attempt in outcome["attempts"]):
+        return Reply.NOT_ASKED
+    # Everything else ended by an answer, if only by an unusable one or a refusal.
+    return Reply.SPENT if outcome["status"] in {"input_budget", "execution_deadline"} else Reply.ANSWERED
+
+
+def _of_both_asks(asks: Sequence[dict[str, Any]], kept: dict[str, Any], row_ids: Sequence[str]) -> dict[str, Any]:
+    """``kept`` with the cost of all asks and with the answers that it lacks and another ask got."""
+    if len(asks) < 2:
+        return kept
+    rows = {str(row["row_id"]): row for row in (kept["proposal"] or {}).get("results", ())}
+    status = {row_id: kept.get("row_status", {}).get(row_id, kept["status"]) for row_id in row_ids}
+    gaps, silent, used = dict(kept.get("split_gaps") or {}), set(kept.get("no_answer", ())), [kept]
+    for other in reversed(asks):
+        if other is kept or other["proposal"] is None:
+            continue
+        used.append(other)
+        for row in other["proposal"]["results"]:
+            row_id = str(row["row_id"])
+            if row_id in rows and row_id not in silent:
+                continue
+            found = {item.get("obligation_id"): item for item in row.get("obligations", ())}
+            found.update((item.get("obligation_id"), item) for item in rows.get(row_id, {}).get("obligations", ()))
+            rows[row_id] = {**row, **rows.get(row_id, {}), "obligations": list(found.values())}
+            if row_id not in other.get("no_answer", ()):
+                silent.discard(row_id)
+                gaps[row_id] = (other.get("split_gaps") or {}).get(row_id, [])
+                status[row_id] = other.get("row_status", {}).get(row_id, other["status"])
+    receipts = list(dict.fromkeys(item for ask in used for item in (
+        ask.get("receipts") or ([ask["receipt"]] if ask.get("receipt") else ()))))
+    merged = {**{key: ask[key] for ask in reversed(used) for key in ("stage_products", "unread_sources") if key in ask},
+              **kept, "attempts": [attempt for ask in asks for attempt in ask["attempts"]],
+              "retrieval_requests": sum(ask["retrieval_requests"] for ask in asks),
+              "looked_up": [item for ask in asks for item in ask.get("looked_up", ())]}
+    if len(used) == 1:
+        return merged
+    merged.pop("no_answer", None)
+    errors = [f"{attempt['error_class']}: {attempt['error']}" for attempt in asks[-1]["attempts"] if attempt.get("error")]
+    gaps.update((row_id, errors) for row_id in silent if not gaps.get(row_id))
+    return {**merged, "proposal": {"schema": TURN_SCHEMA, "action": "final", "results": list(rows.values())},
+            "row_status": status, "status": _merge_status([{"status": item} for item in status.values()]),
+            "split_gaps": {key: items for key, items in gaps.items() if items},
+            "answered_by": _merge_answered_by(used), "receipts": receipts,
+            "receipt": receipts[0] if len(receipts) == 1 else None,
+            "reuse_basis": [item for ask in used for item in ask.get("reuse_basis", ())],
+            **({"no_answer": sorted(silent)} if silent else {})}
+
+
 def investigate(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any],
                 packages: Sequence[Mapping[str, Any]], role: str, profile: Mapping[str, Any],
                 settings: OwaspSettings, resolver: EvidenceResolver, infer: Infer,
@@ -1069,7 +1127,7 @@ def investigate(*, repository_root: Path, run_root: Path, batch: Mapping[str, An
                 max_part_workers: int | None = None,
                 attempt_id: str = "-", unit_id: str = "validation.assessment",
                 response_remediation_attempts: int | None = None,
-                avoid_models: Sequence[str] = ()) -> dict[str, Any]:
+                avoid_models: Sequence[str] = (), outage_gate: OutageGate | None = None) -> dict[str, Any]:
     """Assess a batch in as many request-sized parts as its input budget needs (D-owasp_control_assessment-1).
 
     Each part is assembled once (shared evidence, component context and procedures by id), estimated
@@ -1123,6 +1181,22 @@ def investigate(*, repository_root: Path, run_root: Path, batch: Mapping[str, An
     dispatchable_indices = [idx for idx, part in enumerate(parts) if part.dispatch]
 
     def _contained_part(idx: int, part_resolver: EvidenceResolver) -> dict[str, Any]:
+        """One part's outcome. A part that the provider did not answer is asked once more, see ``OutageGate``."""
+        if outage_gate is None:
+            return _asked_part(idx, part_resolver)
+        asks: list[dict[str, Any]] = []
+
+        def ask() -> dict[str, Any]:
+            asks.append(_asked_part(idx, part_resolver))
+            return asks[-1]
+
+        name = "/".join((batch["batch_id"], role, str(profile["model"]), *parts[idx].row_ids[:1], str(idx)))
+        models = tuple((str(asked["provider"]), str(asked["model"]), str(asked["reasoning"]))
+                       for asked in (profile, rescue_profile) if asked is not None)
+        kept = outage_gate.ask(name, ask, _part_reply, models=models)
+        return _of_both_asks(asks, kept, parts[idx].row_ids)
+
+    def _asked_part(idx: int, part_resolver: EvidenceResolver) -> dict[str, Any]:
         """One part's outcome; a failure of its own leaves its rows unassessed and its siblings running."""
         spent: list[dict[str, Any]] = []
         try:
@@ -1313,6 +1387,7 @@ def investigate(*, repository_root: Path, run_root: Path, batch: Mapping[str, An
                       settings.review_flow is ReviewFlow.STAGED and outcome.get("receipt") else {}),
                    **_calibration(outcome["attempts"]),
                    **({"unread_sources": outcome["unread_sources"]} if outcome.get("unread_sources") else {}),
+                   **({"no_answer": outcome["no_answer"]} if outcome.get("no_answer") else {}),
                    "dispatch": part.dispatch, "trimmed": part.view.get("trimmed"), "status": outcome["status"]}
                   for part, outcome in zip(parts, outcomes, strict=True)],
         "row_status": row_status, "row_gaps": {key: sorted(set(item)) for key, item in row_gaps.items()},
@@ -1552,6 +1627,8 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
             "answered_by": _merge_answered_by(sub_outcomes),
             "looked_up": [item for sub_out in sub_outcomes for item in sub_out.get("looked_up", ())],
             "unread_sources": sum(sub_out.get("unread_sources", 0) for sub_out in sub_outcomes),
+            **({"no_answer": sorted(silent)} if (
+                silent := {row_id for sub_out in sub_outcomes for row_id in sub_out.get("no_answer", ())}) else {}),
             **({"split_gaps": split_gaps} if split_gaps else {}),
             **(
                 {"reuse_basis": [item for sub_out in sub_outcomes for item in sub_out.get("reuse_basis", [])]}
@@ -1707,6 +1784,7 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
     opened: dict[str, Any] = {}
     before_reading: list[Mapping[str, Any]] = []  # The staged flow's transcript with the assessment it held back.
     terminal = "turn_limit"
+    unanswered = False
     policy = RetryPolicy(int(profile["retries"]) + 1, True, True, True)
     from appsec_review.inference import PROVIDERS as _INF_PROVIDERS
     if safety.active():
@@ -2076,6 +2154,8 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
             except (ModelOutputError, CopilotRoutingError, ProviderError, TimeoutError, subprocess.TimeoutExpired, ExecutionLimit) as exc:
                 if isinstance(exc, CopilotRoutingError) and (safety.active() or exc.__cause__ is not None):
                     raise
+                if not isinstance(exc, CopilotRoutingError) and is_system_fault(exc):
+                    raise
                 salvaged_proposal: Mapping[str, Any] | None = None
                 if isinstance(exc, ModelTokenCapExceeded) and getattr(exc, "dimension", None) == "output":
                     cand_prop, cand_raw, cand_res = _extract_token_cap_reply(exc)
@@ -2158,6 +2238,7 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
                 attempt["duration_ms"] = max(0, int((time.monotonic() - call_started) * 1000))
             attempts.append(attempt)
             refused = retry_error is not None and is_cyber_refusal_exception(retry_error)
+            unanswered = retry_error is not None and is_provider_outage(retry_error)
             asked_model = (engine.last_request or request).model
             log.write("OWASP_MODEL_ATTEMPT", **correlation, details={
                 **{key: value for key, value in attempt.items() if key != "error"},
@@ -2421,8 +2502,9 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
                     responses.append(resolver.materialize(query["source_identity"],
                         component_id=allowed[query["source_identity"]], locator=locator,
                         max_lines=settings.max_source_lines))
-            except (ValueError, OSError, UnicodeError) as exc:
-                raise_machine_fault(exc)
+            except ValueError as exc:
+                if shows_machine_fault(exc):
+                    raise
                 resolver.metrics["denials"] += 1
                 responses.append({"gap": f"{type(exc).__name__}: {exc}"})
                 retrieval.update(terminal_status="FAILED", error_class=type(exc).__name__,
@@ -2497,8 +2579,12 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
         terminal = "turn_limit"
     if answered is not None:
         return _accept(answered)
+    # A deadline can end the retries after a call without an answer.
+    silent_rows = list(part.row_ids) if unanswered and terminal in {
+        "timeout", "invalid_or_provider_error", "execution_deadline"} else []
     outcome: dict[str, Any] = {
         "status": terminal,
+        **({"no_answer": silent_rows} if silent_rows else {}),
         "proposal": None,
         "attempts": attempts,
         "retrieval_requests": queries,
@@ -2553,6 +2639,9 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
             "retrieval_requests": queries + rescue_outcome["retrieval_requests"],
             "looked_up": [*looked_up, *rescue_outcome.get("looked_up", ())],
             "rescued": rescue_outcome["proposal"] is not None,
+            # Without a call of its own the rescue says nothing about why there is no answer.
+            **({"no_answer": silent_rows} if silent_rows and rescue_outcome["proposal"] is None and not any(
+                item.get("dispatched") for item in rescue_outcome["attempts"]) else {}),
         }
     if terminal == "input_budget" and (smaller := _halves()) is not None:
         # Fewer obligations carry less evidence, so each half can fit where the whole did not.
@@ -2738,7 +2827,9 @@ def accept_obligations(package: Mapping[str, Any], proposal: Mapping[str, Any] |
                         raise ValueError("complete function does not resolve external authorization policy, "
                                          "middleware, consumer identity or service-guard prerequisites")
                     resolved_citations.append((relation, resolved, check))
-                except (ValueError, OSError, UnicodeError) as exc:
+                except ValueError as exc:
+                    if shows_machine_fault(exc):
+                        raise
                     check["reason"] = f"{type(exc).__name__}: {exc}"
                     first_pass_failures.append((relation, check["reason"], source_identity, aux_incomplete))
                 value["citation_checks"].append(check)
@@ -3089,7 +3180,8 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
               part_pool: PublicationThreadPoolExecutor | None = None,
               max_part_workers: int | None = None,
               attempt_id: str = "-", unit_id: str = "validation.assessment",
-              response_remediation_attempts: int | None = None) -> dict[str, Any]:
+              response_remediation_attempts: int | None = None,
+              outage_gate: OutageGate | None = None) -> dict[str, Any]:
     first_pass = worker_result.get("first_pass") if worker_result is not None else None
     if worker_result is None and first_pass_profile is not None and resolver is not None:
         step_id, _, task_id = unit_id.partition(".")
@@ -3121,7 +3213,7 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
         settings=settings, resolver=resolver, infer=infer, part_pool=part_pool,
         max_part_workers=max_part_workers,
         attempt_id=attempt_id, unit_id=unit_id,
-        response_remediation_attempts=response_remediation_attempts)
+        response_remediation_attempts=response_remediation_attempts, outage_gate=outage_gate)
         # The assessor's model takes over what the cheaper one cannot answer.
         for profile, fallback, items in (
             (worker_profile, effective_fallback, [item for item in ready if item["row_id"] not in cheaper_ids]),
@@ -3178,7 +3270,8 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
             repository_root=repository_root, run_root=run_root, batch=asked, packages=items,
             role="independent_reviewer", profile=profile, settings=settings, resolver=resolver, infer=infer,
             part_pool=part_pool, max_part_workers=max_part_workers, attempt_id=attempt_id, unit_id=unit_id,
-            response_remediation_attempts=response_remediation_attempts, avoid_models=sorted(avoid)), items)
+            response_remediation_attempts=response_remediation_attempts, avoid_models=sorted(avoid),
+            outage_gate=outage_gate), items)
 
     if to_review and review_result is None:
         reviewer = _merge_reviews([review(batch, profile, items, worker) for profile, items in
@@ -3335,6 +3428,9 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
                 gaps.append(f"{role}: {role_status}"
                             + _lost_to_budget(package, role, role_status, answered_ids - unreviewed, reviewed_ids))
             gaps.extend(f"{role}: {_readable(gap, packages)}" for gap in result.get("row_gaps", {}).get(package["row_id"], ()))
+        for role, result in (("worker", worker), ("reviewer", reviewer), ("second verifier", checker)):
+            if any(package["row_id"] in part.get("no_answer", ()) for part in result.get("parts", ())):
+                gaps.append(f"{role}: {not_checked(_scope_name(package))}")
         results.append({
             "row_id": package["row_id"], "package_id": package["package_id"],
             "status": status, "execution_completion": row_completion,

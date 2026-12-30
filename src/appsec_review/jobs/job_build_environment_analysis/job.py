@@ -479,6 +479,6 @@ def build_job(*, before_reading=None):
     return Job(JOB_ID, "build_environment_analysis", UnitExecutor(units).execute,
                produces=PRODUCES, consumes=CONSUMES,
                dispatch=DispatchClass.REVIEW_GRAPH, target_access=TargetAccess.CHECKOUT,
-               always_execute=False, propagate_handoff=True,
+               always_execute=False, propagate_handoff=True, stop_on_fault=True,
                input_validators=(validate_config,), schema_identity=SCHEMA,
                units=units, strict_gaps=True)

@@ -55,7 +55,7 @@ def entries(whole: WholeSource, asked: Place, *, hide: Callable[[str], str]) -> 
     """One entry for each member of its class that the asked function releases."""
     try:
         code = whole.code(asked.identity)
-    except (ValueError, OSError, UnicodeError) as exc:
+    except ValueError as exc:
         raise_machine_fault(exc)
         return []
     text = "\n".join(code.text.split("\n")[asked.lines[0] - 1:asked.lines[1]])

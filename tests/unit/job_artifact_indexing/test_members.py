@@ -113,15 +113,21 @@ def test_retry_indexes_changed_member_rows_without_replacing_old_bytes(tmp_path:
     assert retry["reused_count"] == 1 and retry["indexes"] == result["indexes"]
 
 
-def test_invalid_or_duplicate_member_rows_are_refused(tmp_path: Path) -> None:
+def test_a_manifest_row_that_is_no_row_is_refused(tmp_path: Path) -> None:
     with pytest.raises(ArtifactIndexIntegrityError, match="manifest row is invalid"):
         _members(_unit(tmp_path, [_package_receipt(["not-a-row"])]))
-    duplicate = [{"package_path": "dist/sample.whl", "member": "a", "size_bytes": 1},
-                 {"package_path": "dist/sample.whl", "member": "a", "size_bytes": 1}]
-    with pytest.raises(ArtifactIndexIntegrityError, match="duplicate identity"):
-        _members(_unit(tmp_path, [_package_receipt(duplicate)]))
-    with pytest.raises(ArtifactIndexIntegrityError, match="non-canonical"):
-        _members(_unit(tmp_path, [_package_receipt([{"package_path": "dist/sample.whl", "member": "../x", "size_bytes": 1}])]))
+
+
+def test_odd_member_names_are_normalized_or_left_out_with_a_named_gap(tmp_path: Path) -> None:
+    names = ["a", "a", "./b", "c//d", "/etc/passwd", "../x", "e/../../f", "C:/g", ".", "h\ni"]
+    result = _members(_unit(tmp_path, [_package_receipt(
+        [{"package_path": "dist/sample.whl", "member": name, "size_bytes": 1} for name in names])]))
+    [index] = result["indexes"]
+    paths = {row[0] for row in _rows(tmp_path, index, "SELECT native_id FROM entities")}
+    assert paths == {"a", "b", "c/d", "h\ni"}
+    assert result["gaps"] == [
+        "dist/sample.whl: 5 archive member(s) not indexed: the path is empty or leads outside the archive, first '.'",
+        "dist/sample.whl: 1 archive member(s) listed more than once were indexed once, first 'a'"]
 
 
 def test_member_rows_are_pure_rows_of_the_artifact_sorted_by_member_path(tmp_path: Path) -> None:

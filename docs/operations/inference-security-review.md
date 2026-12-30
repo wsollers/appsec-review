@@ -467,7 +467,8 @@ The comparison gets at most one model turn and **zero worker retrieval requests*
 apparent support with the approved countercase. A property supported for this scope, a
 supported mismatch, no supported conclusion, and a blocked question are different answers.
 The unit uses remaining team-package and shared inference budgets, not a second allowance;
-capacity exhaustion, missing source, an unapproved card or a failed provider are not answers.
+capacity exhaustion, missing source, an unapproved card, a failed provider or an answer that stays
+invalid after its repairs are not answers: that question stays unsettled, and the job goes on.
 
 Use the read-only operator command on an **already accepted** run:
 
@@ -1416,14 +1417,17 @@ snapshot, not the review handoff independently. See [remediation](remediation.md
 
 ## Outcomes
 
-- Ordinary failures, such as provider errors, timeouts, invalid output or a failed team, become typed
-  gaps. The handoff is then published with status `DEGRADED`.
+- Failures of a model call, such as invalid output or a refusal, become typed gaps. The handoff is then published with status `DEGRADED`.
   `review_incomplete = true` is set when the gap ratio of the whole review, or of any
   one lane, exceeds `lanes.incomplete_gap_ratio`.
   This continuation applies only while the runtime permits it: an active first-error controller
   can raise `ReviewStopped` instead. Cancellation/admission refusal is not successful coverage.
-- A fault of a whole step, for example of an entire lane, is retried once. A second fault fails the job
-  and stops the review; no handoff is published. Fix the cause and restart the same run
+- If the provider is down, the job waits for it and then stops. If it works, open questions are asked once more. When at
+  least four packages and more than `lanes.incomplete_gap_ratio` of a step's questions stay open, the job stops; otherwise
+  each package gets a gap ([recovery runbook](recovery-repair.md#when-the-model-provider-gives-no-answer)).
+- A failure of the machine or of our own code is never a gap, even when it hits only one package. It faults the
+  whole step. A faulted step is retried once. A second fault fails the job,
+  no handoff is published, and no job that needs the results starts. Fix the cause and restart the same run
   ([recovery runbook](recovery-repair.md#a-step-that-fails-twice)).
 - Integrity failures block publication and leave the accepted pointer unchanged. These include a
   tampered manifest or shard, a broken ledger chain, a non-deterministic merge, or the application

@@ -5,7 +5,8 @@ from functools import lru_cache
 import re
 
 _SUFFIX = re.compile(r"(?:\.(?:cold|part|isra|constprop|lto_priv|llvm|localalias)(?:\.\d+)*|@@?[A-Za-z][\w.]*)+$")
-_NUMBER = re.compile(r"\d+")
+_DIGITS = "0123456789"
+_NUMBER = re.compile(r"[0-9]{1,9}")
 _MSVC_OPERATORS = dict(zip("23456789ACDEFGHIJKLMNOPQRSTUVWXYZ", (
     " new", " delete", "=", ">>", "<<", "!", "==", "!=", "[]", "->", "*", "++", "--", "-", "+", "&", "->*", "/", "%", "<", "<=", ">", ">=", ",",
     "()", "~", "^", "|", "&&", "||", "*=", "+=", "-="), strict=True))
@@ -149,7 +150,7 @@ def _itanium(name: str) -> str:
             at += 1
     while at < len(text):
         char = text[at]
-        if char.isdigit():
+        if char in _DIGITS:
             match = _NUMBER.match(text, at)
             size = int(match.group())
             part = text[match.end():match.end() + size]
@@ -184,7 +185,7 @@ def _skip_arguments(text: str, at: int) -> int:
     depth = 0
     while at < len(text):
         char = text[at]
-        if char.isdigit():
+        if char in _DIGITS:
             match = _NUMBER.match(text, at)
             at = match.end() + int(match.group())
             continue
@@ -194,7 +195,7 @@ def _skip_arguments(text: str, at: int) -> int:
             depth += 1
             at += 1
             while at < len(text) and text[at] != "E":
-                if text[at].isdigit() and not text[at - 1].islower():
+                if text[at] in _DIGITS and not text[at - 1].islower():
                     match = _NUMBER.match(text, at)
                     if match.end() + int(match.group()) < len(text) and int(match.group()) > 1 and text[match.end()] != "E":
                         at = match.end() + int(match.group())

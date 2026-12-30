@@ -251,7 +251,7 @@ def _entity_places(job: JobContext, drafts: Mapping[str, _Draft],
 
 
 def _weakness(value: Any) -> str:
-    match = re.search(r"\d+", str(value or ""))
+    match = re.search(r"(?<!\d)\d{1,9}(?!\d)", str(value or ""))
     return f"CWE-{int(match.group())}" if match else ""
 
 

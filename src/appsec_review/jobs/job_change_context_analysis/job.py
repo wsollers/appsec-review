@@ -779,7 +779,8 @@ def build_job(*, executor_factory: ExecutorFactory | None = None) -> Job:
         if catalog["source_fingerprint"] != unit.job.source_fingerprint:
             raise ValueError("graph target fingerprint does not match the accepted catalog")
         accepted = _accepted_handoff(run_root, "job_source_history_analysis", required=False)
-        if accepted is None:
+        document = load_accepted_history(run_root) if accepted is not None else None
+        if accepted is None or document is None:
             reason = "source_history_unavailable"
             unit.job.events.write("CHANGE_CONTEXT_HISTORY_UNAVAILABLE", reason=reason)
             return {
@@ -793,8 +794,6 @@ def build_job(*, executor_factory: ExecutorFactory | None = None) -> Job:
                 "snapshot_commit": None,
             }
         handoff, handoff_sha = accepted
-        document = load_accepted_history(run_root)
-        assert document is not None
         outputs = _accepted_outputs(run_root, handoff)
         resolved = outputs["resolve_sources.resolve_history_source"]
         if "by_source" not in resolved:

@@ -690,3 +690,67 @@ def test_failed_source_acquisition_is_scoped_without_discarding_peer(tmp_path, m
     assert normalized["by_source"]["bad"]["reason"] == "upstream_source_failed"
     assert normalized["by_source"]["good"]["change_count"] == 1
     assert "SOURCE_LANE_FAILED" in (unit.job.run_root / "events.jsonl").read_text()
+
+
+ODD_NAME = b"caf\xe9\\x.py"
+OTHER = "c" * 40
+
+
+def odd_log(when: str) -> bytes:
+    """A head commit as usual, then one with a claimed time of ``when`` and a renamed file whose name isn't UTF-8."""
+    return (header() + b"1\t1\ta.py\0" + header(PARENT, when) + b"1\t0\t\0" + ODD_NAME + b"\0a.py\0"
+            + header(OTHER, when) + b"3\t0\t" + ODD_NAME + b"\0")
+
+
+@pytest.mark.parametrize("when", ["99999999999999", "-99999999999999", "9" * 5000, "-" + "9" * 5000])
+def test_odd_names_and_dates_in_the_history_stay_contained(tmp_path, when):
+    unit = baseline(context(tmp_path, "acquire.normalize_changes"))
+    unit.outputs["acquire.git_history"]["raw_log"] = artifact(unit, "log.bin", odd_log(when))
+    result = invoke(unit)
+    assert (result["gaps"], result["terminal_status"]) == (["commit_date_out_of_range"], "PARTIAL")
+    changes = {row["change_id"]: row for row in document(unit, result)["changes"]}
+    # A date before every calendar lies outside the window, one after it counts as the time of the next commit.
+    assert set(changes) == ({HEAD} if when.startswith("-") else {HEAD, PARENT, OTHER})
+    if not when.startswith("-"):
+        assert changes[PARENT]["effective_time"] == STAMP
+        (renamed,), (first,) = changes[PARENT]["files"], changes[OTHER]["files"]
+        assert first["path"] == renamed["renamed_from"] == "//bytes/caf\\xe9\\\\x.py"
+        assert first["current_path"] == "a.py"  # the rename is still followed
+
+
+@pytest.mark.parametrize("when", ["99999999999999", "-99999999999999"])
+def test_a_snapshot_commit_with_an_impossible_date_keeps_the_history(tmp_path, when):
+    unit = baseline(context(tmp_path, "acquire.normalize_changes"))
+    unit.outputs["acquire.git_history"]["raw_log"] = artifact(unit, "log.bin", header(HEAD, when) + b"1\t1\ta.py\0")
+    result = invoke(unit)
+    assert (result["change_count"], result["gaps"]) == (1, ["commit_date_out_of_range"])
+
+
+@pytest.mark.parametrize("log", [b"no header\0", header() + b"x\ty\tz\0", header() + b"1\t1\t\0old\0"])
+def test_a_history_that_cannot_be_read_is_a_named_gap(tmp_path, log):
+    unit = baseline(context(tmp_path, "acquire.normalize_changes"))
+    unit.outputs["acquire.git_history"]["raw_log"] = artifact(unit, "log.bin", log)
+    result = invoke(unit)
+    assert (result["terminal_status"], result["gaps"], result["change_count"]) == ("PARTIAL", ["git_log_unparseable"], 0)
+
+
+def test_odd_names_in_the_tree_and_a_cut_listing_stay_contained(tmp_path, monkeypatch):
+    unit = baseline(context(tmp_path, "resolve_sources.bind_snapshot", files={"a.py": SOURCE}))
+    unit.outputs["resolve_sources.resolve_history_source"]["inputs"]["files"] = [
+        {"path": path, **facts} for path, facts in eligible().items()]
+    listed = f"100644 blob {eligible()['a.py']['blob_id']}\ta.py\0".encode() + (
+        f"100644 blob {HEAD}\t".encode() + ODD_NAME + b"\0")
+    install_runner(monkeypatch, unit, tree=listed + b"100644 bl", truncated=True)
+    result = invoke(unit)
+    assert result["eligible"]["a.py"]["exact"] is True and "tree_listing_truncated" in result["gaps"]
+
+    install_runner(monkeypatch, unit, tree=listed + b"100644 bl\0")
+    result = invoke(unit)
+    assert (result["binding"], result["gaps"]) == ("unavailable", ["git_tree_unparseable"])
+
+
+def test_a_blame_that_cannot_be_read_is_a_named_gap(tmp_path, monkeypatch):
+    unit = baseline(context(tmp_path, "analyze.blame_age"))
+    install_runner(monkeypatch, unit, blame=f"{HEAD} 1 1\ncommitter-time soon\n\tx\n".encode())
+    result = invoke(unit)
+    assert (result["young_line_share"], result["gaps"]) == ({}, ["blame_execution_failed"])

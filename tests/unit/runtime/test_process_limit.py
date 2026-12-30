@@ -2,13 +2,16 @@
 from __future__ import annotations
 
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 import errno
 import fcntl
 import os
 import random
 import heapq
+from multiprocessing.context import ForkProcess
 import subprocess
 import threading
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -16,8 +19,10 @@ import pytest
 from appsec_review.config.capacity import CapacitySettings
 from appsec_review.inference import _copilot_worker as worker
 from appsec_review.inference.errors import (
-    ExecutionContractError, ProviderError, is_start_refusal, process_limit_error,
+    WORKER_DIED, ExecutionContractError, ProviderError, is_start_refusal, is_system_fault, process_limit_error,
+    worker_died_error,
 )
+from appsec_review.jobs.job_cpp_compiled_analysis.reader_process import read_within_limit
 from appsec_review.runtime import capacity, oom_guard
 from appsec_review.runtime.capacity import MIB, CapacityExecutor, Dispatcher, Room
 from appsec_review.start_refusal import SteadyThreadPoolExecutor
@@ -178,6 +183,37 @@ def test_a_refused_start_is_sent_again_and_cuts_the_limit(refusal):
     assert machine.forgotten == 1
 
 
+def test_a_call_whose_process_was_killed_is_sent_again_with_fewer_beside_it():
+    machine = Machine(tasks=5000)
+    dispatcher, events = _dispatcher(machine, Clock(step=0.5))
+    replies = iter([worker_died_error(-9), SimpleNamespace(output_tokens=7)])
+    dispatcher._lane("copilot-sdk", "m").most = 8
+
+    def send(request, *, timeout_seconds):
+        reply = next(replies)
+        if isinstance(reply, BaseException):
+            raise reply
+        return reply
+
+    assert dispatcher.send(send, _request(), 60).output_tokens == 7
+    assert [(item["reason"], item["before"], item["after"]) for item in events] == [("model_process_ended", 12, 5)]
+    assert machine.forgotten == 1
+
+
+def test_a_call_that_ends_its_process_every_time_is_given_up_after_two_more_tries():
+    dispatcher, _ = _dispatcher(Machine(tasks=5000), Clock(step=0.5))
+    sent = []
+
+    def send(request, *, timeout_seconds):
+        sent.append(request)
+        raise worker_died_error(137)
+
+    with pytest.raises(ProviderError) as raised:
+        dispatcher.send(send, _request(), 60)
+    assert raised.value.code == WORKER_DIED and len(sent) == 3
+    assert is_system_fault(raised.value)
+
+
 def test_a_lasting_shortage_ends_as_a_retryable_error():
     dispatcher, _ = _dispatcher(Machine(tasks=5000), Clock(step=60.0))
 
@@ -336,3 +372,32 @@ def test_a_provider_that_keeps_up_is_never_held_back():
     answered, _, reasons = _limits(serves=10**9, later=10**9, hours=1, wanted=150)
     assert set(reasons) == {"healthy_and_full"}
     assert answered[0] > 0.9 * 150 * 120
+
+
+def _guarded_step(folder, step):
+    done, value, fault = oom_guard.run_in_isolated_worker(step, scratch_root=folder)
+    assert done, fault
+    return value
+
+
+@pytest.mark.parametrize("start", (_guarded_step, lambda _folder, step: read_within_limit(step)), ids=("step", "reader"))
+def test_two_threads_never_start_a_process_at_the_same_moment(monkeypatch, tmp_path, start):
+    """filelock, which Dagster loads, refuses a fork while another thread is forking; that is no fault of the step."""
+    launch, forking = ForkProcess._Popen, threading.Lock()
+
+    def refusing(process):
+        if not forking.acquire(blocking=False):
+            raise RuntimeError("os.fork is unsafe while filelock is changing descriptor ownership")
+        try:
+            time.sleep(0.02)
+            return launch(process)
+        finally:
+            forking.release()
+
+    monkeypatch.setattr(ForkProcess, "_Popen", staticmethod(refusing))
+    with ThreadPoolExecutor(4) as pool:
+        assert list(pool.map(lambda number: start(tmp_path, lambda: number), range(4))) == [0, 1, 2, 3]
+
+
+def test_a_step_in_its_own_process_can_start_a_process(tmp_path):
+    assert _guarded_step(tmp_path, lambda: read_within_limit(lambda: "read", wall_seconds=5)) == "read"

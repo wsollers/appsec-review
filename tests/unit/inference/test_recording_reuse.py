@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+import copy
 from dataclasses import replace
 import errno
 import json
@@ -27,6 +28,7 @@ from appsec_review.inference.recording import (
 from appsec_review.inference.usage import Usage
 from appsec_review.observability.events import EventLog, PipelineLog
 from appsec_review.observability.model_calls import call_model
+from appsec_review.review.models import IntegrityError
 from appsec_review.storage.shared import PublicationThreadPoolExecutor
 
 JOB = "job_inference_security_review"
@@ -223,6 +225,32 @@ def test_an_answer_its_caller_rejected_is_asked_again(tmp_path, reason):
     with _attempt(tmp_path, 3):
         answer, = _ask(provider, _request())
     assert len(provider.paid) == 2 and answer.usage_source == "replay"
+
+
+@pytest.mark.parametrize("error, paid", [
+    (ValueError("the text must not be empty"), 3), (IntegrityError("the answer names another area"), 3),
+    (OSError(errno.ENOSPC, "disk full"), 2), (ProviderError("the next call failed", code="network"), 2),
+], ids=lambda value: type(value).__name__)
+@pytest.mark.parametrize("pooled", [False, True], ids=["in_the_unit", "in_a_pool"])
+def test_an_answer_at_which_its_user_failed_is_asked_again(tmp_path, error, paid, pooled):
+    provider, error = Provider(), copy.copy(error)
+
+    def use(note: str, failure: Exception | None = None) -> None:
+        _ask(provider, _request(note))
+        if failure is not None:
+            raise failure
+
+    with pytest.raises(type(error)), _attempt(tmp_path, 1):
+        use("kept")
+        if pooled:
+            with PublicationThreadPoolExecutor(max_workers=1) as pool:
+                pool.submit(use, "failed", error).result()
+        else:
+            use("failed", error)
+    with _attempt(tmp_path, 2):
+        use("failed")
+        use("kept")
+    assert len(provider.paid) == paid
 
 
 def test_a_refusal_in_the_answer_itself_is_asked_again_without_any_mark(tmp_path):

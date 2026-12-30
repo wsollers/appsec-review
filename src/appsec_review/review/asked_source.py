@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from appsec_review.line_numbers import line_number
 from appsec_review.machine_faults import raise_machine_fault
 from appsec_review.reachability.store import short_name
 from appsec_review.review.models import Predicate
@@ -40,8 +41,8 @@ _SPEC = re.compile(r"(\d+)(?:\s*(?:-|\u2013|\u2014|to|through)\s*(\d+)|(\s*\+|\s
 _NAME = re.compile(r"(`?)((?:[A-Za-z_]\w*\s*(?:<[^<>`]*>)?::\s*)*~?[A-Za-z_]\w*)(`|\s?\()?")
 _USES = re.compile(r"\b(?:call(?:s|ed|ers?|ing)?|call[- ]?sites?|writ(?:e|es|ers?|ten|ing)|assign\w*|sets?|where|uses?|used|"
                    r"usages?|references?|populat\w+|initiali[sz]\w+|producers?|consumers?|reads?|readers?)\b", re.IGNORECASE)
-_NUMBERED = re.compile(r"(\d+)(?: in [^|\n]*)?\| ?")
-_OMITTED = re.compile(r"\[lines (\d+)-(\d+) omitted(?:; entity window lines (\d+)-(\d+))?\]")
+_NUMBERED = re.compile(r"(\d{1,12})(?: in [^|\n]*)?\| ?")
+_OMITTED = re.compile(r"\[lines (\d{1,12})-(\d{1,12}) omitted(?:; entity window lines (\d{1,12})-(\d{1,12}))?\]")
 _NO_NAMES = frozenset({item.value for item in Predicate} | {
     "evidence_requests", "cannot_tell", "ast_node", "source_file", "read_source", "read_excerpt", "find", "search",
     "sizeof", "return", "while", "switch", "if", "for", "function", "functions"})
@@ -110,7 +111,7 @@ def wants_in(text: str, reader: SourceReads, near: Sequence[str] = ()) -> list[W
         if meant is None:
             meant = files[0][2] if files else [_only_file(names, reader, near)]
         for spec in _SPEC.finditer(numbers):
-            first, last = int(spec[1]), int(spec[2]) if spec[2] else None
+            first, last = line_number(spec[1]), line_number(spec[2]) if spec[2] else None
             for file in meant:
                 if file is None:
                     continue

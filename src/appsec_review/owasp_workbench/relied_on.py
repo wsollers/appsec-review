@@ -14,6 +14,8 @@ from collections.abc import Iterable, Mapping, Sequence
 import re
 from typing import Any, NamedTuple
 
+from appsec_review.line_numbers import line_number
+
 from . import call_context as calls, side_context
 from .known_callers import place_of
 
@@ -455,7 +457,7 @@ def _places(text: str, own: str, known: Iterable[str]) -> set[Place]:
             continue
         waiting = []
         for part in re.findall(_LINES, token["lines"]):
-            first, *last = (int(number) for number in re.findall(r"\d+", part))
+            first, *last = (line_number(number) for number in re.findall(r"\d+", part))
             waiting.append((first, last[0] if last else first))
             found.add((path, waiting[-1]))
     return found

@@ -71,7 +71,8 @@ Provider implementations, rather than an extra runtime supervisor, own process/S
 `budget`, and `contract`. `ProviderError` explicitly says whether a failure is transient.
 `ModelOutputError` is a schema/decoding failure, `ModelTimeout` is a real `TimeoutError`, and
 `ModelCancelled` preserves cancellation control flow. A programming exception is not inferred to
-be a provider outage. Unexpected application/integrity errors retain evidence and propagate.
+be a provider outage. Neither is a model process on this machine that was killed or died: that is `worker_died`,
+which gets two more tries and then faults the step. Unexpected application/integrity errors retain evidence and propagate.
 
 `inference.usage.Usage` keeps input, output and cache reports independently. Missing, negative,
 boolean and noninteger token values become **unknown (`None`)**, not zero. A known partial sum

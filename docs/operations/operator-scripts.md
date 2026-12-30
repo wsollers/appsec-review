@@ -429,10 +429,15 @@ replaced with ambient Docker execution. This software policy does not supply an 
 service/tool cgroup budget, commission an image builder, install dependencies, activate new
 images, or make compilation ready. Those are separate deployment prerequisites.
 
-The flag rejects application-run resume. A stopped policy journal or submission intent must
-not be deleted to obtain a retry. Recovery requires separately approved compatible checkpoints
-and a supported, explicitly linked new run segment; this option does not implement automatic
-re-execution or authorize a second submission.
+After the cause is fixed, `review-restart --run-id <application run> --parent-run-id <Dagster run>`
+continues the same application run, as it does for a run without this policy. The restart keeps the
+run's first-error mode; the flag itself is only for a fresh review. The new Dagster run gets its own
+policy, journal and controller. The old controller is never reopened: its journal stays under
+`runs/metadata/dagster-safety/`, and its policy moves to
+`data/configuration/execution-safety/<old dagster-uuid>.json`. The restart is refused while a local
+process that the old controller recorded still runs. A plain `review-start --run-id` of such a run is
+refused. Do not delete a stopped policy journal or submission intent to obtain a retry; nothing
+restarts by itself.
 
 The target and recording mode are environment variables of the running containers, fixed when they
 were created. `review-start` checks the requested `--target` and `--recording` against the
@@ -442,7 +447,7 @@ them; it never changes a running stack. Profile and capacity overlay can instead
 
 | Script | Purpose |
 | --- | --- |
-| `review-start [--target T] [--profile P] [--overlay F] [--recording M] [--compiler-target clang\|msvc] [--collection-only] [--no-build] [--cbmc\|--no-cbmc] [--run-id ID] [--parent-run-id UUID --restart-from-job JOB... [--restart-from-step STEP...]] [--stop-on-first-error] [--no-probe] [--id-wait S] [--dry-run] [--force]` | Launch `wave1_review` and return at once. Prints the Dagster run id, the application run id (read back from `runs/<run_id>/run.json` (`appsec-review/run-metadata/1`) for up to `--id-wait` seconds, default 60, else "pending") and the URL. `--profile`/`--overlay` select this run's profile and capacity overlay ([per run](#per-run-profile-and-overlay)); `--target`/`--recording` must match the container. `--run-id` resumes an existing application run (`runs/<run_id>/run.json` must exist) and cannot be combined with first-error mode; pairing `--parent-run-id` and `--restart-from-job` prepares a topological directory restart from `JOB` forward ([recovery](recovery-repair.md)). Refuses when the stack is down, an image pin has moved, CodeQL is enabled without an image builder and the inventory image lacks a matching `preinstalled_runtimes` entry, a run is active (unless `--force`), the selected resource budget differs from an active run's or lease's (even with `--force`), the host is below a required [host capacity](#per-run-profile-and-overlay) (even with `--force`), or, last and before anything is recorded, the selected profile's model login does not answer the probe (even with `--force`; `--no-probe` skips the probe, `--dry-run` does not run it). |
+| `review-start [--target T] [--profile P] [--overlay F] [--recording M] [--compiler-target clang\|msvc] [--collection-only] [--no-build] [--cbmc\|--no-cbmc] [--run-id ID] [--parent-run-id UUID --restart-from-job JOB... [--restart-from-step STEP...]] [--stop-on-first-error] [--no-probe] [--id-wait S] [--dry-run] [--force]` | Launch `wave1_review` and return at once. Prints the Dagster run id, the application run id (read back from `runs/<run_id>/run.json` (`appsec-review/run-metadata/1`) for up to `--id-wait` seconds, default 60, else "pending") and the URL. `--profile`/`--overlay` select this run's profile and capacity overlay ([per run](#per-run-profile-and-overlay)); `--target`/`--recording` must match the container. `--run-id` resumes an existing application run (`runs/<run_id>/run.json` must exist) and cannot be combined with `--stop-on-first-error` (a restart keeps the mode the run was started with); pairing `--parent-run-id` and `--restart-from-job` prepares a topological directory restart from `JOB` forward ([recovery](recovery-repair.md)). Refuses when the stack is down, an image pin has moved, CodeQL is enabled without an image builder and the inventory image lacks a matching `preinstalled_runtimes` entry, a run is active (unless `--force`), the selected resource budget differs from an active run's or lease's (even with `--force`), the host is below a required [host capacity](#per-run-profile-and-overlay) (even with `--force`), or, last and before anything is recorded, the selected profile's model login does not answer the probe (even with `--force`; `--no-probe` skips the probe, `--dry-run` does not run it). |
 | `review-watch [--run ID] [--once] [--interval S]` | Poll the GraphQL API. Prints one line when each job starts (`[ 12.3 min] started codeql_analysis (14/33 jobs)`), one line per failed step, and a final line. Works for any run, whoever started it; `--run` takes a Dagster uuid or an application run id; without it the active run (else the latest). Exit 0 for `SUCCESS`, 1 for `FAILURE`/`CANCELED`. `--once` prints a snapshot and exits. |
 | `review-status [--limit N]` | Recent runs with status, application run id, start and duration, and for each active run its started and finished jobs and current steps. |
 | `review-stop [--now] [--yes] [--reason TEXT] [--dry-run]` | End the current review: lists every non-terminal run, then terminates them through `recover_runs.py`. Default policy `SAFE_TERMINATE`; `--now` uses `MARK_AS_CANCELED_IMMEDIATELY`, which marks runs canceled without waiting (their tool containers may keep running). Needs `--yes` when more than one run is affected. Nothing active is a no-op, exit 0. |
@@ -569,7 +574,7 @@ again with the reason, and the finished jobs among them.
 
 - **Placeholder output.** An optional job whose worker was killed twice (for example, out of memory) can
   end as `COMPLETED_WITH_GAPS` with only generated placeholders. In a run from an older version, any job can. (Now a
-  job that the review needs [stops the review](recovery-repair.md#a-step-that-fails-twice) instead.) A job that
+  job that the review needs [fails](recovery-repair.md#a-step-that-fails-twice) instead.) A job that
   holds only placeholders runs again unless you pass `--keep-degraded`. A job with
   some real output is kept and listed as degraded; add `--rerun-job` to run it again.
 - **Gaps from an unexpected internal error.** An optional job in which our own code failed twice still finishes,

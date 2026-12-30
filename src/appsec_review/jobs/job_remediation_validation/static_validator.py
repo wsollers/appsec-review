@@ -18,11 +18,12 @@ from appsec_review.jobs.job_poc_generation.static_compile_check import (
     detect_poc_language,
     scan_lexical_structure,
 )
+from appsec_review.python_source import parse_python
 
 STATIC_PATCH_VALIDATION_SCHEMA = "appsec-review/remediation-static-patch-validation/2"
 SUPPORTED_REMEDIATION_LANGUAGES = SUPPORTED_POC_LANGUAGES
 
-_HUNK_HEADER_RE = re.compile(r"^@@\s+-(\d+)(?:,(\d+))?\s+\+(\d+)(?:,(\d+))?\s+@@")
+_HUNK_HEADER_RE = re.compile(r"^@@\s+-(\d{1,9})(?:,(\d{1,9}))?\s+\+(\d{1,9})(?:,(\d{1,9}))?\s+@@")
 
 _CONTROL_KEYWORDS = frozenset({
     "if", "for", "while", "switch", "catch", "else", "return", "sizeof", "typeof", "match", "synchronized", "lock",
@@ -222,7 +223,7 @@ def extract_declared_functions(source_text: str, language: str) -> set[str]:
     """Extract Python AST names or regex-matched names; signatures are not compared."""
     if language == "python":
         try:
-            tree = ast.parse(source_text)
+            tree = parse_python(source_text)
         except SyntaxError:
             return set()
         return {
@@ -247,7 +248,7 @@ def verify_patched_syntax(patched_text: str, language: str) -> tuple[bool | None
     """Parse Python without importing it; other languages have no commissioned parser here."""
     if language == "python":
         try:
-            ast.parse(patched_text)
+            parse_python(patched_text)
         except SyntaxError as exc:
             return False, f"Python syntax error on line {exc.lineno}: {exc.msg}"
         return True, None

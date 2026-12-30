@@ -32,9 +32,10 @@ The vocabulary, capability rules, and crosswalk are pinned by path and SHA-256 u
 files without updating its pinned hash fails the job before any unit runs. A namespace marked
 `proposed` in the vocabulary cannot be emitted until its catalog is pinned.
 
-A collector or the optional model pass that fails twice leaves a named gap. Any other step that fails
-twice fails the job with `SecurityTaggingError` and stops the run, because the later jobs would
-otherwise review the target with an empty tag index. After a fix, restart from `job_security_tagging`.
+A step that fails twice fails the job, and every job that reads its tags waits for the repair: they
+would otherwise review the target with an empty tag index, or file code under the wrong component. In
+the optional model pass a refused, rejected or missing answer stays a named gap; a fault of the
+machine or our own code does not. After a fix, restart from `job_security_tagging`.
 
 The collation pass (T-5008, [design](../architecture/collation-pass.md)) adds a `collation` step
 after capability collection that assigns closed facet tags (`role`, `exposure`, `trust`,

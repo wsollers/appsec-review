@@ -302,6 +302,10 @@ def _sanitize_provider_detail(error: BaseException | None) -> dict[str, Any] | N
     return cleaned or None
 
 
+def _receipt_folder(job_id: str, attempt_id: str) -> str:
+    return f"data/inference-executions/{_digest({'job_id': job_id, 'attempt_id': attempt_id})}"
+
+
 class Execution:
     """A sequential bounded conversation, with independent local authorization in its adapter."""
 
@@ -671,9 +675,9 @@ class Execution:
             self.receipts.append(receipt)
             if self.context is not None:
                 context = self.context
-                scope = _digest({"job_id": context.job_id, "attempt_id": context.attempt_id})
                 self.receipt_refs.append(immutable_bytes(context.run_root,
-                    f"data/inference-executions/{scope}/{self.execution_id}/{receipt.sequence:06d}.json",
+                    f"{_receipt_folder(context.job_id, context.attempt_id)}/{self.execution_id}/"
+                    f"{receipt.sequence:06d}.json",
                     canonical_json({**asdict(receipt), "run_id": context.run_id,
                                     "job_id": context.job_id, "attempt_id": context.attempt_id,
                                     "step_id": context.step_id, "task_id": context.task_id})))

@@ -92,7 +92,7 @@ _NUMERIC_CWE_NUMBERS = (
     119, 120, 121, 122, 125, 787, 805, 806,
 )
 NUMERIC_WEAKNESS_CWES = frozenset(f"CWE-{number}" for number in _NUMERIC_CWE_NUMBERS)
-_CWE = re.compile(r"^\s*(?:cwe)?[\s:_-]*0*(\d+)\s*$", re.IGNORECASE)
+_CWE = re.compile(r"^\s*(?:cwe)?[\s:_-]*0*(\d{1,9})\s*$", re.IGNORECASE)
 
 
 def detect(text: str | None) -> tuple[str, ...]:

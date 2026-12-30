@@ -161,6 +161,13 @@ def test_provider_failure_is_a_named_gap_not_a_result(tmp_path, monkeypatch) -> 
     assert job._read(unit, result["purposes"])["components"][0]["status"] == "failed"
 
 
+@pytest.mark.parametrize("error", (ProviderError("can't start new thread", code="process_limit"), TypeError("own code")),
+                         ids=("machine", "own_code"))
+def test_a_system_fault_in_the_pass_faults_its_step(tmp_path, monkeypatch, error) -> None:
+    with pytest.raises(type(error)):
+        run_pass(tmp_path, monkeypatch, Scripted(error=error))
+
+
 def test_enabled_pass_without_a_transport_is_a_named_gap(tmp_path, monkeypatch) -> None:
     _unit, _outputs, result = run_pass(tmp_path, monkeypatch, None)
     assert result["item_count"] == 0 and result["gaps"][0].startswith("collation:model_pass_unavailable")

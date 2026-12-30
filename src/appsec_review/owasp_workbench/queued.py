@@ -121,7 +121,7 @@ def _handlers(whole: WholeSource, name: str, asked: Place, hide: Callable[[str],
     for identity in written:
         try:
             cases += _cases(whole.code(identity), short, asked)
-        except (ValueError, OSError, UnicodeError) as exc:
+        except ValueError as exc:
             raise_machine_fault(exc)
     acting = sorted((case for case in cases if case.calls), key=lambda case: (-case.calls, case.path, case.lines))
     if not acting:

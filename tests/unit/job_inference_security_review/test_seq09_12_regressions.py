@@ -622,7 +622,7 @@ def test_t5279_review_admission_retrieval_gap_records_worker_gap_without_integri
     assert [g.gap_class for g in cell2.outcome.gaps] == [GapClass.WORKER_GAP]
     assert [g.reason for g in cell2.outcome.gaps] == ["retrieval_admission_timeout"]
 
-    # Case 3: RetrievalIntegrityError still fails closed as IntegrityError.
+    # Case 3: RetrievalIntegrityError still fails closed.
     monkeypatch.setattr(
         cards_mod,
         "review_admission",
@@ -640,5 +640,5 @@ def test_t5279_review_admission_retrieval_gap_records_worker_gap_without_integri
         view=view,
         task_input={"package_id": "pkg-hunt-corrupt"},
     )
-    with pytest.raises(IntegrityError):
+    with pytest.raises(RetrievalIntegrityError, match="shard sha256 mismatch"):
         team_handler._run(ctx, cell3, team_handler._validator(ctx, Role.HYPOTHESIS_HUNTER))

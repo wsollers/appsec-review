@@ -6,6 +6,7 @@ from functools import lru_cache
 import hashlib
 import json
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -13,6 +14,7 @@ import pytest
 from appsec_review.config import load_config
 from appsec_review.inference import ModelResult, ReviewModelRequest
 from appsec_review.inference.errors import ModelOutputError, ProviderError
+from appsec_review.jobs.job_final_publication_gate.classify import unanswered_packages
 from appsec_review.jobs.job_owasp_control_assessment import build_job
 from appsec_review.observability import EventLog
 from appsec_review.owasp_workbench import WorkbenchIndex
@@ -217,9 +219,17 @@ def _publish_accepted_handoff(fixture, context: JobContext, outputs: dict) -> No
 
 
 def execute(fixture, transport, *, attempt=1, manifest_path=None, publish_handoff=False, **overrides):
+    """``transport.outage``, if it has one, is what the provider does with the question whether it works."""
+    def infer(request, *, timeout_seconds):
+        if request.role != "provider-health":
+            return transport(request, timeout_seconds=timeout_seconds)
+        if outage := getattr(transport, "outage", None):
+            raise outage
+        return ModelResult({"schema": request.schema, "status": "OK"})
+
     context = context_for(fixture, attempt=attempt, manifest_path=manifest_path, **overrides)
     with publication_scope(context):
-        result = build_job(infer=transport).execute(context)
+        result = build_job(infer=infer).execute(context)
     from appsec_review.runtime.artifacts import unit_step_dir
     assert not result["failed_units"], {
         unit: (unit_step_dir(context.attempt_root, unit) / "traceback.txt").read_text()
@@ -665,12 +675,12 @@ def test_retry_accounts_for_failed_attempt_and_success_without_hiding_unknown_us
 
 def test_partial_resume_reuses_worker_but_performs_missing_independent_review(tmp_path):
     class ReviewerOutage(ScriptedAssessment):
-        failed = False
+        failed = 0
 
         def __call__(self, request, *, timeout_seconds):
             self.error = None
-            if request.role == "independent_reviewer" and not self.failed:
-                self.failed = True
+            if request.role == "independent_reviewer" and self.failed < 2:   # the first ask and the second one
+                self.failed += 1
                 self.error = TimeoutError("reviewer unavailable")
             return super().__call__(request, timeout_seconds=timeout_seconds)
 
@@ -686,6 +696,33 @@ def test_partial_resume_reuses_worker_but_performs_missing_independent_review(tm
     assert sql_row(after)["verification_status"] == "independently_assessed"
     assert before["join.deterministic_join"]["joined"]["accounting"] == after[
         "join.deterministic_join"]["joined"]["accounting"]
+
+
+def test_a_control_without_an_answer_is_named_once_for_the_final_report(tmp_path):
+    transport = ScriptedAssessment(error=ProviderError("scripted outage", code="upstream_error"))
+    outputs = execute(accepted_fixture(tmp_path), transport)
+    recorded = [SimpleNamespace(**gap) for gap in outputs["join.deterministic_join"]["gaps"]]
+    name, = unanswered_packages({"job_owasp_control_assessment": recorded})["job_owasp_control_assessment"]
+    assert name.startswith("component ") and "V1.2.4" in name
+
+
+def test_a_provider_that_dies_before_the_review_stops_the_job_and_the_restart_asks_only_the_reviewer(tmp_path):
+    class ReviewerDown(ScriptedAssessment):
+        outage = ProviderError("scripted outage", code="upstream_error")
+
+        def __call__(self, request, *, timeout_seconds):
+            self.error = self.outage if request.role == "independent_reviewer" else None
+            return super().__call__(request, timeout_seconds=timeout_seconds)
+
+    fixture = accepted_fixture(tmp_path)
+    transport = ReviewerDown()
+    with pytest.raises(AssertionError, match="within inference.provider_wait_seconds"):
+        execute(fixture, transport)
+    assert [request.role for request in transport.calls] == ["control_assessor", "independent_reviewer"]
+    transport.outage = None
+    row = sql_row(execute(fixture, transport, attempt=2))
+    assert [request.role for request in transport.calls[2:]] == ["independent_reviewer"]
+    assert row["verification_status"] == "independently_assessed"
 
 
 @pytest.mark.parametrize("change", ["model", "guidance"])
@@ -762,7 +799,6 @@ def test_verification_skips_independent_reviewer_when_worker_proposal_is_none(tm
         return orig_resolver(unit)
 
     monkeypatch.setattr(owasp_job, "_resolver", tracked_resolver)
-
     class WorkerTimeout(ScriptedAssessment):
         def __call__(self, request, *, timeout_seconds):
             self.calls.append(request)

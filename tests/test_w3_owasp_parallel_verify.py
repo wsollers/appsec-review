@@ -788,6 +788,8 @@ def test_w3_owasp_multiprocess_verification_spool_steals_straggler_batches_and_p
     reviewer_calls: list[str] = []
 
     def mp_infer(request: Any, **_kwargs: Any) -> ModelResult:
+        if request.role == "provider-health":
+            return ModelResult(request.task_input)
         bid = str(request.cell_id).split(":")[1]
         if request.role == "independent_reviewer":
             with call_lock:
@@ -810,7 +812,8 @@ def test_w3_owasp_multiprocess_verification_spool_steals_straggler_batches_and_p
             ver_uid = f"verification.{cell}"
             outputs[ver_uid] = handlers[ver_uid](_make_unit(ctx, ver_uid, outputs))
 
-        assert sorted(reviewer_calls) == [b["batch_id"] for b in batches]
+        # Only the batch that got no answer is asked once more.
+        assert sorted(reviewer_calls) == sorted([*(b["batch_id"] for b in batches), "batch-02"])
 
         synthetic_cell_gap = "cell_04 degraded retry fault synthetic gap"
         outputs["verification.cell_04"] = {

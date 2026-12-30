@@ -525,7 +525,10 @@ def _build_two_hop_club_fixture(
             attempt_root=isr_attempt,
             events=EventLog(isr_attempt / "events.jsonl"),
             output_dir=lambda art: isr_attempt / "out" / art.name,
-        )
+            record_gap=lambda gap, **_named: recorded_gaps.append(gap),
+        ),
+        unit_id="club.verify",
+        recorded_gaps=(recorded_gaps := []),
     )
     scope = AcceptedScope(
         run_id=run_root.name,
@@ -1002,6 +1005,8 @@ def test_club_proposition_needs_both_verifiers(tmp_path: Path, answers, state, o
     seen: list[ReviewModelRequest] = []
 
     def infer(req: ReviewModelRequest, *, timeout_seconds: int) -> ModelResult:
+        if req.role == "provider-health":
+            return ModelResult({"status": "OK"})
         seen.append(req)
         shown = json.dumps([req.guidance_text, req.task_input], sort_keys=True, default=str)
         assert NEON not in shown and OPUS not in shown and "PRIVATE-WHY" not in shown
@@ -1062,6 +1067,10 @@ def test_club_proposition_needs_both_verifiers(tmp_path: Path, answers, state, o
     if outcome == "verifier_missing":
         assert any("only one of two verifiers answered" in str(gap) for gap in record["gaps"])
         assert any(":verifier:failed" in str(gap) for gap in res.gaps)
+        assert [req.model for req in seen if req.task_input["round"] == 1].count(OPUS) == 2      # asked once more
+    assert [(gap["reason"], gap["scope_id"]) for gap in fx["unit"].recorded_gaps] == (
+        [("not checked: no answer from the provider (club.verify)", record["proposition_id"])]
+        if outcome == "verifier_missing" else [])
     if outcome == "confirmed":
         assert {row["producing_cell_id"] for row in record["resolved_relations"]} == {req.cell_id for req in seen}
         _publish_completed_instance(fx["run_root"], JOB_ID)
@@ -1117,6 +1126,8 @@ def test_a_verifiers_answer_of_an_earlier_round_is_never_lost(tmp_path: Path, se
     )
 
     def infer(req: ReviewModelRequest, *, timeout_seconds: int) -> ModelResult:
+        if req.role == "provider-health":
+            return ModelResult({"status": "OK"})
         by_kind, last = _labels_by_kind(req), req.task_input["round"] == 1
         assert "PRIVATE-WHY" not in json.dumps([req.guidance_text, req.task_input], default=str)
         if last and req.model == OPUS and second == "fail":

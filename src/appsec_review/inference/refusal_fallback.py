@@ -22,7 +22,7 @@ from .cyber_filter import (
 )
 from .errors import (
     CopilotRoutingError, ExecutionLimit, FailureCategory, ModelOutputError, ModelTokenCapExceeded,
-    ProviderError, failure_category,
+    ProviderError, failure_category, shows_machine_fault,
 )
 from .recording import answer_rejected
 from .request import ModelRequest, ModelResult, ReviewModelRequest
@@ -251,6 +251,8 @@ class RefusalFallback:
                 if is_cyber_refusal_exception(error):
                     self._note_refusal(model)
                     refused_now.append(model)
+                elif shows_machine_fault(error):
+                    raise  # No other model was asked.
                 elif isinstance(error, (ModelOutputError, ModelTokenCapExceeded)):
                     # It answered. What the answer is worth is decided as for any other model.
                     self._answering = model

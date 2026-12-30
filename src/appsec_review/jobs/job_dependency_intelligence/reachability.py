@@ -20,6 +20,7 @@ from appsec_review.jobs.job_dependency_intelligence.archives import MATCH_CANDID
 from appsec_review.jobs.job_dependency_intelligence.package_versions import PACKAGE_VERSION_KEYS
 from appsec_review.jobs.job_dependency_intelligence.resolution import _ABSENT_VERSION_GRADE, _version_claim
 from appsec_review.jobs.job_dependency_intelligence.native_advisories import purl_parts
+from appsec_review.python_source import parse_python
 from appsec_review.retrieval.source_text import SourceEncodingError, decode_source_text
 from appsec_review.storage import file_sha256
 from appsec_review.storage.shared import REQUESTS, safe_path
@@ -326,7 +327,7 @@ def _python_symbol_uses(
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[str]]:
     """Resolve only immutable, top-level import bindings; ambiguous scopes fail closed."""
     try:
-        tree = ast.parse(text)
+        tree = parse_python(text)
     except (SyntaxError, ValueError, RecursionError):
         return [], [], [f"reachability_python_parse_failed:{rel_path}"]
     imports: list[dict[str, Any]] = []

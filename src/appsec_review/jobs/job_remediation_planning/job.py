@@ -392,4 +392,6 @@ def build_job(*, infer: Infer | None = None, builds_factory: Callable[[Path], Ac
         input_validators=(_validate,),
         schema_identity=REMEDIATION_PLANNING_HANDOFF_SCHEMA,
         units=units,
+        # job_remediation_validation needs the plans; without them it would stop the review itself.
+        stop_on_fault=True,
     )

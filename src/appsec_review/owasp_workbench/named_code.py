@@ -109,7 +109,7 @@ def _has(held: Iterable[tuple[str, int, int]], place: Place) -> bool:
 def _open(whole: WholeSource, identity: str) -> SourceText | None:
     try:
         return whole.source(identity)
-    except (ValueError, OSError, UnicodeError) as exc:
+    except ValueError as exc:
         raise_machine_fault(exc)
         return None
 

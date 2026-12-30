@@ -65,6 +65,7 @@ from appsec_review.jobs.engineering_contracts import (
 )
 from appsec_review.jobs.job_inference_security_review.schemas import SCHEMA_DIRECTORY, SchemaSet
 from appsec_review.jobs.library_reachability_view import published_refs as published_library_refs
+from appsec_review.jobs.lost_jobs import lost_jobs
 from appsec_review.jobs.review_scope_view import FILE_NAME as SCOPE_FILE, review_scope
 from appsec_review.jobs.source_only_view import published_summary_ref
 from appsec_review.lean.consumer import load_lean_verification_context
@@ -190,6 +191,8 @@ def build_job(*, repository_root: Path | None = None) -> Job:
         if "job_poc_generation" in upstream:
             enabled["poc_generation"] = True
         document.update(verify_attachments(unit.job.run_root, document, repository_root=repo(unit), enabled=enabled))
+        document["jobs_lost"] = lost_jobs(unit.job.run_root)
+        lost = {row["job"] for row in document["jobs_lost"]}
         document.update(classifier.recorded_gaps(
             lambda job_id: (gap for _instance, gap in unit.job.iter_upstream_gaps(job_id))))
         configuration_ref = {"path": configuration_path.relative_to(unit.job.run_root).as_posix(),
@@ -218,7 +221,7 @@ def build_job(*, repository_root: Path | None = None) -> Job:
             unit, SCOPE_FILE, review_scope(unit.job.run_root), artifact=REVIEW_SCOPE))
         document["bindings"] += published_library_refs(unit.job.run_root)
         poc = document["capabilities"]["poc_generation"]
-        if "job_poc_generation" in upstream:
+        if "job_poc_generation" in upstream and "job_poc_generation" not in lost:
             require(
                 poc["handoff"] is not None
                 and (
@@ -229,7 +232,7 @@ def build_job(*, repository_root: Path | None = None) -> Job:
             )
         for name, (job, *_rest) in PRODUCERS.items():
             record = document["capabilities"][name]
-            if record["enabled"] and job in upstream:
+            if record["enabled"] and job in upstream and job not in lost:
                 require(
                     record["handoff"] is not None
                     and (

@@ -335,7 +335,7 @@ def _answer_request(attempt: Attempt, request: Any, reader: Reader, *,
                                   if bounds is not None else MAX_DECLARATION_NAME_CHARS)
     tool = request.get("tool") if isinstance(request, Mapping) else None
     parameters = request.get("parameters") if isinstance(request, Mapping) else None
-    if tool not in TOOLS or not isinstance(parameters, Mapping):
+    if not isinstance(tool, str) or tool not in TOOLS or not isinstance(parameters, Mapping):
         return {"status": "denied", "code": "unknown_tool", "reason": "name one of the listed tools with parameters",
                 "corrected": {"tool": "find_declaration", "parameters": {"name": "<function or type name>"}}}, \
             "unknown_tool"

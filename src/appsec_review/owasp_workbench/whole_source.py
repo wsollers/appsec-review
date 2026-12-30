@@ -313,7 +313,7 @@ class WholeSource:
             return data.decode("utf-8", "replace")
         try:
             return "\n".join(self._open(identity).lines)
-        except (ValueError, OSError, UnicodeError) as exc:
+        except ValueError as exc:
             raise_machine_fault(exc)
             return None
 
@@ -364,7 +364,7 @@ class WholeSource:
                 here = self._places(name, identity, language)
                 places += here
                 complete = complete and bool(here)
-            except (ValueError, OSError, UnicodeError) as exc:
+            except ValueError as exc:
                 raise_machine_fault(exc)
                 complete = False
         return Found(tuple(dict.fromkeys(places)), complete, tuple(macros[:MAX_PARSED]), declared)

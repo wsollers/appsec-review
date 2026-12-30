@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from .store import CODES, FIRST_POSSIBLE, GAPS, KINDS, OWN, RETURNED, RETURNED_POSSIBLE, Meter, Program, numbers, short_name
-from .sweep import BY_NAME, CERTAIN, DATA, JUDGED, NOTHING, Graph, Sweep, _takes
+from .sweep import BY_NAME, CERTAIN, DATA, JUDGED, NOTHING, OPEN_ANYWHERE, Graph, Sweep, _takes
 
 # The facts that can be absent, and what can supply each of them.
 FACTS = {
@@ -33,6 +33,7 @@ FACTS = {
     "library_calls_its_inline_function": "peelf-index on every binary with the library: direct calls and inlined copies",
     "library_calls_a_function_of_the_program": "peelf-index on every binary with the library: direct calls",
     "library_calls_the_override": "peelf-index on the library, or CodeQL: which classes are created and given to a library",
+    "target_of_an_open_call": "peelf-index or CodeQL query: what the calls without a complete list of targets run",
     "other_recorded_gap": "see functions_by_reason",
     "input_path": "CodeQL data flow: whether input gets here through stored data",
 }
@@ -231,11 +232,13 @@ class _Split:
         paths = Paths(complete, bytearray(graph.count), [])
         self._first(paths, cost, gaps, inputs)
         paths.only = self._only(complete, cost, gaps, inputs)
-        # Without any path from a start, the sweep only got there because a function may hand input back to it.
+        # Without any path from a start, a function may hand input back to it, or the sweep didn't get there at all.
         rest = _NUMBER["input_path"] if inputs else _NUMBER["other_recorded_gap" if graph.anywhere else "input_is_handed_back"]
+        lost = rest if inputs or graph.anywhere or OPEN_ANYWHERE.isdisjoint(self.found.anywhere) else _NUMBER["target_of_an_open_call"]
         for number, level in enumerate(complete):
             if not level and not paths.fact[number]:
-                fact = _NUMBER["source_not_in_the_database"] if number in graph.bodyless else rest
+                fact = _NUMBER["source_not_in_the_database"] if number in graph.bodyless else (
+                    rest if self.found.order[number] else lost)
                 paths.fact[number] = fact
                 paths.only[number] = 1 << fact
         return paths

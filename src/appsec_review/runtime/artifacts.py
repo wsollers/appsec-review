@@ -532,7 +532,7 @@ class GapStreamWriter:
         if self._handle is None:
             self._ensure_seen_loaded()
             self.path.parent.mkdir(parents=True, exist_ok=True)
-            self._handle = self.path.open("a", encoding="utf-8", buffering=65536)
+            self._handle = self.path.open("a", encoding="utf-8", errors="backslashreplace", buffering=65536)
         return self._handle
 
     def write(

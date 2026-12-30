@@ -9,6 +9,8 @@ import json
 from pathlib import Path
 from typing import Any
 
+from appsec_review.machine_faults import raise_machine_fault
+
 #: Models that get a request another Copilot model refused, in this order.
 DEFAULT_REFUSAL_FALLBACK_MODELS: tuple[str, ...] = (
     "gemini-4-neon",
@@ -16,7 +18,7 @@ DEFAULT_REFUSAL_FALLBACK_MODELS: tuple[str, ...] = (
     "gemini-4-hydrogen",
     "claude-opus-5.5",
 )
-INFERENCE_KEYS = frozenset({"refusal_fallback_models", "continue_copilot_sessions"})
+INFERENCE_KEYS = frozenset({"refusal_fallback_models", "continue_copilot_sessions", "provider_wait_seconds"})
 _MAX_MODELS = 16
 
 
@@ -24,17 +26,21 @@ _MAX_MODELS = 16
 class InferenceSettings:
     """``[inference]``: an empty ``refusal_fallback_models`` switches the refusal fallback off.
 
-    ``continue_copilot_sessions`` is written out only when it is false, so that the resolved configuration of a run
-    from before this setting stays the same.
+    ``provider_wait_seconds``: how long a job waits for a model provider that is down before it stops. It and
+    ``continue_copilot_sessions`` are written out only when they are not the default, so that the resolved
+    configuration of a run from before these settings stays the same.
     """
 
     refusal_fallback_models: tuple[str, ...] = DEFAULT_REFUSAL_FALLBACK_MODELS
     continue_copilot_sessions: bool = True
+    provider_wait_seconds: int = 600
 
     def view(self) -> dict[str, Any]:
         view: dict[str, Any] = {"refusal_fallback_models": list(self.refusal_fallback_models)}
         if not self.continue_copilot_sessions:
             view["continue_copilot_sessions"] = False
+        if self.provider_wait_seconds != InferenceSettings().provider_wait_seconds:
+            view["provider_wait_seconds"] = self.provider_wait_seconds
         return view
 
 
@@ -60,7 +66,10 @@ def parse_inference_settings(raw: Any) -> InferenceSettings:
     continued = raw.get("continue_copilot_sessions", True)
     if type(continued) is not bool:
         raise ValueError("inference.continue_copilot_sessions must be true or false")
-    return InferenceSettings(tuple(models), continued)
+    wait = raw.get("provider_wait_seconds", InferenceSettings().provider_wait_seconds)
+    if type(wait) is not int or not 1 <= wait <= 3_600:
+        raise ValueError("inference.provider_wait_seconds must be an integer in 1..3600")
+    return InferenceSettings(tuple(models), continued, wait)
 
 
 @lru_cache(maxsize=16)
@@ -89,7 +98,8 @@ def run_inference_setting(run_root: Path | None, name: str) -> Any:
         try:
             status = path.stat()
             section = _section(str(path), status.st_mtime_ns, status.st_size)
-        except (OSError, ValueError):
+        except (OSError, ValueError) as exc:
+            raise_machine_fault(exc)  # The default would replace what the run was started with.
             continue
         if name in section:
             return section[name]

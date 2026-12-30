@@ -8,6 +8,7 @@ import pytest
 
 from appsec_review.inference import ModelOutputError, ModelResult, ReviewModelRequest, recording
 from appsec_review.inference.errors import ProviderError
+from appsec_review.machine_faults import MachineFault
 from appsec_review.review.capability import CellCapability
 from appsec_review.retrieval.core import RetrievalIntegrityError
 from appsec_review.review.cells import (
@@ -331,6 +332,33 @@ def test_tool_errors_record_the_request_and_the_failure_site(tmp_path: Path) -> 
     assert "private detail" not in json.dumps(call)
 
 
+@pytest.mark.parametrize("tool", ["find", "expand"])
+@pytest.mark.parametrize("error, contained", [
+    (ValueError("odd request"), True), (LookupError("not there"), True), (KeyError("row_id"), False),
+    (IndexError("list index out of range"), False), (OSError(24, "Too many open files"), False),
+    ("machine", False)], ids=["value", "lookup", "key", "index", "files", "caused-by-machine"])
+def test_only_a_lookup_that_failed_over_its_request_is_a_gap(tmp_path: Path, tool, error, contained) -> None:
+    class Core(SinkCore):
+        def find(self, **_parameters):
+            if error == "machine":
+                raise ValueError("the index could not be read") from OSError(24, "Too many open files")
+            raise error
+
+    asked = {"find": {"kind": "sink_site"}, "expand": {"label": "K1"}}[tool]
+    infer = ScriptedInfer(retrieve({"tool": tool, "parameters": asked}), final(LEAD))
+    view = view_for(labels={"L1": LEAD, "K1": SINK_SITE}, packaged_refs=frozenset({LEAD, SINK_SITE, SYMBOL}))
+
+    def cell():
+        return run(tmp_path, infer, cell_spec=spec(view=view), core=Core(),
+                   cap=capability(tools=("find", "expand"), entities=(SINK_SITE, SYMBOL, LEAD)))
+
+    if contained:
+        assert cell().record.status is CellStatus.SUCCEEDED and len(infer.requests) == 2
+    else:
+        with pytest.raises(MachineFault if error == "machine" else type(error)):
+            cell()
+
+
 def test_an_unknown_kind_is_denied_before_the_index_is_asked(tmp_path: Path) -> None:
     infer = ScriptedInfer(retrieve({"tool": "find", "parameters": {"kind": "not_a_kind"}}), final())
     outcome = run(tmp_path, infer, core=BrokenFindCore())
@@ -492,6 +520,27 @@ def test_provider_failures_are_worker_gaps_never_exceptions(tmp_path: Path, erro
     assert outcome.record.status is status and outcome.record.attempts == 2
     assert [gap.gap_class for gap in outcome.gaps] == [GapClass.WORKER_GAP]
     assert len(outcome.receipt_paths) == 2
+
+
+@pytest.mark.parametrize(("error", "paid_again"), [
+    (RuntimeError("can't start new thread"), 1), (OSError(28, "No space left on device"), 1), (KeyError("bug"), 2),
+], ids=["thread", "disk", "code"])
+def test_a_system_fault_leaves_the_cell_and_a_machine_fault_keeps_its_paid_turns(
+        tmp_path: Path, monkeypatch, error, paid_again) -> None:
+    monkeypatch.setenv(recording.MODE_ENVIRONMENT, "reuse")
+
+    def cell(number: int, infer):
+        with recording.unit_scope(run_root=tmp_path / "2026-10-12-0001", job_id="job_paid", repository_root=None,
+                                  target_root=None, run_id="2026-10-12-0001", attempt_id=f"attempt_{number:04d}",
+                                  unit_id="unit"):
+            return run(tmp_path / str(number), recording.recorded(infer), max_attempts=2)
+
+    turns = (retrieve({"tool": "search", "arguments": {"query": "memcpy"}}), final(SPAN))
+    with pytest.raises(type(error)):
+        cell(1, ScriptedInfer(turns[0], error))
+    restarted = ScriptedInfer(*turns[-paid_again:])
+    assert cell(2, restarted).record.status is CellStatus.SUCCEEDED
+    assert len(restarted.requests) == paid_again
 
 
 def test_unparseable_model_output_is_a_schema_error(tmp_path: Path) -> None:

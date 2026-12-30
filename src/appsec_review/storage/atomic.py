@@ -37,14 +37,19 @@ def copy_file(source: str | Path, destination: str | Path) -> str | Path:
 
 
 def canonical_json(value: Any) -> bytes:
-    return (json.dumps(value, **_CANONICAL_JSON_OPTIONS) + "\n").encode()
+    """The bytes under which a value is stored and hashed.
+
+    Text that UTF-8 can't express, such as an odd file name of a target, is written as a JSON escape and reads back
+    unchanged.
+    """
+    return (json.dumps(value, **_CANONICAL_JSON_OPTIONS) + "\n").encode("utf-8", "backslashreplace")
 
 
 def canonical_json_sha256(value: Any) -> str:
     """Hash the canonical wire bytes without materializing the entire encoding."""
     digest = hashlib.sha256()
     for chunk in json.JSONEncoder(**_CANONICAL_JSON_OPTIONS).iterencode(value):
-        digest.update(chunk.encode())
+        digest.update(chunk.encode("utf-8", "backslashreplace"))
     digest.update(b"\n")
     return digest.hexdigest()
 

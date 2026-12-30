@@ -482,7 +482,7 @@ repair upstream coverage. **Nonretryable does not mean advisory.** See
 | `provenance_unavailable` | Structure names/paths were redacted or truncated by the index; affected processes are identified by record instead of name. Also: the files a captured build compiled could not be established. |
 | `location_unresolved` | Fact lacks a usable location; interaction sites belong to no known process (`assembly.unowned_interactions`) or only to a build of several programs (`assembly.build_wide_interactions`); or final cited record is demoted during citation validation. |
 
-A step that faults is retried once. A second fault fails the job and stops the review
+A step that faults is retried once. A second fault fails the job and the run
 (`Job.stop_on_fault`), so a failed publication is never sealed as `COMPLETED_WITH_GAPS` with nothing
 in it. Fix the cause and restart the job. This includes a second out-of-memory fault.
 

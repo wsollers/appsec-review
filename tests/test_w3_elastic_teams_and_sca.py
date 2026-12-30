@@ -44,6 +44,7 @@ from appsec_review.retrieval import (
     LogicalIdentity,
     RelationRecord,
     RetrievalCore,
+    RetrievalGap,
     SourceLocation,
     write_manifest,
 )
@@ -540,11 +541,11 @@ def _review_library_leads(tmp_path: Path, issue_gate: Any = None) -> SimpleNames
 @pytest.mark.parametrize("answer, decision", [
     ("unknown", ("admitted", None)),
     ("not_reachable", ("set_aside", "not_reachable")),
-    (OSError("disk full"), ("rejected", "team_failed")),
+    (RetrievalGap("no answer"), ("rejected", "team_failed")),
 ])
 def test_library_claims_of_both_tiers_pass_the_issue_gate(tmp_path: Path, answer: Any, decision: tuple) -> None:
     """They name no place in the code. Whatever the gate does, their leads count as leads that made a claim."""
-    failed = isinstance(answer, OSError)
+    failed = isinstance(answer, RetrievalGap)
     judge = PathJudge({} if failed else {None: answer}, *([answer, answer] if failed else []))
     review = _review_library_leads(tmp_path, gate(tmp_path / "gate", judge, vetting=EVERY_SEVERITY))
 

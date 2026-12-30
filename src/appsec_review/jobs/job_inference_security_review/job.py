@@ -87,7 +87,6 @@ from appsec_review.retrieval.core import (
 
 _REVIEW_RETRIEVAL_LIMITS = retrieval_limits(None)
 from appsec_review.retrieval.observations import SEVERITY_ORDER
-from appsec_review.machine_faults import raise_machine_fault
 from appsec_review.reachability.published import published_stores
 from appsec_review.retrieval.workers import open_worker_core
 from appsec_review.review import hunt_plan, obligations, ship_block, tool_rules
@@ -127,6 +126,7 @@ from appsec_review.review.packages import (
     GraphContext, admission_reasons, admitted_leads, first_check_first, rank_hunt_candidates, reviewable_leads,
     sorted_collection,
 )
+from appsec_review.review.provider_outage import HealthCheck, OutageGate, models_of, record_unanswered
 from appsec_review.review.reach_judgment_sources import AcceptedFunctionSources
 from appsec_review.review.references import load_cwe_reference
 from appsec_review.review.result_cache import cache_from_settings
@@ -134,7 +134,7 @@ from appsec_review.review.risk_exceptions import (
     RECORD_NAME, TrackerExceptions, job_policy, review_exceptions_record, review_tracker_exceptions,
 )
 from appsec_review.review.scoring.cwe_impact import ImpactCatalog
-from appsec_review.review.scope import AcceptedScope, ScopeGap, accept_manifest
+from appsec_review.review.scope import AcceptedScope, ScopeGap, accept_manifest, sorted_gaps
 from appsec_review.review.slicing.sources import AcceptedSliceSources
 from appsec_review.review.teams import ReviewTeamSemaphore
 from appsec_review.review.scoring.evidence_source import AcceptedEvidenceSource
@@ -152,7 +152,7 @@ from appsec_review.storage.rows import document_chunks, read_document
 from appsec_review.storage.whole_file import read_file_bytes
 
 from . import audit, bounded_publication, chain_check, chains, stages
-from .file_owners import with_file_owners
+from .file_owners import missing_source_lists, with_file_owners
 from .schemas import SchemaSet, SCHEMA_DIRECTORY
 from .teams import (
     WARRANTS_SCHEMA,
@@ -627,20 +627,6 @@ def review_context(*, run_root: Path, run_id: str, attempt_root: Path, repositor
     return ctx
 
 
-class PackageAssemblyError(RuntimeError):
-    """The reviews have no reliable packages to read, so the job ends before it pays for them."""
-
-
-def _required(handler: Callable[[UnitContext], Mapping[str, Any]]) -> Callable[[UnitContext], Mapping[str, Any]]:
-    """Fail the job when this unit's retry fails too; a degraded receipt would let the reviews run on an empty lane."""
-    def fail(unit: UnitContext, *, reason: str = "", gap_record: Mapping[str, Any] | None = None) -> Mapping[str, Any]:
-        del gap_record
-        raise PackageAssemblyError(f"{unit.unit_id} failed twice and the reviews need it: {reason}")
-
-    handler.salvage_degraded = fail  # type: ignore[attr-defined]
-    return handler
-
-
 def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path | None = None,
               lead_slots: Slots = model_slots, slots: Slots = model_slots) -> Job:
     """Build the job; ``infer`` and ``repository_root`` are injectable for acceptance tests.
@@ -802,13 +788,14 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
     def assemble_scope(unit: UnitContext) -> Mapping[str, Any]:
         scope = _scope(unit)
         evidence_map = scope.evidence_map()
-        gaps = [f"{gap.producer}:{gap.scope}: {gap.state}" for gap in scope.gaps]
+        scope_gaps = sorted_gaps((*scope.gaps, *missing_source_lists(scope)))
+        gaps = [f"{gap.producer}:{gap.scope}: {gap.state}" for gap in scope_gaps]
         return {"artifact": _write(unit, "evidence-map.json", evidence_map, artifact=REVIEW_ACCEPTED_SCOPE),
                 "evidence_map_sha256": sha256_hex(evidence_map),
                 "components": sorted(item.identity for item in scope.components),
                 "source_languages": {item.identity: item.language for item in scope.source_files if item.language},
                 "build_unit_languages": {item.build_unit_id: list(item.languages) for item in scope.build_units},
-                "scope_gaps": [gap.record() for gap in scope.gaps], "gaps": bounded_gap_messages(gaps, 200),
+                "scope_gaps": [gap.record() for gap in scope_gaps], "gaps": bounded_gap_messages(gaps, 200),
                 "terminal_status": _status(gaps)}
 
     # triage -------------------------------------------------------------------------------------
@@ -1206,7 +1193,6 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
             records = []
             left_out = _excluded(shared.scope)
             per_pkg_gaps: list[str] = []
-            malformed: dict[str, str] = {}
             max_bytes = settings.packages.max_package_bytes
             too_big = [package for package in mine if len(package.body) > max_bytes]
             for package in too_big:
@@ -1216,60 +1202,52 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
                                       bytes=len(package.body), max_package_bytes=max_bytes,
                                       largest_part=part, largest_part_bytes=part_bytes)
             for package in mine:
-                try:
-                    document = package.document()
-                    if lane is Lane.LEAD:
-                        # lane A order uses the effective severity (reported if known, else assessed by triage)
-                        rank = lead_package_rank(document)
-                    else:
-                        base_unit_key = str(package.unit_key or "").split("@area:", 1)[0]
-                        pos = shared.positions.get(package.unit_key)
-                        if pos is None:
-                            pos = shared.positions.get(base_unit_key)
-                        if pos is None:
-                            pos = len(shared.positions)
-                            per_pkg_gaps.append(
-                                f"{lane.value}: fallback rank for unmapped unit_key {package.unit_key}"
-                            )
-                        # A unit about files becomes many packages, those with the most severe leads first. Its later
-                        # ones follow after every unit's first, so a ceiling leaves out the lowest risk.
-                        scope = document["scope"]
-                        part = int(str(scope["partition_key"]).rpartition("#")[2] or 0)
-                        round_index = 0 if scope.get("operation") else part
-                        rank = (round_index * (len(shared.positions) + 1) + int(pos),
-                                f"{part:05d}:{package.package_id}")
-                    sanitized = {key: value for key, value in document.items()
-                                 if key not in {"package_id", "manifest_sha256", "input_fingerprint", "run_id"}}
-                    pkg_entities = shared.entities_by_package.get(package.package_id, ())
-                    shards = sorted({label for identity in pkg_entities
-                                     for label in shared.membership.get(identity, ())})
-                    basis = sha256_hex({"package": sanitized, "shards": shards, "assembly": ASSEMBLY_RULE,
-                                        **evidence_rules})
-                    sca_lens = resolve_sca_review_lens(document.get("lead_family"))
-                    pkg_record: dict[str, Any] = {
-                        "package_id": package.package_id, "kind": package.kind, "lane": lane.value,
-                        "sha256": package.sha256, "unit_key": package.unit_key, "rank": list(rank),
-                        "basis": basis, "dependency_shards": shards,
-                        "entities": sorted(set(document["retrieval"]["entity_ids"]) - left_out),
-                        "path": (manifest_path.parent / "packages" / f"{package.package_id}.json")
-                        .resolve().relative_to(unit.job.run_root.resolve()).as_posix(),
-                    }
-                    if package.unit_context is not None:
-                        # The unit's identities stay in its context file: written out per package they repeat
-                        # thousands of identities for every part of the unit.
-                        pkg_record["unit_context"] = package.unit_context.reference()
-                    if sca_lens is not None:
-                        pkg_record["review_lens"] = sca_lens
-                    records.append(pkg_record)
-                except Exception as exc:  # noqa: BLE001
-                    raise_machine_fault(exc)
-                    malformed[package.package_id] = f"{type(exc).__name__}: {str(exc)[:140]}"
-                    per_pkg_gaps.append(
-                        f"{lane.value}: skipped malformed package {package.package_id}: "
-                        f"{malformed[package.package_id]}"
-                    )
+                document = package.document()
+                if lane is Lane.LEAD:
+                    # lane A order uses the effective severity (reported if known, else assessed by triage)
+                    rank = lead_package_rank(document)
+                else:
+                    base_unit_key = str(package.unit_key or "").split("@area:", 1)[0]
+                    pos = shared.positions.get(package.unit_key)
+                    if pos is None:
+                        pos = shared.positions.get(base_unit_key)
+                    if pos is None:
+                        pos = len(shared.positions)
+                        per_pkg_gaps.append(
+                            f"{lane.value}: fallback rank for unmapped unit_key {package.unit_key}"
+                        )
+                    # A unit about files becomes many packages, those with the most severe leads first. Its later
+                    # ones follow after every unit's first, so a ceiling leaves out the lowest risk.
+                    scope = document["scope"]
+                    part = int(str(scope["partition_key"]).rpartition("#")[2] or 0)
+                    round_index = 0 if scope.get("operation") else part
+                    rank = (round_index * (len(shared.positions) + 1) + int(pos),
+                            f"{part:05d}:{package.package_id}")
+                sanitized = {key: value for key, value in document.items()
+                             if key not in {"package_id", "manifest_sha256", "input_fingerprint", "run_id"}}
+                pkg_entities = shared.entities_by_package.get(package.package_id, ())
+                shards = sorted({label for identity in pkg_entities
+                                 for label in shared.membership.get(identity, ())})
+                basis = sha256_hex({"package": sanitized, "shards": shards, "assembly": ASSEMBLY_RULE,
+                                    **evidence_rules})
+                sca_lens = resolve_sca_review_lens(document.get("lead_family"))
+                pkg_record: dict[str, Any] = {
+                    "package_id": package.package_id, "kind": package.kind, "lane": lane.value,
+                    "sha256": package.sha256, "unit_key": package.unit_key, "rank": list(rank),
+                    "basis": basis, "dependency_shards": shards,
+                    "entities": sorted(set(document["retrieval"]["entity_ids"]) - left_out),
+                    "path": (manifest_path.parent / "packages" / f"{package.package_id}.json")
+                    .resolve().relative_to(unit.job.run_root.resolve()).as_posix(),
+                }
+                if package.unit_context is not None:
+                    # The unit's identities stay in its context file: written out per package they repeat
+                    # thousands of identities for every part of the unit.
+                    pkg_record["unit_context"] = package.unit_context.reference()
+                if sca_lens is not None:
+                    pkg_record["review_lens"] = sca_lens
+                records.append(pkg_record)
             accounting = {"packages": account(f"{lane.value}_package_assembly", [item.package_id for item in mine],
-                                              done=[item["package_id"] for item in records], failed=malformed)}
+                                              done=[item["package_id"] for item in records])}
             if lane is Lane.HUNT:
                 rows = assembly.manifest["units"]
                 accounting["units"] = account(
@@ -1487,21 +1465,27 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
             finally:
                 if ctx is not None and hasattr(ctx.core, "close"):
                     ctx.core.close()
-            for package_id, reason in ctx.lookup_gaps():
-                unit.job.record_gap(
-                    producer_gap(GapCode.INPUT_UNAVAILABLE, reason[:500], unit_id=unit.unit_id,
-                                 scope_id=package_id, retryable=False),
-                    unit_id=unit.unit_id, code=GapCode.INPUT_UNAVAILABLE.value, retryable=False,
+            try:
+                record_unanswered(unit, ctx.unanswered)
+                for package_id, reason in ctx.lookup_gaps():
+                    unit.job.record_gap(
+                        producer_gap(GapCode.INPUT_UNAVAILABLE, reason[:500], unit_id=unit.unit_id,
+                                     scope_id=package_id, retryable=False),
+                        unit_id=unit.unit_id, code=GapCode.INPUT_UNAVAILABLE.value, retryable=False,
+                    )
+                return _publish_lane_document(
+                    unit,
+                    lane=lane,
+                    settings=settings,
+                    packages_doc=packages_doc,
+                    works=works,
+                    ledger_path=ledger_path,
+                    document=document,
                 )
-            return _publish_lane_document(
-                unit,
-                lane=lane,
-                settings=settings,
-                packages_doc=packages_doc,
-                works=works,
-                ledger_path=ledger_path,
-                document=document,
-            )
+            except Exception:
+                # The step runs again from the start, so its packages must find room in the budget again.
+                ctx.budget.take_back_launches(lane)
+                raise
 
         return handler
 
@@ -1669,6 +1653,7 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
                                       vetting=vetting, gate_decisions=decisions, slots=slots)
         finally:
             ctx.core.close()
+        record_unanswered(unit, ctx.unanswered)
         unit.job.events.write("INFERENCE_REVIEW_ATTACK_CHAIN_COMPOSITION_COMPLETED",
                               **document["accounting"], findings=document["links"]["findings"],
                               pairs=document["links"]["pairs"], expanded=document["exploration"]["expanded"],
@@ -1694,6 +1679,7 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
                                             ledger_path=ledger_path, stream=unit.unit_id, slots=slots)
             finally:
                 ctx.core.close()
+            record_unanswered(unit, ctx.unanswered)
             result = {"artifact": _write(unit, f"{kind}-challenges.json", document, artifact=ATTACK_CHAINS),
                       "ledger_shard": _artifact(unit.job.run_root, ledger_path), "gaps": document.get("gaps", []),
                       "terminal_status": _status(document.get("gaps", []))}
@@ -1811,7 +1797,7 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
         register = settings.bounded_club
         if register is None:
             return {"enabled": False, "gaps": [], "terminal_status": "SKIPPED_POLICY"}
-        from .bounded_comparison import compare_question
+        from .bounded_comparison import ROLE, asked_together
         scope = _scope(unit)
         sets = {lane: _read(unit.job.run_root, unit.output(f"packages.assemble_{lane}_packages")["artifact"])
                 for lane in ("lead", "hunt")}
@@ -1828,13 +1814,18 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
             repository_root=repo(unit), settings=settings, infer=infer or _default_infer(),
             manifest_sha256=scope.manifest_sha256, manifest_path=scope.manifest_path,
             packages_doc=sets["lead"], scope_out=unit.output("scope.assemble_scope"))
+        gate = OutageGate(settings.lanes.incomplete_gap_ratio, health=HealthCheck(
+            ctx.infer, ctx.run_root, ctx.run_id, "job_inference_security_review", ctx.attempt_id))
+        compare, ask_again = asked_together(gate, models_of(ctx.profile(ROLE)))
         try:
             report, counts, members = bounded_publication.publish_club(
                 scope=scope, ctx=ctx, works=works, register=register,
                 root=unit.job.output_dir(BOUNDED_CLUB_RECORDS),
                 report_dir=unit.job.output_dir(BOUNDED_CLUB_REPORT),
                 ledger_head=ledger["ledger_head_sha256"],
-                claim_states={row["claim_id"]: row["state"] for row in projection["claims"]}, compare=compare_question)
+                claim_states={row["claim_id"]: row["state"] for row in projection["claims"]}, compare=compare,
+                ask_again=ask_again)
+            record_unanswered(unit, gate.finish())
         finally:
             ctx.core.close()
         gaps = (["bounded_club: unsettled questions or unmapped nominations; see the protected report"]
@@ -2159,12 +2150,12 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
     # Neither review starts paying before both lanes have their packages.
     assembled = ("packages.assemble_lead_packages", "packages.assemble_hunt_packages")
     units = (
-        Unit("scope.accept_manifest", _required(accept)),
-        Unit("scope.assemble_scope", _required(assemble_scope), ("scope.accept_manifest",)),
-        Unit("triage.lead_severity", _required(triage_leads), ("scope.assemble_scope",)),
-        Unit("packages.plan_hunt_campaign", _required(plan_hunt_campaign), ("triage.lead_severity",)),
-        Unit("packages.assemble_lead_packages", _required(assemble(Lane.LEAD)), ("packages.plan_hunt_campaign",)),
-        Unit("packages.assemble_hunt_packages", _required(assemble(Lane.HUNT)), ("packages.plan_hunt_campaign",)),
+        Unit("scope.accept_manifest", accept),
+        Unit("scope.assemble_scope", assemble_scope, ("scope.accept_manifest",)),
+        Unit("triage.lead_severity", triage_leads, ("scope.assemble_scope",)),
+        Unit("packages.plan_hunt_campaign", plan_hunt_campaign, ("triage.lead_severity",)),
+        Unit("packages.assemble_lead_packages", assemble(Lane.LEAD), ("packages.plan_hunt_campaign",)),
+        Unit("packages.assemble_hunt_packages", assemble(Lane.HUNT), ("packages.plan_hunt_campaign",)),
         Unit("lead_review.teams", review(Lane.LEAD), assembled),
         Unit("hunt_review.teams", review(Lane.HUNT), assembled),
         Unit("club_verification.verify_propositions", verify_club_propositions, ("scope.accept_manifest",)),

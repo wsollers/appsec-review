@@ -37,6 +37,7 @@ from appsec_review.inference import ModelOutputError, ModelResult, ReviewModelRe
 from appsec_review.inference.cyber_filter import is_cyber_refusal_exception, is_json_embedded_cyber_refusal
 from appsec_review.inference.errors import (
     CopilotRoutingError, ExecutionLimit, FailureCategory, ModelTokenCapExceeded, ProviderError, failure_category,
+    is_provider_outage, is_system_fault, shows_machine_fault,
 )
 from appsec_review.inference.execution import CallAccounting, CallContext, Execution, RetryPolicy
 from appsec_review.inference.recording import answer_rejected, conversation_ended, conversation_started
@@ -50,7 +51,7 @@ from appsec_review.inference.response_remediation import (
     resolve_response_remediation_attempts,
 )
 from appsec_review.inference.usage import Usage
-from appsec_review.machine_faults import raise_machine_fault, shows_machine_fault
+from appsec_review.machine_faults import raise_machine_fault
 from appsec_review.runtime import execution_safety as safety
 from appsec_review.retrieval._query_work import CursorError, RequestError
 from appsec_review.retrieval.core import _CALLER, RetrievalGap, RetrievalIntegrityError, retrieval_caller
@@ -258,6 +259,8 @@ class CellOutcome:
     refusal_fallback: Mapping[str, Any] | None = None
     # The cell failed because its last request was refused and nothing answered it.
     refused: bool = False
+    # The cell failed because the provider gave no answer to its last request, also after the retries.
+    no_answer: bool = False
 
 
 def cell_fingerprint(spec: CellSpec, capability: CellCapability) -> str:
@@ -325,6 +328,7 @@ class _Attempt:
     failure_code: str | None = None
     seen_coverage_gaps: set[str] = field(default_factory=set)
     remediation_exhausted: bool = False
+    no_answer: bool = False
     first_answer: _FirstAnswer | None = None
     # Places at which an answered list goes on, with the list's name. Reading on from one is free once, so paging is
     # bounded by the list and not by the query and turn caps.
@@ -532,6 +536,7 @@ def _restore_turn_checkpoint(
     attempt.result = None
     attempt.repair_errors = ()
     attempt.failure_code = None
+    attempt.no_answer = False
     attempt.retry_error = FailureCategory.SCHEMA
     return (
         deepcopy(checkpoint.transcript),
@@ -941,7 +946,8 @@ def run_cell(spec: CellSpec, *, infer: Infer, core: Any, capability: CellCapabil
                                    max_transcript_bytes=max_transcript_bytes)
         except BaseException as exc:
             routing = CopilotRoutingError.observed(exc)
-            if failure_category(exc) is FailureCategory.CANCELLED or shows_machine_fault(exc):
+            if (failure_category(exc) is FailureCategory.CANCELLED or shows_machine_fault(exc)
+                    or isinstance(exc, (OSError, sqlite3.Error))):
                 conversation_ended(None, cell_id)  # The answers so far are good: a restart goes on from them.
             else:
                 answer_rejected()  # A restart must not meet this error with the same answer again.
@@ -963,6 +969,8 @@ def run_cell(spec: CellSpec, *, infer: Infer, core: Any, capability: CellCapabil
                 raise exc from publication_error
             raise
         attempt.keep_first_answer()
+        if attempt.failure_code == "execution_deadline" and len(attempt.turns) == 1 and attempts:
+            attempt.no_answer = attempt.no_answer or attempts[-1].no_answer
         attempts.append(attempt)
         paths.append(_write_receipt(cell_root, spec, cell_id, capability, attempt))
         if isinstance(attempt.retry_error, CopilotRoutingError):
@@ -983,6 +991,7 @@ def run_cell(spec: CellSpec, *, infer: Infer, core: Any, capability: CellCapabil
                 waiting.previous_receipt = {"attempt": attempt.number, "sha256": file_sha256(paths[-1])}
             if isinstance(exc, ExecutionLimit):
                 waiting.end(CellStatus.TIMED_OUT, GapClass.BUDGET_GAP, "cell_budget_exceeded:cell_deadline")
+                waiting.no_answer = attempt.no_answer        # The time went by while the provider did not answer.
             else:
                 waiting.end(CellStatus.FAILED, GapClass.WORKER_GAP, "run_stopped")
             attempts.append(waiting)
@@ -1019,7 +1028,8 @@ def run_cell(spec: CellSpec, *, infer: Infer, core: Any, capability: CellCapabil
         security_events=tuple(event for attempt in attempts for event in attempt.security_events),
         receipt_paths=tuple(paths), reused=False, counts=counts,
         answered_model=final.effective_model or spec.model, refusal_fallback=final.refusal_fallback,
-        refused=final.status is not CellStatus.SUCCEEDED and _is_turn_cyber_refusal(final.retry_error))
+        refused=final.status is not CellStatus.SUCCEEDED and _is_turn_cyber_refusal(final.retry_error),
+        no_answer=final.status is not CellStatus.SUCCEEDED and final.no_answer)
 
 
 def reuse_or_run(spec: CellSpec, *, infer: Infer, core: Any, capability: CellCapability,
@@ -1523,6 +1533,7 @@ def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, cor
                 if exc.code == "execution_deadline":
                     attempt.failure_code = "execution_deadline"
                     attempt.end(CellStatus.TIMED_OUT, GapClass.BUDGET_GAP, "cell_budget_exceeded:cell_deadline")
+                    attempt.no_answer = bool(turn_failures) and is_provider_outage(turn_failures[-1][0])
                 else:
                     code = str(exc.code or "model_token_cap")
                     attempt.failure_code = code
@@ -1547,6 +1558,9 @@ def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, cor
                     continue
                 return attempt
             except (TimeoutError, subprocess.TimeoutExpired) as exc:
+                if is_system_fault(exc):
+                    raise
+                attempt.no_answer = is_provider_outage(exc)
                 attempt.failure_code = str(getattr(exc, "code", None) or "provider_timeout")
                 attempt.end(CellStatus.TIMED_OUT, GapClass.WORKER_GAP, "provider_timeout")
                 attempt.retry_error = exc
@@ -1565,6 +1579,9 @@ def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, cor
                 attempt.retry_error = exc
                 return attempt
             except ProviderError as exc:
+                if is_system_fault(exc):
+                    raise
+                attempt.no_answer = is_provider_outage(exc)
                 norm_code = str(exc.code or "").strip().lower()
                 is_content_filter = norm_code in _CYBER_REFUSAL_CODES or unanswered_refusal(exc)
                 if is_content_filter:
@@ -2354,9 +2371,12 @@ def _as_source_read(request: Any, view: Any) -> dict[str, Any] | None:
     if not isinstance(request, Mapping) or not isinstance(parameters := request.get("parameters"), Mapping):
         return None
     tool, path, line, end, character = request.get("tool"), None, None, None, None
+    if not isinstance(tool, str):
+        return None
     if tool == EXPAND_TOOL and set(parameters) <= {"files", "offset"}:
         path, offset = parameters.get("files"), parameters.get("offset")
-        if view is not None and path in getattr(view, "files", ()) or is_context_group(view, path):
+        if not isinstance(path, str) or view is not None and path in getattr(view, "files", ()) or is_context_group(
+                view, path):
             return None
         if type(offset) is int and offset > 0:
             line, end = offset + 1, 10_000_000
@@ -2923,15 +2943,16 @@ def _retrieve(spec: CellSpec, cell_id: str, attempt: _Attempt, capability: CellC
             "the cursor does not belong to this request; copy next_cursor unchanged and keep the other parameters, or "
             "leave the cursor out to start the list again" if wrong_cursor else str(exc)[:200],
             decision.filter_sha256), counted=not free)
-    except (RetrievalGap, ValueError, LookupError, OSError, RuntimeError, sqlite3.Error) as exc:
+    except (RetrievalGap, ValueError, LookupError) as exc:
         raise_machine_fault(exc)
+        if not _concerns_one_request(exc):
+            raise
         # The ledger retains the failure site; the hunter projection never echoes raw parameters or exceptions.
         site, frames = _failure_site(exc)
         call.update(status="tool_error", error_class=type(exc).__name__)
         if "activity" in call:
             call["activity"]["error_code"] = next(code for kind, code in (
-                (RetrievalGap, "retrieval_gap"), (ValueError, "invalid_value"), (LookupError, "lookup_error"),
-                (OSError, "io_error"), (sqlite3.Error, "index_error"), (RuntimeError, "runtime_error"))
+                (RetrievalGap, "retrieval_gap"), (ValueError, "invalid_value"), (LookupError, "lookup_error"))
                 if isinstance(exc, kind))
         else:
             call.update(request=_bounded_parameters(decision.parameters), traceback=frames)
@@ -3064,9 +3085,10 @@ def _is_one_line_list(core: Any, view: Any, request: Any) -> bool:
     parameters = norm.get("parameters") if isinstance(norm, Mapping) else None
     if not isinstance(parameters, Mapping):
         return False
-    if norm.get("tool") == EXPAND_TOOL:
+    tool = _request_tool_name(request)
+    if tool == EXPAND_TOOL:
         return context_lines_of(view, parameters.get("files")) is not None
-    return _fills_pages(core, norm.get("tool"), parameters)
+    return _fills_pages(core, tool, parameters)
 
 
 def _list_bytes(capability: CellCapability, max_response_bytes: int | None) -> int:
@@ -3302,6 +3324,11 @@ def _failure_site(exc: BaseException, frames: int = 4) -> tuple[str, str]:
     return site, text[-1200:]
 
 
+def _concerns_one_request(error: Exception) -> bool:
+    """Whether a lookup failed over what was asked. A plain ``KeyError`` or ``IndexError`` is a mistake in our code."""
+    return isinstance(error, (RetrievalGap, ValueError)) or type(error) is LookupError
+
+
 def _bounded_parameters(parameters: Mapping[str, Any]) -> dict[str, Any]:
     return {str(key)[:64]: (value if isinstance(value, (int, float, bool)) or value is None
                             else value[:200] if isinstance(value, str)
@@ -3363,10 +3390,10 @@ def _expand(spec: CellSpec, attempt: _Attempt, capability: CellCapability, core:
         paged = {"_cell_rows": sub.parameters.get("limit", 20)} if mode in short_rows.DEPTH_MODES else {}
         try:
             response = getattr(core, sub.tool)(**dict(sub.parameters), **paged)
-        except (RetrievalGap, ValueError, LookupError, OSError, RuntimeError, sqlite3.Error) as exc:
-            if isinstance(exc, RetrievalIntegrityError):
-                raise
+        except (RetrievalGap, ValueError, LookupError) as exc:
             raise_machine_fault(exc)
+            if isinstance(exc, RetrievalIntegrityError) or not _concerns_one_request(exc):
+                raise
             if not isinstance(exc, (RetrievalGap, RequestError)):
                 safety.retain_failure("review.expand", exc)
                 safety.fail(f"retrieval expansion failed: {type(exc).__name__}", action="review.expand")

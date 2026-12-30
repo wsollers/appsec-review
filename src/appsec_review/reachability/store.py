@@ -53,10 +53,11 @@ ROOTS = ("untrusted_input", "main", "entry_point", "export", "thread_start", "st
          "address_in_global_data", "local_input")
 SOURCES = ("network", "ipc", "file", "command_line", "environment", "")
 # What a gap hides: calls to the named functions, calls that could go anywhere, calls through pointers, or facts about input.
-OWN, ANY, POINTER, INPUT = "own", "any", "pointer", "input"
+# OPEN: running code outside the store has a call that could go anywhere. It counts like an open call of a function that runs.
+OWN, ANY, POINTER, INPUT, OPEN = "own", "any", "pointer", "input", "open"
 GAPS = {"source_file_not_compiled": OWN, "callers_not_recorded": OWN, "caller_not_named_in_binary": OWN,
-        "caller_files_missing": ANY, "calls_cut_by_limit": ANY, "producer_gap": ANY, "pointer_targets_missing": POINTER,
-        "input_facts_missing": INPUT}
+        "caller_files_missing": ANY, "calls_cut_by_limit": ANY, "producer_gap": ANY, "open_calls_not_listed": ANY,
+        "open_calls_without_caller": OPEN, "pointer_targets_missing": POINTER, "input_facts_missing": INPUT}
 # How a call without a known target picks its target. Without a kind nothing is known about that.
 UNRESOLVED = ("pointer", "virtual", "thread", "template")
 
@@ -69,6 +70,7 @@ REASONS = {
     "input_facts_missing": "a query about untrusted input is missing or didn't finish",
     "caller_not_covered": "a function that leads here may have callers that aren't recorded",
     "unresolved_calls": "a call without a known target may call this function",
+    "open_calls_in_running_code": "nothing leads here, but code that may run has calls whose targets aren't all known",
     "pointer_targets_missing": "the targets of calls through pointers are missing or partial, and such a call may call this function",
     "caller_files_missing": "functions of this build that may call this function couldn't be exported",
     "callers_not_recorded": "the producer says that calls to this function may be missing",
@@ -77,6 +79,9 @@ REASONS = {
     "calls_incomplete": "the producer didn't state that the store is complete",
     "no_program_roots": "no `main`, entry point or export of this build is known, so unused code can't be told apart",
     "producer_gap": "another gap that the producer reported",
+    "open_calls_not_listed": "the evidence of a binary doesn't say that it lists every call whose targets aren't known",
+    "open_calls_without_caller": "nothing leads here, but a binary has a call whose targets aren't all known in code that may "
+                                 "belong to no function of the store, such as a library",
     "source_file_not_compiled": "the file isn't part of this build",
     "ruled_out_by_model": "a model ruled out every step that leads here from untrusted input, and nothing else leads here",
     "function_without_body": "only the declaration is in the program",
@@ -918,6 +923,17 @@ class Program:
         file, line, via = struct.unpack_from("<III", row[3], 12 * at)
         return {"edge": KINDS[kinds[at]], "certain": at < certain, "via": self.text("vias", "text", via) or None,
                 "call_path": self.text("files", "path", file) or None, "call_line": line or None}
+
+    def vias(self, source: int, targets: Iterable[int]) -> set[str]:
+        """What the strongest edges from a function to these go through, where that is known."""
+        row = self.store.execute("SELECT targets,sites FROM calls WHERE source=?", (source,)).fetchone()
+        if row is None:
+            return set()
+        first: dict[int, int] = {}
+        for at, target in enumerate(numbers(row[0])):
+            first.setdefault(target, at)
+        found = {struct.unpack_from("<I", row[1], 12 * first[target] + 8)[0] for target in targets if target in first}
+        return {self.text("vias", "text", via) for via in found} - {""}
 
     def call_lines(self, function: int) -> set[int]:
         """Lines of the function's own file where it calls something, one for each function that it calls."""

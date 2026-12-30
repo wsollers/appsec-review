@@ -645,7 +645,7 @@ def chain(tmp_path_factory) -> Chain:
 def failed_hunt_chain(tmp_path_factory) -> Chain:
     """The same chain with every hunt-lane red cell failing: a DEGRADED, review_incomplete review."""
     root = tmp_path_factory.mktemp("final-report-failed")
-    return run_review_chain(root / "review", root / "logs", scenario={"fail_roles": ["hypothesis_hunter"]})
+    return run_review_chain(root / "review", root / "logs", scenario={"unusable_roles": ["hypothesis_hunter"]})
 
 @pytest.fixture
 def pristine(chain: Chain):
@@ -1184,7 +1184,7 @@ def _clean(verified: dict[str, Any]) -> dict[str, Any]:
                       for lane in value["lanes"]]
     value["coverage"] = {**value["coverage"], "summary": {"reviewed": value["coverage"]["rows"]}}
     value["verification"] = {**value["verification"], "distinct": True, "warning": None}
-    value["gap_ids"], value["possible_duplicate_pairs"] = [], 0
+    value["gap_ids"], value["possible_duplicate_pairs"], value["unanswered_packages"] = [], 0, {}
     value["capabilities"]["attack_chains"].update(disposition="SKIPPED_NA", gap_count=0, omitted_count=0)
     for package in value["packages"]:
         package["ship_block"] = {**package["ship_block"], "status": "not_ship_blocking", "reasons": []}

@@ -176,6 +176,12 @@ def test_a_place_in_a_file_with_a_rare_ending_is_seen(ending):
     assert relied_on.only_possible(known, f"The permission is checked in src/serve.{ending}:7.")
 
 
+def test_an_endless_line_number_in_an_answer_is_no_error():
+    known = _known(("Saver::open", [1, 8], False))
+    assert not relied_on.only_possible(known, f"It is checked at line {'9' * 5000}.")
+    assert relied_on.only_possible(known, f"It is checked at lines {'9' * 5000} and 7.")
+
+
 SPOKEN = ["The callers check permission before the call.", "Every call site checks it.", "It is checked upstream.",
           "The dispatcher checks it first.", "It is only called by code that checks.", "The call_sites entry shows a check.",
           "The input route has a check."]

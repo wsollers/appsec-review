@@ -18,13 +18,13 @@ from typing import Any, Callable, Mapping, Sequence
 
 from appsec_review.runtime import execution_safety as safety
 
-from .claude_cli import ModelOutputError, parse_model_payload
+from .claude_cli import ModelOutputError, parse_model_payload, storable_text
 from .conversation import Conversation, HistoryCut, SessionNotContinued, current_conversation
 from .cyber_filter import build_policy_detail, is_cyber_policy_rejection, raise_for_soft_cyber_refusal
 from .request import ModelRequest, ModelResult, ReviewModelRequest, plan_prompt, review_user_text
 from .untrusted_boundary import sanitize_transport_request
 from .errors import (
-    PROCESS_LIMIT, CopilotRoutingError, ExecutionLimit, ModelTimeout, PromptLimitExceeded, ProviderError,
+    PROCESS_LIMIT, WORKER_DIED, CopilotRoutingError, ExecutionLimit, ModelTimeout, PromptLimitExceeded, ProviderError,
     is_start_refusal,
 )
 from ._copilot_worker import (
@@ -595,7 +595,7 @@ async def _send(request: ModelRequest | ReviewModelRequest, timeout_seconds: int
                 continue
             if not isinstance(exc, ProviderError):
                 raise
-            if exc.code in {"session_error", "network", PROCESS_LIMIT}:
+            if exc.code in {"session_error", "network", PROCESS_LIMIT, WORKER_DIED}:
                 taint_current_worker(exc.code)
             if observation.policy_refusal is not None:
                 raise observation.policy_refusal from None
@@ -639,7 +639,7 @@ def _joins_with_certainty(parts: Sequence[str]) -> bool:
     start = text.find("{")
     try:
         _, end = json.JSONDecoder(object_pairs_hook=_unique_keys).raw_decode(text, max(start, 0))
-    except ValueError:
+    except (ValueError, RecursionError):
         return False
     joints = [offset for offset in accumulate(map(len, parts[:-1])) if start < offset < end]
     containers: list[tuple[int, list[tuple[int, int]] | None]] = []  # start; spans of the elements of an array
@@ -978,9 +978,10 @@ async def _send_once(client: Any, catalog: Mapping[str, Any],
             raw, complete, parts = _whole_answer(data, usage, messages)
             observation.model_answer = _model_answer(usage, parts)
             usage_payload = totals if usage or observation.spent else None
+            shown = storable_text(raw) if isinstance(raw, str) else ""
             if isinstance(raw, str) and "{" not in raw:
                 raise_for_soft_cyber_refusal(
-                    raw,
+                    shown,
                     provider="copilot-sdk",
                     error_type="no_json_object",
                     usage=usage_payload,
@@ -994,12 +995,12 @@ async def _send_once(client: Any, catalog: Mapping[str, Any],
             except ModelOutputError as exc:
                 if isinstance(raw, str):
                     raise_for_soft_cyber_refusal(
-                        raw,
+                        shown,
                         provider="copilot-sdk",
                         error_type=exc.failure_class or "soft_refusal",
                         usage=usage_payload,
                     )
-                bounded = raw.encode("utf-8") if isinstance(raw, str) else b""
+                bounded = shown.encode("utf-8")
                 wrapped = ModelOutputError(
                     str(exc),
                     raw_response=bounded[:2 * 1024 * 1024].decode("utf-8", "ignore"),

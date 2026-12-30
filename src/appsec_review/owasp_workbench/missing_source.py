@@ -127,8 +127,7 @@ def missing_source(proposal: Mapping[str, Any], packages: Sequence[Mapping[str, 
     for identity in allowed[:MAX_FILES]:
         try:
             source = open_source(identity)
-        except (ValueError, OSError, UnicodeError) as exc:
-            raise_machine_fault(exc)
+        except ValueError:
             continue
         place, request = (source.path, source.sha256), {"source_identity": identity}
         spans = _ranked(source, names, asked, classes, own)
@@ -180,8 +179,7 @@ def missing_definitions(proposal: Mapping[str, Any], packages: Sequence[Mapping[
         if identity not in sources:
             try:
                 sources[identity] = open_source(identity)
-            except (ValueError, OSError, UnicodeError) as exc:
-                raise_machine_fault(exc)
+            except ValueError:
                 sources[identity] = None
         return sources[identity]
 

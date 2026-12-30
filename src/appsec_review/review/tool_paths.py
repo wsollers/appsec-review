@@ -44,7 +44,7 @@ def _groups(payload: Mapping[str, Any]) -> tuple[list[tuple[tuple[int, int], lis
     return [(key, groups[key]) for key in sorted(groups) if groups[key]], unindexed
 
 
-def _unconfirmed_name(location: Mapping[str, Any]) -> str | None:
+def unconfirmed_name(location: Mapping[str, Any]) -> str | None:
     """The base name of the file a step without an accepted source location was reported in, if any."""
     producer = location.get("producer_location")
     artifact = location.get("artifactLocation")
@@ -135,7 +135,7 @@ def compact_tool_path(observation_id: str, tool: str, payload: Mapping[str, Any]
                 "message": redact_message_for_request(message, bound=MAX_STEP_MESSAGE) if isinstance(message, str) else None,
             }
             if place is None:
-                name = _unconfirmed_name(location)
+                name = unconfirmed_name(location)
                 if name:
                     row["unconfirmed_file"] = name
             elif place[0] in sources and isinstance(location.get("file_sha256"), str):
@@ -243,7 +243,7 @@ def bounded_evidence_rows(row: Any) -> Iterable[tuple[Any, str]]:
                     "ordinal": step.get("ordinal"), "code_flow": code_flow, "thread_flow": thread_flow,
                     "message": redact_message_for_request(message, bound=MAX_STEP_MESSAGE) if isinstance(message, str) else None,
                     "location": {"path": place[0] if place else None, "start_line": place[1] if place else None}}
-                name = _unconfirmed_name(location) if place is None else None
+                name = unconfirmed_name(location) if place is None else None
                 if name:
                     item["unconfirmed_file"] = name
                 flows.append(item)
@@ -262,5 +262,5 @@ __all__ = [
     "GAP_BOUNDED", "GAP_NOT_READ", "GAP_OMITTED", "GAP_PREFIX", "GAP_UNMAPPED", "GAP_UNMATCHED", "MAX_PATHS",
     "MAX_PATHS_PER_LEAD", "MAX_STEPS", "PACKAGE_TIERS", "TOOL_PATH_RULE", "bounded_evidence_rows",
     "compact_tool_path", "merge_tool_paths", "omitted_tool_path_gap", "reduce_tool_path", "tool_path_gap",
-    "unread_tool_path_gap",
+    "unconfirmed_name", "unread_tool_path_gap",
 ]
