@@ -1,14 +1,17 @@
-"""``independent-verifiers/2``: how the blind answers of two verifiers decide one claim."""
+"""``independent-verifiers/3``: how the blind answers of two verifiers decide one claim."""
 from __future__ import annotations
 
+import errno
 from dataclasses import replace
+from types import SimpleNamespace
 
 import pytest
 
 from appsec_review.jobs.job_inference_security_review import stages
 from appsec_review.jobs.job_inference_security_review.stages import adjudication_json
+from appsec_review.reporting._tracker_common import _panel_words
 from appsec_review.review.adjudication import DecidingRow, adjudicate, policy_sha256
-from appsec_review.review.evidence import BoundCheck
+from appsec_review.review.evidence import BoundCheck, bound_check, read_sinks, sinks_shown_unguarded
 from appsec_review.review.identity import make_id, sha256_hex
 from appsec_review.review.lane_accounting import lane_accounting
 from appsec_review.review.ledger import LedgerWriter, project
@@ -22,8 +25,8 @@ from appsec_review.review.verifier_models import (
     VerifierSlot, allowed_stand_ins, model_family, same_model, stand_in_allowed, stand_ins_for,
 )
 from appsec_review.review.verifier_pair import (
-    PanelOutcome, VerifierAnswer, VerifierPanel, answer_from_row, every_verifier_answered, panel_counts,
-    record_answer,
+    MAX_REASON_CHARS, PanelOutcome, VerifierAnswer, VerifierPanel, answer_from_row, every_verifier_answered, panel_counts,
+    cell_answer, record_answer, verifier_summary,
 )
 
 SLOTS = (VerifierSlot("verifier", "copilot-sdk", "claude-opus-5.6"),
@@ -225,6 +228,81 @@ def test_different_faults_in_one_function_or_file_are_no_agreement(first, second
     assert decision.verifier_panel["same_fault"] is None
 
 
+MECHANISM = ((110, 110), (120, 120))
+THE_CLAIM = _relation("red", PLACE, (100, 102), entity=SITE)       # what the finder cited names the file
+
+
+@pytest.mark.parametrize("whole,lined,named,agree", [
+    ((FILE, *MECHANISM), ((100, 102), *MECHANISM), True, True),
+    ((FILE, (110, 110), (120, 121)), ((100, 102), (300, 300), (121, 122)), True, True),
+    ((FILE, *MECHANISM), ((100, 102), *MECHANISM), False, False),
+    ((FILE, *MECHANISM), ((100, 102, HEADER), *MECHANISM), True, False),
+    ((FILE, (110, 110), (120, 120)), ((100, 102), (310, 310), (320, 320)), True, False),
+    ((FILE, (110, 110), (120, 120)), ((100, 102), (111, 111), (121, 121)), True, False),
+    ((FILE, FILE, FILE), ((100, 102), *MECHANISM), True, True),
+    ((FILE, FILE, FILE), ((100, 102), *MECHANISM), False, False),
+    ((FILE, FILE, FILE), ((100, 102, HEADER), *MECHANISM), True, False),
+    ((FILE, FILE, FILE), ((100, 102), (110, 110, HEADER), (120, 120, HEADER)), True, False),
+], ids=["same-lines", "same-guard", "claim-names-another-file", "line-in-another-file", "other-lines",
+        "only-neighbouring-lines", "file-throughout", "file-throughout-another-file-named",
+        "file-throughout-line-elsewhere", "file-throughout-mechanism-elsewhere"])
+@pytest.mark.parametrize("swapped", [False, True], ids=["file-first", "line-first"])
+def test_a_whole_file_the_claim_names_meets_the_lines_in_it_unless_other_lines_are_the_mechanism(whole, lined, named, agree, swapped):
+    first, second = (lined, whole) if swapped else (whole, lined)
+    claimed = THE_CLAIM if named else replace(THE_CLAIM, locator=THE_CLAIM.locator.replace("handler", "other"))
+    decision = _decide([claimed, *_fault("a", *first), *_fault("b", *second)], _both())
+    if agree:
+        assert decision.state is ClaimState.CONFIRMED
+        assert decision.verifier_panel["same_fault"]["place"] == "line_in_named_file"
+    else:
+        _assert_open(decision, PanelOutcome.DIFFERENT_FAULTS, "verifiers confirm different faults")
+
+
+THE_FILE = _relation("red", PLACE, (1, 900), entity=SITE, entity_kind="source_file")
+HANDLER = _relation("red", PLACE, FUNCTION[:2], entity=SITE, entity_kind="symbol")
+WHOLE_FILE = (FILE, FILE, FILE)
+
+
+@pytest.mark.parametrize("claimed,whole,place,agree", [
+    ([_relation("red", PLACE, (12, 12), entity=SITE)], WHOLE_FILE, (12, 12), True),
+    ([_relation("red", PLACE, (12, 12), entity=SITE)], WHOLE_FILE, (300, 300), False),
+    ([_relation("red", PLACE, (12, 12), entity=SITE)], WHOLE_FILE, (13, 13), False),
+    ([_relation("red", PLACE, (12, 12))], WHOLE_FILE, (300, 300), False),
+    ([_relation("red", GUARD, (12, 12))], WHOLE_FILE, (300, 300), False),
+    ([THE_FILE], WHOLE_FILE, (300, 300), True),
+    ([THE_FILE, _relation("red", PLACE, (12, 12))], WHOLE_FILE, (300, 300), False),
+    ([THE_FILE, _relation("red", GUARD, (12, 12))], WHOLE_FILE, (300, 300), False),
+    ([THE_FILE, _relation("red", GUARD, (12, 12))], WHOLE_FILE, (12, 12), True),
+    ([HANDLER], WHOLE_FILE, (300, 300), False),
+    ([HANDLER], (FILE, *MECHANISM), (300, 300), True),
+    ([HANDLER], (FILE, *MECHANISM), (500, 500), False),
+    ([], WHOLE_FILE, (300, 300), False),
+], ids=["named-setting", "other-setting", "next-setting", "place-not-named", "only-a-guard-line",
+        "the-file-itself", "the-file-and-a-place", "the-file-and-a-guard", "that-guard-line", "file-throughout-in-the-function", "same-guard-in-the-function",
+        "same-guard-outside-the-function", "nothing-in-the-file"])
+@pytest.mark.parametrize("swapped", [False, True], ids=["file-first", "line-first"])
+def test_a_whole_file_confirms_only_the_place_the_claim_states(claimed, whole, place, agree, swapped):
+    lined = (place, *(MECHANISM if whole is not WHOLE_FILE else (place, place)))
+    first, second = (lined, whole) if swapped else (whole, lined)
+    decision = _decide([*claimed, *_fault("a", *first), *_fault("b", *second)], _both())
+    if agree:
+        assert decision.state is ClaimState.CONFIRMED
+    else:
+        _assert_open(decision, PanelOutcome.DIFFERENT_FAULTS, "verifiers confirm different faults")
+
+
+def test_a_file_both_cite_as_the_place_meets_the_lines_only_one_of_them_adds():
+    more = [*_fault("b", (100, 102), *MECHANISM), _relation("b", PLACE, FILE[:2], **FILE[2])]
+    decision = _decide([THE_CLAIM, *_fault("a", FILE, FILE, FILE), *more], _both())
+    assert decision.verifier_panel["same_fault"] == {"place": "line_in_named_file", "mechanism": "in_named_file"}
+
+
+def test_a_verifier_that_cites_the_whole_file_and_another_line_named_another_place():
+    mine = [*_fault("a", FILE, *MECHANISM), _relation("a", PLACE, (700, 701))]
+    _assert_open(_decide([THE_CLAIM, *mine, *_fault("b", (100, 102), *MECHANISM)], _both()),
+                 PanelOutcome.DIFFERENT_FAULTS, "verifiers confirm different faults")
+
+
 def _unchecked(cell, check=BoundCheck.NOT_ANALYSED, **options):
     """A confirmation whose cited missing bound no machine check could judge."""
     return [replace(item, admissibility=Admissibility.ANALYST_ASSESSED, reason=check.value) if item.predicate is GUARD
@@ -298,11 +376,113 @@ def test_a_recorded_fact_against_any_required_point_keeps_an_unchecked_claim_ope
     assert _decide([*_supports("a"), *_supports("b"), fact], _both()).state is ClaimState.CONFIRMED
 
 
-def test_the_latest_position_of_a_verifier_counts():
-    later = replace(_answer("b2", SLOTS[1], "contradicted"), position=1)
-    reject = _relation("b2", GUARD, (130, 131), kind=RelationKind.CONTRADICTS)
-    decision = _decide([*_supports("a"), *_supports("b"), reject], [*_both(), later])
-    _assert_open(decision, PanelOutcome.DISAGREE, "verifiers disagree")
+@pytest.mark.parametrize(("error", "raised"), [
+    (FileNotFoundError(errno.ENOENT, "no such file"), False), (UnicodeDecodeError("utf-8", b"\xff", 0, 1, "not text"), False),
+    (OSError(errno.EMFILE, "too many open files"), True), (OSError(errno.EIO, "I/O error"), True), (MemoryError(), True),
+    (RuntimeError("can't start new thread"), True)], ids=lambda value: value if isinstance(value, bool) else repr(value))
+def test_a_fault_of_the_machine_is_no_missing_machine_check(error, raised):
+    def fails(**_parameters):
+        raise error
+    core = SimpleNamespace(find=fails, trace=fails, limits=SimpleNamespace(max_results=100))
+    [relation] = [item for item in _unchecked("a") if item.predicate is GUARD]
+    sink = {"identity": "asr:sink_site:1", "payload": {"scope": {"scope_id": "dataflow"}}}
+    for look, unread in ((lambda: read_sinks(core, "src/handler.c"), None), (lambda: sinks_shown_unguarded(core, [sink]), False),
+                         (lambda: bound_check(core, relation, CLAIM), BoundCheck.NOT_ANALYSED)):
+        if raised:
+            with pytest.raises(type(error)) as found:
+                look()
+            assert found.value is error
+        else:
+            assert look() is unread
+
+
+def _look(position, said):
+    """One look of the second verifier: its answer and what it cites."""
+    cell = f"b{position}"
+    if said in {"failed", "not blind"}:
+        failed = said == "failed"
+        return (_answer(cell, SLOTS[1], position=position, answered=not failed, blind=failed, reason="timed out"),
+                [] if failed else _supports(cell))
+    disposition, cites = {
+        "confirm": ("confirmed", _supports(cell)), "cannot tell": ("insufficient_evidence", _supports(cell)[:1]),
+        "reject": ("contradicted", [_relation(cell, GUARD, (130, 131), kind=RelationKind.CONTRADICTS)])}[said]
+    return _answer(cell, SLOTS[1], disposition, position=position), cites
+
+
+@pytest.mark.parametrize("looks,outcome,reason", [
+    (("confirm", "cannot tell"), "verifiers_disagree", "it confirmed the claim at look 1 and could not tell at look 2"),
+    (("confirm", "reject"), "verifiers_disagree", "it confirmed the claim at look 1 and rejected the claim at look 2"),
+    (("reject", "cannot tell"), "verifiers_disagree", "it rejected the claim at look 1 and could not tell at look 2"),
+    (("cannot tell", "confirm"), "confirmed", "it could not tell at look 1 and confirmed the claim at look 2"),
+    (("reject", "confirm"), "confirmed", "it rejected the claim at look 1 and confirmed the claim at look 2"),
+    (("confirm", "confirm"), "confirmed", None),
+    (("confirm", "failed"), "confirmed", "its answer at look 1 stands; look 2 gave none (timed out)"),
+    (("reject", "failed"), "verifiers_disagree", "its answer at look 1 stands; look 2 gave none (timed out)"),
+    (("confirm", "cannot tell", "failed"), "verifier_missing", "timed out"),
+    (("cannot tell", "failed"), "verifier_missing", "timed out"),
+    (("confirm", "not blind"), "verifier_missing", None),
+], ids=["withdrawn", "turned_against", "rejection_withdrawn", "decided_later", "changed_to_confirm", "confirmed_twice",
+        "confirmed_then_failed", "rejected_then_failed", "withdrawn_then_failed", "never_decided", "confirmed_then_unusable"])
+def test_what_stands_when_a_verifier_looks_more_than_once(looks, outcome, reason):
+    pairs = [_look(position, said) for position, said in enumerate(looks)]
+    decision = _decide([*_supports("a"), *(item for _answer, cites in pairs for item in cites)],
+                       [_answer("a", SLOTS[0]), *(answer for answer, _cites in pairs)])
+    first, second = decision.verifier_panel["verifiers"]
+    assert decision.verifier_panel["outcome"] == outcome
+    assert (decision.state is ClaimState.CONFIRMED) == (outcome == "confirmed")
+    assert "looks" not in first
+    if reason is not None:
+        assert second["reason"].startswith(reason)
+    # Every answer stays in the record with its own reason and citations, and a change says so.
+    words = {"confirm": "confirm", "reject": "reject", "cannot tell": "undecided"}
+    assert [(item["look"], item["result"]) for item in second["looks"]] == [
+        (index + 1, words.get(said, "missing")) for index, said in enumerate(looks)]
+    assert [item["rationale"] for item in second["looks"] if item["result"] != "missing"] == [
+        f"why b{index}" for index, said in enumerate(looks) if said in words]
+    assert all(item["supports"] or item["contradicts"] for item in second["looks"] if item["result"] in {"confirm", "reject"})
+    assert second["changed"] == (len({said for said in looks if said in words}) > 1)
+
+
+def test_an_undecided_verifier_says_what_it_did_not_see():
+    result = {"rationale": "why b", "proposed_disposition": "insufficient_evidence"}
+    said = ["src/a.c:1-9\nis not shown", "x" * 500, "third", "fourth"]
+    answer = cell_answer(SLOTS[1].name, _cell("b"), result=result, status="succeeded", gaps=(), missing=said,
+                         provider=SLOTS[1].provider, model=SLOTS[1].model, position=0)
+    assert answer.missing == ("src/a.c:1-9 is not shown", "x" * 200, "third")
+    row = {"verifier_cell_id": answer.cell_id, "verifier": record_answer(answer)}
+    assert answer_from_row(row) == answer
+    decision = _decide([*_supports("a"), *_supports("b")[:1]], [_answer("a", SLOTS[0]), answer])
+    reason = decision.verifier_panel["verifiers"][1]["reason"]
+    assert reason.startswith("no usable citation of its own for ")
+    assert "; it said that this was missing: src/a.c:1-9 is not shown / xxx" in reason
+    # One that decided needs no excuse, and an answer without any keeps its record.
+    decision = _decide([*_supports("a"), *_supports("b")], [_answer("a", SLOTS[0]), _answer("b", SLOTS[1], missing=("x",))])
+    assert decision.verifier_panel["verifiers"][1]["reason"] is None
+    assert "missing" not in record_answer(_answer("b", SLOTS[1]))
+
+
+def test_the_tracker_shows_one_answer_per_verifier_and_its_change():
+    first, second = _look(0, "confirm"), _look(1, "cannot tell")
+    answers = [_answer("a", SLOTS[0]), first[0], second[0]]
+    decision = _decide([*_supports("a"), *first[1], *second[1]], answers)
+    stance, words = _panel_words(VerifierPanel(SLOTS, tuple(answers), FINDER), decision.verifier_panel)
+    assert stance not in {"confirmed", "supported"}
+    assert "why b1 (it confirmed the claim at look 1 and could not tell at look 2" in words
+    assert "why a" in words and "why b0" not in words
+
+
+def test_the_tracker_says_that_an_earlier_confirmation_stands():
+    first, second = _look(0, "confirm"), _look(1, "failed")
+    answers = [_answer("a", SLOTS[0]), first[0], second[0]]
+    decision = _decide([*_supports("a"), *first[1]], answers)
+    _stance, words = _panel_words(VerifierPanel(SLOTS, tuple(answers), FINDER), decision.verifier_panel)
+    assert "why b0 (its answer at look 1 stands; look 2 gave none (timed out))" in words
+    said = verifier_summary({"verifier_panel": decision.verifier_panel})
+    assert [item.get("reason") for item in said] == [None, "its answer at look 1 stands; look 2 gave none (timed out)"]
+    failed = replace(second[0], reason="x" * 5000)
+    decision = _decide([*_supports("a"), *first[1]], [*answers[:2], failed])
+    [_first, long] = verifier_summary({"verifier_panel": decision.verifier_panel})
+    assert long["reason"].startswith("its answer at look 1 stands; ") and len(long["reason"]) == MAX_REASON_CHARS
 
 
 def test_one_verifier_keeps_its_policy_and_record():
@@ -348,7 +528,9 @@ def test_a_claim_is_finished_only_when_every_verifier_answered():
     assert every_verifier_answered(SLOTS, rows(first, second)) and every_verifier_answered(SLOTS[:1], [])
     assert not every_verifier_answered(SLOTS, rows(first)) and not every_verifier_answered(SLOTS, rows(first, failed))
     assert every_verifier_answered(SLOTS, rows(first, failed, replace(second, position=1)))
-    assert not every_verifier_answered(SLOTS, rows(first, second, replace(failed, position=1)))
+    later = replace(failed, position=1)
+    assert every_verifier_answered(SLOTS, rows(first, second, later))
+    assert not every_verifier_answered(SLOTS, rows(first, replace(second, disposition="insufficient_evidence"), later))
     cell = CellRecord(_cell("a"), Lane.LEAD, "p", Role.INDEPENDENT_VERIFIER, "persona", "stack", "verify", CLAIM.claim_id,
                       CellStatus.SUCCEEDED, 1)
     for unanswered, done in (((), 1), ((CLAIM.claim_id,), 0)):

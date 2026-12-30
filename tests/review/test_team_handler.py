@@ -32,7 +32,8 @@ from appsec_review.review.ledger import merge_shards, project
 from appsec_review.review.models import CellStatus, ClaimState, GapClass, Lane, Role
 from appsec_review.review.request_store import StoredRequests
 from appsec_review.review.scope import SourceFile
-from appsec_review.review.verifier_pair import VerifierPanel
+from appsec_review.review.verifier_models import finding_words
+from appsec_review.review.verifier_pair import VerifierPanel, verifier_summary
 from tests.fixtures.inference_review.acceptance import JOB, ROOT, write_config
 from tests.fixtures.inference_review.builder import build_accepted_index_set
 from tests.fixtures.inference_review.fake_infer import NARRATIVES, ScriptedInfer
@@ -497,9 +498,10 @@ def test_a_verifier_citing_irrelevant_but_real_evidence_is_not_independent(prepa
 
 
 OPUS, NEON = "claude-opus-5.6", "gemini-4-neon"
+NOT_SEEN = "The body of the wrapper that starts the job"
 
 
-def _two_verifiers(prepared, answers, *, streaming: bool, **request):
+def _two_verifiers(prepared, answers, *, streaming: bool, rounds: int | None = None, **request):
     """Run the CI claim's team with two verifiers; ``answers`` maps a model to what its verifier does."""
     settings = prepared.settings
     models = MappingProxyType({
@@ -509,15 +511,16 @@ def _two_verifiers(prepared, answers, *, streaming: bool, **request):
 
     def infer(model_request, *, timeout_seconds):
         answer = answers.get(model_request.model) if model_request.role == "independent_verifier" else None
-        if answer == "fail":
+        if answer == "fail" or answer == "fail later" and model_request.task_input["round"]:
             raise ProviderError("scripted verifier outage", retryable=False)
         result = prepared.infer(model_request, timeout_seconds=timeout_seconds)
         final = result.proposal.get("result")
-        if answer is not None and final:
+        if answer in {"reject", "undecided"} and final:
             stance = {"reject": "contradicts", "undecided": "unresolved"}[answer]
             final["disposition"] = {"reject": "contradicted", "undecided": "insufficient_evidence"}[answer]
             final["per_predicate"] = {
-                name: {"stance": stance, "cites": entry["cites"] if answer == "reject" else []}
+                name: {"stance": stance, "cites": entry["cites"] if answer == "reject" else [],
+                       **({} if answer == "reject" else {"missing": [NOT_SEEN]})}
                 for name, entry in final["per_predicate"].items()}
         return result
 
@@ -525,7 +528,7 @@ def _two_verifiers(prepared, answers, *, streaming: bool, **request):
     ctx = prepared.context(
         recording, models=models,
         verification=replace(settings.verification, independent_verifiers=("verifier", "verifier_second")),
-        rounds=replace(settings.rounds, max_rounds=1 if streaming else 2, stable_rounds_required=1), **request)
+        rounds=replace(settings.rounds, max_rounds=rounds or (1 if streaming else 2), stable_rounds_required=1), **request)
     result = run_team(ctx, prepared.work("lead", "ci_high"), launch=True)
     [claim] = result.claims
     rows = result.independence[claim.claim_id]
@@ -555,6 +558,20 @@ def test_two_verifiers_decide_a_claim_together(prepared, streaming, answers, sta
     assert decision.verifier_panel["distinct_from_finders"] is (OPUS not in answers)
     if state == "insufficient_evidence":
         assert decision.gaps
+    if answers.get(OPUS) == "undecided":
+        [said] = [item for item in decision.verifier_panel["verifiers"] if item["result"] == "undecided"]
+        assert said["reason"].endswith(f"it said that this was missing: {NOT_SEEN}")
+
+
+@pytest.mark.parametrize("streaming", [True, False], ids=["streaming", "batch"])
+def test_a_confirmation_kept_after_a_failed_later_look_says_so(prepared, streaming) -> None:
+    _recording, _result, _rows, decision = _two_verifiers(
+        prepared, {OPUS: "fail later", NEON: "undecided"}, streaming=streaming, rounds=2)
+    [kept] = [item for item in decision.verifier_panel["verifiers"] if item["result"] == "confirm"]
+    assert [look["result"] for look in kept["looks"]] == ["confirm", "missing"]
+    assert kept["reason"].startswith("its answer at look 1 stands; look 2 gave none")
+    [told] = [item for item in verifier_summary({"verifier_panel": decision.verifier_panel}) if item["result"] == "confirm"]
+    assert told["reason"] == kept["reason"] and kept["reason"] in finding_words({"verifiers": [told]})
 
 
 @pytest.mark.parametrize("streaming", [True, False], ids=["streaming", "batch"])

@@ -296,7 +296,7 @@ The list must contain the profile of `roles.independent_verifier`. Two profiles 
 same family, are refused when the configuration loads. Each listed model checks the claims of both lanes, the club's
 claims and the weakest link of an attack chain in its own cell, a new conversation with the same evidence and tools. A
 verifier is not told about the finder's reasoning or another verifier, and no prompt names a model. Code decides
-(`review/verifier_pair.py`, `independent-verifiers/2`), not a model:
+(`review/verifier_pair.py`, `independent-verifiers/3`), not a model:
 
 | Answers | Result | Recorded as |
 | --- | --- | --- |
@@ -317,9 +317,10 @@ verifiers' proof: the claim is shown as confirmed by all verifiers with the miss
 machine-proven, never ships as blocking by itself and stays out of the issues. This needs several verifiers; a run
 with one verifier behaves as before.
 
-The sinks that the claim, the citation or the same answer names by identity are judged first, then those at the cited
-lines, then those of the named function. If any of them has a recorded bound, that verifier stays undecided. So it does
-when a recorded fact, whoever cited it, speaks against any other required point, for example a data flow path against
+Judged are the sinks that the claim, the citation or the same answer names by identity and those at a single line that is
+cited or that the claim names, so a bound recorded at the cited guard line counts although another copy is named as the
+sink. The sinks of a whole function or of a block of lines count only when nothing more exact names one. If any of them has a recorded bound,
+that verifier stays undecided. So it does when a recorded fact, whoever cited it, speaks against any other required point, for example a data flow path against
 reachability. The review lanes and the club use the same rule. As for a full confirmation, one of the verifiers may run
 on the model that found the claim as long as another confirming verifier does not.
 
@@ -330,10 +331,51 @@ starts no further round of questions; another open point still does.
 The same fault means that the citations for the place (`affected_construct`) and for the mechanism (source to sink, guard,
 configuration) meet, at least one of them at the same or neighbouring lines. One verifier's place may be the other's
 mechanism. The same function counts as the same place; the mechanism must then be the very lines both cite, so two
-different faults in one function are no agreement. `same_fault` records how they met. A judge cannot change the
+different faults in one function are no agreement. If one verifier cites its place only as a whole file, that meets the other's
+lines in this file only when these are what the claim is about: the lines or the item its own evidence names there, or any
+line if the claim names the file itself and nothing in it. Lines cited for the mechanism must still be the other's.
+`same_fault` records how they met (`line_in_named_file` in this case). A judge cannot change the
 result. If a verifier's model refuses a request, a model of `refusal_fallback_models` may answer for it only when its
 model and its model family differ from the other verifiers' and from the models that may stand in for them; the record
 names the model that answered (`answered_by`, `stand_in`).
+
+A verifier can look at a claim again in a further round. Its last answer counts, but no earlier one is lost: `looks`
+lists every answer with its reason and citations, `changed` marks a verifier that answered differently, and its `reason`
+says how. A verifier that confirmed and can no longer tell has withdrawn its confirmation, so the claim is not confirmed;
+the same holds for a rejection. When a further look gives no answer at all, the last confirmation or rejection stands and
+the failed look is recorded; an earlier "cannot tell" is then a missing answer. The reason ("its answer at look 1 stands;
+look 2 gave none") is shown with the verifier in the finding package, the reports and the trackers. The reason of a
+verifier that cannot tell also names what it said was missing, up to three things.
+
+Every verifier, also a single one, can read the code it asks for. Its tool `read_source` takes a path with a line or line
+range, a path alone, or a function's name, and returns the numbered lines of the accepted snapshot with the item to cite.
+It needs no syntax data and says when a file is not in the snapshot or how to read on. What looks like a credential is
+hidden with the shared redaction, also in comments, strings and macros, and a private key wherever the lines that are read
+begin (`review/shown_lines.py`). Of what that hides only names of the program are shown again, and only in code.
+
+Of a line with more than 1,000 characters an answer shows the first 1,000 and lists the line in `cut_lines`. The locator
+field `character` reads it from there on, and a search for a name shows the part around each use. A request for lines or
+a file with another tool is answered in the same way.
+
+Its first request already holds, as far as the run has them (`review/verifier_context.py`):
+
+| Part of the request | Contents |
+| --- | --- |
+| `source_lines` | the functions around the claim's places and those its text names, whole as far as they fit |
+| `calls_around_the_claim` | the direct callers and callees of those functions, each `exact` or `possible`. If none is recorded, the request says that this does not mean that there are none |
+| `route_from_untrusted_input` | the result of the reachability check if the claim had one before, with its path (`exact`, `possible` or none found). Steps in files that are not shown to reviewers are left out; the note counts them and the route is then only `possible`. A route does not show that the value is under outside control |
+| `source_notes` | what could not be given, and why |
+
+What a verifier names as missing at the end of a round (a file with lines, a function, the uses of a name) is given to all
+verifiers of the claim in the next round, together with what they had read before (`review/asked_source.py`). They see
+only the source, never who asked or what the other one answered. The shortest named places come first; all handed source
+together takes at most a fifth of the model's window (`handed_source_room`), so that there is room left to read more. In the club, such a request starts another round if it
+brings source that nobody has seen; if it brings none, there is no further round
+(`reanalysis_short_circuited_unchanged_scope`). In the review lanes the source comes with the next challenge of the claim, but
+a request alone starts none. The weakest link check of a chain has the tool, not the prepared parts.
+
+`copilot-prod-neon` gives verifiers `max_turns = 12` and `max_queries = 96`: with 4 turns nearly every conversation ended
+because of the limit while it was still getting answers. A frozen run adopts both values with a restart.
 
 A claim that a dependency's version rules out afterwards is recorded as `confirmed_then_ruled_out`. Every claim's
 adjudication holds `verifier_panel` with the finders' models, each verifier's model, result, reason and citations. The

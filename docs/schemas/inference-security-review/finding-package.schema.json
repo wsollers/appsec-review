@@ -201,7 +201,8 @@
               "provider": {"type": ["string", "null"], "maxLength": 200},
               "model": {"type": ["string", "null"], "maxLength": 200},
               "stand_in": {"type": "boolean"},
-              "result": {"enum": ["confirm", "reject", "undecided", "missing"]}
+              "result": {"enum": ["confirm", "reject", "undecided", "missing"]},
+              "reason": {"type": "string", "maxLength": 1000, "description": "Only of a verifier that looked more than once: how its answers changed, or that an earlier one stands."}
             }
           }
         }

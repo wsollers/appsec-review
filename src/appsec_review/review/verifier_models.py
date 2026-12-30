@@ -107,4 +107,4 @@ def finding_words(independence: Mapping[str, Any]) -> str:
     if not rows:
         return ONE_VERIFIER
     return ", ".join(f"{row['model'] or row['verifier']}{' (stand-in)' if row['stand_in'] else ''} "
-                     f"{RESULT_WORDS[row['result']]}" for row in rows)
+                     f"{RESULT_WORDS[row['result']]}{f' ({why})' if (why := row.get('reason')) else ''}" for row in rows)
