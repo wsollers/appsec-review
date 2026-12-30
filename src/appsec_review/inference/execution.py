@@ -341,8 +341,9 @@ class Execution:
         # The request as last sent. A refusal or a timeout step can have moved it to another model.
         self.last_request: ModelRequest | ReviewModelRequest | None = None
         run_root = self.context.run_root if self.context is not None else None
-        self.conversation = Conversation() if max_calls > 1 and run_inference_setting(
-            run_root, "continue_copilot_sessions") is not False else None
+        # Read for a single call too: an unusable adopted configuration has to stop the attempt here, not after a refusal.
+        continued = run_inference_setting(run_root, "continue_copilot_sessions") is not False
+        self.conversation = Conversation() if max_calls > 1 and continued else None
 
     @property
     def last_call_receipts(self) -> tuple[CallReceipt, ...]:

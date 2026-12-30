@@ -601,6 +601,32 @@ class PublicationThreadPoolExecutor(SteadyThreadPoolExecutor):
         return False
 
 
+def _same_folder(first: Path, second: Path) -> bool:
+    """Also for a relative or linked path, another mount of the folder, or a Windows path in another case."""
+    try:
+        return os.path.samefile(first, second)
+    except OSError:
+        return Path(first).resolve() == Path(second).resolve()
+
+
+def active_configuration_sha256(run_root: Path) -> str | None:
+    """The configuration admitted for the active attempt of this run, or None without one.
+
+    It comes from the attempt itself, never from the newest revision on disk: that one may not be admitted.
+    """
+    owner = current()
+    if owner is None or not _same_folder(owner.run_root, run_root):
+        return None
+    if owner.context is not None and owner.context.resolved_config_sha256:
+        return str(owner.context.resolved_config_sha256)
+    claim_path = owner.attempt_root / "claim.json"
+    if claim_path.is_file():
+        sha = json.loads(claim_path.read_bytes()).get("resolved_config_sha256")
+        if isinstance(sha, str) and sha:
+            return sha
+    return None
+
+
 @contextmanager
 def publication_scope_for_owner(owner: SharedArtifacts):
     token = _ACTIVE.set(owner)

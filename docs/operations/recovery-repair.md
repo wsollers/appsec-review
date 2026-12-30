@@ -196,6 +196,16 @@ attempt's deadline. Retaining an accepted output does not claim expanded coverag
 its original limitations. Configuration compatibility does not waive source, target,
 contract, custody, stopped-worker or publication-integrity checks.
 
+Code that has only the run's folder uses `runtime.configuration.attempt_configuration_revision(run_root)`.
+It gives the revision that the active attempt was admitted with, or nothing if the attempt uses the original
+configuration. This is how `inference.continue_copilot_sessions`, `inference.refusal_fallback_models` and
+`turn_limits.response_remediation_attempts` take effect after a restart:
+
+- A key that the revision leaves out has its default, whatever the original says.
+- A revision on disk that the attempt was not admitted with is never read.
+- If the admitted revision is missing or damaged, the attempt fails with `AttemptConfigurationError`. It never goes on
+  with the original settings, and it doesn't become a failed cell or a gap.
+
 ## Targeted parent re-execution
 
 **In normal use, run `review-restart`.** It does this whole procedure for one application run: stop,
