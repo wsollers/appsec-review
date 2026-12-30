@@ -1,10 +1,12 @@
-"""``accepted_empty_tables`` of ``job_program_reachability``: empty tables that the operator checked and found right."""
+"""What the operator says about single databases in the settings of ``job_program_reachability``: ``accepted_empty_tables``, empty
+tables that are right, and ``clean_full_builds``, databases of builds that compiled all their files."""
 
 from __future__ import annotations
 
 import re
 
 SETTING = "jobs.job_program_reachability.settings.accepted_empty_tables"
+CLEAN_BUILDS = "jobs.job_program_reachability.settings.clean_full_builds"
 
 
 def accepted_empty_tables(value: object) -> tuple[str, ...]:
@@ -18,4 +20,12 @@ def accepted_empty_tables(value: object) -> tuple[str, ...]:
     return tuple(sorted(set(value)))
 
 
-__all__ = ["SETTING", "accepted_empty_tables"]
+def clean_full_builds(value: object) -> tuple[str, ...]:
+    if not isinstance(value, (list, tuple)) or any(not isinstance(item, str) or not re.fullmatch("[0-9a-f]{64}", item) for item in value):
+        raise ValueError(f"{CLEAN_BUILDS} must be a list of database identities of 64 hexadecimal digits")
+    return tuple(sorted(set(value)))
+
+
+ABOUT_DATABASES = {"accepted_empty_tables": accepted_empty_tables, "clean_full_builds": clean_full_builds}
+
+__all__ = ["ABOUT_DATABASES", "CLEAN_BUILDS", "SETTING", "accepted_empty_tables", "clean_full_builds"]

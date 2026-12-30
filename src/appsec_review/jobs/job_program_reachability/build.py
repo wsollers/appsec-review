@@ -3,15 +3,82 @@
 from __future__ import annotations
 
 import json
+import ntpath
+import shutil
 import sys
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
 from appsec_review.config.declared_entry_points import DeclaredEntryPoint
+from appsec_review.debug_symbols.pdb_sources import source_names
 from appsec_review.reachability.export import load_export
 from appsec_review.reachability.tables import build_export
+from appsec_review.storage import file_sha256
 
 OTHER_BUILD = "the database has no file of the compile list"
+_NOT_COMPILED = ("source_file_not_compiled", "neither the build's compile list nor the database has this file")
+
+
+def _below(prefix: str, names: Iterable[str]) -> set[str]:
+    """The files below the build's source folder, relative to it and in lower case."""
+    root = ntpath.normpath(prefix).lower().rstrip("\\") + "\\"
+    found = (ntpath.normpath(name).lower() for name in names)
+    return {name[len(root):].replace("\\", "/") for name in found if name.startswith(root)}
+
+
+def _debug_symbols(rows: list[Mapping[str, str]]) -> tuple[set[str], str]:
+    """The source files that the build's PDBs name, and why the PDBs can't tell all of them."""
+    names: set[str] = set()
+    problem = "" if rows else "the run has no PDB of this build"
+    for row in rows:
+        path = Path(row["path"])
+        try:
+            if file_sha256(path) != row["sha256"]:
+                raise ValueError("it isn't the file that the build made")
+            names |= source_names(path)
+        except (OSError, ValueError) as exc:
+            problem = f"the PDB {path.name} can't be read: {exc}"
+    return names, problem
+
+
+class _BuildCheck:
+    """Whether the logs of an imported database name every file of the build. They lack a file that the build took from an
+    earlier one, or that a compiler built which CodeQL doesn't follow. Such a file must not count as left out of the build."""
+
+    def __init__(self, request: Mapping[str, Any], compiled: list[str]) -> None:
+        check, self.identity = request["build_check"], request["database_identity"]
+        names, self.problem = _debug_symbols(check["debug_symbols"])
+        self.named, listed = _below(check["source_prefix"], names), _below(check["source_prefix"], compiled)
+        self.compiled, self.declared = len(compiled), check["declared"]
+        if not self.problem and 2 * len(listed & self.named) < max(1, len(listed)):
+            self.problem = f"the PDBs name only {len(listed & self.named)} of these files"
+
+    @property
+    def basis(self) -> str:
+        return "debug symbols" if not self.problem else "operator" if self.declared else "not shown"
+
+    def left_out(self, export: Path) -> list[str]:
+        """The files that the PDBs name and that would count as not built."""
+        with (export / "gaps.jsonl").open(encoding="utf-8") as stream:
+            rows = map(json.loads, stream)
+            return sorted({row[1] for row in rows if (row[0], row[2]) == _NOT_COMPILED and row[1].lower() in self.named})
+
+    def used(self) -> str:
+        return (f"the list of the build's {self.compiled} compiled files comes from the extractor's logs in the imported database. "
+                + ("The build's debug symbols name no other file of the source" if not self.problem else
+                   f"That it is complete was only declared (clean_full_builds): {self.problem}"))
+
+    def unused(self) -> str:
+        return (f"the extractor's list of {self.compiled} compiled files isn't used, because nothing shows that it has all files of the "
+                f"build: {self.problem}. If the database is from a clean full build, add \"{self.identity}\" to clean_full_builds "
+                "under [jobs.job_program_reachability.settings] in the host's data/local-exclusions.toml")
+
+    def contradicted(self, files: list[str]) -> str:
+        return (f"the extractor's list of {self.compiled} compiled files isn't used: the build's debug symbols name {len(files)} more "
+                "source files, so the build took them from an earlier one or another compiler built them: "
+                f"{', '.join(files[:5])}{', ...' if len(files) > 5 else ''}"
+                + (". clean_full_builds says that it was a clean full build" if self.declared else ""))
 
 
 def build(request: dict[str, Any]) -> dict[str, Any]:
@@ -26,18 +93,32 @@ def build(request: dict[str, Any]) -> dict[str, Any]:
                             source_archive=archive, windows_paths=request["windows_paths"],
                             accepted_empty=request["accepted_empty"])
 
+    compile_list, check = request["compile_list"], None
+    if compile_list and request["build_check"]:
+        check = _BuildCheck(request, json.loads(Path(compile_list).read_text(encoding="utf-8")))
+        if check.basis == "not shown":
+            gaps.append(check.unused())
+            compile_list = None
     try:
-        manifest = export((Path(request["compile_list"]),) if request["compile_list"] else ())
+        manifest = export((Path(compile_list),) if compile_list else ())
     except ValueError as exc:
-        if not request["compile_list"] or OTHER_BUILD not in str(exc):
+        if not compile_list or OTHER_BUILD not in str(exc):
             raise
         gaps.append(f"the build's list of compiled files isn't used: {exc}")
-        manifest = export(())
+        manifest, compile_list = export(()), None
+    if check and compile_list:
+        if files := check.left_out(folder / "export"):
+            gaps.append(check.contradicted(files))
+            shutil.rmtree(folder / "export")
+            manifest, compile_list = export(()), None
+        else:
+            gaps.append(check.used())
     loaded = load_export(folder / "export", folder / "program.sqlite", build=request["build"],
                          windows_paths=request["windows_paths"], declared=[DeclaredEntryPoint(**row) for row in request["declared"]],
                          evidence=[Path(path) for path in request["evidence"]], binaries=request["binaries"])
     return {"complete": manifest["complete"], "missing": sorted(manifest["unusable"]),
             "accepted_empty": manifest["accepted_empty"], "rows": manifest["rows"],
+            "whole_build": (check.basis if compile_list else "not shown") if check else None,
             "warnings": [*manifest["warnings"], *loaded["warnings"], *gaps], "declared_problems": loaded["declared_problems"]}
 
 

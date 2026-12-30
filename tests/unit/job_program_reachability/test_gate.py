@@ -4,6 +4,7 @@ from __future__ import annotations
 import csv
 import json
 import re
+import struct
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -11,6 +12,7 @@ import pytest
 
 from appsec_review.config import VettingSettings
 from appsec_review.config.inference_review import ReachJudgmentSettings
+from appsec_review.jobs.job_codeql_analysis import job as codeql_job
 from appsec_review.jobs.job_program_reachability import container
 from appsec_review.reachability.published import published_stores
 from appsec_review.reachability.tables import FOLLOWED_INPUT, OTHER_INPUT
@@ -20,7 +22,9 @@ from appsec_review.review.lead_first_check import ReachabilityMissingError
 from appsec_review.review.line_owners import Node, ParsedFile
 from appsec_review.review.reach_judgments import judge_reachability, load_reach_judgment_guidance
 from appsec_review.runtime.artifacts import unseal_tree
+from appsec_review.storage import file_sha256
 from tests.reachability.test_program_export import HEADERS, MAIN, PARSE, RUN, SOURCE, call, function
+from tests.test_debug_symbol_pdb import _msf
 from tests.unit.job_program_reachability.support import CLIENT, JOB, ROOT, SERVER, Run
 from tests.unit.review.test_issue_gate import HIGH, _no_call, outcomes
 from tests.unit.review.test_reach_outside_code import PROFILE
@@ -290,11 +294,11 @@ def test_a_restart_makes_only_the_failed_part_again_and_then_holds(tmp_path: Pat
     assert vet(run, "again")[0]["nobody-calls-it"] == "no_route_found"
 
 
-@pytest.mark.parametrize("log, outcome", [("", "file_not_built"), ("[E 0] Current directory: /workspace\n", "passed"), (None, "passed")],
-                         ids=["complete", "a log without a command", "no logs"])
-def test_an_imported_database_shows_which_files_its_build_compiled(tmp_path: Path, monkeypatch, log: str | None, outcome: str) -> None:
+def imported(folder: Path, monkeypatch, *, log: str | None = "", declared: bool = False) -> tuple[Run, list[str]]:
+    """A run with an imported database whose build didn't compile ``src/old.cpp``, and the files that it compiled."""
     monkeypatch.setattr(container.Database, "compiled_files", COMPILED_FILES)
-    run = Run(tmp_path, monkeypatch, source={**SOURCE, "src/old.cpp": "int old(char *text) {\n  return text[0];\n}\n"})
+    run = Run(folder, monkeypatch, source={**SOURCE, "src/old.cpp": "int old(char *text) {\n  return text[0];\n}\n"},
+              clean_full_builds=[SERVER] if declared else [])
     plan = next((run.root / "jobs").rglob("plan.json"))
     document = json.loads(plan.read_text())
     document["scopes"][0].update(mode="imported", external_database_id="nightly", external_database_path="/databases/nightly")
@@ -307,8 +311,50 @@ def test_an_imported_database_shows_which_files_its_build_compiled(tmp_path: Pat
                                             f"../{path}\n[E 0] Processed command line: extractor -- ../{path}\n")
     if log:
         (logs / "more.log").write_text(log)
+    return run, compiled
+
+
+@pytest.mark.parametrize("log, outcome", [("", "file_not_built"), ("[E 0] Current directory: /workspace\n", "passed"), (None, "passed")],
+                         ids=["complete", "a log without a command", "no logs"])
+def test_an_imported_database_shows_which_files_its_build_compiled(tmp_path: Path, monkeypatch, log: str | None, outcome: str) -> None:
+    run, compiled = imported(tmp_path, monkeypatch, log=log, declared=True)
     run.go()
     assert set(vet(run, path="src/old.cpp")[0].values()) == {outcome}
     assert any(f"{len(compiled)} compiled files comes from the extractor's logs" in gap for gap in run.gaps()) is (log == "")
     assert any("no compile list" in gap for gap in run.gaps()) is (log != "")
+    assert vet(run, "built")[0]["called"] == "passed"
+
+
+def add_pdb(run: Run, monkeypatch, files: list[str], *, damaged: bool = False) -> None:
+    """The build of the run made the database "nightly" and a PDB that names ``files``."""
+    names = b"\0" + b"".join(f"/workspace/{path}".encode() + b"\0" for path in ["src/parse.h", *files])
+    info = (struct.pack("<III", 20000404, 1, 1) + bytes(16) + struct.pack("<I", 8) + b"/names\0\0"
+            + struct.pack("<IIII", 1, 1, 1, 1) + struct.pack("<III", 0, 0, 2) + bytes(4))
+    path = run.root / "build/program.pdb"
+    path.parent.mkdir()
+    path.write_bytes(b"not a PDB" if damaged else _msf([b"", info, struct.pack("<3I", 0xeffeeffe, 1, len(names)) + names + bytes(8)]))
+    monkeypatch.setattr(codeql_job, "_receipt_map", lambda _unit: {"build": {
+        "build_unit_id": "game", "captured_codeql_database": {"id": "nightly"},
+        "artifacts": [{"kind": "debug-information", "format": "pdb", "path": "build/program.pdb", "sha256": file_sha256(path)}]}})
+
+
+@pytest.mark.parametrize("named, declared, outcome, shown_by, gap", [
+    ("compiled", False, "file_not_built", "debug symbols", "debug symbols name no other file"),
+    ("all", False, "passed", "not shown", "name 1 more source files, .*: src/old.cpp[^.]"),
+    ("all", True, "passed", "not shown", "src/old.cpp. clean_full_builds says"),
+    ("other", False, "passed", "not shown", f"the PDBs name only 0 of these files.*\"{SERVER}\" to clean_full_builds"),
+    ("other", True, "file_not_built", "operator", "only declared .*: the PDBs name only 0"),
+    ("damaged", False, "passed", "not shown", "the PDB program.pdb can.+ be read"),
+    ("none", False, "passed", "not shown", "the run has no PDB of this build"),
+])
+def test_a_file_counts_as_not_built_only_if_the_build_is_shown_to_be_whole(tmp_path: Path, monkeypatch, named: str, declared: bool,
+                                                                          outcome: str, shown_by: str, gap: str) -> None:
+    run, compiled = imported(tmp_path, monkeypatch, declared=declared)
+    if named != "none":
+        add_pdb(run, monkeypatch, {"compiled": compiled, "all": [*compiled, "SRC/Old.cpp"]}.get(named, []), damaged=named == "damaged")
+    run.go()
+    assert set(vet(run, path="src/old.cpp")[0].values()) == {outcome}
+    assert any(re.search(gap, text) for text in run.gaps()), run.gaps()
+    (manifest,) = run.metadata.glob("program-stores/*/manifest-*.json")
+    assert json.loads(manifest.read_text())["producer"]["whole_build"] == shown_by
     assert vet(run, "built")[0]["called"] == "passed"

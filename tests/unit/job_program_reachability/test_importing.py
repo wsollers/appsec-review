@@ -59,7 +59,7 @@ def test_the_store_is_taken_over_and_the_job_uses_it(elsewhere, capsys):
     ({"pack": "0" * 64}, "another version of the queries"), ({"codeql": "2.1.0 abc"}, "another CodeQL release"),
     ({"builder": "0" * 64}, "another version of the code that builds stores"), ({"format": 0}, "another store format"),
     ({"keys": "k0"}, "another version of the function keys"),
-    ({"inputs": "0" * 64}, "another source, declared entry points, accepted empty tables or binary evidence"),
+    ({"inputs": "0" * 64}, "another source, declared entry points, accepted empty tables, declared clean builds or binary evidence"),
     ({"missing": ["inputs"]}, "queries without a result: inputs"), ({"missing": None}, "queries without a result: unknown")])
 def test_a_store_that_this_run_would_not_build_is_refused(elsewhere, capsys, producer, message):
     run, source = elsewhere
