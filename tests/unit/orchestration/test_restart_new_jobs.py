@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from tests.operator_support import REPOSITORY  # puts deploy/dagster/bin on sys.path
 
+import ops  # noqa: E402
 import ops_restart  # noqa: E402
 import reexecute_run  # noqa: E402
 
@@ -64,14 +67,13 @@ def test_a_new_job_that_the_last_restart_ran_or_only_selected_is_an_ordinary_job
     known = set(EDGES)
     finished = planned(facts(()), ("job_scan", "job_store", "job_check", "job_extra"), known=known)
     assert "job_store" in finished.kept and finished.new == finished.left_out == ()
-    # Selected by a restart that was canceled before it began: no folder, so the facts still call it new.
+    # The run's first configuration never changes, so the facts call it new forever; Dagster's records decide.
     waiting = planned(facts(("job_store",)), ("job_scan", "job_extra"), known=known)
     assert waiting.rerun["job_store"] == ops_restart.NOT_FINISHED and waiting.new == waiting.left_out == ()
 
 
-def test_a_job_is_new_only_if_the_run_neither_configured_nor_began_it(tmp_path: Path) -> None:
-    (tmp_path / "jobs" / "job_store").mkdir(parents=True)
-    assert restart_graph.never_part_of(tmp_path, EDGES, {"job_scan", "job_check", "job_report", "job_end"}) == ["job_extra"]
+def test_a_job_is_new_if_the_run_was_not_configured_with_it() -> None:
+    assert restart_graph.never_part_of(EDGES, set(EDGES) - {"job_store", "job_extra"}) == ["job_store", "job_extra"]
 
 
 def steps(edges: dict, enabled: set[str]) -> dict:
@@ -120,19 +122,72 @@ def test_a_second_restart_can_leave_the_same_job_out() -> None:
         without_left_out=restart_graph.without(EDGES, enabled, ("job_store",))) == []
 
 
+def test_left_out_jobs_that_read_each_other_leave_nothing_behind() -> None:
+    edges = {"job_scan": (), "job_facts": ("job_scan",), "job_store": ("job_facts",),
+             "job_check": ("job_scan", "job_store"), "job_report": ("job_check",)}
+    new, enabled = ("job_facts", "job_store"), set(edges)
+    # The reader keeps its own input only: what the left-out jobs read is not handed on to it.
+    assert restart_graph.without(edges, enabled, new) == {
+        "scan__begin": [], "check__begin": ["scan__finalize"], "report__begin": ["check__finalize"]}
+    edges["job_check"] = ("job_store",)
+    parent = steps({**edges, "job_check": ()}, enabled - set(new))
+    current = steps(edges, enabled)
+    reexecute_run.changed_steps(parent, current, select(current, "job_report"), left_out=new,
+                                without_left_out=restart_graph.without(edges, enabled, new))
+
+
 def test_only_a_job_that_is_new_to_the_run_can_be_left_out(tmp_path: Path, monkeypatch) -> None:
     config = load_config(REPOSITORY / "appsec-review.toml")
     frozen = set(config.jobs) - {"job_program_reachability"}
     monkeypatch.setattr(restart_graph, "frozen_job_ids", lambda _root: frozen)
-    assert reexecute_run.left_out_graph(config, tmp_path, ["job_program_reachability"], ["job_report_writing"])
-    for left_out, roots in ((["job_security_tagging"], []), (["job_cpg_analysis"], []),
-                            (["job_program_reachability"], ["job_program_reachability"])):
+    # A folder that Dagster knows no run for doesn't make it an old job.
+    (tmp_path / "jobs" / "job_program_reachability").mkdir(parents=True)
+    assert reexecute_run.left_out_graph(config, tmp_path, ["job_program_reachability"], ["job_report_writing"],
+                                        {"target_catalog__begin"})
+    new = "job_program_reachability"
+    for left_out, roots, dispatched in ((["job_security_tagging"], [], set()), (["job_cpg_analysis"], [], set()),
+                                        ([new], [new], set()), ([new], [], {"program_reachability__begin"})):
         with pytest.raises(ValueError, match="only a job that is new to this run can be left out"):
-            reexecute_run.left_out_graph(config, tmp_path, left_out, roots)
+            reexecute_run.left_out_graph(config, tmp_path, left_out, roots, dispatched)
+
+
+def test_the_graph_is_read_again_when_anything_it_came_from_changed(tmp_path: Path) -> None:
+    from appsec_review.runtime.artifacts import INSTANCE_STATUS_SCHEMA
+
+    restart, state = object.__new__(ops_restart.Restart), {"head": "1" * 40, "status": ""}
+    restart.run_root, restart.head = tmp_path, lambda: state["head"]
+    restart.git = lambda *_arguments: SimpleNamespace(stdout=state["status"])
+    pins, frozen = tmp_path / "pins.toml", tmp_path / "data" / "configuration" / "resolved.json"
+    frozen.parent.mkdir(parents=True)
+    pins.write_text("a = 1\n", encoding="utf-8")
+    frozen.write_text("{}", encoding="utf-8")
+    request = {"selection": {"overlay": "", "exclusions": ""}}
+
+    def key() -> tuple:
+        return restart.graph_key(request, str(pins))
+
+    def finish_a_job() -> None:
+        attempt = tmp_path / "jobs" / "job_scan" / "default" / "attempt_0001"
+        (attempt / "out" / "report").mkdir(parents=True)
+        (attempt / "status.json").write_text(json.dumps({
+            "schema": INSTANCE_STATUS_SCHEMA, "job_id": "job_scan", "terminal_status": "SUCCEEDED",
+            "published_artifacts": ["report"], "resolved_config_sha256": "c" * 64}), encoding="utf-8")
+        (attempt.parent / "current").symlink_to(attempt.name)
+
+    last = key()
+    assert key() == last
+    for change in (lambda: state.update(head="2" * 40), lambda: state.update(status=" M src/x.py"),
+                   lambda: pins.write_text("a = 22\n", encoding="utf-8"),
+                   lambda: frozen.write_text("{ }", encoding="utf-8"),
+                   lambda: (frozen.parent / "revision.json").touch(), finish_a_job):
+        change()
+        assert key() != last
+        last = key()
 
 
 def test_the_steps_worked_out_without_dagster_are_the_steps_dagster_plans() -> None:
     pytest.importorskip("dagster", reason="Dagster is not installed")
+    from dagster import DagsterInstance
     from dagster._core.execution.api import create_execution_plan
     from dagster._core.snap import snapshot_from_execution_plan
     from appsec_review.orchestration.dagster.adapter import _build_dagster_graph
@@ -149,3 +204,15 @@ def test_the_steps_worked_out_without_dagster_are_the_steps_dagster_plans() -> N
     ours = restart_graph.plan_steps(
         {job.job_id: {unit.unit_id: list(unit.dependencies) for unit in job.units} for job in jobs}, dependencies)
     assert ours == json.loads(json.dumps(reexecute_run.snapshot_shape(snapshot)))
+
+    schema = pytest.importorskip("dagster_graphql.schema", reason="dagster-graphql is not installed").create_schema()
+    from graphql import parse, validate
+    assert [validate(schema.graphql_schema, parse(query))
+            for query in (ops.CHAIN_RUN_QUERY, ops.JOB_SNAPSHOT_QUERY)] == [[], []]
+    with DagsterInstance.ephemeral() as instance:
+        run = instance.create_run_for_job(review)
+        answer = asyncio.run(schema.execute_async(
+            ops.JOB_SNAPSHOT_QUERY, context_value=SimpleNamespace(instance=instance),
+            variable_values={"snapshotId": run.job_snapshot_id}))
+    assert answer.errors is None
+    assert ops_restart.stored_steps(answer.data["pipelineSnapshotOrError"]) == ours

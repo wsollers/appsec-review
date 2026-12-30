@@ -32,7 +32,10 @@ starting Dagster. Manual examples below describe capabilities, not actions to ex
   [appsec-review.toml](../../../appsec-review.toml). Validate unknown/invalid settings, defaults,
   per-profile overrides, `settings.enabled`, step/task worker limits, model/budget/timeouts and
   deterministic serialization. Configuration belongs here, not in prompts. Existing frozen runs
-  retain their configuration; do not rewrite them to enable the new job.
+  retain their configuration; do not rewrite them to enable the new job. Add the job's "switched off"
+  settings to `_implicit_section_defaults` in
+  [operational.py](../../../src/appsec_review/config/operational.py); without them, every restart of a
+  run that is older than the job is refused.
 - [ ] **Registry and topology.** Register exactly one matching factory in the
   [semantic registry](../../../src/appsec_review/runtime/registry.py), preserve
   `require_matches` parity with configured jobs, and wire the existing

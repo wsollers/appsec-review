@@ -11,7 +11,6 @@ import sys
 
 
 SCHEMA = "appsec-review/parent-reexecution-plan/1"
-SHAPE_SCHEMA = "appsec-review/parent-plan-shape/1"
 BINDING_SCHEMA = "appsec-review/immutable-run-binding/1"
 _JOB_RE = re.compile(r"job_[a-z0-9_]+")
 _PIN_RE = re.compile(r"(?:attempt_[0-9]{4,}|[0-9a-f]{64})")
@@ -301,8 +300,12 @@ def container_command(container_id: str, request: dict) -> list[str]:
             json.dumps(request, sort_keys=True)]
 
 
-def left_out_graph(config, root: Path, left_out: list[str], roots: list[str]) -> dict[str, list[str]]:
-    """Step sources of the graph without the new jobs a restart leaves out; refuses any other job."""
+def left_out_graph(config, root: Path, left_out: list[str], roots: list[str],
+                   dispatched: set[str]) -> dict[str, list[str]]:
+    """Step sources of the graph without the new jobs a restart leaves out; refuses any other job.
+
+    ``dispatched`` are the steps that the parent and the runs it continues were started with.
+    """
     if not left_out:
         return {}
     from appsec_review.orchestration.restart_graph import frozen_job_ids, never_part_of, without
@@ -311,34 +314,15 @@ def left_out_graph(config, root: Path, left_out: list[str], roots: list[str]) ->
 
     edges = graph_edges()
     enabled = [job_id for job_id in edges if job_is_enabled(config, job_id)]
-    refused = set(left_out) - set(never_part_of(root, enabled, frozen_job_ids(root))) | set(left_out) & set(roots)
+    new = {job_id for job_id in never_part_of(enabled, frozen_job_ids(root))
+           if job_id.removeprefix("job_") + "__begin" not in dispatched}
+    refused = set(left_out) - new | set(left_out) & set(roots)
     if refused or len(set(left_out)) != len(left_out):
         raise ValueError("only a job that is new to this run can be left out: " + ", ".join(sorted(refused or left_out)))
     return without(edges, enabled, left_out)
 
 
-def parent_shape(request: dict) -> dict:
-    """The parent's stored steps and the outputs its chain committed. Reads only; needs no application code."""
-    from dagster import DagsterInstance
-    from dagster._core.execution.plan.state import KnownExecutionState
-
-    with DagsterInstance.get() as instance:
-        parent = instance.get_run_by_id(request["parent_run_id"])
-        if (parent is None or parent.job_name != "wave1_review"
-                or parent.tags.get("appsec/application_run_id") != request["application_run_id"]):
-            raise ValueError("parent must be a wave1 dispatch of this application run")
-        steps = snapshot_shape(instance.get_execution_plan_snapshot(parent.execution_plan_snapshot_id))
-        state = KnownExecutionState.build_for_reexecution(instance, parent).parent_state
-        produced = set()
-        while state is not None:
-            produced.update((handle.step_key, handle.output_name) for handle in state.produced_outputs)
-            state = state.parent_state
-        return {"schema": SHAPE_SCHEMA, "parent_run_id": parent.run_id, "steps": steps, "produced": sorted(produced)}
-
-
 def execute_request(request: dict) -> dict:
-    if request["action"] == "shape":
-        return parent_shape(request)
     from dagster import DagsterInstance, DagsterRunStatus, RunsFilter
     from dagster._core.execution.plan.state import KnownExecutionState
     from dagster._core.storage.tags import PARENT_RUN_ID_TAG, ROOT_RUN_ID_TAG
@@ -380,12 +364,12 @@ def execute_request(request: dict) -> dict:
 
     roots = [request["from_job"], *request.get("additional_jobs", ())]
     left_out = list(request.get("left_out_jobs") or ())
-    without_left_out = left_out_graph(config, root, left_out, roots)
     from appsec_review.storage.validation import validation_scope
     with validation_scope(root), DagsterInstance.get() as instance, WorkspaceProcessContext(
             instance, WorkspaceFileTarget(paths=["/opt/dagster/home/workspace.yaml"])) as workspace:
         verified_dispatches = []
-        for prior in instance.get_runs(filters=RunsFilter(tags={"appsec/application_run_id": root.name})):
+        dispatches = instance.get_runs(filters=RunsFilter(tags={"appsec/application_run_id": root.name}))
+        for prior in dispatches:
             if not prior.is_finished:
                 raise ValueError(f"application dispatch is still active: {prior.run_id}")
             launcher = instance.run_launcher
@@ -407,6 +391,13 @@ def execute_request(request: dict) -> dict:
                 raise ValueError(f"parent re-execution cannot change {name}")
         if parent.run_config.get("resources", {}).get("io_manager"):
             raise ValueError("custom parent I/O configuration is not supported by this recovery path")
+        first = parent.tags.get(ROOT_RUN_ID_TAG) or parent.run_id
+        dispatched: set[str] = set()
+        for prior in dispatches if left_out else ():
+            if first in (prior.run_id, prior.tags.get(ROOT_RUN_ID_TAG)) and prior.execution_plan_snapshot_id:
+                dispatched.update(prior.step_keys_to_execute or instance.get_execution_plan_snapshot(
+                    prior.execution_plan_snapshot_id).step_keys_to_execute)
+        without_left_out = left_out_graph(config, root, left_out, roots, dispatched)
         request_context = workspace.create_request_context()
         origin = parent.remote_job_origin.repository_origin
         location = request_context.get_code_location(origin.code_location_origin.location_name)

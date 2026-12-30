@@ -121,6 +121,15 @@ RUN_QUERY = """query OpsRun($runId: ID!) { runOrError(runId: $runId) {
   ... on RunNotFoundError { message } ... on PythonError { message } } }"""
 PLAN_QUERY = """query OpsPlan($runId: ID!) { runOrError(runId: $runId) {
   __typename ... on Run { executionPlan { steps { key } } } } }"""
+# Dagster's plan of a re-execution lists only the selected steps; the stored job has all of them.
+CHAIN_RUN_QUERY = """query OpsChainRun($runId: ID!) { runOrError(runId: $runId) {
+  __typename ... on Run { runId parentRunId pipelineSnapshotId stepStats { stepKey status } }
+  ... on RunNotFoundError { message } ... on PythonError { message } } }"""
+JOB_SNAPSHOT_QUERY = """query OpsJobSnapshot($snapshotId: String!) { pipelineSnapshotOrError(snapshotId: $snapshotId) {
+  __typename ... on PipelineSnapshot { name solidHandles { handleID solid { name isDynamicMapped
+    inputs { definition { name type { key } } dependsOn { definition { name } solid { name } } }
+    outputs { definition { name isDynamic type { key } } } } } }
+  ... on PipelineSnapshotNotFoundError { message } ... on PythonError { message } } }"""
 ERROR_SENSORS = ("wave1_canceled_state", "wave1_failure_state", "wave1_step_failure_state")
 SENSORS_QUERY = """query OpsSensors { repositoriesOrError {
   __typename ... on RepositoryConnection {

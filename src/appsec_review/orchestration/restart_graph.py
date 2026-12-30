@@ -18,10 +18,13 @@ SCHEMA = "appsec-review/restart-graph/1"
 _CLAIM, _ORDER = "PythonDict", "Nothing"  # Dagster's names of the two types steps pass on
 
 
-def never_part_of(run_root: Path, enabled: Iterable[str], frozen_jobs: Iterable[str]) -> list[str]:
-    """Jobs this version added: the run's frozen configuration doesn't know them and they never began in it."""
+def never_part_of(enabled: Iterable[str], frozen_jobs: Iterable[str]) -> list[str]:
+    """Jobs the run's frozen configuration doesn't know.
+
+    An earlier restart may have run one of them since. Only Dagster's records tell; a job folder doesn't.
+    """
     known = set(frozen_jobs)
-    return [job for job in enabled if job not in known and not (run_root / "jobs" / job).exists()]
+    return [job for job in enabled if job not in known]
 
 
 def frozen_job_ids(run_root: Path) -> set[str]:
@@ -62,7 +65,7 @@ def describe(config: Any, run_root: Path) -> dict[str, Any]:
         "consumed": {job: list(contract.consumed_jobs) for job, contract in contracts.items()},
         "units": {job: {unit.unit_id: list(unit.dependencies) for unit in contract.units}
                   for job, contract in contracts.items()},
-        "new": never_part_of(run_root, enabled, frozen_job_ids(run_root)),
+        "new": never_part_of(enabled, frozen_job_ids(run_root)),
         "configuration_refusal": refusal,
         "incompatible": stale,
     }
@@ -107,8 +110,13 @@ def terminal_jobs(dependencies: Mapping[str, Sequence[str]]) -> set[str]:
 
 
 def without(edges: Mapping[str, Sequence[str]], enabled: Iterable[str], left_out: Iterable[str]) -> dict[str, list[str]]:
-    """Step sources of the graph as it would be if the left-out jobs didn't exist."""
-    return begin_sources(project_dependencies(edges, set(enabled) - set(left_out)))
+    """Step sources of the graph as it would be if the left-out jobs didn't exist.
+
+    Unlike a disabled job, a job that doesn't exist passes nothing on to its readers.
+    """
+    gone = set(left_out)
+    rest = {job: [parent for parent in parents if parent not in gone] for job, parents in edges.items() if job not in gone}
+    return begin_sources(project_dependencies(rest, set(enabled) - gone))
 
 
 def main(argument: str) -> int:

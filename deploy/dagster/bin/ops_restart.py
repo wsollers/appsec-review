@@ -49,6 +49,7 @@ NOT_AN_ERROR = ("RetryFaultSalvaged", "MemoryError")
 LOG_BYTES = 1 << 30  # the newest part of the event log that is read
 LINE_BYTES = 1 << 20
 GAPS_READ = 10_000
+CHAIN_RUNS = 200  # the longest chain of re-executions that is followed
 
 
 # -- which jobs run again -------------------------------------------------------------------------
@@ -224,6 +225,28 @@ def error_gaps(run_root: Path, kept: Mapping[str, Iterable[tuple[str, Path, dict
     return [(key[0], " ".join(text.split())) for (key, _unit), text in rows.items()], unknown, complete
 
 
+# -- the parent run's steps -------------------------------------------------------------------------
+def stored_steps(job: Mapping) -> dict[str, dict[str, list]]:
+    """The steps of a job as Dagster stored it, in the form of ``reexecute_run.snapshot_shape``.
+
+    In the review graph every op is one step with one output. Anything else is refused, not guessed.
+    """
+    steps = {}
+    for handle in job["solidHandles"]:
+        op = handle["solid"]
+        outputs = [[item["definition"]["name"], item["definition"]["type"]["key"], item["definition"]["isDynamic"]]
+                   for item in op["outputs"]]
+        if (handle["handleID"] != op["name"] or op["isDynamicMapped"] or len(outputs) != 1
+                or outputs[0][0] != "result" or outputs[0][2]):
+            raise ValueError(f"{handle['handleID']} is not a plain step")
+        steps[op["name"]] = {"outputs": outputs, "inputs": sorted(
+            [item["definition"]["name"], item["definition"]["type"]["key"],
+             [[source, output, None] for source, output in sorted(
+                 (origin["solid"]["name"], origin["definition"]["name"]) for origin in item["dependsOn"])]]
+            for item in op["inputs"])}
+    return steps
+
+
 # -- one restart ----------------------------------------------------------------------------------
 class Restart:
     def __init__(self, ops, args: argparse.Namespace) -> None:
@@ -231,6 +254,8 @@ class Restart:
         self.run_root = ops.run_directory(args.run_id)
         self.receipts = ops.ROOT / "runs" / "metadata" / "review-restart" / args.run_id
         self.untouched = "Nothing was stopped or reloaded"  # what a refusal can still promise
+        self.parent_steps: dict[str, dict] = {}
+        self.graph_read: tuple[tuple, dict] | None = None  # what the last graph was read from, and the graph
 
     def refuse(self, message: str):
         raise self.ops.OpsError(message, self.ops.REFUSED)
@@ -412,7 +437,10 @@ class Restart:
         return str(target)
 
     def read_graph(self, tree: Path, options: list[str], code) -> dict:
-        """The review graph and configuration this restart would run with, read by that version's own code."""
+        """The review graph and configuration this restart would run with, read by that version's own code.
+
+        That takes minutes on a slow disk, so the answer is used again while everything it came from is the same.
+        """
         ops = self.ops
 
         def option(flag: str) -> str | None:
@@ -437,6 +465,9 @@ class Restart:
             environment["PYTHONPATH"] = str(tree / "src")
         pins = Path(environment.get("APPSEC_REVIEW_HOST_PINS") or ops.DEPLOYMENT / "host-pins.toml")
         environment["APPSEC_REVIEW_HOST_PINS"] = str(pins if pins.is_absolute() else ops.ROOT / pins)
+        key = self.graph_key(request, environment["APPSEC_REVIEW_HOST_PINS"])
+        if self.graph_read is not None and self.graph_read[0] == key:
+            return self.graph_read[1]
         result = subprocess.run([sys.executable, "-m", "appsec_review.orchestration.restart_graph", json.dumps(request)],
                                 cwd=tree, env=environment, text=True, capture_output=True, check=False, timeout=600,
                                 stdin=subprocess.DEVNULL)
@@ -444,25 +475,74 @@ class Restart:
             detail = (result.stderr or result.stdout).strip().splitlines() or ["no output"]
             self.refuse("cannot work out this version's review graph and configuration for the run: "
                         f"{ops.redact(detail[-1], 800)}. {self.untouched}")
-        return json.loads(result.stdout.strip().splitlines()[-1])
+        self.graph_read = (key, json.loads(result.stdout.strip().splitlines()[-1]))
+        return self.graph_read[1]
 
-    def read_parent_shape(self, parent: dict, code) -> dict:
-        import reexecute_run
+    def graph_key(self, request: dict, pins: str) -> tuple:
+        """Everything ``read_graph`` answers from: the sources, the settings and what the run has recorded."""
+        from appsec_review.runtime.artifacts import read_instance_status
 
-        request = {"action": "shape", "parent_run_id": parent["runId"], "application_run_id": self.run_id}
-        result = self.ops.docker(*reexecute_run.container_command(code.id, request), timeout=300)
+        def stamp(path: Path) -> tuple | None:
+            try:
+                found = path.stat()
+            except OSError:
+                return None
+            return found.st_mtime_ns, found.st_ctime_ns, found.st_size, found.st_ino
+
+        selection = request["selection"]
+        files = [Path(name) for name in (pins, selection["overlay"], selection["exclusions"]) if name]
+        files += sorted((self.run_root / "data/configuration").rglob("*"))
+        jobs = sorted(path.name for path in (self.run_root / "jobs").glob("job_*"))
+        return (json.dumps(request), self.head(), self.git("status", "--porcelain", "--untracked-files=no").stdout,
+                tuple((str(path), stamp(path)) for path in files),
+                tuple((job, (read_instance_status(self.run_root, job, "default") or {}).get("resolved_config_sha256"))
+                      for job in jobs))
+
+    def ask_dagster(self, query: str, variables: dict, field: str, kind: str) -> dict:
+        """One record from Dagster's storage, read through its webserver.
+
+        Never through a command in a container: after a change of the checkout, no Python starts there
+        until the reload has signed the sources.
+        """
         try:
-            if result.returncode != 0:
-                raise ValueError(result.stderr or result.stdout)
-            shape = json.loads(result.stdout.strip().splitlines()[-1])
-            if shape["schema"] != reexecute_run.SHAPE_SCHEMA or shape["parent_run_id"] != parent["runId"]:
-                raise ValueError("another run's plan was returned")
-            return shape
-        except (ValueError, LookupError, TypeError) as error:
-            self.refuse(f"cannot read the steps of parent run {parent['runId']}: "
-                        f"{self.ops.redact(str(error), 800).strip()}. {self.untouched}")
+            value = self.ops.graphql(self.args.url, query, variables)[field]
+            if value["__typename"] != kind:
+                raise ValueError(value.get("message") or value["__typename"])
+            return value
+        except (self.ops.OpsError, ValueError, LookupError, TypeError) as error:
+            self.refuse(f"cannot read the steps of the parent run from Dagster: {self.ops.redact(str(error), 800)}. "
+                        f"{self.untouched}")
 
-    def check_fit(self, parent: dict, plan: RestartPlan, graph: dict, code) -> None:
+    def chain_run(self, uuid: str) -> dict:
+        return self.ask_dagster(self.ops.CHAIN_RUN_QUERY, {"runId": uuid}, "runOrError", "Run")
+
+    def read_parent_steps(self, run: dict) -> dict:
+        """Every step of the parent's version. It can't change, so it is read once."""
+        snapshot = run["pipelineSnapshotId"]
+        if snapshot not in self.parent_steps:
+            job = self.ask_dagster(self.ops.JOB_SNAPSHOT_QUERY, {"snapshotId": snapshot}, "pipelineSnapshotOrError",
+                                   "PipelineSnapshot")
+            try:
+                if job["name"] != self.ops.JOB_NAME:
+                    raise ValueError(f"it is a run of {job['name']}")
+                self.parent_steps[snapshot] = stored_steps(job)
+            except (ValueError, LookupError, TypeError) as error:
+                self.refuse(f"cannot compare the steps of parent run {run['runId']}: {error}. {self.untouched}")
+        return self.parent_steps[snapshot]
+
+    def not_produced(self, run: dict, needed: set[str]) -> list[str]:
+        """The steps among ``needed`` that neither the parent nor a run it continues has finished."""
+        missing, seen = set(needed), set()
+        while True:
+            seen.add(run["runId"])
+            missing -= {step["stepKey"] for step in run["stepStats"] if step["status"] == "SUCCESS"}
+            if not missing or run["parentRunId"] is None:
+                return sorted(missing)
+            if run["parentRunId"] in seen or len(seen) == CHAIN_RUNS:
+                self.refuse(f"the parent run continues more than {CHAIN_RUNS} runs, or itself. {self.untouched}")
+            run = self.chain_run(run["parentRunId"])
+
+    def check_fit(self, parent: dict, plan: RestartPlan, graph: dict) -> None:
         """What the launch check would refuse, found before anything is stopped or reloaded."""
         import reexecute_run
         from appsec_review.orchestration.restart_graph import plan_steps, without
@@ -476,20 +556,20 @@ class Restart:
         if stale:
             self.refuse(f"finished job(s) {', '.join(stale)} used settings that this version changed in a way that "
                         f"affects their results. {advice}Add --rerun-job for each to run it again")
-        shape = self.read_parent_shape(parent, code)
+        run = self.chain_run(parent["runId"])
+        steps = self.read_parent_steps(run)
         current = plan_steps(graph["units"], project_dependencies(graph["edges"], set(graph["enabled"])))
         inputs = {key: {source for _name, _kind, handles in step["inputs"] for source, _output, _mapping in handles}
                   for key, step in current.items()}
         selected = set(reexecute_run.selected_steps(inputs, plan.roots[0], additional_jobs=list(plan.roots[1:])))
         try:
-            reexecute_run.changed_steps(shape["steps"], current, selected, left_out=plan.left_out,
+            reexecute_run.changed_steps(steps, current, selected, left_out=plan.left_out,
                                         without_left_out=without(graph["edges"], graph["enabled"], plan.left_out))
         except ValueError as error:
             self.refuse(f"{error}. {advice}Name the job of each step with --rerun-job to run it again")
-        produced = {tuple(item) for item in shape["produced"]}
-        missing = sorted({source for key in selected for _name, kind, handles in current[key]["inputs"]
-                          if kind != "Nothing" for source, output, _mapping in handles
-                          if source not in selected and (source, output) not in produced})
+        missing = self.not_produced(run, {source for key in selected for _name, kind, handles in current[key]["inputs"]
+                                          if kind != "Nothing" for source, _output, _mapping in handles
+                                          if source not in selected})
         if missing:
             self.refuse(f"Dagster holds no result of {', '.join(missing)}, which the steps that run again read. {advice}"
                         "Name the job of each step with --rerun-job to run it again")
@@ -779,7 +859,7 @@ class Restart:
         if not plan.rerun:
             say("every job of this run has finished; nothing to restart (use --rerun-job <job> to repeat one)")
             return ops.OK
-        self.check_fit(parent, plan, graph, code)
+        self.check_fit(parent, plan, graph)
         if args.dry_run:
             self.print_steps(active, options, parent, plan, commit)
             return ops.OK
@@ -809,7 +889,7 @@ class Restart:
             graph = self.read_graph(ops.ROOT, options, code)
             plan = self.plan(parent, dispatches, graph)
             if plan.rerun:
-                self.check_fit(parent, plan, graph, code)
+                self.check_fit(parent, plan, graph)
         if not plan.rerun:
             say("every job finished before the stop; nothing to restart")
             return ops.OK

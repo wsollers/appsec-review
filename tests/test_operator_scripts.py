@@ -91,8 +91,11 @@ def box(tmp_path: Path, dagster: FakeDagster) -> Sandbox:
         f"#!{sys.executable}\n"
         "import os, sys\n"
         "args = sys.argv[1:]\n"
+        "merged = os.environ.get('FAKE_GIT_MERGED', '')\n"  # the file that a merge that works leaves behind
         "if args[2:] == ['rev-parse', '--show-toplevel']: print(args[1])\n"
-        "elif args[2:] == ['rev-parse', 'HEAD']: print(os.environ.get('FAKE_GIT_HEAD', '1' * 40))\n"
+        "elif args[2:] == ['rev-parse', 'HEAD']:\n"
+        "    print(open(merged).read() if os.path.exists(merged) else os.environ.get('FAKE_GIT_HEAD', '1' * 40))\n"
+        "elif args[2] == 'merge' and merged: open(merged, 'w').write(args[-1])\n"
         "elif args[2:4] == ['status', '--porcelain']: print(os.environ.get('FAKE_GIT_STATUS', ''))\n"
         "elif 'FAKE_GIT_UPSTREAM' not in os.environ or args[2] in ('cat-file', 'merge'): sys.exit(1)\n"
         "elif args[2:] == ['rev-parse', 'origin/main']: print(os.environ['FAKE_GIT_UPSTREAM'])\n"
@@ -1446,13 +1449,32 @@ def frozen_configuration(box: Sandbox, *added: str):
     return config
 
 
+def stored_job(steps: dict) -> dict:
+    """Dagster's answer about the job of a run, for the steps of ``restart_graph.plan_steps``."""
+    return {"pipelineSnapshotOrError": {"__typename": "PipelineSnapshot", "name": "wave1_review", "solidHandles": [
+        {"handleID": key, "solid": {
+            "name": key, "isDynamicMapped": False,
+            "inputs": [{"definition": {"name": name, "type": {"key": kind}}, "dependsOn": [
+                {"definition": {"name": output}, "solid": {"name": source}} for source, output, _mapping in handles]}
+                for name, kind, handles in step["inputs"]],
+            "outputs": [{"definition": {"name": name, "type": {"key": kind}, "isDynamic": dynamic}}
+                        for name, kind, dynamic in step["outputs"]]}}
+        for key, step in steps.items()]}}
+
+
+def chain_run(uuid: str, finished: list[str], parent: str | None = None) -> dict:
+    return {"runOrError": {"__typename": "Run", "runId": uuid, "parentRunId": parent, "pipelineSnapshotId": "a" * 40,
+                           "stepStats": [{"stepKey": key, "status": "SUCCESS"} for key in finished]}}
+
+
 def restartable(box: Sandbox, status: str = "FAILURE", *, end: float | None = 1_700_000_100.0,
                 boundary: str = RESTART_JOB, added: tuple[str, ...] = (), changed: str | None = None,
                 described: bool = False) -> dict:
     """A run whose ``boundary`` job never finished; every job that does not depend on it is sealed.
 
     ``added`` are jobs that the run's version did not have, and ``changed`` is a step it had differently. With
-    ``described`` the checkout's graph and configuration are worked out here, once, not by each check of the command.
+    ``described`` the checkout's graph and configuration are worked out here, once, not by each check of the command;
+    ``graph-reads`` in the sandbox gets a line for each time the command asks for them.
     """
     from appsec_review.orchestration.restart_graph import describe, plan_steps
     from appsec_review.orchestration.topology import project_dependencies
@@ -1471,14 +1493,15 @@ def restartable(box: Sandbox, status: str = "FAILURE", *, end: float | None = 1_
         package.mkdir(parents=True)
         for folder in (package.parent, package):
             (folder / "__init__.py").touch()
-        (package / "restart_graph.py").write_text(f"print({json.dumps(describe(config, run_root))!r})\n", encoding="utf-8")
+        (package / "restart_graph.py").write_text(
+            f"open({str(box.base / 'graph-reads')!r}, 'a').write('read\\n')\n"
+            f"print({json.dumps(describe(config, run_root))!r})\n", encoding="utf-8")
     steps = plan_steps(facts["units"], graph)
     if changed is not None:
-        steps[changed]["outputs"] = []
-    produced = [[job.removeprefix("job_") + "__finalize", "result"] for job in graph.keys() - unfinished]
-    box.state["exec"] = [*box.state["exec"], {"match": '"action": "shape"', "stdout": json.dumps({
-        "schema": reexecute_run.SHAPE_SCHEMA, "parent_run_id": UUID_ONE, "steps": steps, "produced": produced})}]
-    box.save()
+        steps[changed]["inputs"].pop()
+    box.dagster.script("OpsJobSnapshot", stored_job(steps))
+    box.dagster.script("OpsChainRun", chain_run(
+        UUID_ONE, [job.removeprefix("job_") + "__finalize" for job in sorted(graph.keys() - unfinished)]))
     identity = {"url": box.dagster.url, "application_run_id": None, "target": None, "configuration": {}}
     review_run.write_submission(box.repo, {
         "schema": review_run.SUBMISSION_SCHEMA, "dagster_run_id": UUID_ONE, "identity": identity,
@@ -1627,9 +1650,11 @@ def test_review_restart_waits_for_the_error_state_run_before_the_reload_and_laun
     assert box.lifecycle_calls()[0]["env"][ops.OVERLAY_VARIABLE] == ""
     assert box.lifecycle_calls()[0]["env"][ops.RECORDING_VARIABLE] == "reuse"  # the parent has no tag for it
     requests = launch_requests(box)
-    # The parent's steps are compared before the stop and again before the reload.
-    assert [request["action"] for request in requests] == ["shape", "shape", "preview", "preview", "launch"]
-    assert requests[-1]["plan"] == preview and requests[2]["from_job"] == RESTART_JOB
+    assert [request["action"] for request in requests] == ["preview", "preview", "launch"]
+    assert requests[-1]["plan"] == preview and requests[0]["from_job"] == RESTART_JOB
+    # The parent's steps are compared before the stop and again before the reload, with the graph read once.
+    assert result.stdout.count("the configuration fit the parent run") == 2
+    assert (box.base / "graph-reads").read_text(encoding="utf-8") == "read\n"
     receipts = list((box.repo / "runs" / "metadata" / "review-restart" / APP_ID).glob("*.json"))
     receipt = json.loads(receipts[0].read_text(encoding="utf-8"))
     assert len(receipts) == 1 and receipt["state"] == "STARTED" and receipt["roots"] == [RESTART_JOB]
@@ -1658,8 +1683,8 @@ def test_review_restart_dry_run_plans_an_active_run_and_changes_nothing(box: San
     assert "kept with a gap from an unexpected internal error (1)" in result.stdout
     assert f"--rerun-job {KEPT_JOB}  scan degraded after retry fault: attempt_1(" in result.stdout
     assert "dry run: nothing changed" in result.stdout
-    assert [request["action"] for request in launch_requests(box)] == ["shape"] and box.lifecycle_calls() == []
-    assert {name for name, _ in box.dagster.requests} == {"OpsRuns", "OpsRun", "OpsPlan"}
+    assert exec_calls(box) == [] and box.lifecycle_calls() == []
+    assert {name for name, _ in box.dagster.requests} == {"OpsRuns", "OpsRun", "OpsPlan", "OpsChainRun", "OpsJobSnapshot"}
     assert {path: path.read_bytes() for path in (box.repo / "runs").rglob("*") if path.is_file()} == before
     assert not (box.repo / "runs" / "metadata" / "review-restart").exists()  # the checked copy is gone
 
@@ -1708,7 +1733,7 @@ def test_review_restart_names_the_failed_step_and_can_continue(box: Sandbox) -> 
     assert resumed.returncode == 0, resumed.stdout + resumed.stderr
     assert json.loads(receipt.read_text(encoding="utf-8"))["state"] == "STARTED"
     assert box.dagster.calls("RecoverRun") == [] and box.lifecycle_calls() == []
-    assert {request["action"] for request in launch_requests(box)} == {"shape"}
+    assert launch_requests(box) == []
 
 
 @pytest.mark.parametrize("status, boundary, roots", [
@@ -1759,6 +1784,76 @@ def test_review_restart_refuses_another_changed_step_before_the_stop(box: Sandbo
     assert "Nothing was stopped or reloaded" in result.stderr
     assert box.dagster.calls("RecoverRun") == [] and box.lifecycle_calls() == []
     assert not (box.repo / "runs" / "metadata" / "review-restart").exists()
+
+
+def no_python_starts(box: Sandbox, **condition: str) -> None:
+    """As in the real container, whose Python compares the sources with the signed list at every start."""
+    box.state["exec"] = [{"match": " python ", "rc": 78, "stderr": "signing verifier: a mounted source changed\n",
+                          "until": str(box.lifecycle_log), **condition}, *box.state["exec"]]
+    box.save()
+
+
+def test_review_restart_works_when_the_fix_is_already_in_the_checkout(box: Sandbox) -> None:
+    parent = restartable(box, described=True)
+    answer_launch(box, _parent_preview())
+    no_python_starts(box)
+    planned = box.run("review-restart", "--run-id", APP_ID, "--dry-run")
+    assert planned.returncode == 0 and "fit the parent run" in planned.stdout, planned.stdout + planned.stderr
+    assert exec_calls(box) == []
+    box.dagster.script("OpsRun", *[run_data(parent)] * 2, run_data({**parent, "status": "STARTED"}))
+    result = box.run("review-restart", "--run-id", APP_ID, "--interval", "0.05")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert [request["action"] for request in launch_requests(box)] == ["preview", "preview", "launch"]
+    assert [call["argv"] for call in box.lifecycle_calls()] == [["reload"]]
+
+
+def test_review_restart_goes_on_after_the_stop_and_the_update_of_the_checkout(box: Sandbox) -> None:
+    active = restartable(box, "STARTED", end=None, described=True)
+    ended = {**active, "status": "CANCELED", "endTime": time.time()}
+    sensor = {**run(UUID_TWO, "SUCCESS", job="wave1_error_state", start=time.time()),
+              "tags": [{"key": "appsec/source_dagster_run_id", "value": UUID_ONE}]}
+    stop_script(box.dagster, active)
+    box.dagster.script("OpsRuns", *[runs_data(active)] * 2, runs_data(sensor, ended))
+    box.dagster.script("OpsRun", run_data(active), *[run_data(ended)] * 2, run_data(active))
+    box.dagster.script("ReviewRun", run_data(ended))
+    answer_launch(box, _parent_preview())
+    merged = box.base / "merged"
+    no_python_starts(box, **{"from": str(merged)})
+    result = box.run("review-restart", "--run-id", APP_ID, "--update", "--interval", "0.05",
+                     extra={"FAKE_GIT_UPSTREAM": "2" * 40, "FAKE_GIT_MERGED": str(merged)})
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert merged.read_text(encoding="utf-8") == "2" * 40
+    assert result.stdout.index("continuing with the updated command") < result.stdout.index("step 5/9")
+    assert len(box.dagster.calls("RecoverRun")) == 1
+    assert [request["action"] for request in launch_requests(box)] == ["preview", "preview", "launch"]
+
+
+@pytest.mark.parametrize("route, reason", [
+    (None, "is unreachable"), ("OpsChainRun", "cannot read the steps of the parent run from Dagster"),
+    ("OpsJobSnapshot", "cannot read the steps of the parent run from Dagster"),
+], ids=["dagster", "run", "steps"])
+def test_review_restart_refuses_before_the_stop_when_dagster_does_not_answer(box: Sandbox, route: str | None,
+                                                                              reason: str) -> None:
+    restartable(box, "STARTED", end=None, described=True)
+    box.dagster.routes.pop(route, None)
+    extra = {} if route else {"APPSEC_DAGSTER_URL": "http://127.0.0.1:1/graphql"}
+    result = box.run("review-restart", "--run-id", APP_ID, extra=extra)
+    assert result.returncode in (ops.FAILED, ops.REFUSED) and reason in result.stderr, result.stdout + result.stderr
+    assert "step 1/9" not in result.stdout and exec_calls(box) == []
+    assert box.dagster.calls("RecoverRun") == [] and box.lifecycle_calls() == []
+
+
+def test_review_restart_finds_kept_results_in_the_runs_that_the_parent_continues(box: Sandbox) -> None:
+    restartable(box, described=True)
+    finished = [step["stepKey"] for step in box.dagster.routes["OpsChainRun"][0]["runOrError"]["stepStats"]]
+    box.dagster.script("OpsChainRun", chain_run(UUID_ONE, [], UUID_TWO), chain_run(UUID_TWO, finished))
+    result = box.run("review-restart", "--run-id", APP_ID, "--dry-run")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert box.dagster.calls("OpsChainRun") == [{"runId": UUID_ONE}, {"runId": UUID_TWO}]
+    box.dagster.script("OpsChainRun", chain_run(UUID_ONE, [], UUID_TWO), chain_run(UUID_TWO, []))
+    result = box.run("review-restart", "--run-id", APP_ID, "--dry-run")
+    assert result.returncode == 3 and "Dagster holds no result of" in result.stderr, result.stdout + result.stderr
+    assert "Nothing was stopped or reloaded" in result.stderr
 
 
 def test_a_new_job_gets_its_settings_and_finished_jobs_stay_valid(box: Sandbox) -> None:

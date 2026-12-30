@@ -590,8 +590,16 @@ again with the reason, and the finished jobs among them.
 another active run on the same stack; an option that differs from what the parent run recorded; a
 stack set up for another target or model provider; a submission record that is not this run's; a
 stepwise walk; a step of a kept job that the version to run changed; a configuration that this run
-cannot adopt; a finished job that is not valid under it; and a kept job whose result Dagster does not
-have.
+cannot adopt; a finished job that is not valid under it; a kept job whose result Dagster does not
+have; and a Dagster web server that does not answer or does not know the parent run's steps.
+
+**A fix that is already in the checkout.** From the moment the mounted sources change until the next
+reload, no new Python process starts in the containers: each start compares the sources with the signed
+ones and ends with exit code 78. The checks therefore start nothing there. They read the parent run's
+steps from Dagster's stored records through its web server, which was started before the change and keeps
+answering, and they read the version to run with the host's Python. So the preview and the restart work
+with `--update` and also after a `git pull`. Docker's health checks do start Python, so the containers show
+as `unhealthy` until the reload; this alone stops nothing.
 
 **Defaults.** The parent is the run's latest Dagster dispatch. Profile, overlay, compiler target and
 target come from its Dagster tags, the run folder and the submission record. The application run id
