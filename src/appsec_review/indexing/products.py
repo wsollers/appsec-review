@@ -1530,7 +1530,7 @@ def _control_assessment(record: Mapping[str, Any], publication: Mapping[str, Any
     )
     from appsec_review.owasp_workbench.evidence import redact
     from appsec_review.owasp_workbench.observations import (
-        REVIEWER_ONLY, dispute_label, dispute_of, missing_reviewer_only,
+        ASSESSOR_ONLY, REVIEWER_ONLY, dispute_label, dispute_of, disputed_answer, missing_reviewer_only,
     )
 
     _DIAGNOSTIC_TOKEN_SPAN = re.compile(
@@ -1612,8 +1612,8 @@ def _control_assessment(record: Mapping[str, Any], publication: Mapping[str, Any
                               for item in original.get("evidence") or ()]
     adverse = {item["obligation"]["obligation_id"]: item for item in obligations
                if item.get("final_outcome") == "not_satisfied"}
-    # Only the independent reviewer failed these: only the reviewer's evidence counts.
-    disputed = {(item["obligation"]["obligation_id"], digest(dispute)): item["independent_assessment"]
+    # Only one model failed these: only the evidence of that model counts.
+    disputed = {(item["obligation"]["obligation_id"], digest(dispute)): disputed_answer(item, dispute)
                 for item in obligations if (dispute := dispute_of(item))}
     anchored = []
     for observation in observations:
@@ -1627,9 +1627,10 @@ def _control_assessment(record: Mapping[str, Any], publication: Mapping[str, Any
             anchored.append(observation)
     mode = (record.get("assessment_mode", "qualification")
             if publication.get("assessment_mode") == "assessment" else "qualification")
-    # A row that the assessor failed is not marked as a finding of the reviewer only.
+    # A row with a failure of its own is not marked as a finding of one model only.
     disputes = [item["dispute"] for item in anchored if item.get("dispute")
-                and (item["dispute"].get("reason") != REVIEWER_ONLY or record.get("control_status") == "cannot_verify")]
+                and (item["dispute"].get("reason") not in {REVIEWER_ONLY, ASSESSOR_ONLY}
+                     or record.get("control_status") == "cannot_verify")]
     eligible = bool(mode == publication.get("assessment_mode") == "assessment"
                     and (record.get("lead_eligible") is True or reviewer_only) and evidence and not unresolved and anchored
                     and record.get("applicability") in {"applicable", "conditional"}

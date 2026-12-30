@@ -18,7 +18,7 @@ def obligation_id(answer: Mapping[str, Any]) -> str:
 
 
 def failed_answers(record: Mapping[str, Any]) -> list[Mapping[str, Any]]:
-    """What the assessor failed, and what only the reviewer failed."""
+    """What the result fails, and what only one of assessor and reviewer failed."""
     return [item for item in record.get("obligations") or ()
             if item.get("final_outcome") == "not_satisfied" or dispute_of(item)]
 

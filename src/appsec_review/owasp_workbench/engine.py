@@ -1239,7 +1239,7 @@ NEEDS_OUTSIDE_INPUT = frozenset({
 
 
 def agreed_failures(record: Mapping[str, Any]) -> list[Mapping[str, Any]]:
-    """The failed answers that the independent reviewer confirmed, whatever became of the other questions."""
+    """The failed answers that an independent model confirmed, whatever became of the other questions."""
     return [item for item in record.get("obligations") or ()
             if isinstance(item, Mapping) and item.get("final_outcome") == "not_satisfied"
             and item.get("disposition") == "independently_assessed"]

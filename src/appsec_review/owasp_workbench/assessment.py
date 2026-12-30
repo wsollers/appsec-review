@@ -90,7 +90,8 @@ from .stages import (
     question_view, reference_identity, stage_contract,
 )
 from .observations import (
-    NO_FAILURE_FOUND, NOT_APPLICABLE, NOT_APPLICABLE_RULE, disputed_observations, missing_reviewer_only,
+    ASSESSOR_ONLY, NO_FAILURE_FOUND, NOT_APPLICABLE, NOT_APPLICABLE_RULE, dispute_of, disputed_observations,
+    missing_reviewer_only,
     no_failure_found, obligation_observations,
 )
 from .standards import digest
@@ -3083,12 +3084,16 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
     if to_review and review_result is None:
         reviewer = _merge_reviews([review(batch, profile, items, worker) for profile, items in
                                    _review_plan(to_review, worker, worker_profile, reviewer_profile)])
-    # Only what assessor and reviewer both fail is asked once more, of a second verifier on another model.
+    worker_rows = {row["row_id"]: row for row in worker["proposal"]["results"]} if worker["proposal"] else {}
+    accepted = {package["row_id"]: accept_obligations(
+        package, worker_rows.get(package["row_id"]), resolver,
+        refused=_refused_in(result, package["row_id"]), answered_by=result.get("answered_by", {}).get(package["row_id"]))
+        for package in packages for result in (worker if package["row_id"] in ready_ids else empty,)}
+    # What the assessor fails is asked once more, of a second verifier on another model, whatever the reviewer said.
     checker = empty if failure_result is None else failure_result
     if failure_profile is not None and failure_result is None and review_result is None:
-        if failed := failure_check.agreed_failures(to_review, worker, reviewer):
+        if failed := failure_check.claimed_failures(to_review, accepted):
             checker = review(failure_check.batch_of(batch), failure_profile, failed, worker, reviewer)
-    worker_rows = {row["row_id"]: row for row in worker["proposal"]["results"]} if worker["proposal"] else {}
     review_rows = {row["row_id"]: row for row in reviewer["proposal"]["results"]} if reviewer["proposal"] else {}
     checker_rows = {row["row_id"]: row for row in checker["proposal"]["results"]} if checker["proposal"] else {}
     to_review_ids = {package["row_id"] for package in to_review}
@@ -3097,11 +3102,11 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
         row_worker = worker if package["row_id"] in ready_ids else empty
         row_reviewer = reviewer if package["row_id"] in to_review_ids else empty
         unreviewed = left_out.get(package["row_id"], set())
-        assessed, reviewed_obligations = (
-            accept_obligations(package, rows.get(package["row_id"]), resolver,
-                               refused=_refused_in(role_result, package["row_id"]),
-                               answered_by=role_result.get("answered_by", {}).get(package["row_id"]))
-            for rows, role_result in ((worker_rows, row_worker), (review_rows, row_reviewer)))
+        assessed = accepted[package["row_id"]]
+        reviewed_obligations = accept_obligations(
+            package, review_rows.get(package["row_id"]), resolver,
+            refused=_refused_in(row_reviewer, package["row_id"]),
+            answered_by=row_reviewer.get("answered_by", {}).get(package["row_id"]))
         answered_ids = {item["obligation_id"]
                         for item in (worker_rows.get(package["row_id"]) or {}).get("obligations", ())}
         reviewed_ids = {item["obligation_id"]
@@ -3135,23 +3140,29 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
                 if reviewed
                 else "pending"
             )
-            if (failure_profile is not None and disposition == "independently_assessed"
-                    and status == failure_check.FAILED):
+            if (failure_profile is not None and status == failure_check.FAILED
+                    and package["row_id"] in to_review_ids and obligation_id not in unreviewed):
                 disposition = failure_check.settle(
                     first, second, rechecked[obligation_id], configured=str(failure_profile["model"]),
                     completion=_row_completion(checker, package["row_id"]),
                     written=[written.get(obligation_id), checked.get(obligation_id), checker.get(
-                        "answered_by", {}).get(package["row_id"], {}).get(obligation_id)])
-            if disposition == "dissent":
+                        "answered_by", {}).get(package["row_id"], {}).get(obligation_id)],
+                    agrees=disposition == "independently_assessed")
+            # A failure that the second verifier confirms against the reviewer is settled, but the dispute stays visible.
+            settled = disposition == "independently_assessed" and status != review_status
+            if disposition == "dissent" or settled and review_status != "cannot_verify":
                 disagreements.append({"obligation_id": first["obligation"]["obligation_id"],
                                       "worker": status, "reviewer": review_status,
                                       "worker_rationale": first.get("rationale"),
                                       "reviewer_rationale": second.get("rationale"),
                                       **({"second_verifier": again["outcome"],
                                           "second_verifier_rationale": again.get("rationale")}
-                                         if (again := first.get(failure_check.NAME)) else {})})
+                                         if (again := first.get(failure_check.NAME)) else {}),
+                                      **({"settled": True} if settled else {})})
             if disposition == NO_FAILURE_FOUND:
                 status = NO_FAILURE_FOUND
+            elif status == failure_check.FAILED and not failure_check.stands(first):
+                status = "cannot_verify"
             elif status in {"satisfied", NOT_APPLICABLE} and disposition != "independently_assessed":
                 status = "cannot_verify"
             first.update({"disposition": disposition, "independent_assessment": second,
@@ -3164,8 +3175,10 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
             # A reviewer that was never asked did not leave an obligation out.
             if row_reviewer["status"] != "not_dispatched" and obligation_id not in unreviewed:
                 gaps.extend(second["gaps"])
-            observations.extend(obligation_observations(package["row_id"], first, disposition))
-            if disposition == "dissent":
+            claimed = (dispute_of(first) or {}).get("reason") == ASSESSOR_ONLY
+            if not claimed:
+                observations.extend(obligation_observations(package["row_id"], first, disposition))
+            if claimed or disposition == "dissent":
                 observations.extend(disputed_observations(package["row_id"], first))
         observations.extend(missing_reviewer_only(package["row_id"], assessed, observations))
         # A row with some questions that do not fit is neither satisfied nor not_applicable as a whole.
@@ -3178,12 +3191,13 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
                     for item in supported_items)
         )
         verification = (
-            "dissent" if disagreements else
+            "dissent" if any(not item.get("settled") for item in disagreements) else
             "independently_assessed" if (
                 (supported_items and all(item["disposition"] == "independently_assessed" for item in supported_items))
                 or has_verified_violation
             ) else
-            "pending" if not reviewed_ids else "unresolved"
+            "pending" if not reviewed_ids and not any(failure_check.NAME in item for item in supported_items)
+            else "unresolved"
         )
         gaps.extend(
             f"review not independent ({_scope_name(package)}): {model} both answered and reviewed {count} obligation(s)"

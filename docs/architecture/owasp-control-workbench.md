@@ -878,15 +878,21 @@ the worker concluded from it, asked for in vain or cited.
 It answers every obligation the worker judged `satisfied` or `not_satisfied`. Of those without a verdict it
 answers the share set by `cannot_verify_review_share` (none by default); the others stay `cannot_verify` and
 are counted as not reviewed.
-With `failure_verifier_profile` set, one more model checks each obligation that both answers call `not_satisfied`, and
-no other (`failure_check.py`). It is a fresh request with its own cell id, the reviewer's evidence and contract, and it
+With `failure_verifier_profile` set, one more model checks each obligation that the assessor calls `not_satisfied` with
+an accepted citation, whatever the reviewer answered and also when it gave no answer, and no other (`failure_check.py`). It is a fresh request with its own cell id, the reviewer's evidence and contract, and it
 is not told about any earlier answer. An obligation names one subject and one invariant and a citation must lie in that
 subject, so both checks judge the same fault. The failure stays independently assessed only when this answer is
 `not_satisfied` too. If the answer differs, or decides nothing, the obligation gets the gap "verifiers disagree" with
 both reasons; if there is no answer, or it came from a model that is not independent of the first two, the gap is "only
 one of two verifiers answered". In both cases the lead keeps the state `awaiting_independent_verification` and the row
 is no verified control gap. `failure_check` on the obligation records the answer and the models; it is left out of the
-index, so no later prompt shows it. `max_assessor_rounds` limits the worker's rounds in the direct flow;
+index, so no later prompt shows it.
+If the reviewer did not fail the obligation, or only on the assessor's own model, the second verifier decides, and it
+must be of another maker than the assessor. If it fails the obligation too, the failure is independently assessed; the
+reviewer's reason stays in the row as a limitation and, where it passed the obligation, as a disagreement with
+`settled`. If it does not, the obligation ends `cannot_verify` with the gap "failure claimed by one model" and gives a
+lead in the state `assessor_only`; `coverage.failures_claimed_by_one_model` counts them.
+`max_assessor_rounds` limits the worker's rounds in the direct flow;
 the last round of either role, and the last stage of the staged flow, accepts only verdicts.
 A `cannot_verify` answer of either role is not taken at once when it names a function, a file or the callers of
 the asked function, and that source is in the files the request may read but was not sent (`missing_source.py`). The
@@ -962,6 +968,9 @@ validation reason as a row gap rather than throwing away earlier batches in the 
   `cannot_verify_review_share` selects for review.
   The index makes the same lead from the saved obligations of an attempt that did not record the observation, so
   such an attempt needs a rerun from `job_review_data_indexing`, not a new assessment.
+- When only the assessor failed an obligation, and `failure_verifier_profile` is set but that model did not confirm it
+  either, the row stays `cannot_verify` and gives a lead in the state `assessor_only`, with `dispute.reason`
+  `assessor_only` and the assessor's citations. It is no verified control gap.
 - A failed row in the control-gap projection takes its spans from its failing obligations, the confirmed ones when
   there are any: contradicting citations first, then what else was cited for them. Code cited only for a satisfied
   obligation is left out. `mechanisms` holds the

@@ -13,6 +13,8 @@ from .standards import digest
 DISPUTED = "disputed"
 REVIEWER_ONLY = "reviewer_only"
 ASSESSOR_NOT_APPLICABLE = "assessor_not_applicable"
+# The assessor failed it with a valid citation, and neither the reviewer nor the second verifier confirmed that.
+ASSESSOR_ONLY = "assessor_only"
 # The question does not fit the code it names. This is neither a pass nor a failure.
 NOT_APPLICABLE = "not_applicable"
 NOT_APPLICABLE_RULE = (
@@ -30,6 +32,7 @@ _LABELS = {
     REVIEWER_ONLY: "Found by the independent reviewer only, the assessor could not verify it: ",
     ASSESSOR_NOT_APPLICABLE: "Disputed, the assessor said the question does not apply and the independent reviewer "
                              "failed it: ",
+    ASSESSOR_ONLY: "Claimed by the assessor only, neither other model confirmed it: ",
 }
 
 
@@ -39,7 +42,7 @@ def no_failure_found(outcome: Any, review: Any) -> bool:
 
 
 def dispute_of(obligation: Mapping[str, Any]) -> dict[str, str] | None:
-    """Who said what, if the reviewer failed an obligation that the assessor did not fail."""
+    """Who said what, if only one of assessor and reviewer failed an obligation and the result does not fail it."""
     outcomes = (obligation.get("outcome"), (obligation.get("independent_assessment") or {}).get("outcome"))
     if outcomes == ("satisfied", "not_satisfied") and obligation.get("disposition") == "dissent":
         return {"assessor": "satisfied", "independent_reviewer": "not_satisfied"}
@@ -48,7 +51,15 @@ def dispute_of(obligation: Mapping[str, Any]) -> dict[str, str] | None:
                 "reason": ASSESSOR_NOT_APPLICABLE}
     if outcomes == ("cannot_verify", "not_satisfied") and obligation.get("disposition") == "unresolved":
         return {"assessor": "cannot_verify", "independent_reviewer": "not_satisfied", "reason": REVIEWER_ONLY}
+    if outcomes[0] == "not_satisfied" and obligation.get("final_outcome") == "cannot_verify":
+        return {"assessor": "not_satisfied", "independent_reviewer": str(outcomes[1] or "cannot_verify"),
+                "reason": ASSESSOR_ONLY}
     return None
+
+
+def disputed_answer(obligation: Mapping[str, Any], dispute: Mapping[str, Any]) -> Mapping[str, Any]:
+    """The answer that found the disputed failure; only its evidence counts for the lead."""
+    return obligation if dispute.get("reason") == ASSESSOR_ONLY else obligation["independent_assessment"]
 
 
 def dispute_label(dispute: Mapping[str, Any] | None) -> str:
@@ -77,17 +88,18 @@ def obligation_observations(row_id: str, obligation: Mapping[str, Any], disposit
 
 
 def disputed_observations(row_id: str, obligation: Mapping[str, Any]) -> list[dict[str, Any]]:
-    """What only the reviewer says is wrong with an obligation, on the reviewer's evidence.
+    """What only one model says is wrong with an obligation, on that model's evidence.
 
-    The obligation itself stays unverified; only the lead is added, and it says that the assessor did not agree.
+    The obligation itself stays unverified; only the lead is added, and it says who did not agree.
     """
     dispute = dispute_of(obligation)
     if dispute is None:
         return []
     return [{**item, "observation_id": digest({"observation": item["observation_id"], "dispute": dispute,
                                                "obligation": item["obligation_id"]}),
-             "state": REVIEWER_ONLY if dispute.get("reason") == REVIEWER_ONLY else DISPUTED, "dispute": dispute}
-            for item in obligation_observations(row_id, obligation["independent_assessment"],
+             "state": dispute["reason"] if dispute.get("reason") in {REVIEWER_ONLY, ASSESSOR_ONLY} else DISPUTED,
+             "dispute": dispute}
+            for item in obligation_observations(row_id, disputed_answer(obligation, dispute),
                                                 obligation["disposition"])]
 
 
