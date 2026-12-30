@@ -41,7 +41,7 @@ from .executive_candidates import (
     _classify_poc,
 )
 from appsec_review.review import verifier_models
-from appsec_review.review.secret_redaction import redact_arguments_for_people, redact_source_for_people
+from appsec_review.review.secret_redaction import redact_source_for_people, redact_with_arguments
 from .executive_posture import build_attack_chain_cards, build_executive_posture
 from .html import _badge, _block, _radar_chart, csp_header_for_script, css as base_css
 from .model import Box, Para, RadarAxis, RadarChart, RadarLegendRow, RadarSeries
@@ -368,8 +368,10 @@ def _scrub_html_redactions(html_fragment: str) -> str:
 
 
 def _redact_code(text: str) -> str:
-    lines = redact_arguments_for_people(text.replace("\r\n", "\n").replace("\r", "\n")).split("\n")
-    return _REDACTED_MARKER_RE.sub("[REDACTED]", "\n".join(redact_source_for_people(line) for line in lines))
+    return _REDACTED_MARKER_RE.sub("[REDACTED]", redact_with_arguments(
+        text.replace("\r\n", "\n").replace("\r", "\n"),
+        lambda whole: "\n".join(redact_source_for_people(line) for line in whole.split("\n")),
+    ))
 
 
 def _redact_exact_patch(patch: Mapping[str, Any]) -> dict[str, Any]:

@@ -27,7 +27,7 @@ from appsec_review.reporting.suite._common import (
 from appsec_review.review.secret_redaction import (
     redact_arguments_for_people,
     redact_diff_for_people,
-    redact_source_for_people,
+    redact_source_for_display,
 )
 from appsec_review.storage import repository_root_of_run
 
@@ -4113,12 +4113,12 @@ def _read_poc_reproducers_bundle(
     for entry in by_claim.values():
         for key in ("code", "standalone_code"):
             if entry.get(key):
-                entry[key] = redact_source_for_people(str(entry[key]))
+                entry[key] = redact_source_for_display(str(entry[key]))
         if entry.get("code"):
             entry["code_snippet"] = entry["code"][:8000]
         raw_rd = entry.pop("_raw_readme", None)
         if isinstance(raw_rd, str) and raw_rd:
-            entry["readme_snippet"] = _clean_poc_readme(redact_arguments_for_people(raw_rd), bool(entry.get("code")))
+            entry["readme_snippet"] = _clean_poc_readme(redact_arguments_for_people(raw_rd, prose=True), bool(entry.get("code")))
 
     return by_claim, omitted_claims
 
@@ -5446,7 +5446,7 @@ def _build_cpp_excerpt_record(
             }
             lines_out: list[dict[str, Any]] = []
             rendered_lines: list[str] = []
-            shown_lines = redact_source_for_people("\n".join(raw_lines[win_start - 1:win_end])).split("\n")
+            shown_lines = redact_source_for_display("\n".join(raw_lines[win_start - 1:win_end])).split("\n")
             for ln, shown_line in zip(range(win_start, win_end + 1), shown_lines, strict=True):
                 code_line = _sanitize_redacted(shown_line)
                 is_foc = ln in focus_line_set

@@ -15,6 +15,7 @@ from collections.abc import Iterator
 from functools import lru_cache
 import re
 
+from appsec_review.review.readable_names import split_known_suffix
 
 _MAX_DEPTH = 64
 _MAX_STRINGS = 64
@@ -169,10 +170,24 @@ _STANDARD = re.compile(
     r"|(?:hmac|sha|md|hs|rs|es|ps|aes|des|rc|blake)[-_]?[0-9][a-z0-9]{0,3}(?:[-_][a-z0-9]{2,8}){0,3}"
 )
 _FILE = re.compile(r"[A-Za-z_-]+[0-9]{0,3}\.(?:[a-z]{1,4}|json|yaml|conf|properties|[ch]pp)")
+_LOCATION = re.compile(r"(?P<path>(?:[A-Za-z]:)?[^\s:\"'`]{1,512})(?P<lines>:L?[0-9]{1,7}(?:[:-]L?[0-9]{1,7}){0,3})?")
+_REFERENCE = re.compile(r"(?i)(?:cwe|cve|capec|owasp|asvs|rfc|iso|fips)[-_: ]?v?[0-9][0-9.:-]*|a[0-9]{2}:20[0-9]{2}|[0-9]{1,3}(?:,[0-9]{3})+")
+_TAG = re.compile(r"(?P<head>[a-z][a-z_-]{1,31}):(?P<rest>[a-z][a-z_-]{1,63})")
+_TAG_HEADS = frozenset(
+    "asset surface sink source kind type rule category boundary class lane component check tool scanner finding claim "
+    "language job status severity tag label".split()
+)
 _IN_CONNECTION = re.compile(
     r"(?i)(?:^|[;&?\s])(?:password|passwd|pwd|pass|secret|client_secret|accountkey|sharedaccesskey)[ \t]{0,8}="
-    r"[ \t]{0,8}(?P<value>[^;&\s\"'()]{1,512}+)(?!\()"
+    r"[ \t]{0,8}(?:\{(?P<braced>(?:[^{}]|\}\}){1,512}+)\}|'(?P<quoted>(?:[^'\\]|\\.|''){1,512}+)'"
+    r"|(?P<value>[^;&\s\"'()]{1,512}+)(?!\())"
 )
+_BESIDE_PASSWORD = re.compile(  # too short a name to say it alone
+    r"(?i)(?:^|[;&?\s])(?:pin|otp|totp|mfa|passcode|pass_?phrase|token)[ \t]{0,8}=[ \t]{0,8}(?P<value>[^;&\s\"'()]{1,512}+)(?!\()"
+)
+_ONE_LITERAL = re.compile(r"(?P<quote>[\"'])(?:(?!(?P=quote))[^\\]|\\.)+(?P=quote)")
+_QUALIFIED = re.compile(r"[A-Za-z_]\w*(?:(?:\.|->|::)[A-Za-z_]\w*)*")
+_FIELD = re.compile(r"[A-Za-z0-9_.:!\[\]]*")  # what a format string has between braces
 _SETTING = re.compile(r"(?:^|[;&?])[ \t]{0,8}[A-Za-z][A-Za-z _]{0,40}=|(?:^|\s)[a-z_]{2,32}=[^\s=]")
 
 
@@ -241,6 +256,19 @@ def _is_message(value: str, weak: bool) -> bool:
     )
 
 
+def _names_a_place(text: str) -> bool:
+    """``src/net/login.cpp:42``, ``CWE-798`` or ``asset:credentials``: where or what a finding is."""
+    if _REFERENCE.fullmatch(text):
+        return True
+    tag = _TAG.fullmatch(text)
+    if tag is not None and (tag["head"] in _TAG_HEADS or set(_words(tag["rest"])) <= _VOCABULARY) and not (
+        _names_user(tag["head"], False) or tag["head"] in _COMMON_USERS
+    ):
+        return True
+    place = _LOCATION.fullmatch(text)
+    return place is not None and bool(place["lines"] or "/" in text or "\\" in text) and bool(split_known_suffix(place["path"])[1])
+
+
 def _is_shown(value: str, kind: str, weak: bool) -> bool:
     """Whether a literal in a credential's place is no credential: a format, a path, a name or a message."""
     text = value.strip()
@@ -265,6 +293,8 @@ def _is_shown(value: str, kind: str, weak: bool) -> bool:
         return True
     if text[:1] == "." and _NAME.fullmatch(text[1:]):
         return True
+    if _names_a_place(text):
+        return True
     if _NAME.fullmatch(text) and not any(char.isdigit() for char in text):
         words = set(_words(text))
         named = bool(_credential(text) or any(_credential(word) for word in words))
@@ -274,7 +304,7 @@ def _is_shown(value: str, kind: str, weak: bool) -> bool:
             return True
         if weak and (lower in _COMMON_WORDS or (text.islower() and "_" in text)):
             return True
-        if weak and words <= _VOCABULARY | {word for word in words if _credential(word)}:
+        if weak and words <= _VOCABULARY | {word for word in words if len(word) == 1 or _credential(word)}:
             return True
     if kind == "token":
         return len(text) < (16 if weak else 8) or not _mixed(text) or " " in text
@@ -301,9 +331,10 @@ class _Argument:
 
 class _Frame:
     __slots__ = ("opener", "name", "receiver", "received", "index", "argument", "previous", "chain", "inherited",
-                 "found", "characters", "given", "line_ended", "last_name")
+                 "found", "characters", "given", "line_ended", "last_name", "attached")
 
-    def __init__(self, opener: str = "", name: str = "", receiver: str = "", inherited: str = "") -> None:
+    def __init__(self, opener: str = "", name: str = "", receiver: str = "", inherited: str = "",
+                 attached: bool = False) -> None:
         self.opener, self.name, self.receiver, self.inherited = opener, name, receiver, inherited
         self.received: list[tuple[int, int, bool]] = []  # the literal a method is called on
         self.index = 0
@@ -315,11 +346,17 @@ class _Frame:
         self.given = False
         self.line_ended = False
         self.last_name = ""
+        self.attached = attached  # the bracket follows its name without a space
 
 
 class _Scan:
-    def __init__(self, text: str) -> None:
+    """``prose`` reads sentences that quote code: text between backticks is code of its own and not an argument."""
+
+    def __init__(self, text: str, *, prose: bool = False) -> None:
         self.text = text
+        self.prose = prose
+        self.fenced = False
+        self.start = 0
         self.hits: dict[int, int] = {}
         self.stack = [_Frame()]
         self.outer: list[list[_Frame]] = []  # the code around a comment
@@ -333,6 +370,7 @@ class _Scan:
         text, position, no_single_until, line_comment = self.text, 0, 0, False
         while (token := _TOKEN.search(text, position)) is not None:
             kind, start, position = token.lastgroup, token.start(), token.end()
+            self.start = start
             if kind == "delimiter" or kind == "raw":
                 close = f"){token['delimiter']}\""
                 end = self._find_end(close, position)
@@ -365,6 +403,10 @@ class _Scan:
                     continue
                 self._string(position, end, character=token["quote"] == "'")
                 position = end + 1
+            elif kind == "tick" and self.prose and text.startswith("``", position):
+                self.fenced, position = not self.fenced, position + 2
+            elif kind == "tick" and self.prose and not self.fenced:
+                position = self._quoted_code(position)
             elif kind == "tick":
                 end = text.find("`", position, position + _LITERAL_REACH)
                 if end >= 0 and self.before in ("(", ",", "=", ":", "+", "=>", "[", "||", "??"):
@@ -387,7 +429,8 @@ class _Scan:
                 if self.outer and not line_comment:
                     self._leave_comment()
             elif kind == "word":
-                self._word(token[0])
+                passed = self.prose and token[0] == "PASS" and not text[position:position + 8].lstrip(" ").startswith("=")
+                self._word("passed" if passed else token[0])
             elif kind == "number":
                 self._continue_or_end("word")
                 self.stack[-1].characters = None if token[0] != "0" else self.stack[-1].characters
@@ -406,6 +449,29 @@ class _Scan:
             if (name, index) in self.declared and " " not in self.text[start:end]:
                 self._hide(start, end, "password", True)
         return sorted(self.hits.items())
+
+    def _quoted_code(self, position: int) -> int:
+        """Read the code between two backticks of a sentence, and return where the sentence goes on."""
+        end = self.text.find("`", position, position + _LITERAL_REACH)
+        code = self.text[position:end] if end >= 0 else "\n"
+        if "\n" in code:
+            return position
+        if _ONE_LITERAL.fullmatch(code):
+            self._string(position + 1, end - 1, character=code[0] == "'")
+        elif not re.search(r"[\"'()]", code) and (
+            self.before in ("=", ":", "=>", "||", "??", "+") or self.before in ("(", ",", "[") and self.stack[-1].attached
+        ):
+            self._string(position, end, weak=True)
+        elif _QUALIFIED.fullmatch(code):
+            self._word(re.split(r"\W+", code)[-1])
+        else:
+            inner = _Scan(code)
+            for start, stop in inner.run():
+                self.hits.setdefault(position + start, position + stop)
+            self.declared |= inner.declared
+            self.pending += [(name, index, position + start, position + stop) for name, index, start, stop
+                             in inner.pending[:_MAX_PENDING - len(self.pending)]]
+        return end + 1
 
     def _find_end(self, close: str, position: int) -> int:
         """Where ``close`` is next, or -1. Each search that finds nothing reads all the text, so their number is limited."""
@@ -564,7 +630,8 @@ class _Scan:
             inherited = _PAIR
         if operator != "(" and before in ("=", ":", "=>", "(", ",", "{", "["):
             inherited = parent.argument.key or (parent.inherited if parent.argument.key is None else "")
-        frame = _Frame(operator, name, parent.chain[-2] if name and len(parent.chain) > 1 else "", inherited)
+        frame = _Frame(operator, name, parent.chain[-2] if name and len(parent.chain) > 1 else "", inherited,
+                       named and re.match(r"\w", self.text[self.start - 1:self.start]) is not None)
         if name and parent.argument.strings and len(parent.chain) == 2 and parent.chain[0] == "":
             frame.received = parent.argument.strings[-1:]
             parent.argument.as_characters = name == "toCharArray"
@@ -714,11 +781,21 @@ class _Scan:
     def _connection_string(self, start: int, value: str) -> None:
         if "=" not in value or len(value) > _LITERAL_REACH:
             return
-        for match in _IN_CONNECTION.finditer(value):
-            if _names_itself(match["value"].rstrip("])}>.,"), "password") or match["value"].isupper():
+        found = list(_IN_CONNECTION.finditer(value))
+        for match in (*found, *(_BESIDE_PASSWORD.finditer(value) if found else ())):
+            group = match.lastgroup
+            first, end = match.span(group)
+            secret = match[group]
+            if group == "braced" and _FIELD.fullmatch(secret):
                 continue
-            if len(_SETTING.findall(value)) > 1 or value[:match.start("value")].count("=") > 1:
-                self._hide(start + match.start("value"), start + match.end("value"), "password", False)
+            if _names_itself(secret.rstrip("])}>.,"), "password") or secret.isupper():
+                continue
+            if len(_SETTING.findall(value)) > 1 or value[:first].count("=") > 1:
+                if group == "value" and ";" in value:  # there a value goes on over spaces
+                    stop = value.find(";", end)
+                    rest = value[end:stop if stop >= 0 else len(value)]
+                    end += 0 if "=" in rest or "&" in rest else len(rest.rstrip())
+                self._hide(start + first, start + end, "password", False)
 
     def _hide(self, start: int, end: int, kind: str, weak: bool) -> None:
         value = self.text[start:end]
@@ -733,12 +810,15 @@ def is_shown_literal(value: str, name: str) -> bool:
     return _is_shown(value, "password", True) or _names_itself(value, name)
 
 
-def credential_arguments(text: str) -> Iterator[tuple[int, int]]:
-    """Yield the start and end of each literal in ``text`` whose place in the code says that it is a credential."""
+def credential_arguments(text: str, *, prose: bool = False) -> Iterator[tuple[int, int]]:
+    """Yield the start and end of each literal in ``text`` whose place in the code says that it is a credential.
+
+    ``prose`` is for sentences that quote code, such as a finding's text or a log message.
+    """
     if _TRIGGER.search(text) is None or _QUOTE.search(text) is None:
         return
     reached = 0
-    for start, end in _Scan(text).run():
+    for start, end in _Scan(text, prose=prose).run():
         if start >= reached:
             yield start, end
             reached = end

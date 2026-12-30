@@ -36,7 +36,8 @@ Narrative text has two readers and one entry point for each, over the same core:
   (``password = get_password()``).
 
 They differ in :class:`_ProseRules`, which unquoted value after a credential name stays readable, and in
-:func:`redact_arguments_for_people`, which only text for people goes through.
+:func:`redact_with_arguments`, which only text for people goes through. A page that shows source uses
+:func:`redact_source_for_display`, which cuts a very long line.
 """
 from __future__ import annotations
 
@@ -217,8 +218,17 @@ _PRIVATE_KEY_BEGIN = re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----")
 _PRIVATE_KEY_END = re.compile(r"-----END [A-Z0-9 ]*PRIVATE KEY-----")
 
 
+_HIDDEN_PART = re.compile(r"(?i)\[redacted\]|<redacted[:>]|\[line cut: [0-9]")
+_PLACEHOLDER = re.compile(re.escape(_MARK) + r"(?P<length>[0-9]{1,9}) chars>")
+
+
 def placeholder(length: int) -> str:
     return f"{_MARK}{length} chars>"
+
+
+def holds_hidden_part(text: str) -> bool:
+    """Whether a part of ``text`` was hidden or cut, in the wording of any report: such code or patch can't be used."""
+    return _HIDDEN_PART.search(text) is not None
 
 
 def _already(value: str) -> bool:
@@ -1335,29 +1345,104 @@ def redact_prose_for_request(text: str, *, secret_context: bool = False) -> str:
     return _redact_prose(text, secret_context=secret_context, rules=_REQUEST_RULES)
 
 
-def redact_arguments_for_people(text: str) -> str:
+def redact_arguments_for_people(text: str, *, prose: bool = False) -> str:
     """``text`` without the literal passwords, keys and tokens that code in it passes to a call or gives to a macro.
 
     Give it the whole excerpt: a call can go over several lines. The number of lines stays the same. Not for text that
-    can reach a model request. It comes before the other rules, which can hide the name that tells what the literal is.
+    can reach a model request. ``prose`` is for sentences that quote code between backticks.
     """
+    return redact_with_arguments(text, lambda unchanged: unchanged, prose=prose)
+
+
+def redact_with_arguments(text: str, redact: Callable[[str], str], *, prose: bool = False) -> str:
+    """``redact(text)``, also without what :func:`redact_arguments_for_people` hides.
+
+    Both read the original. In a row, the first would take away what the second needs: a name that says what a literal
+    is, or a part of a literal that the second hides as a whole. So everything that ``redact`` hides stays hidden.
+    """
+    shown = redact(text)
+    found = _by_line(text, _argument_spans(text, prose))
+    if not found:
+        return shown
+    lines, shown_lines = text.split("\n"), shown.split("\n")
+    if len(lines) != len(shown_lines):
+        return "\n".join(_hide_spans(line, [(0, len(line.rstrip("\r")))]) if line.strip() else line for line in lines)
+    for number, spans in found.items():
+        line = lines[number]
+        shown_lines[number] = _hide_spans(line, [*_hidden_spans(line, shown_lines[number]), *spans])
+    return "\n".join(shown_lines)
+
+
+def _by_line(text: str, spans: list[tuple[int, int]]) -> dict[int, list[tuple[int, int]]]:
+    """The spans as places in each line that they touch, without the line ends."""
+    found: dict[int, list[tuple[int, int]]] = {}
+    number = first = 0
+    line_end = text.find("\n")
+    for start, end in spans:
+        while -1 < line_end < start:
+            number, first = number + 1, line_end + 1
+            line_end = text.find("\n", first)
+        for offset, piece in enumerate(text[start:end].split("\n")):
+            column = start - first if offset == 0 else 0
+            if piece.strip():
+                found.setdefault(number + offset, []).append((column, column + len(piece.rstrip("\r"))))
+    return found
+
+
+def _argument_spans(text: str, prose: bool) -> list[tuple[int, int]]:
+    spans = list(credential_arguments(text, prose=prose))
+    if "efine" in text or "-D" in text:
+        first = 0
+        for line in text.splitlines(keepends=True):
+            spans += ((first + found.start, first + found.end) for found in defined_credential_values(line)
+                      if not is_shown_literal(line[found.start:found.end], found.name))
+            first += len(line)
+        spans.sort()
+    return spans
+
+
+def _hidden_spans(line: str, shown: str) -> list[tuple[int, int]]:
+    """The parts of ``line`` that ``shown`` has a placeholder for; more than those when the two do not fit together."""
+    spans: list[tuple[int, int]] = []
+    position = cursor = 0
+    marks = list(_PLACEHOLDER.finditer(shown))
+    for mark in marks:
+        before = shown[cursor:mark.start()]
+        if not line.startswith(before, position):
+            break
+        position += len(before)
+        cursor = mark.end()
+        if line.startswith(mark[0], position):
+            position += len(mark[0])
+        else:
+            spans.append((position, position + int(mark["length"])))
+            position = spans[-1][1]
+    else:
+        if line[position:] == shown[cursor:] and position <= len(line):
+            return spans
+    head = shown[:marks[0].start()] if marks else ""
+    tail = shown[marks[-1].end():] if marks else ""
+    if len(head) + len(tail) <= len(line) and line.startswith(head) and line.endswith(tail):
+        return [(len(head), len(line) - len(tail))]
+    return [(0, len(line))]
+
+
+def _hide_spans(line: str, spans: list[tuple[int, int]]) -> str:
     pieces: list[str] = []
     cursor = 0
-    for start, end in credential_arguments(text):
-        value = text[start:end]
-        pieces += (text[cursor:start], placeholder(len(value)), "\n" * value.count("\n"))
+    merged: list[list[int]] = []
+    for start, end in sorted(spans):
+        if merged and start <= merged[-1][1]:
+            merged[-1][1] = max(end, merged[-1][1])
+        else:
+            merged.append([start, end])
+    for start, end in merged:
+        pieces += (line[cursor:start], placeholder(end - start), "\n" * line.count("\n", start, end))
         cursor = end
-    shown = "".join((*pieces, text[cursor:])) if pieces else text
-    if "efine" not in shown and "-D" not in shown:
-        return shown
-    return "".join(_hide_defined(line) for line in shown.splitlines(keepends=True))
+    return "".join((*pieces, line[cursor:]))
 
 
-def _hide_defined(line: str) -> str:
-    for found in reversed(list(defined_credential_values(line))):
-        if not is_shown_literal(line[found.start:found.end], found.name):
-            line = line[:found.start] + placeholder(found.end - found.start) + line[found.end:]
-    return line
+_HUNK = re.compile(r"@@ -[0-9]{1,9}(?:,(?P<old>[0-9]{1,9}))? \+[0-9]{1,9}(?:,(?P<new>[0-9]{1,9}))? @@")
 
 
 def redact_diff_for_people(diff: str) -> str:
@@ -1366,9 +1451,19 @@ def redact_diff_for_people(diff: str) -> str:
     Between the lines of one side stand the lines of the other, so a call over several lines is only whole per side.
     """
     lines = diff.split("\n")
-    headers = {index + side for index in range(len(lines) - 1) for side in (0, 1)
-               if lines[index].startswith("--- ") and lines[index + 1].startswith("+++ ")}
-    starts = [index for index, line in enumerate(lines) if line.startswith("@@")]
+    headers: set[int] = set()
+    starts: list[int] = []
+    old = new = 0  # lines of each side that the hunk still has to give
+    for index, line in enumerate(lines):
+        if line.startswith("@@"):
+            starts.append(index)
+            counts = _HUNK.match(line)
+            old, new = (int(counts["old"] or 1), int(counts["new"] or 1)) if counts is not None else (0, 0)
+        elif old > 0 or new > 0:
+            old -= not line.startswith(("+", "\\"))
+            new -= not line.startswith(("-", "\\"))
+        elif line.startswith("--- ") and index + 1 < len(lines) and lines[index + 1].startswith("+++ "):
+            headers |= {index, index + 1}
     for first, last in zip([0, *starts], [*starts, len(lines)]):
         for other in "+-":
             side = [index for index in range(first, last)
@@ -1381,28 +1476,83 @@ def redact_diff_for_people(diff: str) -> str:
 
 def redact_prose_for_people(text: str, *, secret_context: bool = False) -> str:
     """Narrative text for a log, report, dossier or export: also without short or plain passwords in code or prose."""
-    return _redact_prose(redact_arguments_for_people(text), secret_context=secret_context, rules=_PEOPLE_RULES)
+    return redact_with_arguments(
+        text, lambda whole: _redact_prose(whole, secret_context=secret_context, rules=_PEOPLE_RULES), prose=True)
 
 
 def redact_code_for_people(text: str) -> str:
     """Code or a configuration line in a report: literals are hidden, expressions and plain identifiers stay."""
-    shown = redact_code_secrets(redact_arguments_for_people(text))
-    shown = _redact_prose(shown, secret_context=False, rules=_REQUEST_RULES)
-    return "".join(_hide_literals_in_code(line) for line in shown.splitlines(keepends=True))
+    def redact(whole: str) -> str:
+        shown = _redact_prose(redact_code_secrets(whole), secret_context=False, rules=_REQUEST_RULES)
+        return "".join(_hide_literals_in_code(line) for line in shown.splitlines(keepends=True))
+
+    return redact_with_arguments(text, redact)
 
 
 def redact_source_for_people(text: str, *, secret_context: bool = False) -> str:
     """Target source or a patch in a report: the shared code rule, and literals that are a credential by name."""
-    shown = redact_code_secrets(redact_arguments_for_people(text), secret_context=secret_context)
+    return redact_with_arguments(text, lambda whole: _redact_source_by_line(whole, secret_context))
+
+
+def _redact_source_by_line(text: str, secret_context: bool = False) -> str:
+    shown = redact_code_secrets(text, secret_context=secret_context)
     return "".join(_hide_literals_in_code(line) for line in shown.splitlines(keepends=True))
+
+
+_SHOWN_LINE = 2_000
+_READ_AHEAD = 300  # characters after the shown part that can still tell what a value in it is
+_CLOSED_STRING = re.compile(r"\"(?:[^\"\\]|\\.)*+\"|'(?:[^'\\]|\\.)*+'|`[^`]*+`")
+
+
+def redact_source_for_display(text: str) -> str:
+    """:func:`redact_source_for_people` for a page that shows source: a very long line is cut and says so.
+
+    The rules that read single lines take long for many thousand characters, so they get the line cut; calls are read
+    in the whole text. The number of lines stays the same. A string or word that the cut goes through is left out, so
+    no part of a secret shows.
+    """
+    lines = text.split("\n")
+    cut = [_readable_head(line) if len(line) > _SHOWN_LINE else line for line in lines]
+    if all(len(line) <= _SHOWN_LINE for line in lines):
+        return redact_source_for_people(text)
+    shown = _redact_source_by_line("\n".join(cut)).split("\n")
+    if len(shown) != len(cut):
+        return redact_source_for_people("\n".join(cut))
+    found = _by_line(text, _argument_spans(text, prose=False))
+    for index, line in enumerate(cut):
+        spans = [(start, min(end, len(line))) for start, end in found.get(index, ()) if start < len(line)]
+        if len(lines[index]) > _SHOWN_LINE:
+            spans += _hidden_spans(line, shown[index])
+            end = max([min(len(line), _SHOWN_LINE), *(stop for start, stop in spans if start < _SHOWN_LINE)])
+            shown[index] = (_hide_spans(line[:end], [(start, min(stop, end)) for start, stop in spans if start < end])
+                            + f" ... [line cut: {len(lines[index]) - end} more characters]")
+        elif spans:
+            shown[index] = _hide_spans(line, [*spans, *_hidden_spans(line, shown[index])])
+    return "\n".join(shown)
+
+
+def _readable_head(line: str) -> str:
+    head = line[:_SHOWN_LINE + _READ_AHEAD]
+    rest = _CLOSED_STRING.sub(lambda closed: " " * len(closed[0]), head)
+    opened = min((place for quote in "\"'`" if (place := rest.find(quote)) >= 0), default=len(head))
+    return head[:_last_token(rest[:opened])]
+
+
+def _last_token(text: str) -> int:
+    end = len(text)
+    while end and text[end - 1] not in " \t,;(){}":
+        end -= 1
+    return end
 
 
 def redact_assignments_for_people(text: str) -> str:
     """A log text with only the values that are a credential by name hidden, so hashes and identities stay whole."""
-    text = redact_arguments_for_people(text)
-    if ("=" not in text and ":" not in text) or not _CREDENTIAL_NAME.search(text):
-        return text
-    return "".join(_redact_assigned(line, _PEOPLE_RULES) for line in text.splitlines(keepends=True))
+    def redact(whole: str) -> str:
+        if ("=" not in whole and ":" not in whole) or not _CREDENTIAL_NAME.search(whole):
+            return whole
+        return "".join(_redact_assigned(line, _PEOPLE_RULES) for line in whole.splitlines(keepends=True))
+
+    return redact_with_arguments(text, redact, prose=True)
 
 
 def redact_path_field(path: str) -> str:
@@ -1486,6 +1636,7 @@ def redact_message_for_people(text: str | None, *, bound: int = 240) -> str | No
 __all__ = [
     "REDACTION_RULE",
     "assignments_safe_prose_token",
+    "holds_hidden_part",
     "placeholder",
     "redact_arguments_for_people",
     "redact_assignments_for_people",
@@ -1498,7 +1649,9 @@ __all__ = [
     "redact_path_field",
     "redact_prose_for_people",
     "redact_prose_for_request",
+    "redact_source_for_display",
     "redact_source_for_people",
     "redact_source_line",
     "redact_source_text",
+    "redact_with_arguments",
 ]

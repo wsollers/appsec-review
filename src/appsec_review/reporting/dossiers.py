@@ -23,9 +23,9 @@ from appsec_review.review.decision_audit.contracts import (
 from appsec_review.review.decision_audit.reader import AcceptedAudit
 from appsec_review.review.secret_redaction import (
     assignments_safe_prose_token,
-    redact_arguments_for_people,
     redact_prose_for_people,
     redact_source_for_people,
+    redact_with_arguments,
 )
 from appsec_review.storage import canonical_json
 from .digest import bullets, code, field, table
@@ -105,9 +105,8 @@ def _is_structured_locator_or_id(value: Any) -> bool:
 
 def _redact_lines(text: str, *, secret_context: bool) -> str:
     # Arguments over all lines: a call can hold its password on another line than its name.
-    lines = redact_arguments_for_people(text).split("\n")
-    return _REDACTED_MARKER_RE.sub(
-        "[redacted]", "\n".join(redact_source_for_people(line, secret_context=secret_context) for line in lines))
+    return _REDACTED_MARKER_RE.sub("[redacted]", redact_with_arguments(text, lambda whole: "\n".join(
+        redact_source_for_people(line, secret_context=secret_context) for line in whole.split("\n"))))
 
 
 def _redact_code_untruncated(text: str, *, secret_context: bool = False, exact_newlines: bool = False) -> str:

@@ -72,7 +72,7 @@ def lead_boxes(package: Mapping[str, Any], limits: Limits) -> list[Box]:
         items: list[Item] = [Fields(tuple(rows))]
         message = lead.get("message") or lead.get("advisory_summary")
         if message:
-            text, cut = bound(redact_arguments_for_people(str(message)), limits.text_chars)
+            text, cut = bound(redact_arguments_for_people(str(message), prose=True), limits.text_chars)
             items.append(Para(text, cut))
         excerpt = _excerpt(lead) or _excerpt(package)
         if excerpt:

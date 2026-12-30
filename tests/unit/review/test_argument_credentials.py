@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import random
 import re
 import time
 
@@ -9,7 +10,7 @@ import pytest
 
 from appsec_review.observability.events import EventLog, redact_secret_text
 from appsec_review.reporting import _tracker_common, github_export, sarif, workbench_html
-from appsec_review.reporting.dossiers import DossierLimits, _Projection, _redact_code_untruncated
+from appsec_review.reporting.dossiers import DossierLimits, _Projection, _redact_code_untruncated, build_dossier
 from appsec_review.reporting.evidence import lead_boxes
 from appsec_review.reporting.suite import _run_extractor
 from appsec_review.reporting.tokens import Limits
@@ -17,8 +18,9 @@ from appsec_review.review import secret_redaction
 from appsec_review.review.secret_redaction import (
     redact_arguments_for_people, redact_code_for_people, redact_code_secrets, redact_diff_for_people,
     redact_message_for_people, redact_message_for_request, redact_prose_for_people, redact_prose_for_request,
-    redact_source_for_people, redact_source_line, redact_source_text,
+    redact_source_for_display, redact_source_for_people, redact_source_line, redact_source_text,
 )
+from tests.dossier_fixture import seed
 
 # The part between the marks is the credential.
 HIDDEN = {
@@ -214,10 +216,11 @@ def test_a_literal_that_is_no_credential_stays_readable(name):
 
 
 def test_no_text_for_a_request_goes_through_the_rule_for_people(monkeypatch):
-    def refuse(*_):
+    def refuse(*_, **__):
         raise AssertionError("a request must keep the bytes that its paid answer is found by")
 
-    for name in ("credential_arguments", "is_shown_literal", "redact_arguments_for_people"):
+    for name in ("credential_arguments", "is_shown_literal", "redact_arguments_for_people", "redact_with_arguments",
+                 "_argument_spans"):
         monkeypatch.setattr(secret_redaction, name, refuse)
     for text in (*(_marked(text)[0] for text in HIDDEN.values()), *SHOWN.values()):
         for redact in (redact_prose_for_request, redact_message_for_request, redact_code_secrets, redact_source_text,
@@ -226,6 +229,125 @@ def test_no_text_for_a_request_goes_through_the_rule_for_people(monkeypatch):
         redact_source_text(text, secret_context=True)
     assert redact_prose_for_request('login(user, "swordfish")') == 'login(user, "swordfish")'
     assert redact_code_secrets(CALL) == CALL
+
+
+FOR_PEOPLE = {
+    "code": redact_code_for_people,
+    "source": redact_source_for_people,
+    "source-secret": lambda text: redact_source_for_people(text, secret_context=True),
+    "prose": redact_prose_for_people,
+    "prose-secret": lambda text: redact_prose_for_people(text, secret_context=True),
+    "diff": redact_diff_for_people,
+    "display": redact_source_for_display,
+}
+
+# More than one part of the literal is a credential.
+CONNECTIONS = {
+    "braces": '"Driver=x;Uid=app;Pwd={swordfish;tail9};Database=d"',
+    "form": '"user=a&password=swordfish&otp=tail9"',
+    "quotes": "\"host=db password='swordfish tail9' user=app\"",
+    "spaces": '"Server=db;Password=swordfish tail9;Database=d"',
+    "pin": '"user=a;password=swordfish;pin=tail9"',
+}
+
+
+@pytest.mark.parametrize("reader", FOR_PEOPLE)
+@pytest.mark.parametrize("name", CONNECTIONS)
+def test_no_part_of_a_password_in_a_connection_string_is_left(name, reader):
+    for code in (f"connect({CONNECTIONS[name]});", f"dsn = {CONNECTIONS[name]};", f"login(user, {CONNECTIONS[name]});"):
+        shown = FOR_PEOPLE[reader](code)
+        assert "swordfish" not in shown and "tail9" not in shown
+
+
+def test_every_literal_in_quoted_code_about_a_secret_is_hidden():
+    shown = redact_prose_for_people('Found in `login("swordfish"); open("tail9")`.', secret_context=True)
+    assert "swordfish" not in shown and "tail9" not in shown and shown.startswith("Found in ")
+
+
+def _hidden(text, shown):
+    """The places in ``text`` that ``shown`` has a placeholder for."""
+    places, position, cursor = set(), 0, 0
+    for mark in re.finditer(r"<redacted:([0-9]+) chars>", shown):
+        before = shown[cursor:mark.start()]
+        assert text.startswith(before, position)
+        position += len(before)
+        places.update(range(position, position + int(mark[1])))
+        position, cursor = position + int(mark[1]), mark.end()
+    assert text[position:] == shown[cursor:]
+    return places
+
+
+def _random_code(pick):
+    names = ["password", "Pwd", "user", "token", "api_key", "host", "otp", "pin", "PASS", "mode", "client_secret"]
+    words = ["swordfish9", "tail9", "a b9c", "x;y7", "it's", "{q;8}", "ab12cd34ef56gh78ij90", "src/a.c:12", "CWE-798", "%s"]
+
+    def literal():
+        value = pick.choice(words)
+        if pick.random() < 0.5:
+            value = pick.choice(";& ").join(
+                f"{pick.choice(names)}{pick.choice('=:')}{pick.choice(['{%s}', '%s'])}".replace("%s", pick.choice(words))
+                for _ in range(pick.randint(2, 4)))
+        return pick.choice(['"%s"', "'%s'", "`%s`", 'L"%s"', 'R"(%s)"']).replace("%s", value)
+
+    def piece(depth=0):
+        kind = pick.randrange(6)
+        if kind < 2 and depth < 3:
+            called = pick.choice(["login", "connect", "set_password", "check", "db.auth", "printf"])
+            return f"{called}({', '.join(piece(depth + 1) for _ in range(pick.randint(1, 3)))})"
+        if kind == 2:
+            return f"{pick.choice(names)}{pick.choice([' = ', ': ', '=', ' == '])}{literal()}"
+        if kind == 3:
+            return f"The {pick.choice(names)} (`{pick.choice(words)}`, `{literal()}`) is {pick.choice(words)}"
+        return pick.choice([literal(), pick.choice(names), f"#define DB_PASSWORD {literal()}"])
+
+    return "".join(piece() + pick.choice([";\n", "\n", ", ", " "]) for _ in range(pick.randint(1, 6)))
+
+
+def test_nothing_that_the_older_rules_hide_is_shown(monkeypatch):
+    pick = random.Random(20261230)
+    texts = [_marked(text)[0] for text in HIDDEN.values()] + [f"connect({text});" for text in CONNECTIONS.values()]
+    texts += [_random_code(pick) for _ in range(600)]
+    readers = {name: FOR_PEOPLE[name] for name in FOR_PEOPLE if name not in ("diff", "display")}
+    now = {(name, text): _hidden(text, read(text)) for name, read in readers.items() for text in texts}
+    monkeypatch.setattr(secret_redaction, "_argument_spans", lambda *_: [])
+    for (name, text), places in now.items():
+        assert _hidden(text, readers[name](text)) <= places, (name, text)
+
+
+ABOUT_SECRETS = [
+    "Hard-coded password (`src/net/login.cpp:42`, `kDefaultPassword`)",
+    "`verify_password` (`src/auth.cpp:120`)",
+    "`password` (`CWE-798`, `CWE-259`)",
+    "PASS (`33,426` chars)",
+    "password (`asset:credentials`, `hardcoded_credential`)",
+]
+
+
+@pytest.mark.parametrize("text", ABOUT_SECRETS, ids=["place", "function", "weakness", "result", "tag"])
+def test_a_sentence_about_a_secret_keeps_its_place_and_kind(text):
+    assert redact_prose_for_people(text) == redact_message_for_people(text) == text
+
+
+def test_code_that_a_sentence_quotes_is_still_read_as_code():
+    shown = redact_prose_for_people('It calls `login(user, "swordfish")` (`src/net/login.cpp:42`).')
+    assert shown == 'It calls `login(user, "<redacted:9 chars>")` (`src/net/login.cpp:42`).'
+
+
+def test_a_finished_report_keeps_place_type_and_kind_of_a_secret_finding(tmp_path):
+    parts = seed(tmp_path)
+    title, statement = ABOUT_SECRETS[0], "; ".join(ABOUT_SECRETS[:3])
+    parts["finding"].update(title=title)
+    parts["claim"].update(weakness_cwe="CWE-798", security_predicate="hardcoded_credential", statement=statement)
+    parts["relations"][0].update(locator="src/net/login.cpp:42-42")
+    parts["excerpts"][0]["location"]["path"] = "src/net/login.cpp"
+    parts["excerpts"][0].update(
+        excerpt='const char* kDefaultPassword = "swordfish9";', excerpt_start_line=42, excerpt_end_line=42)
+    dossier = build_dossier(kind="confirmed_finding", **parts)
+    text = json.dumps(dossier)
+    assert "swordfish9" not in text and "kDefaultPassword = " in text
+    assert dossier["title"] == title and dossier["statement"] == statement
+    for kept in ("CWE-798", "hardcoded_credential", "src/net/login.cpp:42-42", '"path": "src/net/login.cpp"'):
+        assert kept in text
 
 
 @pytest.mark.parametrize("newline", ["\n", "\r\n"], ids=["lf", "crlf"])
@@ -255,6 +377,45 @@ def test_each_side_of_a_diff_is_read_on_its_own():
         '-    "<redacted:9 chars>");', '+    "<redacted:8 chars>");', '--- counter; login(a, "<redacted:8 chars>");',
         ' check("mode");',
     ]
+
+
+def test_a_line_in_a_hunk_that_looks_like_a_file_header_is_code():
+    diff = ('--- a/x.sql\n+++ b/x.sql\n@@ -1,3 +1,3 @@\n w\n--- login(a, "swordfish");\n+++ login(a, "catfish9");\n x\n'
+            '--- a/password="b9".c\n+++ b/y.c\n@@ -1 +1 @@\n-login(a, "winter99");\n+z')
+    assert redact_diff_for_people(diff).split("\n") == [
+        "--- a/x.sql", "+++ b/x.sql", "@@ -1,3 +1,3 @@", " w",
+        '--- login(a, "<redacted:9 chars>");', '+++ login(a, "<redacted:8 chars>");', " x", '--- a/password="b9".c', "+++ b/y.c", "@@ -1 +1 @@",
+        '-login(a, "<redacted:8 chars>");', "+z"]
+
+
+def test_a_very_long_line_in_a_report_is_cut_before_its_secrets_are_searched():
+    line = '"a1b2c3d4", ' * 11_000
+    started = time.process_time()
+    record = _run_extractor._build_cpp_excerpt_record(
+        affected_files=["src/a.c"], explicit_spans={"src/a.c": [(1, 2)]}, finding_row=None,
+        source_texts={"src/a.c": line + "\nnext();"}, source_origins={}, coverage_by_path={})
+    assert time.process_time() - started < 1
+    text = json.dumps(record)
+    assert len(text) < 20_000 and "[line cut: " in text and "next();" in text
+
+
+@pytest.mark.parametrize("secret", [
+    'password = "catfish99tail"', "password=catfish99tail", 'login(user, "catfish99tail")',
+    'login(user, "cat fish99tail")', "ghp_catfish99tail" + "aB3" * 9,
+    'login(user, "' + "catfish99 " * 60 + '")', 'password = "' + "catfish99 " * 60 + '"', "password=" + "catfish99" * 60,
+    "ghp_catfish99" * 60, "https://user:" + "catfish-" * 60 + "@host/x",
+], ids=["string", "word", "argument", "phrase", "key", "long-phrase", "long-string", "long-word", "long-key",
+        "long-url"])
+def test_a_cut_line_shows_no_part_of_a_secret_that_the_cut_goes_through(secret):
+    for ahead in range(1, min(len(secret), 60) + 2):
+        line = ("x, " * 700)[:1_999 - ahead] + " " + secret + ", y" * 700
+        shown = redact_source_for_display("x, " * 700 + "\n" + line)
+        assert "[line cut: " in shown and "cat" not in shown, ahead
+
+
+def test_a_call_that_a_cut_line_opens_still_tells_what_the_next_line_holds():
+    shown = redact_source_for_display("f(x), " * 600 + 'login(user,\n  "swordfish");')
+    assert shown.split("\n")[1] == '  "<redacted:9 chars>");'
 
 
 def _patch(old, new):
