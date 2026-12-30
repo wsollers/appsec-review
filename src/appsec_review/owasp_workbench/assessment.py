@@ -2559,7 +2559,6 @@ def _readable_callers(package: Mapping[str, Any], primaries: Iterable[str]) -> l
             for caller in known["callers"] if caller.get("readable")]
 
 
-@retrieval_caller(job_id="job_owasp_control_assessment", caller_kind="owasp_assessment")
 def _callers_asked_about(package: Mapping[str, Any], context: Mapping[str, Any], obligation: Mapping[str, Any], *,
                          bound: Iterable[str] = ()) -> relied_on.Callers:
     return relied_on.callers(
@@ -2620,7 +2619,7 @@ def _callers_given_before(cached: Mapping[str, Any], part: Part, resolver: Evide
             try:
                 read.append(resolver.materialize(lookup["source_identity"], component_id=lookup["component_id"],
                                                  locator=lookup["locator"], max_lines=settings.max_source_lines))
-            except (ValueError, OSError, UnicodeError):
+            except ValueError:
                 continue
     after = given_callers(part.packages, [{"definitions": beside, "evidence": read}], part.view)
     kept = cached.get("answered_in_turn", {})
@@ -2628,6 +2627,7 @@ def _callers_given_before(cached: Mapping[str, Any], part: Part, resolver: Evide
                      for identity, places in items.items()} for row_id, items in after.items()}
 
 
+@retrieval_caller(job_id="job_owasp_control_assessment", caller_kind="owasp_assessment")
 def accept_obligations(package: Mapping[str, Any], proposal: Mapping[str, Any] | None,
                        resolver: EvidenceResolver | None, *,
                        refused: Mapping[str, str] | None = None,
@@ -3090,7 +3090,8 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
                             for result in (row_worker, row_reviewer))
         rechecked = {item["obligation"]["obligation_id"]: item for item in accept_obligations(
             package, checker_rows.get(package["row_id"]), resolver,
-            refused=_refused_in(checker, package["row_id"]))} if failure_profile is not None else {}
+            refused=_refused_in(checker, package["row_id"]),
+            answered_by=checker.get("answered_by", {}).get(package["row_id"]))} if failure_profile is not None else {}
         same_model: dict[str, int] = {}
         for first, second in zip(assessed, reviewed_obligations, strict=True):
             status = first["outcome"]
