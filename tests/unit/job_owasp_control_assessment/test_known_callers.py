@@ -100,6 +100,22 @@ def test_a_cited_caller_counts_as_named_when_the_rationale_speaks_of_callers():
     assert _gap("It checks its own buffer.", known, cited=first) == []
 
 
+@pytest.mark.parametrize("rationale, rests", [
+    ("The caller's authorization check covers this path.", True), ("Length is caller-validated before the copy.", True),
+    ("The length check is left to the callers, which reject longer text.", True), ("The size is passed to callers that limit it.", True),
+    ("Every call passes a constant size.", True), ("All entry points validate it.", True),
+    ("It checks the size and returns an error to its caller.", False), ("The caller's buffer is checked against 8 bytes.", False),
+    ("All calls to memcpy in it are bounded.", False)])
+def test_words_for_what_callers_get_hide_no_check_that_they_do(rationale, rests):
+    known = _known(("Server::forward", 10), ("Tool::check", 20))
+    assert bool(_gap(rationale, known)) is rests
+
+
+def test_with_a_cited_caller_no_word_about_callers_is_passed_over():
+    known = _known(("Server::forward", 10), ("Tool::check", 20))
+    assert "rests on 1 of 2" in _gap("The bound is that of the caller's buffer.", known, cited=[("src/serve.cpp", [10, 15])])[0]
+
+
 @pytest.mark.parametrize("said, all_named", [("Tool::check", True), ("`check`", True), ("check()", True), ("it does check", False)])
 def test_a_plain_word_does_not_name_a_caller_of_several(said, all_named):
     known = _known(("Server::forward", 10), ("Tool::check", 20))

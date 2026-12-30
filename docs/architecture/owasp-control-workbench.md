@@ -685,7 +685,9 @@ So `complete` means "nothing known speaks against it", not a proof.
 If the rationale of `satisfied` or `not_applicable` names a known caller, or speaks of callers and cites one, it must name or
 cite every one, and `complete` must hold; the same goes for the callers of a caller. If it speaks of callers without naming one, there may be
 only one known and `complete` must hold. Otherwise the answer becomes `cannot_verify` with a gap that says how many callers are
-missing or why there can be others. "Returns it to the caller" and "the caller's buffer" don't count as such words. A plain word
+missing or why there can be others. "Every call passes a constant" and "all entry points check it" are such words
+too. "Returns it to the caller" and "the caller's buffer" aren't, unless the answer cites a caller or the words are about a check
+that the caller makes or that is left to it ("the caller's permission check covers this", "caller-validated"). A plain word
 such as `check` names one of several callers only with its class, quoted or with a bracket. `not_satisfied` can rest on a single
 caller with an established call.
 
