@@ -26,6 +26,7 @@ from appsec_review.reachability.published import PublishedStores
 from appsec_review.reachability.store import Builder, Function, Gap, Root
 from appsec_review.retrieval.core import resolve_accepted_manifest
 from appsec_review.retrieval.worker_process import open_retrieval_core
+from appsec_review.review import scoring_total
 from appsec_review.review.decision_audit.publication import AuditUnavailable
 from appsec_review.review.lead_filters import LeadFilters, StylisticRuleClass
 from appsec_review.review.lead_first_check import (
@@ -961,10 +962,15 @@ def test_an_admitted_lead_is_checked_first_and_stays_out_only_after_a_no(_index_
 
     job = build_job(infer=infer, repository_root=ROOT)
     job_ctx = _make_job_ctx(run_root, config_path, _index_template.run_id, job, typed_settings=settings)
+    questions = run_root / scoring_total.FILE               # a count that nobody can read, which the log has to say
+    questions.parent.mkdir(parents=True, exist_ok=True)
+    questions.write_bytes(b"not a database" * 100)
     outputs: dict[str, dict] = {}
     for uid in EARLY_UNITS[:5]:
         outputs[uid] = _run_unit(job, job_ctx, uid, outputs)
 
+    logged = map(json.loads, (job_ctx.attempt_root / "events.jsonl").read_text().splitlines())
+    assert [event["file"] for event in logged if event["event"] == scoring_total.FAILED_EVENT] == [questions.as_posix()]
     packages = outputs["packages.assemble_lead_packages"]
     admission = {entry["lead_id"]: entry for entry in _read(job_ctx.run_root, packages["artifact"])["admission"]}
     assert (admission[ids["codeql_high"]]["status"], admission[ids["codeql_high"]]["reasons"]) == (
