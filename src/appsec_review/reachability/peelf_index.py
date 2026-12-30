@@ -349,6 +349,9 @@ class PeelfIndex:
         Most virtual calls share a set of targets with other calls. A set is for one place in the object. A null there is no 0:
         PDB files have a field for it, and without it the place isn't known. DWARF has no such field, because the pointer then
         always leads to the object itself. That only counts if the set says 0, too.
+
+        A call can have several types of object. Its targets are possible even if the place of another type isn't
+        known, but then some are missing.
         """
         found = self._beside("SELECT site,target,kind FROM candidate_record ORDER BY image_id,site")
         sources = self._beside(
@@ -384,12 +387,16 @@ class PeelfIndex:
                 kinds[kind if kind == "virtual_slot" else _BASES.get(kind, UNKNOWN_KIND)].add(self._entry(int(target, 16)))
             slots, sets = kinds.pop("virtual_slot", set()), sources(site)
             results = [Result(frozenset(targets - self._guards), basis) for basis, targets in sorted(kinds.items())]
-            if not all(placed for *_, placed in sets) or slots and not sets:
-                self._counts["calls_with_unplaced_object"] += 1
-            elif sets:
-                lists = [options(number)[0] for number, shared, _ in sets if shared != 0]
+            known = [(number, shared) for number, shared, placed in sets if placed]
+            unplaced = len(known) < len(sets) or bool(slots and not sets)
+            self._counts["calls_with_unplaced_object"] += unplaced
+            if known:
+                # The slots are the targets of all sets together. They don't say which are those of an unplaced one.
+                if unplaced:
+                    slots = set()
+                lists = [options(number)[0] for number, shared in known if shared != 0 or unplaced]
                 every = lists[0] if len(lists) == 1 and not slots else frozenset(slots - self._guards).union(*lists)
-                lacking = any(options(number)[1] for number, *_ in sets)
+                lacking = unplaced or any(options(number)[1] for number, _ in known)
                 results.insert(0, Result(every, VIRTUAL_LACKING if lacking else VIRTUAL))
             return [result for result in results if result.targets]
 

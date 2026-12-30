@@ -62,7 +62,7 @@ one. If not, it's an incomplete candidate, and nothing is said about callers or 
 | address that the code itself loads for a call through a pointer | proven if the index has no doubt about it, else a candidate. Never complete |
 | value that reaches the call on a path that the index followed: a selection, a table, a parameter, a return value, a field, a variable | candidate, not complete |
 | value that some code stores in the same field of the class, maybe of another object | candidate, not complete, with a basis of its own |
-| virtual call | candidates: the index's own set for the object's class, its place in that class and the slot. Not used if that place isn't known |
+| virtual call | candidates: the index's own set for the object's class, its place in that class and the slot. A set whose place isn't known isn't used, those of the call's other types are |
 | other call through a pointer | candidates: functions with the signature of the call whose address is used, not complete |
 | direct call whose caller has a match, but whose line is unknown, not the caller's, or one of several | `call_targets` without path and line, not complete |
 | direct call whose caller has no certain match | `call_targets` with a made-up caller, see below, not complete |
@@ -160,11 +160,17 @@ The reader takes the targets of a virtual call from the index. It no longer work
 | the table address wasn't read from the stack (`rsp`, `rbp`) | a call gets a slot offset only if its code really read the slot from a table. An object pointer that was kept on the stack for a while now counts too |
 
 The place of the object can be null, which means unknown and not zero. A set then counts only if the type can't have such a field
-(DWARF, or a pointer that is no member function's object) and the set itself is for place 0. If one set of a call isn't
-certain, the call gets no virtual targets at all. It stays open and is counted as `calls_with_unplaced_object`.
+(DWARF, or a pointer that is no member function's object) and the set itself is for place 0.
 
-A set for which the index lacks a table, a slot or a target gets a basis that says so. This includes `subobject_not_identified`:
-a class for which no table was identified.
+A call can have several types of object, each with its set. What is known about one of them stays a possible target, whatever the
+index lacks for another:
+
+| The index lacks | Targets of the call | Count |
+|---|---|---|
+| the place of the object for one of its sets | those of its other sets. The slots that the index lists for all sets together aren't used, because they don't say which set they are from | `calls_with_unplaced_object` |
+| a table, a slot or a target of a set. This includes `subobject_not_identified`: a class for which no table was identified | those that the set has | `virtual_targets_missing` |
+
+In each case the basis says that some may be missing, and the call stays open.
 
 ### An index with gaps
 
@@ -213,7 +219,7 @@ Unmatched functions are normal: most belong to libraries that the store doesn't 
 | `open_calls` | pointer calls for which the index doesn't claim to know all targets, by its reason |
 | `settled_calls_kept_open` | pointer calls for which it does. They stay open here |
 | `virtual_targets_missing` | tables, slots and targets that the virtual sets lack, by reason. `in_another_binary`: the target is an import |
-| `calls_with_unplaced_object` | calls whose virtual targets weren't used, because the place of the object in its class isn't known |
+| `calls_with_unplaced_object` | calls for which at least one set wasn't used, because the place of the object in its class isn't known |
 | `candidates_without_code`, `candidates_of_unknown_kind` | candidates without an address or with a place on the stack, which aren't used, and candidates of a new kind, which are |
 | `pointer_targets_in_other_binaries` | candidates that are imports |
 

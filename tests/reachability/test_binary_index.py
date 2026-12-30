@@ -861,12 +861,31 @@ def test_an_unknown_place_of_the_object_is_not_zero(export, place, member, owner
     assert gaps["calls_with_unplaced_object"] == (not known)
 
 
-def test_one_unknown_place_spoils_all_virtual_targets_of_the_call(export):
-    export.function(0x10, "run", 1)
+@pytest.mark.parametrize("shared", [0, 1, None])
+def test_an_unknown_place_leaves_the_targets_of_the_known_ones(tmp_path, export, shared):
+    """The source analysis doesn't have the call at all, so without these targets a pair would have nothing to go by."""
+    case = Case(tmp_path, [("run", 1), ("step", 2), ("rest", 3)])
+    for start, name, line in ((0x10, "run", 1), (0x20, "step", 2), (0x30, "rest", 3)):
+        export.function(start, name, line)
+    export.virtual_set(1, 0x20, adjustment=0)
+    export.virtual_set(2, 0x30, adjustment=8)
     export.call(0x11, "run", 1)
-    for number, place in ((1, 0), (2, None)):
-        export.virtual_set(number, 0x100 * number, adjustment=8 * (number - 1))
-        export.receiver(0x11, number, place)
+    export.receiver(0x11, 1, 0, shared=shared)
+    export.receiver(0x11, 2, None, shared=shared)
+    for target in (0x20, 0x30):
+        export.candidate(0x11, target, "virtual_slot")      # those of both sets, and nothing says which is whose
+    found, gaps = read(export)
+    assert found == [{VIRTUAL_LACKING: {0x20}}] and gaps["calls_with_unplaced_object"] == 1
+    with PeelfIndex(export.folder) as index:
+        assert case.convert(index) == [("run", 1, ["step"], "candidate", False, VIRTUAL_LACKING)]
+    assert case.open == {"run": 1} and case.pair("run", "step") == case.pair("run", "rest") == "unknown"
+
+
+def test_virtual_targets_without_a_known_place_are_not_used(export):
+    export.function(0x10, "run", 1)
+    export.virtual_set(1, 0x100, adjustment=8)
+    export.call(0x11, "run", 1)
+    export.receiver(0x11, 1, None)
     export.call(0x12, "run", 2)
     export.candidate(0x12, 0x300, "virtual_slot")       # without a set, nobody knows for which object
     found, gaps = read(export)
