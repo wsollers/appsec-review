@@ -39,7 +39,9 @@ many writer and reviewer calls run at once. `steps.assess.workers` of validation
 work on a patch: patch application, workspace copies, compile and sandbox. An item gives its worker slot to
 the next one while it waits for its reviewer. The two workspace copies (baseline and patched) are written only
 for an item that is compiled, after its review, so at most two copies per worker are on disk at a time (up to two
-more while `execute_in_sandbox` replays a proof of concept). An item reserves room for all its copies at once, in the
+more while `execute_in_sandbox` replays a proof of concept). Later items of the same build
+[use them again](poc-generation.md#copies-are-used-again) once the full comparison after the compile has passed and
+the patched files are restored; the sandbox copies are written for each item. An item reserves room for all its copies at once, in the
 same place as [proof-of-concept generation](poc-generation.md), and waits while copies under way hold that room. Both
 copies are written from one read of each accepted file, on as many threads as described there. If
 they would not fit with no other copy present, `checks.build` is `unavailable` with the byte counts, the row ends as
@@ -151,7 +153,7 @@ as worker guidance. These are provenance records, not dossier raw-prompt payload
 | Settings | Current defaults |
 | --- | --- |
 | Both `.settings.enabled` | `true` for new configurations; never retroactively changes frozen runs. |
-| Shared `.bounds` | `max_candidates = "all"` (an integer leaves the rest as `capped` rows), 100000 packages, 8 source files / 262144 source bytes, 4 patch files / 64000 patch bytes, 262144 bytes/file, 32 edits/list items, 4000 text chars, 100000 workspace files (free disk space alone limits the size of a workspace copy). |
+| Shared `.bounds` | `max_candidates = "all"` (an integer leaves the rest as `capped` rows), 100000 packages, 8 source files / 262144 source bytes, 4 patch files / 64000 patch bytes, 262144 bytes/file, 32 edits/list items, 4000 text chars, 100000 workspace files (free disk space alone limits the size of a workspace copy, including that of [the drive below a WSL disk](poc-generation.md#the-drive-below-a-wsl-disk) if configured). |
 | Planning `.writer` | 64000 input / 32000 output tokens, 6 turns, 4 queries, `"quick_model"` (900 seconds). |
 | Validation `.reviewer` | 64000 input / 8000 output tokens, 2 turns, 0 queries, `"quick_model"` (900 seconds). |
 | Validation adapters / execution bounds | `["native_syntax"]` (or `[]` for selected static checks only), `"quick_tool"` (300 seconds) per command, 65536 retained diagnostic bytes. |

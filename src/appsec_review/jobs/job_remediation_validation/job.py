@@ -45,7 +45,8 @@ from appsec_review.jobs.completion_contracts import (
 )
 from appsec_review.jobs.engineering_contracts import POC_GENERATION_HANDOFF_SCHEMA, POC_GENERATION_SCHEMA
 from appsec_review.jobs.job_inference_security_review.schemas import SchemaSet
-from appsec_review.jobs.job_poc_generation.buildctx import AcceptedBuilds, CopyDoesNotFit, copy_room
+from appsec_review.jobs.job_poc_generation.buildctx import AcceptedBuilds, CopyDoesNotFit
+from appsec_review.jobs.job_poc_generation.copies import Lease, WorkspaceCopies
 from appsec_review.jobs.job_poc_generation.poc_execution_gate import SANDBOX_REPRO_VALIDATION_SCHEMA
 from appsec_review.jobs.job_poc_generation.sandbox import verify_patch_stops_repro
 from appsec_review.jobs.job_poc_generation.source import WriterAnswer
@@ -299,7 +300,7 @@ def build_job(*, infer: Infer | None = None, executor_factory: ExecutorFactory |
                      resolve_reviewer_guidance: Callable[[], tuple[str, str]],
                      poc_harnesses: Mapping[tuple[str, str, str], Mapping[str, Any]],
                      deferred_events: list[tuple[str, Any]],
-                     tool_slot: threading.Semaphore) -> dict[str, Any]:
+                     tool_slot: threading.Semaphore, workspaces: WorkspaceCopies) -> dict[str, Any]:
         root, review = unit.job.run_root, document["review"]
         row = {"finding": item["finding"], "status": Status.MANUAL_VALIDATION_REQUIRED.value,
                "validation": None, "reason": "validation_candidate_bound_reached", "gap_ids": []}
@@ -333,7 +334,8 @@ def build_job(*, infer: Infer | None = None, executor_factory: ExecutorFactory |
                                     receipts_dir, resolve_static_schemas=resolve_static_schemas,
                                     resolve_reviewer_guidance=resolve_reviewer_guidance,
                                     poc_harnesses=poc_harnesses,
-                                    deferred_events=deferred_events, tool_slot=tool_slot, disk=disk)
+                                    deferred_events=deferred_events, tool_slot=tool_slot, disk=disk,
+                                    workspaces=workspaces)
             except PatchError as exc:
                 result.update(status=Status.REJECTED.value, reason=f"patch_rejected:{str(exc)[:180]}")
                 checks["patch_applicability"] = _check("failed", result["reason"])
@@ -366,7 +368,7 @@ def build_job(*, infer: Infer | None = None, executor_factory: ExecutorFactory |
                         resolve_reviewer_guidance: Callable[[], tuple[str, str]],
                         poc_harnesses: Mapping[tuple[str, str, str], Mapping[str, Any]],
                         deferred_events: list[tuple[str, Any]],
-                        tool_slot: threading.Semaphore, disk: ExitStack) -> None:
+                        tool_slot: threading.Semaphore, disk: ExitStack, workspaces: WorkspaceCopies) -> None:
         root = unit.job.run_root
         patch = parse_patch(read_bound_json(root, plan["patch"]), configured.bounds)
         context = read_bound_json(root, plan["provenance"]["source_context"])
@@ -541,11 +543,12 @@ def build_job(*, infer: Infer | None = None, executor_factory: ExecutorFactory |
         if configured.execute_in_sandbox and poc_entry is not None:
             sandbox_copies = 1 if "crash_reproduced" in (poc_entry["pre_patch_receipt"] or {}) else 2
 
-        def room(copies: int) -> Callable[[], None]:
-            return disk.enter_context(copy_room(
-                unit.job.metadata_root, scratch, tree.total, copies=copies,
-                waits=lambda waiting: unit.job.events.write(
-                    "WORKSPACE_COPY_WAITS_FOR_DISK", claim_id=finding["claim_id"], **waiting)))
+        baseline_copy, patched_copy = scratch / "baseline", scratch / "patched"
+
+        def lease(sandbox_copies: int) -> Lease:
+            return disk.enter_context(workspaces.lease(
+                finding["claim_id"], tree, scratch, (baseline_copy, patched_copy), user=build.image_user,
+                extra=sandbox_copies))
 
         # The copies are as large as the target's workspace: they exist only while this finding holds a slot, and
         # room for all of them is taken at once, so that no two findings wait for each other's second copy.
@@ -557,18 +560,17 @@ def build_job(*, infer: Infer | None = None, executor_factory: ExecutorFactory |
         try:
             tree = builds.tree(build)
             try:
-                copied = room(2 + sandbox_copies)
+                copies = lease(sandbox_copies)
             except CopyDoesNotFit as exc:
                 if not sandbox_copies:
                     raise
                 sandbox_refused = str(exc)
-                copied = room(2)
-            materialize(build, scratch / "baseline", configured.bounds, run_root=root, tree=tree,
-                        also=(scratch / "patched",))
-            copied()
-            copied()
+                copies = lease(0)
+            copies.fill(lambda: materialize(build, baseline_copy, configured.bounds, run_root=root, tree=tree,
+                                            also=(patched_copy,)), {patched_copy: patch.paths})
             apply_exact(patch, scratch / "patched", build.workspace_manifest, configured.bounds)
-            # Every other file was written from bytes that matched the accepted hash.
+            # Every other file was written from bytes that matched the accepted hash, or, in copies an earlier
+            # finding gave back, had that hash after its compiler was gone and has not been touched since.
             undeclared = (
                 file_sizes(scratch / "baseline", configured.bounds) != tree.sizes
                 or file_sizes(scratch / "patched", configured.bounds)
@@ -605,6 +607,12 @@ def build_job(*, infer: Infer | None = None, executor_factory: ExecutorFactory |
                 or manifest(scratch / "patched", configured.bounds) != {**accepted, **edited}):
             raise IntegrityError("commissioned compiler changed its read-only source workspace")
         status = build_result["status"]
+        # A compiler that did not end by itself leaves copies that are deleted, although they passed.
+        reusable = status != "unavailable" and not any(row["timed_out"] for row in streams)
+        sandboxed = (status == "passed" and configured.execute_in_sandbox and poc_entry is not None
+                     and sandbox_refused is None)
+        if reusable and not sandboxed:
+            copies.give_back(compared=True)
         if status == "passed":
             result.update(status=Status.BUILD_CHECKED.value,
                           reason="identical pinned native syntax checks passed before and after; no runtime proof")
@@ -686,6 +694,8 @@ def build_job(*, infer: Infer | None = None, executor_factory: ExecutorFactory |
         if (manifest(scratch / "baseline", configured.bounds) != accepted
                 or manifest(scratch / "patched", configured.bounds) != {**accepted, **edited}):
             raise IntegrityError("sandbox PoC verification contaminated read-only source workspace")
+        if reusable:
+            copies.give_back(compared=True)
         repro_ref = write_json(unit, f"{index}/sandbox-repro-validation.json", repro_doc, root=receipts_dir)
         deferred_events.append(("adapter", {
             "claim_id": finding["claim_id"],
@@ -780,6 +790,7 @@ def build_job(*, infer: Infer | None = None, executor_factory: ExecutorFactory |
                     poc_harnesses=poc_harnesses,
                     deferred_events=deferred_events,
                     tool_slot=tool_slot,
+                    workspaces=workspaces,
                 )
             cand_dir = receipts_dir / str(index)
             output_bytes = (sum(path.stat().st_size for path in cand_dir.rglob("*") if path.is_file())
@@ -789,30 +800,31 @@ def build_job(*, infer: Infer | None = None, executor_factory: ExecutorFactory |
 
         proposal_count = len(proposal_indices)
         actionable_outcomes: dict[int, tuple[dict[str, Any], list[tuple[str, Any]], int, int]] = {}
-        if proposal_count <= 1 or (max_workers is not None and max_workers <= 1):
-            for index in actionable_indices:
-                actionable_outcomes[index] = _run_actionable(index, items[index])
-        else:
-            with (CapacityExecutor(model_slots, thread_name_prefix="remediation-validate") if max_workers is None
-                  else PublicationThreadPoolExecutor(max_workers=min(proposal_count, max_workers),
-                                                     thread_name_prefix="remediation-validate")) as pool:
-                futures = {
-                    index: pool.submit(_run_actionable, index, items[index])
-                    for index in actionable_indices
-                }
-                pending = set(futures.values())
-                while pending:
-                    done, pending = wait(pending, return_when=FIRST_EXCEPTION)
-                    if any(fut.exception() is not None for fut in done):
-                        for fut in pending:
-                            fut.cancel()
-                        break
+        with WorkspaceCopies.of(unit) as workspaces:
+            if proposal_count <= 1 or (max_workers is not None and max_workers <= 1):
                 for index in actionable_indices:
-                    fut = futures[index]
-                    if not fut.cancelled() and fut.exception() is not None:
-                        fut.result()
-                for index in actionable_indices:
-                    actionable_outcomes[index] = futures[index].result()
+                    actionable_outcomes[index] = _run_actionable(index, items[index])
+            else:
+                with (CapacityExecutor(model_slots, thread_name_prefix="remediation-validate") if max_workers is None
+                      else PublicationThreadPoolExecutor(max_workers=min(proposal_count, max_workers),
+                                                         thread_name_prefix="remediation-validate")) as pool:
+                    futures = {
+                        index: pool.submit(_run_actionable, index, items[index])
+                        for index in actionable_indices
+                    }
+                    pending = set(futures.values())
+                    while pending:
+                        done, pending = wait(pending, return_when=FIRST_EXCEPTION)
+                        if any(fut.exception() is not None for fut in done):
+                            for fut in pending:
+                                fut.cancel()
+                            break
+                    for index in actionable_indices:
+                        fut = futures[index]
+                        if not fut.cancelled() and fut.exception() is not None:
+                            fut.result()
+                    for index in actionable_indices:
+                        actionable_outcomes[index] = futures[index].result()
 
         rows = []
         for index, item in enumerate(items):

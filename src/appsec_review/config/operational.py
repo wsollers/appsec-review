@@ -726,6 +726,8 @@ OPERATIONAL_SETTINGS = (
     OperationalSetting(None, ('capacity', 'start_model_calls'), category='execution', value_type='positive_integer'),
     OperationalSetting(None, ('capacity', 'host_memory_floor_mb'), category='execution', value_type='positive_integer'),
     OperationalSetting(None, ('capacity', 'memory_reserve_mb'), category='execution', value_type='positive_integer'),
+    OperationalSetting(None, ('host_disk', 'folder'), category='execution', value_type='folder_or_empty'),
+    OperationalSetting(None, ('host_disk', 'keep_free_mb'), category='execution', value_type='nonnegative_integer'),
     OperationalSetting(None, ('inference', 'refusal_fallback_models'), category='execution', value_type='model_list'),
     OperationalSetting(None, ('inference', 'continue_copilot_sessions'), category='execution', value_type='boolean'),
     OperationalSetting(None, ('inference', 'provider_wait_seconds'), category='execution', value_type='positive_integer'),
@@ -1140,6 +1142,7 @@ _IMPLICIT_OPERATIONAL_DEFAULTS: dict[tuple[str, ...], int | float | str | list[s
 def _implicit_section_defaults() -> dict[tuple[str, ...], Mapping[str, Any]]:
     from .capacity import CapacitySettings
     from .efficacy_report import EfficacyReportSettings
+    from .host_disk import HostDiskSettings
     from .inference_settings import InferenceSettings
     from .timeouts import TimeoutSettings
     from .vetting import SEVERITY_LEVELS
@@ -1153,6 +1156,7 @@ def _implicit_section_defaults() -> dict[tuple[str, ...], Mapping[str, Any]]:
         ("reporting", "efficacy_report"): EfficacyReportSettings().view(),
         ("inference",): InferenceSettings().view(),
         ("capacity",): CapacitySettings().view(),
+        ("host_disk",): HostDiskSettings().view(),
         ("timeouts",): TimeoutSettings().view(),
         # A run frozen before the table existed vetted every issue.
         ("vetting",): {"severities": list(SEVERITY_LEVELS), "reachable_only": False, "not_reachable_is_proof": True,
@@ -1591,6 +1595,9 @@ def _valid_operational_value(setting: OperationalSetting, value: Any) -> bool:
     if setting.value_type == "vetting_severities":
         from .vetting import valid_severities
         return valid_severities(value)
+    if setting.value_type == "folder_or_empty":
+        from .host_disk import valid_folder
+        return valid_folder(value)
     if setting.value_type == "backoff":
         return (isinstance(value, (list, tuple)) and len(value) <= 16 and
                 all(type(item) is int and 0 <= item <= 3600 for item in value) and

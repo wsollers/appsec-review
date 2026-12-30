@@ -407,6 +407,11 @@ Every change is a `CAPACITY_CHANGED` entry in the pipeline log with its reason a
 
 All three are execution settings, so they can change on a continued run.
 
+Copies of a build workspace follow the free disk space instead. Under WSL, `host_disk.folder` and
+`host_disk.keep_free_mb` add the free space of the Windows drive that holds the Linux disk
+([how to set it up](poc-generation.md#the-drive-below-a-wsl-disk)). They are off by default, belong in the host's
+configuration overlay, and can change on a continued run too.
+
 ### Pools for tools, SQLite files and containers
 
 These pools are sized by `runtime/host_sizing.py` from the dispatcher's readings. A laptop gets fewer

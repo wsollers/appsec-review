@@ -12,8 +12,7 @@ integrity rules (accepted pointer, receipt set hash, swift policy) are the ones 
 """
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 import hashlib
 import json
@@ -31,7 +30,7 @@ from appsec_review.indexing.build_facts import classify_command
 from appsec_review.retrieval.source_text import SourceEncodingError, decode_source_lossy, decode_source_text
 from appsec_review.review.models import IntegrityError
 from appsec_review.runtime import capacity
-from appsec_review.storage import DiskRoom, NoDiskRoom, canonical_json, file_sha256
+from appsec_review.storage import canonical_json, file_sha256
 from appsec_review.storage.shared import PublicationThreadPoolExecutor
 
 _T = TypeVar("_T")
@@ -212,26 +211,6 @@ def _accepted_sizes(workspace: Path, manifest: Mapping[str, str]) -> dict[str, i
         except OSError as exc:
             raise IntegrityError(f"accepted build workspace file is missing: {relative}") from exc
     return sizes
-
-
-@contextmanager
-def copy_room(metadata_root: Path, destination: Path, size: int, *,
-              copies: int = 1, waits: Callable[[Mapping[str, int]], None] | None = None) -> Iterator[Callable[[], None]]:
-    """Room for ``copies`` copies of accepted files of ``size`` bytes, held until the caller has removed them.
-
-    Waits while the copies of others take the space; refused only when the disk could not take these copies
-    with no other copy on it. Ask for all copies that exist together at once, and call the yielded function when
-    one of them is complete: its bytes are then on the disk and no longer only promised.
-    """
-    room = DiskRoom(metadata_root / "workspace-copies", destination, size * copies, waits=waits)
-    try:
-        room.__enter__()
-    except NoDiskRoom as exc:
-        raise _does_not_fit(size, copies, exc.free) from exc
-    try:
-        yield lambda: room.wrote(size)
-    finally:
-        room.__exit__()
 
 
 def _does_not_fit(size: int, copies: int, free: int) -> CopyDoesNotFit:

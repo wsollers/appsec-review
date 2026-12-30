@@ -848,7 +848,9 @@ limit and is bounded only by `max_concurrent`.
 
 `lifecycle.py start` records
 `APPSEC_REVIEW_DAGSTER_IMAGE`, the verified image ID, there; the optional `APPSEC_SIGNING_*` settings
-are described under [Signed image](#signed-image). Compose passes
+are described under [Signed image](#signed-image). The optional `APPSEC_REVIEW_HOST_DISK` adds
+`compose.host-disk.yaml`; see
+[the drive below a WSL disk](../../docs/operations/poc-generation.md#the-drive-below-a-wsl-disk). Compose passes
 `ANTHROPIC_API_KEY` (empty by default) only to the code location; it is used only by models
 configured with `provider = "anthropic-api"`, and the `claude-cli` transport removes it from the
 CLI's environment. `APPSEC_REVIEW_CONFIG` is fixed to `/opt/app/appsec-review.toml` by

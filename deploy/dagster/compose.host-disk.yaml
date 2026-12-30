@@ -1,0 +1,11 @@
+# WSL keeps its disk as a file on a Windows drive. The code location sees only the disk inside; an empty folder of
+# that drive, mounted read-only, is enough for it to ask how much space the drive itself has left.
+services:
+  code-location:
+    volumes:
+      - type: bind
+        source: ${APPSEC_REVIEW_HOST_DISK:?Supply an empty folder on the drive that holds the WSL disk}
+        target: /opt/appsec-host-disk
+        read_only: true
+        bind:
+          create_host_path: false

@@ -26,6 +26,7 @@ from .timeouts import TimeoutSettings, apply_shared_timeouts, names_timeout_clas
 from .vetting import VettingSettings, parse_vetting
 from .turn_limits import TurnLimitSettings, parse_turn_limits
 from .capacity import CapacitySettings, parse_capacity
+from .host_disk import HostDiskSettings, parse_host_disk
 from .limits import parse_count_limit, parse_count_or_auto
 from .owasp import batch_names, control_names, macro_facts_path
 from .exclusions import (
@@ -810,6 +811,8 @@ class JobConfig:
     timeouts: TimeoutSettings = TimeoutSettings()
     # Which severities are vetted, the same for every stage (config/vetting.py).
     vetting: VettingSettings = VettingSettings()
+    # The drive below the job's own disk, on machines that have one (config/host_disk.py).
+    host_disk: HostDiskSettings = HostDiskSettings()
 
     def __post_init__(self) -> None:
         if not re.fullmatch(r"job_[a-z][a-z0-9_]*", self.job_id):
@@ -1005,6 +1008,7 @@ class AppConfig:
     build_workspaces: BuildWorkspacePolicy = BuildWorkspacePolicy()
     turn_limits: TurnLimitSettings = TurnLimitSettings()
     capacity: CapacitySettings = CapacitySettings()
+    host_disk: HostDiskSettings = HostDiskSettings()
     timeouts: TimeoutSettings = TimeoutSettings()
     vetting: VettingSettings = VettingSettings()
     inference: InferenceSettings = InferenceSettings()
@@ -1567,9 +1571,10 @@ def overlay_capacity_keys(document: object) -> tuple[str, ...]:
     """Validate a local capacity overlay and return the dotted keys it sets.
 
     The overlay may set only ``CAPACITY_KEYS``: the inference review's team count and result-cache
-    placement, Dagster pool limits and the host resource budget (``review_policy.resources``), and
-    the host's component release ids (``OVERLAY_RELEASE_KEY``, ``review_policy.releases``). Every
-    other key, and every empty table, is rejected.
+    placement, Dagster pool limits and the host resource budget (``review_policy.resources``), the
+    drive below the host's disk (``host_disk``), and the host's component release ids
+    (``OVERLAY_RELEASE_KEY``, ``review_policy.releases``). Every other key, and every empty table, is
+    rejected.
     """
     from .assurance import ComponentReleases
     from .inference_review import JOB_ID
@@ -1583,7 +1588,7 @@ def overlay_capacity_keys(document: object) -> tuple[str, ...]:
                              ", ".join(sorted(f"{field}.{key}" if field else str(key) for key in unknown)))
         return value
 
-    root = table(document, "", {"jobs", "orchestration", "review_policy"})
+    root = table(document, "", {"jobs", "orchestration", "review_policy", "host_disk"})
     keys: list[str] = []
     if "jobs" in root:
         jobs = table(root["jobs"], "jobs", {JOB_ID, "job_independent_review_club"})
@@ -1633,6 +1638,9 @@ def overlay_capacity_keys(document: object) -> tuple[str, ...]:
                 if type(value) is not int:
                     raise ValueError(f"configuration overlay review_policy.resources.{name} must be an integer")
                 keys.append(f"review_policy.resources.{name}")
+    if "host_disk" in root:
+        parse_host_disk(table(root["host_disk"], "host_disk", None))
+        keys.extend(f"host_disk.{name}" for name in sorted(root["host_disk"]))
     return tuple(keys)
 
 
@@ -1680,6 +1688,11 @@ def _apply_overlay(document: dict[str, Any], overlay: Mapping[str, Any]) -> None
             if not isinstance(values, dict):
                 raise ValueError(f"[review_policy.{section}] must be a table")
             values.update(overlay["review_policy"][section])
+    if "host_disk" in overlay:
+        host_disk = document.setdefault("host_disk", {})
+        if not isinstance(host_disk, dict):
+            raise ValueError("[host_disk] must be a table")
+        host_disk.update(overlay["host_disk"])
 
 
 def _resolve_release_defaults(document: dict[str, Any], pins: HostPins,
@@ -2428,6 +2441,7 @@ def load_config(path: str | Path = "appsec-review.toml", *, overlay: str | Path 
                              "document": exclusions_document}
     timeouts = parse_timeouts(document.get("timeouts"))
     vetting = parse_vetting(document.get("vetting"))
+    host_disk = parse_host_disk(document.get("host_disk"))
     apply_shared_timeouts(document, timeouts)
     _validate_runtime_job_guards(document)
     if _snapshot is None:
@@ -2567,6 +2581,8 @@ def load_config(path: str | Path = "appsec-review.toml", *, overlay: str | Path 
     capacity = parse_capacity(document.get("capacity"))
     if "capacity" in document:
         resolved_document["capacity"] = capacity.view()
+    if "host_disk" in document:
+        resolved_document["host_disk"] = host_disk.view()
     if "timeouts" in document:
         resolved_document["timeouts"] = timeouts.view()
     if "vetting" in document:
@@ -3104,6 +3120,7 @@ def load_config(path: str | Path = "appsec-review.toml", *, overlay: str | Path 
             development=development,
             timeouts=timeouts,
             vetting=vetting,
+            host_disk=host_disk,
         )
     tagging_job = jobs.get("job_security_tagging")
     if tagging_job is not None:
@@ -3295,6 +3312,7 @@ def load_config(path: str | Path = "appsec-review.toml", *, overlay: str | Path 
         signing=signing,
         turn_limits=turn_limits,
         capacity=capacity,
+        host_disk=host_disk,
         timeouts=timeouts,
         vetting=vetting,
         inference=inference,

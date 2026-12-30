@@ -12,6 +12,7 @@ from appsec_review.config import (
 )
 from appsec_review.config.host_pins import HOST_PINS_LAYER
 from appsec_review.config.loader import OVERLAY_ENVIRONMENT
+from appsec_review.config.operational import operational_changes
 from appsec_review.jobs.cataloging import source_fingerprint
 from appsec_review.jobs.job_review_intake import build_job as build_intake
 from appsec_review.review.models import Role
@@ -275,6 +276,9 @@ def test_capacity_overlay_can_be_named_by_environment(tmp_path: Path, monkeypatc
     ("[review_policy]\nmode = \"strict\"\n", "rejected: review_policy.mode"),
     ("[review_policy.resources]\ngpu = 1\n", "rejected: review_policy.resources.gpu"),
     ("[review_policy.resources]\nio_slots = \"4\"\n", "review_policy.resources.io_slots must be an integer"),
+    ("[host_disk]\nkeep_free = 1\n", "unknown .host_disk. field"),
+    ("[host_disk]\nfolder = \"host-disk\"\n", "host_disk.folder must be an absolute path"),
+    ("[host_disk]\nkeep_free_mb = -1\n", "host_disk.keep_free_mb must be an integer"),
     ("", "must be a non-empty table"),
 ])
 def test_capacity_overlay_rejects_every_other_key(tmp_path: Path, overlay: str, message: str) -> None:
@@ -307,6 +311,22 @@ def test_capacity_overlay_sets_the_resource_budget(tmp_path: Path) -> None:
     resolved = json.loads(config.resolved_json)
     assert resolved["review_policy"]["resources"]["io_slots"] == 8
     assert resolved["configuration_overlay"]["keys"] == ["review_policy.resources.io_slots"]
+
+
+def test_capacity_overlay_names_the_drive_below_the_hosts_disk(tmp_path: Path) -> None:
+    base = _variant(tmp_path / "base")
+    config = _variant(tmp_path / "overlaid",
+                      overlay="[host_disk]\nfolder = \"/opt/appsec-host-disk\"\nkeep_free_mb = 48640\n")
+    for job_id in ("job_poc_generation", "job_remediation_validation"):
+        assert base.job(job_id).host_disk.view() == {"folder": "", "keep_free_mb": 0}
+        assert config.job(job_id).host_disk.view() == {"folder": "/opt/appsec-host-disk", "keep_free_mb": 48640}
+    before, after = json.loads(base.resolved_json), json.loads(config.resolved_json)
+    assert "host_disk" not in before
+    # A run that started before the machine had the setting goes on with it, and the other way round.
+    for one, other in ((before, after), (after, before)):
+        assert {tuple(row["path"]): row["category"] for row in operational_changes(one, other)} == {
+            ("configuration_overlay",): "provenance", ("host_disk", "folder"): "execution",
+            ("host_disk", "keep_free_mb"): "execution"}
 
 
 @pytest.mark.parametrize("profile", ["prod", "copilot-prod", "copilot-carbon-prod",

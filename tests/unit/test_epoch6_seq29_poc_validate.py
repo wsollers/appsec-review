@@ -11,6 +11,7 @@ import pytest
 from appsec_review.jobs.bound_artifacts import read_bound_json
 from appsec_review.jobs.job_poc_generation import buildcheck, buildctx, job
 from appsec_review.jobs.job_poc_generation.candidates import parse_candidates
+from appsec_review.jobs.job_poc_generation.copies import WorkspaceCopies
 from appsec_review.jobs.job_poc_generation.source import (
     WriterAnswer,
     assemble,
@@ -189,6 +190,7 @@ def test_validate_candidate_accepts_workspace_relative_declaration_include_and_p
         services,
         builds,
         {},
+        WorkspaceCopies.of(unit_ctx),
         candidate,
         plan_entry,
         {"result": proposal},
@@ -216,6 +218,7 @@ def test_validate_candidate_accepts_workspace_relative_declaration_include_and_p
         services,
         builds,
         {},
+        WorkspaceCopies.of(unit_ctx),
         candidate,
         plan_entry,
         {"result": denied_proposal},
@@ -235,7 +238,7 @@ def _compile(tmp_path: Path, builds: buildctx.AcceptedBuilds):
     validated = {"source": job._write_json(unit, "source.json", {"text": "void poc() {}\n"}),
                  "answer": relay.answer()["result"]}
     outcome = job._compile_candidate(
-        unit, replace(SETTINGS, execute_in_sandbox=True), services, builds, {}, "claim-1",
+        unit, replace(SETTINGS, execute_in_sandbox=True), services, builds, {}, WorkspaceCopies.of(unit), "claim-1",
         {"sink": {"path": "src/packet.cpp", "name": relay.SINK, "line": 8}}, validated)
     return outcome, read_bound_json(ctx.run_root, outcome["record"]), unit
 
@@ -247,7 +250,8 @@ def test_a_compile_result_is_kept_when_the_sandbox_copy_does_not_fit(
 
     def compiled_and_disk_full(*_args, **_kwargs):
         monkeypatch.setattr(buildctx.shutil, "disk_usage", lambda _path: SimpleNamespace(free=1))
-        return SimpleNamespace(status=COMPILE_VERIFIED, reason="compiled", record={"status": COMPILE_VERIFIED})
+        # Interrupted, so the sandbox cannot use the copy of this compile again and needs room for its own.
+        return buildcheck.BuildOutcome(COMPILE_VERIFIED, "compiled", {"status": COMPILE_VERIFIED}, interrupted=True)
 
     monkeypatch.setattr(buildcheck, "check_build", compiled_and_disk_full)
     outcome, record, unit = _compile(tmp_path, _accepted_builds(build))
@@ -315,7 +319,8 @@ def test_an_interpreted_poc_sees_only_accepted_files(tmp_path: Path, damage, sta
 
     def sandboxed():
         outcome = job._compile_non_native_sandbox_candidate(
-            unit, replace(SETTINGS, execute_in_sandbox=True), services, builds, "claim-1",
+            unit, replace(SETTINGS, execute_in_sandbox=True), services, builds, WorkspaceCopies.of(unit),
+            "claim-1",
             {"sink": {"path": "pkg/app.py"}}, validated)
         return read_bound_json(ctx.run_root, outcome["sandbox"])
 

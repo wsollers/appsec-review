@@ -252,8 +252,8 @@ own. Before a copy starts, it reserves its bytes in `runs/metadata/workspace-cop
 jobs and runs on the same disk count against its free space there. A copy that fits only without the copies already
 under way waits until they are removed (`WORKSPACE_COPY_WAITS_FOR_DISK` once, with the byte counts). It is refused
 only when it would not fit with no other copy present. The reservation is a held lock file, so a process that dies
-gives its room back. The check sees the free space of the file system that holds `runs/`, not that of a host disk
-below it, such as the Windows drive that stores a WSL disk image (T-5299).
+gives its room back. The check sees the free space of the file system that holds `runs/`. A drive below it, such as
+the Windows drive that stores a WSL disk image, counts only [when it is configured](#the-drive-below-a-wsl-disk).
 
 A copy reads each accepted file once, compares its SHA-256 with the accepted manifest and writes the same bytes. The
 sizes of an accepted workspace are measured once per build and job step. They only plan the copy; a file that changed
@@ -262,6 +262,7 @@ more, because threads that take many small files one by one block each other. Ho
 workspaces in one process follows the free processors and memory: at most half of the free processors, and always at
 least one. Further copies wait in order for a free place, after they have reserved their room on the disk. There is no
 setting for this.
+
 `build.object_limit` admits one deterministic path-sorted prefix across object/static-library and
 shared-library outputs, before chunking symbol-reader commands. Omitted outputs are counted explicitly.
 
@@ -273,8 +274,8 @@ count when needed. Even a `compile_verified` candidate makes publication `COMPLE
 qualifications. Compilation assurance never changes the finding state, establishes a verified
 vulnerability, or implies runtime execution.
 
-In a hash-verified scratch copy of the accepted build workspace (`steps/compile/.../scratch`, removed after each
-candidate), through the same `BuildContainerExecutor` the sanitizer job uses, with `--network none`:
+In a hash-verified scratch copy of the accepted build workspace (`steps/compile/.../scratch`,
+[used again](#copies-are-used-again) by later candidates and removed at the end of the step), through the same `BuildContainerExecutor` the sanitizer job uses, with `--network none`:
 
 1. `-fsyntax-only` with the project's own flags (the exact captured compiler argv of the sink's translation unit from the
    protected compile database, `-MD -MT -MF -o -c` and `-Werror` removed, the PoC file substituted);
@@ -292,6 +293,68 @@ carry macros or include paths, the candidate also gets a gap saying that its cod
 
 The two objects are hashed and discarded. No derived command names a produced file, writes anything but an object file or
 links; the tests assert this on every recorded argv.
+
+#### Copies are used again
+
+The next finding of the same accepted build gets the copy of an earlier one, so a step writes about one set of copies
+per worker instead of one per finding. There are never more sets than findings at work. A copy is bound to the
+accepted workspace, its manifest and file sizes, and the user of the build container.
+
+The build container mounts the copy **writable** at `/workspace`: a compiler, or anything the build started, could
+have changed any file there. A copy is therefore used again only if the finding ended normally, without a time limit
+or a failed container, and all of this holds after its last container is gone:
+
+1. Every accepted file has its accepted SHA-256. Remediation validation compares both trees in any case. PoC
+   generation has no such check of its own and makes it here.
+2. The files the finding changed are written again from the accepted source and read back with the accepted hash. The
+   folder with the generated PoC is removed.
+3. The tree is exactly the one that was made: the same names, and for each the same type, inode, link count, owner,
+   mode, extended attributes, size and modification time. That covers extra files, links, empty folders and build
+   output.
+
+Otherwise the copy is deleted and `WORKSPACE_COPY_DISCARDED` names the reason. The finding keeps its result, and the
+next one gets a fresh copy. Before a copy is used again, its state is compared once more, and so are inode, size,
+modification and change time of every file of the accepted source. If the source changed, all of it is read and
+checked again, and a changed file ends the job as before.
+
+All copies are deleted at the end of the step, also after an error (`WORKSPACE_COPIES_REMOVED` counts the written,
+reused and discarded sets). Each reservation names the folders of its copies. If a job is killed, the next step that
+copies a workspace deletes the folders of holders that no longer run (`WORKSPACE_COPY_LEFTOVERS_REMOVED`). It leaves
+folders alone that a living process uses, and copies made before this record existed.
+
+#### The drive below a WSL disk
+
+WSL keeps its Linux disk as one image file on a Windows drive. The image grows when Linux writes blocks it did not
+have before, and does not shrink when files are deleted. The drive can fill up while Linux still reports free space,
+and a container cannot see that: `statvfs` on its own folders describes the Linux disk. An empty folder of the drive,
+mounted read-only, is enough, because Windows answers `statvfs` on such a mount with the free space of the drive
+(measured with Docker in WSL 2: the same number of free bytes as Windows reports, in under 1 ms).
+
+1. Create an empty folder on the drive and set `APPSEC_REVIEW_HOST_DISK=/mnt/d/<folder>` in `deploy/dagster/.env`.
+   `lifecycle.py` then adds `compose.host-disk.yaml`, which mounts it at `/opt/appsec-host-disk`.
+2. Name it in the host's [configuration overlay](inference-security-review.md#capacity-and-local-runs):
+
+   ```toml
+   [host_disk]
+   folder = "/opt/appsec-host-disk"
+   keep_free_mb = 20480
+   ```
+
+A new set of copies then also waits until it fits, together with the full size of every other set, into the free
+space of the drive less `keep_free_mb`. Sets that are already written count too: Linux flushes written data to its
+disk later, and the image grows only then, so the free space of the drive does not show whether a set is already in
+it. A set that has made the image grow is therefore counted twice until it is deleted.
+
+`keep_free_mb` thus decides how many findings run side by side. With `R` = free space of the drive − `keep_free_mb`
+and `S` = size of one finding's set, `R / S` sets fit at once while the image does not grow, and `(R / S + 1) / 2` if
+it grows by every set written (both rounded down). It is always at least one, and never more than the step's workers.
+`R` is the value at that moment and falls with everything that makes the image grow.
+
+This only makes findings wait: none is dropped or fails because of the drive. A finding always goes on when no other
+holds copies, even if the drive then keeps less than `keep_free_mb`. A kept set is used again without waiting, unless
+the finding needs sandbox copies besides it. If the folder is missing or the drive does not answer within 3 seconds,
+its room is unknown, findings are copied for one at a time, and `HOST_DISK_ROOM_UNKNOWN` names the folder and the
+reason. Without `[host_disk]` nothing changes.
 
 ## Statuses
 
@@ -360,7 +423,8 @@ to the preflight. Change `models.default` (or add a profile and point `roles.poc
 
 `POC_GENERATION_INPUTS_VERIFIED`, `POC_WRITER_COMPLETED`, `POC_COMPILE_CHECKED`,
 `WORKSPACE_COPY_WAITS_FOR_DISK` and `POC_GENERATION_PUBLISHED` record bounded candidate/omission/outcome counts, policy/build failures,
-duration where emitted and nonexecution. `completion.lanes.poc_generation` retains all seven
+duration where emitted and nonexecution. `WORKSPACE_COPY_DISCARDED`, `WORKSPACE_COPIES_REMOVED`,
+`WORKSPACE_COPY_LEFTOVERS_REMOVED` and `HOST_DISK_ROOM_UNKNOWN` describe the workspace copies. `completion.lanes.poc_generation` retains all seven
 real statuses; source/functions/prompts/diagnostics do not become event payloads. Stage/retry
 work is not the number of unique accepted candidates, and missing model usage is not zero.
 See [metrics operations](metrics.md).

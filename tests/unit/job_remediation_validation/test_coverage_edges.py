@@ -4,6 +4,7 @@ import copy
 from dataclasses import replace
 import errno
 import hashlib
+import json
 from pathlib import Path
 import shutil
 import threading
@@ -1007,3 +1008,59 @@ def test_no_workspace_copy_waits_on_disk_for_a_reviewer(tmp_path: Path, monkeypa
     assert copies_during_review == []
     assert pairs_during_compile == [1] * 6
     assert copies() == []
+
+
+def _validated_with_copies(env: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, attempt: str, *, reuse: bool,
+                           codes: tuple[int, ...], timed_out: bool = False) -> tuple[list[object], dict[str, object]]:
+    """What the compiler saw and what was published for each finding, and the step's account of its copies."""
+    context = _val_ctx(env.root, support.validation_settings(), attempt)
+    outcome: list[object] = []
+
+    class Compiler(support.Executor):
+        def execute(self, argv, *, workspace, **kwargs):
+            outcome.append((workspace.name, sorted(
+                (path.relative_to(workspace).as_posix(), path.stat().st_mode, b"" if path.is_dir() else path.read_bytes())
+                for path in workspace.rglob("*"))))
+            done = super().execute(argv, workspace=workspace, **kwargs)
+            done.timed_out = timed_out
+            return done
+
+    with monkeypatch.context() as patched:
+        if not reuse:
+            patched.setattr(validation_job.Lease, "give_back", lambda _self, **_kwargs: None)
+        compiler = Compiler(codes=codes)
+        result = build_job(infer=support.Writer(), executor_factory=lambda _u, _p: compiler,
+                           builds_factory=lambda _r: env.builds).execute(context)
+    summary = read_bound_json(env.root, result["outputs"]["acceptance.publish_handoff"]["artifact"])
+    for item in summary["items"]:
+        published = read_bound_json(env.root, item["validation"])
+        checks = {name: (row["status"], row["reason"]) for name, row in published["checks"].items()}
+        build = read_bound_json(env.root, published["checks"]["build"]["artifact"])
+        for name in ("baseline", "patched"):
+            (build[name] or {}).pop("duration_ms", None)
+        outcome.append((item["status"], item["reason"], item["gap_ids"], checks, published["assurance"], build))
+    [account] = [row for row in map(json.loads, (context.attempt_root / "events.jsonl").read_text().splitlines())
+                 if row["event"] == "WORKSPACE_COPIES_REMOVED"]
+    left = {path.name for path in context.attempt_root.rglob("workspace-copies/**/*") if path.is_file()}
+    assert left <= {"reserve.gate"} and not list(context.attempt_root.rglob("baseline"))
+    return outcome, {name: account[name] for name in ("written", "reused", "discarded")}
+
+
+def test_findings_with_used_copies_get_the_results_of_fresh_ones(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    env = _seed_env(tmp_path, monkeypatch, candidate_count=9, extra_files={"native/include/b.h": "#define B 1\n"})
+    codes = (0, 0, 1, 0, 1, 0)      # passed, the baseline fails, the patched build fails, then passed again
+    fresh, written = _validated_with_copies(env, monkeypatch, "att-fresh", reuse=False, codes=codes)
+    used, reused = _validated_with_copies(env, monkeypatch, "att-used", reuse=True, codes=codes)
+    assert {row[0] for row in used if len(row) > 2} == {
+        Status.BUILD_CHECKED.value, Status.REJECTED.value, Status.INCONCLUSIVE.value}
+    assert used == fresh
+    assert written == {"written": 9, "reused": 0, "discarded": 0}
+    assert reused == {"written": 1, "reused": 8, "discarded": 0}
+
+
+def test_copies_of_a_compile_that_was_stopped_are_not_used_again(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    env = _seed_env(tmp_path, monkeypatch, candidate_count=2)
+    _outcome, account = _validated_with_copies(env, monkeypatch, "att-slow", reuse=True, codes=(1, 1), timed_out=True)
+    assert account == {"written": 2, "reused": 0, "discarded": 0}
