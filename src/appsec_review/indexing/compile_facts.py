@@ -192,12 +192,14 @@ def _split_like_build(text: str, windows: bool) -> list[str]:
 def extractor_command(text: str, windows: bool) -> CompileCommand | None:
     """The compiler run one extractor log describes, or None when the log does not hold a usable one.
 
+    That is also so if it has several translated command lines, or if it ends within one of the two command lines.
+
     The compiler's own command line is used when the log has it in full. Build tools often pass their arguments
     through standard input or a response file; the extractor's translated command line is used for those.
     """
     directory = _DIRECTORY.search(text)
     processed, command = _PROCESSED.search(text), _COMMAND.search(text)
-    if directory is None:
+    if directory is None or len(_PROCESSED.findall(text)) > 1 or any(match and match.end() == len(text) for match in (processed, command)):
         return None
     where = directory[1].strip()
     lines = "\n".join(match[0] for match in (directory, command, processed) if match)
@@ -223,23 +225,25 @@ def extractor_command(text: str, windows: bool) -> CompileCommand | None:
     return CompileCommand(sources, where, tuple(argv), "extractor", evidence, compiler) if sources else None
 
 
-def _log_text(path: Path) -> str:
-    """The start of one log; all of it only when the first read ends before the command line does."""
-    data = extractor_logs.read_log(path, _LOG_HEAD_BYTES)
+def _log_text(path: Path, whole: bool) -> str:
+    """The start of one log; all of it if that is asked for, or if the first read ends before the command line does."""
+    data = b"" if whole else extractor_logs.read_log(path, _LOG_HEAD_BYTES)
     marker = data.find(b"] Processed command line: ")
-    if len(data) == _LOG_HEAD_BYTES and (marker < 0 or data.find(b"\n", marker) < 0):
+    if whole or len(data) == _LOG_HEAD_BYTES and (marker < 0 or data.find(b"\n", marker) < 0):
         data = extractor_logs.read_log(path)
+        if whole and len(data) > extractor_logs._MAX_LOG_BYTES:
+            raise OSError("extractor log is too large to read all of it")
     return data.decode("utf-8", "replace").replace("\r\n", "\n")
 
 
-def _extractor_commands(database: Path, windows: bool, problems: Counter[str]) -> Iterator[CompileCommand]:
+def _extractor_commands(database: Path, windows: bool, problems: Counter[str], *, whole: bool = False) -> Iterator[CompileCommand]:
     root = database / "log" / "extractor"
     seen = 0
     unlisted: Counter[str] = Counter()
     for path in extractor_logs.log_files(root, unlisted):
         seen += 1
         try:
-            command = extractor_command(_log_text(path), windows)
+            command = extractor_command(_log_text(path, whole), windows)
         except OSError:
             command = None
         if command is None:
@@ -259,7 +263,7 @@ def extracted_sources(database: Path, windows: bool) -> list[str] | None:
     problems: Counter[str] = Counter()
     rules = ntpath if windows else posixpath
     found = {rules.normpath(rules.join(command.directory, source))
-             for command in _extractor_commands(database, windows, problems) for source in command.sources}
+             for command in _extractor_commands(database, windows, problems, whole=True) for source in command.sources}
     return sorted(found) if found and not problems else None
 
 
