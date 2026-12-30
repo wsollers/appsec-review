@@ -234,4 +234,5 @@ def build_job(*, environ: Mapping[str, str] | None = None, fetcher_factory=None)
         produces=PRODUCES, consumes=CONSUMES, schedule_after=("job_image_pin_verification",),
         dispatch=DispatchClass.REVIEW_GRAPH, target_access=TargetAccess.NONE,
         always_execute=True, propagate_handoff=False, strict_gaps=True,
+        stop_on_fault=True,
     )

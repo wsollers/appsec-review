@@ -567,14 +567,16 @@ failed in the parent run, when it finished with placeholder output only, when yo
 fewest jobs that reach all of them, and prints the kept jobs, the restart jobs, every job that runs
 again with the reason, and the finished jobs among them.
 
-- **Placeholder output.** A job whose worker was killed twice (for example, out of memory) can
-  end as `COMPLETED_WITH_GAPS` with only generated placeholders. Such a job runs again unless you pass `--keep-degraded`. A job with
+- **Placeholder output.** An optional job whose worker was killed twice (for example, out of memory) can
+  end as `COMPLETED_WITH_GAPS` with only generated placeholders. In a run from an older version, any job can. (Now a
+  job that the review needs [stops the review](recovery-repair.md#a-step-that-fails-twice) instead.) A job that
+  holds only placeholders runs again unless you pass `--keep-degraded`. A job with
   some real output is kept and listed as degraded; add `--rerun-job` to run it again.
-- **Gaps from an unexpected internal error.** A job in which our own code failed twice still finishes, with a
-  gap, and is kept: a fix alone does not repeat it. The plan lists each such kept job with the gap and the
+- **Gaps from an unexpected internal error.** An optional job in which our own code failed twice still finishes,
+  with a gap, and is kept: a fix alone does not repeat it. The plan lists each such kept job with the gap and the
   `--rerun-job` option that repeats it. The fault type in `data/logs/pipeline.jsonl` decides (`unit_exception`, or a
-  review lane that failed), so memory faults, killed workers and ordinary tool gaps are not listed. A degraded job
-  whose cause the log does not hold is named separately. Errors that a job catches itself (for example
+  review lane that failed in an older version), so memory faults, killed workers and ordinary tool gaps are not
+  listed. A degraded job whose cause the log does not hold is named separately. Errors that a job catches itself (for example
   `SOURCE_LANE_FAILED` or `OWASP_BATCH_FAILED`) are not listed, because their records do not tell an internal error
   from an external one. At most the last 1 GiB of the log is read; the plan says when that was not all of it.
 - **Jobs that are new since the run started.** A new job runs when a job that runs again reads its

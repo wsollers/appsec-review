@@ -136,4 +136,5 @@ def build_job(*, check_models: ModelCheck | None = None) -> Job:
         units=units, produces=PRODUCES, consumes=CONSUMES, schedule_after=(),
         dispatch=DispatchClass.REVIEW_GRAPH, target_access=TargetAccess.NONE,
         always_execute=True, propagate_handoff=False, strict_gaps=True,
+        stop_on_fault=True,
     )

@@ -469,6 +469,10 @@ in `O(1)` memory:
   observations fail the attempt (`IntegrityError` or `ValueError`) rather than publishing degraded
   club outputs.
 
+A step that faults is retried once. A second fault of the same step fails the job and stops the review
+(`Job.stop_on_fault`): nothing is sealed as `current`, and no later job starts. Fix the cause and restart the
+same run ([recovery runbook](../../operations/recovery-repair.md#a-step-that-fails-twice)).
+
 ### Acceptance Checks (Charter A–D)
 
 1. **A. Inputs:** Verify consumed `current` attempt bindings come exclusively from declared

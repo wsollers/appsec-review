@@ -1374,12 +1374,15 @@ snapshot, not the review handoff independently. See [remediation](remediation.md
 
 ## Outcomes
 
-- Ordinary failures, such as provider errors, timeouts, invalid output, a failed team or an entire
-  failed lane, become typed gaps. The handoff is then published with status `DEGRADED`.
+- Ordinary failures, such as provider errors, timeouts, invalid output or a failed team, become typed
+  gaps. The handoff is then published with status `DEGRADED`.
   `review_incomplete = true` is set when the gap ratio of the whole review, or of any
   one lane, exceeds `lanes.incomplete_gap_ratio`.
   This continuation applies only while the runtime permits it: an active first-error controller
   can raise `ReviewStopped` instead. Cancellation/admission refusal is not successful coverage.
+- A fault of a whole step, for example of an entire lane, is retried once. A second fault fails the job
+  and stops the review; no handoff is published. Fix the cause and restart the same run
+  ([recovery runbook](recovery-repair.md#a-step-that-fails-twice)).
 - Integrity failures block publication and leave the accepted pointer unchanged. These include a
   tampered manifest or shard, a broken ledger chain, a non-deterministic merge, or the application
   granting a forbidden capability.

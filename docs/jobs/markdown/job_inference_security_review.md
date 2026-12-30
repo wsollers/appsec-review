@@ -834,9 +834,13 @@ retains detailed cell/claim/predicate coverage.
 The taxonomy also contains PoC-policy/execution and blocking integrity/publication classes; their
 existence does not mean this job ran PoCs. Integrity errors block publication rather than being
 accepted coverage. With the opt-in [first-error execution controller](../../../src/appsec_review/runtime/execution_safety.py)
-active, failure reporting raises `ReviewStopped` rather than continuing through the ordinary
-lane-failure gap branch. Cancellation/admission refusal is not successful coverage.
+active, failure reporting raises `ReviewStopped` at the first failure instead. Cancellation/admission
+refusal is not successful coverage.
 Every unexpected canonical or ledger cause stops the walk.
+
+A step that faults is retried once. A second fault of the same step fails the job and stops the review
+(`Job.stop_on_fault`): nothing is sealed as `current`, and no later job starts. Fix the cause and restart the
+same run ([recovery runbook](../../operations/recovery-repair.md#a-step-that-fails-twice)).
 
 [T-150](../../TODO.md) is implemented as protected operational traceability, not new evidence or a
 worker/MCP grant. Policy-disabled audit publication is explicitly unavailable but adds no audit

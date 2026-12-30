@@ -850,4 +850,5 @@ def build_job(*, infer: Infer | None = None, fail_task: str | None = None) -> Jo
         schedule_after=(),
         dispatch=DispatchClass.REVIEW_GRAPH,
         target_access=TargetAccess.CHECKOUT,
+        stop_on_fault=True,
     )
