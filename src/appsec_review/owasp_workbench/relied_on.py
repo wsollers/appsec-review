@@ -15,8 +15,10 @@ import re
 from typing import Any, NamedTuple
 
 from . import call_context as calls, side_context
+from .known_callers import place_of
 
 _MAX_NAMED = 3
+NO_CODE = "whose code was not in the request"  # and nothing else is against the answer
 _CALLED = re.compile(r"(?P<path>[^\n]+?):(?P<line>\d+)(?: (?P<name>[^\n:]+))?:(?: |$)")
 _UNPLACED = re.compile(r"(?P<name>[^\n]+?): (?:calls the next one|hands the input back)")
 _LINES = r"\d+(?:\s*(?:-|\u2013|to)\s*\d+)?"
@@ -87,13 +89,14 @@ def only_possible(known: Callers, rationale: str) -> list[str]:
     return list(said)
 
 
-def all_callers(callers: Callers, rationale: str, cited: Iterable[tuple[str, Sequence[int]]] = ()) \
-        -> tuple[list[str], list[str]]:
+def all_callers(callers: Callers, rationale: str, cited: Iterable[tuple[str, Sequence[int]]] = (),
+                given: Iterable[str] = ()) -> tuple[list[str], list[str]]:
     """The gap and the limitations of an answer without a fault whose rationale rests on callers.
 
     What some callers check says nothing about the others, so the rationale has to name every one, and they have to be all
     that there are. If it names a caller of a caller, that holds on both levels. A rationale that speaks of callers also
-    names those that it cites: ``cited`` holds their paths and lines.
+    names those that it cites: ``cited`` holds their paths and lines. The code of every one has to be in the request that
+    the answer is for: ``given`` holds the calls for which it is, see ``known_callers.given_callers``.
     """
     if not callers.asked:
         return [], []
@@ -115,12 +118,14 @@ def all_callers(callers: Callers, rationale: str, cited: Iterable[tuple[str, Seq
         if known.get("above"):
             said = [caller for caller in said if not any(_is(caller, near) for near in levels[0][1])]
         levels.append((known, direct, said, [caller for caller in direct if not seen.get(caller)]))
+    given = frozenset(given)
     if not any(said for _, _, said, _ in levels):
         for known, direct, _, _ in levels[:1] if word else ():
             if known["because"] or len(direct) > 1:
                 return [f"the rationale speaks of callers (\"{' '.join(word[0].split())}\") without saying which, and "
                         f"{known['name']} has {len(direct)} known: " + ("; ".join(known["because"]) or _some(
                             [_placed(caller) for caller in direct]))], []
+            return _without_code(known, direct, given), _limits(known)
         return [], []
     gaps, limits = [], []
     for known, direct, said, unsaid in levels:
@@ -136,9 +141,22 @@ def all_callers(callers: Callers, rationale: str, cited: Iterable[tuple[str, Seq
         elif known["because"]:
             gaps.append(f"the rationale rests on callers of {known['name']}, and there can be others: "
                         + "; ".join(known["because"]))
+        elif without := _without_code(known, direct, given):
+            gaps += without
         else:
-            limits += [f"callers of {known['name']}: {limit}" for limit in known["limits"]]
+            limits += _limits(known)
     return gaps, list(dict.fromkeys(limits))
+
+
+def _without_code(known: Mapping[str, Any], direct: Sequence[Caller], given: frozenset[str]) -> list[str]:
+    """The gap that names the callers whose code the answer didn't have. Of one that calls twice it needs both calls."""
+    unread = {_known(caller) for caller in known["callers"] if "toward" not in caller and place_of(caller) not in given}
+    unread = [_placed(caller) for caller in direct if caller in unread]
+    return [f"the rationale rests on callers of {known['name']} {NO_CODE}: {_some(unread)}"] if unread else []
+
+
+def _limits(known: Mapping[str, Any]) -> list[str]:
+    return [f"callers of {known['name']}: {limit}" for limit in known["limits"]]
 
 
 def _named(callers: Callers, caller: Caller, rationale: str, places: Iterable[Place]) -> bool:

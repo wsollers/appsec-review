@@ -77,7 +77,7 @@ from .evidence import EvidenceResolver, prerequisite_binding, redact
 from .first_pass import mark_set_aside, run_first_pass
 from .gap_counts import asked_places, with_condensed_gaps
 from .guidance import compose, pin_bundle
-from .known_callers import KNOWN_CALLERS
+from .known_callers import KNOWN_CALLERS, given_callers
 from .looked_up import definitions_of, lookups_of, with_gaps, with_looked_up
 from .missing_source import MAX_FOLLOW_UPS, Missing, missing_definitions, missing_source, with_not_found
 from .obligations import CALLER_RULES, VERSION, procedure_for, subjects
@@ -762,13 +762,19 @@ def _shared_models(first: Mapping[str, Sequence[str]] | None,
 
 
 def _answered_by(proposal: Mapping[str, Any], attempts: Sequence[Mapping[str, Any]],
-                 kept: Mapping[str, Mapping[str, int]] | None = None) -> dict[str, dict[str, Any]]:
-    """``kept`` names the turn that answered a question which a later turn did not decide."""
+                 kept: Mapping[str, Mapping[str, int]] | None = None,
+                 callers_given: Mapping[str, Mapping[str, Sequence[str]]] | None = None) -> dict[str, dict[str, Any]]:
+    """``kept`` names the turn that answered a question which a later turn did not decide.
+
+    ``callers_given`` holds the known callers whose code each answer had, and goes with the models that gave it.
+    """
     models = _answer_models(attempts)
 
     def answered(row_id: str, identity: str) -> dict[str, list[str]]:
         turn = (kept or {}).get(row_id, {}).get(identity)
-        return models if turn is None else _answer_models([item for item in attempts if item.get("turn") == turn])
+        found = models if turn is None else _answer_models([item for item in attempts if item.get("turn") == turn])
+        given = (callers_given or {}).get(row_id, {}).get(identity)
+        return found if given is None else {**found, "callers_given": list(given)}
 
     return {str(row["row_id"]): {item["obligation_id"]: answered(row["row_id"], item["obligation_id"])
                                  for item in row["obligations"]} for row in proposal["results"]}
@@ -1666,7 +1672,8 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
                 "status": "reused", "proposal": proposal, "attempts": [],
                 "receipt": _candidate.relative_to(run_root).as_posix(),
                 "retrieval_requests": 0, "reuse_basis": cached["attempts"],
-                "answered_by": _answered_by(proposal, cached["attempts"], cached.get("answered_in_turn")),
+                "answered_by": _answered_by(proposal, cached["attempts"], cached.get("answered_in_turn"),
+                                            cached.get("callers_given") or _callers_given_before(cached, part, resolver, settings)),
                 "looked_up": cached.get("looked_up", [])}, cached["attempts"])
     staged = StagedReview(obligation_scope(part.view)) if settings.review_flow is ReviewFlow.STAGED else None
     transcript: list[Mapping[str, Any]] = []
@@ -1689,6 +1696,7 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
     # An answer that named readable source as missing: kept while that source is read.
     answered: Mapping[str, Any] | None = None
     answered_in: dict[str, dict[str, int]] = {}  # The turn of each answer in it, by row and question.
+    callers_given: dict[str, dict[str, list[str]]] = {}  # The known callers whose code each answer had.
     follow_ups = 0
     opened: dict[str, Any] = {}
     before_reading: list[Mapping[str, Any]] = []  # The staged flow's transcript with the assessment it held back.
@@ -1808,12 +1816,13 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
         return opened[identity]
 
     def _named_as_missing(final: Mapping[str, Any]) -> Missing:
+        final = _with_callers_to_read(final, packages, callers_given)
         return Missing(missing_source(
             final, packages, current_view["evidence"].values(), transcript, allowed,
             open_source=_open, max_lines=settings.max_source_lines,
             most=min(max_requests, settings.max_queries - queries + refunded)),
             _clean(missing_definitions(final, packages, getattr(resolver, "definitions", None), listed=allowed,
-                                       transcript=transcript, open_source=_open)))
+                                       transcript=transcript, open_source=_open, given=callers_given)))
 
     def _one_more_turn(needed: int) -> None:
         """Room to answer again after the reading, also when the settings leave no turn for it."""
@@ -1834,8 +1843,9 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
 
     def _with_earlier(final: Mapping[str, Any]) -> Mapping[str, Any]:
         """The final with the earlier answer to each question that the reading in between did not open again."""
-        nonlocal answered_in
+        nonlocal answered_in, callers_given
         now = {row["row_id"]: {item["obligation_id"]: turn for item in row["obligations"]} for row in final["results"]}
+        given = given_callers(packages, transcript, current_view)
         if answered is not None:
             by_row = {package["row_id"]: package for package in packages}
 
@@ -1851,7 +1861,9 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
                 max_items=settings.max_list_items, max_chars=settings.max_text_chars)
             for row_id, identity in kept:
                 now[row_id][identity] = answered_in[row_id][identity]
-        answered_in = now
+                if identity in given.get(row_id, {}):
+                    given[row_id][identity] = callers_given[row_id][identity]
+        answered_in, callers_given = now, given
         return final
 
     def _accept(final: Mapping[str, Any]) -> dict[str, Any]:
@@ -1878,12 +1890,14 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
             "proposal": safe, "attempts": [*(dict(a) for a in prior_attempts), *attempts],
             "retrieval_requests": queries, "looked_up": looked_up,
             **({"answered_in_turn": kept} if kept else {}),
+            **({"callers_given": callers_given} if callers_given else {}),
         }), key=key)
         return _ask_refused_again({
             "status": "succeeded", "proposal": safe, "attempts": attempts,
             "receipt": published.relative_to(run_root).as_posix(), "retrieval_requests": queries,
             "unread_sources": len(unread), "looked_up": looked_up,
-            "answered_by": _answered_by(safe, [*prior_attempts, *attempts], kept)}, [*prior_attempts, *attempts])
+            "answered_by": _answered_by(safe, [*prior_attempts, *attempts], kept, callers_given)},
+            [*prior_attempts, *attempts])
 
     while turn + 1 < rounds:
         turn += 1
@@ -2343,6 +2357,11 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
         if staged:
             staged.advance(_clean(proposal), max_chars=settings.max_text_chars)
             product = staged.products[-1]
+            if product["action"] == Stage.ASSESS:
+                before, callers_given = callers_given, given_callers(packages, transcript, current_view)
+                for row_id, items in callers_given.items() if staged.held is not None else ():
+                    items.update((identity, before[row_id][identity]) for identity in items
+                                 if staged.assessments[row_id][identity] is staged.held[row_id][identity])
             if product["action"] == Stage.ASSESS and staged.held is None:
                 named = _named_as_missing(staged.assessed())
             if named:
@@ -2541,9 +2560,80 @@ def _readable_callers(package: Mapping[str, Any], primaries: Iterable[str]) -> l
 
 
 @retrieval_caller(job_id="job_owasp_control_assessment", caller_kind="owasp_assessment")
+def _callers_asked_about(package: Mapping[str, Any], context: Mapping[str, Any], obligation: Mapping[str, Any], *,
+                         bound: Iterable[str] = ()) -> relied_on.Callers:
+    return relied_on.callers(
+        context, {record.get("evidence_id"): record for record in package["evidence_references"]},
+        obligation["evidence_ids"], bound=bound,
+        reached=[entry for identity in obligation["evidence_ids"] for entry in package.get(REACHED, {}).get(identity, ())],
+        known=[known for identity in obligation["evidence_ids"] for known in package.get(KNOWN_CALLERS, {}).get(identity, ())])
+
+
+def _with_callers_to_read(final: Mapping[str, Any], packages: Sequence[Mapping[str, Any]],
+                          given: Mapping[str, Mapping[str, Sequence[str]]]) -> Mapping[str, Any]:
+    """The final for the search of missing source: an answer that rests on callers it had no code of is open there.
+
+    Only one that nothing else is against, so that the reading can settle it.
+    """
+    asked = {(package["row_id"], item["obligation_id"]): (package, item)
+             for package in packages if package.get(KNOWN_CALLERS) for item in package["proof_obligations"]}
+
+    def opened(row_id: str, item: Mapping[str, Any]) -> Mapping[str, Any]:
+        if item["outcome"] not in {"satisfied", NOT_APPLICABLE} or (row_id, item["obligation_id"]) not in asked \
+                or item.get("assumptions") or item["evidence_requests"]:
+            return item
+        package, obligation = asked[row_id, item["obligation_id"]]
+        gaps, _ = relied_on.all_callers(
+            _callers_asked_about(package, package.get("call_context") or {}, obligation), item["rationale"], [
+                (locator["path"], locator["lines"]) for reference in item.get("supporting", ())
+                if (locator := reference["locator"]).get("path") and locator.get("lines")],
+            given.get(row_id, {}).get(item["obligation_id"], ()))
+        if not gaps or any(relied_on.NO_CODE not in gap for gap in gaps):
+            return item
+        # Nothing but callers is looked for: the names in the rationale are of what the answer had.
+        return {**item, "outcome": "cannot_verify", "rationale": "", "limitations": [],
+                "evidence_requests": ["The code of its callers is not given."]}
+
+    if not asked:
+        return final
+    return {**final, "results": [{**row, "obligations": [opened(row["row_id"], item) for item in row["obligations"]]}
+                                 for row in final["results"]]}
+
+
+def _callers_given_before(cached: Mapping[str, Any], part: Part, resolver: EvidenceResolver,
+                          settings: OwaspSettings) -> dict[str, dict[str, list[str]]]:
+    """The known callers whose code an answer had that was saved before this was recorded.
+
+    That is what the request held and what was looked up. An answer that is from before the last reading counts as not
+    having had what was looked up, and so do those of the staged flow, where nothing says which these are.
+    """
+    before = given_callers(part.packages, (), part.view)
+    if not before or cached.get("review_flow", ReviewFlow.DIRECT.value) != ReviewFlow.DIRECT.value:
+        return before
+    wanted = {caller["path"] for package in part.packages for entries in package.get(KNOWN_CALLERS, {}).values()
+              for known in entries for caller in known["callers"] if "lines" in caller}
+    beside, read = [], []
+    for lookup in cached.get("looked_up", ()):
+        if entry := lookup.get("context"):
+            beside.append(entry)
+        elif lookup["locator"].get("path") in wanted:
+            try:
+                read.append(resolver.materialize(lookup["source_identity"], component_id=lookup["component_id"],
+                                                 locator=lookup["locator"], max_lines=settings.max_source_lines))
+            except (ValueError, OSError, UnicodeError):
+                continue
+    after = given_callers(part.packages, [{"definitions": beside, "evidence": read}], part.view)
+    kept = cached.get("answered_in_turn", {})
+    return {row_id: {identity: before[row_id][identity] if identity in kept.get(row_id, {}) else places
+                     for identity, places in items.items()} for row_id, items in after.items()}
+
+
 def accept_obligations(package: Mapping[str, Any], proposal: Mapping[str, Any] | None,
                        resolver: EvidenceResolver | None, *,
-                       refused: Mapping[str, str] | None = None) -> list[dict[str, Any]]:
+                       refused: Mapping[str, str] | None = None,
+                       answered_by: Mapping[str, Mapping[str, Any]] | None = None) -> list[dict[str, Any]]:
+    """What each proposed answer is worth. ``answered_by`` says per question what it was answered from."""
+    from_package: Mapping[str, Sequence[str]] | None = None
     proposals = {item["obligation_id"]: item for item in proposal["obligations"]} if proposal else {}
     accepted = []
     for obligation in package["proof_obligations"]:
@@ -2692,21 +2782,20 @@ def accept_obligations(package: Mapping[str, Any], proposal: Mapping[str, Any] |
             value["gaps"].append("adverse proposal lacks resolving subject-bound contradiction evidence")
         if outcome != "cannot_verify" and not has_accepted_primary:
             value["gaps"].append("decisive proposal requires primary subject evidence, not prerequisite context alone")
-        if outcome != "cannot_verify" and (context := package.get("call_context")):
-            callers = relied_on.callers(
-                context, {record.get("evidence_id"): record for record in package["evidence_references"]},
-                obligation["evidence_ids"], bound=[
-                    str(resolved.get("evidence_id")) for _, resolved, check in resolved_citations
-                    if (check.get("prerequisite_binding") or {}).get("kind") == "caller"],
-                reached=[entry for identity in obligation["evidence_ids"]
-                         for entry in package.get(REACHED, {}).get(identity, ())],
-                known=[known for identity in obligation["evidence_ids"]
-                       for known in package.get(KNOWN_CALLERS, {}).get(identity, ())])
+        if outcome != "cannot_verify" and (package.get("call_context") or package.get(KNOWN_CALLERS)):
+            callers = _callers_asked_about(package, package.get("call_context") or {}, obligation, bound=[
+                str(resolved.get("evidence_id")) for _, resolved, check in resolved_citations
+                if (check.get("prerequisite_binding") or {}).get("kind") == "caller"])
             if outcome != "not_satisfied":
+                given = ((answered_by or {}).get(obligation["obligation_id"]) or {}).get("callers_given")
+                if given is None:
+                    if from_package is None:
+                        from_package = given_callers([package]).get(package["row_id"], {})
+                    given = from_package.get(obligation["obligation_id"], ())
                 gap, limits = relied_on.all_callers(callers, str(item["rationale"]), [
                     (locator["path"], locator["lines"]) for _, resolved, check in resolved_citations
                     if (check.get("prerequisite_binding") or {}).get("kind") == "caller"
-                    and (locator := resolved["reference"]["locator"]).get("lines")])
+                    and (locator := resolved["reference"]["locator"]).get("lines")], given)
                 value["gaps"].extend(gap)
                 value["limitations"].extend(limit for limit in limits if limit not in value["limitations"])
             named = relied_on.only_possible(callers, str(item["rationale"]))
@@ -2989,7 +3078,8 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
         unreviewed = left_out.get(package["row_id"], set())
         assessed, reviewed_obligations = (
             accept_obligations(package, rows.get(package["row_id"]), resolver,
-                               refused=_refused_in(role_result, package["row_id"]))
+                               refused=_refused_in(role_result, package["row_id"]),
+                               answered_by=role_result.get("answered_by", {}).get(package["row_id"]))
             for rows, role_result in ((worker_rows, row_worker), (review_rows, row_reviewer)))
         answered_ids = {item["obligation_id"]
                         for item in (worker_rows.get(package["row_id"]) or {}).get("obligations", ())}

@@ -7172,14 +7172,16 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 
 - **State:** open
 - **Area:** review
-- **Why:** A `satisfied` or `not_applicable` that rests on callers needs all of them. Three things are still weak: files that a build
-  couldn't export are only a limitation, so "these are all callers" is never proven; the words "unauthorized callers" can mean a
-  remote client and still block a good answer; and nothing checks by code that every call site passes a literal format string.
-- **Scope:** For a function whose caller list is otherwise complete, check whether the text of the files that weren't exported, and
-  the symbols of the prebuilt libraries, name it. Settle what "callers" means when an answer is about a remote client. Add a
-  recorded fact "the format argument is a literal at every known call" for the format-string questions.
-- **Done when:** the caller list says for such a function that no file without facts names it, both wordings have a test, and a
-  format-string question gets the fact.
+- **Why:** A `satisfied` or `not_applicable` that rests on callers needs all of them. Four things are still weak: what a prebuilt
+  library can call is only a limitation; the search in files that couldn't be read fully doesn't see a macro there that calls the
+  function by way of a macro in another file; the words "unauthorized callers" can mean a remote client and still block a good
+  answer, but "unauthorized callers can't reach it" does rest on callers, so the words alone don't settle it; and nothing checks by
+  code that every call site passes a literal format string.
+- **Scope:** For a function whose caller list is otherwise complete, check whether the symbols of the prebuilt libraries name it.
+  Follow the macros that such a file uses into the other files of its build. Settle what "callers" means when an answer is about
+  a remote client. Add a recorded fact "the format argument is a literal at every known call" for the format-string questions.
+- **Done when:** the caller list says for such a function that no prebuilt library names it, a macro by way of another file blocks
+  the list, both wordings have a test, and a format-string question gets the fact.
 - **Refs:** [a pass that rests on callers](architecture/owasp-control-workbench.md#a-pass-that-rests-on-callers),
   `owasp_workbench/known_callers.py`, `owasp_workbench/relied_on.py`
 

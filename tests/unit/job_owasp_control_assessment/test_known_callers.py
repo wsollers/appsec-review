@@ -23,10 +23,11 @@ LOST = Gap("caller_files_missing", path="src/lost.cpp")
 
 @pytest.fixture
 def lacking(tmp_path):
-    """Program stores that say what they lack."""
-    def make(*gaps):
+    """Program stores that say what they lack; ``text`` is that of the file that was not read fully."""
+    def make(*gaps, text=None):
+        texts = {} if text is None else {LOST.path: [text]}
         return lambda *edges, functions=FUNCTIONS, roots=(INPUT,): ProgramCallers([build(
-            tmp_path / "store", edges, roots, functions=functions, gaps=gaps)])
+            tmp_path / "store", edges, roots, functions=functions, gaps=gaps)], texts=lambda _, path: texts.get(path, ()))
     return make
 
 
@@ -53,13 +54,20 @@ def test_one_caller_with_an_established_call_carries_a_defect(world, stores):  #
 @pytest.mark.parametrize("gap, said", [
     (Gap("callers_not_recorded", "parse"), "calls to this function may be missing"),
     (Gap("callers_not_recorded", path="src/loader.cpp"), "calls to this function may be missing"),
-    (Gap("callers_not_recorded", "forward"), None), (LOST, None)],
-    ids=["function", "its-file", "another-function", "program"])
+    (Gap("callers_not_recorded", "forward"), None), (LOST, "src/lost.cpp can't be read fully")],
+    ids=["function", "its-file", "another-function", "file-without-text"])
 def test_callers_that_can_be_missing_carry_no_pass(world, lacking, gap, said):  # noqa: F811
     result = _answer(world, lacking(gap), NAMED, *DIRECT)
     assert result["outcome"] == ("cannot_verify" if said else "satisfied")
     assert bool(said) == any(str(said) in text for text in result["gaps"])
-    assert (gap is LOST) == any("couldn't be exported" in text for text in result["limitations"])
+
+
+@pytest.mark.parametrize("text, stands", [(b"int reparse;", True), (b"#define ALL(x) x->parse()", False)])
+def test_a_file_that_was_not_read_fully_blocks_a_pass_only_if_it_can_name_the_function(world, lacking, text, stands):  # noqa: F811
+    result = _answer(world, lacking(LOST, text=text), NAMED, *DIRECT)
+    assert result["outcome"] == ("satisfied" if stands else "cannot_verify")
+    assert any("their text doesn't name this function" in item for item in result["limitations"]) is stands
+    assert any("src/lost.cpp" in gap and "can name this function" in gap for gap in result["gaps"]) is not stands
 
 
 def test_a_pass_that_speaks_of_callers_needs_a_known_one(world, stores):  # noqa: F811
@@ -75,11 +83,13 @@ def _known(*callers, name="Loader::parse", complete=True, above=False):
             **({"above": True} if above else {})}
 
 
-def _gap(rationale, *known, cited=(), asked="Loader::parse"):
+def _gap(rationale, *known, cited=(), asked="Loader::parse", given=None):
+    """What is against an answer that has the code of all callers, or only of those ``given``."""
     record = {"evidence_id": "e1", "source_subject": {"name": asked},
               "reference": {"locator": {"path": "src/loader.cpp", "lines": [40, 60]}}}
     callers = relied_on.callers({"context": []}, {"e1": record}, ["e1"], known=known)
-    return relied_on.all_callers(callers, rationale, cited)[0]
+    places = [known_callers.place_of(caller) for level in known for caller in level["callers"]] if given is None else given
+    return relied_on.all_callers(callers, rationale, cited, places)[0]
 
 
 def test_a_cited_caller_counts_as_named_when_the_rationale_speaks_of_callers():
@@ -205,3 +215,70 @@ def test_known_callers_stay_out_of_the_request_and_of_the_identity(world, stores
     ("The body of recall() is missing.", False), ("It is called twice.", False)])
 def test_only_words_about_callers_ask_for_callers(text, speaks):
     assert bool(known_callers.SPEAKS_OF_CALLERS.search(text)) is speaks
+
+
+@pytest.mark.parametrize("rationale", ["Server::forward and Tool::check bound it.", "Every caller, so Server::forward and Tool::check, does."])
+@pytest.mark.parametrize("given, unread", [
+    (["src/serve.cpp:10"], "Tool::check"), ([], "Server::forward"), (["src/serve.cpp:10", "src/serve.cpp:20"], None)],
+    ids=["one", "none", "both"])
+def test_the_name_of_a_caller_is_not_its_code(rationale, given, unread):
+    gaps = _gap(rationale, _known(("Server::forward", 10), ("Tool::check", 20)), given=given)
+    assert [relied_on.NO_CODE in gap and unread in gap for gap in gaps] == ([True] if unread else [])
+
+
+def test_a_caller_that_calls_twice_needs_both_calls():
+    twice = _known(("Server::forward", 10))
+    twice["callers"].append({**twice["callers"][0], "line": 14})
+    assert relied_on.NO_CODE in _gap("Server::forward checks it.", twice, given=["src/serve.cpp:10"])[0]
+    assert _gap("Server::forward checks it.", twice, given=["src/serve.cpp:10", "src/serve.cpp:14"]) == []
+
+
+def test_the_only_caller_needs_its_code_without_being_named_and_its_limits_stay():
+    known = {**_known(("Server::forward", 10)), "limits": ["lost"]}
+    assert relied_on.NO_CODE in _gap("Its caller checks the size.", known, given=[])[0]
+    record = {"evidence_id": "e1", "source_subject": {"name": "Loader::parse"},
+              "reference": {"locator": {"path": "src/loader.cpp", "lines": [40, 60]}}}
+    found = relied_on.callers({"context": []}, {"e1": record}, ["e1"], known=[known])
+    assert relied_on.all_callers(found, "Its caller checks the size.", (), ["src/serve.cpp:10"]) == (
+        [], ["callers of Loader::parse: lost"])
+
+
+PLACE = {"name": "Server::forward", "path": "src/serve.cpp", "line": 25, "lines": [10, 90], "match": "exact"}
+
+
+@pytest.mark.parametrize("has, given", [
+    ({"record": [10, 90]}, True), ({"record": [1, 99]}, True), ({"record": [10, 80]}, False), ({"record": [10, 90], "cut": True}, False),
+    ({"text": "void forward() {}", "call_line": 70}, True), ({"text": side_context.NO_ROOM, "call_line": 25}, False),
+    ({"text": "[14 lines not shown]\nparse();", "call_line": 25}, True), ({"text": "[14 lines not shown]\nparse();", "call_line": 70}, False),
+    ({"text": "void forward() {}", "call_line": 25, "other": True}, False), ({}, False)],
+    ids=["whole", "file", "part", "cut", "whole-beside", "no-room", "around-this-call", "around-another-call", "of-another-question", "none"])
+@pytest.mark.parametrize("later", [False, True], ids=["first-request", "read-later"])
+def test_what_counts_as_the_code_of_a_caller(has, given, later):
+    own = {"evidence_id": "e", "source_subject": {"name": "parse"}, "excerpt": "x",
+           "reference": {"locator": {"path": "src/loader.cpp", "lines": [1, 7]}}}
+    record = {"evidence_id": "c", "excerpt": "code", "reference": {"locator": {"path": "src/serve.cpp", "lines": has.get("record")}},
+              "limitations": ["excerpt character cap"] if has.get("cut") else []}
+    beside = {"path": "src/serve.cpp", "lines": [10, 90], "primary_evidence_ids": ["other" if "other" in has else "e"], **has}
+    records, entries = [record] if "record" in has else [], [beside] if "text" in has else []
+    package = {"row_id": "r", "evidence_references": [own, *([] if later else records)],
+               "proof_obligations": [{"obligation_id": "o", "evidence_ids": ["e"]}],
+               "call_context": {"context": [] if later else entries},
+               KNOWN_CALLERS: {"e": [of_calls("parse", [PLACE], because=(), limits=(), builds=())]}}
+    transcript = [{"evidence": records}, {"definitions": entries}] if later else []
+    assert known_callers.given_callers([package], transcript) == {"r": {"o": ["src/serve.cpp:25"] if given else []}}
+    # The request can hold less than the package does.
+    view = {"packages": [{"row_id": "r", "evidence_ids": ["e"]}], "evidence": {"e": own}}
+    assert bool(known_callers.given_callers([package], transcript, view)["r"]["o"]) is (given and later)
+
+
+@pytest.mark.parametrize("outcome, given, stands", [
+    ("satisfied", [], False), ("not_applicable", [], False), ("not_satisfied", [], True), ("satisfied", ["src/serve.cpp:8"], True)])
+def test_a_pass_on_a_caller_whose_code_the_answer_had_not_is_open(world, stores, monkeypatch, outcome, given, stands):  # noqa: F811
+    from . import test_program_callers as helper
+
+    real = helper.accept_obligations
+    monkeypatch.setattr(helper, "accept_obligations", lambda package, proposal, resolver: real(package, proposal, resolver, answered_by={
+        item["obligation_id"]: {"callers_given": given} for item in proposal["obligations"]}))
+    result = _answer(world, stores, NAMED, *DIRECT, outcome=outcome)
+    assert result["outcome"] == (outcome if stands else "cannot_verify")
+    assert any(relied_on.NO_CODE in gap and "Server::forward" in gap for gap in result["gaps"]) is not stands

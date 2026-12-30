@@ -662,19 +662,40 @@ the question if these are all. They are all (`complete`) only if
 - each known call is made by name, and the lines around each can be shown,
 - no program store has a gap about the function, such as a file with compile errors, a call without a known target that may
   mean it, a library that can call it, an address that is taken while calls through unknown pointers exist, or a start from
-  outside the program, and
+  outside the program,
+- no file that the analysis of a build couldn't read fully can name the function, and
 - at least one call and a store with the function exist.
 
-What a store lacks for its program as a whole, such as files that couldn't be exported, is not counted here but stays a limitation
-of the answer. So `complete` means "nothing known speaks against it", not a proof.
+**Files that couldn't be read fully** (`caller_files_missing` in a store, `reachability/unread_files.py`). Such a file can
+define a macro that nobody knows, and code that a compile error cost can use it. The macro has to write the name of the function
+that it calls, so the text of the file is searched for that name, as a whole word, in comments and strings too. The text is the
+one in the CodeQL database of that build; the source tree isn't read. For macros of the command lines, the recorded command lines
+are searched.
+
+| Result | Effect |
+|---|---|
+| the text has the name, or `##` in it can make the name | the list isn't complete, and the reason names the file |
+| there is no text; the store says that another file is missing, or that a module is imported; or the function is called without its name (constructor, destructor, operator, conversion, `begin`, `end`, `get` and the functions of a coroutine) | the same, because nobody can tell |
+| no such file of any build with the function has the name | the list can be complete, and the answer has a limitation with the number of files |
+
+This search doesn't see a macro in such a file that calls the function by way of a macro in another file. What else a store
+lacks for its program as a whole, such as the insides of prebuilt libraries, isn't counted but stays a limitation of the answer.
+So `complete` means "nothing known speaks against it", not a proof.
 
 If the rationale of `satisfied` or `not_applicable` names a known caller, or speaks of callers and cites one, it must name or
 cite every one, and `complete` must hold; the same goes for the callers of a caller. If it speaks of callers without naming one, there may be
 only one known and `complete` must hold. Otherwise the answer becomes `cannot_verify` with a gap that says how many callers are
 missing or why there can be others. "Returns it to the caller" and "the caller's buffer" don't count as such words. A plain word
-such as `check` names one of several callers only with its class, quoted or with a bracket. Whether the code of every caller
-was read isn't checked, only that each is named; the list that the models get marks callers `not given`, and its rule says that
-their code is needed. `not_satisfied` can rest on a single caller with an established call.
+such as `check` names one of several callers only with its class, quoted or with a bracket. `not_satisfied` can rest on a single
+caller with an established call.
+
+**The code of each caller must have been given.** A name isn't enough: each of these callers needs its code in what the answer
+was made from, in the first request or in source that was read later. The whole function counts, or, for a long one, the
+part around the call; if a caller calls twice, both calls. Text that was cut off or left out for lack of room doesn't count. If
+only this is missing, the answer counts as open and the next follow-up round gives the code, at most 8 callers and 16,000
+bytes. If it is still missing at the end, the answer is `cannot_verify`, and the gap names the callers. An answer that is kept from
+an earlier round is held to what that round had. A receipt records this as `callers_given`. For an older receipt it is worked out
+from the request and the recorded lookups; its answer isn't asked again, so it can become `cannot_verify` without a new round.
 
 If `job_program_reachability` fails, this job and everything after it aren't started. That is intended, because later jobs
 need the stores anyway. There is no cycle: that job needs only the target catalog, the build and the CodeQL databases.
