@@ -1,0 +1,367 @@
+"""Callers that only the program stores know: what a question gets of them, and what is never claimed."""
+from __future__ import annotations
+
+import pytest
+
+from appsec_review.owasp_workbench import call_context, relied_on, side_context
+from appsec_review.owasp_workbench.assessment import accept_obligations
+from appsec_review.owasp_workbench.call_context import exact_link
+from appsec_review.reachability import Edge, Function, Root
+from appsec_review.reachability.callers import ProgramCallers
+from tests.reachability.test_reachability_core import build
+
+from .test_call_context import ASKED, _asked, _links, _questions, world  # noqa: F401
+
+INPUT = Root("serve", "untrusted_input", source="network", detail="receive")
+SOURCES = {
+    "src/loader.cpp": ASKED,
+    "src/serve.cpp": ("void Server::serve(int socket) {\n  char data[64];\n  receive(socket, data);\n  forward(data);\n}\n"
+                      "bool Server::forward(const char *text) {\n  if (!may_load(text)) return false;\n"
+                      "  return source->parse(text);\n}\n"
+                      "void Tool::check(Base *base) {\n  base->parse(\"x\");\n}\n"
+                      "void Tool::fill() {\n  hook = &Loader::parse;\n}\n"),
+}
+FUNCTIONS = (Function("parse", "Loader::parse(const char *)", "src/loader.cpp", 1, 7),
+             Function("serve", "Server::serve(int)", "src/serve.cpp", 1, 5),
+             Function("forward", "Server::forward(const char *)", "src/serve.cpp", 6, 9),
+             Function("check", "Tool::check(Base *)", "src/serve.cpp", 10, 12),
+             Function("fill", "Tool::fill()", "src/serve.cpp", 13, 15))
+WAY = (Edge("serve", "forward", "direct_call", "src/serve.cpp", 4),
+       Edge("forward", "parse", "virtual_call_single", "src/serve.cpp", 8))
+CHECK = Edge("check", "parse", "pointer_call", "src/serve.cpp", 11)
+
+
+@pytest.fixture
+def stores(tmp_path):
+    def make(*edges, functions=FUNCTIONS, roots=(INPUT,), builds=("server",), gaps=(), others=()):
+        return ProgramCallers([build(tmp_path / f"store-{name}", edges if name == builds[0] else others, roots,
+                                     functions=functions, name=name) for name in builds], gaps)
+    return make
+
+
+def _of_kind(package, kind):
+    """What the question about the method in ``ASKED`` got of this kind."""
+    primary = next(item for item in package["evidence_references"]
+                   if item["reference"]["locator"]["path"] == "src/loader.cpp")["evidence_id"]
+    return [entry for entry in package["call_context"].get("context", ())
+            if entry["kind"] == kind and primary in entry["primary_evidence_ids"]]
+
+
+def test_a_call_through_a_base_class_is_possible_and_the_way_of_the_input_goes_along(world, stores):  # noqa: F811
+    package, _ = world(SOURCES).package(stores=stores(*WAY))
+    link, = _links(package).values()
+    assert (link["match"], link["call"], link["call_line"], "builds" in link) == ("possible", "virtual", 8, False)
+    assert "one function is known that it can run" in link["reason"]
+    route, = _of_kind(package, "input_route")
+    assert route["from"] == "network" and route["text"].split("\n") == [
+        "src/serve.cpp:4 serve: forward(data);", "src/serve.cpp:8 forward: return source->parse(text); [virtual, possible]"]
+    above, = (entry for entry in _of_kind(package, "call") if entry["relation"] == "caller")
+    assert (above["name"], above["toward"], above["match"]) == ("Server::serve", ["forward"], "possible")
+    assert "a later call on the way to the asked function is only possible" in above["reason"]
+    passed, = (entry for entry in _of_kind(package, "call_sites") if entry.get("toward"))
+    assert passed["text"] == "src/serve.cpp:4 serve: forward(data); [possible]"
+    context = package["call_context"]
+    assert "A check in a caller marked `possible`, or above a `possible` step, settles nothing" in context["rule"]
+    assert "other functions than the known one can run" in context["rule"] and "holds for this way only" in context["context_rule"]
+    question = next(value for name, value in _questions(package).items() if name.endswith("parse"))
+    records = {item["evidence_id"]: item for item in package["evidence_references"]}
+    assert exact_link(context, records[question["evidence_ids"][0]], records[link["evidence_id"]]) is None
+
+
+def test_an_established_way_stays_established_all_along(world, stores):  # noqa: F811
+    direct = WAY[1]._replace(kind="direct_call")
+    package, _ = world(SOURCES).package(stores=stores(WAY[0], direct))
+    above, = (entry for entry in _of_kind(package, "call") if entry["relation"] == "caller")
+    passed, = (entry for entry in _of_kind(package, "call_sites") if entry.get("toward"))
+    assert above["match"] == "exact" and "reason" not in above and "possible" not in passed["text"]
+    assert "settles nothing: the asked function can" not in package["call_context"]["rule"]
+
+
+def _answer(world, stores, rationale, *edges, outcome="satisfied", sources=SOURCES, functions=FUNCTIONS,  # noqa: F811
+            cite=None):
+    """What is accepted of an answer that cites only the asked function, or also the linked one called ``cite``."""
+    item = world(sources)
+    package, _ = item.package(stores=stores(*edges, functions=functions))
+    question = next(value for name, value in _questions(package).items() if name.endswith(functions[0].name.partition("(")[0]))
+    own = next(record["reference"] for record in package["evidence_references"]
+               if record["evidence_id"] == question["evidence_ids"][0])
+    own = [own, *(record["reference"] for record in package["evidence_references"]
+                  if cite and record.get("source_subject", {}).get("name") == cite)]
+    assert len(own) == 1 + bool(cite)
+    adverse = outcome == "not_satisfied"
+    proposals = [{"obligation_id": value["obligation_id"], "subject_id": value["subject_id"],
+                  "outcome": outcome if value is question else "cannot_verify",
+                  "supporting": own if value is question and not adverse else [],
+                  "contradictory": own if value is question and adverse else [], "hypotheses": [], "assumptions": [],
+                  "evidence_requests": [], "limitations": [], "rationale": rationale if value is question else "r"}
+                 for value in package["proof_obligations"] if value["supported"]]
+    return next(result for result in accept_obligations(package, {"obligations": proposals}, item.resolver)
+                if result["obligation"]["obligation_id"] == question["obligation_id"])
+
+
+NAMED = "The caller Server::forward at src/serve.cpp lines 6-9 checks may_load before the call."
+
+
+@pytest.mark.parametrize("outcome", ["satisfied", "not_applicable"])
+@pytest.mark.parametrize("rationale", [
+    NAMED, "`forward` checks may_load first.", "The function in src/serve.cpp checks may_load first.",
+    "The permission is checked in serve.cpp:7.", "Server::serve only takes loaded data."],
+    ids=["name", "short", "path", "line", "further-up"])
+def test_a_control_does_not_pass_on_a_caller_that_is_only_possible(world, stores, rationale, outcome):  # noqa: F811
+    result = _answer(world, stores, rationale, *WAY, outcome=outcome)
+    assert result["outcome"] == "cannot_verify"
+    assert any("rests on a caller that is only possible" in reason for reason in result["gaps"])
+
+
+@pytest.mark.parametrize("rationale", ["The function checks the length of its own text before the copy.",
+                                       "Loader::parse at src/loader.cpp lines 1-7 bounds the copy in line 6."],
+                         ids=["no-place", "own-place"])
+def test_an_answer_that_names_no_possible_caller_stands(world, stores, rationale):  # noqa: F811
+    result = _answer(world, stores, rationale, *WAY)
+    assert (result["outcome"], result["gaps"]) == ("satisfied", [])
+
+
+@pytest.mark.parametrize(("rationale", "named"), [
+    ("Loader::parse at src/Loader.cpp lines 5-9 only reads its own buffer.", False),
+    ("Loader::parse is safe because Loader::Loader sets the limit.", True),
+    ("The Loader constructor sets the limit.", True)], ids=["class-and-file", "constructor", "in-words"])
+def test_the_class_of_the_asked_function_is_not_its_constructor(rationale, named):
+    record = {"evidence_id": "e1", "source_subject": {"name": "Loader::parse"},
+              "reference": {"locator": {"path": "src/Loader.cpp", "lines": [5, 9]}}}
+    entry = {"kind": "call", "relation": "caller", "name": "Loader::Loader", "path": "src/Loader.cpp", "lines": [1, 3],
+             "match": "possible", "primary_evidence_ids": ["e1"], "text": ""}
+    known = relied_on.callers({"context": [entry]}, {"e1": record}, ["e1"])
+    assert bool(relied_on.only_possible(known, rationale)) is named
+
+
+def _known(*entries, asked="Loader::parse"):
+    """The callers of the asked function in lines 40-60: name, lines and whether the call is established."""
+    record = {"evidence_id": "e1", "source_subject": {"name": asked},
+              "reference": {"locator": {"path": "src/box.cpp", "lines": [40, 60]}}}
+    return relied_on.callers({"context": [
+        {"kind": "call", "relation": "caller", "name": name, "path": "src/box.cpp", "lines": lines,
+         "match": "exact" if sure else "possible", "primary_evidence_ids": ["e1"], "text": ""}
+        for name, lines, sure in entries]}, {"e1": record}, ["e1"])
+
+
+@pytest.mark.parametrize(("other", "named"), [(("Loader::open", [10, 14], True), True),
+                                              (("open", [5, 5], True), False)], ids=["another-class", "same-lines"])
+def test_a_namesake_with_an_established_call_does_not_establish_another_caller(other, named):
+    known = _known(("Saver::open", [1, 8], False), other)
+    assert bool(relied_on.only_possible(known, "Saver::open checks may first.")) is named
+
+
+@pytest.mark.parametrize("rationale, named", [("The caller `parse` checks may first.", True),
+                                              ("It is only called by the parse of the saver.", True),
+                                              ("parse checks its own buffer.", False)])
+def test_a_caller_with_the_name_of_the_asked_function_counts_when_it_is_called_a_caller(rationale, named):
+    known = _known(("Saver::parse", [1, 8], False))
+    assert bool(relied_on.only_possible(known, rationale)) is named
+
+
+@pytest.mark.parametrize("ending", ["tpp", "txx", "c++", "h++"])
+def test_a_place_in_a_file_with_a_rare_ending_is_seen(ending):
+    record = {"evidence_id": "e1", "source_subject": {"name": "Loader::parse"},
+              "reference": {"locator": {"path": "src/loader.cpp", "lines": [1, 7]}}}
+    entry = {"kind": "call", "relation": "caller", "name": "Server::forward", "path": f"src/serve.{ending}",
+             "lines": [6, 9], "match": "possible", "primary_evidence_ids": ["e1"], "text": ""}
+    known = relied_on.callers({"context": [entry]}, {"e1": record}, ["e1"])
+    assert relied_on.only_possible(known, f"The permission is checked in src/serve.{ending}:7.")
+
+
+SPOKEN = ["The callers check permission before the call.", "Every call site checks it.", "It is checked upstream.",
+          "The dispatcher checks it first.", "It is only called by code that checks.", "The call_sites entry shows a check.",
+          "The input route has a check."]
+
+
+@pytest.mark.parametrize("outcome", ["satisfied", "not_applicable"])
+@pytest.mark.parametrize("rationale", SPOKEN)
+def test_a_control_does_not_pass_on_callers_without_a_name(world, stores, rationale, outcome):  # noqa: F811
+    result = _answer(world, stores, rationale, *WAY, outcome=outcome)
+    assert result["outcome"] == "cannot_verify"
+    assert any("the rationale speaks of callers" in reason for reason in result["gaps"])
+
+
+@pytest.mark.parametrize("rationale, edges, outcome", [
+    (SPOKEN[0], (WAY[0], WAY[1]._replace(kind="direct_call")), "satisfied"),
+    (SPOKEN[0], (), "satisfied"),
+    (SPOKEN[0], WAY, "not_satisfied"),
+    ("Dispatcher::ready only recalls its own value.", WAY, "satisfied")],
+    ids=["established-caller", "no-caller", "defect", "class-name"])
+def test_words_about_callers_block_only_a_pass_on_possible_ones(world, stores, rationale, edges, outcome):  # noqa: F811
+    result = _answer(world, stores, rationale, *edges, outcome=outcome)
+    assert (result["outcome"], result["gaps"]) == (outcome, [])
+
+
+@pytest.mark.parametrize("outcome, taken", [("satisfied", "cannot_verify"), ("not_satisfied", "not_satisfied")])
+def test_a_cited_caller_is_not_established_by_a_call_that_only_looks_plain(world, stores, outcome, taken):  # noqa: F811
+    sources = {"src/loader.cpp": ASKED.replace("Loader::", ""),
+               "src/serve.cpp": "bool forward(const char *text) {\n  if (!may_load(text)) return false;\n  return parse(text);\n}\n"}
+    functions = (Function("parse", "parse(const char *)", "src/loader.cpp", 1, 7),
+                 Function("forward", "forward(const char *)", "src/serve.cpp", 1, 4))
+    result = _answer(world, stores, "The own code decides it.", Edge("forward", "parse", "pointer_call", "src/serve.cpp", 3),
+                     outcome=outcome, cite="forward", sources=sources, functions=functions)
+    assert result["outcome"] == taken
+    assert any("the cited caller is only possible" in said for said in result["gaps" if taken != outcome else "limitations"])
+
+
+def test_a_request_without_a_possible_caller_keeps_the_words_it_had():
+    old = ("`context` holds code read from the reviewed source for the questions of its `primary_evidence_ids`. It has no "
+           "evidence identity, so it cannot be cited: cite the asked function, and name the path and lines of the context "
+           "in the rationale. That is enough for a prerequisite or criterion it settles, and none of it needs to be "
+           "requested again.")
+    macro = {"kind": "macro_function", "text": "a line [possible]"}
+    called = {"kind": "call", "relation": "caller", "match": "exact"}
+    assert side_context.rule([macro]).startswith(f"{old} A `macro_function` is called by")
+    for other in (called, {**called, "relation": "callee", "match": "possible"}):
+        assert side_context.rule([macro, other]).startswith(f"{old} A `caller` calls")
+    listed = {"kind": "call_sites", "text": "src/a.cpp:4 run: open(); [possible]"}
+    for possible in ({**called, "match": "possible"}, listed, {**listed, "kind": "input_route"}):
+        assert "what is marked `possible` settles none" in side_context.rule([macro, possible])
+
+
+def test_an_established_caller_may_be_named(world, stores):  # noqa: F811
+    result = _answer(world, stores, NAMED, WAY[0], WAY[1]._replace(kind="direct_call"))
+    assert not any("only possible" in reason for reason in result["gaps"])
+
+
+def test_a_defect_stands_but_its_way_is_not_called_established(world, stores):  # noqa: F811
+    result = _answer(world, stores, NAMED, *WAY, outcome="not_satisfied")
+    assert (result["outcome"], result["gaps"]) == ("not_satisfied", [])
+    assert any("is not established" in said and "forward" in said for said in result["limitations"])
+
+
+def test_a_function_above_a_hidden_possible_step_is_only_possible(world, stores):  # noqa: F811
+    middle = [Function(f"m{at}", f"m{at}()", "src/other.cpp", 10 * at + 1, 10 * at + 5) for at in range(12)]
+    names = ["serve", *(item.key for item in middle), "forward"]
+    edges = [Edge(one, other, "virtual_call" if one == "m5" else "direct_call", "src/other.cpp", 1)
+             for one, other in zip(names, names[1:])]
+    direct = WAY[1]._replace(kind="direct_call")
+    functions = (*FUNCTIONS, *middle)
+    package, _ = world(SOURCES).package(stores=stores(*edges, direct, functions=functions))
+    route, = _of_kind(package, "input_route")
+    assert route["text"].split("\n")[3] == "[6 function(s) not shown, with a possible step]"
+    assert _answer(world, stores, "m1 checks may_load first.", *edges, direct,
+                   functions=functions)["outcome"] == "cannot_verify"
+    assert _answer(world, stores, "m11 checks may_load first.", *edges, direct,
+                   functions=functions)["outcome"] == "satisfied"
+
+
+@pytest.mark.parametrize("kind, dispatch, said", [("virtual_call_single", "virtual_resolved", "virtual"),
+                                                  ("pointer_call", "function_pointer_resolved", "pointer")])
+def test_a_single_known_target_never_makes_an_indirect_call_established(world, stores, kind, dispatch, said):  # noqa: F811
+    item = world(SOURCES)
+    _asked(item)
+    item.graph.symbol("Server::forward(const char *)", "src/serve.cpp", 6)
+    item.graph.call("Server::forward(const char *)", "Loader::parse(const char *)", "src/serve.cpp", 8,
+                    dispatch=dispatch, candidates=1)
+    link, = _links(item.package()[0]).values()
+    assert link["match"] == "possible" and "there can be others" in link["reason"]
+    package, _ = item.package(stores=stores(WAY[0], WAY[1]._replace(kind=kind)))
+    assert [(link["match"], link["call"]) for link in _links(package).values()] == [("possible", said)]
+
+
+@pytest.mark.parametrize("kind, said", [("virtual_call_single", "virtual"), ("pointer_call", "pointer")])
+def test_the_store_corrects_a_graph_that_calls_an_indirect_call_established(world, stores, kind, said):  # noqa: F811
+    item = world(SOURCES)
+    _asked(item)
+    item.graph.symbol("Server::forward(const char *)", "src/serve.cpp", 6)
+    item.graph.call("Server::forward(const char *)", "Loader::parse(const char *)", "src/serve.cpp", 8)
+    assert [link["match"] for link in _links(item.package()[0]).values()] == ["exact"]
+    package, _ = item.package(stores=stores(WAY[0], WAY[1]._replace(kind=kind)))
+    assert [(link["match"], link["call"]) for link in _links(package).values()] == [("possible", said)]
+
+
+def test_the_way_of_the_input_comes_first_and_the_rest_is_counted(world, stores, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(call_context, "MAX_FUNCTIONS", 1)
+    monkeypatch.setattr(call_context, "MAX_PARTS", 0)
+    monkeypatch.setattr(call_context, "MAX_SITES", 1)
+    direct = Edge("check", "parse", "direct_call", "src/serve.cpp", 11)
+    named = Edge("fill", "parse", "address_taken", "src/serve.cpp", 14)
+    package, _ = world(SOURCES).package(stores=stores(*WAY, direct, named))
+    assert [name.split("::")[-1] for name in _links(package)] == ["forward"]
+    sites, = (entry for entry in _of_kind(package, "call_sites") if "toward" not in entry)
+    assert (sites["recorded"], sites["not_listed"]) == (3, 1)
+    assert sites["text"] == 'src/serve.cpp:11 check: base->parse("x");'
+
+
+def test_the_builds_that_have_a_call_are_named_unless_all_have_it(world, stores):  # noqa: F811
+    package, _ = world(SOURCES).package(stores=stores(*WAY, CHECK, builds=("server", "client"), others=WAY))
+    links = {name.split("::")[-1]: link for name, link in _links(package).items()}
+    assert links["check"]["builds"] == ["server"] and links["check"]["call"] == "pointer" and "builds" not in links["forward"]
+
+
+def test_a_missing_store_is_a_named_gap_and_the_question_stays(world, stores):  # noqa: F811
+    item = world(SOURCES)
+    without, _ = item.package()
+    package, provider = item.package(stores=ProgramCallers((), ["reachability: no program store for the C++ database 1"]))
+    assert _questions(package).keys() == _questions(without).keys()
+    assert package["call_context"] == without["call_context"]
+    said, = (reason for reason in provider.gaps() if "no program store" in reason)
+    assert "the C++ database 1" in said and provider.gaps()[said] == {("api", "V16.5.1")}
+
+
+def test_nothing_is_concluded_from_a_missing_call(world, stores):  # noqa: F811
+    package, provider = world(SOURCES, graph=False).package(stores=stores(roots=()))
+    context = package["call_context"]
+    assert not _of_kind(package, "input_route")
+    said = " ".join([item["reason"] for item in context["unknown"]] + [*provider.gaps()])
+    assert "neither the code graph nor the program stores have a call to it" in said
+    assert "both leave out calls" in said and "callers are not excluded" in said
+
+
+def test_a_function_that_is_not_where_the_store_says_is_not_shown(world, stores):  # noqa: F811
+    moved = [*FUNCTIONS[:2], FUNCTIONS[2]._replace(name="Server::pass(const char *)"), *FUNCTIONS[3:]]
+    package, provider = world(SOURCES).package(stores=stores(*WAY, functions=moved))
+    (name, link), = _links(package).items()
+    assert (name, link["match"], link["toward"]) == ("Server::serve", "possible", ["pass"])
+    route, = _of_kind(package, "input_route")
+    assert route["text"].split("\n")[1] == "pass: calls the next one; its source can't be shown [virtual, possible]"
+    assert any("source" in reason for reason in provider.gaps())
+
+
+def test_a_way_without_a_single_call_is_not_sent(world, stores):  # noqa: F811
+    returned = Edge("forward", "parse", "input_returned", "src/serve.cpp", 8)
+    package, _ = world(SOURCES).package(stores=stores(returned, roots=(INPUT._replace(function="forward"),)))
+    assert not _of_kind(package, "input_route")
+    package, _ = world(SOURCES).package(stores=stores(WAY[0], returned))
+    route, = _of_kind(package, "input_route")
+    assert route["text"].split("\n") == ["src/serve.cpp:4 serve: forward(data);", "forward: hands the input back to the next one"]
+
+
+def test_a_long_way_keeps_its_start_and_its_end(world, stores):  # noqa: F811
+    middle = [Function(f"m{at}", f"m{at}()", "src/other.cpp", 10 * at + 1, 10 * at + 5) for at in range(12)]
+    names = ["serve", *(item.key for item in middle), "forward"]
+    edges = [Edge(one, other, "direct_call", "src/other.cpp", 1) for one, other in zip(names, names[1:])]
+    package, _ = world(SOURCES).package(stores=stores(*edges, WAY[1], functions=(*FUNCTIONS, *middle)))
+    route, = _of_kind(package, "input_route")
+    lines = route["text"].split("\n")
+    assert len(lines) == 9 and lines[3] == "[6 function(s) not shown]"
+    assert lines[0].startswith("serve") and "forward" in lines[-1]
+
+
+LISTED = {**SOURCES, "src/list.inl": "ENTRY(Other)\nENTRY(Parse) // password = \"hunter2hunter2\"\n"}
+MADE = Function("made", "Tool::fill()::lambda_2", "src/list.inl", 2, 2)
+RUN = Function("run", "lib::function<int>::operator()(int)", "lib/function.h", 200, 209)
+BY_LIST = (Edge("made", "parse", "direct_call", "src/list.inl", 2), Edge("run", "made", "virtual_call", "lib/function.h", 205),
+           Edge("forward", "run", "direct_call", "src/serve.cpp", 8), WAY[0])
+
+
+def test_a_caller_from_a_macro_list_shows_its_line_and_who_runs_it(world, stores):  # noqa: F811
+    package, _ = world(LISTED).package(stores=stores(*BY_LIST, functions=(*FUNCTIONS, MADE, RUN)))
+    link, = _links(package).values()
+    assert (link["match"], link["call"], link["toward"]) == ("possible", "virtual", ["operator", "lambda_2"])
+    assert "library code" in link["reason"]
+    sites, = (entry for entry in _of_kind(package, "call_sites") if "toward" not in entry)
+    assert sites["text"].startswith("src/list.inl:2 lambda_2 in fill: ENTRY(Parse)")
+    assert sites["text"].endswith("[only this line is readable]") and "hunter2" not in sites["text"]
+    rule = package["call_context"]["rule"]
+    assert "doesn't call the asked function itself" in rule and "other functions than the known one can run" in rule
+
+
+def test_too_many_places_behind_library_code_are_said_and_not_chosen_from(world, stores, monkeypatch):  # noqa: F811
+    monkeypatch.setattr("appsec_review.reachability.callers.MAX_BEYOND", 0)
+    package, _ = world(LISTED).package(stores=stores(*BY_LIST, functions=(*FUNCTIONS, MADE, RUN)))
+    assert not _links(package)
+    sites, = _of_kind(package, "call_sites")
+    assert "[there can be more functions behind it than are named]" in sites["text"]
