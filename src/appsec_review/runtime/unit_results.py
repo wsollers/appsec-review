@@ -17,6 +17,7 @@ from typing import Any
 
 from appsec_review.runtime.artifacts import unit_step_dir
 from appsec_review.storage.shared import safe_path
+from appsec_review.storage.whole_file import read_file_bytes
 
 UNIT_RESULT_REFERENCE_SCHEMA = "appsec-review/unit-result-reference/1"
 _SHA256_RE = re.compile(r"[0-9a-f]{64}")
@@ -89,7 +90,7 @@ def reference_internal_outputs(run_root: Path, attempt_root: Path, internal_unit
         path = unit_step_dir(attempt_root, unit_id) / "result.json"
         if not path.is_file():
             raise ValueError(f"completed unit result missing: {unit_id}")
-        raw = path.read_bytes()
+        raw = read_file_bytes(path)
         output = json.loads(raw.decode("utf-8"))
         replaced[unit_id] = unit_result_reference(
             run_root, path, output, sha256=hashlib.sha256(raw).hexdigest(), size_bytes=len(raw))
@@ -122,7 +123,7 @@ def unit_output(run_root: Path, output: Mapping[str, Any]) -> Mapping[str, Any]:
     reference = unit_result_of(output)
     if reference is None:
         return output
-    raw = unit_result_path(run_root, reference).read_bytes()
+    raw = read_file_bytes(unit_result_path(run_root, reference))
     if hashlib.sha256(raw).hexdigest() != reference["sha256"]:
         raise ValueError(f"completed unit result hash mismatch: {reference['path']}")
     decoded = json.loads(raw.decode("utf-8"))

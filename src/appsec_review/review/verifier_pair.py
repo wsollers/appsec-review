@@ -18,6 +18,7 @@ from enum import StrEnum
 from itertools import combinations
 from typing import Any, Collection, Iterable, Mapping, Sequence
 
+from appsec_review.graph.contract import FAMILY_KINDS, GRAPH_FACT_PREDICATES
 from appsec_review.review.evidence import BoundCheck, satisfies
 from appsec_review.review.independence import BLINDNESS_FAILURE_REASONS, blindness_receipt_passed
 from appsec_review.review.models import Claim, EvidenceRelation, Gap, Predicate, RelationKind
@@ -35,7 +36,8 @@ MECHANISM_PREDICATES = (
 )
 _WHOLE_FILE_KINDS = frozenset({"source_file", "review_context_file"})
 _FUNCTION_KINDS = frozenset({"symbol", "binary_function"})
-_FACT_KINDS = frozenset({"guard_fact", "range_fact"})
+# What each kind of recorded program fact can say something about.
+_FACT_PREDICATES = {FAMILY_KINDS[family].value: predicates for family, predicates in GRAPH_FACT_PREDICATES.items()}
 _NO_MACHINE_ANSWER = frozenset({BoundCheck.NOT_ANALYSED, BoundCheck.INCONCLUSIVE})
 ADJACENT_LINES = 1                           # verifiers end the same statement one line apart
 _LOCATED = re.compile(r"^(?P<path>.+):(?P<start>\d+)-(?P<end>\d+)#b\d+-\d+@(?P<sha>[0-9a-f]{64})$")
@@ -209,7 +211,7 @@ class PanelDecision:
             return None
         if any(item.machine_check is BoundCheck.INCONCLUSIVE for item in self.verdicts):
             return "machine check missing: the recorded guard data does not settle whether a check bounds the access"
-        return "machine check missing: the cited code has no recorded guard analysis"
+        return "machine check missing: no recorded guard or range fact is tied to the access itself"
 
     def to_json(self) -> dict[str, Any]:
         return {"rule": DECISION_RULE_VERSION, "outcome": self.outcome.value, "verifiers_required": len(self.verdicts),
@@ -331,8 +333,11 @@ def _stance(own: Sequence[EvidenceRelation], required: Collection[Predicate],
 
 def _verdict(slot: VerifierSlot, answers: Sequence[VerifierAnswer], relations: Sequence[EvidenceRelation],
              required: Collection[Predicate], other_models: Collection[str],
-             unchecked: Sequence[EvidenceRelation] = ()) -> VerifierVerdict:
-    """``unchecked`` are citations of a missing bound that no machine check confirmed."""
+             unchecked: Sequence[EvidenceRelation] = (), facts_against: Collection[Predicate] = ()) -> VerifierVerdict:
+    """``unchecked`` are citations of a missing bound that no machine check confirmed.
+
+    They complete a confirmation only while no recorded fact speaks against a required point (``facts_against``).
+    """
     last = max((item.position for item in answers), default=0)
     current = sorted((item for item in answers if item.position == last), key=lambda item: item.cell_id)
     usable, refused = [], None
@@ -356,9 +361,7 @@ def _verdict(slot: VerifierSlot, answers: Sequence[VerifierAnswer], relations: S
     stances: dict[str, VerifierResult] = {}
     own: dict[str, list[EvidenceRelation]] = {}
     checks: dict[str, BoundCheck] = {}
-    recorded_bound = any(relation.kind is RelationKind.CONTRADICTS and relation.entity_kind in _FACT_KINDS
-                         and relation.predicate is Predicate.MISSING_OR_INEFFECTIVE_GUARD for relation in relations)
-    limited = False
+    limited: str | None = None
     for item in usable:
         own[item.cell_id] = [relation for relation in relations if relation.producing_cell_id == item.cell_id
                              and relation.predicate in required]
@@ -368,8 +371,11 @@ def _verdict(slot: VerifierSlot, answers: Sequence[VerifierAnswer], relations: S
         if (cited and stances[item.cell_id] is VerifierResult.UNDECIDED
                 and _stance([*own[item.cell_id], *cited], required, item.disposition) is VerifierResult.CONFIRM):
             found = {BoundCheck(str(relation.reason)) for relation in cited}
-            if recorded_bound or not found <= _NO_MACHINE_ANSWER:
-                limited = True
+            if not found <= _NO_MACHINE_ANSWER or Predicate.MISSING_OR_INEFFECTIVE_GUARD in facts_against:
+                limited = "a recorded fact shows a bound for the code it cites"
+                continue
+            if facts_against:
+                limited = "a recorded fact speaks against " + ", ".join(sorted(point.value for point in facts_against))
                 continue
             stances[item.cell_id] = VerifierResult.CONFIRM
             own[item.cell_id] += cited
@@ -385,7 +391,7 @@ def _verdict(slot: VerifierSlot, answers: Sequence[VerifierAnswer], relations: S
     if result is VerifierResult.UNDECIDED:
         proven = {row.predicate for row in rows}
         open_items = sorted(item.value for item in set(required) - proven)
-        reason = ("a recorded fact shows a bound for the code it cites" if limited
+        reason = (limited if limited
                   else "no usable citation of its own for " + ", ".join(open_items) if open_items
                   else "its conclusion does not follow from its own citations")
     return VerifierVerdict(
@@ -404,7 +410,8 @@ def decide(claim: Claim, slots: Sequence[VerifierSlot], answers: Iterable[Verifi
 
     ``relations`` are the claim's evidence relations; only complete direct ones a verifier's own cell produced
     with its own receipt count, so a wrong citation leaves that verifier undecided. A complete citation of a
-    missing bound that only lacks the machine check (``BoundCheck``) counts too, and the outcome then says so.
+    missing bound that only lacks the machine check (``BoundCheck``) counts too, and the outcome then says so. It
+    does not count when a recorded program fact, whoever cited it, speaks against a point the claim needs.
     """
     if len({slot.name for slot in slots}) != len(slots) or not slots:
         raise ValueError("the configured verifiers must be non-empty and unique")
@@ -419,12 +426,15 @@ def decide(claim: Claim, slots: Sequence[VerifierSlot], answers: Iterable[Verifi
     counted = [item for item in receipted if satisfies(item)]
     unchecked = [item for item in receipted if item.complete and not satisfies(item)
                  and item.kind is RelationKind.SUPPORTS and item.reason in set(BoundCheck)]
+    facts_against = {item.predicate for item in relations
+                     if item.kind is RelationKind.CONTRADICTS and satisfies(item) and item.predicate in required
+                     and item.predicate in _FACT_PREDICATES.get(item.entity_kind, ())}
     verdicts = []
     for slot in slots:
         others = {other.model for other in slots if other is not slot}
         others |= {item.model for other in slots if other is not slot for item in by_slot[other.name]
                    if item.answered and item.model is not None}
-        verdicts.append(_verdict(slot, by_slot[slot.name], counted, required, others, unchecked))
+        verdicts.append(_verdict(slot, by_slot[slot.name], counted, required, others, unchecked, facts_against))
     results = [item.result for item in verdicts]
     same_fault: dict[str, str] | None = None
     if VerifierResult.MISSING in results:

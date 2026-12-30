@@ -235,9 +235,9 @@ BLUE_DOUBT = _relation("blue", REACH, (110, 111), kind=RelationKind.CONTRADICTS)
 
 
 @pytest.mark.parametrize("relations,checks,gap", [
-    ([*_unchecked("a"), *_unchecked("b")], ["not_analysed", "not_analysed"], "has no recorded guard analysis"),
+    ([*_unchecked("a"), *_unchecked("b")], ["not_analysed", "not_analysed"], "is tied to the access itself"),
     ([*_supports("a"), *_unchecked("b", BoundCheck.INCONCLUSIVE)], [None, "inconclusive"], "does not settle"),
-    ([*_unchecked("a"), *_unchecked("b"), BLUE_DOUBT], ["not_analysed", "not_analysed"], "has no recorded guard analysis"),
+    ([*_unchecked("a"), *_unchecked("b"), BLUE_DOUBT], ["not_analysed", "not_analysed"], "is tied to the access itself"),
 ], ids=["neither-checked", "one-checked", "refuter-overruled"])
 def test_both_confirm_without_a_machine_check_is_supported_and_names_the_check(relations, checks, gap):
     decision = _decide(relations, _both())
@@ -256,8 +256,10 @@ def test_both_confirm_without_a_machine_check_is_supported_and_names_the_check(r
      "verifiers disagree"),
     (_unchecked("b"), "insufficient_evidence", PanelOutcome.DISAGREE, "verifiers disagree"),
     (_unchecked("b", **{GUARD.value: {"complete": False}}), "confirmed", PanelOutcome.DISAGREE, "verifiers disagree"),
+    ([replace(item, retrieval_receipt_sha256=None) if item.predicate is GUARD else item for item in _unchecked("b")],
+     "confirmed", PanelOutcome.DISAGREE, "verifiers disagree"),
     (_unchecked("b", base=900), "confirmed", PanelOutcome.DIFFERENT_FAULTS, "verifiers confirm different faults"),
-], ids=["reject", "undecided", "incomplete-citation", "different-faults"])
+], ids=["reject", "undecided", "incomplete-citation", "citation-without-receipt", "different-faults"])
 def test_a_missing_machine_check_replaces_no_second_confirmation(second, answer, outcome, reason):
     _assert_open(_decide([*_unchecked("a"), *second], _both("confirmed", answer)), outcome, reason)
 
@@ -266,6 +268,10 @@ def test_a_missing_machine_check_does_not_excuse_a_finder_only_confirmation():
     found_by_both = tuple(f"{slot.provider}/{slot.model}" for slot in SLOTS)
     _assert_open(_decide([*_unchecked("a"), *_unchecked("b")], _both(), finders=found_by_both),
                  PanelOutcome.ONLY_FINDERS, "every confirming verifier also found the claim")
+    # As for a full confirmation, one of the two may run on the model that found the claim.
+    for finder in found_by_both:
+        decision = _decide([*_unchecked("a"), *_unchecked("b")], _both(), finders=(finder,))
+        assert decision.verifier_panel["outcome"] == PanelOutcome.CONFIRMED_UNCHECKED.value
 
 
 @pytest.mark.parametrize("relations", [
@@ -278,6 +284,18 @@ def test_a_recorded_bound_is_not_a_missing_check(relations):
     _assert_open(decision, PanelOutcome.UNDECIDED, "no verifier could decide")
     assert {item["reason"] for item in decision.verifier_panel["verifiers"]} == {
         "a recorded fact shows a bound for the code it cites"}
+
+
+def test_a_recorded_fact_against_any_required_point_keeps_an_unchecked_claim_open():
+    fact = _relation("blue", REACH, (110, 111), kind=RelationKind.CONTRADICTS, entity_kind="dataflow_path")
+    decision = _decide([*_unchecked("a"), *_unchecked("b"), fact], _both())
+    _assert_open(decision, PanelOutcome.UNDECIDED, "no verifier could decide")
+    assert {item["reason"] for item in decision.verifier_panel["verifiers"]} == {
+        "a recorded fact speaks against source_to_sink_reachability"}
+    # A model's own reading of the fact is no recorded fact, and full confirmations keep their rule.
+    read = replace(fact, admissibility=Admissibility.ANALYST_ASSESSED)
+    assert _decide([*_unchecked("a"), *_unchecked("b"), read], _both()).state is ClaimState.SUPPORTED
+    assert _decide([*_supports("a"), *_supports("b"), fact], _both()).state is ClaimState.CONFIRMED
 
 
 def test_the_latest_position_of_a_verifier_counts():

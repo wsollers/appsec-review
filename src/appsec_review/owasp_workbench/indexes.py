@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
 
 from appsec_review.storage import atomic_json, canonical_json, file_sha256
+from appsec_review.storage.whole_file import read_file_bytes, read_file_text
 
 
 INDEX_SCHEMA = "appsec-review/owasp-index-shard/1"
@@ -65,7 +66,7 @@ def publish_shard(run_root: Path, *, family: str, shard_id: str,
     path = Path(run_root) / relative
     from appsec_review.storage.shared import publish_named, safe_path
     safe_path(Path(run_root), path.relative_to(run_root).as_posix())
-    if path.exists() and path.read_bytes() != canonical_json(document):
+    if path.exists() and read_file_bytes(path) != canonical_json(document):
         raise ValueError("immutable OWASP index shard conflicts with existing bytes")
     publish_named(Path(run_root), path, canonical_json(document), namespace="owasp-shard",
                   computation={"fingerprint": fingerprint, "inputs": fingerprint_inputs})
@@ -150,7 +151,7 @@ class WorkbenchIndex:
                 ok_sha = False
             if not ok_sha:
                 raise ValueError("accepted OWASP index manifest cannot be resolved")
-            self.manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            self.manifest = json.loads(read_file_text(manifest_path))
             if self.manifest.get("schema") != MANIFEST_SCHEMA or self.manifest.get("run_id") != run_id:
                 raise ValueError("accepted OWASP index manifest is invalid")
             consume_named(self.run_root, manifest_path, namespace="owasp-shard", expected_sha256=expected_manifest_sha)
@@ -225,7 +226,7 @@ class WorkbenchIndex:
                 if not valid_shard:
                     gaps.append(f"{identity['family']}/{identity['shard_id']}: shard resolution failed")
                     continue
-                document = json.loads(path.read_text(encoding="utf-8"))
+                document = json.loads(read_file_text(path))
                 from appsec_review.storage.shared import consume_named
                 consume_named(self.run_root, path, namespace="owasp-shard")
                 gaps.extend(f"{identity['family']}/{identity['shard_id']}: {gap}"

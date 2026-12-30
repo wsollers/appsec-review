@@ -8,6 +8,7 @@ import re
 from typing import Any, Mapping
 
 from appsec_review.storage import canonical_json
+from appsec_review.storage.whole_file import read_pieces
 
 
 CATALOG_SCHEMA = "appsec-review/owasp-catalog/1"
@@ -66,7 +67,7 @@ def digest(value: Any) -> str:
 def file_sha256(path: Path) -> str:
     value = hashlib.sha256()
     with path.open("rb") as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+        for chunk in read_pieces(stream):
             value.update(chunk)
     return value.hexdigest()
 

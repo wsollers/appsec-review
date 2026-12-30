@@ -72,9 +72,12 @@ def _scratch_path(scratch: Path, value: str, *, strict: bool) -> Path:
 
 def _sha256(path: Path) -> str:
     digest = hashlib.sha256()
-    with path.open("rb") as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-            digest.update(chunk)
+    # Like appsec_review.storage.whole_file, which the container doesn't have: reading into memory that
+    # is already in use is much faster on some hosts. Repeating a byte writes to the whole buffer.
+    buffer = memoryview(bytearray(b"\0") * (256 * 1024))
+    with path.open("rb", buffering=0) as stream:
+        while size := stream.readinto(buffer):
+            digest.update(buffer[:size])
     return digest.hexdigest()
 
 

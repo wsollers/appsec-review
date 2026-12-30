@@ -314,8 +314,18 @@ For a numeric or bounds fault, a cited missing bound counts as shown only when t
 the function's control flow, show the cited code unguarded. `evidence.bound_check` says why they did not: the code was
 not analysed, the data does not settle it, or a fact shows a bound. In the first two cases our data is missing, not the
 verifiers' proof: the claim is shown as confirmed by all verifiers with the missing check named, is never called
-machine-proven, never ships as blocking by itself and stays out of the issues. A recorded bound keeps that verifier
-undecided. This needs several verifiers; a run with one verifier behaves as before.
+machine-proven, never ships as blocking by itself and stays out of the issues. This needs several verifiers; a run
+with one verifier behaves as before.
+
+The sinks that the claim, the citation or the same answer names by identity are judged first, then those at the cited
+lines, then those of the named function. If any of them has a recorded bound, that verifier stays undecided. So it does
+when a recorded fact, whoever cited it, speaks against any other required point, for example a data flow path against
+reachability. The review lanes and the club use the same rule. As for a full confirmation, one of the verifiers may run
+on the model that found the claim as long as another confirming verifier does not.
+
+The ship decision names these claims as `confirmed_by_all_verifiers_without_machine_check`, and the reports count them
+above the rest of the backlog as findings that need a human decision before shipping. The missing machine check alone
+starts no further round of questions; another open point still does.
 
 The same fault means that the citations for the place (`affected_construct`) and for the mechanism (source to sink, guard,
 configuration) meet, at least one of them at the same or neighbouring lines. One verifier's place may be the other's

@@ -19,6 +19,7 @@ from typing import Any
 
 from appsec_review.storage import canonical_json
 from appsec_review.storage.shared import safe_path
+from appsec_review.storage.whole_file import read_stream
 
 from . import side_context
 from .macros import _LANGUAGE, NO_RECORDS, NOT_GIVEN, MAX_TEXT, Macros, _bare, _cut
@@ -114,7 +115,7 @@ def read_records(setting: str, root: Path, name: str, sha256: str, add: Callable
     """
     try:
         with safe_path(root, name).open("rb") as stream:
-            data = stream.read(MAX_FILE_BYTES + 1)
+            data = read_stream(stream, MAX_FILE_BYTES + 1)
     except (OSError, ValueError) as error:
         raise ValueError(f"{setting}: {name} cannot be read ({type(error).__name__})") from error
     if len(data) > MAX_FILE_BYTES:

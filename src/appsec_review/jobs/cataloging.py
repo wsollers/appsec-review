@@ -10,6 +10,7 @@ from typing import Any, Callable, Iterable, Iterator, Mapping
 from appsec_review.config.exclusions import PathExclusions
 from appsec_review.jobs.build_discovery import is_build_descriptor
 from appsec_review.retrieval.source_text import decode_source_text
+from appsec_review.storage.whole_file import read_pieces
 
 
 LANGUAGES = {
@@ -94,7 +95,7 @@ class Bounds:
 def sha256_file(path: Path) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+        for chunk in read_pieces(stream):
             digest.update(chunk)
     return digest.hexdigest()
 

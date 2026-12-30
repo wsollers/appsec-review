@@ -19,12 +19,17 @@ from appsec_review.reporting.executive_posture import (
     build_named_coverage_gaps,
     build_remediation_roadmap,
 )
-from appsec_review.review.verifier_models import UNCHECKED
+from appsec_review.review.verifier_models import unchecked_count
 
 RENDERER = "final-report-markdown/2"
 HTML_RENDERER = "appsec-review/executive-report/1"
-UNCHECKED_NOTICE = ("A backlog finding labelled confirmed_without_machine_check was confirmed by every independent "
-                    "verifier. No machine check could judge the missing bound, so it is not machine-proven.")
+BACKLOG_NOTICE = ("Only confirmed findings are listed as findings. Supported findings are listed separately as an "
+                  "unconfirmed verification backlog and are not independently confirmed.")
+UNCHECKED_BACKLOG_NOTICE = (
+    "Only confirmed findings are listed as findings. Supported findings are listed separately in the verification "
+    "backlog. Those labelled confirmed_without_machine_check were confirmed by every independent verifier, but no "
+    "machine check could judge the missing bound: they are not machine-proven and need a human decision before "
+    "shipping. All others are not independently confirmed.")
 PDF_REASON = ("The executive PDF (final-report.pdf) is rendered after this document is assembled, by "
               "report.render_pdf, from this JSON and the gate-bound dossier JSON; its outcome, file and receipt "
               "are reported in the publish handoff's pdf field. Protected finding and PoC dossier PDFs are "
@@ -32,8 +37,7 @@ PDF_REASON = ("The executive PDF (final-report.pdf) is rendered after this docum
 NOTICES = (
     "This report is a deterministic projection of the accepted inference security review. It reinterprets "
     "no claim state and no ship-block-policy/1 status.",
-    "Only confirmed findings are listed as findings. Supported findings are listed separately as an "
-    "unconfirmed verification backlog and are not independently confirmed.",
+    BACKLOG_NOTICE,
     "Score dimensions are independent and are never combined or averaged. A missing dimension is a gap, "
     "not a low value.",
     "A finding whose ship-block status is decision_pending has no technical severity yet because scoring "
@@ -187,8 +191,8 @@ def build_report(gate: Mapping[str, Any], *, gate_handoff: Mapping[str, str],
                       "sarif": {"file": "findings.sarif", "receipt": "sarif-export-result.json",
                                 "version": "2.1.0"},
                       "pdf": {"state": "not_rendered", "reason": PDF_REASON}},
-        "notices": [*NOTICES, *([UNCHECKED_NOTICE] if any(
-            item.get("label") == UNCHECKED for item in bucket("verification_backlog")) else [])],
+        "notices": [UNCHECKED_BACKLOG_NOTICE if notice == BACKLOG_NOTICE and unchecked_count(
+            bucket("verification_backlog")) else notice for notice in NOTICES],
     }
     radar = build_radar_tracker(report)
     report["radar_tracker"] = radar

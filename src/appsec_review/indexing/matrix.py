@@ -24,6 +24,7 @@ from appsec_review.indexing.derive import bounded_gaps
 from appsec_review.indexing.store import AcceptedHandoff, ShardSet
 from appsec_review.storage import file_sha256
 from appsec_review.storage.shared import safe_path
+from appsec_review.storage.whole_file import read_file_bytes
 from appsec_review.swift_policy import SWIFT_KNOWN_GAP
 
 
@@ -312,7 +313,7 @@ def _build_receipts(run_root: Path) -> list[Mapping[str, Any]]:
     receipts: list[Mapping[str, Any]] = []
     for resolved in resolve_artifact_inputs(run_root, replace(LANGUAGE_BUILD_RECEIPTS, optional=True)):
         if resolved.path.is_file() and resolved.path.suffix == ".json":
-            document = json.loads(resolved.path.read_bytes())
+            document = json.loads(read_file_bytes(resolved.path))
             receipts.extend(item for item in (document.get("receipts", ()) if isinstance(document, Mapping) else ())
                             if isinstance(item, Mapping) and item.get("build_unit_id"))
     return receipts
@@ -352,7 +353,7 @@ def _codeql_scope_units(shards: ShardSet, accepted: AcceptedHandoff | None, targ
         for resolved in summary_inputs:
             if not resolved.path.is_file() or resolved.path.suffix != ".json":
                 continue
-            domain = json.loads(resolved.path.read_bytes())
+            domain = json.loads(read_file_bytes(resolved.path))
             if not isinstance(domain, Mapping):
                 continue
             for item in domain.get("scopes", ()):

@@ -462,51 +462,73 @@ class BoundCheck(StrEnum):
 
     NOT_ANALYSED = "machine_check:not_analysed"      # no sink of the code has guard or range facts
     INCONCLUSIVE = "machine_check:inconclusive"      # there are facts, and they do not settle whether a bound holds
-    BOUND_RECORDED = "machine_check:bound_recorded"  # the facts of every sink of the code show a bound
+    BOUND_RECORDED = "machine_check:bound_recorded"  # the facts of a sink the code may mean show a bound
 
 
 _BOUND_CHECK_KINDS = frozenset({
     "symbol", "source_span", "ast_node", "ir_entity", "sink_site", "call_site", "binary_function", "binary_call_site"})
 
 
-def bound_check(core: RetrievalCore, relation: EvidenceRelation, claim: Claim, *,
+def _sinks_meant(core: RetrievalCore, relation: EvidenceRelation, claim: Claim, cited: Collection[str],
+                 sinks_of: Callable[[RetrievalCore, str], list[Mapping[str, Any]] | None]) -> list[Mapping[str, Any]]:
+    """The sinks ``relation`` may mean, from the most exact source that names any.
+
+    First the sinks that the claim, this citation or the same answer (``cited``) names by identity. Without any, the
+    sinks at the cited lines, and without any there those at the places and in the functions the claim names.
+    """
+    def entity(identity: str) -> Mapping[str, Any]:
+        found = core.find(identity=identity, limit=1).get("results", ())
+        return found[0] if found else {}
+
+    def lines(identity: str) -> tuple[str, int, int] | None:
+        place = entity(identity).get("location") or {}
+        path, first = place.get("path"), place.get("start_line")
+        return (path, first, place.get("end_line") or first) if isinstance(path, str) and isinstance(first, int) else None
+
+    def at(sink: Mapping[str, Any], places: Iterable[tuple[str, int, int]]) -> bool:
+        spot = sink.get("location") or {}
+        line = spot.get("start_line")
+        return isinstance(line, int) and any(
+            spot.get("path") == path and first <= line <= last for path, first, last in places)
+
+    sink_prefix = f"asr:{EntityKind.SINK_SITE.value}:"
+    named = [entity(identity) for identity in sorted({relation.entity_id, *claim.affected_entities, *cited})
+             if identity.startswith(sink_prefix)]
+    if any(named):
+        return [sink for sink in named if sink]
+    place = lines(relation.entity_id)
+    at_lines = [sink for sink in (sinks_of(core, place[0]) or ()) if at(sink, (place,))] if place else []
+    if at_lines:
+        return at_lines
+    functions = {relation.entity_id, *claim.affected_entities}
+    places = [found for identity in claim.affected_entities
+              if not identity.startswith(f"asr:{EntityKind.SOURCE_FILE.value}:") and (found := lines(identity))]
+    paths = sorted({found[0] for found in (*places, place) if found})
+    return [sink for path in paths for sink in sinks_of(core, path) or () if at(sink, places) or (
+        ((sink.get("payload") or {}).get("result") or {}).get("enclosing_function") or {}).get("symbol") in functions]
+
+
+def bound_check(core: RetrievalCore, relation: EvidenceRelation, claim: Claim, *, cited: Collection[str] = (),
                 sinks_of: Callable[[RetrievalCore, str], list[Mapping[str, Any]] | None] = read_sinks) -> BoundCheck | None:
     """Say why no machine check confirmed the code ``relation`` cites for a missing bound; ``None`` for other evidence.
 
-    It judges the sinks at the cited lines, or without any there those of the function the claim names.
+    ``cited`` are the entities the same answer cites for the claim. Where several sinks may be meant, one recorded
+    bound is enough to say so: the claim must then stay open.
     """
     if (not relation.complete or relation.kind is not RelationKind.SUPPORTS or satisfies(relation)
             or relation.predicate is not Predicate.MISSING_OR_INEFFECTIVE_GUARD
             or relation.entity_kind not in _BOUND_CHECK_KINDS):
         return None
-    entity_id = relation.entity_id
     try:
-        found = core.find(identity=entity_id, limit=1).get("results", ())
-        place = (found[0].get("location") if found else None) or {}
-        path, first = place.get("path"), place.get("start_line")
-        last = place.get("end_line") or first
-        sinks = sinks_of(core, path) if isinstance(path, str) and path else None
-
-        def cited(sink: Mapping[str, Any]) -> bool:
-            line = (sink.get("location") or {}).get("start_line")
-            return sink["identity"] == entity_id or (
-                isinstance(line, int) and isinstance(first, int) and first <= line <= last)
-
-        def named(sink: Mapping[str, Any]) -> bool:
-            function = ((sink.get("payload") or {}).get("result") or {}).get("enclosing_function") or {}
-            return bool({sink["identity"], function.get("symbol")} & {entity_id, *claim.affected_entities})
-
-        judged = [sink for sink in sinks or () if cited(sink)] or [sink for sink in sinks or () if named(sink)]
-        analysed, bounded = False, bool(judged)
-        for sink in judged:
+        analysed = False
+        for sink in _sinks_meant(core, relation, claim, cited, sinks_of):
             guards, ranges, _complete = _read_sink_facts(core, sink)
             size = sink_destination_bytes(guards)
+            if any(guard_bounds_destination(item).bounds for item in guards) or any(
+                    fact_bounds_destination("range_fact", item, size).bounds for item in ranges):
+                return BoundCheck.BOUND_RECORDED
             analysed = analysed or bool(guards or ranges)
-            bounded = bounded and (any(guard_bounds_destination(item).bounds for item in guards) or any(
-                fact_bounds_destination("range_fact", item, size).bounds for item in ranges))
-            if analysed and not bounded:
-                return BoundCheck.INCONCLUSIVE
-        return BoundCheck.BOUND_RECORDED if bounded else BoundCheck.NOT_ANALYSED
+        return BoundCheck.INCONCLUSIVE if analysed else BoundCheck.NOT_ANALYSED
     except RetrievalIntegrityError:
         raise
     except (RetrievalGap, LookupError, ValueError, PermissionError, TypeError, OSError):
