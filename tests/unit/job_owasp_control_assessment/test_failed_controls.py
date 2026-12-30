@@ -18,7 +18,7 @@ from tests.unit.job_owasp_control_assessment.test_reviewer_independence import a
 
 
 @pytest.mark.parametrize(("reviewer", "state"), [
-    ("inert-reviewer", "provisional_independently_assessed"),
+    ("other-reviewer", "provisional_independently_assessed"),
     ("inert", "awaiting_independent_verification"),
 ])
 def test_a_fail_without_a_hypothesis_is_a_lead_that_shows_its_state(case, tmp_path, reviewer, state):  # noqa: F811

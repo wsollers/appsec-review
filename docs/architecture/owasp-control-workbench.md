@@ -617,9 +617,12 @@ place once, within the same bounds.
   `limitations`.
 - **A pass with an unmet condition.** Both models are told that an answer that holds only when something unseen is true is
   `cannot_verify`, with the condition in `assumptions`. In practice they write it as a limitation of a pass, so
-  `owasp_workbench/unmet_condition.py` also reads the limitations of `satisfied`: a size, count or index said to have no check, or
-  something unseen that is "relied on to" do its part, makes the answer `cannot_verify` with that limitation as the gap. A
-  limitation that calls itself separate or outside the question is left alone. Only plain wordings are found.
+  `owasp_workbench/unmet_condition.py` also reads the limitations of `satisfied` and `not_applicable`: a size, count or index said to
+  have no check, something unseen that is "relied on to" do its part, or a bound or check that the answer assumes, relies on,
+  or makes a condition ("only if", "provided that") of code that it doesn't hold makes the answer `cannot_verify` with that limitation
+  as the gap. Left alone are a limitation that calls itself separate or outside the question, one that says why no check is
+  needed or that a value is never out of range, one about a pointer or a terminated string, and one that says that the
+  condition is met in lines or a function that the answer cites. Only plain wordings are found.
 - **Callers without a name.** If every known caller is only possible, those two answers are also refused when their rationale
   speaks of callers at all ("the callers check it", "call site", "upstream", "dispatcher", "called by", "input route"), with a
   gap that has the word found. This also stops an answer that only says "returns the error to its caller". A rationale that rests on
@@ -892,10 +895,12 @@ both reasons; if there is no answer, or it came from a model that is not indepen
 one of two verifiers answered". In both cases the lead keeps the state `awaiting_independent_verification` and the row
 is no verified control gap. `failure_check` on the obligation records the answer and the models; it is left out of the
 index, so no later prompt shows it.
-If the reviewer did not fail the obligation, or only on the assessor's own model, the second verifier decides, and it
-must be of another maker than the assessor. If it fails the obligation too, the failure is independently assessed; the
+If the reviewer did not fail the obligation, or only on a model of the assessor's own maker, the second verifier decides, and it
+must be of another maker than the assessor. So a verified failure always has the models of two makers behind it, and with an
+unknown model of the assessor nobody counts as another maker. If it fails the obligation too, the failure is independently assessed; the
 reviewer's reason stays in the row as a limitation and, where it passed the obligation, as a disagreement with
-`settled`. If it does not, the obligation ends `cannot_verify` with the gap "failure claimed by one model" and gives a
+`settled`. If it does not, the obligation ends `cannot_verify` with the gap "failure claimed by one model" ("by one maker" if the
+reviewer's model of the same maker failed it too) and gives a
 lead in the state `assessor_only`; `coverage.failures_claimed_by_one_model` counts them.
 `max_assessor_rounds` limits the worker's rounds in the direct flow;
 the last round of either role, and the last stage of the staged flow, accepts only verdicts.
@@ -1002,7 +1007,8 @@ validation reason as a row gap rather than throwing away earlier batches in the 
   so. If the question failed again, or its code changed, nothing is added. No lead is made from the older one. `coverage.earlier_failures` lists both kinds: `without_agreed_answer_now` and
   `decided_otherwise`. A finished attempt that can't be read is a gap of the job.
   With `failure_verifier_profile` set, such a question goes to the reviewer and to the second verifier even if the
-  assessor now passes it or leaves it open. Their request holds the earlier reason and the places that it cited as
+  assessor now passes it, leaves it open or gave no answer, or the first pass set it aside. Without an answer of the assessor it
+  stays `cannot_verify`, whatever those two say. Their request holds the earlier reason and the places that it cited as
   `earlier_finding`, with the rule that it is no evidence and may be wrong, and the cited source is looked up for them.
   The assessor's request never holds it, and if the assessor fails the question again, the others are asked without it.
   The earlier failure is gone only if both decide against it with accepted citations and are models of different makers;

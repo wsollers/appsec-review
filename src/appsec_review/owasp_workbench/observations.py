@@ -15,6 +15,8 @@ REVIEWER_ONLY = "reviewer_only"
 ASSESSOR_NOT_APPLICABLE = "assessor_not_applicable"
 # The assessor failed it with a valid citation, and neither the reviewer nor the second verifier confirmed that.
 ASSESSOR_ONLY = "assessor_only"
+# On a batch without any answer of the assessor: the verifiers still check what an earlier attempt found.
+EARLIER_TO_CHECK = "earlier_failures_to_check"
 # How the limitations begin that say on how little a confirmed failure rests.
 ALSO_CITES = "the finding also cites"
 NOT_BY_REVIEWER = "The independent reviewer did not confirm this failure"
@@ -71,6 +73,8 @@ def disputed_answer(obligation: Mapping[str, Any], dispute: Mapping[str, Any]) -
 
 
 def dispute_label(dispute: Mapping[str, Any] | None) -> str:
+    if dispute and dispute.get("reason") == ASSESSOR_ONLY and dispute.get("independent_reviewer") == "not_satisfied":
+        return "Claimed by one maker's models only, no other maker's model confirmed it: "
     return _LABELS[dispute.get("reason", DISPUTED)] if dispute else ""
 
 

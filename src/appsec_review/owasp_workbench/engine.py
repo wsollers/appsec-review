@@ -23,6 +23,7 @@ from .guidance import assign, load_registry
 from .known_callers import KNOWN_CALLERS
 from .logged_secrets import logs_secret
 from .request_code import called_function
+from .observations import EARLIER_TO_CHECK
 from .standards import StandardCatalog, control_records, digest
 
 
@@ -1006,6 +1007,8 @@ def _submit_without_worker_scope(
 
 
 def batch_requires_independent_review(batch: Mapping[str, Any]) -> bool:
+    if batch.get(EARLIER_TO_CHECK):
+        return True
     if "worker" in batch:
         worker = batch["worker"]
         return (
