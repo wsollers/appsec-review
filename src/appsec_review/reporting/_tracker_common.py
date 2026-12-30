@@ -29,6 +29,7 @@ from appsec_review.review.warrants import warrant_from_json
 STATUS_REAL_ISSUE = "real_issue"
 STATUS_NOT_AN_ISSUE = "not_an_issue"
 STATUS_UNDETERMINED = "undetermined"
+NOT_CHALLENGED = "Not challenged"       # how the challenge text of a club proposition starts that Blue has not answered
 
 STATUS_ORDER: tuple[str, ...] = (
     STATUS_REAL_ISSUE,
@@ -541,6 +542,7 @@ class DownstreamDecisionSnapshot:
     claims: dict[str, ClaimDecisionRecord] = field(default_factory=dict)
     club_by_prop: dict[str, ClubPreverifiedInfo] = field(default_factory=dict)
     club_blue_by_prop: dict[str, dict[str, Any]] = field(default_factory=dict)
+    club_set_aside: dict[str, str] = field(default_factory=dict)    # the stage of a proposition that no verifier saw
     obs_status: dict[str, ObservationReviewStatus] = field(default_factory=dict)
     source_digests: dict[str, str] = field(default_factory=dict)
     claim_aliases: dict[str, set[str]] = field(default_factory=lambda: defaultdict(set))
@@ -1523,6 +1525,8 @@ def collect_downstream_decisions(
             _record_digest(pv_path)
             all_board = set(str(e) for e in pv_doc.get("all_board_entities", ()))
             warrants_en = bool(pv_doc.get("warrants_enabled", False))
+            snap.club_set_aside = {
+                str(row["proposition_id"]): f"{SAST_SET_ASIDE_PREFIX}{row['outcome']}" for row in pv_doc.get("set_aside") or ()}
             seen_cids: set[str] = set()
             for raw_item in sorted(pv_doc["items"], key=lambda x: int(x.get("idx", 0))):
                 if not isinstance(raw_item, Mapping):

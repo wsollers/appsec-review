@@ -17,10 +17,11 @@ from tests.unit.job_independent_review_club.test_club_streaming_reanalysis impor
 RUN = "2026-12-26-9101"
 JOB = "job_independent_review_club"
 AREAS = 3
+CLAIMS = ("The function joins its argument into a path.", "The function follows a link that its path ends in.")
 
 
 def _answer(request) -> ModelResult:
-    """Every area gets a claim, one follow-up question and a contradiction by the challenger."""
+    """Every area gets two claims with one claim id, a follow-up question and a contradiction by the challenger."""
     inner = request.task_input.get("input") or {}
     if "propositions" not in inner and request.task_input["task"] != "reconcile_readings":
         free = inner.get("available_areas") or [{"area_id": "none"}]
@@ -36,9 +37,9 @@ def _answer(request) -> ModelResult:
         payload = {"schema": "appsec-review/club-lead-reconciliation/1", "outcome": "propositions_emitted",
                    "reconciliation_summary": "The value is used unchecked.",
                    "propositions": [{
-                       "neutral_predicate": "The function joins its argument into a path.",
+                       "neutral_predicate": text,
                        "security_predicate": "path_traversal", "cwe_id": "CWE-22", "affected_entities": [label],
-                       "citations": [label], "lead_position": "disagrees_proceed"}],
+                       "citations": [label], "lead_position": "disagrees_proceed"} for text in CLAIMS],
                    "cross_team_questions": [],
                    "followup_requests": [{
                        "subject_anchor": "part0/work.py", "deciding_question": "Is the value checked there?",
@@ -59,7 +60,7 @@ def test_a_restarted_club_uses_the_paid_answers(tmp_path, monkeypatch, teams):
         (f"part{n}", f"part{n}/work.py", f"work_{n}", f"def work_{n}(arg: str):\n    return open('/srv/' + arg)\n# {n}\n")
         for n in range(AREAS)))
 
-    def attempt(number: int) -> Counter:
+    def attempt(number: int) -> tuple[Counter, dict]:
         asked: Counter = Counter()
 
         def infer(request, *, timeout_seconds):
@@ -76,9 +77,13 @@ def test_a_restarted_club_uses_the_paid_answers(tmp_path, monkeypatch, teams):
                 settings=_base_settings(teams=teams, max_reanalysis_bounces=0), scope=scope, core=core,
                 infer=recording.recorded(infer), retry_backoff_seconds=()).run()
         assert result.accounting.areas_closed == AREAS
-        return asked
+        challenged = Counter(record.proposition_id for record in result.blue_challenges)
+        return asked, {prop.proposition_id: (prop.claim_id, prop.neutral_predicate, prop.same_place_as,
+                                             challenged[prop.proposition_id]) for prop in result.verifier_propositions}
 
-    first, second = attempt(1), attempt(2)
-    # Which areas are free when a lead chooses depends on timing, so with several teams a choice may be asked again.
-    choices = {"select_and_frame_area"} if teams > 1 else set()
-    assert first["embedded_blue_challenge"] and not set(second) - choices
+    (first, published), (second, again) = attempt(1), attempt(2)
+    assert first["embedded_blue_challenge"] and not second
+    assert again == published
+    assert len({claim_id for claim_id, *_ in published.values()}) == len(published) == 2 * AREAS
+    assert Counter(text for _id, text, _others, _challenges in published.values()) == dict.fromkeys(CLAIMS, AREAS)
+    assert {(len(others), challenges) for _id, _text, others, challenges in published.values()} == {(1, 1)}

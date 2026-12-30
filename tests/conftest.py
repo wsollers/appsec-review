@@ -333,6 +333,10 @@ def _no_telemetry_report_container(request: pytest.FixtureRequest, monkeypatch: 
 
 @pytest.fixture
 def lookups_in_process(monkeypatch: pytest.MonkeyPatch) -> None:
+    open_lookups_in_process(monkeypatch)
+
+
+def open_lookups_in_process(monkeypatch: pytest.MonkeyPatch) -> None:
     """Open the reviews' retrieval cores in the test process.
 
     For tests about something else than lookup worker processes: each of a job's stages would start its own

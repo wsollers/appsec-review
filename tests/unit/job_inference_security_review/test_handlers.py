@@ -16,7 +16,8 @@ import pytest
 
 from appsec_review.config import VettingSettings, load_config
 from appsec_review.jobs.project_sources import ProjectListing
-from appsec_review.jobs.job_inference_security_review import audit as job_audit
+from appsec_review.jobs.artifacts import INDEPENDENT_CLUB_VERIFICATION
+from appsec_review.jobs.job_inference_security_review import audit as job_audit, independent_club_bridge
 from appsec_review.jobs.job_inference_security_review.audit import AuditInputs
 from appsec_review.inference import ModelResult
 from appsec_review.jobs.job_inference_security_review.job import JOB_ID, PRODUCES, TOPOLOGY, _read, build_job
@@ -81,6 +82,7 @@ LATE_UNITS = (
     "publication.compare_approved_questions",
     "publication.publish_handoff",
 )
+from tests.conftest import open_lookups_in_process
 from tests.unit.review.test_line_owners import DEFINITION, node, shard
 
 
@@ -251,6 +253,7 @@ def _packages_template(tmp_path_factory, _index_template):
     with pytest.MonkeyPatch.context() as mp:
         mp.delenv("APPSEC_REVIEW_CONFIG_OVERLAY", raising=False)
         mp.setattr(os, "fsync", lambda _fd: None)
+        open_lookups_in_process(mp)
         with bounded_file_lock(session_root / "isr-unit-packages-template.lock", 60.0):
             if not ready.is_file():
                 shutil.rmtree(base, ignore_errors=True)
@@ -293,6 +296,7 @@ def _early_units_template(tmp_path_factory, _packages_template):
     with pytest.MonkeyPatch.context() as mp:
         mp.delenv("APPSEC_REVIEW_CONFIG_OVERLAY", raising=False)
         mp.setattr(os, "fsync", lambda _fd: None)
+        open_lookups_in_process(mp)
         with bounded_file_lock(session_root / "isr-unit-early-template.lock", 60.0):
             if not ready.is_file():
                 shutil.rmtree(base, ignore_errors=True)
@@ -417,6 +421,7 @@ def test_lane_units_execute_directly(_packages_template, tmp_path) -> None:
         assert outputs[uid]["terminal_status"] in {"SUCCEEDED", "COMPLETED_WITH_GAPS"}
 
 
+@pytest.mark.usefixtures("lookups_in_process")
 def test_merge_adjudicate_and_score_units_and_tamper_guards(_early_units_template, tmp_path) -> None:
     config_path, run_root = _clone_workspace(_early_units_template.base, _early_units_template.run_id, tmp_path)
     base_settings = load_config(config_path).job(JOB_ID).typed_settings
@@ -949,6 +954,7 @@ def test_an_admitted_lead_is_checked_first_and_stays_out_only_after_a_no(_index_
         ["reported_severity"]]
 
 
+@pytest.mark.usefixtures("lookups_in_process")
 def test_late_synthesis_and_publication_units_execute_directly(_early_units_template, tmp_path, monkeypatch) -> None:
     config_path, run_root = _clone_workspace(_early_units_template.base, _early_units_template.run_id, tmp_path)
     base_settings = load_config(config_path).job(JOB_ID).typed_settings
@@ -956,12 +962,30 @@ def test_late_synthesis_and_publication_units_execute_directly(_early_units_temp
     job = build_job(infer=_fast_infer(ScriptedInfer({"ids": _early_units_template.ids})), repository_root=ROOT)
     job_ctx = _make_job_ctx(run_root, config_path, _early_units_template.run_id, job, typed_settings=fast_settings)
 
-    outputs: dict[str, dict] = dict(_early_units_template.outputs)
+    # The call budget ended before every claim of the club had a score
+    unscored = "club_claim_scoring_unfinished: 0 failed and 2 waiting of 5: the review's call budget is used up (2)"
+    written = {}
+    for name, document in (("preverified", {}), ("report", {"propositions": []})):
+        path = job_ctx.output_dir(INDEPENDENT_CLUB_VERIFICATION) / f"{name}.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        atomic_json(path, document)
+        written[name] = {"path": path.relative_to(run_root).as_posix(), "sha256": file_sha256(path),
+                         "size_bytes": path.stat().st_size}
+    monkeypatch.setattr(
+        independent_club_bridge, "finalize_independent_club_verification",
+        lambda **_options: independent_club_bridge.IndependentClubVerificationResult(
+            report_ref=written["report"], counts={}, gaps=(unscored, "independent_club_verifier:prop-1:REFUSED")))
+
+    outputs: dict[str, dict] = {
+        **_early_units_template.outputs,
+        "club_verification.verify_propositions": {"enabled": True, "preverified": written["preverified"]}}
     for uid in LATE_UNITS:
         outputs[uid] = _run_unit(job, job_ctx, uid, outputs)
 
     handoff_out = outputs["publication.publish_handoff"]
-    assert handoff_out["terminal_status"] in {"SUCCEEDED", "COMPLETED_WITH_GAPS"}
+    assert handoff_out["terminal_status"] == "COMPLETED_WITH_GAPS"
+    assert [gap for gap in handoff_out["gaps"] if "club" in gap] == [
+        "independent_review_club: blind verification or upstream club reported coverage gaps", unscored]
     handoff_doc = _read(job_ctx.run_root, handoff_out["artifact"])
     assert handoff_doc["schema"] == "appsec-review/inference-review-handoff/3"
 

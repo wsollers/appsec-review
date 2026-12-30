@@ -689,6 +689,8 @@ def build_findings_summary(
             "novel": club.novel,
             "overlapping": club.overlapping,
             "not_vetted": club.not_vetted,
+            **({"evaluated_places": club.evaluated_places, "confirmed_places": club.confirmed_places}
+               if club.evaluated_places is not None else {}),
         }
         if club is not None
         else None
@@ -792,6 +794,8 @@ def render_findings_summary_markdown(summary: Mapping[str, Any]) -> str:
             f"Contradicted `{club.get('contradicted', 0)}` \\| "
             f"Novel `{club.get('novel', 0)}` vs Overlapping `{club.get('overlapping', 0)}`"
             + (f" \\| Not vetted `{club['not_vetted']}`" if club.get("not_vetted") else "")
+            + (f" \\| Places `{club['evaluated_places']}`, of them confirmed `{club['confirmed_places']}`"
+               if club.get("evaluated_places") not in (None, club.get("evaluated")) else "")
             + " |"
         )
     lines.extend([

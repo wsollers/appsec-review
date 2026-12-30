@@ -47,6 +47,7 @@ import time
 from types import SimpleNamespace
 from typing import Any, NamedTuple, Protocol
 
+from appsec_review.inference.errors import ExecutionLimit
 from appsec_review.reachability.cuts import Cuts, Found
 from appsec_review.reachability.query import (BASES, NOT_HERE, OUTSIDE_FUNCTIONS, View, answer_items, locate, not_here,
                                               open_programs, view_of)
@@ -247,7 +248,7 @@ class _Judge(_Check):
         ready = []
         try:
             for entry in group:
-                if self.stopped is None:
+                if not self._over():
                     shown = self.shown(entry.lead.observation_id)
                     if shown is None:
                         entry.cause, entry.detail = "source_unreadable", "the source changed after the question was planned"
@@ -385,10 +386,28 @@ def _worded(answer: Mapping[str, Any]) -> dict[str, Any]:
     return {**answer, "result": named(answer["result"]), "meaning": meaning, "builds": builds}
 
 
+class _UntilStopped:
+    """Lets a conversation send its next request only while ``stop`` doesn't say so. It counts nothing."""
+
+    def __init__(self, stop: Callable[[], bool]) -> None:
+        self.exhausted = stop
+
+    def reserve(self, _request: Any) -> str:
+        if self.exhausted():
+            raise ExecutionLimit("stopped")
+        return ""
+
+    def settle(self, _reservation: str, **_used: Any) -> None:
+        return None
+
+    def close(self, *, failed: bool = False) -> None:
+        return None
+
+
 def judge_for(
         judge: type[_Judge], *, settings: ReachJudgmentSettings, profile: Any, infer: Callable[..., Any], guidance: TriageGuidance,
         schemas: Any, sources: FunctionSources, shared: SharedArtifacts | None, budget: JobBudget | None, slots: Slots,
-        **turn: Any) -> _Judge:
+        stop: Callable[[], bool] | None = None, **turn: Any) -> _Judge:
     """The way to ask, with the outage model of the settings. ``turn`` says when a request is repeated."""
     profiles = [profile]
     if settings.outage_fallback_model not in {"", profile.model}:
@@ -397,7 +416,8 @@ def judge_for(
         settings=settings, profiles=profiles, infer=infer, sources=sources,  # type: ignore[arg-type]
         reference=None, guidance=guidance, schemas=schemas, shared=shared, slots=slots,
         turn={**turn, "run_root": shared.run_root if shared is not None else None},
-        accounting=_TriageCallAccounting(budget) if budget is not None else None)
+        stop=stop, accounting=(_TriageCallAccounting(budget) if budget is not None else
+                               _UntilStopped(stop) if stop is not None else None))
 
 
 def judge_reachability(stores: Sequence[Path | str], items: Iterable[Mapping[str, Any]], output: Path | str, *,
@@ -410,13 +430,14 @@ def judge_reachability(stores: Sequence[Path | str], items: Iterable[Mapping[str
                        progress: Progress | None = None, log: Callable[[str], None] | None = None,
                        estimate_only: bool = False, graphs: VerifiedGraphs | None = None,
                        not_reachable_is_proof: bool = False, allow_files_not_built: bool = False,
-                       facts: MissingFacts | None = None) -> dict[str, Any]:
+                       facts: MissingFacts | None = None, stop: Callable[[], bool] | None = None) -> dict[str, Any]:
     """Decide for each item whether it goes on, is held or is set aside, and write one line per item to ``output``.
 
     ``stores`` and ``items`` are those of ``reachability.query``. An item can also have ``weaknesses``, its CWE names. The
     estimate, the questions and the returned summary are written beside ``output``. When the model can't be reached, the
     items that wait for it go on as ``unknown`` and the summary says so in ``stopped`` and ``unanswered``; the answers so far
-    are stored and a rerun doesn't pay for them.
+    are stored and a rerun doesn't pay for them. Once ``stop`` says so, no new request begins, and it is the same for the
+    items that wait for one.
 
     ``estimate_only`` writes the core's answers, the estimate and the first questions, also when the step is switched off,
     and stops. It makes no call, so ``infer`` can be ``None``. Give it an ``output`` of its own.
@@ -437,7 +458,7 @@ def judge_reachability(stores: Sequence[Path | str], items: Iterable[Mapping[str
         _Judge, settings=settings, profile=profile, infer=infer, guidance=guidance, schemas=schemas, sources=sources,
         shared=shared, budget=budget, slots=slots, max_attempts=max_attempts, retry_on_timeout=retry_on_timeout,
         retry_on_provider_error=retry_on_provider_error, backoff_seconds=backoff_seconds,
-        response_remediation_attempts=response_remediation_attempts)
+        response_remediation_attempts=response_remediation_attempts, stop=stop)
     failed = True
     try:
         with ExitStack() as stack:

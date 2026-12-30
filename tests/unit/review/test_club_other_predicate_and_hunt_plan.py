@@ -283,7 +283,14 @@ def test_refine_club_proposition_cwe_preserves_valid_specific_predicates_and_upd
         blue_disposition=None,
     )
 
-    merged = deduplicate_verifier_propositions([prop_other, prop_peer, prop_cfg_other])
+    linked = deduplicate_verifier_propositions([prop_other, prop_peer, prop_cfg_other])
+    assert {prop.proposition_id: prop.same_place_as for prop in linked} == {
+        prop_other.proposition_id: (prop_peer.proposition_id,),
+        prop_peer.proposition_id: (prop_other.proposition_id,),
+        prop_cfg_other.proposition_id: (),
+    }
+    merged = deduplicate_verifier_propositions(
+        [prop_other, replace(prop_peer, neutral_predicate=prop_other.neutral_predicate), prop_cfg_other])
     assert len(merged) == 2
     by_cwe = {p.cwe_id: p for p in merged}
     assert by_cwe["CWE-476"].security_predicate is SecurityPredicate.MEMORY_CORRUPTION

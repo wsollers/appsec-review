@@ -13,7 +13,9 @@ import pytest
 
 from appsec_review.config import VettingSettings
 from appsec_review.config.inference_review import ReachJudgmentSettings
+from appsec_review.inference import ModelResult
 from appsec_review.inference.errors import ProviderError
+from appsec_review.reachability import Function
 from appsec_review.reachability.published import PublishedStores
 from appsec_review.reachability.store import Gap, Program
 from appsec_review.review.issue_gate import (
@@ -418,9 +420,9 @@ def test_single_silent_questions_in_a_row_are_an_outage_too(tmp_path) -> None:
         shared.settle("hunt", "p", [issue("a", "one-more")])
 
 
-@pytest.mark.parametrize("cause", ["rate_limit", "refused", "invalid_output", "budget"])
+@pytest.mark.parametrize("cause", ["rate_limit", "refused", "invalid_output", "budget", "stopped"])
 def test_refusals_and_rate_limits_that_pass_are_no_outage(tmp_path, cause) -> None:
-    summary = {"unanswered": {cause: 500}, "stopped": cause if cause == "budget" else None}
+    summary = {"unanswered": {cause: 500}, "stopped": cause if cause in ("budget", "stopped") else None}
     records = gate(tmp_path, Judge(summary)).settle("hunt", "p", [issue("a", "elsewhere")])
     assert records["a"].goes_on and records["a"].reachability.state == "unknown"
 
@@ -465,7 +467,7 @@ def test_two_gates_of_one_attempt_never_share_a_folder(tmp_path) -> None:
 class Step:
     """A ``ReachStep`` over the source and the program of the outside-code tests, with everything it was given."""
 
-    def __init__(self, tmp_path: Path, infer, **options) -> None:
+    def __init__(self, tmp_path: Path, infer, *, attempt: int = 1, **options) -> None:
         self.opened, self.closed, self.pinned = 0, 0, []
         self.folder = source_folder(tmp_path)
         run = tmp_path / "run"
@@ -476,7 +478,7 @@ class Step:
                 retry=SimpleNamespace(max_attempts=1, backoff_seconds=(), retry_on_timeout=False, retry_on_provider_error=False)),
             infer=infer, repository_root=ROOT, schemas=SCHEMAS, slots=lambda _live, _waiting: 1,
             shared=SharedArtifacts(run, tmp_path / "attempt", {
-                "run_id": "2026-12-27-0001", "job_id": "job_inference_security_review", "attempt_id": "attempt_0001"}),
+                "run_id": "2026-12-27-0001", "job_id": "job_inference_security_review", "attempt_id": f"attempt_{attempt:04d}"}),
             cache=tmp_path / "sweeps", open_sources=self.open, pin=self.pinned.append,
             **{"not_reachable_is_proof": True, **options})
         self.stores = PublishedStores((program(tmp_path),), ({"build": "server"},))
@@ -525,6 +527,112 @@ def test_the_passes_of_a_gate_verify_the_store_once(tmp_path, monkeypatch) -> No
         shared.settle("hunt", name, [scored({**SCRIPT_READ, "item": name, "statement": name})])
     assert reach_totals(tmp_path / "attempt")["passes"] == 2
     assert verified == list(given.stores.paths)
+
+
+class Attempts:
+    """Attempts of one run to settle two issues behind one reader, and one in a script: both steps have to ask."""
+
+    def __init__(self, tmp_path: Path) -> None:
+        names = ("main", "reader", "left", "right")
+        self.root = tmp_path
+        source_folder(tmp_path, {
+            f"src/{name}.cpp": f"int {name}(char *arg)\n{{\n\treturn use(arg);\n}}\n" for name in names})
+        self.store = build(tmp_path / "calls.sqlite", [("main", "reader"), ("main", "left"), ("main", "right")],
+                           functions=[Function(name, name, f"src/{name}.cpp", 1, 4) for name in names])
+        self.issues = [*(ScoredIssue(name, (), name, ({"path": f"src/{name}.cpp", "start_line": 3},), HIGH)
+                         for name in names[2:]), scored(SCRIPT_READ)]
+        self.requests: list[int] = []           # per attempt
+
+    def __call__(self, passes: list[list[ScoredIssue]], **options) -> tuple[dict[str, str], list[str]]:
+        """The outcomes of the next attempt, and the questions it paid for."""
+        asked: list[str] = []
+        self.requests.append(0)
+        number = len(self.requests)
+
+        def answer(request, *, timeout_seconds):
+            self.requests[-1] += 1
+            items = []
+            for finding in request.task_input["findings"]:
+                asked.append(json.dumps({key: value for key, value in finding.items() if key not in ("lead_id", "sources")}))
+                source = finding["sources"][0]
+                items.append({"lead_id": finding["lead_id"], "answer": "yes" if '"right"' in asked[-1] else "no", "through": None,
+                              "reason": "The line shows it.",
+                              "evidence": [{"source": source, "line": request.task_input["sources"][source]["first_line"]}]})
+            return ModelResult({"schema": "appsec-review/reach-judgment-result/1", "items": items}, input_tokens=100, output_tokens=10)
+
+        given = Step(self.root, answer, attempt=number)
+        shared = gate(self.root / f"attempt-{number}", given.step, stores=PublishedStores((self.store,), given.stores.rows))
+        return {name: outcome for group in passes
+                for name, outcome in outcomes(shared.settle("club", "p", group, **options)).items()}, asked
+
+
+@pytest.mark.parametrize("together_first", [True, False], ids=["together_first", "apart_first"])
+def test_a_restart_pays_for_no_question_again_when_other_issues_share_its_passes(tmp_path, together_first) -> None:
+    """Who waits at the same moment depends on timing. Paid answers are kept by question, not by pass."""
+    attempt = Attempts(tmp_path)
+    ways = [[attempt.issues], [[one] for one in reversed(attempt.issues)]]
+    first, paid = attempt(ways[0 if together_first else 1])
+    second, again = attempt(ways[1 if together_first else 0])
+    assert first == second == {"left": "set_aside_by_model", "right": "passed", "script": "set_aside_by_model"}
+    assert set(Counter(paid).values()) == {1, 2} and not again                  # what keeps an issue out is asked twice
+
+
+@pytest.mark.parametrize("sent", [0, 1, 2, 3])
+def test_once_the_caller_has_to_stop_no_question_begins_and_the_next_attempt_goes_on_from_there(tmp_path, sent) -> None:
+    attempt = Attempts(tmp_path)
+    decided = {"left": "set_aside_by_model", "right": "passed", "script": "set_aside_by_model"}
+    stopped, paid = attempt([attempt.issues], stop=lambda: attempt.requests[-1] >= sent)
+    assert attempt.requests == [sent] and stopped["right"] == "passed"
+    assert all(outcome in ("passed", decided[name]) for name, outcome in stopped.items())       # nothing is held for it
+    assert sent or set(stopped.values()) == {"passed"}
+
+    finished, rest = attempt([attempt.issues])
+    assert finished == decided and rest and set(Counter(paid + rest).values()) == {1, 2}
+    assert attempt([attempt.issues], stop=lambda: True) == (decided, [])        # what is stored counts after the end, too
+
+
+class StopJudge(Judge):
+    """Notes for each pass whether it has to stop, ``None`` if it was given no way to know."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.stops: list[bool | None] = []
+
+    def __call__(self, stores, items, output, stop=None):
+        self.stops.append(stop() if stop is not None else None)
+        return super().__call__(stores, items, output)
+
+
+@pytest.mark.parametrize(("says", "stops"), [
+    ((True, True), True), ((True, False), False), ((True, None), None), ((None, None), None)])
+def test_a_pass_stops_only_if_everyone_who_waits_for_it_has_to(tmp_path, says, stops) -> None:
+    judge = StopJudge()
+    judge.hold = threading.Event()
+    shared = gate(tmp_path, judge)
+    with ThreadPoolExecutor(3) as pool:
+        first = pool.submit(shared.settle, "club", "area-0", [issue("a", "reachable")])
+        assert judge.started.wait(10)
+        rest = [pool.submit(shared.settle, "club", f"area-{n}", [issue(f"i{n}", f"file{n}")],
+                            stop=None if said is None else lambda said=said: said) for n, said in enumerate(says, start=1)]
+        while len(shared._waiting) < 2 and not any(future.done() for future in rest):
+            threading.Event().wait(0.01)
+        judge.hold.set()
+        assert all(record.goes_on for future in (first, *rest) for record in future.result(10).values())
+    assert judge.stops == [None, stops]
+
+
+def test_a_pass_that_nobody_answers_is_not_tried_again_after_the_end(tmp_path) -> None:
+    ended = threading.Event()
+
+    class LastJudge(StopJudge):
+        def __call__(self, stores, items, output, stop=None):
+            ended.set()
+            return super().__call__(stores, items, output, stop)
+
+    judge = LastJudge()
+    judge.summaries = [GONE]
+    records = gate(tmp_path, judge).settle("club", "area", [issue("a", "elsewhere")], stop=ended.is_set)      # no pause
+    assert records["a"].goes_on and len(judge.asked) == 1
 
 
 def test_a_missing_cpp_program_keeps_what_calls_decide_but_not_scripts(tmp_path) -> None:

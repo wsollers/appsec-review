@@ -439,7 +439,8 @@
     "job_independent_review_club": {
       "unit": [
         "tests/test_job_selection.py",
-        "tests/orchestration/test_topology.py"
+        "tests/orchestration/test_topology.py",
+        "tests/unit/job_independent_review_club/test_club_issue_gate.py"
       ],
       "integration": [],
       "acceptance": [],

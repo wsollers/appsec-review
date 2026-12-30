@@ -830,6 +830,19 @@ def test_a_spent_budget_keeps_every_item(tmp_path):
     assert summary["calls"] <= 1 and summary["unanswered"]
 
 
+@pytest.mark.parametrize("sent", [0, 1, 2])
+def test_a_question_that_has_to_be_repeated_is_not_after_the_end(tmp_path, sent):
+    requests = []
+
+    def nonsense(request, *, timeout_seconds):
+        requests.append(request)
+        return ModelResult({"schema": "appsec-review/reach-judgment-result/1", "items": []}, input_tokens=1, output_tokens=1)
+
+    decisions, summary = judge(build(tmp_path / "a.sqlite"), nonsense, *PARSERS, stop=lambda: len(requests) >= sent)
+    assert len(requests) == sent and states(decisions) == dict.fromkeys(PARSERS, KEPT)
+    assert (summary["stopped"], set(summary["unanswered"])) == ("stopped", {"stopped"})
+
+
 def test_builds_share_a_question_and_an_item_must_be_ruled_out_in_each(tmp_path):
     server, client = build(tmp_path / "s.sqlite"), build(tmp_path / "c.sqlite", name="client")
     model = Model(lambda *_: "yes")

@@ -103,11 +103,13 @@ from appsec_review.review.claims import (
     normalize_entities,
     normalize_security_predicate,
 )
+from appsec_review.review.club_gate import SCORING_STAGE, ClaimPlaces, decision
 from appsec_review.review.compact import Expansion
 from appsec_review.review.identity import make_id, sha256_hex
 from appsec_review.review.independence import ActorRecord
 from appsec_review.review.independent_club import (
     BLUE_CHALLENGE_OUTPUT_SCHEMA,
+    BLUE_DISPOSITION_RANK,
     CLUB_ROLES,
     COHORT_ID,
     GUIDANCE_JOB,
@@ -135,10 +137,13 @@ from appsec_review.review.independent_club import (
     SealedObservation,
     SourceRange,
     canonical_digest,
+    count_places,
     deduplicate_verifier_propositions,
     derive_club_model_inflight_caps,
     refine_club_proposition_cwe,
+    statement_text,
 )
+from appsec_review.review.issue_stream import COPY_ORDER, IssueRecord
 from appsec_review.review.labels import LabelTable
 from appsec_review.review.models import (
     CellStatus,
@@ -149,6 +154,7 @@ from appsec_review.review.models import (
     Role,
     SecurityPredicate,
 )
+from appsec_review.review.pre_vetting import IssueLocation, budget_end
 from appsec_review.review.references import load_cwe_reference
 from appsec_review.review.streaming_pipeline import (
     AtomicMaildirSpool,
@@ -615,6 +621,21 @@ def _extract_entity_line_span(ent: Mapping[str, Any]) -> tuple[int, int] | None:
             if s_parsed >= 1:
                 return s_parsed, max(s_parsed, e_parsed)
     return None
+
+
+def proposition_places(core: Any, prop: NeutralVerifierProposition) -> ClaimPlaces:
+    """The source ranges that the issue gate rates and checks for a proposition."""
+    affected = prop.affected_entities or prop.admitted_evidence_ids
+    places = {}
+    for entity_id, meta in lookup_sast_blind_entity_meta(
+            core, tuple(dict.fromkeys((*affected, *prop.admitted_evidence_ids)))).items():
+        span = _extract_entity_line_span(meta)
+        if span is not None and meta.get("path"):
+            places[entity_id] = IssueLocation(_normalize_rel_path(str(meta["path"])), *span)
+    return ClaimPlaces(
+        affected=tuple(sorted({places[found] for found in affected if found in places})),
+        evidence=tuple(sorted({place for found, place in places.items()
+                               if found not in affected and not found.startswith("asr:source_file:")})))
 
 
 def _requested_line_ranges(*texts: str) -> list[tuple[int, int]]:
@@ -4556,6 +4577,42 @@ def _classify_failure(
     return AssignmentLifecycle.WRAPPER_FAILED, FailureLayer.WRAPPER, reasons[:240]
 
 
+_SELECTION_BLOCKS = 64
+
+
+def _selection_blocks(area_ids: Sequence[str], max_areas: int | str) -> tuple[tuple[str, ...], ...]:
+    """The board cut into fixed groups; a team chooses within one group, however many teams there are.
+
+    With an area limit there are at most that many groups, so a choice decides what is left out.
+    """
+    ids = tuple(dict.fromkeys(area_ids))
+    size = len(ids) // _SELECTION_BLOCKS if max_areas == ALL else math.ceil(len(ids) / max(1, int(max_areas)))
+    size = max(1, min(8, size))
+    return tuple(ids[start:start + size] for start in range(0, len(ids), size))
+
+
+def _request_view(task_input: Mapping[str, Any]) -> dict[str, Any]:
+    """The task input with its messages in the order of what they say, not of when they came.
+
+    ``relabel_for_model`` leaves out who asked, when, and in which attempt.
+    """
+    view = dict(task_input)
+    if view.get("delivered_inbox_messages"):
+        view["delivered_inbox_messages"] = sorted(
+            view["delivered_inbox_messages"], key=lambda msg: canonical_digest(relabel_for_model(msg, {}))
+        )
+    return view
+
+
+def _context_copy(
+    held: tuple[Any, ...], meta_out: dict[str, dict[str, Any]] | None,
+) -> tuple[list[dict[str, Any]], tuple[str, ...]]:
+    records, eids, meta = held
+    if meta_out is not None:
+        meta_out.update(meta)
+    return [dict(item) for item in records], eids
+
+
 def _deterministic_area_selection_payload(area: ComponentBoardItem) -> dict[str, Any]:
     paths_preview = ", ".join(area.source_paths[:4]) or area.name
     return {
@@ -5506,6 +5563,18 @@ class _AreaChallengeState:
     all_blue_challenges: list[BlueChallengeRecord] = field(default_factory=list)
     latest_blue_by_idx: dict[int, BlueChallengeRecord] = field(default_factory=dict)
     reanalysis_ticket: ReanalysisTicket | None = None
+    # Propositions that the issue gate doesn't let through: published with the reason, never challenged.
+    set_aside: list[dict[str, Any]] = field(default_factory=list)
+    issue_records: dict[tuple[Any, ...], IssueRecord] = field(default_factory=dict)
+    # The id of a claim that the Lead worded anew after a challenge, by identity and new statement.
+    reworded: dict[tuple[str, str], str] = field(default_factory=dict)
+    # What the Lead's answers to a challenge don't claim any more, by proposition id.
+    withdrawn: dict[str, dict[str, Any]] = field(default_factory=dict)
+
+
+def _claim_made(prop: NeutralVerifierProposition) -> tuple[Any, ...]:
+    """What the proposition says and rests on, without its place in an answer."""
+    return prop.claim_id, prop.neutral_predicate, prop.affected_entities, prop.admitted_evidence_ids
 
 
 @dataclass(frozen=True, slots=True)
@@ -5528,6 +5597,7 @@ class ClubRunResult:
     timeline_document: Mapping[str, Any]
     producer_gaps: tuple[dict[str, Any], ...]
     stage_transitions: tuple[StageTransitionEvent, ...] = ()
+    issue_decisions: Mapping[str, Mapping[str, Any]] | None = None      # by proposition id; None: nothing was filtered
 
 
 class ClubManager:
@@ -5552,7 +5622,10 @@ class ClubManager:
         retry_backoff_seconds: tuple[int, ...] = (2, 5),
         model_inflight_caps: Mapping[str, int] | None = None,
         response_remediation_attempts: int | None = None,
+        issue_gate: Callable[[Sequence[NeutralVerifierProposition], Callable[[], bool]], Sequence[IssueRecord]] | None = None,
     ) -> None:
+        """``issue_gate`` decides all propositions of an area at once, before any is challenged. It gets a function that
+        says whether to stop asking. ``None``: every proposition is challenged."""
         if not settings.sast_blind:
             raise IntegrityError("Independent Review Club requires sast_blind=True")
         if scope.leaked_sast_fields:
@@ -5572,6 +5645,7 @@ class ClubManager:
         self._clock_ns = clock_ns
         self._retry_backoff_seconds = tuple(retry_backoff_seconds)
         self._response_remediation_attempts = response_remediation_attempts
+        self._issue_gate = issue_gate
 
         self._registry = load_registry(self._repository_root)
         tax_root = self._repository_root / TAXONOMY_DIRECTORY
@@ -5626,16 +5700,20 @@ class ClubManager:
         self._symbol_cache: dict[str, str | None] = {}
         self._entity_meta_cache: dict[str, dict[str, Any]] = {}
         self._memo_key_locks: dict[tuple[Any, ...], threading.Lock] = {}
-        self._bin_dissection_cache: dict[tuple[str, ...], tuple[list[dict[str, Any]], tuple[str, ...]]] = {}
+        self._bin_dissection_cache: dict[tuple[str, ...], tuple[Any, ...]] = {}
         self._area_constructs_cache: dict[str | tuple[str, ...], tuple[str, ...]] = {}
         self._area_source_spans_cache: dict[str | tuple[str, ...], tuple[str, ...]] = {}
         self._excerpts_cache = _ExcerptCache()
         self._dfd_context_cache: dict[tuple[tuple[str, ...], tuple[str, ...]], list[dict[str, Any]]] = {}
-        self._doc_drift_cache: dict[tuple[Any, ...], tuple[list[dict[str, Any]], tuple[str, ...]]] = {}
-        self._owasp_gaps_cache: dict[tuple[Any, ...], tuple[list[dict[str, Any]], tuple[str, ...], list[str]]] = {}
+        self._doc_drift_cache: dict[tuple[Any, ...], tuple[Any, ...]] = {}
+        self._owasp_gaps_cache: dict[tuple[Any, ...], tuple[Any, ...]] = {}
         self._caller_entities_cache: dict[Any, Any] = {}
         self._dfd_route_peers_cache: dict[str | tuple[str, ...], tuple[tuple[str, ...], tuple[dict[str, Any], ...]]] = {}
-        self._selecting_areas: set[str] = set()
+        self._selection_blocks = _selection_blocks(
+            [item.area_id for item in scope.board_items], settings.max_areas_per_run
+        )
+        self._busy_blocks: set[int] = set()
+        self._block_free = threading.Condition(self._lock)
         self._cells_asked: Counter[str] = Counter()
         self._answering_message_ids: set[str] = set()
         self._stealable_runners: dict[str, tuple[str, Callable[[ExecutionToken, AssignmentLease], _AssignmentOutcome], Future[_AssignmentOutcome]]] = {}
@@ -5644,6 +5722,7 @@ class ClubManager:
         self._blue_challenges: list[BlueChallengeRecord] = []
         self._followups: list[AutonomousFollowupRecord] = []
         self._propositions: list[NeutralVerifierProposition] = []
+        self._issue_records: dict[str, IssueRecord] = {}
         self._gaps: list[dict[str, Any]] = list(scope.producer_gaps)
 
         self._zero_proposition_blue_skips = 0
@@ -5667,7 +5746,7 @@ class ClubManager:
         self._participant_tokens: dict[str, ExecutionToken] = {}
         self._unstarted_teams: set[str] = set()
         areas = len(scope.board_items)
-        first_teams = max(1, min(areas, model_slots(0, areas))) if settings.teams == AUTO else settings.teams
+        first_teams = max(1, min(len(self._selection_blocks), model_slots(0, areas))) if settings.teams == AUTO else settings.teams
         for _ in range(first_teams):
             self._add_team()
 
@@ -5693,10 +5772,13 @@ class ClubManager:
         board = self._store.list_board()
         available = {str(entry["area_id"]) for entry in board if entry.get("state") == AreaState.AVAILABLE.value}
         with self._lock:
-            free = available - self._selecting_areas
+            free = sum(
+                index not in self._busy_blocks and not available.isdisjoint(block)
+                for index, block in enumerate(self._selection_blocks)
+            )
             if (
                 self._area_limit_reached()
-                or len(free) <= len(self._unstarted_teams)
+                or free <= len(self._unstarted_teams)
                 or len(self._teams) >= len(board)
             ):
                 return None
@@ -5730,16 +5812,18 @@ class ClubManager:
                 self._memo_key_locks[key] = lock
             return lock
 
-    def _cached_bin_dissection(self, all_paths: tuple[str, ...]) -> tuple[list[dict[str, Any]], tuple[str, ...]]:
+    def _cached_bin_dissection(
+        self, all_paths: tuple[str, ...], *, meta_out: dict[str, dict[str, Any]] | None = None,
+    ) -> tuple[list[dict[str, Any]], tuple[str, ...]]:
         with self._lock:
             hit = self._bin_dissection_cache.get(all_paths)
         if hit is not None:
-            return [dict(item) for item in hit[0]], hit[1]
+            return _context_copy(hit, meta_out)
         with self._key_lock(("bin_dissection", all_paths)):
             with self._lock:
                 hit = self._bin_dissection_cache.get(all_paths)
             if hit is not None:
-                return [dict(item) for item in hit[0]], hit[1]
+                return _context_copy(hit, meta_out)
             meta_found: dict[str, dict[str, Any]] = {}
             lookup_gaps: list[str] = []
             computed = build_inline_binary_dissection_context(
@@ -5751,11 +5835,10 @@ class ClubManager:
                     GapCode.INPUT_UNAVAILABLE, f"{text} (files: {', '.join(all_paths)})"[:500],
                     unit_id=self._unit_id, scope_id=scope_id, retryable=False,
                 ))
+            held = (*computed, meta_found)
             with self._lock:
-                if meta_found:
-                    self._entity_meta_cache.update(meta_found)
-                self._bin_dissection_cache[all_paths] = computed
-            return [dict(item) for item in computed[0]], computed[1]
+                self._bin_dissection_cache[all_paths] = held
+            return _context_copy(held, meta_out)
 
     def _cached_module_excerpts(
         self,
@@ -5850,17 +5933,20 @@ class ClubManager:
         excerpts: Sequence[Mapping[str, Any]],
         *,
         shown_ranges: tuple[SourceRange, ...] = (),
+        meta_out: dict[str, dict[str, Any]] | None = None,
     ) -> tuple[list[dict[str, Any]], tuple[str, ...]]:
-        cache_key = _excerpt_key("contract_excerpts", all_paths, component_id, shown_ranges)
+        cache_key = _excerpt_key(
+            "contract_excerpts", all_paths, component_id, area_name, shown_ranges, [dict(item) for item in excerpts]
+        )
         with self._lock:
             hit = self._excerpts_cache.get(cache_key)
         if hit is not None:
-            return [dict(item) for item in hit[0]], hit[1]
+            return _context_copy(hit, meta_out)
         with self._key_lock(("contract_excerpts", cache_key)):
             with self._lock:
                 hit = self._excerpts_cache.get(cache_key)
             if hit is not None:
-                return [dict(item) for item in hit[0]], hit[1]
+                return _context_copy(hit, meta_out)
             meta_found: dict[str, dict[str, Any]] = {}
             records, eids = build_inline_contract_excerpts(
                 self._core,
@@ -5870,11 +5956,10 @@ class ClubManager:
                 area_name=area_name,
                 meta_out=meta_found,
             )
+            held = (records, eids, meta_found)
             with self._lock:
-                if meta_found:
-                    self._entity_meta_cache.update(meta_found)
-                self._excerpts_cache.put(cache_key, (records, eids))
-            return [dict(item) for item in records], eids
+                self._excerpts_cache.put(cache_key, held)
+            return _context_copy(held, meta_out)
 
     def _cached_dfd_context(
         self,
@@ -5902,17 +5987,18 @@ class ClubManager:
         area_entities: Sequence[str],
         *,
         area_id: str = "",
+        meta_out: dict[str, dict[str, Any]] | None = None,
     ) -> tuple[list[dict[str, Any]], tuple[str, ...]]:
-        key = ("doc_drift", area_id, all_paths)
+        key = ("doc_drift", area_id, all_paths, tuple(sorted(set(area_entities))))
         with self._lock:
             hit = self._doc_drift_cache.get(key)
         if hit is not None:
-            return [dict(item) for item in hit[0]], hit[1]
+            return _context_copy(hit, meta_out)
         with self._key_lock(("doc_drift_context", key)):
             with self._lock:
                 hit = self._doc_drift_cache.get(key)
             if hit is not None:
-                return [dict(item) for item in hit[0]], hit[1]
+                return _context_copy(hit, meta_out)
             meta_found: dict[str, dict[str, Any]] = {}
             records, eids = build_inline_doc_drift_context(
                 self._core,
@@ -5920,11 +6006,10 @@ class ClubManager:
                 area_entities=area_entities,
                 meta_out=meta_found,
             )
+            held = (records, eids, meta_found)
             with self._lock:
-                if meta_found:
-                    self._entity_meta_cache.update(meta_found)
-                self._doc_drift_cache[key] = (records, eids)
-            return [dict(item) for item in records], eids
+                self._doc_drift_cache[key] = held
+            return _context_copy(held, meta_out)
 
     def _cached_owasp_gaps_context(
         self,
@@ -5933,17 +6018,18 @@ class ClubManager:
         area_entities: Sequence[str],
         *,
         area_id: str = "",
+        meta_out: dict[str, dict[str, Any]] | None = None,
     ) -> tuple[list[dict[str, Any]], tuple[str, ...], list[str]]:
-        key = ("owasp_gaps", area_id, component_id, all_paths)
+        key = ("owasp_gaps", area_id, component_id, all_paths, tuple(sorted(set(area_entities))))
         with self._lock:
             hit = self._owasp_gaps_cache.get(key)
         if hit is not None:
-            return [dict(item) for item in hit[0]], hit[1], list(hit[2])
+            return (*_context_copy(hit[:3], meta_out), list(hit[3]))
         with self._key_lock(("owasp_gaps_context", key)):
             with self._lock:
                 hit = self._owasp_gaps_cache.get(key)
             if hit is not None:
-                return [dict(item) for item in hit[0]], hit[1], list(hit[2])
+                return (*_context_copy(hit[:3], meta_out), list(hit[3]))
             meta_found: dict[str, dict[str, Any]] = {}
             left_out: list[str] = []
             records, eids = build_inline_owasp_gaps_context(
@@ -5954,11 +6040,10 @@ class ClubManager:
                 meta_out=meta_found,
                 left_out=left_out,
             )
+            held = (records, eids, meta_found, left_out)
             with self._lock:
-                if meta_found:
-                    self._entity_meta_cache.update(meta_found)
-                self._owasp_gaps_cache[key] = (records, eids, left_out)
-            return [dict(item) for item in records], eids, list(left_out)
+                self._owasp_gaps_cache[key] = held
+            return (*_context_copy(held[:3], meta_out), list(left_out))
 
     def _register_stealable_assignment(
         self,
@@ -6079,17 +6164,13 @@ class ClubManager:
                 hit = self._area_source_spans_cache.get(cache_key)
             if hit is not None:
                 return hit
-            meta_found: dict[str, dict[str, Any]] = {}
             computed = lookup_sast_blind_area_source_spans(
                 self._core,
                 base_paths,
                 area_id=area.area_id,
-                meta_out=meta_found,
                 source_ranges=area.source_ranges,
             )
             with self._lock:
-                if meta_found:
-                    self._entity_meta_cache.update(meta_found)
                 self._area_source_spans_cache[cache_key] = computed
             return computed
 
@@ -6179,6 +6260,102 @@ class ClubManager:
                 }
             )
         return refined_list
+
+    def _claim(self, prop: Mapping[str, Any]) -> tuple[str, str]:
+        """The identity of what the Lead claims, and the statement."""
+        raw_cwe = prop.get("cwe_id")
+        norm_cwe, sec_pred = refine_club_proposition_cwe(
+            None if raw_cwe is None else str(raw_cwe),
+            str(prop["security_predicate"]),
+            str(prop["neutral_predicate"]),
+            accepted_cwe_ids=self._accepted_cwe_ids,
+        )
+        claim_id = claim_identity(normalize_entities(prop["affected_entities"], self._enclosing_symbol), norm_cwe, sec_pred)
+        return claim_id, statement_text(str(prop["neutral_predicate"]))
+
+    def _proposition_ids(self, state: _AreaChallengeState, propositions: Sequence[Mapping[str, Any]]) -> list[str]:
+        """An id for each proposition that doesn't depend on its place, so Blue's records keep pointing to their claim."""
+        found: list[str] = []
+        for claim in map(self._claim, propositions):
+            body = {"run_id": self._run_id, "area_id": state.area.area_id, "claim_id": claim[0], "statement": claim[1]}
+            copy = 0
+            prop_id = state.reworded.get(claim) or _club_id("prp", {**body, "copy": copy})
+            while prop_id in found:
+                copy += 1
+                prop_id = _club_id("prp", {**body, "copy": copy})
+            found.append(prop_id)
+        return found
+
+    def _take_new_answer(
+        self, state: _AreaChallengeState, new_rec: dict[str, Any], propositions: list[dict[str, Any]],
+    ) -> None:
+        """Put the Lead's answer to a challenge in place of the challenged one. Blue's records stay with their claims.
+
+        The same identity is the same claim, and also needs the same statement where an answer has several claims with
+        that identity. One that the issue gate had set aside, so that it wasn't challenged, stays that claim if the answer
+        repeats it. A record whose claim isn't there any more is dropped. If the Lead withdrew everything it said so.
+        Otherwise it is open what became of the claim, and a gap has the number. Either way the claim is published as
+        withdrawn.
+        """
+        before, after, aside = (
+            [self._claim(prop) for prop in rows] for rows in (state.props_list, propositions, state.set_aside))
+        alike = {claim_id for claims in (before, [claim for claim in after if claim not in aside])
+                 for claim_id, number in Counter(claim_id for claim_id, _ in claims).items() if number > 1}
+
+        def about(claim: tuple[str, str]) -> tuple[str, ...]:
+            return claim if claim[0] in alike or claim in aside else claim[:1]
+
+        records: dict[tuple[str, ...], BlueChallengeRecord] = {}
+        for idx, record in state.latest_blue_by_idx.items():
+            known = records.setdefault(about(before[idx]), record)
+            if BLUE_DISPOSITION_RANK[record.disposition] > BLUE_DISPOSITION_RANK[known.disposition]:
+                records[about(before[idx])] = record
+        places = [about(claim) for claim in after]
+        self._keep_withdrawn(state, [idx for idx, claim in enumerate(before) if about(claim) not in places], new_rec)
+        lost = sum(about(before[idx]) not in places for idx in state.latest_blue_by_idx)
+        if lost and places:
+            self._add_gap(producer_gap(
+                GapCode.PRODUCER_REPORTED_GAP,
+                f"club_blue_challenge_without_claim: {lost} of {len(state.latest_blue_by_idx)} challenges on "
+                f"{state.area.area_id} are about a claim that the Lead's answer to them doesn't have (round {state.bounce_index})",
+                unit_id=self._unit_id,
+                scope_id=state.area.area_id,
+                retryable=False,
+            ))
+        ids = {about(claim): prop_id for claim, prop_id in zip(before, self._proposition_ids(state, state.props_list))}
+        state.reworded.update((claim, ids[claim[:1]]) for claim in after if about(claim) == claim[:1] and claim[:1] in ids)
+        state.latest_blue_by_idx = {idx: records[claim] for idx, claim in enumerate(places) if claim in records}
+        state.current_rec = new_rec
+        state.props_list = propositions
+
+    def _keep_withdrawn(self, state: _AreaChallengeState, gone: Sequence[int], answer: Mapping[str, Any]) -> None:
+        """Keep the claims at the places ``gone``, which ``answer`` to a challenge doesn't have any more.
+
+        Without them an area whose Lead gave in would read like one where nothing was found.
+        """
+        ids = self._proposition_ids(state, state.props_list) if gone else []
+        for idx in gone:
+            row, challenge = state.props_list[idx], state.latest_blue_by_idx.get(idx)
+            state.withdrawn[ids[idx]] = {
+                "proposition_id": ids[idx],
+                "claim_id": self._claim(row)[0],
+                **{key: row[key] for key in ("neutral_predicate", "security_predicate", "cwe_id", "affected_entities", "citations")},
+                "blue_disposition": None if challenge is None else challenge.disposition.value,
+                "blue_critique": None if challenge is None else challenge.scope_critique,
+                "bounce_index": state.bounce_index,
+                "answer_outcome": str(answer["outcome"]),
+                "reason": str(answer["reconciliation_summary"]),
+            }
+
+    def _name_missing_evidence(self, team: TeamRegistration, area: ComponentBoardItem, answer: Mapping[str, Any]) -> None:
+        if answer["outcome"] == "unresolved_missing_evidence":
+            self._add_gap(producer_gap(
+                GapCode.PRODUCER_REPORTED_GAP,
+                f"team {team.team_id} reported unresolved_missing_evidence on {area.area_id}: {answer['reconciliation_summary'][:200]}",
+                unit_id=self._unit_id,
+                scope_id=area.area_id,
+                retryable=False,
+            ))
 
     def _reviewer_personas(self, area: ComponentBoardItem) -> tuple[str, str]:
         return "generalist", select_club_specialist_persona(area, _area_number(area))
@@ -6534,7 +6711,8 @@ class ClubManager:
                 )
 
             assert lease.attempt_id is not None
-            eff_timeout = max(1, min(model_cfg.timeout_seconds, lease.effective_timeout_seconds))
+            # Part of the cell identity, so it can't shrink with the time left; `_club_infer` cuts each call to that.
+            eff_timeout = max(1, min(model_cfg.timeout_seconds, self._settings.worker_assignment_timeout_seconds))
             all_paths = tuple(sorted(set((*area.source_paths, *extra_source_paths))))
             base_area_paths = tuple(sorted(set(area.source_paths)))
             extra_ranges = self._extra_source_ranges(area, extra_source_paths, extra_entities)
@@ -6543,8 +6721,9 @@ class ClubManager:
                 if phase_name != "select_and_frame_area"
                 else ()
             )
+            found_meta: dict[str, dict[str, Any]] = {}
             raw_bin_dissection, bin_entity_ids = (
-                self._cached_bin_dissection(all_paths)
+                self._cached_bin_dissection(all_paths, meta_out=found_meta)
                 if task in {TASK_INSIDE_OUT, TASK_BLUE_CHALLENGE, TASK_RECONCILE}
                 else ([], ())
             )
@@ -6589,6 +6768,7 @@ class ClubManager:
                     area.name,
                     seed_excerpts,
                     shown_ranges=(*area.source_ranges, *extra_ranges),
+                    meta_out=found_meta,
                 )
                 peer_entity_ids, raw_dfd_route_peers = self._cached_dfd_route_peers(
                     base_area_paths,
@@ -6599,12 +6779,14 @@ class ClubManager:
                     all_paths,
                     (*area.entity_ids, *extra_entities),
                     area_id=area.area_id,
+                    meta_out=found_meta,
                 )
                 raw_owasp_gaps, owasp_gap_eids, owasp_gaps_left_out = self._cached_owasp_gaps_context(
                     all_paths,
                     area.component_id,
                     (*area.entity_ids, *extra_entities),
                     area_id=area.area_id,
+                    meta_out=found_meta,
                 )
             else:
                 raw_contract_excerpts, contract_entity_ids = [], ()
@@ -6684,6 +6866,7 @@ class ClubManager:
                 cache=self._entity_meta_cache,
                 lock=self._lock,
             )
+            meta_map.update({eid: found_meta[eid] for eid in all_entities if eid in found_meta})
             area_view, labelled_entities = _build_area_view(all_entities, all_paths, entity_meta=meta_map)
             stack = _infer_stack_profile(all_paths)
             bundle_sha, prompt_text = self._compose_and_pin_bundle(
@@ -6756,9 +6939,9 @@ class ClubManager:
                         clean_peer.pop("peer_entity_labels", None)
                 dfd_route_peers.append(clean_peer)
             relabeled_task_input = (
-                relabel_for_model(dict(task_input), label_by_eid)
+                relabel_for_model(_request_view(task_input), label_by_eid)
                 if phase_name != "select_and_frame_area"
-                else dict(task_input)
+                else _request_view(task_input)
             )
             enriched_input = {
                 **relabeled_task_input,
@@ -7192,25 +7375,70 @@ class ClubManager:
                     self._team_claimed_areas.setdefault(team.team_id, []).append(claimed_item)
         return claimed
 
+    def _reserve_block(self, skip: Collection[int] = ()) -> tuple[int, list[dict[str, Any]]] | None:
+        """Take a block with open areas for one choice, waiting while other teams hold all of them.
+
+        Untouched blocks come first. Only the holder of a block claims areas in it, so what a choice
+        offers depends on earlier choices in the same block and not on the number of teams.
+        """
+        while not self._store.is_expired() and self._budget.can_reserve_turn()[0]:
+            open_ids = set(self._store.available_area_ids())
+            with self._lock:
+                if self._area_limit_reached():
+                    return None
+                wanted = [
+                    (len(block) - len(open_ids.intersection(block)), index)
+                    for index, block in enumerate(self._selection_blocks)
+                    if index not in skip and not open_ids.isdisjoint(block)
+                ]
+                if not wanted:
+                    return None
+                free = [entry for entry in wanted if entry[1] not in self._busy_blocks]
+                if not free:
+                    self._block_free.wait(0.5)
+                    continue
+                index = min(free)[1]
+                self._busy_blocks.add(index)
+            entries: list[dict[str, Any]] = []
+            try:
+                entries = [
+                    entry for entry in self._store.list_board(self._selection_blocks[index])
+                    if entry.get("state") == AreaState.AVAILABLE.value
+                ]
+            finally:
+                if not entries:
+                    self._release_block(index)
+            if entries:
+                return index, entries
+        return None
+
+    def _release_block(self, index: int) -> None:
+        with self._block_free:
+            self._busy_blocks.discard(index)
+            self._block_free.notify_all()
+
     def _claim_next_free_area(
         self, team: TeamRegistration,
     ) -> tuple[ComponentBoardItem | None, Mapping[str, Any] | None]:
         """Claim the next open area in board order, without asking the model which one to take."""
-        open_ids = self._store.available_area_ids()
-        with self._lock:
-            selecting = set(self._selecting_areas)
-        for area_id in sorted(open_ids, key=selecting.__contains__):
-            if self._store.is_expired():
-                break
-            item = self._store.get_board_item(area_id)
-            if item is None:
-                continue
-            payload = _deterministic_area_selection_payload(item)
-            claimed = self._claim_area(team, area_id, str(payload["selection_reason"]))
-            if claimed is None:
-                break
-            if claimed:
-                return self._store.get_board_item(area_id) or item, payload
+        tried: set[int] = set()
+        while (held := self._reserve_block(tried)) is not None:
+            index, entries = held
+            tried.add(index)
+            try:
+                for entry in entries:
+                    area_id = str(entry["area_id"])
+                    item = self._store.get_board_item(area_id)
+                    if item is None:
+                        continue
+                    payload = _deterministic_area_selection_payload(item)
+                    claimed = self._claim_area(team, area_id, str(payload["selection_reason"]))
+                    if claimed is None:
+                        return None, None
+                    if claimed:
+                        return self._store.get_board_item(area_id) or item, payload
+            finally:
+                self._release_block(index)
         return None, None
 
     def _select_and_claim_area(
@@ -7221,133 +7449,126 @@ class ClubManager:
         # Every attempt is a paid selection; the caller takes the next free area when all of them collide.
         max_claim_attempts = 3 if self._settings.teams == AUTO else max(2, self._settings.teams + 1)
         for attempt_idx in range(max_claim_attempts):
-            if self._store.is_expired() or not self._budget.can_reserve_turn()[0]:
+            held = self._reserve_block()
+            if held is None:
                 return None, None, None
-            with self._lock:
-                if self._area_limit_reached():
-                    return None, None, None
-            available = self._store.available_area_ids()
-            if not available:
-                return None, None, None
-            with self._lock:
-                if self._area_limit_reached():
-                    return None, None, None
-                unreserved = [area_id for area_id in available if area_id not in self._selecting_areas]
-                if not unreserved:
-                    unreserved = available
-                slice_len = max(1, len(unreserved) // max(1, len(self._teams)))
-                reserved_ids = set(unreserved[:min(8, slice_len)])
-                self._selecting_areas.update(reserved_ids)
-
+            index, candidate_entries = held
             try:
-                candidate_entries = self._store.list_board(sorted(reserved_ids))
-                first_area = self._store.get_board_item(str(candidate_entries[0]["area_id"]))
-                if first_area is None:
-                    return None, None, None
-                union_entities: list[str] = []
-                union_paths: list[str] = []
-                compact_candidates: list[dict[str, Any]] = []
-                for entry in candidate_entries:
-                    for eid in entry.get("entity_ids", ())[:48]:
-                        if len(union_entities) < 128:
-                            union_entities.append(str(eid))
-                    for sp in entry.get("source_paths", ()):
-                        if len(union_paths) < 128:
-                            union_paths.append(str(sp))
-                    compact_candidates.append({
-                        "area_id": entry["area_id"],
-                        "component_id": entry["component_id"],
-                        "name": entry["name"],
-                        "ownership": entry["ownership"],
-                        "untagged_first_party": entry["untagged_first_party"],
-                        "selection_provenance": entry["selection_provenance"],
-                        "source_paths": entry.get("source_paths", ()),
-                        "behavior_tags": entry.get("behavior_tags", ())[:32],
-                        "available_sources": entry.get("available_sources", ()),
-                        "missing_sources": entry.get("missing_sources", ()),
-                        **_shown_shared_boundaries(entry.get("shared_boundaries", ())),
-                        "entity_count": len(entry.get("entity_ids", ())),
-                    })
-
-                sel_pkg_id = f"board:{iteration}:{attempt_idx}"
-                sel_pkg_sha = canonical_digest({"board": compact_candidates, "attempt": attempt_idx})
-                sel_outcome = self._execute_assignment(
-                    token=team.lead,
-                    team_id=team.team_id,
-                    role=Role.CLUB_TEAM_LEAD,
-                    persona="generalist",
-                    area=first_area,
-                    logical_key=f"select|{team.team_id}|{iteration}|{attempt_idx}",
-                    phase_name="select_and_frame_area",
-                    task=TASK_SELECT_AREA,
-                    round_num=0,
-                    task_input={
-                        "available_areas": compact_candidates,
-                        "behavior_tag_cloud": dict(self._scope.behavior_tag_cloud),
-                        "available_dissection_sources": list(self._scope.available_sources),
-                    },
-                    output_schema=LEAD_SELECTION_OUTPUT_SCHEMA,
-                    expander=_make_selection_expander(
-                        self._schemas,
-                        allowed_area_ids=(
-                            [str(entry["area_id"]) for entry in candidate_entries]
-                            if attempt_idx == 0 and candidate_entries
-                            else available
-                        ),
-                    ),
-                    extra_entities=union_entities,
-                    extra_source_paths=union_paths,
-                    package_id=sel_pkg_id,
-                    package_sha256=sel_pkg_sha,
-                    auto_finalize_lifecycle=AssignmentLifecycle.SIGNED_OFF_FINAL,
-                    max_turns_override=1,
-                    max_queries_override=0,
+                chosen = self._choose_and_claim(
+                    team, f"select|{team.team_id}|{iteration}|{attempt_idx}", candidate_entries
                 )
             finally:
-                with self._lock:
-                    self._selecting_areas.difference_update(reserved_ids)
-
-            if sel_outcome.returned_before_cutoff or self._store.is_expired() or not self._budget.can_reserve_turn()[0]:
-                return None, None, sel_outcome
-
-            effective_payload: Mapping[str, Any] | None = sel_outcome.payload if sel_outcome.succeeded else None
-            target_item: ComponentBoardItem | None = None
-            if effective_payload is not None:
-                chosen_area_id = str(effective_payload["area_id"])
-                target_item = self._store.get_board_item(chosen_area_id)
-                if target_item is None:
-                    self._add_gap(producer_gap(
-                        GapCode.PRODUCER_FAILED,
-                        f"team {team.team_id} lead selected unknown board area_id {chosen_area_id!r}; falling back to {first_area.area_id}",
-                        unit_id=self._unit_id,
-                        scope_id=chosen_area_id,
-                        retryable=False,
-                    ))
-                    effective_payload = None
-
-            if effective_payload is None or target_item is None:
-                fallback_item = self._store.get_board_item(first_area.area_id) or first_area
-                effective_payload = _deterministic_area_selection_payload(fallback_item)
-                chosen_area_id = fallback_item.area_id
-                target_item = fallback_item
-
-            claimed = self._claim_area(team, chosen_area_id, str(effective_payload["selection_reason"]))
-            if claimed is None:
-                return None, None, sel_outcome
-            if claimed:
-                claimed_item = self._store.get_board_item(chosen_area_id) or target_item
-                for boundary in effective_payload.get("shared_boundaries_noted", ()):
-                    b_str = str(boundary).strip()
-                    if b_str and b_str != chosen_area_id:
-                        self._store.record_cross_team_collaboration(
-                            team.lead,
-                            chosen_area_id,
-                            b_str,
-                            str(effective_payload["selection_reason"]),
-                        )
-                return claimed_item, effective_payload, (sel_outcome if sel_outcome.succeeded else None)
-            # Collision occurred (area_claim_collisions incremented by store): retry remaining available areas!
+                self._release_block(index)
+            if chosen is not None:
+                return chosen
         return None, None, None
+
+    def _choose_and_claim(
+        self,
+        team: TeamRegistration,
+        logical_key: str,
+        candidate_entries: Sequence[Mapping[str, Any]],
+    ) -> tuple[ComponentBoardItem | None, Mapping[str, Any] | None, _AssignmentOutcome | None] | None:
+        """One choice among the open areas of a block; ``None`` when the chosen area was already taken."""
+        first_area = self._store.get_board_item(str(candidate_entries[0]["area_id"]))
+        if first_area is None:
+            return None, None, None
+        union_entities: list[str] = []
+        union_paths: list[str] = []
+        compact_candidates: list[dict[str, Any]] = []
+        for entry in candidate_entries:
+            for eid in entry.get("entity_ids", ())[:48]:
+                if len(union_entities) < 128:
+                    union_entities.append(str(eid))
+            for sp in entry.get("source_paths", ()):
+                if len(union_paths) < 128:
+                    union_paths.append(str(sp))
+            compact_candidates.append({
+                "area_id": entry["area_id"],
+                "component_id": entry["component_id"],
+                "name": entry["name"],
+                "ownership": entry["ownership"],
+                "untagged_first_party": entry["untagged_first_party"],
+                "selection_provenance": entry["selection_provenance"],
+                "source_paths": entry.get("source_paths", ()),
+                "behavior_tags": entry.get("behavior_tags", ())[:32],
+                "available_sources": entry.get("available_sources", ()),
+                "missing_sources": entry.get("missing_sources", ()),
+                **_shown_shared_boundaries(entry.get("shared_boundaries", ())),
+                "entity_count": len(entry.get("entity_ids", ())),
+            })
+
+        sel_pkg_sha = canonical_digest({"run_id": self._run_id, "board": compact_candidates})
+        sel_pkg_id = f"board:{first_area.area_id}"[:240] + f":{sel_pkg_sha[:12]}"
+        sel_outcome = self._execute_assignment(
+            token=team.lead,
+            team_id=team.team_id,
+            role=Role.CLUB_TEAM_LEAD,
+            persona="generalist",
+            area=first_area,
+            logical_key=logical_key,
+            phase_name="select_and_frame_area",
+            task=TASK_SELECT_AREA,
+            round_num=0,
+            task_input={
+                "available_areas": compact_candidates,
+                "behavior_tag_cloud": dict(self._scope.behavior_tag_cloud),
+                "available_dissection_sources": list(self._scope.available_sources),
+            },
+            output_schema=LEAD_SELECTION_OUTPUT_SCHEMA,
+            expander=_make_selection_expander(
+                self._schemas,
+                allowed_area_ids=[str(entry["area_id"]) for entry in candidate_entries],
+            ),
+            extra_entities=union_entities,
+            extra_source_paths=union_paths,
+            package_id=sel_pkg_id,
+            package_sha256=sel_pkg_sha,
+            auto_finalize_lifecycle=AssignmentLifecycle.SIGNED_OFF_FINAL,
+            max_turns_override=1,
+            max_queries_override=0,
+        )
+
+        if sel_outcome.returned_before_cutoff or self._store.is_expired() or not self._budget.can_reserve_turn()[0]:
+            return None, None, sel_outcome
+
+        effective_payload: Mapping[str, Any] | None = sel_outcome.payload if sel_outcome.succeeded else None
+        target_item: ComponentBoardItem | None = None
+        if effective_payload is not None:
+            chosen_area_id = str(effective_payload["area_id"])
+            target_item = self._store.get_board_item(chosen_area_id)
+            if target_item is None:
+                self._add_gap(producer_gap(
+                    GapCode.PRODUCER_FAILED,
+                    f"team {team.team_id} lead selected unknown board area_id {chosen_area_id!r}; falling back to {first_area.area_id}",
+                    unit_id=self._unit_id,
+                    scope_id=chosen_area_id,
+                    retryable=False,
+                ))
+                effective_payload = None
+
+        if effective_payload is None or target_item is None:
+            fallback_item = self._store.get_board_item(first_area.area_id) or first_area
+            effective_payload = _deterministic_area_selection_payload(fallback_item)
+            chosen_area_id = fallback_item.area_id
+            target_item = fallback_item
+
+        claimed = self._claim_area(team, chosen_area_id, str(effective_payload["selection_reason"]))
+        if claimed is None:
+            return None, None, sel_outcome
+        if claimed:
+            claimed_item = self._store.get_board_item(chosen_area_id) or target_item
+            for boundary in effective_payload.get("shared_boundaries_noted", ()):
+                b_str = str(boundary).strip()
+                if b_str and b_str != chosen_area_id:
+                    self._store.record_cross_team_collaboration(
+                        team.lead,
+                        chosen_area_id,
+                        b_str,
+                        str(effective_payload["selection_reason"]),
+                    )
+            return claimed_item, effective_payload, (sel_outcome if sel_outcome.succeeded else None)
+        return None
 
     def _target_area_owned_citations(
         self,
@@ -7838,8 +8059,6 @@ class ClubManager:
             "fup",
             {
                 "run_id": self._run_id,
-                "attempt_id": self._attempt_id,
-                "team_id": team.team_id,
                 "origin_area_id": origin_area.area_id,
                 "subject_anchor": anchor,
                 "seq": seq_idx,
@@ -8165,6 +8384,7 @@ class ClubManager:
         team: TeamRegistration,
         area: ComponentBoardItem,
         reconciliation: Mapping[str, Any],
+        proposition_ids: Sequence[str],
         sealed_pair: tuple[SealedObservation, SealedObservation],
         blue_by_index: Mapping[int, BlueChallengeRecord],
         actors: Sequence[ActorRecord],
@@ -8213,7 +8433,8 @@ class ClubManager:
             narrative_candidates.append(bch.scope_critique)
             narrative_candidates.append(bch.alternative_explanation)
 
-        for idx, prop in enumerate(reconciliation.get("propositions", ())):
+        rows = reconciliation.get("propositions", ())
+        for idx, (prop, prop_id) in enumerate(zip(rows, proposition_ids, strict=True)):
             raw_cwe = prop.get("cwe_id")
             norm_cwe, sec_pred = refine_club_proposition_cwe(
                 None if raw_cwe is None else str(raw_cwe),
@@ -8247,15 +8468,6 @@ class ClubManager:
                 with self._lock:
                     self._lead_blue_disagreements_preserved += 1
 
-            prop_id = _club_id(
-                "prp",
-                {
-                    "run_id": self._run_id,
-                    "area_id": area.area_id,
-                    "claim_id": cid,
-                    "index": idx,
-                },
-            )
             neutral_text = str(prop["neutral_predicate"]).strip()
             # Ensure no opaque club identifier leaked into neutral_predicate itself.
             for id_marker in identity_markers:
@@ -8730,42 +8942,7 @@ class ClubManager:
                     metadata={"lifecycle": AssignmentLifecycle.SIGNED_OFF_FINAL.value},
                 )
 
-        # Deliver pending turn-boundary team_inbox / cross_team_inbox messages scoped to this exact area.
-        queued_area_cites = self._target_area_owned_citations(
-            area,
-            (
-                mc
-                for qm in self._store.list_inbox_messages()
-                if qm.get("delivery_state") == InboxDeliveryState.QUEUED.value
-                and (qm.get("target_area_id") == area.area_id or qm.get("area_id") == area.area_id)
-                for mc in (qm.get("citations") or ())
-            ),
-        )
-        lead_cfg = self._settings.model_for_role(Role.CLUB_TEAM_LEAD)
-        lead_inbox_cap = self._issue_capability(
-            area,
-            role=Role.CLUB_TEAM_LEAD,
-            round_num=0,
-            model_cfg=lead_cfg,
-            extra_entities=tuple(sorted({*reader_citations, *queued_area_cites})),
-        )
-        delivered_msgs = self._store.deliver_turn_boundary_messages(
-            team.lead,
-            lead_inbox_cap,
-            target_area_id=area.area_id,
-        )
-        inbox_citations: list[str] = []
-        for msg in delivered_msgs:
-            for mcit in msg.get("citations", ()):
-                inbox_citations.append(str(mcit))
-                self._store.record_collaborative_fact(
-                    team.lead,
-                    team_id=team.team_id,
-                    area_id=area.area_id,
-                    citation_id=str(mcit),
-                    learned_from_message_id=str(msg["message_id"]),
-                )
-
+        # Questions from other teams get their own answer turn: which of them are there by now depends on timing.
         # 2. Lead initial reconciliation (round 0) with cross-model 'astra' rescue fallback.
         lead_rec_outcomes: list[_AssignmentOutcome] = []
         reviewer_span_citations = self._target_area_owned_citations(
@@ -8779,7 +8956,6 @@ class ClubManager:
         area_span_entities = self._cached_area_source_spans(area)
         rec_extra_entities = tuple(sorted({
             *reader_citations,
-            *inbox_citations,
             *reviewer_span_citations,
             *area_span_entities,
         }))
@@ -8793,7 +8969,7 @@ class ClubManager:
                 "area": _shown_area(area),
                 "outside_in_observation": sealed_pair[0].to_dict(),
                 "inside_out_observation": sealed_pair[1].to_dict(),
-                "delivered_inbox_messages": delivered_msgs,
+                "delivered_inbox_messages": [],
                 "followup_depth": 0,
                 "followup_results": [],
             },
@@ -8813,32 +8989,12 @@ class ClubManager:
             )
             return None
 
-        # Mark delivered cross-team questions answered now that Lead processed them in a completed turn.
-        r0_ans_summary = str(rec_outcome.payload.get("reconciliation_summary") or "").strip()
-        r0_ans_cites = tuple(
-            c
-            for c in _extract_response_identities(rec_outcome.payload)
-            if LOGICAL_ID_RE.fullmatch(c) and not c.startswith(TOOL_OBSERVATION_PREFIX)
-        )
-        for msg in delivered_msgs:
-            if msg.get("inbox_kind") == InboxKind.CROSS_TEAM.value:
-                fallback_cites = r0_ans_cites or tuple(
-                    str(mc)
-                    for mc in msg.get("citations", ())
-                    if LOGICAL_ID_RE.fullmatch(str(mc)) and not str(mc).startswith(TOOL_OBSERVATION_PREFIX)
-                )
-                with contextlib.suppress(IntegrityError):
-                    self._store.record_message_answered(
-                        team.lead,
-                        str(msg["message_id"]),
-                        answer_body=r0_ans_summary,
-                        answer_citations=fallback_cites,
-                    )
+        r0_summary = str(rec_outcome.payload.get("reconciliation_summary") or "").strip()
 
         current_rec = dict(rec_outcome.payload)
         final_rec_outcome = rec_outcome
 
-        narrative_summaries: list[str] = [r0_ans_summary] if r0_ans_summary else []
+        narrative_summaries: list[str] = [r0_summary] if r0_summary else []
         seen_followup_keys: set[tuple[str, str]] = set()
 
         # Enqueue non-blocking cross_team_questions; the cap applies to each area a team reviews.
@@ -8976,7 +9132,7 @@ class ClubManager:
                     "area": _shown_area(area),
                     "outside_in_observation": sealed_pair[0].to_dict(),
                     "inside_out_observation": sealed_pair[1].to_dict(),
-                    "delivered_inbox_messages": [*delivered_msgs, *answered_xteam_msgs],
+                    "delivered_inbox_messages": answered_xteam_msgs,
                     "followup_depth": 1,
                     "followup_results": followup_results_payload,
                 },
@@ -9034,14 +9190,7 @@ class ClubManager:
                 metadata={"lifecycle": target_lead_lifecycle.value, "outcome": rec_outcome_kind},
             )
 
-        if rec_outcome_kind == "unresolved_missing_evidence":
-            self._add_gap(producer_gap(
-                GapCode.PRODUCER_REPORTED_GAP,
-                f"team {team.team_id} reported unresolved_missing_evidence on {area.area_id}: {current_rec['reconciliation_summary'][:200]}",
-                unit_id=self._unit_id,
-                scope_id=area.area_id,
-                retryable=False,
-            ))
+        self._name_missing_evidence(team, area, current_rec)
 
         if props_list:
             props_list = self._refine_reconciliation_propositions(props_list)
@@ -9051,7 +9200,7 @@ class ClubManager:
             "schema": RECONCILIATION_SCHEMA,
             "reconciliation_id": _club_id(
                 "rec",
-                {"run_id": self._run_id, "attempt_id": self._attempt_id, "team_id": team.team_id, "area_id": area.area_id},
+                {"run_id": self._run_id, "area_id": area.area_id},
             ),
             "team_id": team.team_id,
             "area_id": area.area_id,
@@ -9245,6 +9394,40 @@ class ClubManager:
         if new_paths:
             state.extra_source_paths = tuple(sorted({*state.extra_source_paths, *new_paths}))
 
+    def _issue_decisions(
+        self, state: _AreaChallengeState, propositions: Sequence[NeutralVerifierProposition],
+    ) -> tuple[IssueRecord, ...]:
+        """The gate's record of each proposition. The gate is asked about the whole area, and only if a claim is new."""
+        assert self._issue_gate is not None
+        if any(_claim_made(prop) not in state.issue_records for prop in propositions):
+            records = self._issue_gate(propositions, self._store.is_expired)
+            state.issue_records = dict(zip(map(_claim_made, propositions), records, strict=True))
+        return tuple(state.issue_records[_claim_made(prop)] for prop in propositions)
+
+    def _set_aside_unvetted(self, state: _AreaChallengeState) -> None:
+        """Leave only the propositions in ``props_list`` that the issue gate lets through.
+
+        The Lead may repeat one that was set aside in its answer to the challenge. That is still one proposition.
+        """
+        if self._issue_gate is None:
+            return
+        rows = [*state.props_list, *state.set_aside]
+        propositions = self._normalize_verifier_propositions(
+            team=state.team, area=state.area, reconciliation={**state.current_rec, "propositions": rows},
+            proposition_ids=self._proposition_ids(state, rows), sealed_pair=state.sealed_pair, blue_by_index={}, actors=(),
+            extra_markers=())
+        records = self._issue_decisions(state, propositions)
+        admitted = [idx for idx, record in enumerate(records) if record.goes_on]
+        state.props_list = [rows[idx] for idx in admitted]
+        set_aside: dict[tuple[Any, ...], dict[str, Any]] = {}
+        for row, prop, record in zip(rows, propositions, records, strict=True):
+            if not record.goes_on:
+                set_aside.setdefault(_claim_made(prop), row)
+        state.set_aside = list(set_aside.values())
+        state.current_rec = {**state.current_rec, "propositions": state.props_list}
+        state.latest_blue_by_idx = {
+            new: state.latest_blue_by_idx[old] for new, old in enumerate(admitted) if old in state.latest_blue_by_idx}
+
     def _finalize_area_settlement(
         self,
         state: _AreaChallengeState,
@@ -9254,8 +9437,16 @@ class ClubManager:
     ) -> None:
         team = state.team
         area = state.area
+        challenged = state.props_list
         rec_outcome_kind = str(state.current_rec["outcome"])
-        props_list = list(state.props_list)
+        if rec_outcome_kind != "propositions_emitted":
+            # The team withdrew what was challenged. The ones that the issue gate set aside were never up for that.
+            self._keep_withdrawn(state, range(len(challenged)), state.current_rec)
+            rec_outcome_kind, challenged = "propositions_emitted" if state.set_aside else rec_outcome_kind, []
+        props_list = [*challenged, *state.set_aside]
+        published = set(self._proposition_ids(state, props_list)) if state.withdrawn else set()
+        # A later answer may claim it again.
+        withdrawn = [row for prop_id, row in state.withdrawn.items() if prop_id not in published]
         key = (team.team_id, area.area_id)
         with self._lock:
             existing_doc = self._reconciliations_by_key.get(key)
@@ -9265,6 +9456,7 @@ class ClubManager:
                     "outcome": rec_outcome_kind,
                     "reconciliation_summary": state.current_rec["reconciliation_summary"],
                     "propositions": props_list,
+                    **({"withdrawn_propositions": withdrawn} if withdrawn else {}),
                 }
 
         if rec_outcome_kind == "propositions_emitted" and props_list:
@@ -9299,22 +9491,26 @@ class ClubManager:
 
             remapped_blue = {
                 idx: state.latest_blue_by_idx[idx]
-                for idx in range(len(props_list))
+                for idx in range(len(challenged))
                 if idx in state.latest_blue_by_idx
             }
             normalized_props = self._normalize_verifier_propositions(
                 team=team,
                 area=area,
-                reconciliation=state.current_rec,
+                reconciliation={**state.current_rec, "propositions": props_list},
+                proposition_ids=self._proposition_ids(state, props_list),
                 sealed_pair=state.sealed_pair,
                 blue_by_index=remapped_blue,
                 actors=origin_actors,
                 extra_markers=extra_id_markers,
                 extra_narratives=all_narratives,
             )
+            records = self._issue_decisions(state, normalized_props) if self._issue_gate is not None else ()
             with self._lock:
                 self._propositions_emitted += len(normalized_props)
                 self._propositions.extend(normalized_props)
+                self._issue_records.update(
+                    (prop.proposition_id, record) for prop, record in zip(normalized_props, records))
 
         closed = self._close_reviewed_area(team.lead, area.area_id)
         dur_ms = max(0, (self._clock_ns() - state.area_started_ns) // 1_000_000)
@@ -9329,6 +9525,7 @@ class ClubManager:
             "team_id": team.team_id,
             "outcome": rec_outcome_kind,
             "propositions_count": len(props_list) if rec_outcome_kind == "propositions_emitted" else 0,
+            "propositions_withdrawn": len(withdrawn),
             "bounce_index": state.bounce_index,
             "detail": detail,
         })
@@ -9416,6 +9613,10 @@ class ClubManager:
         self._enqueue_next_discovery_if_eligible(team, iteration + 1, handle)
 
     def _on_verify_refute_turn(self, state: _AreaChallengeState, handle: PipelineHandle) -> None:
+        self._set_aside_unvetted(state)
+        if state.set_aside and not state.props_list:
+            self._finalize_area_settlement(state, handle, detail="all_set_aside_by_issue_gate")
+            return
         team = state.team
         area = state.area
         props_list = state.props_list
@@ -9445,31 +9646,7 @@ class ClubManager:
                 if LOGICAL_ID_RE.fullmatch(str(c)) and not str(c).startswith(TOOL_OBSERVATION_PREFIX)
             }))
 
-        def _derive_prop_id(pidx: int) -> str:
-            prop_entry = props_list[pidx]
-            b_cwe, b_sec_pred = refine_club_proposition_cwe(
-                None if prop_entry.get("cwe_id") is None else str(prop_entry["cwe_id"]),
-                str(prop_entry["security_predicate"]),
-                str(prop_entry["neutral_predicate"]),
-                accepted_cwe_ids=self._accepted_cwe_ids,
-            )
-            return _club_id(
-                "prp",
-                {
-                    "run_id": self._run_id,
-                    "area_id": area.area_id,
-                    "claim_id": claim_identity(
-                        normalize_entities(prop_entry["affected_entities"], self._enclosing_symbol),
-                        b_cwe,
-                        b_sec_pred,
-                    ),
-                    "index": pidx,
-                },
-            )
-
-        prop_ids_by_idx: dict[int, str] = {
-            pidx: _derive_prop_id(pidx) for pidx in range(len(props_list))
-        }
+        prop_ids = self._proposition_ids(state, props_list)
         blue_schema_doc = self._schemas.documents.get("blue-challenge.schema.json", {})
         schema_max_items = int(
             ((blue_schema_doc.get("properties") or {}).get("challenges") or {}).get("maxItems") or 16
@@ -9484,7 +9661,7 @@ class ClubManager:
             batch_props = [
                 {
                     "proposition_index": pidx,
-                    "proposition_id": prop_ids_by_idx[pidx],
+                    "proposition_id": prop_ids[pidx],
                     "neutral_predicate": props_list[pidx]["neutral_predicate"],
                     "security_predicate": props_list[pidx]["security_predicate"],
                     "cwe_id": props_list[pidx]["cwe_id"],
@@ -9502,7 +9679,7 @@ class ClubManager:
         blue_outcomes: list[_AssignmentOutcome] = []
         if len(batches) == 1:
             batch0 = batches[0]
-            batch0_ids = {pidx: prop_ids_by_idx[pidx] for pidx in batch0}
+            batch0_ids = {pidx: prop_ids[pidx] for pidx in batch0}
             single_out = self._execute_assignment(
                 token=team.blue,
                 team_id=team.team_id,
@@ -9539,7 +9716,7 @@ class ClubManager:
 
                 def _make_batch_runner(b_idx: int, l_key: str) -> Callable[[ExecutionToken, AssignmentLease], _AssignmentOutcome]:
                     b_indices = batches[b_idx]
-                    b_prop_ids = {pidx: prop_ids_by_idx[pidx] for pidx in b_indices}
+                    b_prop_ids = {pidx: prop_ids[pidx] for pidx in b_indices}
 
                     def _exec_batch(claimant_tok: ExecutionToken, claimed_lease: AssignmentLease) -> _AssignmentOutcome:
                         return self._execute_assignment(
@@ -9637,10 +9814,9 @@ class ClubManager:
             attempt_id: str,
             exec_participant_id: str = team.blue.participant_id,
         ) -> None:
-            prop_id = prop_ids_by_idx[pidx]
+            prop_id = prop_ids[pidx]
             lead_pos = str(props_list[pidx]["lead_position"])
             chl_body: dict[str, Any] = {
-                "team_id": team.team_id,
                 "area_id": area.area_id,
                 "proposition_id": prop_id,
                 **({"bounce_index": bounce_index} if bounce_index > 0 else {}),
@@ -9768,16 +9944,12 @@ class ClubManager:
                     pb_rec = dict(post_blue_outcome.payload)
                     pb_props = self._refine_reconciliation_propositions(pb_rec.get("propositions", ()))
                     pb_rec["propositions"] = pb_props
-                    state.current_rec = pb_rec
-                    state.props_list = pb_props
+                    self._take_new_answer(state, pb_rec, pb_props)
+                    self._name_missing_evidence(team, area, pb_rec)
                     pb_summary = str(pb_rec.get("reconciliation_summary") or "").strip()
                     if pb_summary:
                         state.narrative_summaries.append(pb_summary)
-                    state.latest_blue_by_idx = {
-                        idx: blue_by_idx[idx]
-                        for idx in range(len(pb_props))
-                        if idx in blue_by_idx
-                    }
+                    self._set_aside_unvetted(state)
                     with self._lock:
                         existing_doc = self._reconciliations_by_key.get((team.team_id, area.area_id))
                         if existing_doc is not None:
@@ -10096,14 +10268,8 @@ class ClubManager:
         )
 
         if rec_outcome_kind != "propositions_emitted" or not raw_new_props:
-            if rec_outcome_kind == "unresolved_missing_evidence":
-                self._add_gap(producer_gap(
-                    GapCode.PRODUCER_REPORTED_GAP,
-                    f"team {team.team_id} reported unresolved_missing_evidence on {area.area_id}: {new_rec['reconciliation_summary'][:200]}",
-                    unit_id=self._unit_id,
-                    scope_id=area.area_id,
-                    retryable=False,
-                ))
+            self._name_missing_evidence(team, area, new_rec)
+            self._keep_withdrawn(state, range(len(state.props_list)), new_rec)
             state.current_rec = {**new_rec, "propositions": []}
             state.props_list = []
             with self._lock:
@@ -10122,13 +10288,8 @@ class ClubManager:
 
         new_props_list = self._refine_reconciliation_propositions(raw_new_props)
         new_rec = {**new_rec, "propositions": new_props_list}
-        state.current_rec = new_rec
-        state.props_list = new_props_list
-        state.latest_blue_by_idx = {
-            idx: state.latest_blue_by_idx[idx]
-            for idx in range(len(new_props_list))
-            if idx in state.latest_blue_by_idx
-        }
+        self._take_new_answer(state, new_rec, new_props_list)
+        self._set_aside_unvetted(state)
         with self._lock:
             existing_doc = self._reconciliations_by_key.get((team.team_id, area.area_id))
             if existing_doc is not None:
@@ -10141,7 +10302,7 @@ class ClubManager:
                     "propositions": new_props_list,
                 }
 
-        new_digest = self._compute_area_propositions_digest(new_props_list)
+        new_digest = self._compute_area_propositions_digest(state.props_list)
         if new_digest in state.prior_digests:
             self._finalize_area_settlement(state, handle, detail="unchanged_proposition_digest")
             return
@@ -10165,7 +10326,7 @@ class ClubManager:
                     "team_id": team.team_id,
                     "area_id": area.area_id,
                     "bounce_index": bounce_index,
-                    "propositions_count": len(new_props_list),
+                    "propositions_count": len(state.props_list),
                 },
             )
             return
@@ -10378,7 +10539,10 @@ class ClubManager:
                 if self._store.is_expired() or not self._budget.can_reserve_turn()[0]:
                     return
 
-                batch_ids = sorted(str(m["message_id"]) for m in batch_msgs)
+                batch_ids = sorted(
+                    canonical_digest({"body": m.get("body"), "citations": list(m.get("citations") or ())})
+                    for m in batch_msgs
+                )
                 batch_digest = canonical_digest({"messages": batch_ids, "area_id": target_area.area_id})[:16]
                 ans_task_input: dict[str, Any] = {
                     "phase_name": "answer_cross_team_inbox",
@@ -10675,11 +10839,27 @@ class ClubManager:
                 self._propositions,
                 key=lambda p: (p.area_id, p.claim_id, p.proposition_id),
             )
+            # Every record is counted, also that of a copy that the deduplication drops.
+            issue_records = {
+                prop.proposition_id: self._issue_records[prop.proposition_id]
+                for prop in sorted_raw_props if self._issue_gate is not None
+            }
             ordered_props = deduplicate_verifier_propositions(
                 sorted_raw_props,
                 accepted_cwe_ids=self._accepted_cwe_ids,
+                order={found: COPY_ORDER[record.outcome] for found, record in issue_records.items()},
             )
             propositions_deduplicated = max(0, len(sorted_raw_props) - len(ordered_props))
+            scoring = budget_end(
+                SCORING_STAGE,
+                {found: record.rating.missing_because for found, record in issue_records.items()},
+                ends=("budget", "stopped"),
+            )
+            if scoring is not None:
+                self._add_gap(producer_gap(
+                    GapCode.TRUNCATED, unfinished_gap(scoring), unit_id=self._unit_id, scope_id=SCORING_STAGE,
+                    retryable=False,
+                ))
 
             followup_counts = {res.value: 0 for res in FollowupResolution}
             for frec in self._followups:
@@ -10744,12 +10924,17 @@ class ClubManager:
                 recipient_access_denials=int(summary["recipient_access_denials"]),
                 propositions_emitted=self._propositions_emitted,
                 propositions_deduplicated=propositions_deduplicated,
+                propositions_set_aside=dict(sorted(Counter(
+                    record.outcome.value for record in issue_records.values() if not record.goes_on).items())),
+                propositions_withdrawn=sum(
+                    len(doc.get("withdrawn_propositions", ())) for doc in self._reconciliations_by_key.values()),
                 propositions_disputed_by_blue=self._propositions_disputed_by_blue,
                 blue_dispositions=blue_counts,
                 zero_proposition_blue_skips=self._zero_proposition_blue_skips,
                 lead_blue_disagreements_preserved=self._lead_blue_disagreements_preserved,
                 autonomous_followups_by_resolution=followup_counts,
                 verifier_handoffs_emitted=len(ordered_props),
+                verifier_handoff_places=count_places((prop.proposition_id, prop.same_place_as) for prop in ordered_props),
                 missing_sources_by_kind=dict(self._scope.missing_sources_by_kind),
                 areas_unfinished=int(work["failed"]) + int(work["waiting"]),
                 work_complete=bool(work["complete"]),
@@ -10822,6 +11007,8 @@ class ClubManager:
                 timeline_document=timeline_doc,
                 producer_gaps=ordered_gaps,
                 stage_transitions=self._stage_transitions,
+                issue_decisions=None if self._issue_gate is None else {
+                    prop.proposition_id: decision(issue_records[prop.proposition_id]) for prop in ordered_props},
             )
         finally:
             try:

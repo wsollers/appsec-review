@@ -476,6 +476,7 @@ def _summary_blocks(
             f"{club.confirmed} confirmed, {club.supported} supported, {club.contradicted} contradicted, "
             f"{club.insufficient_evidence} insufficient evidence "
             f"({club.novel} novel with no primary-lane overlap; {club.overlapping} overlapping with primary lanes)."
+            + (f" {club.places_text}" if club.places_text else "")
             + (f" {club.not_vetted_text}" if club.not_vetted else "")
         ))
     scope_items.append(

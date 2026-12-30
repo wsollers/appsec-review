@@ -502,6 +502,18 @@ def test_independent_club_verification_renders_cleanly_when_present_and_omits_wh
         assert (club["evaluated"], club["not_vetted"]) == (evaluated, 2)
         assert "Not vetted `2`" in render_findings_summary_markdown(summary)
 
+    # Several statements about one place are never shown as that many places:
+    for evaluated, confirmed, shown in ((3, 1, True), (5, 2, False)):
+        report = _base_report([f1], club_verification={
+            **club_payload, "counts": {"places_evaluated": evaluated, "places_confirmed": confirmed}})
+        sentence = f"The 5 propositions are statements about {evaluated} places, the 2 confirmed ones about {confirmed}."
+        markdown = render_executive_candidate_markdown(build_executive_candidate_document("c", report))
+        assert (sentence in markdown, sentence in render_executive_html(report)) == (shown, shown)
+        summary = build_findings_summary(run_id=report["run_id"], final_report=report)
+        club = summary["independent_club_verification"]
+        assert (club["evaluated"], club["evaluated_places"], club["confirmed_places"]) == (5, evaluated, confirmed)
+        assert ("Places `3`, of them confirmed `1`" in render_findings_summary_markdown(summary)) is shown
+
     # Clean omission when independent_club_verification is absent or none_available:
     report_without_club = _base_report([f1])
     report_empty_club = _base_report([f1], club_verification={"status": "none_available", "propositions": [], "counts": {}})

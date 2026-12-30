@@ -1,11 +1,14 @@
 """Focused unit regressions for cooperating streaming Club discovery, Embedded Blue challenge, and bounded re-analysis."""
 from __future__ import annotations
 
-from dataclasses import replace
+from collections import Counter
+from dataclasses import asdict, replace
 import hashlib
 import json
 from pathlib import Path
+import random
 import secrets
+import sqlite3
 import threading
 import time
 from typing import Any
@@ -16,7 +19,8 @@ from appsec_review.config.independent_club import (
     IndependentClubSettings,
     parse_independent_club_settings,
 )
-from appsec_review.inference import ModelResult, ReviewModelRequest
+from appsec_review.inference import ModelResult, ReviewModelRequest, recording
+from appsec_review.inference.request import review_user_text
 from appsec_review.jobs.job_independent_review_club.dissection_scope import (
     DissectionBoardScope,
     assemble_dissection_board,
@@ -65,18 +69,6 @@ from tests.config_support import toml_document
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 SNAPSHOT = "e" * 64
-selecting_team = threading.local()
-
-
-def _note_selecting_team(mgr: ClubManager) -> None:
-    """The request does not say which team asks, so a fake that answers by team learns it here."""
-    select = mgr._select_and_claim_area
-
-    def _noted(team: Any, iteration: int) -> Any:
-        selecting_team.index = team.team_index
-        return select(team, iteration)
-
-    mgr._select_and_claim_area = _noted  # type: ignore[method-assign]
 
 
 def _base_settings(
@@ -307,7 +299,6 @@ def test_club_streaming_overlap_area1_challenges_while_team_claims_next_area_and
     gamma_claimed = threading.Event()
     alpha_blue_done = threading.Event()
     release_beta_reader = threading.Event()
-    mgr_ref: list[ClubManager] = []
 
     def _check_unblock_beta() -> None:
         if gamma_claimed.is_set() and alpha_blue_done.is_set():
@@ -315,7 +306,6 @@ def test_club_streaming_overlap_area1_challenges_while_team_claims_next_area_and
 
     def _infer(req: ReviewModelRequest, *, timeout_seconds: int) -> ModelResult:
         del timeout_seconds
-        mgr = mgr_ref[0]
         task_name = str(req.task_input.get("task"))
         inner = dict(req.task_input.get("input") or {})
         area_ents = inner.get("area_entities") or []
@@ -323,13 +313,8 @@ def test_club_streaming_overlap_area1_challenges_while_team_claims_next_area_and
         sink_lbl = next((e["label"] for e in area_ents if e.get("kind") == "sink_site"), sym_lbl)
 
         if req.role == "club_team_lead" and task_name == "select_and_frame_area":
-            is_team1 = selecting_team.index == 0
-            if is_team1:
-                states = {str(b["area_id"]): str(b["state"]) for b in mgr.store.list_board()}
-                chosen = "area:alpha" if states["area:alpha"] == "available" else "area:gamma"
-            else:
-                assert alpha_claimed.wait(timeout=5.0)
-                chosen = "area:beta"
+            (offered,) = inner["available_areas"]
+            chosen = str(offered["area_id"])
             payload: dict[str, Any] = {
                 "schema": "appsec-review/club-lead-selection/1",
                 "area_id": chosen,
@@ -445,8 +430,6 @@ def test_club_streaming_overlap_area1_challenges_while_team_claims_next_area_and
         infer=_infer,
         retry_backoff_seconds=(),
     )
-    mgr_ref.append(mgr)
-    _note_selecting_team(mgr)
 
     orig_claim = mgr.store.claim_primary_area
 
@@ -1314,12 +1297,8 @@ def test_club_deterministic_canonical_outputs_under_worker_jitter(
         attempt_root = run_root / "jobs" / "job_independent_review_club" / tag / "attempt_0001"
         attempt_root.mkdir(parents=True, exist_ok=True)
 
-        alpha_taken = threading.Event()
-        mgr_box: list[ClubManager] = []
-
         def _infer(req: ReviewModelRequest, *, timeout_seconds: int) -> ModelResult:
             del timeout_seconds
-            mgr = mgr_box[0]
             task_name = str(req.task_input.get("task"))
             inner = dict(req.task_input.get("input") or {})
             area_ents = inner.get("area_entities") or []
@@ -1327,13 +1306,8 @@ def test_club_deterministic_canonical_outputs_under_worker_jitter(
             sink_lbl = next((e["label"] for e in area_ents if e.get("kind") == "sink_site"), sym_lbl)
 
             if req.role == "club_team_lead" and task_name == "select_and_frame_area":
-                is_t0 = selecting_team.index == 0
-                if is_t0:
-                    st = {str(b["area_id"]): str(b["state"]) for b in mgr.store.list_board()}
-                    chosen = "area:alpha" if st["area:alpha"] == "available" else "area:gamma"
-                else:
-                    assert alpha_taken.wait(timeout=5.0)
-                    chosen = "area:beta"
+                (offered,) = inner["available_areas"]
+                chosen = str(offered["area_id"])
                 payload: dict[str, Any] = {
                     "schema": "appsec-review/club-lead-selection/1",
                     "area_id": chosen,
@@ -1422,17 +1396,6 @@ def test_club_deterministic_canonical_outputs_under_worker_jitter(
             infer=_infer,
             retry_backoff_seconds=(),
         )
-        mgr_box.append(mgr)
-        _note_selecting_team(mgr)
-        orig_claim = mgr.store.claim_primary_area
-
-        def _claim_hook(lead_token, area_id: str, reason: str):
-            res = orig_claim(lead_token, area_id, reason)
-            if res[0] and area_id == "area:alpha":
-                alpha_taken.set()
-            return res
-
-        monkeypatch.setattr(mgr.store, "claim_primary_area", _claim_hook)
         return mgr.run()
 
     res_a = _run_with_jitter(
@@ -1454,8 +1417,9 @@ def test_club_deterministic_canonical_outputs_under_worker_jitter(
         },
     )
 
-    assert [(o.area_id, o.direction.value, o.observation_id, o.observation_summary) for o in res_a.sealed_observations] == [
-        (o.area_id, o.direction.value, o.observation_id, o.observation_summary) for o in res_b.sealed_observations
+    # Which team reviews an area depends on timing; nothing else may.
+    assert [(o.area_id, o.direction.value, o.observation_summary) for o in res_a.sealed_observations] == [
+        (o.area_id, o.direction.value, o.observation_summary) for o in res_b.sealed_observations
     ]
     assert [o.area_id for o in res_a.sealed_observations] == [
         "area:alpha",
@@ -1466,11 +1430,12 @@ def test_club_deterministic_canonical_outputs_under_worker_jitter(
         "area:gamma",
     ]
 
-    def _strip_attempt(recs: tuple[Any, ...]) -> list[dict[str, Any]]:
-        return [{k: v for k, v in dict(r).items() if k != "attempt_id"} for r in recs]
+    def _strip_owner(recs: tuple[Any, ...]) -> list[dict[str, Any]]:
+        owner = {"attempt_id", "assignment_id", "team_id", "lead_participant_id"}
+        return [{k: v for k, v in dict(r).items() if k not in owner} for r in recs]
 
     assert [r["area_id"] for r in res_a.reconciliations] == ["area:alpha", "area:beta", "area:gamma"]
-    assert _strip_attempt(res_a.reconciliations) == _strip_attempt(res_b.reconciliations)
+    assert _strip_owner(res_a.reconciliations) == _strip_owner(res_b.reconciliations)
 
     assert [
         (c.area_id, c.proposition_id, c.challenge_id, c.disposition, c.scope_critique, c.citations)
@@ -1642,3 +1607,143 @@ def test_partial_caller_markers_of_several_lookups_become_one_last_entry() -> No
     assert [entry.get("caller_list") for entry in merged[2:]] == ["partial"]
     assert merged[2]["reasons"] == ["r1", "r2"]
     assert merge_partial_caller_lists([first, second]) == [first, second]
+
+
+def _phase(req: ReviewModelRequest) -> str:
+    task, inner = str(req.task_input["task"]), req.task_input["input"]
+    if task != "reconcile_readings":
+        return task
+    return str(inner.get("phase_name") or ("depth1" if inner.get("followup_depth") else task))
+
+
+def _claiming_infer(req: ReviewModelRequest, *, key: str, question: bool) -> ModelResult:
+    """Answers from the request alone: every area makes a claim, Blue narrows it, part1 asks for a follow-up."""
+    phase, inner = _phase(req), req.task_input["input"]
+    offered = inner.get("available_areas") or [{"area_id": ""}]
+    answer = _no_claim_infer(req, selected_area=offered[int(key, 16) % len(offered)]["area_id"])
+    result = answer.proposal["result"]
+    area_id = str((inner.get("area") or {}).get("area_id"))
+    labels = {row["kind"]: row["label"] for row in inner.get("area_entities") or ()}
+    cites = [labels[kind] for kind in ("symbol", "sink_site") if kind in labels]
+    if phase == "embedded_blue_challenge":
+        result = {"schema": "appsec-review/club-blue-challenge/1", "challenges": [
+            {"proposition_index": row["proposition_index"], "scope_critique": f"Narrower {key[:6]}.",
+             "disposition": "narrows", "alternative_explanation": "The caller may check it.", "citations": cites[:1]}
+            for row in inner["propositions"]]}
+    elif phase in {"reconcile_readings", "depth1"} or phase.startswith("reconcile_reanalysis"):
+        result |= {"outcome": "propositions_emitted", "propositions": [{
+            "neutral_predicate": f"{area_id} runs its argument {key[:6]}", "security_predicate": "command_injection",
+            "cwe_id": "CWE-78", "affected_entities": cites, "citations": cites,
+            "lead_position": "agrees_narrowed" if "reanalysis" in phase else "disagrees_proceed"}]}
+        if phase == "reconcile_readings" and area_id == "area:part1":
+            result["followup_requests"] = [{
+                "subject_anchor": "part2/work.py", "deciding_question": "Who calls it?",
+                "evidence_already_examined": cites, "missing_evidence_description": "Callers.",
+                "appropriate_supplier": "code_graph"}]
+        if phase == "reconcile_readings" and area_id == "area:part0" and question:
+            result["cross_team_questions"] = [
+                {"target_area_id": "area:part2", "boundary_question": "Does it check?", "citations": cites[:1]}]
+    raw = json.dumps({"schema": req.schema, "action": "final", "result": result})
+    return ModelResult(proposal=json.loads(raw), input_tokens=40, output_tokens=20, raw_response=raw)
+
+
+def _run_recorded_board(
+    run_root: Path, monkeypatch: pytest.MonkeyPatch, *, attempt: int, teams: int, question: bool = False, stop=None,
+):
+    """One attempt on three areas offered together: requests by key, paid keys, result, folder.
+
+    ``stop`` ends it early; part2 is then still waiting for its reconcile answer.
+    """
+    import appsec_review.review.cells as cells_mod
+    from appsec_review.jobs.job_independent_review_club import manager
+
+    monkeypatch.setattr(cells_mod.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(manager, "_SELECTION_BLOCKS", 1)
+    monkeypatch.setenv(recording.MODE_ENVIRONMENT, "reuse")
+    core, scope, _ = _build_multi_area_fixture(run_root, tuple(
+        (f"part{n}", f"part{n}/work.py", f"work_{n}", f"def work_{n}(arg: str):\n    return os.system(arg)\n# {n}\n")
+        for n in range(3)
+    ))
+    asked: dict[str, ReviewModelRequest] = {}
+    keys: dict[int, str] = {}
+    paid: list[str] = []
+    stopped = threading.Event()
+    monkeypatch.setattr(manager.ClubCoordinationStore, "is_expired", lambda _self: stopped.is_set())
+
+    def provider(req: ReviewModelRequest, *, timeout_seconds: int) -> ModelResult:
+        key = keys[id(req)]
+        paid.append(key)
+        if stop is not None and _phase(req) == "reconcile_readings" \
+                and req.task_input["input"]["area"]["area_id"] == "area:part2":
+            stopped.wait(8)
+        threading.Event().wait(random.Random(f"{attempt}{key}").random() * 0.04)
+        return _claiming_infer(req, key=key, question=question)
+
+    answered = recording.recorded(provider)
+
+    def infer(req: ReviewModelRequest, *, timeout_seconds: int) -> ModelResult:
+        key = keys[id(req)] = recording.request_key(req)[0]
+        asked[key] = req
+        result = answered(req, timeout_seconds=timeout_seconds)
+        if stop is not None and stop(req):
+            stopped.set()
+        return result
+
+    attempt_root = run_root / "jobs" / "job_independent_review_club" / "default" / f"attempt_{attempt:04d}"
+    attempt_root.mkdir(parents=True)
+    with recording.unit_scope(
+        run_root=run_root, job_id="job_independent_review_club", repository_root=REPO_ROOT, target_root=None,
+        attempt_id=attempt_root.name, unit_id="club",
+    ):
+        result = ClubManager(
+            run_root=run_root, attempt_root=attempt_root, repository_root=REPO_ROOT, run_id=run_root.name,
+            attempt_id=attempt_root.name, scope=scope, core=core, infer=infer, retry_backoff_seconds=(),
+            settings=replace(_base_settings(teams=teams, max_reanalysis_bounces=1, max_inflight=2 * teams),
+                             max_areas_per_run="all"),
+        ).run()
+    return asked, paid, result, attempt_root
+
+
+def test_a_restarted_club_asks_the_recorded_requests_again(tmp_path, monkeypatch) -> None:
+    run_root = tmp_path / "runs" / "2026-12-26-9101"
+    recordings = run_root / recording.RECORDINGS / "job_independent_review_club"
+    at_kill: set[Path] = set()
+
+    def kill(req: ReviewModelRequest) -> bool:
+        if not at_kill and _phase(req) == "reconcile_reanalysis_b1" \
+                and req.task_input["input"]["area"]["area_id"] == "area:part1":
+            at_kill.update(recordings.rglob("*"))
+        return bool(at_kill)
+
+    first, _, _, _ = _run_recorded_board(run_root, monkeypatch, attempt=1, teams=2, stop=kill)
+    for path in recordings.rglob("*"):
+        if path.is_file() and path not in at_kill:
+            path.unlink()
+    recorded = {path.name[:64] for path in at_kill if path.suffix == ".json" and len(path.name) > 64}
+    assert Counter(_phase(first[key]) for key in recorded).keys() == {
+        "select_and_frame_area", "inside_out_reading", "outside_in_reading", "reconcile_readings", "depth1",
+        "embedded_blue_challenge", "reconcile_reanalysis_b1"}
+
+    second, paid, result, _ = _run_recorded_board(run_root, monkeypatch, attempt=2, teams=3)
+
+    assert not [_phase(first[key]) for key in recorded - second.keys()]
+    assert paid and not recorded & set(paid)
+    assert sorted(row["area_id"] for row in result.reconciliations) == [f"area:part{n}" for n in range(3)]
+
+
+def test_no_club_request_names_an_attempt_or_a_team(tmp_path, monkeypatch) -> None:
+    asked, _, _, attempt_root = _run_recorded_board(
+        tmp_path / "runs" / "2026-12-26-9101", monkeypatch, attempt=1, teams=3, question=True)
+
+    assert {"depth1", "embedded_blue_challenge", "reconcile_reanalysis_b1", "answer_cross_team_inbox"} <= {
+        _phase(req) for req in asked.values()}
+    with sqlite3.connect(attempt_root / "coordination" / "club_board.sqlite3") as board:
+        names = {attempt_root.name} | {str(value) for table, column in (
+            ("teams", "team_id"), ("participants", "participant_id"), ("assignments", "assignment_id"),
+            ("assignment_attempts", "execution_attempt_id"), ("sealed_observations", "observation_id"),
+            ("inbox_messages", "message_id"),
+        ) for (value,) in board.execute(f"SELECT {column} FROM {table}")}
+    assert len(names) > 30
+    for req in asked.values():
+        text = review_user_text(req) + json.dumps(asdict(req), default=str)
+        assert not [name for name in names if name in text], _phase(req)

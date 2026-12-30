@@ -251,6 +251,24 @@ def test_a_low_rating_of_what_a_tool_or_its_type_calls_serious_needs_a_second_mo
     assert "reported" not in json.dumps([first.task_input, again.task_input])
 
 
+@pytest.mark.parametrize(("second", "ceiling", "opinion"), [
+    ("low", "high", "confirmed"), ("critical", "critical", "raised"), (None, None, "missing")])
+def test_where_only_critical_is_vetted_one_high_rating_alone_sets_nothing_aside(
+        second, ceiling, opinion, tmp_path, settings) -> None:
+    vetting, model = VettingSettings(("critical",)), _Model()
+    model.rate = lambda number: ("high" if number == 1 else "medium") if len(model.requests) == 1 else second
+
+    scores = _score(_context(tmp_path, settings, model), settings, (1, 2), vetting=vetting)     # no tool reported them
+
+    first, unasked = scores["claim-001"], scores["claim-002"]
+    assert (first.ceiling, first.second_opinion) == (ceiling, opinion)
+    assert (first.status, vetting.admits(first.floor, first.ceiling)) == {
+        "confirmed": ("scored", False), "raised": ("scored", True), "missing": ("unscored", True)}[opinion]
+    assert (unasked.status, unasked.ceiling, unasked.second_opinion) == ("scored", "medium", None)
+    assert [_numbers(request) for request in model.requests[:2]] == [[1, 2], [1]]
+    assert _events(tmp_path, "PRE_VETTING_ESTIMATED")[0]["second_opinions_at_most"] == 2
+
+
 @pytest.mark.parametrize(("lane", "weakness", "goes_on", "counted"), [
     ("hunt", "CWE-787", True, {"kept_critical_type": 1}),
     ("lead", "CWE-787", True, {"kept_critical_type": 1}),

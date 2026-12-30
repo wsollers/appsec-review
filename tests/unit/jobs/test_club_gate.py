@@ -1,6 +1,7 @@
 """The club's propositions are rated and checked for reachability before the blind verifiers see them."""
 from __future__ import annotations
 
+import json
 import threading
 from dataclasses import replace
 from pathlib import Path
@@ -9,22 +10,25 @@ from typing import Any
 import pytest
 
 from appsec_review.inference import ModelResult
+from appsec_review.jobs.artifacts import INDEPENDENT_CLUB_VERIFICATION
 from appsec_review.jobs.bound_artifacts import read_bound_json
-from appsec_review.jobs.job_inference_security_review.club_gate import ClaimPlaces, gate_propositions
 from appsec_review.jobs.job_inference_security_review.independent_club_bridge import (
     verify_independent_club_propositions,
 )
 from appsec_review.observability.findings.independent_club import _enrich_propositions
 from appsec_review.review.claims import claim_identity
+from appsec_review.review.club_gate import ClaimPlaces, gate_propositions
+from appsec_review.review.independent_club import deduplicate_verifier_propositions
+from appsec_review.review.issue_stream import Rating
 from appsec_review.review.lead_first_check import LeadCheckOutageError
 from appsec_review.review.models import SecurityPredicate
-from appsec_review.review.pre_vetting import IssueLocation
+from appsec_review.review.pre_vetting import IssueLocation, scored_with
 from appsec_review.review.reach_judgment_sources import AcceptedFunctionSources
 from tests.unit.jobs.test_club_bridge_streaming_concurrency import (  # noqa: F401 - _no_fsync is a fixture
     REPO_ROOT, SNAPSHOT, _build_two_hop_club_fixture, _labels_by_kind, _no_fsync, _publish_club_handoff,
 )
 from tests.unit.review.test_claim_gate import EVERY_SEVERITY, PathJudge
-from tests.unit.review.test_issue_gate import gate
+from tests.unit.review.test_issue_gate import StopJudge, gate
 from tests.unit.review.test_pre_vetting import _context, fresh, settings  # noqa: F401 - pytest fixtures
 from tests.unit.review.test_reach_judgments import Core
 
@@ -37,9 +41,12 @@ FLAW = 650
 
 
 class Model:
-    """Rates every claim ``severity``, naming the line that holds ``cite``, and supports whatever it has to verify."""
+    """Rates every claim ``severity``, naming the line that holds ``cite``, and supports whatever it has to verify.
 
-    def __init__(self, severity: str = "high", cite: str = "") -> None:
+    ``severity`` can also have a level for each statement.
+    """
+
+    def __init__(self, severity: str | dict[str, str] = "high", cite: str = "") -> None:
         self.severity, self.cite = severity, cite
         self.rated: list[Any] = []
         self.verified: list[str] = []
@@ -58,7 +65,8 @@ class Model:
         cited = {label: f"{label}:{text.partition('|')[0]}" for label, source in shown.items()
                  for text in source["text"] if self.cite in text}
         return ModelResult({"schema": SCORE, "items": [{
-            "issue_id": row["issue_id"], "severity": self.severity, "ceiling": None, "depends_on": None,
+            "issue_id": row["issue_id"], "ceiling": None, "depends_on": None,
+            "severity": self.severity if isinstance(self.severity, str) else self.severity[row["statement"]],
             "reason": "As the source shows.", "lines": [cited[label] for label in row["sources"] if label in cited][:1],
         } for row in request.task_input["issues"]]}, input_tokens=100, output_tokens=10)
 
@@ -93,11 +101,11 @@ def _verify(club: dict[str, Any], model: Model, issue_gate: Any, files: Any = No
 
 
 def _gated(root: Path, settings: Any, model: Model, places: ClaimPlaces, files: dict[str, list[str]], prop: Any,  # noqa: F811
-           judge: Any = None) -> Any:
+           judge: Any = None, stop: Any = None) -> Any:
     record, = gate_propositions(
         gate(root, judge or PathJudge({})), [prop], places=[places], context=_context(root, settings, model),
         settings=settings, open_sources=lambda: (AcceptedFunctionSources(Core(files), job_id="job"), lambda: None),
-        slots=1)
+        slots=1, stop=stop)
     return record
 
 
@@ -113,7 +121,8 @@ def test_a_proposition_rated_below_the_line_gets_no_verifier_and_is_listed(club,
     verified, report = _verify(club, model, gate(tmp_path / "gate", judge))
 
     assert (model.verified, judge.asked) == ([], [])                                 # severity first, and it costs nothing more
-    assert {name: count for name, count in verified.counts.items() if count} == {"propositions_total": 1, "not_vetted": 1}
+    assert {name: count for name, count in verified.counts.items() if count} == {
+        "propositions_total": 1, "places_total": 1, "not_vetted": 1}
     assert report["propositions"] == []
     row, = report["not_vetted"]
     prop = club["prop"]
@@ -201,6 +210,60 @@ def test_only_what_goes_on_is_verified_and_all_of_it_is_counted(club, tmp_path) 
     assert (verified.counts["propositions_total"], verified.counts["supported"], verified.counts["not_vetted"]) == (2, 1, 1)
 
 
+TWIN = "run_worker_cmd runs its argument as another user."
+
+
+@pytest.mark.parametrize("order", [1, -1])
+def test_statements_with_one_claim_id_are_rated_apart(club, tmp_path, settings, order) -> None:  # noqa: F811
+    prop = club["prop"]
+    props = [replace(prop, proposition_id="twin", neutral_predicate=TWIN), prop][::order]
+    model = Model({TWIN: "low", prop.neutral_predicate: "high"}, cite="exec_shell_sink")
+    records = dict(zip([given.proposition_id for given in props], gate_propositions(
+        gate(tmp_path, PathJudge({})), props, places=[ClaimPlaces((IssueLocation(WORKER, 5, 5),))] * 2,
+        context=_context(tmp_path, settings, model), settings=settings, slots=1,
+        open_sources=lambda: (AcceptedFunctionSources(Core({WORKER: WORKER_LINES}), job_id="job"), lambda: None))))
+
+    assert {name: (record.outcome, record.statement) for name, record in records.items()} == {
+        "twin": ("below_severity", TWIN), prop.proposition_id: ("passed", prop.neutral_predicate)}
+    assert len({record.issue_id for record in records.values()} - {prop.claim_id}) == 1      # one of them keeps the claim id
+
+
+class Torn(Model):
+    """Finds that the code contradicts ``TWIN``."""
+
+    def __call__(self, request: Any, *, timeout_seconds: int) -> ModelResult:
+        answer = super().__call__(request, timeout_seconds=timeout_seconds)
+        if request.schema != SCORE and request.task_input["input"]["claim"]["proposition_id"] == "prop-twin":
+            guard = {"stance": "contradicts", "cites": [_labels_by_kind(request)["symbol"]], "why": "It keeps its user."}
+            answer.proposal["result"] = {**answer.proposal["result"], "disposition": "contradicted",
+                                         "per_predicate": {"missing_or_ineffective_guard": guard}}
+        return answer
+
+
+@pytest.mark.parametrize("order", [1, -1])
+def test_statements_with_one_claim_id_are_verified_and_reported_apart(club, tmp_path, order) -> None:
+    prop = club["prop"]
+    props = deduplicate_verifier_propositions([replace(prop, proposition_id="prop-twin", neutral_predicate=TWIN), prop][::order])
+    _publish_club_handoff(
+        club["run_root"], target_snapshot=SNAPSHOT, manifest_sha=club["scope"].manifest_sha256,
+        prod_pairs=(("job_target_catalog", "source"), ("job_code_graph_index", "graph")), propositions=list(props),
+        board_items=[{"area_id": prop.area_id, "component_id": "component:worker", "source_paths": [WORKER],
+                      "entity_ids": sorted({*prop.affected_entities, *prop.admitted_evidence_ids})}])
+    model = Torn()
+    verified, report = _verify(club, model, None)
+
+    assert sorted(model.verified) == sorted([prop.proposition_id, "prop-twin"])
+    rows = {row["statement"]: row for row in report["propositions"]}
+    assert {text: (row["proposition_id"], row["state"], row["same_place_as"]) for text, row in rows.items()} == {
+        prop.neutral_predicate: (prop.proposition_id, "supported", ["prop-twin"]),
+        TWIN: ("prop-twin", "contradicted", [prop.proposition_id])}
+    assert len({row["claim_id"] for row in rows.values()}) == len({row["verifier_cell_id"] for row in rows.values()}) == 2
+    assert {name: verified.counts[name] for name in (
+        "propositions_total", "supported", "contradicted", "places_total", "places_evaluated", "places_supported",
+        "places_confirmed")} == {"propositions_total": 2, "supported": 1, "contradicted": 1, "places_total": 1,
+                                 "places_evaluated": 1, "places_supported": 1, "places_confirmed": 0}
+
+
 def test_no_model_for_the_reachability_question_stops_the_job(club, tmp_path) -> None:
     model = Model()
     outage = LeadCheckOutageError("no model answers")
@@ -221,6 +284,24 @@ def test_a_claim_raised_in_two_areas_goes_on_if_one_of_them_does(club, tmp_path,
 
     assert outcomes(1, tmp_path / "all") == ["passed"] * 3
     assert outcomes(2, tmp_path / "dead") == ["not_reachable"] * 2
+
+
+def test_the_club_stops_asking_about_reachability_when_its_time_is_over(club, tmp_path, settings) -> None:  # noqa: F811
+    judge, model = StopJudge(), Model()
+    record = _gated(tmp_path, settings, model, ClaimPlaces(affected=(IssueLocation(WORKER, 1, 1),)), {WORKER: WORKER_LINES},
+                    club["prop"], judge, stop=lambda: bool(model.rated))
+    assert judge.stops == [True] and len(model.rated) == 1
+    assert record.rating.rated and record.goes_on and record.reachability.state == "unknown"
+
+
+@pytest.mark.parametrize("low", ["first", "second"])
+def test_a_low_rating_in_one_area_never_hides_the_same_claim_in_another(club, tmp_path, settings, low) -> None:  # noqa: F811
+    props = [replace(club["prop"], proposition_id=name, area_id=name) for name in ("first", "second")]
+    records = gate_propositions(
+        gate(tmp_path, PathJudge({})), props, places=[ClaimPlaces()] * 2, settings=settings, open_sources=None, slots=2,
+        context=_context(tmp_path, settings, Model("no level")), ratings={low: Rating(floor="low", ceiling="low")})
+
+    assert [record.outcome for record in records] == ["not_scored"] * 2
 
 
 @pytest.mark.parametrize("places", [
@@ -270,6 +351,89 @@ def test_a_function_too_long_for_a_request_is_never_judged_by_its_start(
 def test_a_claim_without_a_place_goes_on_only_if_it_is_rated_severe(club, tmp_path, settings, severity, outcome) -> None:  # noqa: F811
     record = _gated(tmp_path, settings, Model(severity), ClaimPlaces(), {}, club["prop"])
     assert (record.outcome, record.locations) == (outcome, ())
+
+
+SECRET = {"cwe_id": "CWE-200", "security_predicate": SecurityPredicate.INFO_DISCLOSURE,
+          "neutral_predicate": "run_worker_cmd writes the admin password to the log."}
+
+
+@pytest.mark.parametrize(("change", "outcome"), [
+    ({}, "passed"),                                                                  # a secret, whatever its weakness type
+    ({"neutral_predicate": "run_worker_cmd writes the queue length to the log."}, "not_scored"),
+    ({"cwe_id": "CWE-78", "security_predicate": SecurityPredicate.COMMAND_INJECTION}, "not_scored"),
+])
+def test_a_secret_that_nobody_could_score_goes_on_and_is_marked(club, tmp_path, settings, change, outcome) -> None:  # noqa: F811
+    record = _gated(tmp_path, settings, Model("low"), ClaimPlaces(), {}, replace(club["prop"], **{**SECRET, **change}))
+    assert (record.outcome, record.rating.rated, record.rating.goes_on) == (outcome, False, outcome == "passed")
+
+
+def test_a_rated_claim_about_a_secret_is_still_checked_for_reachability(club, tmp_path, settings) -> None:  # noqa: F811
+    record = _gated(tmp_path, settings, Model("high"), ClaimPlaces((IssueLocation(WORKER, 5, 5),)), {WORKER: WORKER_LINES},
+                    replace(club["prop"], **SECRET), PathJudge({WORKER: "not_reachable"}))
+    assert (record.outcome, record.rating.rated) == ("not_reachable", True)
+
+
+LOW = Rating(floor="low", ceiling="low", model="m", reason="As shown.")
+
+
+def _published_rating(club: dict[str, Any], rating: Rating, **scored: Any) -> None:
+    prop = club["prop"]
+    _publish_club_handoff(
+        club["run_root"], target_snapshot=SNAPSHOT, manifest_sha=club["scope"].manifest_sha256,
+        prod_pairs=(("job_target_catalog", "source"), ("job_code_graph_index", "graph")), propositions=[prop],
+        board_items=[{"area_id": prop.area_id, "component_id": "component:worker", "source_paths": [WORKER],
+                      "entity_ids": sorted({*prop.affected_entities, *prop.admitted_evidence_ids})}],
+        issue_decisions={prop.proposition_id: {
+            "outcome": "", "label": "", "rating": rating.view(), "reachability": None, **scored}})
+
+
+def _asked_again(club: dict[str, Any]) -> dict[str, int]:
+    """What the review's result and its run log say about ratings of the club that it didn't take over."""
+    folder = club["unit"].job.output_dir(INDEPENDENT_CLUB_VERIFICATION)
+    result = json.loads((Path(folder) / "preverified-propositions.json").read_text(encoding="utf-8"))
+    named = result.get("ratings_asked_again")
+    log = Path(club["unit"].job.attempt_root) / "events.jsonl"
+    rows = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()] if log.exists() else []
+    logged = [row for row in rows if row["event"] == "INFERENCE_REVIEW_CLUB_RATINGS_ASKED_AGAIN"]
+    assert len(logged) == (named is not None)
+    return named or {}
+
+
+@pytest.mark.parametrize(("rating", "asked"), [
+    (LOW, 0),
+    (Rating(cause="budget"), 2),          # the club had no budget left for it: asked now, and once more because it is low
+])
+def test_a_rating_that_the_club_published_is_not_paid_for_again(club, tmp_path, rating, asked) -> None:
+    model, issue_gate = Model("low", cite="exec_shell_sink"), gate(tmp_path / "gate", PathJudge({}))
+    _published_rating(club, rating, scored_with=scored_with(club["settings"], issue_gate.vetting, REPO_ROOT))
+    _verified, report = _verify(club, model, issue_gate)
+
+    assert (len(model.rated), model.verified, _asked_again(club)) == (asked, [], {})
+    assert [row["outcome"] for row in report["not_vetted"]] == ["below_severity"]
+
+
+@pytest.mark.parametrize(("changed", "why"), [
+    (None, "not recorded"),                                                          # by a club that didn't record it yet
+    ({"models": [{"provider": "copilot", "model": "another"}]}, "models"),
+    ({"prompt_sha256": "0" * 64}, "prompt_sha256"),
+    ({"severities": ["critical"]}, "severities"),
+    ({"severities": ["critical"], "max_function_lines": 5}, "max_function_lines, severities"),
+])
+def test_a_club_rating_that_came_about_in_another_way_is_asked_again_and_named(club, tmp_path, changed, why) -> None:
+    model, issue_gate = Model("high"), gate(tmp_path / "gate", PathJudge({}))
+    origin = scored_with(club["settings"], issue_gate.vetting, REPO_ROOT)
+    _published_rating(club, LOW, **({} if changed is None else {"scored_with": {**origin, **changed}}))
+    _verify(club, model, issue_gate)
+
+    assert (len(model.rated), model.verified) == (1, [club["prop"].proposition_id])  # the old rating would have set it aside
+    assert _asked_again(club) == {why: 1}
+
+
+def test_ratings_that_decide_nothing_are_not_asked_again(club, tmp_path) -> None:
+    model = Model()
+    _published_rating(club, LOW)
+    _verify(club, model, gate(tmp_path / "gate", PathJudge({}), vetting=EVERY_SEVERITY))
+    assert (model.rated, model.verified, _asked_again(club)) == ([], [club["prop"].proposition_id], {})
 
 
 def test_the_status_command_names_what_was_not_vetted() -> None:
