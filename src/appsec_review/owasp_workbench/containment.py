@@ -2,13 +2,12 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Iterator, Mapping
-from concurrent.futures import BrokenExecutor
 import copy
 import threading
 from typing import Any
 
+from appsec_review.machine_faults import shows_machine_fault
 from appsec_review.runtime.oom_guard import _RESOURCE_ERRNOS, is_fail_closed_exception
-from appsec_review.start_refusal import shows_start_refusal
 from .evidence import redact
 
 PART_FAILED = "part_failed"
@@ -39,12 +38,10 @@ def _chain(error: BaseException) -> Iterator[BaseException]:
 
 def containable_failure(error: BaseException) -> bool:
     """Whether the failure concerns one question only, not custody, a stop request or the machine."""
-    return all(
+    return not shows_machine_fault(error) and all(
         isinstance(item, Exception)
         and not is_fail_closed_exception(item)
-        and not isinstance(item, (MemoryError, ChildProcessError, BrokenExecutor))
         and not (isinstance(item, OSError) and item.errno in _RESOURCE_ERRNOS)
-        and not shows_start_refusal(item)
         for item in _chain(error)
     )
 
