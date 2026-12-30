@@ -25,6 +25,12 @@ from .test_subject_acceptance import SQL, package_for, proposal_for
     "The index never reaches the length check.",
     "The write runs without a bounds check, which is required.",
     "There is no explicit capacity check, and the count is never above the limit only because callers clamp it.",
+    "No explicit bounds check is needed, the callers clamp the index.",
+    "No bounds check is needed if callers clamp the index.",
+    "A length check is not required as long as the sender limits it.",
+    "The loop is safe only if the index is in range.",
+    "The lookup is outside the retrieved source; the product has no explicit overflow guard.",
+    "The product has no explicit overflow guard; its use is outside of the shown code.",
 ])
 def test_a_pass_that_names_an_unmet_condition_stays_open(accepted, limitation):
     boundary = accepted({"app.py": SQL})
@@ -58,6 +64,12 @@ def test_a_pass_that_names_an_unmet_condition_stays_open(accepted, limitation):
     "No size is assumed.",
     "Callers are not shown, but the conclusion depends only on the constant size in line 4.",
     "The loop continues only while the index is in range.",
+    "Two virtual calls are not part of the capacity check of the copy.",
+    "Possible callers are not relied upon because the bound is enforced in the constructor.",
+    "The product is computed without an overflow check (arithmetic, not BOLA).",
+    "The length of the name lacks validation, which is an input concern rather than object authorization.",
+    "The product has no explicit overflow guard, which is outside this question.",
+    "No bounds check is needed because both operands are 8-bit.",
 ])
 def test_an_ordinary_limitation_leaves_the_pass(limitation):
     assert unmet_condition.gap([limitation]) is None
@@ -81,6 +93,16 @@ def test_an_ordinary_limitation_leaves_the_pass(limitation):
     ("The function has no explicit bounds check on the slot index; the table index is checked in line 3.", False),
     ("The function has no explicit bounds check on the index; the index is checked in line 3.", True),
     ("There is no explicit capacity check on the count. Copy checks the count first.", True),
+    ("The function has no explicit bounds check on the count; the count is checked against zero in line 3.", False),
+    ("The function has no explicit bounds check on the count; the count is checked for alignment in line 3.", False),
+    ("The function has no explicit bounds check on the count; the count is checked against the source length in line 3.",
+     False),
+    ("The function has no explicit bounds check on the count; the count is checked in one branch in line 3.", False),
+    ("The function has no explicit bounds check on the count; the count is checked once the write is done in line 3.",
+     False),
+    ("Assumes that the size is bounded; neither Fill nor Copy checks the size.", False),
+    ("Assumes that the size and the index are bounded; it is checked in line 3.", False),
+    ("Assumes that the flags of the caller are valid; the flags are checked in line 3.", False),
 ])
 def test_a_condition_that_the_cited_code_enforces_is_met(limitation, stands):
     assert (unmet_condition.gap([limitation], lines=[(2, 9)], names=["Store::Copy"]) is None) is stands

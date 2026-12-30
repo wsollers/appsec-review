@@ -21,7 +21,7 @@ _HARMLESS = re.compile(
     r"(?:never|is not|are not|does not|do not)(?: (?:ever|be|go|get|run|grow|become|point|lead|read|write|to|an?|any|the)){0,3} "
     r"(?:out of (?:range|bounds)|exceed\w*|above|larger|greater|overflow\w*|wrap\w*|negative|"
     r"(?:beyond|past|reach\w*)(?![^.;]{0,40}\b(?:check|clamp|guard|validat|enforc|compar|test)))\b", re.I)
-_INDEPENDENT = re.compile(r"(?:does|do) not (?:rely|depend)\b", re.I)
+_INDEPENDENT = re.compile(r"(?:does|do) not (?:rely|depend)\b|(?:is|are) not (?:relied (?:up)?on|part of)\b", re.I)
 _SIZE = re.compile(r"\b(?:bounds?|range|capacity|lengths?|sizes?|overflow|counts?|index|clamp\w*|cap|width limit|MAX_\w+)\b", re.I)
 _CHECK = re.compile(r"\b(?:check(?:s|ed|ing)?|clamp\w*|guard\w*|validat\w+|enforce\w*|limit)\b", re.I)
 _UNCHECKED = re.compile(r"\b(?:unchecked|unguarded)\b[^.;]{0,40}\b(?:addition|multiplication|arithmetic|index|length|size|count)\b", re.I)
@@ -30,8 +30,10 @@ _RESTS_ON = re.compile(
     r"\bdepends? (?:up)?on [^.;]{0,80}\bbeing\b", re.I)
 # The limitation itself says that it is about something else than the question.
 _ELSEWHERE = re.compile(
-    r"\b(?:outside|separate(?:ly)?|unrelated|orthogonal|independent(?:ly)?|affect(?:s|ing) only|neither|nor|"
-    r"not (?:an? |the )?(?:[\w-]+ ){0,3}(?:overflow|write|authorization)|"
+    r"\b(?:outside(?! (?:of )?(?:the |this )?"
+    r"(?:retrieved|shown|supplied|provided|given|cited|available|displayed|visible)\b)|"
+    r"separate(?:ly)?|unrelated|orthogonal|independent(?:ly)?|affect(?:s|ing) only|neither|nor|"
+    r"(?:not|rather than) (?:an? |the )?(?:[\w.-]+ ){0,3}(?:overflow|write|authorization|BOLA|IDOR)|"
     r"(?:does|do) not (?:affect|change|depend))\b", re.I)
 _CLAUSE_END = re.compile(r";|\.(?:\s|$)")
 _REFERS_BACK = re.compile(r"\s*(?:this|that|it|which)\b", re.I)
@@ -54,6 +56,10 @@ _DEPENDS = re.compile(r"\bdepends? (?:\w+ly )?(?:up)?on\b(?P<what>.*)", re.I)
 _ONLY_IF = re.compile(
     r"\b(?:(?:provided|providing) that|(?:as|so) long as|(?:holds?|satisfied|safe|bounded|sound|valid|correct|met|true|"
     r"sufficient|fits?|in (?:bounds|range))\b,? only (?:if|when|while|where))\b(?P<what>.*)", re.I)
+# "No bounds check is needed if callers clamp the index": the check is not needed only under that condition.
+_NOT_NEEDED_IF = re.compile(
+    r"\b(?:(?:no|not|never)\b[^.;]*? (?:needed|required|necessary)|unnecessary)\b,? "
+    r"(?:only )?(?:if|when|while|where|because|since|(?:as|so) long as|provided(?: that)?|given that)\b(?P<what>.*)", re.I)
 _REPEATS = re.compile(r"\b(?:loop|iterat|repeat|continu)\w*\b[^,]*$", re.I)
 _ENFORCES = r"(?:check|clamp|bound|enforce|validate|limit|reject|guarantee|establishe?|guard|ensure)(?:e?s|e?d)"
 _NOT_HERE = re.compile(r"\b(?:external\w*|elsewhere|not (?:shown|cited|given|provided|established))\b", re.I)
@@ -68,7 +74,8 @@ _FILLER = {"the", "a", "an", "its", "their", "this", "that", "same", "of", "for"
 # A check of something else, or one that does not always come before the use, does not meet the condition.
 _WEAK_CHECK = re.compile(
     r"\b(?:pointers?|non-?null|null|nul|empty|only|after(?:wards)?|later|unless|except|if|when|debug|assert\w*|"
-    r"part(?:ly|ially)|some(?:times)?|other|another)\b", re.I)
+    r"part(?:ly|ially)|some(?:times)?|other|another|zero|negative|align\w*|source|branch|once|following|stale|"
+    r"incorrect\w*)\b", re.I)
 
 
 def _rests_on_other_code(clause: str) -> bool:
@@ -86,6 +93,8 @@ def _rests_on_other_code(clause: str) -> bool:
         if _OTHER_CODE.search(what) or needed is not _OTHER_CODE and _BOUND_VALUE.search(what) and (
                 needed is None or needed.search(what)):
             return True
+    if (found := _NOT_NEEDED_IF.search(clause)) and _OTHER_CODE.search(found["what"]):
+        return True
     found = _ASSUMED.search(clause)
     return found is not None and not re.search(r"\b(?:no|not|nothing)\b", found["what"], re.I) and any(
         _OTHER_CODE.search(part) or _SIZE.search(part) for part in (found["what"], found["more"]))
