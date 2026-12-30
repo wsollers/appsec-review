@@ -1,10 +1,12 @@
 """What ``read_source`` shows of credentials, names and long lines, through a real retrieval core."""
 import json
+import time
 from contextlib import contextmanager
 
 import pytest
 
 from appsec_review.retrieval import RetrievalCore
+from appsec_review.review.shown_lines import ShownLines
 from appsec_review.review.source_reads import SourceReads
 from tests.unit.jobs.test_club_verifier_confirmation_admissibility import _build_multi_file_fixture
 
@@ -69,6 +71,14 @@ def test_a_private_key_is_hidden_wherever_the_lines_that_are_read_begin(tmp_path
                 assert not any(run[:24] in shown or run[-24:] in shown for run in RUNS)
                 if last == len(text):
                     assert lines[-1] == f"{last}| {text[-1]}"
+
+
+@pytest.mark.parametrize("line", ["a" * 200_000 + "-", "x" + " \"" * 100_000 + "x", "\\n" * 100_000 + "x"],
+                         ids=["letters", "quotes", "breaks"])
+def test_a_huge_line_after_the_start_of_a_key_is_read_in_one_pass(line):
+    began = time.process_time()
+    keys = ShownLines("a.txt", [BEGIN, line, "int after;"])._keys
+    assert keys == {1} and time.process_time() - began < 2
 
 
 def test_a_program_that_reads_keys_stays_readable(tmp_path):
