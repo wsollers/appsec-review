@@ -424,8 +424,10 @@ def _published_rating(club: dict[str, Any], rating: Rating, **scored: Any) -> No
 def _asked_again(club: dict[str, Any]) -> dict[str, int]:
     """What the review's result and its run log say about ratings of the club that it didn't take over."""
     folder = club["unit"].job.output_dir(INDEPENDENT_CLUB_VERIFICATION)
-    result = json.loads((Path(folder) / "preverified-propositions.json").read_text(encoding="utf-8"))
+    result, report = (json.loads((Path(folder) / name).read_text(encoding="utf-8"))
+                      for name in ("preverified-propositions.json", "report.json"))
     named = result.get("ratings_asked_again")
+    assert report.get("ratings_asked_again") == named
     log = Path(club["unit"].job.attempt_root) / "events.jsonl"
     rows = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()] if log.exists() else []
     logged = [row for row in rows if row["event"] == "INFERENCE_REVIEW_CLUB_RATINGS_ASKED_AGAIN"]

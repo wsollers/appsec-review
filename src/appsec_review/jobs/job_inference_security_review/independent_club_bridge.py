@@ -4575,6 +4575,7 @@ def finalize_independent_club_verification(
         ],
         "promoted_poc_candidates": ordered_poc_entries,
         "gaps": bridge_gaps,
+        **{name: preverified_doc[name] for name in ("ratings_asked_again",) if name in preverified_doc},
     }
     report_path = out_dir / "report.json"
     atomic_json(report_path, report_doc)
