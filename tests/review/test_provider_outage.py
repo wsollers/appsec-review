@@ -279,7 +279,7 @@ def test_a_recorded_answer_does_not_show_that_the_provider_works(monkeypatch, pr
 def test_the_stop_names_the_models_that_do_not_answer(provider) -> None:
     provider.up = lambda _nth: False
     models = (("fixture", "retired", "low"), ("fixture", "retired", "high"), ("elsewhere", "other", "low"))
-    with pytest.raises(ProviderOutageError, match=f"{DOWN}: retired of fixture, other of elsewhere didn't answer"):
+    with pytest.raises(ProviderOutageError, match=f"{DOWN}, or it no longer offers retired of fixture, other of elsewhere:"):
         provider.gate().ask("cell", _missing, _same, models=models)
 
 

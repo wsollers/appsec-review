@@ -204,9 +204,8 @@ class _Service:
     def _known(self, since: float) -> bool:
         with self._state:
             if self._answered_at <= since < self._gave_up_at:
-                raise _outage(f"The model provider is down: {self._names} didn't answer a tiny question either, however "
-                              "often it was asked within inference.provider_wait_seconds. If other models of the "
-                              "provider answer, it may no longer offer this one.")
+                raise _outage(f"The model provider is down, or it no longer offers {self._names}: a tiny question got no "
+                              "answer either, however often it was asked within inference.provider_wait_seconds.")
             return self._answered_at > since
 
     def _check(self, check: Callable[[], bool], wait: float, stopped: Callable[[], bool]) -> None:
