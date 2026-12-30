@@ -18,7 +18,7 @@ from tests.unit.job_owasp_control_assessment.test_reviewer_independence import a
 
 
 @pytest.mark.parametrize(("reviewer", "state"), [
-    ("inert-reviewer", "provisional_independently_assessed"),
+    ("other-reviewer", "provisional_independently_assessed"),
     ("inert", "awaiting_independent_verification"),
 ])
 def test_a_fail_without_a_hypothesis_is_a_lead_that_shows_its_state(case, tmp_path, reviewer, state):  # noqa: F811
@@ -58,6 +58,9 @@ def test_a_failed_row_points_at_the_failing_code_and_not_at_code_judged_safe(tmp
     record.update(verification_status="independently_assessed", observations=[])
     [failed] = record["obligations"]
     failed["disposition"] = "independently_assessed"
+    # The assessor names the safe place first, and says that nothing known ties it to the failing function.
+    failed.update(contradictory=[safe, failing], limitations=["Only the client build was read"],
+                  citation_checks=[{"reference": safe, "prerequisite_binding": {"kind": "unlinked"}}])
     failed["independent_assessment"].update(outcome="not_satisfied", supporting=[], contradictory=[failing])
     satisfied = deepcopy(failed)
     satisfied["obligation"]["obligation_id"] = "owasp:sql:other"
@@ -66,7 +69,9 @@ def test_a_failed_row_points_at_the_failing_code_and_not_at_code_judged_safe(tmp
     record["obligations"] = [satisfied, failed]
     resolver = EvidenceResolver(RetrievalCore(fixture.runs_dir, fixture.run_id), accept_manifest(fixture.run_root))
     [gap] = extract_verified_control_gaps(fixture.run_id, "assessment", [record], resolver=resolver)["control_gaps"]
-    assert [(span["path"], span["start_line"]) for span in gap["subject_spans"]] == [("svc/api/handler.py", 3)]
+    assert gap["subject_spans"][0]["path"] == "svc/api/handler.py" and gap["subject_spans"][0]["start_line"] == 3
+    assert len(gap["subject_spans"]) == 2
+    assert "Only the client build was read" in gap["limitations"]
     assert gap["mechanisms"] == ["This query call does not bind input"]
     assert gap["cwe_ids"] == ["CWE-89"]
 

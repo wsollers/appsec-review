@@ -30,6 +30,7 @@ from appsec_review.graph.contract import (
     SOURCE_CLASS_MODES,
     Mode,
 )
+from appsec_review.machine_faults import raise_machine_fault
 from appsec_review.retrieval.core import RetrievalGap, RetrievalIntegrityError
 from appsec_review.retrieval.model import EntityKind, LogicalIdentity
 from appsec_review.review.models import IntegrityError
@@ -40,6 +41,7 @@ from appsec_review.review.capability import (
     EXPAND_TOOL,
     INDEX_PARAMETER_TOOLS,
     LOCATOR_TOOLS,
+    READ_SOURCE_TOOL,
     SITE_LOCATOR_TOOLS,
     SCANNER_BLIND_FORBIDDEN_INDEXES,
     SCANNER_BLIND_FORBIDDEN_TOOLS,
@@ -637,6 +639,10 @@ def corrected_shape(
             "parameters": {"identity": "<one of: " + ", ".join(allowed_kinds) + ">"},
             "note": "resolve_evidence accepts only evidence-bearing identities",
         }
+    if tool == READ_SOURCE_TOOL:
+        return {"tool": tool, "parameters": {"locator": {"path": path or "<a file path>", "line": "<line number>"}},
+                "note": "add end_line for exactly those lines, or character for a long line from there on; or give name "
+                        "for a definition and its uses"}
     if tool in LOCATOR_TOOLS and (path is not None or code == "invalid_locator"):
         shape = {"tool": tool, "parameters": {"locator": {"path": path or "<a file path shown in the package>",
                                                           "line": "<line number>"}}}
@@ -784,6 +790,7 @@ def _find_or_raise(
     except (LookupError, PermissionError):  # Not there, or not for this cell to read.
         return {"results": []}
     except (RetrievalGap, ValueError) as exc:
+        raise_machine_fault(exc)
         raise _Unanswered(type(exc).__name__) from exc
     if resp.get("status", "ok") != "ok":
         raise _Unanswered(str(resp["status"]))

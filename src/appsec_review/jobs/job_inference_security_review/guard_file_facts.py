@@ -14,6 +14,7 @@ import time
 from typing import Any, NamedTuple
 import weakref
 
+from appsec_review.machine_faults import raise_machine_fault
 from appsec_review.review.independent_club import LOGICAL_ID_RE
 
 # One read of a file stops at either bound. The largest file seen so far has about 100,000 graph rows.
@@ -250,7 +251,8 @@ class FileReads:
             started = clock()
             try:
                 value = load()
-            except Exception:
+            except Exception as exc:
+                raise_machine_fault(exc)
                 value = None
             slot.value, slot.kept = value, value is not None or clock() - started >= _RETRY_BELOW_SECONDS
         with self._lock:

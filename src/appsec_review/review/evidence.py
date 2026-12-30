@@ -45,6 +45,7 @@ from appsec_review.graph.bounds import (
     sink_destination_bytes,
 )
 from appsec_review.graph.normalize import RANGE_ANALYSIS_METHODS
+from appsec_review.machine_faults import raise_machine_fault
 from appsec_review.retrieval.core import RetrievalCore, RetrievalGap, RetrievalIntegrityError
 from appsec_review.retrieval.model import EntityKind, LogicalIdentity
 from appsec_review.review.identity import make_id, sha256_hex
@@ -314,6 +315,7 @@ def read_all_pages(query: Callable[..., Mapping[str, Any]], /, *, max_pages: int
 
 
 _MAX_LOOKUP_PAGES = 200
+_NOT_READABLE = (RetrievalGap, LookupError, ValueError, TypeError, OSError)  # unless ``raise_machine_fault`` raises
 
 
 def _read_rows(core: RetrievalCore, query: Callable[..., Mapping[str, Any]], /,
@@ -323,7 +325,8 @@ def _read_rows(core: RetrievalCore, query: Callable[..., Mapping[str, Any]], /,
         return read_all_pages(query, max_pages=_MAX_LOOKUP_PAGES, limit=min(100, core.limits.max_results), **parameters)
     except RetrievalIntegrityError:
         raise
-    except (RetrievalGap, LookupError, ValueError, PermissionError, TypeError, OSError):
+    except _NOT_READABLE as exc:
+        raise_machine_fault(exc)
         return None
 
 
@@ -334,7 +337,8 @@ def read_sinks(core: RetrievalCore, path: str) -> list[Mapping[str, Any]] | None
                                limit=min(100, core.limits.max_results))
     except RetrievalIntegrityError:
         raise
-    except (RetrievalGap, LookupError, ValueError, PermissionError, TypeError, OSError):
+    except _NOT_READABLE as exc:
+        raise_machine_fault(exc)
         return None
 
 
@@ -449,7 +453,8 @@ def sinks_shown_unguarded(core: RetrievalCore, sinks: Collection[Mapping[str, An
         )
     except RetrievalIntegrityError:
         raise
-    except (RetrievalGap, LookupError, ValueError, PermissionError, TypeError, OSError):
+    except _NOT_READABLE as exc:
+        raise_machine_fault(exc)
         return False
 
 
@@ -471,10 +476,12 @@ _BOUND_CHECK_KINDS = frozenset({
 
 def _sinks_meant(core: RetrievalCore, relation: EvidenceRelation, claim: Claim, cited: Collection[str],
                  sinks_of: Callable[[RetrievalCore, str], list[Mapping[str, Any]] | None]) -> list[Mapping[str, Any]]:
-    """The sinks ``relation`` may mean, from the most exact source that names any.
+    """The sinks ``relation`` may mean.
 
-    First the sinks that the claim, this citation or the same answer (``cited``) names by identity. Without any, the
-    sinks at the cited lines, and without any there those at the places and in the functions the claim names.
+    These are the sinks that the claim, this citation or the same answer (``cited``) names by identity, and those at
+    the single lines this citation and the claim name: a missing bound can be cited at another copy than the one named
+    as sink. A whole function or a block of lines names no copy in it, so all of its sinks count only when nothing more
+    exact names any.
     """
     def entity(identity: str) -> Mapping[str, Any]:
         found = core.find(identity=identity, limit=1).get("results", ())
@@ -485,27 +492,32 @@ def _sinks_meant(core: RetrievalCore, relation: EvidenceRelation, claim: Claim, 
         path, first = place.get("path"), place.get("start_line")
         return (path, first, place.get("end_line") or first) if isinstance(path, str) and isinstance(first, int) else None
 
-    def at(sink: Mapping[str, Any], places: Iterable[tuple[str, int, int]]) -> bool:
+    def at(sink: Mapping[str, Any], place: tuple[str, int, int]) -> bool:
         spot = sink.get("location") or {}
         line = spot.get("start_line")
-        return isinstance(line, int) and any(
-            spot.get("path") == path and first <= line <= last for path, first, last in places)
+        return isinstance(line, int) and spot.get("path") == place[0] and place[1] <= line <= place[2]
 
-    sink_prefix = f"asr:{EntityKind.SINK_SITE.value}:"
+    def function(sink: Mapping[str, Any]) -> str | None:
+        return (((sink.get("payload") or {}).get("result") or {}).get("enclosing_function") or {}).get("symbol")
+
+    def of_kind(identity: str, *kinds: EntityKind) -> bool:
+        return identity.startswith(tuple(f"asr:{kind.value}:" for kind in kinds))
+
     named = [entity(identity) for identity in sorted({relation.entity_id, *claim.affected_entities, *cited})
-             if identity.startswith(sink_prefix)]
-    if any(named):
-        return [sink for sink in named if sink]
-    place = lines(relation.entity_id)
-    at_lines = [sink for sink in (sinks_of(core, place[0]) or ()) if at(sink, (place,))] if place else []
-    if at_lines:
-        return at_lines
+             if of_kind(identity, EntityKind.SINK_SITE)]
+    meant = {str(sink["identity"]): sink for sink in named if sink}
+    places = {identity: place for identity in dict.fromkeys((relation.entity_id, *claim.affected_entities))
+              if (identity == relation.entity_id or not of_kind(identity, EntityKind.SOURCE_FILE))
+              and (place := lines(identity))}
+    near = [sink for path in sorted({place[0] for place in places.values()}) for sink in sinks_of(core, path) or ()]
+    exact = [place for identity, place in places.items()
+             if place[1] == place[2] and not of_kind(identity, EntityKind.SYMBOL, EntityKind.BINARY_FUNCTION,
+                                                     EntityKind.SOURCE_FILE, EntityKind.SINK_SITE)]
+    meant.update((str(sink["identity"]), sink) for sink in near
+                 if any(at(sink, place) for place in exact))
     functions = {relation.entity_id, *claim.affected_entities}
-    places = [found for identity in claim.affected_entities
-              if not identity.startswith(f"asr:{EntityKind.SOURCE_FILE.value}:") and (found := lines(identity))]
-    paths = sorted({found[0] for found in (*places, place) if found})
-    return [sink for path in paths for sink in sinks_of(core, path) or () if at(sink, places) or (
-        ((sink.get("payload") or {}).get("result") or {}).get("enclosing_function") or {}).get("symbol") in functions]
+    return list(meant.values()) or [
+        sink for sink in near if function(sink) in functions or any(at(sink, place) for place in places.values())]
 
 
 def bound_check(core: RetrievalCore, relation: EvidenceRelation, claim: Claim, *, cited: Collection[str] = (),
@@ -531,7 +543,8 @@ def bound_check(core: RetrievalCore, relation: EvidenceRelation, claim: Claim, *
         return BoundCheck.INCONCLUSIVE if analysed else BoundCheck.NOT_ANALYSED
     except RetrievalIntegrityError:
         raise
-    except (RetrievalGap, LookupError, ValueError, PermissionError, TypeError, OSError):
+    except _NOT_READABLE as exc:
+        raise_machine_fault(exc)
         return BoundCheck.NOT_ANALYSED
 
 
@@ -544,14 +557,16 @@ def _read_accepted_file_lines(core: RetrievalCore, path: str) -> tuple[str, ...]
             found = core.find(kind=EntityKind.SOURCE_FILE.value, path=qpath, indexes=("source",), limit=1).get("results", ())
         except RetrievalIntegrityError:
             raise
-        except (RetrievalGap, LookupError, ValueError, PermissionError, TypeError, OSError):
+        except (RetrievalGap, LookupError, ValueError, PermissionError, TypeError, OSError) as exc:
+            raise_machine_fault(exc)
             found = ()
         if found and isinstance(found[0], Mapping):
             sid = str(found[0].get("identity") or "")
             if sid.startswith("asr:source_file:"):
                 try:
                     src_rec, _ = core.read_source_lines(identity=sid)
-                except (RetrievalGap, LookupError, ValueError, PermissionError, OSError):
+                except (RetrievalGap, LookupError, ValueError, PermissionError, OSError) as exc:
+                    raise_machine_fault(exc)
                     src_rec = None
                 if isinstance(src_rec, Mapping) and isinstance(src_rec.get("lines"), (list, tuple)):
                     return tuple(str(x) for x in src_rec["lines"])
@@ -620,7 +635,8 @@ def _single_call_site_masks_or_bounds_arg(
                     caller_start = c_sl
         except RetrievalIntegrityError:
             raise
-        except (RetrievalGap, LookupError, ValueError, PermissionError, OSError):
+        except (RetrievalGap, LookupError, ValueError, PermissionError, OSError) as exc:
+            raise_machine_fault(exc)
             pass
     if caller_start is None:
         return False
@@ -806,7 +822,8 @@ def _caller_edge_bounds_callee_sink(
                 affected_paths.add(str(a_rows[0]["location"]["path"]))
         except RetrievalIntegrityError:
             raise
-        except (RetrievalGap, LookupError, ValueError, PermissionError, OSError):
+        except (RetrievalGap, LookupError, ValueError, PermissionError, OSError) as exc:
+            raise_machine_fault(exc)
             continue
 
     files: dict[str, tuple[str, ...] | None] = {}
@@ -868,7 +885,8 @@ def resolve_handoff_target_entities(
             rows = core.find(identity=eid, limit=1).get("results", ())
         except RetrievalIntegrityError:
             raise
-        except (RetrievalGap, LookupError, ValueError, PermissionError, OSError):
+        except (RetrievalGap, LookupError, ValueError, PermissionError, OSError) as exc:
+            raise_machine_fault(exc)
             rows = ()
         if not rows or not isinstance(rows[0], Mapping):
             continue
@@ -1112,7 +1130,8 @@ def _sink_destination(core: RetrievalCore, sink: Any) -> int | None:
                 results.append(payload["result"])
     except RetrievalIntegrityError:
         raise
-    except (RetrievalGap, LookupError, ValueError):  # unavailable means "not shown", never a contradiction
+    except (RetrievalGap, LookupError, ValueError) as exc:  # unavailable means "not shown", never a contradiction
+        raise_machine_fault(exc)
         return None
     return sink_destination_bytes(results)
 

@@ -6,6 +6,8 @@ import json
 from pathlib import Path
 import re
 
+from appsec_review.machine_faults import raise_machine_fault
+
 from .model import sanitize_producer_data
 
 
@@ -37,7 +39,8 @@ def _catalog(directory: Path, templates_pin: str, crosswalk_pin: str):
                        t["obligations"], crosswalk["templates"][t["template_id"]]["control_selection"])
                    for t in (*templates["templates"], *templates["element_templates"])}
         return crosswalk["control_release"], records
-    except (OSError, ValueError, KeyError, TypeError):
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise_machine_fault(exc)
         return None
 
 

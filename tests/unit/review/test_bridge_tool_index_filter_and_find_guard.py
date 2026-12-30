@@ -37,7 +37,7 @@ from appsec_review.retrieval import (
 )
 from appsec_review.retrieval.index import IndexSelection
 from appsec_review.review.capability import (
-    EXPAND_TOOL,
+    NAVIGATION_TOOLS,
     TOOL_INDEXES,
     AuthorityDenied,
     Authorized,
@@ -730,7 +730,7 @@ def test_independent_club_bridge_strips_ungranted_index_tools_from_capability_an
     assert len(guidance_bundles) == 1
     pinned_bundle = json.loads(guidance_bundles[0].read_text(encoding="utf-8"))
     pinned_granted = next(sec["capability"]["granted_tools"] for sec in pinned_bundle["sections"] if "capability" in sec)
-    assert pinned_granted == sorted(name for name in cap.tools if name != EXPAND_TOOL)
+    assert pinned_granted == sorted(name for name in cap.tools if name not in NAVIGATION_TOOLS)
     assert ungranted_tools.isdisjoint(pinned_granted)
     receipt_block = turn_requests[0].guidance_text.split("<<<receipt ", 1)[1]
     assert "query_doc_drift" not in receipt_block

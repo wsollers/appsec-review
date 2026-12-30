@@ -7,6 +7,7 @@ from typing import Any
 from appsec_review.graph.contract import validate_payload
 from appsec_review.graph.catalog import LANGUAGE_ALIASES
 from appsec_review.graph.crosscheck import SourceFile
+from appsec_review.machine_faults import raise_machine_fault
 from appsec_review.retrieval import EntityKind, LogicalIdentity, SourceLocation
 from appsec_review.retrieval.source_resolution import source_native
 from appsec_review.storage import canonical_json
@@ -189,7 +190,8 @@ def collect_pii_flows(indexes: AcceptedIndexes, scope: Scope, vocabulary: Vocabu
                 continue
             try:
                 binding = _value_binding(resolve, row, source, sink, category)
-            except (ValueError, KeyError, TypeError, OSError):
+            except (ValueError, KeyError, TypeError, OSError) as exc:
+                raise_machine_fault(exc)
                 gaps.add("pii-flow:value_source_unavailable: unable to verify the source binding")
                 continue
             tags = []

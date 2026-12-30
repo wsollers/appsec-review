@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+import errno
 import json
 import sqlite3
 from types import SimpleNamespace
@@ -146,7 +147,11 @@ def test_a_part_that_fails_after_a_paid_call_keeps_the_call_in_its_result(
 
 @pytest.mark.parametrize("error", [
     RetrievalIntegrityError("changed"), MemoryError(), PermissionError("denied"),
-    RuntimeError("can't start new thread")])
+    RuntimeError("can't start new thread"),
+    *(OSError(getattr(errno, name), name) for name in (
+        "EMFILE", "EIO", "ESTALE", "ENOTCONN", "EDQUOT", "ENOLCK", "ENOBUFS")),
+    *(sqlite3.OperationalError(text) for text in (
+        "disk I/O error", "unable to open database file", "database or disk is full"))], ids=str)
 def test_custody_and_machine_failures_still_end_the_batch(case, tmp_path, monkeypatch, error):  # noqa: F811
     failing_part(monkeypatch, error)
     with pytest.raises(type(error)):

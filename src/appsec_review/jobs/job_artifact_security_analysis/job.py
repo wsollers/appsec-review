@@ -36,6 +36,7 @@ from appsec_review.jobs.artifacts import (
 from appsec_review.jobs.job_language_build import load_accepted_language_build
 from appsec_review.jobs.job_artifact_indexing import canonical_artifact_identity, load_accepted_artifact_index
 from appsec_review.jobs.job_artifact_indexing.job import canonical_target_artifact_identity
+from appsec_review.machine_faults import raise_machine_fault
 from appsec_review.retrieval import (EntityKind, EntityRecord, IndexBuilder, IndexIdentity,
     LogicalIdentity, RelationKind, RelationRecord, index_fingerprint, write_manifest)
 from appsec_review.retrieval.index import INDEX_SCHEMA, load_verified_manifest
@@ -652,6 +653,7 @@ def _scan_one(unit: UnitContext, artifact: Mapping[str, Any], capability: str,
     except FrameworkIntegrityError:
         raise
     except (OSError, RuntimeError, ValueError, json.JSONDecodeError) as exc:
+        raise_machine_fault(exc)
         stop(f"{capability} scanner failed: {type(exc).__name__}", action="artifact.scan")
         exit_code = None
         gaps.append(f"{capability} scanner parse or execution failure: {type(exc).__name__}: {exc}")

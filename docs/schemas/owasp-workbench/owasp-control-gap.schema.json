@@ -84,6 +84,11 @@
             "type": "array",
             "items": { "type": "string" }
           },
+          "limitations": {
+            "type": "array",
+            "description": "What the models and the checks of their answers say about how far these failures can be relied on. Absent if there is nothing, and in older gap lists.",
+            "items": { "type": "string" }
+          },
           "failures": {
             "type": "array",
             "description": "The failures of this gap, each with its own reachability. One that names no function has no place (path, lines, function). Absent in older gap lists and when no failure names a function.",
@@ -104,7 +109,8 @@
                 "end_line": { "type": "integer", "minimum": 1 },
                 "function": { "type": "string" },
                 "untrusted_input": { "enum": ["shown", "not_shown"] },
-                "mechanisms": { "type": "array", "items": { "type": "string" } }
+                "mechanisms": { "type": "array", "items": { "type": "string" } },
+                "limitations": { "type": "array", "items": { "type": "string" } }
               }
             }
           },

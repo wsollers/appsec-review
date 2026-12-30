@@ -50,6 +50,7 @@ from appsec_review.inference.response_remediation import (
     resolve_response_remediation_attempts,
 )
 from appsec_review.inference.usage import Usage
+from appsec_review.machine_faults import raise_machine_fault, shows_machine_fault
 from appsec_review.runtime import execution_safety as safety
 from appsec_review.retrieval._query_work import CursorError, RequestError
 from appsec_review.retrieval.core import _CALLER, RetrievalGap, RetrievalIntegrityError, retrieval_caller
@@ -57,11 +58,14 @@ from appsec_review.graph.contract import QUERY_CODE_GRAPH
 from appsec_review.retrieval import short_rows
 from appsec_review.retrieval.neighborhood import QUERY_CODEQL_NEIGHBORHOOD
 from appsec_review.retrieval.short_rows import SHORT_MODES
+from appsec_review.review.asked_source import places_read
 from appsec_review.review.capability import (
-    EXPAND_SCHEMA, EXPAND_TOOL, GRAPH_ROW_KINDS, LOCATOR_TOOLS, TOOL_OBSERVATION_PREFIX, AuthorityDenied,
-    CellCapability, TOOL_SCHEMAS, normalize_request,
+    EXPAND_SCHEMA, EXPAND_TOOL, GRAPH_ROW_KINDS, LOCATOR_TOOLS, READ_SOURCE_TOOL, TOOL_OBSERVATION_PREFIX,
+    AuthorityDenied, CellCapability, TOOL_SCHEMAS, normalize_request,
 )
-from appsec_review.review.cell_retrieval import adapt_graph_request, corrected_shape, expand_plan, related_identities
+from appsec_review.review.cell_retrieval import (
+    adapt_graph_request, corrected_shape, expand_plan, related_identities, sanitize_retrieval_response,
+)
 from appsec_review.review import hunter_activity
 from appsec_review.review.compact import add_answers
 from appsec_review.review.fact_summary import summarize_fact
@@ -112,6 +116,7 @@ SPECIALIST_HIGH_SIGNAL_TOOLS = frozenset({
     "query_artifacts",
     "query_codeql",
     "read_excerpt",
+    READ_SOURCE_TOOL,
 })
 _UNTRUSTED_SNIPPET_KEYS = frozenset({
     "text", "excerpt", "code", "line_text", "raw_line", "decompiled_pseudo_c",
@@ -145,7 +150,7 @@ PAGING_RULE = (
 # call graph goes on below that depth.
 _DEPTH_BOUNDED_TOOLS = frozenset({QUERY_CODE_GRAPH, QUERY_CODEQL_NEIGHBORHOOD})
 # These answer with rows that have a place. One in a file the package names is about code the cell reviews.
-_PLACE_ROW_TOOLS = frozenset({"find", "search", "query_codeql", "query_observations"})
+_PLACE_ROW_TOOLS = frozenset({"find", "search", "query_codeql", "query_observations", READ_SOURCE_TOOL})
 _CURSOR_RESERVE_BYTES = 704  # A cursor names the last row it showed, about 320 bytes; the rest is for row labels.
 _CONTINUE_RESERVE_BYTES = 640
 # What a page of one-line rows holds besides its rows: the envelope, its gaps, the totals, the columns and the cursor.
@@ -936,8 +941,8 @@ def run_cell(spec: CellSpec, *, infer: Infer, core: Any, capability: CellCapabil
                                    max_transcript_bytes=max_transcript_bytes)
         except BaseException as exc:
             routing = CopilotRoutingError.observed(exc)
-            if failure_category(exc) is FailureCategory.CANCELLED:
-                conversation_ended(None, cell_id)
+            if failure_category(exc) is FailureCategory.CANCELLED or shows_machine_fault(exc):
+                conversation_ended(None, cell_id)  # The answers so far are good: a restart goes on from them.
             else:
                 answer_rejected()  # A restart must not meet this error with the same answer again.
                 conversation_ended(False, cell_id)
@@ -2344,6 +2349,68 @@ def _read_excerpt(core: Any, parameters: Mapping[str, Any], *,
     return {**response, "results": capped} if changed else response
 
 
+def _as_source_read(request: Any, view: Any) -> dict[str, Any] | None:
+    """The ``read_source`` request for a file named in the shape of another tool; ``None`` for every other request."""
+    if not isinstance(request, Mapping) or not isinstance(parameters := request.get("parameters"), Mapping):
+        return None
+    tool, path, line, end, character = request.get("tool"), None, None, None, None
+    if tool == EXPAND_TOOL and set(parameters) <= {"files", "offset"}:
+        path, offset = parameters.get("files"), parameters.get("offset")
+        if view is not None and path in getattr(view, "files", ()) or is_context_group(view, path):
+            return None
+        if type(offset) is int and offset > 0:
+            line, end = offset + 1, 10_000_000
+    elif tool in {"find", "search", "read_excerpt", READ_SOURCE_TOOL}:
+        locator = parameters.get("locator")
+        if isinstance(parameters.get("path"), str) and "identity" not in parameters:
+            path, line, end, character = (parameters.get(key) for key in ("path", "line", "end_line", "character"))
+        elif tool != READ_SOURCE_TOOL and isinstance(locator, Mapping) and (
+                {"end_line", "character"} & set(locator) or tool != "find"):
+            path, line, end, character = (locator.get(key) for key in ("path", "line", "end_line", "character"))
+    if not isinstance(path, str) or "." not in path and "/" not in path:
+        return None
+    name = parameters.get("name", parameters.get("query") if tool == "search" else None)
+    return {"tool": READ_SOURCE_TOOL, "parameters": {
+        **({"name": name} if isinstance(name, str) and name and line is None else {}),
+        "locator": {"path": path, **({"line": line} if line is not None else {}),
+                    **({"end_line": end} if line is not None and end is not None else {}),
+                    **({"character": character} if line is not None and character is not None else {})}}}
+
+
+def _read_source(core: Any, tool: str, parameters: Mapping[str, Any], capability: CellCapability, *,
+                 max_window_lines: int, room: int | None) -> dict[str, Any]:
+    """``read_source``, or ``read_excerpt`` in a cell that has it: a function's name then stands for the function."""
+    from appsec_review.review.source_reads import source_reads
+    reader = source_reads(core, job_id=_CALLER.get().get("job_id") or "job_inference_security_review")
+    if tool == READ_SOURCE_TOOL:
+        if reader is None:
+            raise RetrievalGap("the source snapshot can't be read")
+        response = reader.answer(parameters, indexes=capability.indexes, max_lines=max_window_lines, room=room)
+    else:
+        response = core.read_excerpt(**dict(parameters))
+        rows = response.get("results")
+        row = rows[0] if isinstance(rows, list) and len(rows) == 1 and isinstance(rows[0], Mapping) else {}
+        location = row.get("location") if isinstance(row.get("location"), Mapping) else {}
+        path, line, end = (location.get(key) for key in ("path", "start_line", "end_line"))
+        whole_file = row.get("kind") == "source_file"
+        if (reader is None or not isinstance(path, str) or type(line) is not int
+                or not (whole_file or row.get("kind") == "symbol" and end == line)):
+            return _read_excerpt(core, parameters, max_window_lines=max_window_lines)
+        file, _problem = reader.file(path)
+        if file is None or line > len(file.lines):
+            return _read_excerpt(core, parameters, max_window_lines=max_window_lines)
+        place = reader.place(file, None if whole_file else line, indexes=capability.indexes,
+                             max_lines=max_window_lines, room=(room or 32 * 1024) - _json_bytes([row]))
+        if not whole_file and "function" not in place:
+            return _read_excerpt(core, parameters, max_window_lines=max_window_lines)
+        kept = {key: value for key, value in row.items() if key != "excerpt_truncated"}
+        response = {**response, "truncated": bool(place.get("excerpt_truncated")), "results": [{**kept, **{
+            key: value for key, value in place.items() if key not in {"identity", "kind", "index", "name"}}}]}
+    if capability.scanner_blind:
+        response = sanitize_retrieval_response(tool, response, capability=capability, scanner_blind=True)
+    return response
+
+
 def _effective_result_bytes(capability: CellCapability, max_response_bytes: int | None) -> int | None:
     limits = [bound for bound in (capability.max_result_bytes, max_response_bytes) if bound is not None]
     return min(limits) if limits else None
@@ -2672,6 +2739,9 @@ def _retrieve(spec: CellSpec, cell_id: str, attempt: _Attempt, capability: CellC
                         "label": file_candidate,
                     },
                 }
+    if READ_SOURCE_TOOL in capability.tools and (as_read := _as_source_read(request, view)) is not None:
+        request = as_read
+        notes = [*notes, f"answered with {json.dumps(as_read, sort_keys=True)}"]
     page = _page_key(request)
     short_row = _short_row_asked_for(request, attempt)
     free = _is_open_page(attempt, page) or short_row is not None
@@ -2830,6 +2900,9 @@ def _retrieve(spec: CellSpec, cell_id: str, attempt: _Attempt, capability: CellC
                             "gaps_truncated": True, "coverage_gaps": ["CFG result cannot fit the cell byte cap"]}
                 if size_of(response) > result_byte_limit:
                     raise RetrievalGap("CFG result envelope cannot fit the cell byte cap")
+        elif decision.tool == READ_SOURCE_TOOL or decision.tool == "read_excerpt" and READ_SOURCE_TOOL in capability.tools:
+            response = _read_source(core, decision.tool, decision.parameters, capability,
+                                    max_window_lines=max_window_lines, room=result_byte_limit)
         elif decision.tool == "read_excerpt":
             response = _read_excerpt(core, decision.parameters, max_window_lines=max_window_lines)
         elif _fills_pages(core, decision.tool, decision.parameters):
@@ -2851,6 +2924,7 @@ def _retrieve(spec: CellSpec, cell_id: str, attempt: _Attempt, capability: CellC
             "leave the cursor out to start the list again" if wrong_cursor else str(exc)[:200],
             decision.filter_sha256), counted=not free)
     except (RetrievalGap, ValueError, LookupError, OSError, RuntimeError, sqlite3.Error) as exc:
+        raise_machine_fault(exc)
         # The ledger retains the failure site; the hunter projection never echoes raw parameters or exceptions.
         site, frames = _failure_site(exc)
         call.update(status="tool_error", error_class=type(exc).__name__)
@@ -3032,7 +3106,8 @@ def _cursor_after(core: Any, tool: str, parameters: Mapping[str, Any], rows: Seq
         again = getattr(core, tool)(**{**dict(parameters), **size})
     except RetrievalIntegrityError as exc:
         raise IntegrityError(f"retrieval core integrity failure: {type(exc).__name__}") from exc
-    except (RetrievalGap, ValueError, LookupError, OSError, RuntimeError, sqlite3.Error):
+    except (RetrievalGap, ValueError, LookupError, OSError, RuntimeError, sqlite3.Error) as exc:
+        raise_machine_fault(exc)
         return None
     if [_plain(row) for row in again.get("results", ()) or ()] != [_plain(row) for row in rows[:count]]:
         return None
@@ -3135,6 +3210,8 @@ def _query_result(decision: Any, response: Mapping[str, Any], capability: CellCa
     attempt.seen |= seen
     attempt.labels.know(seen)
     _label_rows(bounded["results"], attempt.labels)
+    if READ_SOURCE_TOOL in capability.tools and (shown := places_read(bounded["results"])):
+        call["places"] = shown
     for key in ("file", "count", "next_offset"):
         if key in response:
             bounded[key] = response[key]
@@ -3289,6 +3366,7 @@ def _expand(spec: CellSpec, attempt: _Attempt, capability: CellCapability, core:
         except (RetrievalGap, ValueError, LookupError, OSError, RuntimeError, sqlite3.Error) as exc:
             if isinstance(exc, RetrievalIntegrityError):
                 raise
+            raise_machine_fault(exc)
             if not isinstance(exc, (RetrievalGap, RequestError)):
                 safety.retain_failure("review.expand", exc)
                 safety.fail(f"retrieval expansion failed: {type(exc).__name__}", action="review.expand")
@@ -3439,7 +3517,8 @@ def _bound(tool: str, response: Mapping[str, Any], capability: CellCapability,
                 bounded["truncated"] = True
                 row_bytes[0] = rows_total = size(kept[0]) + len(", ")
                 continue
-        if len(kept) == 1 and soft_capped and not compacted_single_row and not short:
+        # The syntax data of an item can be larger than any answer; its source must still arrive.
+        if len(kept) == 1 and (soft_capped or tool == "read_excerpt") and not compacted_single_row and not short:
             compacted_single_row = True
             whole = kept[0]
             kept[0] = _shortened_row(whole, max(256, allowed() - size({**bounded, "results": []}) - len(", ")))

@@ -383,6 +383,29 @@ def test_a_saved_answer_keeps_what_it_had_and_an_older_one_gets_it_from_its_look
                               "locator": locator}]) == before()
 
 
+def test_a_failing_disk_is_no_caller_that_was_not_given(called, monkeypatch):
+    boundary, package, settings = called
+    path = next(row["location"]["path"] for row in boundary.rows if row["identity"] == boundary.files[1].identity)
+    cached = {"looked_up": [{"component_id": "api", "source_identity": boundary.files[1].identity, "locator": {"path": path}}]}
+
+    def broken(*_, **__):
+        raise OSError("the disk doesn't answer")
+
+    monkeypatch.setattr(type(boundary.resolver), "materialize", broken)
+    with pytest.raises(OSError, match="doesn't answer"):
+        assessment._callers_given_before(
+            cached, Part((package,), batching.assemble([package]), 0, True), boundary.resolver, settings)
+
+
+def test_a_third_model_that_passes_on_the_caller_it_read_keeps_the_dispute(called, tmp_path):
+    calls = []
+    infer = on_caller(called, {ASSESSOR: [FAILS], CHECKER: [FAILS], THIRD: [PASSES]}, calls)
+    result = run(called, tmp_path, infer, failure_profile={**REVIEWER, "model": THIRD})
+    assert "def show_name" in json.dumps([call.transcript for call in calls if asked_as(call) == THIRD])
+    item = final(called, result)
+    assert item["disposition"] == result["results"][0]["verification_status"] == "dissent"
+
+
 @pytest.mark.parametrize("second", [PASSES, OTHER])
 def test_the_staged_flow_reads_the_callers_too(called, tmp_path, second):
     boundary, package, settings = called

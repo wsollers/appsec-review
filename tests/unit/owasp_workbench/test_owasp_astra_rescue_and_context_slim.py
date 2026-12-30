@@ -766,6 +766,8 @@ def test_subject_scoped_context_slims_multi_batch_finding_packages_and_retains_s
             config=SimpleNamespace(settings=raw_cfg),
             repository_root=ROOT,
             run_root=tmp_path,
+            attempt_root=tmp_path / "attempts" / "attempt_0001",
+            attempt_id="attempt_0001",
             output_file=_out_file,
         ),
         unit_id="batching.build_packages",

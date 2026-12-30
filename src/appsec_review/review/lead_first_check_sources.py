@@ -27,6 +27,7 @@ import sys
 import threading
 from typing import Any
 
+from appsec_review.machine_faults import raise_machine_fault
 from appsec_review.review.fact_summary import is_own_declaration
 from appsec_review.review.lead_evidence_record import evidence_record
 from appsec_review.review.lead_families import Lead
@@ -402,6 +403,7 @@ class AcceptedLookSources:
             except (ArtifactIntegrityError, RetrievalIntegrityError, IntegrityError):
                 raise                   # corrupted evidence stops the run, never becomes a note
             except (OSError, LookupError, ValueError, UnicodeError) as exc:
+                raise_machine_fault(exc)
                 return None, type(exc).__name__
             if located is not None:
                 break
@@ -468,7 +470,8 @@ class AcceptedLookSources:
                         answer = query(**parameters, limit=PAGE, cursor=cursor)
                 except (ArtifactIntegrityError, RetrievalIntegrityError, IntegrityError):
                     raise
-                except (LookupError, ValueError):
+                except (LookupError, ValueError) as exc:
+                    raise_machine_fault(exc)
                     return rows, "the lookup is unavailable"
                 if answer["status"] != "timeout":
                     break

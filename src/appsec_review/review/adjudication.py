@@ -122,7 +122,7 @@ class Adjudication:
     # inside the review's accepted scope. Empty / None for a claim adjudicated in its own package.
     rehomed_from: tuple[str, ...] = field(default_factory=tuple)
     rehomed_to: str | None = None
-    # ``independent-verifiers/2``: what each configured verifier answered and how they were joined. ``None`` for a
+    # ``independent-verifiers/3``: what each configured verifier answered and how they were joined. ``None`` for a
     # review with one verifier, whose record is unchanged.
     verifier_panel: Mapping[str, Any] | None = None
 

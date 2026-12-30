@@ -66,11 +66,12 @@ from appsec_review.jobs.job_inference_security_review.guard_file_facts import (
 )
 from appsec_review.jobs.job_security_tagging.crosswalk import load_crosswalk
 from appsec_review.jobs.job_security_tagging.taxonomy import load_vocabulary
+from appsec_review.machine_faults import raise_machine_fault, suppress_unless_machine_fault
 from appsec_review.retrieval.core import RetrievalCore, RetrievalLimits, retrieval_caller
 from appsec_review.retrieval.index import IndexSelection
 from appsec_review.review.adjudication import DecidingRow, adjudicate
 from appsec_review.review.capability import (
-    EXPAND_TOOL,
+    NAVIGATION_TOOLS,
     IN_PROCESS_TOOLS,
     SCANNER_BLIND_FORBIDDEN_INDEXES,
     SCANNER_BLIND_FORBIDDEN_TOOLS,
@@ -157,6 +158,15 @@ from appsec_review.review.scoring.application_matrix import LEGACY_CWE_IMPACT_CL
 from appsec_review.review.scoring.factors import predicate_fallback_impact
 from appsec_review.jobs.bound_artifacts import artifact_ref, read_bound_json
 from appsec_review.jobs.job_independent_review_club.job import open_club_worker_core
+from appsec_review.review.asked_source import (
+    Lines,
+    NextSource,
+    lines_shown,
+    next_source,
+    reads_of,
+    texts_of,
+    together,
+)
 from appsec_review.review.budget import JobBudget
 from appsec_review.review.club_gate import (
     SCORING_STAGE, RatingContext, check_ratings, gate_propositions, not_vetted, ratings_to_keep,
@@ -166,6 +176,8 @@ from appsec_review.review.issue_stream import LaneClaim, lane_claims
 from appsec_review.review.pre_vetting import budget_end, scored_with
 from appsec_review.review.risk_exceptions import job_policy, keep_propositions, review_tracker_exceptions
 from appsec_review.review.scope import AcceptedScope
+from appsec_review.review.source_reads import source_reads
+from appsec_review.review.verifier_context import VerifierContext, claim_context, handed_source_room
 from appsec_review.review.verifier_models import machine_check_missing, package_label, panel_slots, stand_ins_for
 from appsec_review.review.verifier_pair import VerifierPanel, cell_answer, record_answer, verifier_summary
 from appsec_review.review.warrants import (
@@ -321,7 +333,8 @@ def _zero_guard_shown(blind_raw_core: Any, rel: EvidenceRelation, claim: Claim) 
     def read_all(query: Callable[..., Mapping[str, Any]], **parameters: Any) -> list[Mapping[str, Any]] | None:
         try:
             return read_all_pages(query, **parameters)
-        except Exception:
+        except Exception as exc:
+            raise_machine_fault(exc)
             return None
 
     def read_pages(query: Callable[..., Mapping[str, Any]], **parameters: Any) -> Iterator[list[Mapping[str, Any]]]:
@@ -484,7 +497,7 @@ def _zero_guard_shown(blind_raw_core: Any, rel: EvidenceRelation, claim: Claim) 
             if not judged and cited_row is not None:
                 judged = [sink for fact, sink in graph_file.sinks if function.contains(fact)]
 
-        with contextlib.suppress(Exception):
+        with suppress_unless_machine_fault():
             if sinks_shown_unguarded(blind, judged):
                 return True
         if graph_file is None or any(function.contains(fact) for fact in graph_file.active_facts):
@@ -625,7 +638,7 @@ def lookup_sast_blind_dfd_peer_entities(
         return norm_p
 
     for route_tok in route_tokens:
-        with contextlib.suppress(Exception):
+        with suppress_unless_machine_fault():
             with retrieval_caller(job_id="job_inference_security_review", caller_kind="club_verifier_dfd_peers", if_unset=True):
                 resp = blind.search(query=route_tok, indexes=("source", "graph"), limit=search_limit)
             rows = resp.get("results", ()) if isinstance(resp, Mapping) else ()
@@ -665,7 +678,7 @@ def lookup_sast_blind_dfd_peer_entities(
     for peer_p in peer_paths[:_MAX_PEER_SOURCE_FILES]:
         src_eid = source_id_by_path.get(peer_p)
         if src_eid is None:
-            with contextlib.suppress(Exception):
+            with suppress_unless_machine_fault():
                 with retrieval_caller(job_id="job_inference_security_review", caller_kind="club_verifier_dfd_peers", if_unset=True):
                     f_resp = blind.find(kind="source_file", path=peer_p, indexes=("source",), limit=min(2, max_limit))
                 for f_row in (f_resp.get("results") or ()) if isinstance(f_resp, Mapping) else ():
@@ -690,7 +703,7 @@ def lookup_sast_blind_dfd_peer_entities(
     ]
     if construct_indexes:
         for peer_p in peer_paths[:_MAX_PEER_SOURCE_FILES]:
-            with contextlib.suppress(Exception):
+            with suppress_unless_machine_fault():
                 with retrieval_caller(job_id="job_inference_security_review", caller_kind="club_verifier_dfd_peers", if_unset=True):
                     c_resp = blind.find(path=peer_p, indexes=construct_indexes, limit=find_limit)
                 for c_row in (c_resp.get("results") or ()) if isinstance(c_resp, Mapping) else ():
@@ -724,7 +737,7 @@ def lookup_sast_blind_dfd_peer_entities(
     for src_eid, peer_p in peer_source_files:
         if total_chars >= _MAX_PEER_EXCERPT_CHARS:
             break
-        with contextlib.suppress(Exception):
+        with suppress_unless_machine_fault():
             with retrieval_caller(job_id="job_inference_security_review", caller_kind="club_verifier_dfd_peers", if_unset=True):
                 ex_resp = blind.read_excerpt(identity=src_eid, context_lines=0)
             ex_rows = ex_resp.get("results", ()) if isinstance(ex_resp, Mapping) else ()
@@ -769,7 +782,7 @@ def _lookup_peer_graph_scopes(
         if not eid.startswith(("asr:source_file:", "asr:ast_node:", TOOL_OBSERVATION_PREFIX))
     ]
     if graph_peer_ids:
-        with contextlib.suppress(Exception):
+        with suppress_unless_machine_fault():
             with retrieval_caller(job_id="job_inference_security_review", caller_kind="club_verifier_dfd_peers", if_unset=True):
                 resolved = blind.resolve_identities(graph_peer_ids, indexes=("graph",))
             if isinstance(resolved, Mapping):
@@ -852,7 +865,25 @@ MAX_RESULT_BYTES: int = (
     else 65_536
 )
 CLUB_VERIFIER_200K_TRANSCRIPT_BYTES: int = 384 * 1024
+_PLACE_KINDS: frozenset[str] = frozenset({"source_file", "symbol", "ast_node"})
 CLUB_VERIFIER_LARGE_TRANSCRIPT_BYTES: int = 256 * 1024
+
+
+def _with_file_labels(
+    excerpts: Iterable[Mapping[str, Any]], labelled: Iterable[Mapping[str, Any]]
+) -> list[dict[str, Any]]:
+    """The excerpts with the labels that their files have among ``labelled``."""
+    label_by_path = {
+        str(ent.get("path")): str(ent["label"])
+        for ent in labelled
+        if ent.get("kind") == "source_file" and isinstance(ent.get("path"), str)
+    }
+    return [{**ex, "label": label_by_path.get(str(ex.get("path") or ""), str(ex["label"]))} for ex in excerpts]
+
+
+def _names_a_place(entity_id: str) -> bool:
+    """Whether the entity is only a place in the source, which any verifier can read by its file and lines."""
+    return entity_id.split(":", 2)[1] in _PLACE_KINDS
 
 
 def club_verifier_transcript_budget(max_input_tokens: int) -> int | None:
@@ -1538,7 +1569,8 @@ def synthesize_promoted_club_finding(
     if active_catalog is None:
         try:
             active_catalog = ImpactCatalog.from_reference(load_cwe_reference(resolved_run))
-        except Exception:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001
+            raise_machine_fault(exc)
             active_catalog = UNAVAILABLE_CATALOG
 
     base_overrides: dict[str, Any] = (
@@ -2371,6 +2403,8 @@ class _VerifierSliceState:
     prior_digests: tuple[str, ...] = ()
     prior_verifier_actors: tuple[ActorRecord, ...] = ()
     verifier: str | None = None  # which of several verifiers this unit asks
+    context: VerifierContext = VerifierContext()
+    seen: tuple[Lines, ...] = ()  # the source that each verifier has been shown so far
 
 
 @dataclass(frozen=True, slots=True)
@@ -2379,6 +2413,7 @@ class _ReanalysisBounceEnvelope:
     latest_work: _VerifiedPropositionWork
     ticket: ReanalysisTicket
     raw_verifier_requests: tuple[Mapping[str, Any], ...]
+    source: NextSource | None = None  # what the verifiers named as missing, when the run's source can be read
 
 
 def _requested_kind_for_predicate(pred: Predicate) -> str:
@@ -2445,7 +2480,8 @@ def _verifier_row(run_root: Path, verifier: str, run: _VerifierCellRun, finders:
         "verifier": record_answer(cell_answer(
             verifier, record.cell_id, result=result, status=record.status.value,
             gaps=run.outcome.gaps if result is None else run.ind_gaps,
-            provider=actor.provider, model=actor.model, position=position)),
+            provider=actor.provider, model=actor.model, position=position,
+            missing=texts_of(run.outcome) if result is not None else ())),
         "finder_models": sorted({f"{item.provider}/{item.model}" for item in finders}),
     }
 
@@ -2467,6 +2503,26 @@ def _join_verifiers(runs: Sequence[_VerifierCellRun]) -> _VerifierCellRun:
         ind_gaps=tuple({item.gap_id: item for run in runs for item in run.ind_gaps}.values()),
         verifiers=tuple(runs),
     )
+
+
+def _with_earlier_rounds(
+    work: _VerifiedPropositionWork, rounds: Sequence[Sequence[_VerifierCellRun]],
+) -> _VerifiedPropositionWork:
+    """The settled work with what each of several verifiers said in every round, the first round first.
+
+    The joint decision needs all of it: a verifier that took an answer back must not lose it without a trace, and one
+    whose last call failed still has its answer of the round before. ``rounds`` ends with the round of ``work``.
+    """
+    if len(rounds) < 2:
+        return work
+    runs = [run for asked in rounds for run in asked]
+    standing = [next((asked[index] for asked in reversed(rounds)
+                      if asked[index].outcome.record.status is CellStatus.SUCCEEDED), rounds[-1][index])
+                for index in range(len(rounds[-1]))]
+    joined = _join_verifiers(runs)
+    return replace(work, relations=joined.relations, rel_gaps=joined.rel_gaps, ind_gaps=joined.ind_gaps,
+                   claim_warrants=joined.claim_warrants, independent=all(run.independent for run in standing),
+                   verifiers=tuple(runs))
 
 
 def _work_to_preverified_item(run_root: Path, work: _VerifiedPropositionWork) -> dict[str, Any]:
@@ -2655,6 +2711,7 @@ def preverify_independent_club_propositions(
         scoring = None
         unrated: str | None = None
         asked_again: dict[str, int] = {}
+        reached: dict[int, Any] = {}
         if issue_gate is not None and propositions:
             attempt_root = Path(unit.job.attempt_root)
             ratings, others = ratings_to_keep(
@@ -2677,6 +2734,7 @@ def preverify_independent_club_propositions(
                 unrated = check_ratings(
                     ((prop.area_id, record.rating) for prop, record in zip(propositions, records, strict=True)), settings)
             decided = list(zip(vetted, records, strict=True))
+            reached = {idx: record.reachability for (idx, _prop), record in decided}
             vetted = [item for item, record in decided if record.goes_on]
             set_aside = [not_vetted(idx, prop, record) for (idx, prop), record in decided if not record.goes_on]
             scoring = budget_end(SCORING_STAGE, {
@@ -2711,7 +2769,7 @@ def preverify_independent_club_propositions(
             if (tool != "search" or bool(admitted_indexes))
             and tool_has_granted_index(tool, admitted_indexes, scanner_blind=True)
         }
-        verifier_tools = tuple(sorted(verifier_role_tools | {EXPAND_TOOL}))
+        verifier_tools = tuple(sorted(verifier_role_tools | NAVIGATION_TOOLS))
         slots = panel_slots(settings)
         verifier_profile = settings.profile_for(Role.INDEPENDENT_VERIFIER)
         raw_models = getattr(settings, "models", None)
@@ -2728,6 +2786,12 @@ def preverify_independent_club_propositions(
         )
         warrants_enabled = bool(getattr(getattr(settings, "warrant_policy", None), "enabled", False))
         verifier_workers = _verifier_workers(settings)
+        reader = source_reads(blind_raw_core, job_id="job_inference_security_review")
+        # Every verifier of a claim gets the same request, so the smallest window of them decides.
+        source_room = min(
+            handed_source_room(profile.max_input_tokens)
+            for profile in ([settings.models[slot.name] for slot in slots] or [verifier_profile])
+        )
 
         bundle_lock = threading.Lock()
         pinned_bundles: set[str] = set()
@@ -2804,7 +2868,7 @@ def preverify_independent_club_propositions(
                 depth_candidates.append(depth_candidate)
         effective_max_depth = max(1, min(depth_candidates))
 
-        default_granted_tools = tuple(sorted(name for name in verifier_tools if name != EXPAND_TOOL))
+        default_granted_tools = tuple(sorted(name for name in verifier_tools if name not in NAVIGATION_TOOLS))
         default_page_size = effective_page_size
         for _idx, prop in vetted:
             pre_area_entry = area_by_id.get(prop.area_id, {})
@@ -2873,6 +2937,9 @@ def preverify_independent_club_propositions(
             return _join_verifiers([runs[slot.name] for slot in slots])
 
         def _settle_work(work: _VerifiedPropositionWork, handle: PipelineHandle) -> None:
+            with settled_lock:
+                asked = [answered.get((work.idx, index), {}) for index in range(work.bounces_executed + 1)]
+            work = _with_earlier_rounds(work, [[runs[slot.name] for slot in slots] for runs in asked if runs])
             settled_payload = _work_to_preverified_item(run_root, work)
             settled_ref = spool.publish(
                 "settled",
@@ -2960,7 +3027,7 @@ def preverify_independent_club_propositions(
                 blind_seed = bind_cell_core(blind_raw_core, scanner_blind=True)
                 extra_sf_ids: list[str] = []
                 for c_path in caller_extra_paths[:3]:
-                    with contextlib.suppress(Exception):
+                    with suppress_unless_machine_fault():
                         with retrieval_caller(job_id="job_inference_security_review", caller_kind="club_verifier_callers", if_unset=True):
                             sf_resp = blind_seed.find(kind="source_file", path=c_path, indexes=("source",), limit=2)
                         for sf_row in (sf_resp.get("results") or ()) if isinstance(sf_resp, Mapping) else ():
@@ -3011,24 +3078,47 @@ def preverify_independent_club_propositions(
                     effective_paths,
                     entity_meta=v_meta,
                 )
-                label_by_path = {
-                    str(ent.get("path")): str(ent["label"])
-                    for ent in labelled_entities
-                    if ent.get("kind") == "source_file" and isinstance(ent.get("path"), str)
-                }
-                ver_excerpts = [
-                    {
-                        **ex,
-                        "label": label_by_path.get(str(ex.get("path") or ""), str(ex["label"])),
-                    }
-                    for ex in ver_excerpts
-                ]
+                ver_excerpts = _with_file_labels(ver_excerpts, labelled_entities)
                 if "graph" in admitted_indexes and prop.graph_scopes:
                     peer_scopes = _lookup_peer_graph_scopes(blind_raw_core, peer_ids, area_by_id, peer_paths)
                     if peer_scopes:
                         effective_graph_scopes = tuple(sorted({*prop.graph_scopes, *peer_scopes}))
             else:
                 granted_entities = base_granted_entities
+
+            context = VerifierContext()
+            if reader is not None:
+                claimed = proposition_places(blind_raw_core, prop)
+                context = claim_context(
+                    reader,
+                    blind_raw_core,
+                    places=tuple(dict.fromkeys(
+                        (at.path, at.start_line, at.end_line) for at in (*claimed.affected, *claimed.evidence)
+                    )),
+                    texts=(clean_view["neutral_predicate"],),
+                    known_callers=issue_gate.known_callers if issue_gate is not None else None,
+                    known_callees=issue_gate.known_callees if issue_gate is not None else None,
+                    reachability=reached.get(seed.idx),
+                    given=lines_shown((*ver_excerpts, *peer_excerpts)),
+                    indexes=admitted_indexes,
+                    room=source_room,
+                )
+                handed = [eid for eid in context.identities if eid not in granted_entities]
+                if handed:
+                    granted_entities = tuple(sorted({*granted_entities, *handed}))
+                    v_meta = lookup_sast_blind_entity_meta(
+                        blind_raw_core,
+                        granted_entities,
+                        cache=entity_meta_cache,
+                        lock=entity_meta_lock,
+                    )
+                    effective_paths = tuple(dict.fromkeys(
+                        (*effective_paths, *(str(row["location"]["path"]) for row in context.rows))
+                    ))
+                    slice_view, labelled_entities = _build_area_view(
+                        granted_entities, effective_paths, entity_meta=v_meta
+                    )
+                    ver_excerpts = _with_file_labels(ver_excerpts, labelled_entities)
 
             state = _VerifierSliceState(
                 idx=seed.idx,
@@ -3045,8 +3135,33 @@ def preverify_independent_club_propositions(
                 labelled_entities=tuple(labelled_entities),
                 ver_excerpts=tuple(ver_excerpts),
                 peer_excerpts=tuple(peer_excerpts),
+                context=context,
             )
             _submit_verifiers(state, handle)
+
+        def _source_for_next_round(
+            state: _VerifierSliceState, cell_run: _VerifierCellRun
+        ) -> tuple[NextSource | None, tuple[Lines, ...]]:
+            """The source that the verifiers of a round named as missing, and what each has been shown up to now."""
+            if reader is None:
+                return None, ()
+            runs = cell_run.verifiers or (cell_run,)
+            in_request = lines_shown((*state.ver_excerpts, *state.peer_excerpts, *state.context.rows))
+            earlier = state.seen or ({},) * len(runs)
+            seen = tuple(
+                together(before, in_request, reads_of(run.outcome)) for before, run in zip(earlier, runs, strict=True)
+            )
+            return next_source(
+                reader,
+                [texts_of(run.outcome) for run in runs],
+                seen,
+                given=lines_shown((*state.ver_excerpts, *state.peer_excerpts, *state.context.claimed)),
+                read=seen,
+                near=tuple(sorted({str(row["location"]["path"]) for row in state.context.claimed}))
+                or state.area_paths,
+                indexes=admitted_indexes,
+                room=max(0, source_room - state.context.claimed_bytes),
+            ), seen
 
         def _for_profile(spec: CellSpec, capability: CellCapability, profile: Any) -> tuple[CellSpec, CellCapability]:
             """The same question put to another model profile."""
@@ -3072,7 +3187,7 @@ def preverify_independent_club_propositions(
             )
             bundle_sha, prompt_text = _get_or_pin_bundle(
                 spec.stack_profile,
-                tuple(sorted(name for name in other_capability.tools if name != EXPAND_TOOL)),
+                tuple(sorted(name for name in other_capability.tools if name not in NAVIGATION_TOOLS)),
                 other_capability.max_queries,
                 other_capability.max_turns,
                 other_capability.page_size,
@@ -3119,6 +3234,7 @@ def preverify_independent_club_propositions(
             last_resort_non_distinct: bool = False,
             verifier: str | None = None,
             peer_actors: tuple[ActorRecord, ...] = (),
+            handed_bytes: int = 0,
         ) -> _VerifierCellRun:
             own_fut: Future[_VerifierCellRun] | None = None
             with inflight_guard:
@@ -3156,6 +3272,7 @@ def preverify_independent_club_propositions(
                             None, settings=settings, run_root=run_root
                         )
                     )
+                    transcript_budget = club_verifier_transcript_budget(active_spec.max_input_tokens)
                     return run_cell(
                         active_spec,
                         infer=_capturing_infer,
@@ -3173,7 +3290,8 @@ def preverify_independent_club_propositions(
                         retry_on_invalid_output=retry.retry_on_invalid_output,
                         backoff_seconds=retry.backoff_seconds,
                         response_remediation_attempts=eff_remediation,
-                        max_transcript_bytes=club_verifier_transcript_budget(active_spec.max_input_tokens),
+                        # The source in the request takes the place of answers that the verifier no longer asks for.
+                        max_transcript_bytes=transcript_budget and max(transcript_budget // 2, transcript_budget - handed_bytes),
                         execution_context=CallContext(
                             run_root,
                             unit.job.run_id,
@@ -3471,6 +3589,7 @@ def preverify_independent_club_propositions(
                     if state.peer_excerpts
                     else {}
                 ),
+                **state.context.task_input(label_by_entity),
             }
 
             origin_reds_for_prop = _select_club_origin_red_actors(
@@ -3528,7 +3647,7 @@ def preverify_independent_club_propositions(
             stack = _infer_stack_profile(state.area_paths)
             bundle_sha, prompt_text = _get_or_pin_bundle(
                 stack,
-                tuple(sorted(name for name in capability.tools if name != EXPAND_TOOL)),
+                tuple(sorted(name for name in capability.tools if name not in NAVIGATION_TOOLS)),
                 capability.max_queries,
                 capability.max_turns,
                 capability.page_size,
@@ -3616,6 +3735,7 @@ def preverify_independent_club_propositions(
                 last_resort_non_distinct=promoted_for_distinct,
                 verifier=state.verifier,
                 peer_actors=_peer_actors(state, spec, capability),
+                handed_bytes=state.context.source_bytes,
             )
             joined = _all_verifiers(state, cell_run)
             if joined is None:
@@ -3670,14 +3790,17 @@ def preverify_independent_club_propositions(
                         )
                         if isinstance(req, Mapping)
                     )
+                    source, seen = _source_for_next_round(state, cell_run) if state.round_index < max_bounces else (None, ())
+                    found = source is not None and source.new
                     decision = evaluate_reanalysis_eligibility(
                         claim,
                         provisional_adj,
                         cell_run.relations,
                         bounce_index=state.round_index,
                         max_reanalysis_bounces=max_bounces,
-                        prior_digests=state.prior_digests,
-                        open_requests=raw_requests,
+                        # Source that a verifier named and has not seen is new evidence, whatever it cited until now.
+                        prior_digests=() if found else state.prior_digests,
+                        open_requests=raw_requests or ([{"question": "source lines"}] if found else ()),
                     )
                     if decision.eligible:
                         next_bounce = state.round_index + 1
@@ -3704,6 +3827,7 @@ def preverify_independent_club_propositions(
                         )
                         next_base_state = replace(
                             state,
+                            seen=seen,
                             prior_digests=(*state.prior_digests, decision.evidence_digest),
                             prior_verifier_actors=(
                                 *state.prior_verifier_actors,
@@ -3723,6 +3847,7 @@ def preverify_independent_club_propositions(
                                 latest_work=work,
                                 ticket=ticket,
                                 raw_verifier_requests=raw_requests,
+                                source=source,
                             ),
                             bounce_index=next_bounce,
                             spool_payload=ticket.to_json(),
@@ -3816,7 +3941,7 @@ def preverify_independent_club_propositions(
 
             fulfilled_eids: list[str] = []
             if normalized_requests:
-                with contextlib.suppress(Exception):
+                with suppress_unless_machine_fault():
                     fulfillment = fulfill_evidence_requests(
                         blind_core,
                         old_granted,
@@ -3846,7 +3971,7 @@ def preverify_independent_club_propositions(
             for anchor_id in frontier[:8]:
                 if len(traced_neighbor_ids) >= 24:
                     break
-                with contextlib.suppress(Exception):
+                with suppress_unless_machine_fault():
                     with retrieval_caller(job_id="job_inference_security_review", caller_kind="club_verifier_reanalysis", if_unset=True):
                         tr_resp = blind_core.trace(identity=anchor_id, depth=1, limit=trace_limit)
                     for row in (tr_resp.get("results") or ()) if isinstance(tr_resp, Mapping) else ():
@@ -3866,7 +3991,10 @@ def preverify_independent_club_propositions(
 
             raw_candidate_new = [
                 eid
-                for eid in dict.fromkeys((*extra_caller_ids, *fulfilled_eids, *traced_neighbor_ids))
+                for eid in dict.fromkeys((
+                    *(env.source.identities if env.source is not None else ()),
+                    *extra_caller_ids, *fulfilled_eids, *traced_neighbor_ids,
+                ))
                 if eid not in old_set
                 and LOGICAL_ID_RE.fullmatch(eid)
                 and not eid.startswith(TOOL_OBSERVATION_PREFIX)
@@ -3896,7 +4024,7 @@ def preverify_independent_club_propositions(
                 # Also attach source_file entities for newly discovered caller files so inline excerpts cover them.
                 find_limit = min(2, trace_limit)
                 for new_p in new_valid_paths[:4]:
-                    with contextlib.suppress(Exception):
+                    with suppress_unless_machine_fault():
                         with retrieval_caller(job_id="job_inference_security_review", caller_kind="club_verifier_reanalysis", if_unset=True):
                             sf_resp = blind_core.find(kind="source_file", path=new_p, indexes=("source",), limit=find_limit)
                         for sf_row in (sf_resp.get("results") or ()) if isinstance(sf_resp, Mapping) else ():
@@ -3911,7 +4039,12 @@ def preverify_independent_club_propositions(
                                     clean_new_ids.append(sf_id)
 
             new_granted_entities = tuple(sorted({*old_granted, *clean_new_ids}))
-            if new_granted_entities == old_granted:
+            if env.source is None:
+                nothing_new = new_granted_entities == old_granted
+            else:
+                # A further file, function or syntax node is no news to a verifier that can read all of the source.
+                nothing_new = not (env.source.new or any(not _names_a_place(eid) for eid in clean_new_ids))
+            if nothing_new:
                 handle.record_transition(
                     "reanalysis_short_circuited_unchanged_scope",
                     prop.claim_id,
@@ -3968,6 +4101,8 @@ def preverify_independent_club_propositions(
                 peer_excerpts=state.peer_excerpts,
                 prior_digests=state.prior_digests,
                 prior_verifier_actors=state.prior_verifier_actors,
+                context=state.context.with_source(env.source),
+                seen=state.seen,
             )
             handle.record_transition(
                 "reanalysis_scope_expanded",
@@ -4284,7 +4419,8 @@ def finalize_independent_club_verification(
 
     try:
         club_cwe_catalog = ImpactCatalog.from_reference(load_cwe_reference(run_root))
-    except Exception:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001
+        raise_machine_fault(exc)
         club_cwe_catalog = UNAVAILABLE_CATALOG
 
     club_score_core: RetrievalCore | None = None
@@ -4297,7 +4433,7 @@ def finalize_independent_club_verification(
         and scope_manifest_path.is_file()
         and isinstance(scope_run_id, str)
     ):
-        with contextlib.suppress(Exception):
+        with suppress_unless_machine_fault():
             club_score_core = RetrievalCore(
                 run_root.parent,
                 scope_run_id,

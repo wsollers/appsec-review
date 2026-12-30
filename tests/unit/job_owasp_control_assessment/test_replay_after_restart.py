@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 from collections import Counter
+from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import replace
+import errno
 import json
 import os
 
@@ -13,6 +15,7 @@ from appsec_review.guidance import compose as guidance
 from appsec_review.inference import ModelResult, recording
 from appsec_review.jobs.job_owasp_control_assessment import build_job, job as job_module
 from appsec_review.jobs.job_owasp_control_assessment.job import _questions
+from appsec_review.owasp_workbench import assessment
 from appsec_review.owasp_workbench.assessment import TURN_SCHEMA
 from appsec_review.owasp_workbench.batching import without_location
 from appsec_review.owasp_workbench.engine import package_identity
@@ -175,6 +178,43 @@ def test_a_step_that_fails_twice_stops_the_job_and_its_restart_pays_only_for_wha
     assert {call.role for call in paid.calls} == {"control_assessor"}
     assert {call.role for call in new.calls} == {"independent_reviewer"}
     assert finished() == {**sealed, f"{JOB}/default": claim["attempt_id"]}
+
+
+@pytest.mark.parametrize("role", ["control_assessor", "independent_reviewer"])
+def test_a_lookup_that_fails_through_the_machine_runs_the_step_again_and_pays_nothing_twice(
+        linked, monkeypatch, tmp_path, role):
+    """The model isn't told that the source can't be read, which would cost a further answer without it."""
+    monkeypatch.setenv(recording.MODE_ENVIRONMENT, "reuse")
+    monkeypatch.setenv(oom_guard.OOM_WORKER_START_METHOD_ENV, "fork")
+    monkeypatch.setenv(oom_guard.OOM_QUIESCE_MAX_SECONDS_ENV, "0.05")
+    monkeypatch.setenv(oom_guard.OOM_QUIESCE_POLL_SECONDS_ENV, "0.01")
+    asked, marker = tmp_path / "asked", tmp_path / "failed.marker"
+
+    class Counted(Provider):
+        def __call__(self, request, **options):
+            with asked.open("a", encoding="utf-8") as stream:  # The steps run in processes of their own.
+                stream.write(f"{request.cell_id} {request.role} {len(request.transcript)} {bool(request.repair_errors)}\n")
+            return super().__call__(request, **options)
+
+    real = assessment.retrieval_caller
+
+    @contextmanager
+    def caller(**names):
+        with real(**names):
+            if names["role"] == role and not marker.exists():
+                marker.touch()
+                raise OSError(errno.EMFILE, "too many open files")
+            yield
+
+    monkeypatch.setattr(assessment, "retrieval_caller", caller)
+    job, runner, claim = started(linked, Counted(), max_batches=CAP)
+    for unit in [unit.unit_id for unit in job.units]:
+        runner.execute_unit(job, claim, unit, oom_guard=True)
+    runner.finalize_attempt(job, claim)
+
+    paid = Counter(asked.read_text(encoding="utf-8").splitlines())
+    assert marker.exists() and {line.split()[1] for line in paid} == {"control_assessor", "independent_reviewer"}
+    assert set(paid.values()) == {1} and len(paid) == 5
 
 
 def test_a_limited_attempt_is_published_as_partial(linked):

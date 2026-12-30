@@ -28,6 +28,7 @@ from typing import TYPE_CHECKING, Any, Callable, Iterable, Iterator, Mapping, Se
 
 from appsec_review.interchange import decode_handoff
 from appsec_review.identifiable_data import privacy_tag
+from appsec_review.machine_faults import raise_machine_fault
 from appsec_review.observability import PipelineLog
 from appsec_review.fault_context import activity, fault_scope, inventory_sample
 from appsec_review.observability.inventory import inventory_call, phase, shard_done
@@ -312,7 +313,8 @@ def _resolve_immutable_accepted_manifest(
                 raise RetrievalIntegrityError("accepted index manifest escapes run")
             try:
                 doc = json.loads(doc_nav_manifest.read_text(encoding="utf-8"))
-            except (OSError, ValueError):
+            except (OSError, ValueError) as exc:
+                raise_machine_fault(exc)
                 continue
             if isinstance(doc, Mapping) and doc.get("schema") == MANIFEST_SCHEMA:
                 return doc_nav_manifest, observed_digest(run_root, doc_nav_manifest)
@@ -388,7 +390,8 @@ def _instance_manifest_roots(
                     continue
                 try:
                     doc = json.loads(read_file_text(json_file))
-                except (OSError, ValueError):
+                except (OSError, ValueError) as exc:
+                    raise_machine_fault(exc)
                     continue
                 if isinstance(doc, Mapping) and doc.get("schema") == MANIFEST_SCHEMA:
                     from appsec_review.storage.validation import observed_digest
@@ -3094,6 +3097,7 @@ class RetrievalCore:
             try:
                 data = self._source_data(location)
             except (OSError, ValueError) as exc:
+                raise_machine_fault(exc)
                 return [], [str(exc)], False, 0
             try:
                 lines = decode_source_text(data).text.splitlines()
@@ -3149,6 +3153,7 @@ class RetrievalCore:
         try:
             data = self._source_data(location)
         except (OSError, ValueError) as exc:
+            raise_machine_fault(exc)
             return None, str(exc)
         try:
             lines = source_lines(data)
@@ -4917,6 +4922,7 @@ class RetrievalCore:
                     "rule_cwe": cwe_ids,
                     "mechanisms": mechanisms,
                     "message": "; ".join(mechanisms)[:1024],
+                    **({"limitations": list(gap_row["limitations"])} if gap_row.get("limitations") else {}),
                     "interpretation": "analyst-assessed context, never direct vulnerability or component-safety proof",
                     "evidence_truncated": 0,
                     "unresolved_evidence": 0,

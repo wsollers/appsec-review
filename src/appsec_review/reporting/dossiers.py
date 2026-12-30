@@ -25,6 +25,7 @@ from appsec_review.review.secret_redaction import (
     assignments_safe_prose_token,
     redact_prose_for_people,
     redact_source_for_people,
+    redact_with_arguments,
 )
 from appsec_review.storage import canonical_json
 from .digest import bullets, code, field, table
@@ -102,6 +103,12 @@ def _is_structured_locator_or_id(value: Any) -> bool:
     return bool(_STRUCTURED_ID_OR_LOCATOR_RE.fullmatch(value.strip()))
 
 
+def _redact_lines(text: str, *, secret_context: bool) -> str:
+    # Arguments over all lines: a call can hold its password on another line than its name.
+    return _REDACTED_MARKER_RE.sub("[redacted]", redact_with_arguments(text, lambda whole: "\n".join(
+        redact_source_for_people(line, secret_context=secret_context) for line in whole.split("\n"))))
+
+
 def _redact_code_untruncated(text: str, *, secret_context: bool = False, exact_newlines: bool = False) -> str:
     norm = text.replace("\r\n", "\n").replace("\r", "\n") if isinstance(text, str) else ""
     if exact_newlines and norm and not norm.strip("\n"):
@@ -109,10 +116,7 @@ def _redact_code_untruncated(text: str, *, secret_context: bool = False, exact_n
     lead_nl = "\n" * (len(norm) - len(norm.lstrip("\n"))) if exact_newlines and norm else ""
     trail_nl = "\n" * (len(norm) - len(norm.rstrip("\n"))) if exact_newlines and norm.strip("\n") else ""
     cleaned = clean(text, keep_newlines=True, code=True)
-    redacted = "\n".join(
-        _REDACTED_MARKER_RE.sub("[redacted]", redact_source_for_people(line, secret_context=secret_context))
-        for line in cleaned.split("\n")
-    )
+    redacted = _redact_lines(cleaned, secret_context=secret_context)
     if exact_newlines:
         return f"{lead_nl}{redacted}{trail_nl}"
     return redacted
@@ -148,10 +152,7 @@ class _Projection:
             return norm[:self.limits.code_chars], None
         lead_nl = "\n" * (len(norm) - len(norm.lstrip("\n"))) if exact_newlines and norm else ""
         trail_nl = "\n" * (len(norm) - len(norm.rstrip("\n"))) if exact_newlines and norm.strip("\n") else ""
-        redacted = "\n".join(
-            _REDACTED_MARKER_RE.sub("[redacted]", redact_source_for_people(line, secret_context=self.secret_context))
-            for line in clean(text, keep_newlines=True, code=True).split("\n")
-        )
+        redacted = _redact_lines(clean(text, keep_newlines=True, code=True), secret_context=self.secret_context)
         out, cut = bound_lines(redacted, self.limits.code_lines, self.limits.code_chars)
         if cut:
             self.cuts.append({"field": name, **asdict(cut)})

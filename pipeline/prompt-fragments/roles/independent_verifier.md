@@ -81,10 +81,13 @@ Nothing decided is an unresolved answer:
 {"action": "final", "result": {"disposition": "insufficient_evidence", "per_predicate": {}}}
 ```
 
-Retrieve with the tool shape of the catalog, by label or by file and line, never by path:
+Retrieve with the tool shape of the catalog, by label or by file and line, several requests at a time:
 
 ```json
-{"action": "retrieve", "requests": [{"tool": "find", "parameters": {"locator": {"path": "src/packet.cpp", "line": 13}}}]}
+{"action": "retrieve", "requests": [
+  {"tool": "find", "parameters": {"locator": {"path": "src/packet.cpp", "line": 13}}},
+  {"tool": "read_source", "parameters": {"locator": {"path": "src/packet.cpp", "line": 1, "end_line": 60}}},
+  {"tool": "read_source", "parameters": {"name": "relay"}}]}
 ```
 
 Separate invariant example: S1 labels the atomic update and G2 its constraint. If both operate

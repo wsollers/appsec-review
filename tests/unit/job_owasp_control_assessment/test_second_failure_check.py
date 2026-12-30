@@ -1,4 +1,4 @@
-"""A failed control is verified only when a second verifier on another model confirms it too, asked without any answer."""
+"""What the assessor fails is verified only when a second verifier on another model confirms it, asked without any answer."""
 from __future__ import annotations
 
 from copy import deepcopy
@@ -118,12 +118,59 @@ def test_what_limits_the_confirmation_of_the_second_verifier_is_in_the_finding(c
     assert "Seen only for the way over the network." in finding["limitations"]
 
 
-def test_only_agreed_failures_are_asked_again(case, tmp_path):  # noqa: F811
+def test_every_failure_of_the_assessor_is_asked_again_and_nothing_else(case, tmp_path):  # noqa: F811
     mixed = ["not_satisfied", "satisfied", "not_applicable", "not_satisfied"]
-    _, calls = checked(case, tmp_path, assessor=mixed, reviewer=mixed[:3] + ["satisfied"])
-    assert [name for request in calls for name in asked(request)] == supported(case)[:1]
+    _, calls = checked(case, tmp_path, assessor=mixed, reviewer=["satisfied", "not_satisfied", "cannot_verify", "not_satisfied"])
+    assert sorted(name for request in calls for name in asked(request)) == sorted(
+        (supported(case)[0], supported(case)[3]))
     for name, verdict in (("passed", "satisfied"), ("open", "cannot_verify")):
         assert not checked(case, tmp_path / name, assessor=[verdict] * 4, reviewer=[verdict] * 4)[1]
+
+
+@pytest.mark.parametrize("reviewer", ["satisfied", "not_applicable", "cannot_verify"])
+def test_a_failure_that_the_reviewer_leaves_open_is_verified_by_the_second_verifier_and_shows_the_dispute(
+        case, tmp_path, reviewer):  # noqa: F811
+    row, = checked(case, tmp_path, reviewer=[reviewer] + FAILED[1:])[0]["results"]
+    first = row["obligations"][0]
+    assert len(agreed_failures(row)) == 4 and row["verification_status"] == "independently_assessed"
+    assert (first["final_outcome"], first["independent_assessment"]["outcome"]) == ("not_satisfied", reviewer)
+    assert any(f"The reviewer says {reviewer}: " in text for text in row["limitations"])
+    disputes = [item for item in row["disagreements"] if item["settled"]]
+    assert len(disputes) == len(row["disagreements"]) == (reviewer != "cannot_verify")
+    lead = next(item for item in row["observations"] if item["obligation_id"] == first["obligation"]["obligation_id"])
+    assert lead["state"] == "provisional_independently_assessed" and "dispute" not in lead
+
+
+@pytest.mark.parametrize(("reviewer", "third", "disposition"), [
+    ("satisfied", "satisfied", "dissent"), ("cannot_verify", "cannot_verify", "unresolved"),
+    ("cannot_verify", "not_applicable", "dissent"), ("satisfied", "cannot_verify", "dissent")])
+def test_a_failure_that_only_the_assessor_claims_is_open_but_not_lost(
+        case, tmp_path, reviewer, third, disposition):  # noqa: F811
+    row, = checked(case, tmp_path, [third] * 4, reviewer=[reviewer] * 4)[0]["results"]
+    first = row["obligations"][0]
+    assert (row["status"], row["verification_status"]) == ("cannot_verify", disposition)
+    assert (first["outcome"], first["final_outcome"], first["disposition"]) == (
+        "not_satisfied", "cannot_verify", disposition)
+    assert any(gap == f"{failure_check.CLAIMED}: the reviewer says {reviewer}, the second verifier says {third}"
+               for gap in row["gaps"])
+    lead, *others = row["observations"]
+    assert len(others) == 3 and row["lead_eligible"]
+    assert (lead["state"], lead["dispute"]) == ("assessor_only", {
+        "assessor": "not_satisfied", "independent_reviewer": reviewer, "reason": "assessor_only"})
+    assert (lead["mechanism"], lead["evidence"]) == (first["rationale"], first["contradictory"])
+
+
+def test_a_refused_review_does_not_keep_the_failure_from_the_second_verifier(case, tmp_path):  # noqa: F811
+    first_two = judged(case, {"control_assessor": FAILED, "independent_reviewer": FAILED})
+
+    def refused(request, **options):
+        if request.model == CHECKER["model"] or request.role == "control_assessor":
+            return first_two(request, **options)
+        raise TimeoutError("the model did not answer")
+
+    for name, profile, count in (("with", CHECKER, 4), ("without", None, 0)):
+        row, = run(case, tmp_path / name, refused, failure_profile=profile)["results"]
+        assert len(agreed_failures(row)) == count
 
 
 def test_no_answer_of_the_second_verifier_leaves_the_failure_unverified(case, tmp_path):  # noqa: F811
@@ -162,6 +209,59 @@ def test_a_stand_in_counts_only_when_it_is_no_earlier_model_and_not_from_an_earl
     assert (disposition == "independently_assessed") is counts
     assert first[failure_check.NAME]["answered_by"] == [served]
     assert counts or first["gaps"][0].startswith(failure_check.MISSING)
+
+
+@pytest.mark.parametrize(("reviewer", "served", "agrees", "confirmed"), [
+    ("gemini-other", "claude-checker", True, True),     # a stand-in of the assessor's maker never settles it alone
+    ("gemini-other", "gemini-checker", True, False),
+    ("claude-reviewer", "gpt-checker", True, True),
+    ("gpt-reviewer", "gemini-checker", False, False),   # two models of one maker are not two opinions
+    ("gpt-reviewer", "claude-checker", False, True)])
+def test_a_failure_needs_the_models_of_two_makers(reviewer, served, agrees, confirmed):
+    first = {"gaps": []}
+    second = {"outcome": "not_satisfied" if agrees else "cannot_verify", "rationale": "The caller is not shown."}
+    third = {"outcome": "not_satisfied", "rationale": "The input reaches the query.", "gaps": []}
+    disposition = failure_check.settle(
+        first, second, third, configured=served if agrees is False else "claude-checker", completion="succeeded",
+        written=[{"asked": ["gemini-assessor"]}, {"asked": [reviewer]}, {"asked": [served]}], agrees=agrees)
+    assert (disposition == "independently_assessed", failure_check.stands(first)) == (confirmed, confirmed)
+    assert confirmed or first["gaps"][0].startswith(failure_check.CLAIMED_BY_MAKER if agrees else failure_check.CLAIMED)
+
+
+@pytest.mark.parametrize(("reviewer", "stands", "gap"), [
+    ("gemini-other", False, f"{failure_check.CLAIMED_BY_MAKER}: the reviewer failed it too, but on a model of the same maker, "
+                            "the second verifier says satisfied"),
+    ("gpt-reviewer", True, failure_check.DISAGREE)])
+def test_two_failures_of_one_maker_against_a_pass_are_a_claim_and_no_result(reviewer, stands, gap):
+    first = {"gaps": []}
+    failed = {"outcome": "not_satisfied", "rationale": "The input reaches the query."}
+    disposition = failure_check.settle(
+        first, failed, {"outcome": "satisfied", "rationale": "The text is bound.", "gaps": []},
+        configured="claude-checker", completion="succeeded", agrees=True,
+        written=[{"asked": ["gemini-assessor"]}, {"asked": [reviewer]}, {"asked": ["claude-checker"]}])
+    assert (disposition, failure_check.stands(first)) == ("dissent", stands)
+    assert first["gaps"][0].startswith(gap)
+
+
+@pytest.mark.parametrize("assessor", [None, {}, {"asked": [], "served": []}, {"asked": ["gemini-assessor"]}])
+@pytest.mark.parametrize("agrees", [True, False])
+def test_a_failure_of_an_unknown_assessor_is_confirmed_by_nobody(assessor, agrees):
+    first = {"gaps": []}
+    second = {"outcome": "not_satisfied" if agrees else "cannot_verify", "rationale": "The caller is not shown."}
+    disposition = failure_check.settle(
+        first, second, {"outcome": "not_satisfied", "rationale": "The input reaches the query.", "gaps": []},
+        configured="claude-checker", completion="succeeded", agrees=agrees,
+        written=[assessor, {"asked": ["gpt-reviewer"]}, {"asked": ["claude-checker"]}])
+    known = bool((assessor or {}).get("asked"))
+    assert ((disposition == "independently_assessed"), failure_check.stands(first)) == (known, known)
+
+
+def test_a_failure_of_one_maker_is_an_open_answer_and_a_named_lead(case, tmp_path):  # noqa: F811
+    changed = {"worker_profile": {**PROFILE, "model": "gemini-assessor"}, "reviewer_profile": {**REVIEWER, "model": "gemini-other"}}
+    row, = checked(case, tmp_path, ["satisfied"] * 4, **changed)[0]["results"]
+    assert not agreed_failures(row) and {item["final_outcome"] for item in row["obligations"]
+                                         if item["obligation"]["supported"]} == {"cannot_verify"}
+    assert any(gap.startswith(failure_check.CLAIMED_BY_MAKER) for gap in row["gaps"]) and row["lead_eligible"]
 
 
 def test_without_the_setting_nothing_changes(case, tmp_path):  # noqa: F811
