@@ -582,6 +582,12 @@ def _without_function(item: Mapping[str, Any], programs: Sequence[Program], foun
     return NO_TRACE if silent else ""
 
 
+def _builds(program: Program, path: str) -> bool:
+    """Whether the program has what this file calls. A gap about a file also puts it in the store's list of files, for example
+    the gap that says that it's no part of the build."""
+    return bool(program.in_build(path) or (files := program.files(path)) and not any(program.file_gaps.get(file) for file in files))
+
+
 class _Step:
     only_whole: tuple[str, ...] = (GAP, ITEM)   # only a no helps here, so they aren't asked if a no couldn't count
 
@@ -1212,7 +1218,7 @@ class _Step:
         found: dict[Place, list[int]] = {}
         for path in filter(may_be_code, files):
             with self.lock:
-                if any(program.files(path) or program.in_build(path) for program in self.programs):
+                if any(_builds(program, path) for program in self.programs):
                     continue
             if (text := self.sources.text(path)) is None:
                 searched = False

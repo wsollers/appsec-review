@@ -5,7 +5,7 @@ import json
 
 import pytest
 
-from appsec_review.reachability.store import Program
+from appsec_review.reachability.store import Gap, Program
 from appsec_review.review import reach_judgments
 from appsec_review.review.lead_first_check_sources import SourceBlock
 from appsec_review.review.reach_judgment_estimate import FolderSources
@@ -341,6 +341,21 @@ def test_a_place_outside_the_builds_that_names_the_function_is_shown_and_the_ans
         assert finding["named_outside_the_build"] == [{"path": path, "lines": lines}] and set(lines) <= set(source[path])
         assert finding["about_named_outside_the_build"] == reach_judgments.OUTSIDE_NOTE
     assert state == ASIDE                                                       # both noes were given with that in view
+
+
+@pytest.mark.parametrize(("gaps", "build_files", "shown"), [
+    ([], (), True),
+    ([Gap("source_file_not_compiled", path="tests/parse_test.cpp")], (), True),         # the store names the file for this only
+    ([Gap("source_file_not_compiled", path="tests/parse_test.cpp")], ("src/main.cpp",), True),
+    ([Gap("callers_not_recorded", path="tests/parse_test.cpp")], (), True),             # another compiler builds it
+    ([], ("tests/parse_test.cpp",), False)])
+def test_a_file_that_the_store_names_only_for_a_gap_is_outside_the_build(tmp_path, gaps, build_files, shown):
+    model = Model(lambda *_: "no")
+    place = store(tmp_path / "a.sqlite", [HANDED_BACK[0], ("main", "parse", "direct_call", 4)], "current_sink",
+                  gaps=gaps, build_files=build_files)
+    judge(tmp_path, place, model, "parse", files={**FILES, "tests/parse_test.cpp": "int n = parse(&packet);\n"})
+    finding = next(one for one, _ in reversed(model.shown) if one["question"] == "item")
+    assert finding.get("named_outside_the_build") == ([{"path": "tests/parse_test.cpp", "lines": [1]}] if shown else None)
 
 
 @pytest.mark.parametrize(("name", "text", "shown"), [
