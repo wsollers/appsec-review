@@ -2173,6 +2173,8 @@ def load_promoted_club_findings(run_root: Path) -> PromotedClubFindings:
             "security_predicate": str(item.get("security_predicate") or ""),
             "statement": str(item.get("statement") or ""),
             "affected_entities": [str(e) for e in item.get("affected_entities", ())],
+            **({"same_place_lane_claims": [dict(row) for row in item["same_place_lane_claims"]]}
+               if item.get("same_place_lane_claims") else {}),
             "verifier_independent": bool((f_doc.get("independence") or {}).get("independent", False)),
             "origin_lanes": [str(x) for x in f_doc.get("origin_lanes", (Lane.HUNT.value,))],
             "proposal_packages": [str(x) for x in f_doc.get("proposal_packages", (pkg_id,))],
@@ -3974,6 +3976,19 @@ def _places(rows: Iterable[Mapping[str, Any]]) -> int:
     return count_places((str(row["proposition_id"]), row.get("same_place_as") or ()) for row in rows)
 
 
+def _lane_claims_at_place(row: Mapping[str, Any], claim_ids: Mapping[str, str], claims: Mapping[str, Any]) -> dict[str, Any]:
+    """The lanes' claims about the place of this statement that have the claim ID of another statement about it.
+
+    The statement stays a finding of its own. Its readers have to see that both are about one place.
+    """
+    others = {claim_ids.get(str(other)) for other in row.get("same_place_as") or ()} - {row["claim_id"]}
+    found = [
+        {"claim_id": other, "lanes": sorted({lane.value for lane in claims[other].origin_lanes or (claims[other].claim.lane,)})}
+        for other in sorted(filter(None, others)) if other in claims
+    ]
+    return {"same_place_lane_claims": found} if found else {}
+
+
 def finalize_independent_club_verification(
     *,
     unit: UnitContext,
@@ -4106,6 +4121,13 @@ def finalize_independent_club_verification(
             )
             club_evidence_source = AcceptedEvidenceSource(club_score_core, scope)
 
+    not_vetted_rows = [dict(row) for row in preverified_doc.get("set_aside", ())]
+    claim_ids_by_proposition = {
+        str(row["proposition_id"]): str(row["claim_id"])
+        for row in (*(item["proposition"] for item in ordered_items), *not_vetted_rows)
+    }
+    for row in not_vetted_rows:
+        row.update(_lane_claims_at_place(row, claim_ids_by_proposition, projection.claims))
     seen_club_claim_ids: set[str] = set()
     promoted_claim_ids: set[str] = set()
     proposition_records: list[dict[str, Any]] = []
@@ -4179,6 +4201,7 @@ def finalize_independent_club_verification(
               if existing_view is not None
               else []
           )
+          lane_claims_at_place = _lane_claims_at_place(raw_item["proposition"], claim_ids_by_proposition, projection.claims)
 
           prop_gaps = [gap_json(g) for g in (*outcome_gaps, *rel_gaps, *ind_gaps, *adj.gaps)]
           predicates_json = [
@@ -4255,6 +4278,7 @@ def finalize_independent_club_verification(
                       "finding_package": synthesized.finding_ref,
                       "relations": synthesized.relations_ref,
                       "score_packages": list(synthesized.score_refs),
+                      **lane_claims_at_place,
                   })
                   promoted_poc_entries.append(synthesized.poc_candidate_entry)
 
@@ -4270,6 +4294,7 @@ def finalize_independent_club_verification(
               "affected_entities": list(prop.affected_entities),
               "statement": prop.neutral_predicate,
               "same_place_as": list(prop.same_place_as),
+              **lane_claims_at_place,
               "disputed_by_embedded_blue": prop.disputed_by_embedded_blue,
               "blue_disposition": None if prop.blue_disposition is None else prop.blue_disposition.value,
               "embedded_blue_challenges": list(blue_challenges_by_prop.get(prop.proposition_id, ())),
@@ -4314,7 +4339,6 @@ def finalize_independent_club_verification(
             club_score_core.close()
 
     claims_by_state = {st.value: int(state_counts.get(st.value, 0)) for st in ClaimState}
-    not_vetted_rows = [dict(row) for row in preverified_doc.get("set_aside", ())]
     counts = {
         "propositions_total": len(proposition_records) + len(not_vetted_rows),
         "not_vetted": len(not_vetted_rows),
@@ -4349,6 +4373,8 @@ def finalize_independent_club_verification(
             rec for rec in proposition_records if rec["state"] == ClaimState.CONFIRMED.value),
         "places_supported": _places(
             rec for rec in proposition_records if rec["state"] == ClaimState.SUPPORTED.value),
+        "places_shared_with_lanes": _places(
+            rec for rec in proposition_records if rec["already_in_claim_ledger"] or rec.get("same_place_lane_claims")),
     }
 
     ordered_promoted_items = sorted(promoted_items, key=lambda item: str(item["claim_id"]))

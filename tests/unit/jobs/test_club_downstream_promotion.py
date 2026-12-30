@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Mapping
@@ -56,6 +57,7 @@ from appsec_review.review.independent_club import (
     JOB_SCHEMA as CLUB_JOB_SCHEMA,
     PROPOSITION_HANDOFF_SCHEMA,
     NeutralVerifierProposition,
+    deduplicate_verifier_propositions,
 )
 from appsec_review.review.ledger import ClaimView, Projection
 from appsec_review.review.models import (
@@ -731,6 +733,54 @@ def test_bridge_promotes_only_novel_club_findings_and_passes_gate_and_remediatio
     assert irc_cap["disposition"] == "SUCCEEDED"
     assert irc_cap["item_count"] == 3
     assert irc_cap["gap_count"] == 0
+
+
+def _confirm(req: ReviewModelRequest, *, timeout_seconds: int) -> ModelResult:
+    label = _labels_by_kind(req)
+    return ModelResult(proposal={"action": "final", "result": {
+        "schema": "appsec-review/verifier-compact/1", "disposition": "confirmed", "why": "All of it holds.",
+        "per_predicate": {name: {"stance": "supports", "cites": [label[kind]], "why": "Seen."} for name, kind in (
+            ("affected_construct", "sink_site"), ("attacker_input_control", "entry_point"),
+            ("source_to_sink_reachability", "call_site"), ("missing_or_ineffective_guard", "symbol"))},
+    }}, input_tokens=100, output_tokens=50)
+
+
+@pytest.mark.parametrize("lane_has_the_place", [True, False])
+def test_a_club_finding_names_the_claim_that_a_lane_has_about_the_same_place(tmp_path: Path, lane_has_the_place: bool) -> None:
+    raw, _ = _make_proposition("place", statement="The user name reaches the shell.")
+    elsewhere, _ = _make_proposition("elsewhere", statement="The archive name reaches the shell.")
+    props = deduplicate_verifier_propositions(
+        [raw, replace(raw, proposition_id="prop-second", neutral_predicate="The host name reaches the shell."), elsewhere])
+    known, = (prop for prop in props if prop.same_place_as and prop.claim_id == raw.claim_id)
+    second, = (prop for prop in props if prop.same_place_as and prop.claim_id != raw.claim_id)
+    lane_claim = Claim(
+        claim_id=raw.claim_id, lane=Lane.LEAD, package_id="lead_pkg-" + "1" * 64, affected_entities=raw.affected_entities,
+        weakness_cwe=raw.cwe_id, security_predicate=raw.security_predicate, preconditions=(), statement="A shell is started.")
+    fx = _build_club_bridge_fixture(tmp_path, propositions=list(props), lane_b_claims=(lane_claim,) if lane_has_the_place else ())
+
+    res = verify_independent_club_propositions(
+        unit=fx["unit"], scope=fx["scope"], settings=fx["settings"], repository_root=REPO_ROOT, infer=_confirm,
+        schemas=fx["schemas"], projection=fx["projection"])
+
+    assert res is not None
+    report = read_bound_json(fx["run_root"], res.report_ref)
+    named = [{"claim_id": raw.claim_id, "lanes": ["lead"]}]
+    records = {row["claim_id"]: row for row in report["propositions"]}
+    assert {claim: row.get("same_place_lane_claims") for claim, row in records.items()} == {
+        known.claim_id: None, second.claim_id: named if lane_has_the_place else None, elsewhere.claim_id: None}
+    assert {name: report["counts"][name] for name in ("places_total", "places_shared_with_lanes")} == {
+        "places_total": 2, "places_shared_with_lanes": int(lane_has_the_place)}
+
+    handoff = _write_bound_ref(
+        fx["run_root"], "jobs/job_inference_security_review/default/attempt_0001/out/scores_and_findings/inference-review-handoff.json",
+        {"schema": "appsec-review/inference-review-handoff/3", "run_id": fx["run_root"].name,
+         "independent_club_verification": {key: res.report_ref[key] for key in ("path", "sha256")}})
+    _publish_completed_instance(fx["run_root"], "job_inference_security_review", outputs={"publication.publish_handoff": {
+        "schema": "appsec-review/inference-security-review-result/1", "artifact": handoff,
+        "independent_club_verification": res.report_ref}})
+    findings = {row["claim_id"]: row for row in load_promoted_club_findings(fx["run_root"]).findings.values()}
+    expected = {second.claim_id: named, elsewhere.claim_id: None} if lane_has_the_place else dict.fromkeys(records)
+    assert {claim: row.get("same_place_lane_claims") for claim, row in findings.items()} == expected
 
 
 def test_supported_novel_finding_promotes_candidate_without_remediation_relations_and_skips_insufficient(

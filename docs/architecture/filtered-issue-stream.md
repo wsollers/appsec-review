@@ -265,6 +265,9 @@ evidence and the readers of its own, and one of them never decides about another
 - The leads tracker shows each statement with its own verdict and links the others. Every count of propositions counts
   statements. Next to it is the number of places, so that several statements about one place don't look like more faults
   (`verifier_handoff_places` in the club's accounting, `places_*` in the `counts` of the club verification report).
+- A lane can have a claim about such a place too. The statement with the plain claim ID then belongs to that claim. The
+  others stay findings of their own, and their `same_place_lane_claims` name the lane's claim, in the report, in the promoted
+  finding and in the leads tracker. `places_shared_with_lanes` counts those places. They aren't further ones.
 
 - **What the scorer sees:** the whole functions that the claim is about and those that hold the evidence the club admitted
   for it. A function longer than `reach_judgments.max_function_lines` is shown in consecutive parts of that length, not cut. If

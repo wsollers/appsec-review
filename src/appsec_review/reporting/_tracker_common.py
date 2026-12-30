@@ -541,6 +541,8 @@ class DownstreamDecisionSnapshot:
     club_by_prop: dict[str, ClubPreverifiedInfo] = field(default_factory=dict)
     club_blue_by_prop: dict[str, dict[str, Any]] = field(default_factory=dict)
     club_set_aside: dict[str, str] = field(default_factory=dict)    # the stage of a proposition that no verifier saw
+    #: The lanes' claims about the place of a proposition: rows with ``claim_id`` and ``lanes``.
+    club_lane_claims: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
     obs_status: dict[str, ObservationReviewStatus] = field(default_factory=dict)
     source_digests: dict[str, str] = field(default_factory=dict)
     claim_aliases: dict[str, set[str]] = field(default_factory=lambda: defaultdict(set))
@@ -1556,6 +1558,11 @@ def collect_downstream_decisions(
         club_rep = safe_read_json(club_rep_path)
         if isinstance(club_rep, Mapping) and isinstance(club_rep.get("propositions"), list):
             _record_digest(club_rep_path)
+            snap.club_lane_claims = {
+                str(row["proposition_id"]): list(row["same_place_lane_claims"])
+                for row in (*club_rep["propositions"], *(club_rep.get("not_vetted") or ()))
+                if isinstance(row, Mapping) and row.get("same_place_lane_claims")
+            }
             for row in club_rep["propositions"]:
                 if not isinstance(row, Mapping):
                     continue
