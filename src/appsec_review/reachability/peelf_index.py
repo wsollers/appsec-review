@@ -421,11 +421,12 @@ class PeelfIndex:
         """All functions whose inlined copy has this address. The index lists the innermost ones only for calls."""
         found = set()
         for body in bodies:
+            # CROSS JOIN, or SQLite reads the whole table each time.
             for definition, start, end in self._db.execute(
                     "WITH RECURSIVE inside(id) AS ("
                     "SELECT CASE kind WHEN 'fragment' THEN parent_id ELSE id END FROM instance WHERE body_id=? UNION "
                     "SELECT i.id FROM inside JOIN instance i ON i.parent_id=inside.id WHERE i.kind='inline') "
-                    "SELECT definition_id,start,end FROM instance JOIN inside USING(id) WHERE kind='inline'", (body,)):
+                    "SELECT definition_id,start,end FROM inside CROSS JOIN instance USING(id) WHERE kind='inline'", (body,)):
                 if start is None or end is None or int(start, 16) <= address < int(end, 16):
                     found.add(self._inlined[definition])
         return tuple(sorted(found))

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from collections import Counter
 
 import pytest
 
@@ -1550,3 +1551,32 @@ def test_a_jump_of_an_unknown_kind_is_refused(export, kind):
     export.function(0x10, "run", 1)
     export.jump(0x11, ["run"], kind)
     refuse(export, f"is a {kind}, which this version doesn't know")
+
+def test_no_table_is_read_again_for_each_jump(tmp_path, export):
+    """An export has a million copies of functions, so reading them all for one jump takes about half a second."""
+    case = with_jumps(tmp_path, export)
+    for name, on in (("instance(body_id)", "body_id"), ("instance(parent_id)", "parent_id")):
+        export.db.execute(f"CREATE INDEX by_{on} ON {name} WHERE {on} IS NOT NULL")
+    for table, key in (("instance", "id"), ("body_range", "body_id"), ("transfer_body", "image_id,site,role,body_id")):
+        export.db.execute(f"CREATE UNIQUE INDEX key_{table} ON {table}({key})")
+    export.jump(0x11, ["run"], "conditional_jump", 0x24, ["step"])
+    export.jump(0x12, ["run"], "unknown_jump", 0x30, ["leaf"])
+    asked = Counter()
+
+    class Watched:
+        def __init__(self, db):
+            self.db = db
+
+        def execute(self, query, values=()):
+            asked[query] += 1
+            return self.db.execute(query, values)
+
+        def close(self):
+            self.db.close()
+
+    with PeelfIndex(export.folder) as index:
+        index._db = Watched(index._db)
+        assert [site.kind for site in index.sites()].count("jump") == 2
+        for query in [query for query, times in asked.items() if times > 1]:
+            plan = index._db.db.execute(f"EXPLAIN QUERY PLAN {query}", ("",) * query.count("?")).fetchall()
+            assert not [step for *_, step in plan if step.startswith("SCAN") and step != "SCAN inside"], query
