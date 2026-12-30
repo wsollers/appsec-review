@@ -23,8 +23,10 @@ kept, without reasons. Report the job counts and reasons separately from any top
 runs still require the operator's explicit decision.
 
 When `job_independent_review_club` or `job_inference_security_review` runs again, read `vetting` in the plan first. It shows which severities are vetted and
-whether reachability can be decided. `program_stores_note` says whether the run builds the program stores itself. If
-`reachability_limits` isn't empty, both stop before their first model call until what it names is there. With `[vetting] allow_missing_reachability = true` they go on, vet more and cost more:
+whether reachability can be decided. `program_stores_note` says whether the run builds the program stores itself. If a line of
+`reachability_limits` says that the review stops, both stop before their first model call until what it names is there. With
+`[vetting] allow_missing_reachability = true` they go on, vet more and cost more. A line that says that reachability can't
+decide every C++ finding stops nothing:
 see [filtered issue stream](../architecture/filtered-issue-stream.md#when-reachability-cant-be-decided).
 
 A run that was frozen before the `[vetting]` table existed can't pay for a review with its old configuration, because it would

@@ -203,7 +203,8 @@ def test_empty_tables_are_right_if_no_input_is_of_a_kind_that_is_followed(tmp_pa
     if stopped:
         stops(run, " input_parameters: ", " input_returned: ")
     else:
-        assert vet(run)[2] == () and document["producer"]["missing"] == []
+        _found, limits, gaps = vet(run)
+        assert gaps == () and document["producer"]["missing"] == [] and limits == []    # the declared function gets outside data
 
 
 def test_a_small_program_without_an_input_function_has_a_gap_that_stops_nothing(tmp_path: Path, monkeypatch) -> None:

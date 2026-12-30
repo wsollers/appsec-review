@@ -141,6 +141,16 @@ store, `job_tree_sitter_ast` for the parser's output. In a configuration without
 and says why in `reachability_limits` of its summary, as a named gap, in the metrics, and in the telemetry report above
 the numbers.
 
+A program store can also be usable and still not decide every C++ issue. The review goes on then, and
+`reachability_limits` names the store in the same places:
+
+- **It is incomplete:** calls can be missing in it, for example because a query result had rows that couldn't be joined. An
+  issue that nothing leads to is held as `missing_fact` with `other_recorded_gap`, and not as `no_route_found`. With
+  `not_reachable_is_proof = true`, it goes on as `unknown`.
+- **It knows no function that gets untrusted input:** no issue in this program can be `reachable`. That is right for a program
+  that only reads its command line, for example. Otherwise declare its entry points
+  ([that job](../operations/job_program_reachability.md) says how).
+
 `plan-resume` and `plan-repair` print the same sentences before a run starts, under `vetting` with the severities that
 will apply, the program stores that will be used, and whether the review will stop. They do so whenever
 `job_inference_security_review` runs again. If the run builds the stores itself, `program_stores_note` says so. The plan

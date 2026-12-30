@@ -124,7 +124,8 @@ def reachability_limits(vetting: VettingSettings, stores: PublishedStores, *, pa
     """What the plan and the summary of a run say first about reachability. Empty: nothing stands in its way.
 
     When something is missing, the review stops before its first model call. With ``allow_missing_reachability``, it vets
-    everything in C++ that is severe enough and costs accordingly.
+    everything in C++ that is severe enough and costs accordingly. A store that can be used but can't decide everything stops
+    nothing and is only named.
     """
     missing = missing_reachability(vetting, stores, parsed=parsed, built=built)
     if missing and not vetting.allow_missing_reachability:
@@ -132,7 +133,9 @@ def reachability_limits(vetting: VettingSettings, stores: PublishedStores, *, pa
     if vetting.reachable_only and not stores.paths and not built:
         return tuple(f"reachability filters nothing, every issue that is severe enough goes on: {reason}"
                      for reason in missing or ("the run has no C++ database",))
-    return tuple(f"reachability can't set any C++ finding aside: {reason}" for reason in missing)
+    if missing or not vetting.reachable_only:
+        return tuple(f"reachability can't set any C++ finding aside: {reason}" for reason in missing)
+    return tuple(f"reachability can't decide every C++ finding: {text.removeprefix('reachability: ')}" for text in stores.warnings)
 
 
 def planned_vetting(vetting: VettingSettings, run_root: Path, metadata_root: Path, *, again: Collection[str],

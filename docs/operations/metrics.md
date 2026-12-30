@@ -176,7 +176,8 @@ reachability step let through, set aside and held. It has the numbers of the rev
 - `status`: `published`, `not_in_this_run` (the review ran without the filter) or `review_not_published`.
 - `severities`: the severities that were vetted. `not_reachable_is_proof`: the setting with which the review ran.
 - `reachability_limits`: why reachability couldn't set any issue, or any C++ finding, aside
-  in a review that went on without it (`allow_missing_reachability`), how many issues are held because their files
+  in a review that went on without it (`allow_missing_reachability`), which program stores can't decide every C++ finding,
+  how many issues are held because their files
   weren't parsed or are in no analysed build, and how many went on because no program store says anything about their
   file. Empty if nothing stood in its way.
 - `lanes`: one entry each for `lead` and `hunt` (SAST) and for `club`. `sast` has both SAST lanes together, and

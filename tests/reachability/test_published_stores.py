@@ -16,18 +16,22 @@ from appsec_review.reachability.published import (
     FOLDER, MANIFEST, NO_CODEQL_RESULT, NO_CPP_DATABASE, PublishedStores, publish_stores, published_stores,
 )
 from appsec_review.reachability.store import FORMAT
-from appsec_review.review.issue_gate import STORE_JOB, planned_vetting, store_job, stores_of_target
+from appsec_review.review.issue_gate import STORE_JOB, planned_vetting, reachability_limits, store_job, stores_of_target
 from appsec_review.runtime.artifacts import Artifact, INSTANCE_STATUS_SCHEMA
 from appsec_review.storage.atomic import file_sha256
 
 SERVER, CLIENT = "a" * 64, "b" * 64
 
 
-def _store(path: Path, origin: str = SERVER, *, build: str = "server", function: str = "main") -> Path:
+LISTENS = Root("main", "untrusted_input", source="network", detail="recv")
+
+
+def _store(path: Path, origin: str = SERVER, *, build: str = "server", function: str = "main", listens: Root | None = LISTENS,
+           complete: bool = True, unusable: dict[str, str] | None = None) -> Path:
     with Builder(path, build=build, producer="test", origin=origin) as builder:
         builder.add_functions([Function(function, function, "main.cpp", 1, 9, True, False)])
-        builder.add_roots([Root(function, "main")])
-        builder.finish()
+        builder.add_roots([Root(function, "main"), *([listens._replace(function=function)] if listens else ())])
+        builder.finish(complete=complete, unusable=unusable)
     return path
 
 
@@ -223,6 +227,43 @@ def test_the_plan_of_a_run_says_when_reachability_cannot_be_decided(tmp_path, mo
 
     no_table = planned_vetting(parse_vetting(None), run, metadata, again=again)["reachability_limits"]
     assert "has no [vetting] table" in no_table[0] and no_table[1:] == stops
+
+
+INCOMPLETE = "is incomplete: calls can be missing in it, so it can't show that nothing leads to a function"
+NO_INPUT = "knows no function that gets untrusted input, so it can't show that a finding is reachable"
+
+
+@pytest.mark.parametrize(("store", "says"), [
+    ({"complete": False}, [INCOMPLETE]),
+    ({"listens": None}, [NO_INPUT]),
+    ({"listens": Root("main", "local_input", source="command_line")}, [NO_INPUT]),
+    ({"complete": False, "listens": None}, [INCOMPLETE, NO_INPUT]),
+], ids=["incomplete", "no-input", "only-local-input", "both"])
+def test_a_store_that_cannot_decide_everything_is_named_and_stops_nothing(tmp_path: Path, store, says) -> None:
+    metadata, run = tmp_path / "metadata", _run(tmp_path / "run", _cpp("unit-1", SERVER))
+    publish_stores([_store(tmp_path / "s"), _store(tmp_path / "t", build="tools", **store)], database_identity=SERVER,
+                   metadata_root=metadata)
+    (_completed(run, TREE_SITTER_AST) / "part-0.sqlite").touch()
+
+    found = published_stores(run, metadata)
+    assert len(found.paths) == 2 and found.gaps == ()
+    names = [f"the program store tools of the C++ database {SERVER[:12]} of unit-1 {text}" for text in says]
+    for vetting in (VettingSettings(), VettingSettings(allow_missing_reachability=True)):
+        assert reachability_limits(vetting, found, parsed=True) == tuple(
+            f"reachability can't decide every C++ finding: {text}" for text in names)
+        assert planned_vetting(vetting, run, metadata, again=())["reachability_limits"] == list(
+            reachability_limits(vetting, found, parsed=True))
+    assert reachability_limits(VettingSettings(reachable_only=False), found, parsed=True) == ()
+    # What stops the review comes alone: it says more than this.
+    assert [text for text in reachability_limits(VettingSettings(), found, parsed=False) if "tools" in text] == []
+
+
+def test_a_store_that_holds_nothing_back_is_named_only_once(tmp_path: Path) -> None:
+    metadata, run = tmp_path / "metadata", _run(tmp_path / "run", _cpp("unit-1", SERVER))
+    publish_stores([_store(tmp_path / "s", complete=False, listens=None, unusable={"inputs": "it did not finish"})],
+                   database_identity=SERVER, metadata_root=metadata)
+    found = published_stores(run, metadata)
+    assert len(found.gaps) == 1 and "inputs: it did not finish" in found.gaps[0] and found.warnings == ()
 
 
 def test_the_plan_says_what_a_run_without_a_cpp_database_does(tmp_path: Path) -> None:
