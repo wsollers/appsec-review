@@ -199,6 +199,7 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 | T-177 | [Rebuild and register container images compile CodeQL packs and refresh Dagster pins](#t-177-rebuild-and-register-container-images-compile-codeql-packs-and-refresh-dagster-pins) | images | done (2026-11-17, docs/tasks/2026-11-17-t177-wsl-container-dagster-smoke-readiness.md) |
 | T-178 | [Publish the delay-load imports of built Windows programs](#t-178-publish-the-delay-load-imports-of-built-windows-programs) | binary | open |
 | T-179 | [Hide credentials that an excerpt shows only in part](#t-179-hide-credentials-that-an-excerpt-shows-only-in-part) | review | open |
+| T-182 | [Read adopted settings in the remaining jobs and reports](#t-182-read-adopted-settings-in-the-remaining-jobs-and-reports) | pipeline | open |
 | T-5000 | [Hunt packages reference their unit's context once](#t-5000-hunt-packages-reference-their-units-context-once) | review | in-progress |
 | T-5001 | [Bound the run-wide pipeline log and stream its reporting consumers](#t-5001-bound-the-run-wide-pipeline-log-and-stream-its-reporting-consumers) | pipeline | open |
 | T-5002 | [Bind OWASP finding packages to their obligations so a batch fits the model input budget](#t-5002-bind-owasp-finding-packages-to-their-obligations-so-a-batch-fits-the-model-input-budget) | review | done (2026-11-25, T-5002 entry) |
@@ -3175,6 +3176,15 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 - **Scope:** choose the excerpt's credentials from the whole file and hide them in the part that is shown, join assignments over lines and adjacent string parts, and keep line numbers and citations as they are. This changes the text of requests in several jobs, so recorded answers of those jobs are asked again.
 - **Done when:** unit tests show the value hidden for an excerpt that starts after the name, for a value on the next line and for a string in several parts, with the number of lines unchanged and no change to text without credentials.
 - **Refs:** `src/appsec_review/review/secret_redaction.py`, `src/appsec_review/review/named_credentials.py`, `src/appsec_review/owasp_workbench/evidence.py` (`redact`), `tests/unit/job_owasp_control_assessment/test_shared_redaction.py`.
+
+### T-182 — Read adopted settings in the remaining jobs and reports
+
+- **State:** open
+- **Area:** pipeline
+- **Why:** A setting that a restart adopts is stored in a revision under `data/configuration/revisions/`. The inference settings, the reachability queries, the connectivity check and the verifier count of the trackers now use it. Some places still read the original `resolved.json`. Jobs: `debug_symbols/execution.py` `execution_plan` ignores an adopted `reader.memory`, so the reader container keeps the old memory limit; `job_review_intake` checks the original models and records the original configuration if it runs again. Reports: the size limits and timeouts of the telemetry and efficacy reports (`reporting/__main__.py`), the models and workers shown by `model_comparison_report.py`, `reporting/suite/_run_extractor.py` and `smoke_benchmark.py`, and the enabled jobs in `_run_extractor.py` are those of the original.
+- **Scope:** use `attempt_configuration_revision` in the two jobs and `admitted_run_configuration` in the reports. The execution plan is part of the input fingerprint of the debug-symbol job, so show which stored results stay usable. Readers whose values can't be adopted (source dispositions, record and feed folders, tool images, CodeQL version) don't need a change.
+- **Done when:** unit tests with an original and an admitted revision show the adopted reader memory, the adopted models at intake and the adopted values in each report named above, and unchanged results for a run without revisions.
+- **Refs:** `src/appsec_review/runtime/configuration.py` (`attempt_configuration_revision`), `src/appsec_review/observability/monitor_inputs.py` (`admitted_run_configuration`), `src/appsec_review/config/operational.py`, `docs/operations/recovery-repair.md`.
 
 ### T-5000 — Hunt packages reference their unit's context once
 
