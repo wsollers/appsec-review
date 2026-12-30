@@ -205,6 +205,8 @@ configuration. This is how `inference.continue_copilot_sessions`, `inference.ref
 - A revision on disk that the attempt was not admitted with is never read.
 - If the admitted revision is missing or damaged, the attempt fails with `AttemptConfigurationError`. It never goes on
   with the original settings, and it doesn't become a failed cell or a gap.
+- `review-restart` stores the revision before it starts anything. A changed configuration that nobody stored, for
+  example with a direct `appsec-review resume`, stops at the first job that needs it.
 
 `job_program_reachability` takes the settings of the CodeQL job the same way: the Windows engine, threads, memory and
 the resource limits of its containers. They only decide how missing queries run. Stored query results and stores are found
