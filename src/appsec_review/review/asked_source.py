@@ -225,7 +225,7 @@ def _receipt(run: Any) -> Mapping[str, Any]:
     paths = getattr(run, "receipt_paths", None) or ()
     try:
         return json.loads(Path(paths[-1]).read_text(encoding="utf-8")) if paths else {}
-    except (OSError, ValueError):
+    except (FileNotFoundError, ValueError):
         return {}
 
 

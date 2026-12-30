@@ -1,7 +1,9 @@
 """``independent-verifiers/3``: how the blind answers of two verifiers decide one claim."""
 from __future__ import annotations
 
+import errno
 from dataclasses import replace
+from types import SimpleNamespace
 
 import pytest
 
@@ -9,7 +11,7 @@ from appsec_review.jobs.job_inference_security_review import stages
 from appsec_review.jobs.job_inference_security_review.stages import adjudication_json
 from appsec_review.reporting._tracker_common import _panel_words
 from appsec_review.review.adjudication import DecidingRow, adjudicate, policy_sha256
-from appsec_review.review.evidence import BoundCheck
+from appsec_review.review.evidence import BoundCheck, bound_check, read_sinks, sinks_shown_unguarded
 from appsec_review.review.identity import make_id, sha256_hex
 from appsec_review.review.lane_accounting import lane_accounting
 from appsec_review.review.ledger import LedgerWriter, project
@@ -372,6 +374,26 @@ def test_a_recorded_fact_against_any_required_point_keeps_an_unchecked_claim_ope
     read = replace(fact, admissibility=Admissibility.ANALYST_ASSESSED)
     assert _decide([*_unchecked("a"), *_unchecked("b"), read], _both()).state is ClaimState.SUPPORTED
     assert _decide([*_supports("a"), *_supports("b"), fact], _both()).state is ClaimState.CONFIRMED
+
+
+@pytest.mark.parametrize(("error", "raised"), [
+    (FileNotFoundError(errno.ENOENT, "no such file"), False), (UnicodeDecodeError("utf-8", b"\xff", 0, 1, "not text"), False),
+    (OSError(errno.EMFILE, "too many open files"), True), (OSError(errno.EIO, "I/O error"), True), (MemoryError(), True),
+    (RuntimeError("can't start new thread"), True)], ids=lambda value: value if isinstance(value, bool) else repr(value))
+def test_a_fault_of_the_machine_is_no_missing_machine_check(error, raised):
+    def fails(**_parameters):
+        raise error
+    core = SimpleNamespace(find=fails, trace=fails, limits=SimpleNamespace(max_results=100))
+    [relation] = [item for item in _unchecked("a") if item.predicate is GUARD]
+    sink = {"identity": "asr:sink_site:1", "payload": {"scope": {"scope_id": "dataflow"}}}
+    for look, unread in ((lambda: read_sinks(core, "src/handler.c"), None), (lambda: sinks_shown_unguarded(core, [sink]), False),
+                         (lambda: bound_check(core, relation, CLAIM), BoundCheck.NOT_ANALYSED)):
+        if raised:
+            with pytest.raises(type(error)) as found:
+                look()
+            assert found.value is error
+        else:
+            assert look() is unread
 
 
 def _look(position, said):

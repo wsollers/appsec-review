@@ -314,6 +314,9 @@ def read_all_pages(query: Callable[..., Mapping[str, Any]], /, *, max_pages: int
 
 
 _MAX_LOOKUP_PAGES = 200
+# What concerns the data that was asked for. A fault of the machine (memory, open files, disk) is raised: it says
+# nothing about the code under review.
+_NOT_READABLE = (RetrievalGap, LookupError, ValueError, TypeError, FileNotFoundError, PermissionError)
 
 
 def _read_rows(core: RetrievalCore, query: Callable[..., Mapping[str, Any]], /,
@@ -323,7 +326,7 @@ def _read_rows(core: RetrievalCore, query: Callable[..., Mapping[str, Any]], /,
         return read_all_pages(query, max_pages=_MAX_LOOKUP_PAGES, limit=min(100, core.limits.max_results), **parameters)
     except RetrievalIntegrityError:
         raise
-    except (RetrievalGap, LookupError, ValueError, PermissionError, TypeError, OSError):
+    except _NOT_READABLE:
         return None
 
 
@@ -334,7 +337,7 @@ def read_sinks(core: RetrievalCore, path: str) -> list[Mapping[str, Any]] | None
                                limit=min(100, core.limits.max_results))
     except RetrievalIntegrityError:
         raise
-    except (RetrievalGap, LookupError, ValueError, PermissionError, TypeError, OSError):
+    except _NOT_READABLE:
         return None
 
 
@@ -449,7 +452,7 @@ def sinks_shown_unguarded(core: RetrievalCore, sinks: Collection[Mapping[str, An
         )
     except RetrievalIntegrityError:
         raise
-    except (RetrievalGap, LookupError, ValueError, PermissionError, TypeError, OSError):
+    except _NOT_READABLE:
         return False
 
 
@@ -538,7 +541,7 @@ def bound_check(core: RetrievalCore, relation: EvidenceRelation, claim: Claim, *
         return BoundCheck.INCONCLUSIVE if analysed else BoundCheck.NOT_ANALYSED
     except RetrievalIntegrityError:
         raise
-    except (RetrievalGap, LookupError, ValueError, PermissionError, TypeError, OSError):
+    except _NOT_READABLE:
         return BoundCheck.NOT_ANALYSED
 
 

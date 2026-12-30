@@ -294,7 +294,9 @@ class _Graph:
             return [], True
         try:
             return self.core.run_read(f"{__name__}:recorded_calls", direction, *function)
-        except RetrievalGap:
+        except RetrievalGap as gap:
+            if getattr(gap, "outcome", "overrun") != "overrun":    # lost or stopped: that says nothing about the code
+                raise
             return [], False
 
 
@@ -317,7 +319,11 @@ def recorded_calls(core: Any, direction: str, path: str, sha256: str, first: int
                     whole &= complete
             finally:
                 database.set_progress_handler(None, 0)
-        except (RetrievalGap, sqlite3.OperationalError):
+        except sqlite3.OperationalError as error:
+            if "interrupted" not in str(error).lower():             # only its time limit ends a lookup that way
+                raise
+            whole = False
+        except RetrievalGap:
             whole = False
     return found, whole
 

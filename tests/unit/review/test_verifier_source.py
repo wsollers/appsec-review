@@ -1,5 +1,8 @@
 """The source that independent verifiers are given and can ask for (source_reads, asked_source, verifier_context)."""
+import errno
 import json
+import sqlite3
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -7,8 +10,9 @@ import pytest
 from appsec_review.jobs.job_inference_security_review import teams
 from appsec_review.reachability.callers import Call, Called, Callee, Known, Open
 from appsec_review.retrieval.core import RetrievalGap
+from appsec_review.retrieval.workers import LookupUnanswered
 from appsec_review.review import verifier_context
-from appsec_review.review.asked_source import lines_shown, next_source, places_read, wants_in
+from appsec_review.review.asked_source import lines_shown, next_source, places_read, reads_of, wants_in
 from appsec_review.review.cells import _bound
 from appsec_review.review.models import CellStatus, Lane, Role
 from appsec_review.review.source_reads import SourceReads
@@ -211,6 +215,20 @@ def test_the_receipt_names_the_places_that_were_read():
     assert places_read(rows) == [["src/net.cpp", 1, 5]]
 
 
+def test_a_missing_or_garbled_receipt_names_no_lines_but_a_fault_of_the_machine_is_raised(monkeypatch, tmp_path):
+    receipt = tmp_path / "receipt.json"
+    outcome = SimpleNamespace(receipt_paths=(receipt,))
+    assert reads_of(outcome) == {}
+    receipt.write_bytes(b"\xff{")
+    assert reads_of(outcome) == {}
+
+    def too_many_open_files(*_args, **_options):
+        raise OSError(errno.EMFILE, "too many open files")
+    monkeypatch.setattr(Path, "read_text", too_many_open_files)
+    with pytest.raises(OSError, match="too many open files"):
+        reads_of(outcome)
+
+
 # -- what a verifier is given at the start -------------------------------------------------------------
 
 
@@ -266,11 +284,11 @@ class GraphCore(Core):
         assert (module, name) == (verifier_context.__name__, "recorded_calls") and callable(getattr(verifier_context, name))
         self.asked = arguments
         if self.fails:
-            raise RetrievalGap("lookup ran out of time")
+            raise self.fails
         return [SimpleNamespace(caller="on_packet", name="on_packet", path="src/net.cpp", line=4, rank=0, reason="")], True
 
 
-@pytest.mark.parametrize("fails", [False, True])
+@pytest.mark.parametrize("fails", [None, RetrievalGap("cut off"), LookupUnanswered("overrun", "over the time limit")])
 def test_calls_of_the_code_graph_are_read_in_a_lookup_worker_and_a_lost_lookup_is_said(monkeypatch, fails):
     monkeypatch.setattr(verifier_context, "alternate_cpg_shards", lambda _core: ("shard",))
     core = GraphCore()
@@ -281,6 +299,36 @@ def test_calls_of_the_code_graph_are_read_in_a_lookup_worker_and_a_lost_lookup_i
         assert not calls["callers"] and "the list may be incomplete" in calls["callers_note"]
     else:
         assert [(item["caller"], item["certainty"]) for item in calls["callers"]] == [("on_packet", "exact")]
+
+
+@pytest.mark.parametrize("fault", [
+    LookupUnanswered("lost", "the system has no room for a lookup process"), LookupUnanswered("stopped", "stopping"),
+    OSError(errno.EMFILE, "too many open files"), MemoryError(), RuntimeError("can't start new thread")], ids=repr)
+def test_a_fault_of_the_machine_is_not_a_list_of_calls_that_may_be_incomplete(monkeypatch, fault):
+    monkeypatch.setattr(verifier_context, "alternate_cpg_shards", lambda _core: ("shard",))
+    core = GraphCore()
+    core.fails = fault
+    with pytest.raises(type(fault)) as raised:
+        context(core=core, places=(("src/net.cpp", 7, 7),))
+    assert raised.value is fault
+
+
+@pytest.mark.parametrize(("error", "raised"), [
+    (sqlite3.OperationalError("interrupted"), False), (sqlite3.OperationalError("disk I/O error"), True),
+    (sqlite3.OperationalError("unable to open database file"), True), (OSError(errno.EMFILE, "too many open files"), True)],
+    ids=repr)
+def test_only_the_time_limit_leaves_the_calls_of_a_shard_out(monkeypatch, error, raised):
+    def database(*_args):
+        raise error
+    monkeypatch.setattr(verifier_context, "alternate_cpg_shards", lambda _core: ("shard",))
+    core = SimpleNamespace(clock=lambda: 0.0, limits=Core.limits, _database=database)
+    look = ("callers", "src/net.cpp", "b" * 64, 7, 10, "idle")
+    if raised:
+        with pytest.raises(type(error)) as found:
+            verifier_context.recorded_calls(core, *look)
+        assert found.value is error
+    else:
+        assert verifier_context.recorded_calls(core, *look) == ([], False)
 
 
 @pytest.mark.parametrize(("steps", "state", "known"), [
