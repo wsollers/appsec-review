@@ -2,24 +2,26 @@
 from collections.abc import Callable, Mapping
 import errno
 from pathlib import Path
+import threading
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from appsec_review.graph import settings as graph_settings
-from appsec_review.jobs.job_inference_security_review import evidence_fulfillment
+from appsec_review.jobs.job_inference_security_review import evidence_fulfillment, teams
 from appsec_review.machine_faults import MachineFault
 from appsec_review.retrieval import EntityKind
 from appsec_review.retrieval import core as retrieval_core
 from appsec_review.retrieval.core import RetrievalGap
-from appsec_review.review import cell_retrieval, cells, evidence, ledger, references, scope
+from appsec_review.review import cell_retrieval, cells, evidence, ledger, references, repeated_patterns, scope
 from appsec_review.review.asked_source import reads_of
 from appsec_review.review.lead_first_check_sources import AcceptedLookSources
 from appsec_review.review.lead_triage_settings import FirstCheckSettings
 from appsec_review.review.ledger import IntegrityError
 from appsec_review.review.package_view import ViewLimits, _Builder
 
+ROW = {"kind": "symbol", "name": "parse", "location": {"path": "a.c", "start_line": 1, "end_line": 2}}
 LIMITS = SimpleNamespace(max_results=100)
 SINK, SIGNAL, ARTIFACT = "asr:sink_site:x", "asr:review_signal:x", "asr:executable:x"
 ADVISORY = {"kind": "finding_lead", "lead_family": "dependency_advisory", "lead_menu": []}
@@ -88,6 +90,33 @@ def routes(index: str, error: Exception) -> Any:
     return builder.contract_and_peer_rows([{"path": "src/a.py", "text": ['get("/api/v1/users")']}], allowed_refs=None)
 
 
+def source_index(**methods: Any) -> Any:
+    index = object.__new__(teams.ReviewContext)
+    index.core, index._lock, index._locations = core(**methods), threading.Lock(), {}
+    return index
+
+
+def judge_requests(look: Callable[[Any], Any], error: Exception) -> Any:
+    cell = SimpleNamespace(cell_id="cell-1", requests=[], record=SimpleNamespace(attempts=1),
+                           outcome=SimpleNamespace(receipt_paths=("receipts/cell-1/receipt-1.json",)))
+    with pytest.MonkeyPatch.context() as patched:
+        patched.setattr(Path, "read_text", raising(error))
+        return look(SimpleNamespace(cell=cell, markers=("red",)))
+
+
+def verifier_requests(error: Exception) -> Any:
+    verifier = SimpleNamespace(cell_id="cell-1", requests=[], record=SimpleNamespace(attempts=1))
+    with pytest.MonkeyPatch.context() as patched:
+        patched.setattr(Path, "read_text", raising(error))
+        return teams._provisional_verifier_evidence(SimpleNamespace(receipts_root=Path("receipts")), verifier, "0" * 64)
+
+
+def pattern_lines(error: Exception) -> Any:
+    lines = repeated_patterns.accepted_source_lines(
+        SimpleNamespace(manifest_path=SimpleNamespace(read_text=raising(error))), {"x": {"path": "a.c", "file_sha256": "0" * 64}})
+    return lines(SimpleNamespace(observation_id="x"))
+
+
 # What each place answers when the target's content is odd, by the place.
 ANSWERS: dict[str, tuple[Callable[[Exception], Any], Any]] = {
     "evidence rows": (lambda error: evidence._read_rows(core(), raising(error)), None),
@@ -113,6 +142,12 @@ ANSWERS: dict[str, tuple[Callable[[Exception], Any], Any]] = {
         query_sca_reachability=raising(error)).sca_reachability_info()[0], []),
     "view file of a call": (call_site_file, False),
     "cell cursor": (lambda error: cells._cursor_after(core(find=raising(error)), "find", {"kind": "symbol"}, [{}], 1), None),
+    "judge row": (lambda error: source_index(find=raising(error) if isinstance(error, ValueError) else lambda **_query: {"results": [ROW]},
+                                             read_excerpt=raising(error)).describe("asr:symbol:x", 200), "symbol parse a.c:1-2"),
+    "judge request": (lambda error: judge_requests(teams._judge_request_blind, error), (False, "judge_request_unverified")),
+    "judge request before the end": (lambda error: judge_requests(teams._provisional_judge_blind, error), False),
+    "judge sees a verifier request": (verifier_requests, (None, None)),
+    "lines of a repeated pattern": (pattern_lines, None),
     "view documents of a route": (lambda error: routes("documents", error), []),
     "view code of a route": (lambda error: routes("source", error), []),
 }
@@ -122,6 +157,9 @@ LOOKUPS: dict[str, tuple[Callable[[Exception], Any], Any]] = {
     "lead lookups": (lambda error: lead_sources()._rows(raising(error)), ([], "the lookup is unavailable")),
     "view location": (lambda error: view({}, find=raising(error)).location(SINK), None),
     "view name": (lambda error: view({}, find=raising(error)).name(SINK), None),
+    "judge row": (lambda error: source_index(find=raising(error)).describe("asr:symbol:x", 200),
+                  "not resolvable in the accepted index"),
+    "judge location": (lambda error: source_index(find=raising(error)).location("asr:symbol:x"), None),
     "neighbours": (lambda error: evidence_fulfillment._trace_neighbor_ids(core(trace=raising(error)), "asr:x", limit=5), []),
     "candidates of a path": (lambda error: evidence_fulfillment._lookup_index_candidates(
         core(find=raising(error)), line_refs=[("a.c", 1)], tokens=[]), []),
@@ -148,7 +186,7 @@ def test_a_lookup_that_failed_through_the_machine_is_raised(place):
     look, answer = LOOKUPS[place]
     for error, raised in ((OSError(errno.EMFILE, "too many open files"), True), (CONTENT[0], False)):
         # The view and a lead's lookups answer a refused identity only. An unanswered lookup already went on to its caller.
-        gap = (ValueError if place.startswith(("view", "lead")) else RetrievalGap)("the lookup failed")
+        gap = (ValueError if place.startswith(("view", "lead", "judge")) else RetrievalGap)("the lookup failed")
         gap.__cause__ = error
         if raised:
             with pytest.raises(MachineFault, match="too many open files"):
@@ -230,3 +268,14 @@ def test_the_reference_catalogue_is_not_called_unavailable_through_a_fault(tmp_p
     monkeypatch.setattr(retrieval_core, "resolve_accepted_manifest", raising(OSError(errno.EIO, "disk")))
     with pytest.raises(OSError, match="disk"):
         references.load_cwe_reference(tmp_path)
+
+
+def test_a_ticket_that_could_not_be_given_back_is_not_left_behind(tmp_path, monkeypatch):
+    spool = teams.AtomicMaildirSpool(tmp_path / "spool", fsync=False)
+    ticket = spool.publish("analysis", {"kind": "reanalysis", "claim_id": "c1"}, priority=0)
+    assert spool.claim_by_ref(ticket, worker_id="ended") is not None
+    with monkeypatch.context() as patched:
+        patched.setattr(teams.os, "replace", raising(OSError(errno.ENOSPC, "disk full")))
+        with pytest.raises(OSError, match="disk full"):
+            teams.requeue_orphaned_claimed_tickets(spool)
+    assert teams.requeue_orphaned_claimed_tickets(spool) == 1
