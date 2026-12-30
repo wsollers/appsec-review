@@ -404,7 +404,8 @@ def _prepare_batches_and_context(
             "ledger": target_class_ledger(classifications, matrix_rows),
         },
         "batching.partition_work": {"work": {"batches": batches}},
-        "batching.build_packages": {"packages": packages_by_batch, "non_dispatch_dispositions": []},
+        "batching.build_packages": {"packages": packages_by_batch, "non_dispatch_dispositions": [],
+                                    "earlier_failures": {"found": [], "unread": []}},
     }
     return ctx, outputs, batches, boundary
 

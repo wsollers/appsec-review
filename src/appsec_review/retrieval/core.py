@@ -4922,6 +4922,7 @@ class RetrievalCore:
                     "rule_cwe": cwe_ids,
                     "mechanisms": mechanisms,
                     "message": "; ".join(mechanisms)[:1024],
+                    **({"limitations": list(gap_row["limitations"])} if gap_row.get("limitations") else {}),
                     "interpretation": "analyst-assessed context, never direct vulnerability or component-safety proof",
                     "evidence_truncated": 0,
                     "unresolved_evidence": 0,
