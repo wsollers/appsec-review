@@ -82,6 +82,7 @@ from appsec_review.debug_symbols.filtering import (
 )
 from appsec_review.graph.contract import FAMILY_KINDS, GRAPH_INDEX, Family, GraphSettings
 from appsec_review.graph.settings import run_graph_settings
+from appsec_review.inference.errors import shows_machine_fault
 from appsec_review.review.artifact_context import ArtifactContext
 from appsec_review.review.bounded_analysis import BoundedAnalysisContext
 from appsec_review.graph.svf_crosscheck import function_tail
@@ -3422,6 +3423,8 @@ class _Assembler:
             try:
                 slice_sources = AcceptedSliceSources(scope)
             except Exception as exc:  # noqa: BLE001 - without sources a slice keeps its anchors and names the gap
+                if shows_machine_fault(exc):
+                    raise
                 slice_sources = UnavailableSliceSources(f"slice sources unavailable: {type(exc).__name__}")
         self.slice_sources = slice_sources
         self.bound_counts: Counter[str] = Counter()
@@ -3787,6 +3790,8 @@ class _Assembler:
             if callable(facade):
                 found["gaps"] = sorted({*found["gaps"], *facade({span.path for span in request.functions})})
         except Exception as exc:  # noqa: BLE001 - a slice failure is a named gap, never a package failure
+            if shows_machine_fault(exc):
+                raise
             found = {"rule": SLICE_RULE, "paths": sorted(paths), "functions": [], "strategies": [],
                      "omitted": {"lines": 0}, "gaps": [f"{GAP_FAILED}: compose: {type(exc).__name__}"]}
         return found, list(found["gaps"])
@@ -4572,7 +4577,9 @@ class _Assembler:
                     lines = found.get("lines")
                     if isinstance(sha, str) and sha and isinstance(lines, Sequence):
                         result = (tuple(str(line) for line in lines), sha)
-            except Exception:  # noqa: BLE001 - best-effort span lookup; missing sources never fail assembly
+            except Exception as exc:  # noqa: BLE001 - best-effort span lookup; missing sources never fail assembly
+                if shows_machine_fault(exc):
+                    raise
                 result = None
         self._source_text_cache[path] = result
         return result
@@ -4585,7 +4592,9 @@ class _Assembler:
             if isinstance(self.slice_sources, AcceptedSliceSources):
                 try:
                     syntax_rows = self.slice_sources.syntax_rows(path)
-                except Exception:  # noqa: BLE001
+                except Exception as exc:  # noqa: BLE001
+                    if shows_machine_fault(exc):
+                        raise
                     syntax_rows = None
             headers = self.graph.function_headers().get((path, sha), ())
             res = resolve_function_span(
