@@ -1760,11 +1760,11 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
         started = time.monotonic()
         vetting = unit.job.config.vetting
         require_configured(vetting)
-        decisions = gate_decisions(unit.job.attempt_root) if vetting.filters else None
         ctx = chain_context(unit)
         try:
             stores = published_stores(unit.job.run_root, unit.job.metadata_root)
             projection = project(stages.merge_verified(shard_paths(unit, LEDGER_UNITS[:4])).events)
+            decisions = gate_decisions(unit.job.attempt_root, projection.claims) if vetting.filters else None
             adjudications = _read(unit.job.run_root, unit.output("adjudicate.apply_policy")["artifact"])["adjudications"]
             seeds = [seed for lane in lane_documents(unit) if lane.get("chain_seeds")
                      for seed in _read(unit.job.run_root, lane["chain_seeds"])["seeds"]]
@@ -2074,7 +2074,8 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
             vetted=(row["claim_id"] for row in (*adjudications, *propositions)
                     if row["state"] in (ClaimState.SUPPORTED.value, ClaimState.CONFIRMED.value)),
             weakness_titles={entry.cwe_id: entry.name for entry in load_cwe_reference(unit.job.run_root).entries.values()
-                             if entry.name})
+                             if entry.name},
+            claims=projection.claims)
         if issue_gate is None and vetting.filters:
             raise IntegrityError("the issue gate has no records in this attempt: nothing says which issues were set aside")
         if issue_gate is not None:

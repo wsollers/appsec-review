@@ -473,7 +473,7 @@ def build_verifier_leads_tracker(
 
     for handoff_idx, prop in enumerate(propositions, start=1):
         prop_id = str(prop.get("proposition_id") or f"prop-{handoff_idx}")
-        claim_id = str(prop.get("claim_id") or "")
+        claim_id = downstream.club_claim_ids.get(prop_id) or str(prop.get("claim_id") or "")
         area_id = str(prop.get("area_id") or "")
         area_label = area_names.get(area_id) or area_id.split(":")[-1] or "unknown"
         sec_pred = str(prop.get("security_predicate") or "other")

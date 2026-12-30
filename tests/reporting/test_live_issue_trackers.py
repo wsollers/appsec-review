@@ -1994,6 +1994,22 @@ def test_a_club_lead_names_the_claim_that_a_lane_has_about_its_place(tmp_path: P
     assert (leads["summary"]["total_leads"], leads["summary"]["places"]) == (3, 2)
 
 
+def test_a_club_lead_has_the_claim_id_that_the_review_gave_it(tmp_path: Path) -> None:
+    run_root = tmp_path / "runs" / "2026-12-17-test"
+    claims = _build_club_fixture(run_root)
+    props = _link_first_two(run_root)
+    given = ["claim-" + "9" * 64, claims[1], "claim-" + "8" * 64]              # the club's own ids belong to claims of a lane
+    _write_json(_seal_job(run_root, "job_inference_security_review") / "out/independent_club_verification/report.json", {
+        "propositions": [{"proposition_id": prop["proposition_id"], "claim_id": claim_id, "state": "confirmed"}
+                         for prop, claim_id in zip(props, given, strict=True)][:2],
+        "not_vetted": [{"proposition_id": props[2]["proposition_id"], "claim_id": given[2], "outcome": "below_severity"}]})
+
+    leads, _hunt, _html = _club_trackers(run_root, tmp_path / "out")
+
+    assert {row["claim_id"]: row["status"] for row in leads["leads"]} == {
+        given[0]: STATUS_REAL_ISSUE, given[1]: STATUS_REAL_ISSUE, given[2]: STATUS_UNDETERMINED}
+
+
 def test_two_confirmed_statements_about_one_place_count_as_one_place(tmp_path: Path) -> None:
     run_root = tmp_path / "runs" / "2026-12-17-test"
     _build_club_fixture(run_root)

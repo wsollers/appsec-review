@@ -273,6 +273,11 @@ def bind_warrant_relation_id(warrant: PredicateWarrant, relation_id: str) -> Pre
     return replace(warrant, warrant_id=compute_warrant_id(body), relation_id=relation_id)
 
 
+def bind_warrant_claim_id(warrant: PredicateWarrant, claim_id: str) -> PredicateWarrant:
+    """The same warrant for a claim that got another id."""
+    return bind_warrant_relation_id(replace(warrant, claim_id=claim_id), warrant.relation_id)
+
+
 def warrant_json(warrant: PredicateWarrant) -> dict[str, Any]:
     body = _warrant_body(
         claim_id=warrant.claim_id,

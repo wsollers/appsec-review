@@ -266,9 +266,15 @@ evidence and the readers of its own, and one of them never decides about another
 - The leads tracker shows each statement with its own verdict and links the others. Every count of propositions counts
   statements. Next to it is the number of places, so that several statements about one place don't look like more faults
   (`verifier_handoff_places` in the club's accounting, `places_*` in the `counts` of the club verification report).
-- A lane can have a claim about such a place too. The statement with the plain claim ID then belongs to that claim. The
-  others stay findings of their own, and their `same_place_lane_claims` name the lane's claim, in the report, in the promoted
-  finding and in the leads tracker. `places_shared_with_lanes` counts those places. They aren't further ones.
+- A lane can have a claim about such a place too. It is the same issue only if it says the same, apart from spacing. Then the
+  club's statement has the lane's claim ID, both proposals are in one record, and the lane's verdict is the one that counts.
+  Any other club statement is an issue of its own: with its own rating, verdict, finding and claim ID, whatever became of the
+  lane's claim. The lane's claim keeps its ID. `same_place_lane_claims` of the statement names it, in the report, in the
+  promoted finding and in the leads tracker. `places_shared_with_lanes` counts those places. They aren't further ones.
+- The club doesn't see the lanes, so the review job gives those IDs after the verifiers have answered. No question depends on
+  them. In `verifier_handoffs` and `preverified-propositions.json` a statement keeps the ID that the club gave it, and the
+  `proposition_id` is the same everywhere. A review that finished before this rule is read as it was: there a statement with
+  the claim ID of a lane's claim wasn't promoted. A new attempt of the review job promotes it and uses its paid answers again.
 
 - **What the scorer sees:** the whole functions that the claim is about and those that hold the evidence the club admitted
   for it. A function longer than `reach_judgments.max_function_lines` is shown in consecutive parts of that length, not cut. If

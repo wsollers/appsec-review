@@ -19,12 +19,17 @@ from appsec_review.observability.findings.independent_club import _enrich_propos
 from appsec_review.review.claims import claim_identity
 from appsec_review.review.club_gate import ClaimPlaces, gate_propositions
 from appsec_review.review.independent_club import deduplicate_verifier_propositions
-from appsec_review.review.issue_stream import Rating, filtered_issues, gate_records, merge_records, set_aside_issues
+from appsec_review.review.issue_stream import (
+    IssueGateWriter, Rating, decide, filtered_issues, gate_decisions, gate_records, merge_records, set_aside_issues,
+)
 from appsec_review.review.lead_first_check import LeadCheckOutageError
-from appsec_review.review.models import SecurityPredicate
+from appsec_review.review.ledger import ClaimView
+from appsec_review.review.models import Claim, ClaimState, Lane, SecurityPredicate
 from appsec_review.review.pre_vetting import IssueLocation, scored_with
 from appsec_review.review.reach_judgment_sources import AcceptedFunctionSources
-from tests.issue_stream_support import complete, write_vetted
+from appsec_review.review.ship_block import SEVERITY_PROVIDER
+from appsec_review.storage import atomic_json
+from tests.issue_stream_support import REACHABLE, complete, write_vetted
 from tests.unit.jobs.test_club_bridge_streaming_concurrency import (  # noqa: F401 - _no_fsync is a fixture
     REPO_ROOT, SNAPSHOT, _build_two_hop_club_fixture, _labels_by_kind, _no_fsync, _publish_club_handoff,
 )
@@ -296,6 +301,49 @@ def test_later_stages_get_each_statement_of_two_areas_with_its_own_record(club, 
                   for issue in issues) == sorted(
         (claim_ids[text], text, text, "passed", "supported") for text, level in levels.items() if level == "high")
     assert [record.statement for record in set_aside_issues(club["run_root"])] == ([names[held]] if held else [])
+
+
+@pytest.mark.parametrize(("lane", "after_vetting", "said"), [
+    ("high", "medium", "high"),
+    ("low", None, "high"),                                  # held by the gate, so it isn't in the ledger
+    ("high", "high", "low"),
+    ("high", "high", "high"),
+])
+def test_a_club_statement_and_a_lane_claim_with_one_id_are_two_issues(club, tmp_path, lane, after_vetting, said) -> None:
+    prop, attempt = club["prop"], Path(club["unit"].job.attempt_root)
+    issue_gate = gate(attempt, PathJudge({}))
+    IssueGateWriter(attempt, "lead").add(decide(
+        issue_id=prop.claim_id, lane="lead", package_id="package-1", weaknesses=("CWE-78",), statement=TWIN,
+        locations=(), rating=Rating(lane, lane), reachability=REACHABLE, vetting=issue_gate.vetting))
+    claims = {} if after_vetting is None else {prop.claim_id: ClaimView(
+        claim=Claim(prop.claim_id, Lane.LEAD, "package-1", prop.affected_entities, prop.cwe_id, prop.security_predicate, (),
+                    TWIN, ClaimState.SUPPORTED), history=(), proposal_sha256s=(), origin_lanes=(Lane.LEAD,))}
+    club["projection"] = replace(club["projection"], claims=claims)
+    model = Model(said, cite="exec_shell_sink")
+    verified, report = _verify(club, model, issue_gate)
+    decisions = gate_decisions(attempt, claims)
+    merge_records(attempt, attempt / "out/issue_gate", vetting=issue_gate.vetting, claims=claims)
+    write_vetted(attempt / "out", [{"claim_id": claim_id, "state": "supported"} for claim_id in claims])
+    atomic_json(attempt / "out/scores_and_findings/scores.json", {"scores": [{
+        "score_id": "score", "claim_id": claim_id, "provider": SEVERITY_PROVIDER, "technical_severity": after_vetting,
+        "severity_assessment": {"rating": after_vetting, "severity_floor": after_vetting, "severity_ceiling": after_vetting},
+    } for claim_id in claims]})
+    complete(attempt)
+
+    row, = (*report["propositions"], *report["not_vetted"])
+    own_id = row["claim_id"]
+    assert own_id != prop.claim_id and row["same_place_lane_claims"] == [{"claim_id": prop.claim_id, "lanes": ["lead"]}]
+    assert decisions == {prop.claim_id: lane == "high", own_id: said == "high"}
+    assert {(record.issue_id, record.statement, record.outcome) for record in gate_records(club["run_root"])} == {
+        (prop.claim_id, TWIN, "passed" if lane == "high" else "below_severity"),
+        (own_id, prop.neutral_predicate, "passed" if said == "high" else "below_severity")}
+    issues = list(filtered_issues(club["run_root"], vetting=issue_gate.vetting))
+    assert {(issue.source, issue.issue_id, issue.record.statement) for issue in issues} == {
+        *([("sast", prop.claim_id, TWIN)] if after_vetting == "high" else []),
+        *([("club", own_id, prop.neutral_predicate)] if said == "high" else [])}
+    assert [(issue.claim["claim_id"], issue.claim["statement"]) for issue in issues if issue.source == "club"] == (
+        [(own_id, prop.neutral_predicate)] if said == "high" else [])
+    assert verified.counts["promoted_findings"] == len(model.verified) == int(said == "high")
 
 
 def test_no_model_for_the_reachability_question_stops_the_job(club, tmp_path) -> None:

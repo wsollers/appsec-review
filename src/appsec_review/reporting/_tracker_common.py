@@ -543,6 +543,8 @@ class DownstreamDecisionSnapshot:
     club_by_prop: dict[str, ClubPreverifiedInfo] = field(default_factory=dict)
     club_blue_by_prop: dict[str, dict[str, Any]] = field(default_factory=dict)
     club_set_aside: dict[str, str] = field(default_factory=dict)    # the stage of a proposition that no verifier saw
+    #: The claim ID that the review gave a proposition. The club's own can belong to another claim, of a review lane.
+    club_claim_ids: dict[str, str] = field(default_factory=dict)
     #: The lanes' claims about the place of a proposition: rows with ``claim_id`` and ``lanes``.
     club_lane_claims: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
     obs_status: dict[str, ObservationReviewStatus] = field(default_factory=dict)
@@ -1598,11 +1600,16 @@ def collect_downstream_decisions(
         club_rep = safe_read_json(club_rep_path)
         if isinstance(club_rep, Mapping) and isinstance(club_rep.get("propositions"), list):
             _record_digest(club_rep_path)
-            snap.club_lane_claims = {
-                str(row["proposition_id"]): list(row["same_place_lane_claims"])
-                for row in (*club_rep["propositions"], *(club_rep.get("not_vetted") or ()))
-                if isinstance(row, Mapping) and row.get("same_place_lane_claims")
-            }
+            given = [row for row in (*club_rep["propositions"], *(club_rep.get("not_vetted") or ())) if isinstance(row, Mapping)]
+            snap.club_claim_ids = {str(row["proposition_id"]): str(row["claim_id"])
+                                   for row in given if row.get("proposition_id") and row.get("claim_id")}
+            snap.club_lane_claims = {str(row["proposition_id"]): list(row["same_place_lane_claims"])
+                                     for row in given if row.get("same_place_lane_claims")}
+            # The report can give a statement another claim ID, because its first one belongs to a claim of a review lane.
+            for row in club_rep["propositions"]:
+                before = snap.club_by_prop.get(str(row.get("proposition_id") or "")) if isinstance(row, Mapping) else None
+                if before is not None and before.claim_id != row.get("claim_id"):
+                    snap.claims.pop(before.claim_id, None)
             for row in club_rep["propositions"]:
                 if not isinstance(row, Mapping):
                     continue

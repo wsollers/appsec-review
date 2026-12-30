@@ -745,8 +745,9 @@ def _confirm(req: ReviewModelRequest, *, timeout_seconds: int) -> ModelResult:
     }}, input_tokens=100, output_tokens=50)
 
 
-@pytest.mark.parametrize("lane_has_the_place", [True, False])
-def test_a_club_finding_names_the_claim_that_a_lane_has_about_the_same_place(tmp_path: Path, lane_has_the_place: bool) -> None:
+@pytest.mark.parametrize("lane_says", ["something else", "the same", None])
+def test_a_club_finding_names_the_claim_that_a_lane_has_about_the_same_place(tmp_path: Path, lane_says: str | None) -> None:
+    """Here the lane's claim was contradicted. That says something about a club statement only if it is the same one."""
     raw, _ = _make_proposition("place", statement="The user name reaches the shell.")
     elsewhere, _ = _make_proposition("elsewhere", statement="The archive name reaches the shell.")
     props = deduplicate_verifier_propositions(
@@ -755,8 +756,9 @@ def test_a_club_finding_names_the_claim_that_a_lane_has_about_the_same_place(tmp
     second, = (prop for prop in props if prop.same_place_as and prop.claim_id != raw.claim_id)
     lane_claim = Claim(
         claim_id=raw.claim_id, lane=Lane.LEAD, package_id="lead_pkg-" + "1" * 64, affected_entities=raw.affected_entities,
-        weakness_cwe=raw.cwe_id, security_predicate=raw.security_predicate, preconditions=(), statement="A shell is started.")
-    fx = _build_club_bridge_fixture(tmp_path, propositions=list(props), lane_b_claims=(lane_claim,) if lane_has_the_place else ())
+        weakness_cwe=raw.cwe_id, security_predicate=raw.security_predicate, preconditions=(), state=ClaimState.CONTRADICTED,
+        statement=known.neutral_predicate if lane_says == "the same" else "A shell is started.")
+    fx = _build_club_bridge_fixture(tmp_path, propositions=list(props), lane_b_claims=(lane_claim,) if lane_says else ())
 
     res = verify_independent_club_propositions(
         unit=fx["unit"], scope=fx["scope"], settings=fx["settings"], repository_root=REPO_ROOT, infer=_confirm,
@@ -765,11 +767,15 @@ def test_a_club_finding_names_the_claim_that_a_lane_has_about_the_same_place(tmp
     assert res is not None
     report = read_bound_json(fx["run_root"], res.report_ref)
     named = [{"claim_id": raw.claim_id, "lanes": ["lead"]}]
-    records = {row["claim_id"]: row for row in report["propositions"]}
-    assert {claim: row.get("same_place_lane_claims") for claim, row in records.items()} == {
-        known.claim_id: None, second.claim_id: named if lane_has_the_place else None, elsewhere.claim_id: None}
+    records = {row["proposition_id"]: row for row in report["propositions"]}
+    links = {known.proposition_id: named if lane_says == "something else" else None,
+             second.proposition_id: named if lane_says else None, elsewhere.proposition_id: None}
+    assert {name: row.get("same_place_lane_claims") for name, row in records.items()} == links
+    kept = {prop.proposition_id: records[prop.proposition_id]["claim_id"] == prop.claim_id for prop in props}
+    assert kept == {**dict.fromkeys(kept, True), known.proposition_id: lane_says != "something else"}
+    assert len({row["claim_id"] for row in records.values()}) == 3
     assert {name: report["counts"][name] for name in ("places_total", "places_shared_with_lanes")} == {
-        "places_total": 2, "places_shared_with_lanes": int(lane_has_the_place)}
+        "places_total": 2, "places_shared_with_lanes": int(lane_says is not None)}
 
     handoff = _write_bound_ref(
         fx["run_root"], "jobs/job_inference_security_review/default/attempt_0001/out/scores_and_findings/inference-review-handoff.json",
@@ -779,8 +785,9 @@ def test_a_club_finding_names_the_claim_that_a_lane_has_about_the_same_place(tmp
         "schema": "appsec-review/inference-security-review-result/1", "artifact": handoff,
         "independent_club_verification": res.report_ref}})
     findings = {row["claim_id"]: row for row in load_promoted_club_findings(fx["run_root"]).findings.values()}
-    expected = {second.claim_id: named, elsewhere.claim_id: None} if lane_has_the_place else dict.fromkeys(records)
-    assert {claim: row.get("same_place_lane_claims") for claim, row in findings.items()} == expected
+    assert {claim: row.get("same_place_lane_claims") for claim, row in findings.items()} == {
+        records[name]["claim_id"]: link for name, link in links.items()
+        if name != known.proposition_id or lane_says != "the same"}
 
 
 def test_supported_novel_finding_promotes_candidate_without_remediation_relations_and_skips_insufficient(

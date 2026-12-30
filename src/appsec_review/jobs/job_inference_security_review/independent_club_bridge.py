@@ -110,6 +110,7 @@ from appsec_review.review.independent_club import (
     BlueChallengeDisposition,
     NeutralVerifierProposition,
     count_places,
+    ids_beside_lanes,
     source_ranges_from,
 )
 from appsec_review.review import ship_block
@@ -158,12 +159,15 @@ from appsec_review.review.club_gate import (
     SCORING_STAGE, RatingContext, gate_propositions, not_vetted, ratings_to_keep,
 )
 from appsec_review.review.issue_gate import IssueGate
+from appsec_review.review.issue_stream import LaneClaim, lane_claims
 from appsec_review.review.pre_vetting import budget_end, scored_with
 from appsec_review.review.risk_exceptions import job_policy, keep_propositions, review_tracker_exceptions
 from appsec_review.review.scope import AcceptedScope
 from appsec_review.review.verifier_models import panel_slots, stand_ins_for
 from appsec_review.review.verifier_pair import VerifierPanel, cell_answer, record_answer, verifier_summary
-from appsec_review.review.warrants import PredicateWarrant, WarrantScope, warrant_from_json, warrant_json
+from appsec_review.review.warrants import (
+    PredicateWarrant, WarrantScope, bind_warrant_claim_id, warrant_from_json, warrant_json,
+)
 from appsec_review.runtime.artifacts import resolve_artifact_inputs
 from appsec_review.runtime.capacity import model_slots
 from appsec_review.runtime.units import UnitContext
@@ -4093,17 +4097,44 @@ def _places(rows: Iterable[Mapping[str, Any]]) -> int:
     return count_places((str(row["proposition_id"]), row.get("same_place_as") or ()) for row in rows)
 
 
-def _lane_claims_at_place(row: Mapping[str, Any], claim_ids: Mapping[str, str], claims: Mapping[str, Any]) -> dict[str, Any]:
-    """The lanes' claims about the place of this statement that have the claim ID of another statement about it.
+def _lane_claims_at_place(
+    row: Mapping[str, Any], claim_ids: Mapping[str, str], lanes_claims: Mapping[str, LaneClaim],
+) -> dict[str, Any]:
+    """The lanes' claims about the place of this statement that say something else about it.
 
-    The statement stays a finding of its own. Its readers have to see that both are about one place.
+    The statement stays a finding of its own. Its readers have to see that both are about one place. ``claim_ids`` has the
+    claim id that the club gave each proposition: one place has one, which only one of its statements keeps.
     """
-    others = {claim_ids.get(str(other)) for other in row.get("same_place_as") or ()} - {row["claim_id"]}
+    at_place = {claim_ids.get(str(name)) for name in (row["proposition_id"], *(row.get("same_place_as") or ()))}
     found = [
-        {"claim_id": other, "lanes": sorted({lane.value for lane in claims[other].origin_lanes or (claims[other].claim.lane,)})}
-        for other in sorted(filter(None, others)) if other in claims
+        {"claim_id": claim_id, "lanes": list(lanes_claims[claim_id].lanes)}
+        for claim_id in sorted(filter(None, at_place - {row["claim_id"]})) if claim_id in lanes_claims
     ]
     return {"same_place_lane_claims": found} if found else {}
+
+
+def _under_claim_id(item: Mapping[str, Any], claim_id: str) -> Mapping[str, Any]:
+    """A verified proposition, the same but for its claim id. No verifier saw that id, so what they said still holds."""
+    old = item["claim"]["claim_id"]
+    if claim_id == old:
+        return item
+
+    def renamed(name: str, key: str) -> list[dict[str, Any]]:
+        return [{**row, key: claim_id} if row[key] == old else dict(row) for row in item.get(name, ())]
+
+    gap = item.get("verifier_worker_gap")
+    return {
+        **item,
+        "proposition": {**item["proposition"], "claim_id": claim_id},
+        "claim": {**item["claim"], "claim_id": claim_id},
+        "relations": renamed("relations", "claim_id"),
+        **{name: renamed(name, "subject_id") for name in ("rel_gaps", "outcome_gaps", "ind_gaps")},
+        "verifier_worker_gap": None if gap is None else {**gap, **({"subject_id": claim_id} if gap["subject_id"] == old else {})},
+        "claim_warrants": {
+            name: warrant_json(bind_warrant_claim_id(warrant_from_json(row), claim_id))
+            for name, row in dict(item.get("claim_warrants") or {}).items()
+        },
+    }
 
 
 def finalize_independent_club_verification(
@@ -4243,8 +4274,17 @@ def finalize_independent_club_verification(
         str(row["proposition_id"]): str(row["claim_id"])
         for row in (*(item["proposition"] for item in ordered_items), *not_vetted_rows)
     }
+    # The club can't know what the lanes say about the same place, so its statements get their final claim ids here.
+    lanes_claims = lane_claims(unit.job.attempt_root, projection.claims)
+    own_id = ids_beside_lanes({claim_id: item.statement for claim_id, item in lanes_claims.items()})
+    ordered_items = [
+        _under_claim_id(item, own_id(str(item["claim"]["claim_id"]), str(item["proposition"]["neutral_predicate"])))
+        for item in ordered_items
+    ]
     for row in not_vetted_rows:
-        row.update(_lane_claims_at_place(row, claim_ids_by_proposition, projection.claims))
+        if row.get("statement"):
+            row["claim_id"] = own_id(str(row["claim_id"]), str(row["statement"]))
+        row.update(_lane_claims_at_place(row, claim_ids_by_proposition, lanes_claims))
     verifier_slots = panel_slots(settings)
     seen_club_claim_ids: set[str] = set()
     promoted_claim_ids: set[str] = set()
@@ -4327,7 +4367,7 @@ def finalize_independent_club_verification(
               if existing_view is not None
               else []
           )
-          lane_claims_at_place = _lane_claims_at_place(raw_item["proposition"], claim_ids_by_proposition, projection.claims)
+          lane_claims_at_place = _lane_claims_at_place(raw_item["proposition"], claim_ids_by_proposition, lanes_claims)
 
           prop_gaps = [gap_json(g) for g in (*outcome_gaps, *rel_gaps, *ind_gaps, *adj.gaps)]
           predicates_json = [
