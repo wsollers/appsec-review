@@ -407,10 +407,13 @@ def test_binary_evidence_becomes_part_of_a_new_store(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("change, message", [
     ({"attempts": 0}, "attempts must be a positive integer"), ({"attempts": True}, "attempts must be a positive integer"),
+    ({"clean_full_builds": ["server"]}, "clean_full_builds must be a list of database identities"),
     ({"enabled": 1}, "enabled must be a boolean"), ({"other": 1}, "needs exactly these keys")])
 def test_settings_that_are_refused(change, message):
-    good = dict.fromkeys(module.Settings.__dataclass_fields__, 1) | {"enabled": True, "accepted_empty_tables": []}
+    good = dict.fromkeys(module.Settings.__dataclass_fields__, 1) | {"enabled": True, "accepted_empty_tables": [], "clean_full_builds": []}
     assert module.validated(good).attempts == 1
+    older = {name: value for name, value in good.items() if name != "clean_full_builds"}
+    assert module.validated(older) == module.validated(good)
     with pytest.raises(ValueError, match=f"jobs.{JOB}.settings.*{message}"):
         module.validated(good | change)
 

@@ -3,7 +3,9 @@
 import hashlib
 import json
 
-from appsec_review.indexing.compile_facts import build_compile_facts, sources_of
+import pytest
+
+from appsec_review.indexing.compile_facts import build_compile_facts, extracted_sources, sources_of
 from appsec_review.indexing.products_base import AcceptedShards
 from appsec_review.retrieval import EntityKind, EntityRecord, IndexBuilder, LogicalIdentity, SourceLocation
 from appsec_review.storage import file_sha256
@@ -103,3 +105,17 @@ def test_linux_compile_records_share_one_set_without_losing_sources(tmp_path):
     assert _values(found[paths[0]], "include_path") == ["target:include"]
     assert _values(found["src/traced.c"], "optimization") == ["-O0"]
     assert product.gaps == []
+
+
+@pytest.mark.parametrize("command", ["cl.exe /c main.cpp", "@-"], ids=["full command", "arguments elsewhere"])
+@pytest.mark.parametrize("more, known", [
+    ("", True), ("[E 0] Compiling\n" * 20_000, True),
+    ("[E 0] Compiling\n" * 20_000 + "[E 0] Processed command line: extractor.exe -- other.cpp\n", False), (None, False)],
+    ids=["whole", "long", "second command line far below", "cut"])
+def test_the_files_of_a_database_are_unknown_if_a_log_has_two_command_lines_or_ends_within_one(tmp_path, command, more, known):
+    _windows_receipt(tmp_path, [(command, "-- main.cpp"), (command, "-- util.cpp")])
+    log = tmp_path / "database/log/extractor/1.log"
+    text = log.read_bytes().decode()
+    log.write_bytes((text + more if more is not None else text[:-6]).encode())
+    expected = [f"{PREFIX}\\app\\main.cpp"] + ([f"{PREFIX}\\app\\util.cpp"] if command == "@-" else [])
+    assert extracted_sources(tmp_path / "database", windows=True) == (expected if known else None)

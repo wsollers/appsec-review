@@ -20,6 +20,7 @@ from ._query_work import read_packed
 _LISTED = "IN (SELECT value FROM json_each(?))"
 _SYMBOLS = ("asr:symbol:", "asr:symbol;")  # Every function identity sorts between these two.
 _INDIRECT = frozenset({Dispatch.VIRTUAL_RESOLVED.value, Dispatch.FUNCTION_POINTER_RESOLVED.value})
+_INDIRECT_CALL = "an indirect call"
 _TEXT = "the call was read from the source text, not confirmed by a compiler, and matched by "
 # What decided where a call from the source text leads (``call_targets``), strongest first.
 _MATCHED_BY = {
@@ -134,8 +135,13 @@ def outgoing_calls(database: sqlite3.Connection, identities: Collection[str], li
 def indirect_call(targets: int) -> tuple[int, str]:
     """``(rank, reason)`` of a call through a base class or a pointer: other functions than the known ones can run."""
     return 1 if targets <= _FEW_TARGETS else 3, (
-        f"an indirect call with {targets} possible targets" if targets > 1 else
-        "an indirect call; one function is known that it can run, and there can be others")
+        f"{_INDIRECT_CALL} with {targets} possible targets" if targets > 1 else
+        f"{_INDIRECT_CALL}; one function is known that it can run, and there can be others")
+
+
+def says_indirect(reason: str | None) -> bool:
+    """If this is a reason that ``indirect_call`` gave."""
+    return (reason or "").startswith(_INDIRECT_CALL)
 
 
 def _strength(edge: dict, exact: bool) -> tuple[int, str | None]:

@@ -8,7 +8,7 @@ from collections.abc import Mapping, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import errno
 try:
     import fcntl as _fcntl
@@ -26,7 +26,7 @@ import sys
 import tempfile
 import threading
 import time
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from appsec_review.config.limits import AUTO
 
@@ -34,6 +34,10 @@ from .errors import (
     PROCESS_LIMIT, ExecutionContractError, ExecutionLimit, FailureCategory, ModelTimeout, ProviderError,
     failure_category, is_start_refusal, process_limit_error,
 )
+from .usage import INCOMPLETE_USAGE, total_counts, usage_counts
+
+if TYPE_CHECKING:
+    from .conversation import Turn
 
 
 _CLEANUP_SECONDS = 5
@@ -856,6 +860,51 @@ class ConnectionObservation:
     peak_output_tokens: int | None = None
     model_limits: Mapping[str, Any] | None = None
     model_answer: Mapping[str, Any] | None = None
+    turn: Turn | None = None  # the request as sent, for the next turn of its conversation
+    # What the runtime did with the session of the present send.
+    reports: Sequence[Any] = ()  # its usage events
+    runtime_tokens: int | None = None  # the largest size of the session by the runtime's own count
+    runtime_limit: int | None = None
+    history_cut: bool = False  # the model answered without a part of what it was sent
+    compacting: bool = False
+    # What the call has done so far, over all its sends.
+    spent: list[dict[str, Any]] = field(default_factory=list)  # reported by the sends before
+    usage_incomplete: bool = False
+    messages_removed: int = 0
+    compaction_seen: bool = False
+    discarded_answers: int = 0
+
+    def start_send(self, turn: Turn | None) -> None:
+        """Forget the send before, but not what it spent."""
+        self.spent.extend(map(usage_counts, self.reports))
+        self.turn, self.reports = turn, ()
+        self.runtime_tokens = self.runtime_limit = None
+        self.history_cut = self.compacting = False
+
+    def discard_answer(self) -> None:
+        """Drop what came back from a send that did not have the whole request, but keep what it cost."""
+        self.spent.extend(map(usage_counts, self.reports))
+        self.usage_incomplete |= not self.reports
+        self.reports = ()
+        self.discarded_answers += 1
+        self.policy_refusal = self.model_answer = None
+
+    @property
+    def transport(self) -> dict[str, Any]:
+        """How the request was sent, for the receipt."""
+        return {"sent": "continued" if self.turn is not None and self.turn.continuation is not None else "whole",
+                "runtime_tokens": self.runtime_tokens, "messages_removed": self.messages_removed,
+                "compaction": self.compaction_seen, "discarded_answers": self.discarded_answers}
+
+    def account_failure(self, error: BaseException) -> None:
+        """Give an error what the call spent before it. The failed send may have cost more, unless it was not sent."""
+        from .errors import PromptLimitExceeded
+
+        if self.spent and vars(error).get("usage") is None:
+            error.usage = total_counts([*self.spent, *map(usage_counts, self.reports)])  # type: ignore[attr-defined]
+            self.usage_incomplete |= not isinstance(error, PromptLimitExceeded)
+        if self.usage_incomplete:
+            error.usage_unavailable_reason = INCOMPLETE_USAGE  # type: ignore[attr-defined]
 
     def record_subcall_peaks(
         self,

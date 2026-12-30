@@ -541,6 +541,8 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 | T-5320 | [Write check cards for build pipelines, containers and cloud files](#t-5320-write-check-cards-for-build-pipelines-containers-and-cloud-files) | review | open |
 | T-5321 | [Find the places for signal handlers, page protection and mail](#t-5321-find-the-places-for-signal-handlers-page-protection-and-mail) | review | open |
 | T-5322 | [Close two weak spots in how two verifiers agree and are replaced](#t-5322-close-two-weak-spots-in-how-two-verifiers-agree-and-are-replaced) | review | open |
+| T-5323 | [Give each part of an OWASP package only the rules that its own callers need](#t-5323-give-each-part-of-an-owasp-package-only-the-rules-that-its-own-callers-need) | review | open |
+| T-5324 | [Find every refusal of a restart before the run is stopped](#t-5324-find-every-refusal-of-a-restart-before-the-run-is-stopped) | pipeline | open |
 
 ## Active entries
 
@@ -7136,6 +7138,24 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 - **Scope:** In `_same_fault`, treat a citation that covers a whole build manifest like a whole source file: it names no place and no mechanism line. For the stand-ins, say at configuration load which verifier has none, or document that the list needs one family for each verifier.
 - **Done when:** a unit test with two different faults, both citing the whole manifest, gives "different faults" while two citations of the same manifest lines still agree, and a test covers a fallback list with one third family for two verifiers.
 - **Refs:** `src/appsec_review/review/verifier_pair.py`, `src/appsec_review/review/verifier_models.py`, `tests/unit/review/test_verifier_pair.py`, `docs/operations/inference-security-review.md`
+
+### T-5323 — Give each part of an OWASP package only the rules that its own callers need
+
+- **State:** open
+- **Area:** review
+- **Why:** `keep_links` hands the rule text of the whole package to every part that is cut from it. A part without a possible caller can therefore have the words about possible callers, which costs tokens and changes the key of its recorded answer.
+- **Scope:** Build the rule in `keep_links` from the links and the code that the part keeps. This changes request text, so do it together with another change that asks the questions anew anyway.
+- **Done when:** a test cuts a package with one possible caller in two, and only the part that keeps this caller has those words.
+- **Refs:** `src/appsec_review/owasp_workbench/call_context.py`, `docs/architecture/owasp-control-workbench.md`
+
+### T-5324 — Find every refusal of a restart before the run is stopped
+
+- **State:** open
+- **Area:** pipeline
+- **Why:** `review-restart` checks a restart before it stops the run, but a few rare cases are still refused only by the launch after the stop, or with a message that misleads. (1) An unfinished kept job (`reexecute_run.py`, "upstream job outside restart selection is incomplete"), including a finished former end job whose only reader is a new job that is left out, and (2) a kept unit whose `result.json` is missing or altered (`reexecute_run.py`, "failed SHA-256 verification", only when restarting from named steps) are looked at only by the launch. (3) `ops_restart.py`: the advice for a finished job whose settings changed, and the one for a parent without an execution plan, can name a step that does not help. (4) `ops.py`: an unreachable Dagster is reported without saying whether anything was stopped, and "Nothing was stopped" after `--update` does not say that the checkout has already moved, and can appear although the first process already stopped the run. (5) Also refused only by the launch: "requires retained upstream outputs" and "target source tree changed since retained upstream jobs executed" (`reexecute_run.py`). (6) `ops_restart.py`: a false refusal when two successive versions each add a job that is left out, and a Dagster error for one parent in the chain is ignored. (7) `ops.py`: a truncated HTTP answer ends in a traceback.
+- **Scope:** Make the launch checks of (1), (2) and (5) in the dry run and before the stop as well, from the same code. Let each refusal say what was stopped, reloaded or updated so far, and advise only what the next attempt accepts.
+- **Done when:** a test for each case gets its refusal before any stop, and a test with `--update` reads a message that names the new checkout.
+- **Refs:** `deploy/dagster/bin/reexecute_run.py`, `deploy/dagster/bin/ops_restart.py`, `deploy/dagster/bin/ops.py`, `tests/test_operator_scripts.py`, `docs/operations/operator-scripts.md`
 
 ## Legacy backlog
 

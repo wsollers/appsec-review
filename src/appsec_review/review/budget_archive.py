@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from appsec_review.inference.errors import ExecutionContractError
+from appsec_review.inference.usage import INCOMPLETE_USAGE
 
 
 PART_SCHEMA = "appsec-review/inference-review-budget-part/1"
@@ -50,6 +51,10 @@ def accumulate_settlement(sums: dict[str, Any], receipt: Mapping[str, Any]) -> N
                 sums["liability"][name] += receipt["reservation"][name]
         else:
             (sums["replayed"] if replay else sums["known"])[name] += usage[name]
+            if usage["unavailable_reason"] == INCOMPLETE_USAGE and not replay:
+                sums["unknown"][name] += 1  # a paid request without a report, on top of what is known
+                if name in sums["liability"]:
+                    sums["liability"][name] += receipt["reservation"][name]
 
 
 def union(intervals: Iterable[Sequence[float]]) -> list[list[float]]:

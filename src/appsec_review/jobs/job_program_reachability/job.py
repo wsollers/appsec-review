@@ -20,7 +20,7 @@ import sys
 import time
 from typing import Any
 
-from appsec_review.config.accepted_empty_tables import accepted_empty_tables
+from appsec_review.config.accepted_empty_tables import accepted_empty_tables, clean_full_builds
 from appsec_review.config.declared_entry_points import DeclaredEntryPoint
 from appsec_review.interchange import GapCode, ProducerStatus
 from appsec_review.jobs.artifacts import (
@@ -75,6 +75,7 @@ class Settings:
     database_growth_mb: int
     wait_timeout_seconds: int
     accepted_empty_tables: tuple[str, ...]
+    clean_full_builds: tuple[str, ...]
 
     def accepted_empty(self, identity: str) -> tuple[str, ...]:
         """The tables of this database that may be empty."""
@@ -84,14 +85,16 @@ class Settings:
 def validated(settings: Mapping[str, Any]) -> Settings:
     where = f"jobs.{JOB_ID}.settings"
     names = set(Settings.__dataclass_fields__)
+    settings = {"clean_full_builds": [], **settings}    # which older runs don't have
     if set(settings) != names:
         raise ValueError(f"{where} needs exactly these keys: {', '.join(sorted(names))}")
     if type(settings["enabled"]) is not bool:
         raise ValueError(f"{where}.enabled must be a boolean")
-    for key in sorted(names - {"enabled", "accepted_empty_tables"}):
+    for key in sorted(names - {"enabled", "accepted_empty_tables", "clean_full_builds"}):
         if type(settings[key]) is not int or settings[key] < 1:
             raise ValueError(f"{where}.{key} must be a positive integer")
-    return Settings(**{**settings, "accepted_empty_tables": accepted_empty_tables(settings["accepted_empty_tables"])})
+    return Settings(**{**settings, "accepted_empty_tables": accepted_empty_tables(settings["accepted_empty_tables"]),
+                       "clean_full_builds": clean_full_builds(settings["clean_full_builds"])})
 
 
 def external_input_identity(_target: Path | None, run_root: Path, repository_root: Path) -> str:
@@ -170,6 +173,9 @@ def _build_store(unit: UnitContext, settings: Settings, database: Database, iden
         "build": database.scope.scope_id, "declared": [asdict(entry) for entry in declared],
         "evidence": [str(path) for path in evidence.files], "binaries": list(evidence.binaries), "memory_mb": memory,
         "accepted_empty": settings.accepted_empty(identity),
+        # The list of a build that the run made itself needs no check.
+        "build_check": {"debug_symbols": database.debug_symbols(), "source_prefix": database.source_prefix,
+                        "declared": identity in settings.clean_full_builds} if database.scope.mode == "imported" else None,
     }), encoding="utf-8")
     with ResourceAdmission(job.metadata_root, job.review_policy.resources).reserve(
             Reservation(1, memory), events=job.events, action="program_reachability.build",
@@ -186,11 +192,7 @@ def _build_store(unit: UnitContext, settings: Settings, database: Database, iden
         raise RuntimeError(f"the store could not be built: {done.stderr.strip()[-600:] or f'exit code {done.returncode}'}")
     job.events.write("PROGRAM_STORE_BUILT", unit_id=unit.unit_id, scope_id=database.scope.scope_id,
                      seconds=round(time.monotonic() - started, 1))
-    built = json.loads((folder / "result.json").read_text(encoding="utf-8"))
-    if compiled is not None and database.scope.mode == "imported":
-        built["warnings"].append(f"the list of the build's {len(compiled)} compiled files comes from the extractor's logs in the "
-                                 "imported database: files that the build took from an earlier one aren't on it")
-    return folder / "program.sqlite", built
+    return folder / "program.sqlite", json.loads((folder / "result.json").read_text(encoding="utf-8"))
 
 
 def _document(identity: str, scope_id: str, manifest: Mapping[str, Any], *, reused: bool, evidence: BinaryEvidence,
@@ -226,7 +228,7 @@ def _database(unit: UnitContext, settings: Settings, pack: Pack, identity: str, 
     codeql, _raw = codeql_settings(job.run_root)
     made_from = producer(pack_sha256=pack.sha256, release=f"{codeql.version} {codeql.commit}",
                          source_fingerprint=job.source_fingerprint, declared=declared, evidence=evidence,
-                         accepted_empty=settings.accepted_empty(identity))
+                         accepted_empty=settings.accepted_empty(identity), clean_full_build=identity in settings.clean_full_builds)
     try:
         manifest, _paths = matching_stores(job.metadata_root / STORES / identity, identity, made_from)
         job.events.write("PROGRAM_STORE_REUSED", unit_id=unit.unit_id, scope_id=scope_id, database_identity=identity)
@@ -258,6 +260,7 @@ def _database(unit: UnitContext, settings: Settings, pack: Pack, identity: str, 
         store, built = _build_store(unit, settings, database, identity, outcomes, declared, evidence, work)
         manifest = publish_stores([store], database_identity=identity, metadata_root=job.metadata_root, producer={
             **made_from, "missing": built["missing"], "accepted_empty": built["accepted_empty"], "rows": built["rows"],
+            "whole_build": built["whole_build"],
             "warnings": [*built["warnings"], *map(described, built["declared_problems"])]})
         cache.remove_superseded(pack)
         for name in built["missing"]:
@@ -295,6 +298,9 @@ def _analyse(unit: UnitContext) -> dict[str, Any]:
     if others := [entry for entry in settings.accepted_empty_tables if entry.partition(":")[0] not in databases]:
         # Not a gap: the host's file is for all its runs.
         job.events.write("PROGRAM_ACCEPTED_TABLES_UNUSED", unit_id=unit.unit_id, entries=others,
+                         reason="the run has no such database")
+    if others := [identity for identity in settings.clean_full_builds if identity not in databases]:
+        job.events.write("PROGRAM_CLEAN_BUILDS_UNUSED", unit_id=unit.unit_id, entries=others,
                          reason="the run has no such database")
     for identity, scope_id in databases.items():
         try:

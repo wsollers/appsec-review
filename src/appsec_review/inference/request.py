@@ -87,6 +87,7 @@ class ModelResult:
     model_answer: Mapping[str, Any] | None = None
     # Set when another model refused this request or an earlier one of its conversation.
     refusal_fallback: Mapping[str, Any] | None = None
+    transport: Mapping[str, Any] | None = None
 
 
 class Infer(Protocol):

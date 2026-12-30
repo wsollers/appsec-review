@@ -12,15 +12,17 @@ from __future__ import annotations
 import argparse
 from collections.abc import Iterable, Mapping, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from itertools import islice
 import json
 import os
 from pathlib import Path
 import shlex
+import shutil
 import subprocess
 import sys
+import tarfile
 import time
 from uuid import uuid4
 
@@ -36,6 +38,9 @@ NOT_FINISHED = "not finished in this run"
 NAMED = "named by --rerun-job"
 PLACEHOLDER = "finished with placeholder output only (--keep-degraded keeps it)"
 FAILED_STEP = "one of its steps failed in the parent run"
+NEW_JOB = "new in this version, runs for the first time"
+# What reading a version's review graph and configuration needs from the repository.
+GRAPH_SOURCES = ("src", "profiles", "deploy/dagster", "appsec-review.toml")
 # The event log's records of an error that became a gap of a finished job.
 RETRY_EVENT, LANE_EVENT = "EXECUTION_RETRY_OUTCOME", "INFERENCE_REVIEW_LANE_FAILED"
 UNHANDLED_ERROR = "unit_exception"  # the other fault types are memory faults and killed workers
@@ -44,6 +49,7 @@ NOT_AN_ERROR = ("RetryFaultSalvaged", "MemoryError")
 LOG_BYTES = 1 << 30  # the newest part of the event log that is read
 LINE_BYTES = 1 << 20
 GAPS_READ = 10_000
+CHAIN_RUNS = 200  # the longest chain of re-executions that is followed
 
 
 # -- which jobs run again -------------------------------------------------------------------------
@@ -54,6 +60,8 @@ class RestartPlan:
     rerun: dict[str, str]  # every job that runs again, with the reason
     sealed_rerun: tuple[str, ...]  # finished jobs among them
     uncovered: tuple[str, ...]
+    new: tuple[str, ...] = ()  # jobs among them that this version added
+    left_out: tuple[str, ...] = ()  # jobs this version added that nothing here needs
 
 
 def plan_restart(dependencies: Mapping[str, Sequence[str]], sealed: Iterable[str],
@@ -79,6 +87,31 @@ def plan_restart(dependencies: Mapping[str, Sequence[str]], sealed: Iterable[str
     return RestartPlan(kept=tuple(job for job in dependencies if job not in rerun), roots=roots, rerun=rerun,
                        sealed_rerun=tuple(job for job in rerun if job in finished),
                        uncovered=tuple(job for job in rerun if job not in selected))
+
+
+def plan_with_new_jobs(graph: Mapping, known: Iterable[str], sealed: Iterable[str], reasons: Mapping[str, str],
+                       named: Iterable[str]) -> RestartPlan:
+    """``plan_restart`` over the parent's jobs plus the new jobs that something in it needs.
+
+    A new job runs when it is named, when a job that runs again reads it or waits for it, or when nothing
+    depends on it, because the review's last step waits for every such job. The others stay out.
+    """
+    from appsec_review.orchestration.topology import project_dependencies
+    from appsec_review.orchestration.restart_graph import terminal_jobs
+
+    edges, enabled = graph["edges"], set(graph["enabled"])
+    known, new = set(known) & enabled, [job for job in graph["new"] if job not in set(known)]
+    whole = project_dependencies(edges, enabled)
+    last, chosen = terminal_jobs(whole), {job for job in new if job in set(named)}
+    while True:
+        dependencies = project_dependencies(edges, known | chosen)
+        plan = plan_restart(dependencies, set(sealed) - chosen, {**reasons, **dict.fromkeys(chosen, NEW_JOB)})
+        needed = {parent for job in plan.rerun for parent in (*edges[job], *whole[job])} | (last if plan.rerun else set())
+        more = {job for job in new if job in needed} - chosen
+        if not more:
+            return replace(plan, new=tuple(job for job in new if job in chosen),
+                           left_out=tuple(job for job in new if job not in chosen))
+        chosen |= more
 
 
 def plan_job_ids(step_keys: Iterable[str]) -> set[str]:
@@ -192,12 +225,37 @@ def error_gaps(run_root: Path, kept: Mapping[str, Iterable[tuple[str, Path, dict
     return [(key[0], " ".join(text.split())) for (key, _unit), text in rows.items()], unknown, complete
 
 
+# -- the parent run's steps -------------------------------------------------------------------------
+def stored_steps(job: Mapping) -> dict[str, dict[str, list]]:
+    """The steps of a job as Dagster stored it, in the form of ``reexecute_run.snapshot_shape``.
+
+    In the review graph every op is one step with one output. Anything else is refused, not guessed.
+    """
+    steps = {}
+    for handle in job["solidHandles"]:
+        op = handle["solid"]
+        outputs = [[item["definition"]["name"], item["definition"]["type"]["key"], item["definition"]["isDynamic"]]
+                   for item in op["outputs"]]
+        if (handle["handleID"] != op["name"] or op["isDynamicMapped"] or len(outputs) != 1
+                or outputs[0][0] != "result" or outputs[0][2]):
+            raise ValueError(f"{handle['handleID']} is not a plain step")
+        steps[op["name"]] = {"outputs": outputs, "inputs": sorted(
+            [item["definition"]["name"], item["definition"]["type"]["key"],
+             [[source, output, None] for source, output in sorted(
+                 (origin["solid"]["name"], origin["definition"]["name"]) for origin in item["dependsOn"])]]
+            for item in op["inputs"])}
+    return steps
+
+
 # -- one restart ----------------------------------------------------------------------------------
 class Restart:
     def __init__(self, ops, args: argparse.Namespace) -> None:
         self.ops, self.args, self.run_id = ops, args, args.run_id
         self.run_root = ops.run_directory(args.run_id)
         self.receipts = ops.ROOT / "runs" / "metadata" / "review-restart" / args.run_id
+        self.untouched = "Nothing was stopped or reloaded"  # what a refusal can still promise
+        self.parent_steps: dict[str, dict] = {}
+        self.graph_read: tuple[tuple, dict] | None = None  # what the last graph was read from, and the graph
 
     def refuse(self, message: str):
         raise self.ops.OpsError(message, self.ops.REFUSED)
@@ -259,19 +317,19 @@ class Restart:
             self.refuse(f"Dagster has no execution plan for parent run {parent['runId']}; pass another --parent-run-id")
         return jobs
 
-    def plan(self, parent: dict, dispatches: list[dict]) -> RestartPlan:
+    def plan(self, parent: dict, dispatches: list[dict], graph: dict) -> RestartPlan:
         """Work out and print what is kept and what runs again; refuse an unwanted rebuild."""
-        from appsec_review.orchestration.topology import wave1_dependencies
+        from appsec_review.orchestration.topology import WAVE1_REQUIRED
         from appsec_review.runtime.artifacts import completed_instances
-        from appsec_review.runtime.registry import builtin_registry
 
-        say, registered = self.ops.say, set(builtin_registry().job_ids())
-        dependencies = wave1_dependencies(self.parent_jobs(parent, dispatches) & registered)
-        if not dependencies:
+        say = self.ops.say
+        in_parent = self.parent_jobs(parent, dispatches)
+        if not WAVE1_REQUIRED <= in_parent:
             self.refuse(f"parent run {parent['runId']} does not contain the required review jobs; choose the run that "
                         "holds the whole graph with --parent-run-id")
+        dependencies = [job for job in graph["enabled"] if job in in_parent]
         named = list(dict.fromkeys(self.args.rerun_job or []))
-        absent = [job for job in named if job not in dependencies]
+        absent = [job for job in named if job not in dependencies and job not in graph["new"]]
         if absent:
             self.refuse(f"--rerun-job {', '.join(absent)}: not in this run's Dagster graph (disabled when the run "
                         "started, or not a review job)")
@@ -283,8 +341,8 @@ class Restart:
         reasons = {job: FAILED_STEP for job in sealed if job in failed}
         if not self.args.keep_degraded:
             reasons.update({job: PLACEHOLDER for job in sealed if degraded[job] == "placeholder"})
-        reasons.update(dict.fromkeys(named, NAMED))
-        plan = plan_restart(dependencies, sealed, reasons)
+        reasons.update(dict.fromkeys((job for job in named if job in dependencies), NAMED))
+        plan = plan_with_new_jobs(graph, dependencies, sealed, reasons, named)
 
         def names(items: Iterable[str]) -> str:
             return ", ".join(items) or "-"
@@ -309,7 +367,10 @@ class Restart:
         if not complete:
             say(f"  the event log is missing or longer than {LOG_BYTES >> 20} MiB (only its end was read): a gap from an "
                 "unexpected internal error may not be listed")
-        outside = sorted(set(wave1_dependencies(registered) or ()) - dependencies.keys())
+        if plan.left_out:
+            say(f"  new in this version, but nothing that runs here needs them, so left out ({len(plan.left_out)}): "
+                f"{names(plan.left_out)} (add --rerun-job <job> to run one)")
+        outside = sorted(graph["edges"].keys() - set(dependencies) - set(graph["new"]))
         if outside:
             say(f"  not in this run's graph, so not restarted ({len(outside)}): {names(outside)}")
         if plan.uncovered:
@@ -319,6 +380,201 @@ class Restart:
             self.refuse(f"this restart would repeat the finished build job(s) {names(builds)}; add --allow-rebuild to "
                         "accept that cost")
         return plan
+
+    # -- does the launch fit the parent run? (everything here only reads)
+    @contextmanager
+    def version_to_run(self):
+        """The commit this restart will run and a tree holding it: the checkout, or with --update a scratch copy."""
+        self.require_clean_checkout()
+        before = self.head()
+        if not self.args.update:
+            yield before, self.ops.ROOT
+            return
+        for command in (("fetch", "origin"), ("rev-parse", "origin/main"),
+                        ("merge-base", "--is-ancestor", before, "origin/main")):
+            result = self.git(*command)
+            if result.returncode != 0:
+                detail = self.ops.redact(result.stderr or result.stdout, 800).strip() or "origin/main is not ahead of it"
+                self.refuse(f"--update cannot bring this checkout to origin/main: git {command[0]} failed: {detail}. "
+                            + self.untouched)
+            if command[0] == "rev-parse":
+                after = result.stdout.strip()
+        if after == before:
+            yield before, self.ops.ROOT
+            return
+        scratch = self.receipts / f"checked-{after[:12]}-{uuid4().hex[:8]}"
+        try:
+            tree = scratch / "tree"
+            tree.mkdir(parents=True)
+            sources = [*GRAPH_SOURCES]
+            if self.git("cat-file", "-e", f"{after}:test/acceptance").returncode == 0:
+                sources.append("test/acceptance")
+            result = self.git("archive", "--format=tar", "-o", str(scratch / "tree.tar"), after, "--", *sources)
+            if result.returncode != 0:
+                self.refuse(f"cannot read {after[:12]} to check it: {self.ops.redact(result.stderr, 800)}. "
+                            + self.untouched)
+            with tarfile.open(scratch / "tree.tar") as archive:
+                archive.extractall(tree, filter="data")
+            yield after, tree
+        finally:
+            shutil.rmtree(scratch, ignore_errors=True)
+            for folder in (self.receipts, self.receipts.parent):
+                try:
+                    folder.rmdir()
+                except OSError:
+                    break
+
+    def host_file(self, value: str, tree: Path) -> str:
+        """A container path of the checkout as a host path; an untracked file is copied into a scratch tree."""
+        root = self.ops.CONTAINER_ROOT + "/"
+        relative = value.removeprefix(root)
+        if value.startswith("/") and not value.startswith(root):
+            return value
+        source, target = self.ops.ROOT / relative, tree / relative
+        if tree != self.ops.ROOT and source.is_file() and not target.exists():
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source, target)
+        return str(target)
+
+    def read_graph(self, tree: Path, options: list[str], code) -> dict:
+        """The review graph and configuration this restart would run with, read by that version's own code.
+
+        That takes minutes on a slow disk, so the answer is used again while everything it came from is the same.
+        """
+        ops = self.ops
+
+        def option(flag: str) -> str | None:
+            return options[options.index(flag) + 1] if flag in options else None
+
+        manifest = json.loads((self.run_root / "data/configuration/manifest.json").read_text(encoding="utf-8"))
+        recorded = manifest.get("selection") or {}
+        overlay = option("--overlay")
+        cbmc = True if "--cbmc" in options else False if "--no-cbmc" in options else recorded.get("cbmc")
+        if cbmc is None:
+            cbmc = ops.parse_cbmc_setting(code.settings.get(ops.CBMC_VARIABLE))
+        exclusions = ops.running_value(code, ops.EXCLUSIONS_VARIABLE)
+        request = {"root": str(tree), "run_root": str(self.run_root), "selection": {
+            "profile": option("--profile"), "compiler_target": option("--compiler-target"),
+            "overlay": "" if overlay in (None, ops.NO_OVERLAY) else self.host_file(
+                f"{ops.CONTAINER_ACCEPTANCE}/{overlay}", tree),
+            "exclusions": self.host_file(exclusions, tree) if exclusions else "",
+            "no_build": "--no-build" in options or recorded.get("no_build") is True, "cbmc": cbmc}}
+        environment = {**os.environ, ops.PRODUCT_VARIABLE: ops.running_value(code, ops.PRODUCT_VARIABLE),
+                       "PYTHONDONTWRITEBYTECODE": "1"}
+        if (tree / "src").is_dir():
+            environment["PYTHONPATH"] = str(tree / "src")
+        pins = Path(environment.get("APPSEC_REVIEW_HOST_PINS") or ops.DEPLOYMENT / "host-pins.toml")
+        environment["APPSEC_REVIEW_HOST_PINS"] = str(pins if pins.is_absolute() else ops.ROOT / pins)
+        key = self.graph_key(request, environment["APPSEC_REVIEW_HOST_PINS"])
+        if self.graph_read is not None and self.graph_read[0] == key:
+            return self.graph_read[1]
+        result = subprocess.run([sys.executable, "-m", "appsec_review.orchestration.restart_graph", json.dumps(request)],
+                                cwd=tree, env=environment, text=True, capture_output=True, check=False, timeout=600,
+                                stdin=subprocess.DEVNULL)
+        if result.returncode != 0:
+            detail = (result.stderr or result.stdout).strip().splitlines() or ["no output"]
+            self.refuse("cannot work out this version's review graph and configuration for the run: "
+                        f"{ops.redact(detail[-1], 800)}. {self.untouched}")
+        self.graph_read = (key, json.loads(result.stdout.strip().splitlines()[-1]))
+        return self.graph_read[1]
+
+    def graph_key(self, request: dict, pins: str) -> tuple:
+        """Everything ``read_graph`` answers from: the sources, the settings and what the run has recorded."""
+        from appsec_review.runtime.artifacts import read_instance_status
+
+        def stamp(path: Path) -> tuple | None:
+            try:
+                found = path.stat()
+            except OSError:
+                return None
+            return found.st_mtime_ns, found.st_ctime_ns, found.st_size, found.st_ino
+
+        selection = request["selection"]
+        files = [Path(name) for name in (pins, selection["overlay"], selection["exclusions"]) if name]
+        files += sorted((self.run_root / "data/configuration").rglob("*"))
+        jobs = sorted(path.name for path in (self.run_root / "jobs").glob("job_*"))
+        return (json.dumps(request), self.head(), self.git("status", "--porcelain", "--untracked-files=no").stdout,
+                tuple((str(path), stamp(path)) for path in files),
+                tuple((job, (read_instance_status(self.run_root, job, "default") or {}).get("resolved_config_sha256"))
+                      for job in jobs))
+
+    def ask_dagster(self, query: str, variables: dict, field: str, kind: str) -> dict:
+        """One record from Dagster's storage, read through its webserver.
+
+        Never through a command in a container: after a change of the checkout, no Python starts there
+        until the reload has signed the sources.
+        """
+        try:
+            value = self.ops.graphql(self.args.url, query, variables)[field]
+            if value["__typename"] != kind:
+                raise ValueError(value.get("message") or value["__typename"])
+            return value
+        except (self.ops.OpsError, ValueError, LookupError, TypeError) as error:
+            self.refuse(f"cannot read the steps of the parent run from Dagster: {self.ops.redact(str(error), 800)}. "
+                        f"{self.untouched}")
+
+    def chain_run(self, uuid: str) -> dict:
+        return self.ask_dagster(self.ops.CHAIN_RUN_QUERY, {"runId": uuid}, "runOrError", "Run")
+
+    def read_parent_steps(self, run: dict) -> dict:
+        """Every step of the parent's version. It can't change, so it is read once."""
+        snapshot = run["pipelineSnapshotId"]
+        if snapshot not in self.parent_steps:
+            job = self.ask_dagster(self.ops.JOB_SNAPSHOT_QUERY, {"snapshotId": snapshot}, "pipelineSnapshotOrError",
+                                   "PipelineSnapshot")
+            try:
+                if job["name"] != self.ops.JOB_NAME:
+                    raise ValueError(f"it is a run of {job['name']}")
+                self.parent_steps[snapshot] = stored_steps(job)
+            except (ValueError, LookupError, TypeError) as error:
+                self.refuse(f"cannot compare the steps of parent run {run['runId']}: {error}. {self.untouched}")
+        return self.parent_steps[snapshot]
+
+    def not_produced(self, run: dict, needed: set[str]) -> list[str]:
+        """The steps among ``needed`` that neither the parent nor a run it continues has finished."""
+        missing, seen = set(needed), set()
+        while True:
+            seen.add(run["runId"])
+            missing -= {step["stepKey"] for step in run["stepStats"] if step["status"] == "SUCCESS"}
+            if not missing or run["parentRunId"] is None:
+                return sorted(missing)
+            if run["parentRunId"] in seen or len(seen) == CHAIN_RUNS:
+                self.refuse(f"the parent run continues more than {CHAIN_RUNS} runs, or itself. {self.untouched}")
+            run = self.chain_run(run["parentRunId"])
+
+    def check_fit(self, parent: dict, plan: RestartPlan, graph: dict) -> None:
+        """What the launch check would refuse, found before anything is stopped or reloaded."""
+        import reexecute_run
+        from appsec_review.orchestration.restart_graph import plan_steps, without
+        from appsec_review.orchestration.topology import project_dependencies
+
+        advice = self.untouched + ". "
+        if graph["configuration_refusal"]:
+            self.refuse(f"this version's configuration cannot be used for the run: {graph['configuration_refusal']}. "
+                        + self.untouched)
+        stale = [job for job in plan.kept if job in graph["incompatible"]]
+        if stale:
+            self.refuse(f"finished job(s) {', '.join(stale)} used settings that this version changed in a way that "
+                        f"affects their results. {advice}Add --rerun-job for each to run it again")
+        run = self.chain_run(parent["runId"])
+        steps = self.read_parent_steps(run)
+        current = plan_steps(graph["units"], project_dependencies(graph["edges"], set(graph["enabled"])))
+        inputs = {key: {source for _name, _kind, handles in step["inputs"] for source, _output, _mapping in handles}
+                  for key, step in current.items()}
+        selected = set(reexecute_run.selected_steps(inputs, plan.roots[0], additional_jobs=list(plan.roots[1:])))
+        try:
+            reexecute_run.changed_steps(steps, current, selected, left_out=plan.left_out,
+                                        without_left_out=without(graph["edges"], graph["enabled"], plan.left_out))
+        except ValueError as error:
+            self.refuse(f"{error}. {advice}Name the job of each step with --rerun-job to run it again")
+        missing = self.not_produced(run, {source for key in selected for _name, kind, handles in current[key]["inputs"]
+                                          if kind != "Nothing" for source, _output, _mapping in handles
+                                          if source not in selected})
+        if missing:
+            self.refuse(f"Dagster holds no result of {', '.join(missing)}, which the steps that run again read. {advice}"
+                        "Name the job of each step with --rerun-job to run it again")
+        self.ops.say(f"  checked: {len(selected)} of {len(current)} steps run again; the other steps and the "
+                     "configuration fit the parent run")
 
     # -- how to launch
     def recorded_target(self, dispatches: list[dict]) -> str | None:
@@ -407,15 +663,15 @@ class Restart:
             self.refuse("the checkout has uncommitted changes to tracked files; commit or stash them first:\n"
                         + status.stdout.rstrip())
 
-    def update(self) -> bool:
-        """Fast-forward to origin/main; true when the checkout moved."""
+    def update(self, commit: str) -> bool:
+        """Fast-forward to the commit that was checked before the stop; true when the checkout moved."""
         self.require_clean_checkout()
         before = self.head()
-        for command in (("fetch", "origin"), ("merge", "--ff-only", "origin/main")):
-            self.ops.say("+ git " + shlex.join(command))
-            result = self.git(*command)
+        if before != commit:
+            self.ops.say(f"+ git merge --ff-only {commit}")
+            result = self.git("merge", "--ff-only", commit)
             if result.returncode != 0:
-                raise self.ops.OpsError(f"git {command[0]} failed: {self.ops.redact(result.stderr or result.stdout, 800)}")
+                raise self.ops.OpsError(f"git merge failed: {self.ops.redact(result.stderr or result.stdout, 800)}")
         after = self.head()
         self.ops.say(f"  {before[:12]} -> {after[:12]}" if after != before else f"  already at {after[:12]}")
         return after != before
@@ -546,17 +802,20 @@ class Restart:
         command = ["--url", self.args.url, *options, "--run-id", self.run_id, "--parent-run-id", parent["runId"]]
         for root in plan.roots:
             command += ["--restart-from-job", root]
+        for job in plan.left_out:
+            command += ["--left-out-job", job]
         return command
 
-    def print_steps(self, active: list[dict], options: list[str], parent: dict, plan: RestartPlan) -> None:
+    def print_steps(self, active: list[dict], options: list[str], parent: dict, plan: RestartPlan,
+                    commit: str) -> None:
         say, launch = self.ops.say, shlex.join(self.launch_options(options, parent, plan))
         say("dry run: the steps that would run:")
         say("  1. " + ("stop " + "; ".join(self.ops.describe(run) for run in active) if active else
                        "nothing to stop; the run has ended"))
         say(f"  2. wait for the {ERROR_STATE_JOB} run that follows a stopped or failed run")
-        say("  3. " + ("git fetch origin; git merge --ff-only origin/main" if self.args.update else
+        say("  3. " + (f"git merge --ff-only {commit} (origin/main, fetched and checked just now)" if self.args.update else
                        "keep the current checkout (--update brings it to origin/main)"))
-        say("  4. work out the restart plan again")
+        say("  4. work out and check the restart plan again")
         say("  5. reload the stack with the parent's profile, overlay and target")
         say("  6. reconcile the old run's submission")
         say(f"  7. + scripts/review-start.sh {launch} --dry-run")
@@ -594,17 +853,19 @@ class Restart:
         parent = {**parent, **ops.get_run(args.url, parent["runId"])}
         say(f"parent Dagster run: {ops.describe(parent)}")
         say("plan" + (" (as of now; a job that finishes before the stop is kept too):" if active else ":"))
-        plan = self.plan(parent, dispatches)
+        with self.version_to_run() as (commit, tree):
+            graph = self.read_graph(tree, options, code)
+        plan = self.plan(parent, dispatches, graph)
         if not plan.rerun:
             say("every job of this run has finished; nothing to restart (use --rerun-job <job> to repeat one)")
             return ops.OK
-        self.require_clean_checkout()
+        self.check_fit(parent, plan, graph)
         if args.dry_run:
-            self.print_steps(active, options, parent, plan)
+            self.print_steps(active, options, parent, plan, commit)
             return ops.OK
-        return self.execute(parent, active, options)
+        return self.execute(parent, active, options, commit, code)
 
-    def execute(self, parent: dict, active: list[dict], options: list[str]) -> int:
+    def execute(self, parent: dict, active: list[dict], options: list[str], commit: str, code) -> int:
         import review_run
 
         ops, args, say = self.ops, self.args, self.ops.say
@@ -617,14 +878,18 @@ class Restart:
             if args.update:
                 ops.guard_active_runs(args.url, ops.stack_containers(ops.deployment_project()), False,
                                       "update the checkout")
-                moved = self.update()
+                moved = self.update(commit)
             else:
                 say("  not requested (--update)")
         if moved:
             return self.rerun_updated(parent)
+        self.untouched = "Nothing was reloaded or launched"
         with self.step(4, "work out the restart plan"):
             parent = {**parent, **ops.get_run(args.url, parent["runId"])}
-            plan = self.plan(parent, dispatches)
+            graph = self.read_graph(ops.ROOT, options, code)
+            plan = self.plan(parent, dispatches, graph)
+            if plan.rerun:
+                self.check_fit(parent, plan, graph)
         if not plan.rerun:
             say("every job finished before the stop; nothing to restart")
             return ops.OK
@@ -645,7 +910,8 @@ class Restart:
             receipt = {"schema": RECEIPT_SCHEMA, "application_run_id": self.run_id,
                        "parent_dagster_run_id": parent["runId"], "parent_status": parent["status"],
                        "dagster_run_id": new_id, "checkout_commit": self.head(), "roots": list(plan.roots),
-                       "kept": list(plan.kept), "rerun": plan.rerun, "created_at": now.isoformat(timespec="seconds")}
+                       "kept": list(plan.kept), "rerun": plan.rerun, "new": list(plan.new),
+                       "left_out": list(plan.left_out), "created_at": now.isoformat(timespec="seconds")}
             self.save_receipt(path, receipt, "LAUNCHING")
             self.review_start([*command, "--id-wait", "60"], dry_run=False, dagster_run_id=new_id)
             self.save_receipt(path, receipt, "SUBMITTED")
@@ -687,13 +953,15 @@ def register(commands, add, root: Path) -> None:
     sub.add_argument("--run-id", required=True, help="application run id (YYYY-MM-DD-NNNN); never guessed")
     sub.add_argument("--parent-run-id", help="Dagster run to restart from (default: this run's latest dispatch)")
     sub.add_argument("--rerun-job", action="append", metavar="JOB",
-                     help="run this finished job again, with every job that depends on it; repeatable")
+                     help="run this finished job again, with every job that depends on it, or run a job this version "
+                          "added; repeatable")
     sub.add_argument("--keep-degraded", action="store_true",
                      help="keep finished jobs that hold only placeholder output (default: run them again)")
     sub.add_argument("--allow-rebuild", action="store_true",
                      help=f"allow a finished build job to run again ({', '.join(EXPENSIVE_BUILDS)})")
     sub.add_argument("--update", action="store_true",
-                     help="after the stop, fast-forward this checkout to origin/main (default: use it as it is)")
+                     help="after the stop, fast-forward this checkout to origin/main, checked before the stop "
+                          "(default: use the checkout as it is)")
     sub.add_argument("--profile", choices=ops.PROFILES, help="only needed when the parent run records none")
     sub.add_argument("--overlay",
                      help="only needed when the parent run records none: a file under test/acceptance, or 'none'")

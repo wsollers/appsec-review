@@ -122,7 +122,7 @@ def _callers(context: Mapping[str, Any], records: Mapping[str, Mapping[str, Any]
     for link in context.get("links", ()):
         if link["relation"] == "caller" and link["primary_evidence_id"] in primaries and (
                 record := records.get(link["evidence_id"])):
-            by_name = link["evidence_id"] in bound and not {"call", "toward"} & link.keys()
+            by_name = link["evidence_id"] in bound and not calls.is_indirect(link)
             locator = record["reference"]["locator"]
             yield Caller((record["source_subject"]["name"],), locator["path"], tuple(locator["lines"]),
                          link["match"] == "exact" or by_name)

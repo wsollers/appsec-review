@@ -15,13 +15,13 @@ from typing import Any, Mapping
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from urllib.parse import unquote, urlparse
 
-from .accepted_empty_tables import accepted_empty_tables
+from .accepted_empty_tables import ABOUT_DATABASES
 from .binary_decompilation import BinaryDecompilationSettings, parse_binary_decompilation
 from .target_acquisition import TargetAcquisitionSettings, parse_target_acquisition
 from .banned_functions import BannedFunctions, parse_banned_functions
 from .efficacy_report import EfficacyReportSettings, parse_efficacy_report
 from .telemetry_report import TelemetryReportSettings, parse_telemetry_report
-from .inference_settings import InferenceSettings, parse_inference_settings
+from .inference_settings import INFERENCE_KEYS, InferenceSettings, parse_inference_settings
 from .timeouts import TimeoutSettings, apply_shared_timeouts, names_timeout_class, parse_timeouts
 from .vetting import VettingSettings, parse_vetting
 from .turn_limits import TurnLimitSettings, parse_turn_limits
@@ -1065,9 +1065,9 @@ def profile_override_keys(document: object) -> tuple[str, ...]:
         parse_vetting(root["vetting"])
         keys += [f"vetting.{key}" for key in root["vetting"]]
     if "inference" in root:
-        table(root["inference"], "inference", {"refusal_fallback_models"})
+        table(root["inference"], "inference", set(INFERENCE_KEYS))
         parse_inference_settings(root["inference"])
-        keys.append("inference.refusal_fallback_models")
+        keys += [f"inference.{key}" for key in root["inference"]]
     jobs = (
         table(root["jobs"], "jobs", {
             "job_source_only_judgment",
@@ -2029,10 +2029,11 @@ def local_exclusions_keys(document: object) -> tuple[str, ...]:
                             raise ValueError(f"jobs.{job_id}.settings.{lk} must be a positive integer")
                         keys.add(f"jobs.{job_id}.settings.{lk}")
                 elif job_id == "job_program_reachability":
-                    if not isinstance(jset, Mapping) or set(jset) != {"accepted_empty_tables"}:
-                        raise ValueError(f"local exclusions [jobs.{job_id}.settings] may set only accepted_empty_tables")
-                    accepted_empty_tables(jset["accepted_empty_tables"])
-                    keys.add(f"jobs.{job_id}.settings.accepted_empty_tables")
+                    if not isinstance(jset, Mapping) or not jset or set(jset) - set(ABOUT_DATABASES):
+                        raise ValueError(f"local exclusions [jobs.{job_id}.settings] may set only {' and '.join(ABOUT_DATABASES)}")
+                    for lk, lv in jset.items():
+                        ABOUT_DATABASES[lk](lv)
+                        keys.add(f"jobs.{job_id}.settings.{lk}")
                 elif job_id == "job_project_build":
                     if (
                         not isinstance(jset, Mapping)
@@ -2186,7 +2187,7 @@ def _apply_local_exclusions(document: dict[str, Any], exclusions_doc: Mapping[st
                         late["control_groups"] = {**jsettings.get("control_groups", {}), **late["control_groups"]}
                     jsettings.update(late)
                 elif job_id == "job_program_reachability":
-                    jsettings["accepted_empty_tables"] = list(job_in["settings"]["accepted_empty_tables"])
+                    jsettings.update({name: list(value) for name, value in job_in["settings"].items()})
                 elif job_id == "job_project_build":
                     if "windows_build_script" in job_in["settings"]:
                         wbs_in = copy.deepcopy(dict(job_in["settings"]["windows_build_script"]))
