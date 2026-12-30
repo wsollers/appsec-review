@@ -441,6 +441,34 @@ def test_a_lead_goes_on_when_the_look_at_all_of_its_code_has_no_answer(answer, r
     assert row["score"]["severity_floor"] == rating
 
 
+def test_a_lead_goes_on_when_one_of_its_entries_was_left_out_for_the_limit() -> None:
+    class Sources(_Sources):
+        def first_look(self, lead: Lead) -> Look:
+            return Look(tuple(SourceBlock("manifest_entry", str(lead.path), first, tuple(
+                f"{number}| name = {number}" for number in range(first, first + count)), whole=True) for first, count in ((1, 3), (10, 1_000))))
+
+    model = _Model(lambda *_args: "does_not_look_real", lambda *_args: "low")
+    row = _run([_lead("lead-0")], model, sources=Sources(no_more=("lead-0",)), profile=replace(PROFILE, max_input_tokens=2_500),
+               vetting=VETTED, admit_undecided=False).document["leads"][0]
+
+    assert all(len(finding["sources"]) == 1 for request in model.requests for finding in request.task_input["findings"]) and _goes_on(row)
+
+
+def test_the_second_look_is_asked_when_only_it_is_known_to_show_everything() -> None:
+    class Sources(_Sources):
+        def first_look(self, lead: Lead) -> Look:
+            block, = super().first_look(lead).blocks
+            return Look((replace(block, whole=False),))
+
+        def second_look(self, lead: Lead) -> Look:
+            return super().first_look(lead)
+
+    model = _Model(lambda *_args: "does_not_look_real", lambda *_args: "low")
+    row = _run([_lead("lead-0")], model, sources=Sources(), vetting=VETTED, admit_undecided=False).document["leads"][0]
+
+    assert [stage for stage, _ids in model.asked] == ["first_look", "second_look"] and not _goes_on(row)
+
+
 def test_looks_at_all_of_the_code_that_a_lost_model_leaves_open_stop_the_check() -> None:
     files, symbols = {}, []
     for number in range(60):
