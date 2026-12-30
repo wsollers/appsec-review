@@ -10,13 +10,15 @@ When in doubt a function counts as named: that leaves a question undecided, the 
 """
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 import re
 from typing import Any, NamedTuple
 
 from . import call_context as calls, side_context
+from .known_callers import place_of
 
 _MAX_NAMED = 3
+NO_CODE = "whose code was not in the request"  # and nothing else is against the answer
 _CALLED = re.compile(r"(?P<path>[^\n]+?):(?P<line>\d+)(?: (?P<name>[^\n:]+))?:(?: |$)")
 _UNPLACED = re.compile(r"(?P<name>[^\n]+?): (?:calls the next one|hands the input back)")
 _LINES = r"\d+(?:\s*(?:-|\u2013|to)\s*\d+)?"
@@ -26,8 +28,13 @@ _PLACE = re.compile(r"(?P<path>[\w./\\+-]+\.(?:c\+\+|h\+\+|c|cc|cpp|cxx|h|hh|hpp
 _OF_CALLERS = re.compile(r"(?<!\w)(?<!::)(?:callers?|call(?:ing)?[\s_-]*(?:sites?|paths?|chains?)|upstream|dispatchers?|"
                          r"input[\s_-]*routes?|(?:called|invoked)\s+(?:by|from)|calling\s+(?:code|functions?|methods?))"
                          r"(?!\w|::)", re.IGNORECASE)
+# These speak of what the asked function gives back or gets, not of what a caller does.
+_HANDED = re.compile(r"\bto\s+(?:(?:the|its|their|any|every|each|all)\s+)?callers?\b|\bcallers?(?:['\u2019]s?\b|-\w)", re.IGNORECASE)
 _CALLER_NAMED = re.compile(r"\b(?:[Cc]allers?|(?:called|invoked)\s+(?:by|from))[\s`'\"]+(?:(?:the|an?)[\s`'\"]+)?"
                            r"(~?\w+)(?!\w|::)")
+
+
+Place = tuple[str, tuple[int, int] | None]  # a path and lines in it
 
 
 class Caller(NamedTuple):
@@ -43,24 +50,27 @@ class Callers(NamedTuple):
     possible: list[Caller]  # without those that an established call also has
     called: list[Caller]  # what the asked function calls: its name can be the same as that of a caller
     maybe_called: list[Caller]  # called functions that no established call leads to
+    known: Sequence[Mapping[str, Any]] = ()  # what the run knows about all callers, see ``known_callers``
 
 
 def callers(context: Mapping[str, Any], records: Mapping[str, Mapping[str, Any]], primaries: Iterable[str],
-            *, bound: Iterable[str] = (), reached: Iterable[Mapping[str, Any]] = ()) -> Callers:
+            *, bound: Iterable[str] = (), reached: Iterable[Mapping[str, Any]] = (),
+            known: Sequence[Mapping[str, Any]] = ()) -> Callers:
     """The known callers of these questions.
 
     ``bound`` holds the cited records in whose source a plain call of the asked function by its name was found, ``reached``
-    what established calls lead to from the asked function.
+    what established calls lead to from the asked function, ``known`` all callers that the run knows.
     """
     primaries = set(primaries)
-    found = list(_callers(context, records, primaries, set(bound)))
+    found = [*_callers(context, records, primaries, set(bound)), *(
+        _known(caller) for item in known for caller in item["callers"])]
     called = list(_called(context, records, primaries, reached))
     sure = [caller for caller in found if caller.established]
     asked = [Caller((record["source_subject"]["name"],), locator["path"], tuple(locator["lines"]), True)
              for identity in sorted(primaries) if (record := records.get(identity)) and "source_subject" in record
              and "lines" in (locator := record["reference"]["locator"])]
     return Callers(asked, sure, _not_among(sure, found), called,
-                   _not_among([item for item in called if item.established], called))
+                   _not_among([item for item in called if item.established], called), known)
 
 
 def only_possible(known: Callers, rationale: str) -> list[str]:
@@ -73,10 +83,121 @@ def only_possible(known: Callers, rationale: str) -> list[str]:
         _short(name) for caller in known.established for name in caller.names}
     said: dict[str, None] = {}
     for caller in known.possible:
-        if any(_says(rationale, name, others) or _short(name) in as_callers for name in caller.names) \
-                or _points_at(places, caller, others):
+        if any(_says_caller(known, rationale, name, others) or _short(name) in as_callers for name in caller.names) \
+                or _points_at(_places_for(known, caller, places), caller, others):
             said[_placed(caller)] = None
     return list(said)
+
+
+def all_callers(callers: Callers, rationale: str, cited: Iterable[tuple[str, Sequence[int]]] = (),
+                given: Iterable[str] = ()) -> tuple[list[str], list[str]]:
+    """The gap and the limitations of an answer without a fault whose rationale rests on callers.
+
+    What some callers check says nothing about the others, so the rationale has to name every one, and they have to be all
+    that there are. If it names a caller of a caller, that holds on both levels. A rationale that speaks of callers also
+    names those that it cites: ``cited`` holds their paths and lines. The code of every one has to be in the request that
+    the answer is for: ``given`` holds the calls for which it is, see ``known_callers.given_callers``.
+    """
+    if not callers.asked:
+        return [], []
+    word = _OF_CALLERS.search(_HANDED.sub(" ", _without_files(rationale)))
+    cited = [(calls._spelling(path), (lines[0], lines[1])) for path, lines in cited] if word else []
+    places = _places(rationale, callers.asked[0].path, {item.path for item in (
+        *callers.asked, *callers.established, *callers.called) if item.path})
+    levels = []
+    for known in callers.known:
+        direct = [caller for caller in dict.fromkeys(_known(caller) for caller in known["callers"] if "toward" not in caller)
+                  if not any(_is(caller, asked) for asked in callers.asked)]  # It can call itself.
+        seen = {caller: any(caller.lines and calls._spelling(caller.path) == path and _overlap(caller.lines, lines)
+                            for path, lines in cited) for caller in direct}
+        said = [caller for caller in direct if seen[caller] or _named(callers, caller, rationale, places)]
+        if len(direct) > 1 and said:  # Then a caller called "check" isn't named by the word alone.
+            seen.update((caller, seen[caller] or _surely_named(caller, rationale, places)) for caller in said)
+        else:
+            seen = dict.fromkeys(said, True)
+        if known.get("above"):
+            said = [caller for caller in said if not any(_is(caller, near) for near in levels[0][1])]
+        levels.append((known, direct, said, [caller for caller in direct if not seen.get(caller)]))
+    given = frozenset(given)
+    if not any(said for _, _, said, _ in levels):
+        for known, direct, _, _ in levels[:1] if word else ():
+            if known["because"] or len(direct) > 1:
+                return [f"the rationale speaks of callers (\"{' '.join(word[0].split())}\") without saying which, and "
+                        f"{known['name']} has {len(direct)} known: " + ("; ".join(known["because"]) or _some(
+                            [_placed(caller) for caller in direct]))], []
+            return _without_code(known, direct, given), _limits(known)
+        return [], []
+    gaps, limits = [], []
+    for known, direct, said, unsaid in levels:
+        if not said and known.get("above"):
+            continue
+        if unsaid:
+            gaps.append(f"the rationale rests on {len(direct) - len(unsaid)} of {len(direct)} known callers of "
+                        f"{known['name']}; it does not name {_some([_placed(caller) for caller in unsaid])}")
+        elif unsure := [caller for caller in direct if not caller.established
+                        and not any(_same(caller, other, direct) for other in callers.established)]:
+            gaps.append(f"the rationale rests on callers of {known['name']} that are only possible: "
+                        + _some([_placed(caller) for caller in unsure]))
+        elif known["because"]:
+            gaps.append(f"the rationale rests on callers of {known['name']}, and there can be others: "
+                        + "; ".join(known["because"]))
+        elif without := _without_code(known, direct, given):
+            gaps += without
+        else:
+            limits += _limits(known)
+    return gaps, list(dict.fromkeys(limits))
+
+
+def _without_code(known: Mapping[str, Any], direct: Sequence[Caller], given: frozenset[str]) -> list[str]:
+    """The gap that names the callers whose code the answer didn't have. Of one that calls twice it needs both calls."""
+    unread = {_known(caller) for caller in known["callers"] if "toward" not in caller and place_of(caller) not in given}
+    unread = [_placed(caller) for caller in direct if caller in unread]
+    return [f"the rationale rests on callers of {known['name']} {NO_CODE}: {_some(unread)}"] if unread else []
+
+
+def _limits(known: Mapping[str, Any]) -> list[str]:
+    return [f"callers of {known['name']}: {limit}" for limit in known["limits"]]
+
+
+def _named(callers: Callers, caller: Caller, rationale: str, places: Iterable[Place]) -> bool:
+    others = [other for other in (*callers.asked, *callers.established, *callers.called)
+              if calls._spelling(other.path) != calls._spelling(caller.path) or other.lines != caller.lines]
+    return any(_says_caller(callers, rationale, name, others) for name in caller.names) \
+        or _points_at(_places_for(callers, caller, places), caller, others)
+
+
+def _surely_named(caller: Caller, rationale: str, places: Iterable[Place]) -> bool:
+    """If a caller whose name is a plain word is written as code: with its class, quoted or with a bracket."""
+    text = _without_files(rationale)
+    return _points_at(places, caller, []) or any(
+        _constructs(name) or not re.fullmatch(r"[A-Za-z][a-z]*", short := _short(name))
+        or re.search(rf"(?:::|[`'\"]){short}(?!\w|::)|(?<!\w){short}[`'\"]?\(", text) for name in caller.names)
+
+
+def _is(one: Caller, other: Caller) -> bool:
+    return one.lines == other.lines and calls._spelling(one.path) == calls._spelling(other.path)
+
+
+def _says_caller(known: Callers, rationale: str, name: str, others: Iterable[Caller]) -> bool:
+    return _says_constructor(rationale, name) if _is_constructor(known, name) else _says(rationale, name, others)
+
+
+def _is_constructor(known: Callers, name: str) -> bool:
+    """A caller that has the name of its class, or of that of the asked function, is a constructor."""
+    return _constructs(name) or _short(name) in {_short(_owner(asked)) for item in known.asked for asked in item.names}
+
+
+def _places_for(known: Callers, caller: Caller, places: Iterable[Place]) -> Iterable[Place]:
+    """A constructor is often in the file that declares the class: there a line given for a member doesn't mean it."""
+    if not all(_is_constructor(known, name) for name in caller.names):
+        return places
+    exact = {path for path, lines in places if lines}
+    return [(path, lines) for path, lines in places if lines or path not in exact]
+
+
+def _known(caller: Mapping[str, Any]) -> Caller:
+    lines = caller.get("lines") or (caller["line"], caller["line"])
+    return Caller((caller["name"],), caller["path"] or "", tuple(lines) if caller["path"] else None, caller["match"] == "exact")
 
 
 def only_possibly_called(known: Callers, rationale: str) -> list[str]:
@@ -91,7 +212,7 @@ def only_possibly_called(known: Callers, rationale: str) -> list[str]:
 
 
 def _constructs(name: str) -> bool:
-    return _short(_owner(name)) == _short(name)
+    return bool(_short(name)) and _short(_owner(name)) == _short(name)
 
 
 def _says_constructor(text: str, name: str) -> bool:
@@ -259,11 +380,11 @@ def _owner(name: str) -> str:
     return name.partition("(")[0].rpartition("::")[0]
 
 
-def _places(text: str, own: str, known: Iterable[str]) -> set[tuple[str, tuple[int, int] | None]]:
+def _places(text: str, own: str, known: Iterable[str]) -> set[Place]:
     """The files and lines that a text names. Lines belong to the file named before them and to the one named directly
     after them; without either, to that of the asked function."""
     known = [f"/{calls._spelling(path)}" for path in known]
-    found: set[tuple[str, tuple[int, int] | None]] = set()
+    found: set[Place] = set()
     path, waiting = calls._spelling(own), []
     for token in _PLACE.finditer(text):
         if token["path"]:
@@ -281,7 +402,7 @@ def _places(text: str, own: str, known: Iterable[str]) -> set[tuple[str, tuple[i
     return found
 
 
-def _points_at(places: Iterable[tuple[str, tuple[int, int] | None]], caller: Caller, others: Iterable[Caller]) -> bool:
+def _points_at(places: Iterable[Place], caller: Caller, others: Iterable[Caller]) -> bool:
     if not caller.path:
         return False
     beside = [other.lines for other in others if other.lines and calls._spelling(other.path) == calls._spelling(caller.path)]

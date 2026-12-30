@@ -96,7 +96,7 @@ from appsec_review.jobs.artifacts import (
     TREE_SITTER_AST,
     TREE_SITTER_COVERAGE,
 )
-from appsec_review.jobs.job_owasp_control_assessment.build_files import accepted_build_files
+from appsec_review.jobs.job_owasp_control_assessment.build_files import BuildTexts, accepted_build_files
 from appsec_review.jobs.job_owasp_control_assessment.sharing import (
     ACTIVE_LEADERS_LOCK, Team, atomic_spool_json, batch_claimed, cells_working, claim_batch, leader_alive,
     release_leader, try_acquire_leader,
@@ -693,7 +693,7 @@ def _program_callers(unit: UnitContext, evidence: Iterable[Mapping[str, Any]]) -
     if not any(PurePosixPath(path).suffix.casefold() in C_FAMILY for path in paths):
         return ProgramCallers(())
     stores = stores_of_target(published_stores(unit.job.run_root, unit.job.metadata_root), paths)
-    return ProgramCallers(stores.paths, stores.gaps)
+    return ProgramCallers(stores.paths, stores.gaps, BuildTexts(unit.job))
 
 
 def _characterization_gaps(unit: UnitContext) -> list[str]:

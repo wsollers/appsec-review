@@ -18,6 +18,7 @@ _HEAD, _BEFORE, _AFTER = 6, 24, 10
 _CUT = "[lines {first}-{last} not shown]"
 
 NO_ROOM = "[not shown: no room in this request]"
+CUT_ENDS = " not shown]"  # as every note about left out lines does
 _OF_DEFINITIONS = frozenset({"definitions", "further_definitions"})
 
 _QUESTIONS = "the questions of its `primary_evidence_ids`"

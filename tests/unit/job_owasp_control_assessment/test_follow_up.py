@@ -7,8 +7,11 @@ import json
 import pytest
 
 from appsec_review.config.owasp import ReviewFlow
-from appsec_review.inference import ModelResult
-from appsec_review.owasp_workbench import assessment, follow_up
+from appsec_review.inference import ModelOutputError, ModelResult
+from appsec_review.owasp_workbench import assessment, batching, follow_up, relied_on
+from appsec_review.owasp_workbench.batching import Part
+from appsec_review.owasp_workbench.known_callers import KNOWN_CALLERS, of_calls
+from appsec_review.owasp_workbench.missing_source import C_CPP
 from appsec_review.owasp_workbench.stages import STAGE_SCHEMA
 from tests.unit.job_owasp_control_assessment.test_audit_assessment import unknown_turn
 from tests.unit.job_owasp_control_assessment.test_missing_source import LISTED
@@ -272,3 +275,147 @@ def test_the_staged_flow_merges_its_two_assessments_alike(case, tmp_path, role, 
     said = [text for text in item["limitations"] if text.startswith(follow_up.SAID)]
     assert said == ([f"The same model said {noted[0]} {noted[1]} it had read more source: "
                                     f"basis {2 if noted[1] == 'after' else 1}"] if noted else [])
+
+
+BY_CALLER = "Its caller show_name limits the name first."
+
+
+@pytest.fixture
+def called(accepted, settings):
+    """The same case where a program store knows one caller of the first function."""
+    text = LISTED + "\n\ndef show_name(cursor, name):\n    return lookup_0(cursor, name[:8])\n"
+    given = accepted({"app.py": SOURCE, "names.py": text})
+    first, other = given.files
+    boundary, package, settings = four_questions(given, [first], settings)
+    package["expansion_identities"] = [other.identity]
+    identity = next(item for item in package["proof_obligations"] if item["supported"])["evidence_ids"][0]
+    record = next(item for item in package["evidence_references"] if item["evidence_id"] == identity)
+    record["source_subject"] = {**record["source_subject"], "language": C_CPP}
+    record_of = next(row for row in given.rows if row["identity"] == other.identity)
+    line = text.splitlines().index("def show_name(cursor, name):") + 1
+    package[KNOWN_CALLERS] = {identity: [of_calls("lookup_0", [{
+        "name": "show_name", "identity": other.identity, "path": "names.py", "line": line + 1, "lines": [line, line + 1],
+        "match": "exact", "file_sha256": record_of["location"]["file_sha256"]}], because=(), limits=(), builds=())]}
+    return boundary, package, replace(settings, cannot_verify_review_share=0.0, max_turns=4, max_assessor_rounds=3)
+
+
+def on_caller(case, plan, calls=None, *, rationale=BY_CALLER):
+    """Answers to the first question only, all with the caller as the reason; the other questions stay open."""
+    inner = says(case, plan, calls)
+
+    def infer(request, **options):
+        found = inner(request, **options)
+        for row in found.proposal["results"]:
+            for item in row["obligations"]:
+                item["rationale"] = rationale if item["obligation_id"] == questions(case)[0] else "Unknown"
+        return found
+    return infer
+
+
+def given_to(case, role_result):
+    (answers,) = role_result["answered_by"].values()
+    return answers[questions(case)[0]].get("callers_given")
+
+
+def test_a_pass_on_a_caller_gets_its_code_before_it_counts(called, tmp_path):
+    calls = []
+    infer = on_caller(called, {ASSESSOR: [PASSES], CHECKER: [PASSES]}, calls)
+    result = run(called, tmp_path, infer)
+    assert [call.role for call in calls if questions(called)[0] in scope(call)] == [ASSESSOR, ASSESSOR, CHECKER]
+    assert "def show_name" not in json.dumps(calls[0].transcript) and "def show_name" in json.dumps(calls[1].transcript)
+    assert final(called, result)["final_outcome"] == PASSES
+    line = called[1][KNOWN_CALLERS].popitem()[1][0]["callers"][0]["line"]
+    assert [given_to(called, result[name]) for name in ("worker", "independent_review")] == [[f"names.py:{line}"]] * 2
+
+
+def test_a_pass_whose_callers_stay_unread_is_open_and_names_them(called, tmp_path):
+    answers = on_caller(called, {ASSESSOR: [PASSES], CHECKER: [PASSES]})
+
+    def infer(request, **options):
+        if request.transcript:
+            raise ModelOutputError("no usable answer")
+        return answers(request, **options)
+
+    result = run(called, tmp_path, infer)
+    assert first_answer(called, result["worker"])["outcome"] == PASSES and given_to(called, result["worker"]) == []
+    item = final(called, result)
+    assert item["final_outcome"] == OPEN and any(relied_on.NO_CODE in gap and "show_name" in gap for gap in item["gaps"])
+
+
+@pytest.mark.parametrize("outcome, rationale", [(FAILS, BY_CALLER), (PASSES, "It limits the name itself.")])
+def test_no_turn_is_spent_when_no_pass_rests_on_the_caller(called, tmp_path, outcome, rationale):
+    calls = []
+    infer = on_caller(called, {ASSESSOR: [outcome], CHECKER: [outcome]}, calls, rationale=rationale)
+    result = run(called, tmp_path, infer)
+    assert [call.role for call in calls if questions(called)[0] in scope(call)] == [ASSESSOR, CHECKER]
+    assert first_answer(called, result["worker"])["outcome"] == outcome
+
+
+def test_a_kept_answer_counts_with_what_it_had(called, tmp_path):
+    result = run(called, tmp_path, on_caller(called, {ASSESSOR: [OTHER, PASSES], CHECKER: [OPEN]}))
+    assert first_answer(called, result["worker"])["outcome"] == OTHER and given_to(called, result["worker"]) == []
+
+
+def test_a_saved_answer_keeps_what_it_had_and_an_older_one_gets_it_from_its_lookups(called, tmp_path):
+    result = run(called, tmp_path, on_caller(called, {ASSESSOR: [PASSES], CHECKER: [PASSES]}))
+    calls = []
+    again = run(called, tmp_path, on_caller(called, {}, calls))
+    assert calls == [] and final(called, again)["final_outcome"] == PASSES
+    receipt = tmp_path / result["worker"]["receipt"]
+    receipt.chmod(0o600)
+    receipt.write_text(json.dumps({key: value for key, value in json.loads(receipt.read_bytes()).items() if key != "callers_given"}))
+    older = run(called, tmp_path, on_caller(called, {}, calls))
+    assert calls == [] and final(called, older)["final_outcome"] == PASSES
+    boundary, package, settings = called
+    worker, first = result["worker"], questions(called)[0]
+    part = Part((package,), batching.assemble([package]), 0, True)
+
+    def before(**changes):
+        cached = {"review_flow": "direct", "looked_up": worker["looked_up"], **changes}
+        return assessment._callers_given_before(cached, part, boundary.resolver, settings)[package["row_id"]][first]
+
+    assert before() == given_to(called, worker) != []
+    assert before(looked_up=[]) == before(answered_in_turn={package["row_id"]: {first: 1}}) == before(review_flow="staged") == []
+    own = next(row for row in boundary.rows if row["identity"] == boundary.files[1].identity)["location"]
+    locator = {"kind": "source", "path": own["path"], "file_sha256": own["file_sha256"], "lines": [1, own["end_line"]],
+               "source_custody": own.get("producer_location")}
+    assert before(looked_up=[{"component_id": "api", "source_identity": boundary.files[1].identity, "obligation_ids": [first],
+                              "locator": locator}]) == before()
+
+
+@pytest.mark.parametrize("second", [PASSES, OTHER])
+def test_the_staged_flow_reads_the_callers_too(called, tmp_path, second):
+    boundary, package, settings = called
+    first, stages = questions(called)[0], []
+
+    def infer(request, **_):
+        stage, rows = request.task_input.get("review_stage"), {package["row_id"]: "Named source."}
+        shape = {"schema": STAGE_SCHEMA, "action": stage}
+        stages.append((request.role, stage))
+        if stage == "consider":
+            return ModelResult({**shape, "questions": rows})
+        if stage == "elaborate":
+            return ModelResult({**shape, "criteria": rows, "requests": [
+                {"source_identity": item["reference"]["source_identity"], "locator": item["reference"]["locator"]}
+                for item in package["evidence_references"]]})
+        own = {item["obligation_id"]: item["evidence_ids"][0] for item in package["proof_obligations"]
+               if item["supported"] and item["obligation_id"] in scope(request)}
+        outcome = PASSES if request.role == ASSESSOR and stages.count((ASSESSOR, "assess")) == 1 else second
+        if stage == "assess":
+            return ModelResult({**shape, "assessments": {package["row_id"]: {identity: {
+                "outcome": outcome if identity == first else OPEN, "basis": BY_CALLER if identity == first else "Unknown",
+                "evidence_ids": [evidence]} for identity, evidence in own.items()}}})
+        proposal = answer(request).proposal
+        for item in proposal["results"][0]["obligations"]:
+            cited, item["contradictory"] = item["contradictory"], []
+            item["rationale"] = BY_CALLER
+            item["outcome"] = outcome if item["obligation_id"] == first else OPEN
+            item["supporting"] = cited if item["obligation_id"] == first else []
+        return ModelResult(proposal)
+
+    staged = boundary, package, replace(settings, review_flow=ReviewFlow.STAGED, max_turns=8)
+    result = run(staged, tmp_path, infer)
+    assert stages.count((ASSESSOR, "assess")) == 2 and given_to(called, result["worker"])
+    assert final(called, result)["final_outcome"] == second
+    asked = len(stages)
+    assert final(called, run(staged, tmp_path, infer))["final_outcome"] == second and len(stages) == asked
