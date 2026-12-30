@@ -270,7 +270,7 @@ def answer_rejected(reason: str = "invalid") -> None:
                 scope.fault("not_marked", error)
 
 
-_MISTAKES = (TypeError, ValueError, LookupError, AttributeError, ArithmeticError, RecursionError, AssertionError)
+_MISTAKES = (TypeError, ValueError, LookupError, AttributeError, ArithmeticError, RuntimeError, AssertionError)
 
 
 @contextmanager
@@ -291,10 +291,14 @@ def answers_handled() -> Iterator[None]:
 
 
 def _is_mistake(error: Exception) -> bool:
-    from appsec_review.review.models import IntegrityError
+    from appsec_review.review.lead_first_check import VettingStoppedError
+    from appsec_review.review.provider_outage import ProviderOutageError
+    from appsec_review.runtime.oom_guard import JobStoppedByFaultError
 
-    return (isinstance(error, _MISTAKES + (IntegrityError,)) and is_system_fault(error)
-            and not shows_machine_fault(error))
+    # These stop a whole step, often in every thread at once, and none of them is about the last answer of a thread.
+    if isinstance(error, (JobStoppedByFaultError, ProviderOutageError, VettingStoppedError)):
+        return False
+    return isinstance(error, _MISTAKES) and is_system_fault(error) and not shows_machine_fault(error)
 
 
 def conversation_started() -> None:
