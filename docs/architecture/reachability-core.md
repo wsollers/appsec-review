@@ -296,10 +296,10 @@ there. The other queries may be missing or partial, and `warnings` in the manife
 `shapes` the export isn't `complete`: nobody knows then which functions a library calls, so nothing is `not_reachable`.
 The same holds if `functions` has no function with a body, or `calls` or the files of `gaps` have no row: every program has some, so
 the query lost its results. In a program with 1000 or more functions of its own with a body, `pointer_calls`, `input_parameters` and
-`input_returned` must have rows too, unless `inputs` found only kinds that the last two don't follow, or the operator accepted the
-empty table for this database ([how](../operations/job_program_reachability.md#empty-tables-in-a-large-program)). `rows` in the
-manifest has the size of every table, also 0. `load` also refuses to call a store `complete` if no function is known where the
-program starts or gets input.
+`input_returned` must have rows too. There are two exceptions: `inputs` found only kinds that the last two are known not to follow (a
+warning then names the tables and the kinds), or the operator accepted the empty table for this database
+([how](../operations/job_program_reachability.md#empty-tables-in-a-large-program)). `rows` in the manifest has the size of every table,
+also 0. `load` also refuses to call a store `complete` if no function is known where the program starts or gets input.
 A store with one of these faults, or without any other query or part of one, can still show that code is reachable. A run never uses
 it to hold a finding back: `published_stores` returns a gap that names the queries.
 
@@ -600,6 +600,7 @@ and becomes a gap. A row is an object with the names below, or a list in this or
 | `input_returned.jsonl` | `function`, `output`, `source`, `path`, `line` | outputs. `output` is `return`, a parameter index or a member name |
 | `input_parameters.jsonl` | `function`, `parameter`, `source` | `untrusted_input` with `data_flow` |
 | `gaps.jsonl` | `kind`, `path`, `reason`; optional `name`, `function`, `line` | gaps; an unknown kind becomes `producer_gap` |
+| `build_files.jsonl` (optional) | `path` | every file of the build, also one without a function |
 
 A row for a member gives the gap `input_facts_missing`, because the format doesn't say who reads the member. Any
 other missing file is an error.
@@ -883,13 +884,19 @@ per item, in the order of the input. No item is ever left out.
   to the function.
 - **Several builds**: `reachable` in one build is `reachable`, and `reachable_in` names the builds. Otherwise one `unknown`
   makes the answer `unknown`. A build that doesn't have the code (`source_file_not_compiled`, `function_without_body`,
-  `file_not_in_program`), or has no function at that line (`line_not_in_a_function`), doesn't count if another build has it.
+  `file_not_in_program`), or has no function at that line (`line_not_in_a_function`, `compiled_file_without_function`), doesn't
+  count if another build has it.
 - **Code that no build has**: the answer is `unknown` with `in_no_build: true`, and `meaning` says that nothing was checked
   and that this doesn't make the place safe. The metrics count these items as `in_no_build`. A header that was compiled but has
-  no function gets the same answer, because the store has no row for it. The review holds an item only if every build
+  no function gets the same answer from a store without the list of its build's files. The review holds an item only if every build
   says `source_file_not_compiled` for its C or C++ file (`file_not_built`, below).
 - **A line outside every function**, such as a macro or a table: the file is in the build, so `in_no_build` isn't set. The
   answer is `unknown` with `line_not_in_a_function`, and `meaning` says that this doesn't make the place safe either.
+- **A file without any function**, such as a header with only macros: if the store has the list of all files of its build
+  (`build_files`), the reason is `compiled_file_without_function`, and the place is treated like a line outside every function.
+  If no build has the path in its list, the reason is `path_unknown_to_every_build`: the file isn't compiled, or the builds
+  write its path differently. A store without the list, made by an older version or from an unfinished query `gaps`, can't tell
+  these apart and says `file_not_in_program`, as before.
 - **The line of a type**: the compiler writes constructors, destructors and assignments that carry the line of their class.
   An unused copy constructor says nothing about a finding on the class. So a line that holds nothing but one-line members of
   this kind also gets `line_not_in_a_function`, unless the store says that one of them was written by hand (`generated`). An
@@ -1052,7 +1059,8 @@ never confirmed.
 A workflow, a Dockerfile, a lock file, a script or a declaration has no function in the program, so `judge_reachability`
 leaves an issue there `unknown`. `appsec_review.review.reach_outside_code.judge_outside_code` takes its rows with the same
 items and decides these. "Reachable" means here that somebody outside the project can influence it. A row is taken if it is
-`unknown`, no build found a function for it, and its only reasons are `file_not_in_program`, `source_file_not_compiled`,
+`unknown`, no build found a function for it, and its only reasons are `file_not_in_program`, `path_unknown_to_every_build`,
+`compiled_file_without_function`, `source_file_not_compiled`,
 `function_without_body`, `line_not_in_a_function` and `item_has_no_location`. In a file that isn't C or C++,
 `callers_not_recorded` is accepted too, because its calls are never recorded. All other rows are copied as they are. So C and
 C++ files that every build records as not compiled only get a question with `[vetting] allow_files_not_built = true`;
@@ -1151,6 +1159,8 @@ This list is closed and stable. A name keeps its meaning; a new cause gets a new
 | `function_without_body` | only the declaration is in the program |
 | `function_not_in_program` | the key isn't in the store |
 | `file_not_in_program` | no function of that file is in the store, and no gap says why. This doesn't show that the file isn't compiled |
+| `path_unknown_to_every_build` | no build has a file with this path: it isn't compiled, or the path is written differently there |
+| `compiled_file_without_function` | the build has this file, such as a header with only macros, but no function of it |
 | `line_not_in_a_function` | the file is known, but the line is outside every function |
 | `path_ambiguous` | several files differ only in case |
 | `several_functions_match` | different functions hold this line, and their answers differ |

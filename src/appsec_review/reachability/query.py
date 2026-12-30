@@ -33,8 +33,10 @@ MEANING = {
         "not_reachable": "No call path leads from the first function to the second.",
     },
 }
-NOT_HERE = frozenset(("source_file_not_compiled", "function_without_body", "file_not_in_program"))
-OUTSIDE_FUNCTIONS = "line_not_in_a_function"
+NO_FILE, PATH_UNKNOWN = "file_not_in_program", "path_unknown_to_every_build"
+NOT_HERE = frozenset(("source_file_not_compiled", "function_without_body", NO_FILE, PATH_UNKNOWN))
+# The build has the file, but no function at this place.
+OUTSIDE_FUNCTIONS = frozenset(("line_not_in_a_function", "compiled_file_without_function"))
 NOT_IN_ANY_BUILD = "No analysed build has the code of this place, so nothing was checked. This doesn't say that it is safe."
 NOT_IN_A_FUNCTION = ("The file is in an analysed build, but the line isn't in a function there, so nothing was checked. "
                      "This doesn't say that it is safe.")
@@ -225,14 +227,18 @@ def locate(program: Program, place: Item) -> Located:
         return [], ["path_ambiguous"]
     incomplete = [] if program.meta["complete"] else ["calls_incomplete"]
     if not files:
-        return [], [*incomplete, "file_not_in_program"]
+        return [], [*incomplete, _no_function(program, path)]
     found = program.at_line(files[0], line)
     if not all(_of_a_type(program, number) for number, _ in found):
         return found, []
     reasons = list(program.file_gaps.get(files[0], ()))
     if program.store.execute("SELECT 1 FROM functions WHERE file=? AND start_line>0", files).fetchone():
-        reasons.append(OUTSIDE_FUNCTIONS)
-    return [], sorted({*incomplete, *(reasons or ["file_not_in_program"])})
+        reasons.append("line_not_in_a_function")
+    return [], sorted({*incomplete, *(reasons or [_no_function(program, path)])})
+
+
+def _no_function(program: Program, path: str) -> str:
+    return "compiled_file_without_function" if program.in_build(path) else NO_FILE
 
 
 def _nothing(reasons: list[str]) -> Answer:
@@ -252,7 +258,8 @@ def _judge_all(judge: Callable[[int], Answer], found: list[tuple[int, str]]) -> 
     return {**best, "matched": {result: matched[result] for result in RESULTS}}
 
 
-def _combine(schema: str, item: Item, builds: list[Answer]) -> Answer:
+def _combine(schema: str, item: Item, builds: list[Answer], listed: bool) -> Answer:
+    """``listed``: every build knows all its files."""
     reachable = [build for build in builds if build["result"] == "reachable"]
     here = [build for build in builds if not not_here(build["reasons"])]
     counted = here or builds
@@ -261,7 +268,9 @@ def _combine(schema: str, item: Item, builds: list[Answer]) -> Answer:
     if reachable:
         basis = min((build["basis"] for build in reachable), key=_RANK)
     reasons = sorted({reason for build in counted for reason in build["reasons"]}) if result == "unknown" else []
-    in_no_build = not here and not any(OUTSIDE_FUNCTIONS in build["reasons"] for build in builds)
+    in_no_build = not here and not any(OUTSIDE_FUNCTIONS & set(build["reasons"]) for build in builds)
+    if listed and in_no_build and reasons == [NO_FILE]:
+        reasons = [PATH_UNKNOWN]
     meaning = MEANING[schema][basis or result] if here else NOT_IN_ANY_BUILD if in_no_build else NOT_IN_A_FUNCTION
     return {"schema": schema, "core_version": CORE_VERSION, "item": item.get("item"), "result": result, "basis": basis,
             "reasons": reasons, "reachable_in": [build["build"] for build in reachable],
@@ -271,7 +280,7 @@ def _combine(schema: str, item: Item, builds: list[Answer]) -> Answer:
 def not_here(reasons: Iterable[str]) -> bool:
     """Whether a build has no function with this code, so that it says nothing against what other builds say."""
     reasons = set(reasons)
-    return bool(reasons) and reasons <= NOT_HERE | {OUTSIDE_FUNCTIONS}
+    return bool(reasons) and reasons <= NOT_HERE | OUTSIDE_FUNCTIONS
 
 
 def open_programs(stores: Sequence[Path | str], stack: ExitStack) -> list[Program]:
@@ -316,13 +325,14 @@ def view_of(program: Program, found: Sweep, judgments: Judgments | None = None) 
 
 
 def answer_items(views: Sequence[View], items: Iterable[Item]) -> Iterator[Answer]:
+    listed = all(view.program.has_build_files for view in views)
     for item in items:
         builds = []
         for view in views:
             functions, reasons = locate(view.program, item)
             builds.append({"build": view.program.build, "program_sha256": view.program.sha256,
                            **(_judge_all(view.judge, functions) if functions else _nothing(reasons))})
-        yield _combine(ANSWER, item, builds)
+        yield _combine(ANSWER, item, builds, listed)
 
 
 def query(stores: Sequence[Path | str], items: Iterable[Item], output: Path | str, *, cache: Path | str | None = None,
@@ -353,7 +363,9 @@ def query_pairs(stores: Sequence[Path | str], pairs: Iterable[Item], output: Pat
     builds: list[list[Answer]] = [[] for _ in pairs]
     sweeps = {}
     with ExitStack() as stack:
-        for program in open_programs(stores, stack):
+        programs = open_programs(stores, stack)
+        listed = all(program.has_build_files for program in programs)
+        for program in programs:
             with meter.phase(f"load {program.build}"):
                 program.verify()
                 places = [(locate(program, pair.get("from") or {}), locate(program, pair.get("to") or {})) for pair in pairs]
@@ -362,7 +374,7 @@ def query_pairs(stores: Sequence[Path | str], pairs: Iterable[Item], output: Pat
                 sweeps[program.build] = _sweep_pairs(graph, places, builds, meter)
             del graph
         with meter.phase("answer"):
-            counts = _write((_combine(PAIR, pair, found) for pair, found in zip(pairs, builds, strict=True)), output, meter)
+            counts = _write((_combine(PAIR, pair, found, listed) for pair, found in zip(pairs, builds, strict=True)), output, meter)
     return {"core_version": CORE_VERSION, **counts, "sweeps": sweeps, "phases": meter.phases}
 
 
