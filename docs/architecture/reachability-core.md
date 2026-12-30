@@ -1218,6 +1218,10 @@ A process reads a published store once to check it. The review finds a store by 
 and publishing records it only for a file whose content it has verified. If the file has this hash, its content isn't verified
 again. If the file changes (another inode, size or time), the next use reads it all again.
 
+A file system dates a write only to its last clock tick, so another write of the same size right after the first one can leave
+size and time as they were. Nothing is therefore kept about a file that was written to in the last three seconds, neither here nor
+in `VerifiedGraphs`: it is read each time until it is older.
+
 ## Cost
 
 There is no limit on functions, edges, depth or items. Measured once on a made-up program with 1 million functions and

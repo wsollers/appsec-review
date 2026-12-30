@@ -12,7 +12,7 @@ import pytest
 
 from appsec_review.config.vetting import VettingSettings, parse_vetting
 from appsec_review.jobs.artifacts import CODEQL_PLAN_AND_SUMMARY, TREE_SITTER_AST
-from appsec_review.reachability import Builder, Function, Root, StoreError, published, query, store as core
+from appsec_review.reachability import Builder, Function, Program, Root, StoreError, published, query, store as core
 from appsec_review.reachability.published import (
     FOLDER, MANIFEST, NO_CODEQL_RESULT, NO_CPP_DATABASE, PublishedStores, publish_stores, published_stores,
 )
@@ -108,6 +108,13 @@ def test_a_store_with_the_same_content_doesnt_replace_the_file_that_a_run_names(
     assert file_sha256(stored) == again["stores"][0]["sha256"] == file_sha256(same)
 
 
+@pytest.fixture
+def later(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The files of the test aren't new any more: what is known about a new one is never kept."""
+    now = core.time.time_ns
+    monkeypatch.setattr(core.time, "time_ns", lambda: now() + 60_000_000_000)
+
+
 def _change(path: Path) -> None:
     """Another content of the same size, at another time."""
     before = path.stat()
@@ -118,7 +125,7 @@ def _change(path: Path) -> None:
     assert path.stat().st_size == before.st_size
 
 
-def test_a_process_reads_a_store_once_to_check_it_and_again_after_a_change(tmp_path: Path, monkeypatch) -> None:
+def test_a_process_reads_a_store_once_to_check_it_and_again_after_a_change(tmp_path: Path, monkeypatch, later) -> None:
     metadata, run, read = tmp_path / "metadata", _run(tmp_path / "run", _cpp("unit-1", SERVER)), []
     # Another process publishes: this one knows nothing about the file.
     subprocess.run([sys.executable, "-m", "appsec_review.reachability", "publish", "--database-identity", SERVER,
@@ -140,7 +147,7 @@ def test_a_process_reads_a_store_once_to_check_it_and_again_after_a_change(tmp_p
         query(paths, [{"item": 1, "function": "main"}], tmp_path / "answers")
 
 
-def test_a_verified_store_that_changes_is_refused(tmp_path: Path) -> None:
+def test_a_verified_store_that_changes_is_refused(tmp_path: Path, later) -> None:
     store = _store(tmp_path / "s")
     for _ in range(2):
         query([store], [{"item": 1, "function": "main"}], tmp_path / "answers")
@@ -148,6 +155,34 @@ def test_a_verified_store_that_changes_is_refused(tmp_path: Path) -> None:
     for _ in range(2):
         with pytest.raises(StoreError, match="doesn't match its hash"):
             query([store], [{"item": 1, "function": "main"}], tmp_path / "answers")
+
+
+def test_a_change_right_after_a_check_is_noticed(tmp_path: Path) -> None:
+    """The file system often gives both writes the same time, and the size is the same too."""
+    metadata, run = tmp_path / "metadata", _run(tmp_path / "run", _cpp("unit-1", SERVER))
+    publish_stores([_store(tmp_path / "s")], database_identity=SERVER, metadata_root=metadata)
+    (store,) = published_stores(run, metadata).paths
+    good = store.read_bytes()
+    _change(store)
+    changed = store.read_bytes()
+
+    def verified() -> bool:
+        with Program(store) as program:
+            try:
+                program.verify()
+            except StoreError:
+                return False
+        return True
+
+    def accepted() -> bool:
+        return not published_stores(run, metadata).gaps
+
+    for check in (verified, accepted):
+        for _ in range(50):
+            store.write_bytes(good)
+            assert check()
+            store.write_bytes(changed)
+            assert not check()
 
 
 def test_a_copy_that_differs_from_the_verified_store_is_not_published(tmp_path: Path, monkeypatch) -> None:

@@ -25,7 +25,7 @@ from typing import Any
 
 from appsec_review.reachability.export import OPTIONAL
 from appsec_review.reachability.identity import difference, manifest_name
-from appsec_review.reachability.store import Program, StoreError, file_state, publish
+from appsec_review.reachability.store import Program, StoreError, publish, settled_state
 from appsec_review.storage import atomic_json, file_sha256
 from appsec_review.storage.lock import FileLock, LockUnavailable
 
@@ -272,7 +272,7 @@ def _files(folder: Path, identity: str, rows: Iterable[Mapping[str, Any]]) -> li
     found = []
     for row in rows:
         path = folder / Path(row["file"]).name
-        state = file_state(path)
+        state = settled_state(path)
         if state is None or _HASHED.get(path) != (state, row["sha256"]):
             if file_sha256(path) != row["sha256"]:
                 raise ValueError(f"{path.name} was changed")
@@ -281,7 +281,7 @@ def _files(folder: Path, identity: str, rows: Iterable[Mapping[str, Any]]) -> li
         with Program(path) as program:
             if program.sha256 != row["program_sha256"] or program.meta["origin"] != identity:
                 raise ValueError(f"{path.name} belongs to another database")
-            if program.file == state:
+            if state is not None and program.file == state:
                 program.verified()      # ``publish_stores`` had verified it before it recorded the hash.
         found.append((path, {key: str(row[key]) for key in ("build", "sha256", "program_sha256")}))
     if not found:
