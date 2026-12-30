@@ -4,8 +4,9 @@ from __future__ import annotations
 import random
 
 from appsec_review.config.declared_entry_points import parse_declared_entry_points
-from appsec_review.reachability import Function, Gap, Judgments, Program, Root, sweep
+from appsec_review.reachability import Function, Gap, Judgments, Program, Root, Unresolved, sweep
 from appsec_review.reachability.declared import declared_roots
+from appsec_review.reachability.sweep import OPEN_CALLS
 
 from .test_reachability_core import MAIN, READER, ask, build, result, steps
 
@@ -44,6 +45,31 @@ def test_a_no_closes_a_step_but_the_program_still_runs_the_code(tmp_path):
     loop, inner = judged(store, "loop", "inner", returns={"reader": False}, calls={("reader", "hook"): False})
     assert result(loop) == ("unknown", None, ["input_path_not_shown"])
     assert result(inner) == ("unknown", None, ["ruled_out_by_model"])
+
+
+def test_an_open_call_keeps_what_nothing_leads_to_open_but_not_a_function_that_was_ruled_out(tmp_path):
+    """For a function that was found, the marks say whether such a call can lead there: ``taken`` has its address taken."""
+    store = build(tmp_path / "s", [("reader", "a", "virtual_call"), ("reader", "taken", "virtual_call"), ("main", "taken", "address_taken")],
+                  functions=[Function("apart", "apart", "apart.cpp", 1, 9, True, False)], unresolved=[Unresolved("reader", "(*p)")])
+    a, taken, apart = judged(store, "a", "taken", "apart", calls={("reader", "a"): False, ("reader", "taken"): False})
+    assert result(a) == ("unknown", None, ["ruled_out_by_model"])
+    assert taken["result"] == "unknown" and taken["reasons"] != ["ruled_out_by_model"]
+    assert result(apart) == ("unknown", None, [OPEN_CALLS])
+
+
+def test_an_open_call_outside_the_store_counts_like_one_of_a_function_that_runs(tmp_path):
+    """It keeps what nothing leads to open. A function that was found can still be ruled out, as with an open call of the store."""
+    edges = [("reader", "a", "virtual_call"), ("reader", "taken", "virtual_call"), ("main", "taken", "address_taken")]
+    apart = [Function("apart", "apart", "apart.cpp", 1, 9, True, False), Function("declared", "declared", "apart.cpp", 10, 10, False, False)]
+    found = []
+    for name, more in (("opened", {"unresolved": [Unresolved("reader", "(*p)")]}), ("hidden", {"gaps": [Gap("open_calls_without_caller", detail="app")]})):
+        store = build(tmp_path / name, edges, functions=apart, **more)
+        found.append(judged(store, "a", "taken", "apart", "declared", calls={("reader", "a"): False, ("reader", "taken"): False}))
+    opened, hidden = [[result(answer) for answer in answers] for answers in found]
+    assert hidden[0] == opened[0] == ("unknown", None, ["ruled_out_by_model"])
+    assert opened[1][0] == hidden[1][0] == "unknown"
+    assert opened[2] == ("unknown", None, [OPEN_CALLS]) and hidden[2] == ("unknown", None, ["open_calls_without_caller"])
+    assert opened[3] == hidden[3]
 
 
 def test_a_no_never_closes_a_certain_step_and_never_hides_a_gap(tmp_path):

@@ -38,8 +38,9 @@ def test_a_path_is_complete_if_every_uncertain_call_has_a_list_of_targets(tmp_pa
         "main": ("possible", "start:certain_calls"), "startup": ("possible", "start:certain_calls"),
         "drawn": ("possible", "start:virtual_calls"), "circle": ("possible", "input:virtual_calls"), "area": ("possible", "input:virtual_calls"),
         "one": ("possible", "start:taken_addresses"), "behind": ("possible", "start:taken_addresses"),
-        "table": ("possible", "start:taken_addresses"), "two": ("missing_fact", "call_that_uses_the_address")}
-    assert (summary["possible"], summary["missing_fact"]) == (8, 1)
+        "table": ("possible", "start:taken_addresses"), "two": ("missing_fact", "call_that_uses_the_address"),
+        "dead": ("missing_fact", "target_of_an_open_call"), "three": ("missing_fact", "target_of_an_open_call")}
+    assert (summary["possible"], summary["missing_fact"]) == (8, 3)
     assert summary["possible_from_input"] == {"virtual_calls": 2}
     assert facts(summary)["call_that_uses_the_address"] == (1, 1, 1)
 

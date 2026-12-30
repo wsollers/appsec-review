@@ -322,6 +322,7 @@ def test_an_answer_whose_citation_does_not_resolve_has_no_effect(tmp_path, line)
 
 @pytest.mark.parametrize("gaps, complete, item", [
     ([Gap("caller_files_missing")], True, "parse0"),
+    ([Gap("open_calls_not_listed", detail="bin/app")], True, "parse0"),
     ([Gap("caller_files_missing", function="serve")], True, "parse0"),
     ([], False, "parse0"),
     ([], True, "not_there"),
@@ -333,6 +334,14 @@ def test_nothing_is_asked_about_an_item_that_a_gap_keeps_in(tmp_path, gaps, comp
     assert states(decisions) == {item: KEPT} and model.asked == []
     assert summary["steps_only_for_items_with_gaps"] == (item == "parse0") == summary["estimate"]["steps_only_for_items_with_gaps"]
     assert summary["estimate"]["items_kept_in_by_gaps"] == 1 and summary["estimate"]["level_1_calls"] == 0
+
+
+def test_an_open_call_outside_the_store_does_not_keep_an_item_in(tmp_path):
+    """It's like an open call of a function that runs: it only counts for what nothing leads to."""
+    store = build(tmp_path / "a.sqlite", gaps=[Gap("open_calls_without_caller", detail="bin/app: 3 calls")])
+    model = Model(lambda *_: "no")
+    decisions, summary = judge(store, model, "parse0")
+    assert states(decisions) == {"parse0": ASIDE} and model.asked and summary["estimate"]["items_kept_in_by_gaps"] == 0
 
 
 def test_a_step_is_asked_about_for_the_items_that_an_answer_can_settle(tmp_path):
