@@ -65,7 +65,7 @@ class ProviderOutageError(RuntimeError):
 class Reply(Enum):
     ANSWERED = "answered"       # whatever the answer was, also a refusal or an unusable one
     MISSING = "missing"
-    STORED = "stored"           # an earlier answer
+    STORED = "stored"           # an earlier answer, which doesn't show that the provider works
     NO_CALL = "no_call"         # an end that the provider had no part in
     SPENT = "spent"             # a budget ended before an answer
     NOT_ASKED = "not_asked"
@@ -160,7 +160,8 @@ class HealthCheck:
 class _Service:
     """What this process knows about the models that can answer a question: one health check at a time for all its steps."""
 
-    def __init__(self) -> None:
+    def __init__(self, models: tuple[Model, ...]) -> None:
+        self._names = ", ".join(dict.fromkeys(f"{name} of {provider}" for provider, name, _reasoning in models))
         self._state = threading.Condition()
         self._answered_at = self._failed_at = self._gave_up_at = -math.inf
         self._row = 0
@@ -203,8 +204,9 @@ class _Service:
     def _known(self, since: float) -> bool:
         with self._state:
             if self._answered_at <= since < self._gave_up_at:
-                raise _outage("The model provider is down: it didn't answer a tiny question either, however often it was "
-                              "asked within inference.provider_wait_seconds.")
+                raise _outage(f"The model provider is down: {self._names} didn't answer a tiny question either, however "
+                              "often it was asked within inference.provider_wait_seconds. If other models of the "
+                              "provider answer, it may no longer offer this one.")
             return self._answered_at > since
 
     def _check(self, check: Callable[[], bool], wait: float, stopped: Callable[[], bool]) -> None:
@@ -248,7 +250,7 @@ if hasattr(os, "register_at_fork"):
 
 def _service(models: tuple[Model, ...]) -> _Service:
     with _services_lock:
-        return _services.setdefault(models, _Service())
+        return _services.setdefault(models, _Service(models))
 
 
 @dataclass(frozen=True)
@@ -280,32 +282,45 @@ class OutageGate:
         self._failure: ProviderOutageError | None = None
 
     def ask(self, key: str, run: Callable[[], T], reply: Callable[[T], Reply], *, models: tuple[Model, ...],
-            group: str | None = None, fallback_follows: bool = False) -> T:
+            group: str | None = None, fallback_follows: bool = False, fallback_for: str | None = None) -> T:
         """The result of ``run``, or of a second ``run`` later on if the provider did not answer the first.
 
         ``models``: the ones that ``run`` asks until one of them answers.
-        ``fallback_follows``: without an answer the caller asks another model next, under a key of its own. That one counts.
+        ``fallback_follows``: without an answer the caller asks another model next, under a key of its own and with this
+        one as ``fallback_for``. Then only that one counts; if it is never asked, this one stays without an answer.
         """
-        sent = self.send(key, run, reply, models=models, group=group, fallback_follows=fallback_follows)
+        sent = self.send(key, run, reply, models=models, group=group, fallback_follows=fallback_follows,
+                         fallback_for=fallback_for)
         return self.ask_again(key, run, reply, sent, models=models, group=group)
 
     def send(self, key: str, run: Callable[[], T], reply: Callable[[T], Reply], *, models: tuple[Model, ...],
-             group: str | None = None, fallback_follows: bool = False, again: bool = False) -> Sent[T]:
+             group: str | None = None, fallback_follows: bool = False, fallback_for: str | None = None,
+             again: bool = False) -> Sent[T]:
         """Ask once. A caller that may not wait at this point hands the result to ``ask_again`` later."""
         area, service = key if group is None else group, _service(models)
         while (since := service.silent_since()) is not None and not self._stopping():
             self._until_up(service, models, max(since, self._begun))
-        with self._sending(area), answers_to_reuse() as reuse:
+        with self._sending(area), answers_to_reuse() as noted:
             result = run()
         got = reply(result)
+        if got is Reply.ANSWERED and noted.only_reused:
+            got = Reply.STORED
         if got is Reply.ANSWERED:
             service.answered()
-        if got is Reply.MISSING and fallback_follows:
-            return Sent(result, None, reuse)
-        if got is not Reply.NOT_ASKED and not (again and got in _NOT_TRIED):
+        if got is not Reply.NOT_ASKED and not ((again or fallback_for) and got in _NOT_TRIED):
             with self._state:
-                self._missing.setdefault(area, {})[key] = got is Reply.MISSING
-        return Sent(result, service.missed() if got is Reply.MISSING else None, reuse)
+                cells = self._missing.setdefault(area, {})
+                cells[key] = got is Reply.MISSING
+                if fallback_for:
+                    cells.pop(fallback_for, None)
+        if got is Reply.MISSING and fallback_follows:
+            return Sent(result, None, noted)
+        return Sent(result, service.missed() if got is Reply.MISSING else None, noted)
+
+    def settle(self, key: str, *, group: str | None = None) -> None:
+        """A fallback of ``key`` need not be asked, because an earlier answer serves the question as well."""
+        with self._state:
+            self._missing.setdefault(key if group is None else group, {})[key] = False
 
     def ask_again(self, key: str, run: Callable[[], T], reply: Callable[[T], Reply], sent: Sent[T], *,
                   models: tuple[Model, ...], group: str | None = None) -> T:
