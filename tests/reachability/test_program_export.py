@@ -1,16 +1,18 @@
 """From the result tables of the CodeQL pack to a store, on small programs that are written out in each test."""
 from __future__ import annotations
 
+from contextlib import closing
 import csv
 import json
 from pathlib import Path
 import re
+import sqlite3
 import zipfile
 
 import pytest
 
 from appsec_review.config.declared_entry_points import parse_declared_entry_points
-from appsec_review.reachability import Program
+from appsec_review.reachability import Program, StoreError
 from appsec_review.reachability.__main__ import main
 from appsec_review.reachability.evidence import SCHEMA
 from appsec_review.reachability.export import COLUMNS, load_export
@@ -1138,3 +1140,40 @@ def test_reading_lists(tmp_path):
     commands = tmp_path / "c.json"
     commands.write_text(json.dumps([{"directory": "C:/b", "file": "x.cpp"}, {"directory": "C:/b", "file": "D:\\s\\y.cpp"}]))
     assert read_compile_list(commands) == ["C:/b/x.cpp", "D:\\s\\y.cpp"]
+
+
+BUILD_FILES = [*([path, "true", "true"] for path in SOURCE), ["src/macros.h", "false", "true"], ["C:\\sdk\\limits.h", "false", "false"]]
+
+
+@pytest.mark.parametrize(("windows", "spelled"), [(False, "path_unknown_to_every_build"), (True, "compiled_file_without_function")])
+def test_a_file_without_a_function_is_told_apart_from_an_unknown_path(tmp_path, windows, spelled):
+    case = Case(tmp_path, {"src/macros.h": "#define A 1\n"}, gaps__files=BUILD_FILES)
+    states = case.states("src/macros.h:1", "src/Macros.h:1", "src/gone.cpp:1", "src/main.cpp:90", windows_paths=windows,
+                         evidence=lambda: {"windows_paths": windows})
+    assert states == {"src/macros.h:1": ("unknown", "compiled_file_without_function"), "src/Macros.h:1": ("unknown", spelled),
+                      "src/gone.cpp:1": ("unknown", "path_unknown_to_every_build"),
+                      "src/main.cpp:90": ("unknown", "line_not_in_a_function")}
+    with Program(tmp_path / "store") as program:
+        program.verify()
+    with closing(sqlite3.connect(tmp_path / "store")) as store, store:
+        store.execute("DELETE FROM build_files WHERE path='src/macros.h'")
+    with Program(tmp_path / "store") as program, pytest.raises(StoreError):
+        program.verify()
+
+
+@pytest.mark.parametrize("older", [False, True])
+def test_without_a_whole_list_of_files_the_answers_stay_as_they_were(tmp_path, older):
+    case = Case(tmp_path, {"src/macros.h": "#define A 1\n"}, gaps__files=BUILD_FILES, unfinished=() if older else ("gaps",))
+    case.export()
+    if older:
+        (case.output / "build_files.jsonl").unlink()
+    assert not (case.output / "build_files.jsonl").exists()
+    case.load()
+    query([tmp_path / "store"], [{"path": "src/macros.h", "line": 1}, {"path": "src/gone.cpp", "line": 1}], tmp_path / "answers")
+    answers = [json.loads(line) for line in (tmp_path / "answers").read_text().splitlines()]
+    reasons = ["file_not_in_program"] if older else ["calls_incomplete", "file_not_in_program"]
+    assert [answer["reasons"] for answer in answers] == [reasons, reasons]
+    assert {answer["in_no_build"] for answer in answers} == {older}
+    with Program(tmp_path / "store") as program:
+        program.verify()
+        assert "build_files" not in program.meta

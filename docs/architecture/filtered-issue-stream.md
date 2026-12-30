@@ -180,9 +180,10 @@ that one question. `steps.reachability.without_a_function` in the summary counts
 
 - `no_function_at_the_place`: a build has the file, but no function at the issue's line. Often the line is in code that this
   build switches off with a condition.
-- `path_without_function_or_gap`: no build has a function in this file, and none says why. A store has no row for a compiled
-  file that nothing mentions, such as a header that only has types or macros. It answers the same for that file as for a path
-  it has never seen, so this number mixes the two. It doesn't prove that the paths of the issues and of the stores are spelled
+- `path_without_function_or_gap`: no build has a function in this file, and none says why. A store without the list of its
+  build's files has no row for a compiled file that nothing mentions, such as a header that only has types or macros. It
+  answers the same for that file as for a path it has never seen, so this number mixes the two. With the list, such a header
+  counts as `no_function_at_the_place`. It doesn't prove that the paths of the issues and of the stores are spelled
   differently. `reachability_limits` names it.
 
 Two more things to know:
