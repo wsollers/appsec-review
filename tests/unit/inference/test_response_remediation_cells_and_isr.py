@@ -788,7 +788,7 @@ def test_bounded_comparison_three_attempt_remediation_recovery_and_exhaustion(tm
         [REMEDIATION_STARTED_EVENT] * 3 + [REMEDIATION_SUCCEEDED_EVENT]
     )
 
-    # 2. Exhaustion after 3 remediation attempts (4 total calls) raises ModelOutputError and settles budget
+    # 2. Exhaustion after 3 remediation attempts (4 total calls) ends the question as a named gap and settles budget
     ex_run = tmp_path / "comp-exhaust"
     ex_calls: list[ReviewModelRequest] = []
     ex_budget = JobBudget(
@@ -811,8 +811,8 @@ def test_bounded_comparison_three_attempt_remediation_recovery_and_exhaustion(tm
         budget=ex_budget,
     )
     assert ex_ctx is replace_ns
-    with pytest.raises(ModelOutputError):
-        compare_question(ex_ctx, work, question, evidence, response_remediation_attempts=3)
+    out = compare_question(ex_ctx, work, question, evidence, response_remediation_attempts=3)
+    assert (out["execution"], out["reason"], out["answer"]) == ("exhausted", "invalid_answer", None)
     assert len(ex_calls) == 4
     assert ex_budget.snapshot().model_turns == 4
     assert ex_budget.snapshot().active_owners == ()
