@@ -13,15 +13,7 @@ import socket
 import sys
 
 from appsec_review.jobs.job_code_graph_index.cpg_spill import decode_record, read_value, write_values
-from appsec_review.retrieval.worker_process import packed_error
-
-
-def limit_memory(limit: int) -> None:
-    """From here on, more memory than this is a ``MemoryError``. Pages of mapped files do not count."""
-    import resource
-
-    hard = resource.getrlimit(resource.RLIMIT_DATA)[1]
-    resource.setrlimit(resource.RLIMIT_DATA, (limit if hard == resource.RLIM_INFINITY else min(limit, hard), hard))
+from appsec_review.retrieval.worker_process import limit_memory, packed_error
 
 
 def serve(socket_fd: int, task_fd: int, task: int, memory_bytes: int) -> None:

@@ -23,17 +23,20 @@ import pickle
 import re
 import sqlite3
 from tempfile import TemporaryDirectory
-from typing import Any, Iterable, Iterator, Mapping, Sequence
+from typing import TYPE_CHECKING, Any, Iterable, Iterator, Mapping, Sequence
 
 from appsec_review.retrieval import model as _model
 from appsec_review.retrieval.model import (
     EntityRecord, RelationRecord, SourceLocation, canonical_json, sanitize_producer_data,
 )
 from appsec_review.retrieval import dfd_controls
-from appsec_review.storage import atomic_json, file_sha256, platform_file_sha256
+from appsec_review.storage import atomic_json, file_sha256
 from appsec_review.swift_policy import (
     is_swift_path, reject_swift_derived, swift_coverage_cell_is_gap, swift_enabled_from_run,
 )
+
+if TYPE_CHECKING:
+    from appsec_review.retrieval.shard_checkers import ShardCheckers
 
 
 INDEX_SCHEMA = "appsec-review/retrieval-index/2"
@@ -1520,16 +1523,35 @@ _ShardPayload = tuple[tuple[str, str], Path, Any]
 _ShardVerification = tuple[_ShardPayload, "ValidationContext | None"]
 
 
-@lru_cache(maxsize=1)
-def _payload_validator() -> str | None:
-    """The version of the payload check: a change to the code that decides it asks for a new check."""
+# Raise it when the payload check accepts, refuses or returns anything else than before: every receipt of the
+# earlier version then asks for a new check. test_payload_check_version.py fails when the code of the check changed.
+PAYLOAD_CHECK_VERSION = 2
+# Receipts of the same check from before it had a version; they name its three files by their hashes. They
+# count for exactly this version and these policy values, so a new version or value drops them.
+_EARLIER_PAYLOAD_VALIDATORS = {
+    "payload/2/f5f9d60b689677a71e042fbd81690cf8cb22efcdcd6533a762f7e54c87cbc6c0": (
+        "payload/1/f81ac52c45cf3a0dda437aedbde03f73fa69f6abd8a914fd8356c835018c3f2a"
+        "/6ff2eea137b9b3491317ac3decac31a7d46123f657ff9c58264ccf6d678506b1"
+        "/7df1cdad6ea8d66d0ecd1dc7bac3d95dbafe9a37300ac4ef06f3dc57269439ab",),
+}
+
+
+def _payload_validator() -> str:
+    """What decides the payload check besides its parameters: its version and the policy values it uses."""
     from appsec_review import swift_policy
     from appsec_review.retrieval import source_resolution
-    try:
-        return "/".join(("payload", "1", *(platform_file_sha256(Path(str(source))) for source in (
-            __file__, swift_policy.__file__, source_resolution.__file__))))
-    except (OSError, ValueError):
-        return None
+    values = hashlib.sha256(canonical_json({
+        "index_schema": INDEX_SCHEMA,
+        "swift_language_keys": sorted(swift_policy._SWIFT_LANGUAGE_KEYS),
+        "swift_path_keys": sorted(swift_policy._SWIFT_PATH_KEYS),
+        "source_backing": [source_resolution.PREFIX, source_resolution.BINARY_PREFIX,
+                           source_resolution._HASH.pattern, source_resolution.MAX_MANIFEST_BYTES],
+    })).hexdigest()
+    return f"payload/{PAYLOAD_CHECK_VERSION}/{values}"
+
+
+def _described_custody(rows: _CustodyRows) -> list[tuple[str, str, str]]:
+    return [(path, sha256, native.decode("utf-8")) for path, sha256, native in rows]
 
 
 def _restored_relations(_sha256: str, result: Any) -> _ExternalRelations:
@@ -1547,9 +1569,25 @@ def _restored_custody(_sha256: str, result: Any) -> _CustodyRows:
     return tuple((path, sha256, native.encode("utf-8")) for path, sha256, native in rows)
 
 
+def _checked_payload(run_root: Path, path: Path, relative_path: str, sha256: str,
+                     question: Mapping[str, Any]) -> _ExternalRelations | _CustodyRows:
+    """Check one shard, knowing only what its receipt is filed under."""
+    identity = IndexIdentity(
+        question["name"], question["schema"], sha256, question["fingerprint"], relative_path,
+        {"job": question["producer_job"]}, shard_id=question["shard_id"])
+    selected = question.get("view") == "selected"
+    with closing(connect_shard(f"file:{path.as_posix()}?mode=ro&immutable=1")) as database:
+        found = _validate_payload_database(
+            run_root, database, identity, {"target_snapshot": question["target_snapshot"]},
+            swift_enabled=question["swift_enabled"], selected=selected)
+        return tuple(dict.fromkeys(_selected_custody_rows(database))) if selected else found
+
+
 def _verified_shard_payload(run_root: Path, raw: Mapping[str, Any], manifest: Mapping[str, Any], *,
-                            swift_enabled: bool, selected: bool = False) -> _ShardVerification:
+                            swift_enabled: bool, selected: bool = False,
+                            checkers: ShardCheckers | None = None) -> _ShardVerification:
     from appsec_review.observability.spans import count_work
+    from appsec_review.retrieval.shard_checkers import PROCESS_MIN_BYTES
     from appsec_review.storage.shard_receipts import PAYLOAD, ShardCheck, checked_once
     from appsec_review.storage.validation import current_validation
     identity = IndexIdentity(**{**raw, "gaps": tuple(raw.get("gaps", ()))})
@@ -1557,31 +1595,33 @@ def _verified_shard_payload(run_root: Path, raw: Mapping[str, Any], manifest: Ma
     path_key = (identity.relative_path, identity.sha256)
     # Keyed on what the check reads: merged manifests describe the same bytes with other producer
     # details and gaps, and that must not repeat a whole-shard check.
-    summary_key = ("shard", canonical_json({
+    question = {
         "schema": identity.schema, "name": identity.name, "fingerprint": identity.fingerprint,
         "shard_id": identity.shard_id, "producer_job": identity.producer.get("job"),
         "target_snapshot": manifest.get("target_snapshot"), "swift_enabled": swift_enabled,
         **({"view": "selected"} if selected else {}),
-    }).decode("utf-8"), identity.sha256)
+    }
+    summary_key = ("shard", canonical_json(question).decode("utf-8"), identity.sha256)
     validation = current_validation(run_root)
     if validation is not None and summary_key in validation.records:
         return (path_key, candidate, validation.records[summary_key]), validation
 
     def validate() -> Any:
         count_work("shard_validations")
-        with closing(connect_shard(f"file:{candidate.as_posix()}?mode=ro&immutable=1")) as database:
-            found = _validate_payload_database(run_root, database, identity, manifest, swift_enabled=swift_enabled,
-                                               selected=selected)
-            return tuple(dict.fromkeys(_selected_custody_rows(database))) if selected else found
+        request = run_root, candidate, identity.relative_path, identity.sha256, question
+        if checkers is not None and candidate.stat().st_size >= PROCESS_MIN_BYTES:
+            return checkers.check(request)
+        return _checked_payload(*request)
 
     def describe(found: Any) -> tuple[str, Any]:
-        return identity.sha256, ([(path, sha256, native.decode("utf-8")) for path, sha256, native in found]
-                                 if selected else found)
+        return identity.sha256, _described_custody(found) if selected else found
 
+    validator = _payload_validator()
     found = checked_once(
-        ShardCheck(run_root, candidate, PAYLOAD, _payload_validator(), identity.sha256, {
+        ShardCheck(run_root, candidate, PAYLOAD, validator, identity.sha256, {
             "sha256": identity.sha256, "check": summary_key[1]},
-            None if validation is None else validation.verified_stamp(candidate, identity.sha256)),
+            None if validation is None else validation.verified_stamp(candidate, identity.sha256),
+            _EARLIER_PAYLOAD_VALIDATORS.get(validator, ())),
         validate, describe=describe, restore=_restored_custody if selected else _restored_relations)
     if validation is not None:
         validation.records[summary_key] = found
@@ -1590,8 +1630,13 @@ def _verified_shard_payload(run_root: Path, raw: Mapping[str, Any], manifest: Ma
 
 def _verified_shard_payloads(run_root: Path, shards: Sequence[Mapping[str, Any]], manifest: Mapping[str, Any], *,
                              swift_enabled: bool, selected: bool = False) -> Iterable[_ShardPayload]:
-    """Verify whole shards, several at once, and yield the results in manifest order."""
+    """Verify whole shards, several at once, and yield the results in manifest order.
+
+    Threads hash the files and handle the receipts. Large shards without a receipt are checked in processes,
+    at most one per thread.
+    """
     from appsec_review.observability.inventory import inventory_active
+    from appsec_review.retrieval import shard_checkers
     from appsec_review.retrieval._query_work import query_active
     from appsec_review.runtime import host_sizing
     from appsec_review.runtime.capacity import CapacityExecutor
@@ -1602,10 +1647,12 @@ def _verified_shard_payloads(run_root: Path, shards: Sequence[Mapping[str, Any]]
             yield _verified_shard_payload(run_root, raw, manifest, swift_enabled=swift_enabled, selected=selected)[0]
         return
     validation = current_validation(run_root)
-    size = host_sizing.slots("shard-validation", host_sizing.SQLITE_THREADS, fixed=_SHARD_VALIDATION_WORKERS)
-    with CapacityExecutor(size, thread_name_prefix="shard-validation") as pool:
+    pool_name, kind = "shard-validation", host_sizing.SQLITE_THREADS
+    checkers = shard_checkers.ShardCheckers(pool_name, kind) if shard_checkers.supported() else None
+    size = host_sizing.slots(pool_name, kind, fixed=_SHARD_VALIDATION_WORKERS)
+    with CapacityExecutor(size, thread_name_prefix=pool_name) as pool:
         futures = [pool.submit(_verified_shard_payload, run_root, raw, manifest, swift_enabled=swift_enabled,
-                               selected=selected) for raw in shards]
+                               selected=selected, checkers=checkers) for raw in shards]
         try:
             for future in futures:
                 payload, worker_validation = future.result()
@@ -1615,6 +1662,8 @@ def _verified_shard_payloads(run_root: Path, shards: Sequence[Mapping[str, Any]]
         finally:
             for future in futures:
                 future.cancel()
+            if checkers is not None:
+                checkers.close()
 
 
 def _entity_lookup(database: sqlite3.Connection) -> str:
