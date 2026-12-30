@@ -10,7 +10,6 @@ the file can call the function.
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Sequence
-from functools import lru_cache
 import re
 from typing import NamedTuple
 
@@ -39,13 +38,12 @@ _NOT_WRITTEN = frozenset(("begin", "end", "get", "await_ready", "await_suspend",
                           "final_suspend", "get_return_object", "return_void", "return_value", "yield_value", "unhandled_exception"))
 
 
-class _Words(NamedTuple):
+class Words(NamedTuple):
     whole: frozenset[bytes]
     made: tuple[tuple[bytes, bytes], ...]  # how a name begins and ends that ``##`` can make; empty: in any way
 
 
-@lru_cache(maxsize=256)
-def _words(data: bytes) -> _Words | None:
+def words(data: bytes) -> Words | None:
     """The words of a file, in comments and literals too. None: they don't tell."""
     if (text := as_utf8(data)) is None:
         return None
@@ -63,15 +61,15 @@ def _words(data: bytes) -> _Words | None:
             first, *_, last = _WORD.findall(found[0])
             if first not in _LITERAL or last in fixed:
                 made.add((first if first in fixed else b"", last if last in fixed else b""))
-    return _Words(frozenset((*_WORD.findall(text), *_WORD.findall(joined))), tuple(sorted(made)))
+    return Words(frozenset((*_WORD.findall(text), *_WORD.findall(joined))), tuple(sorted(made)))
 
 
-def can_name(data: bytes, name: str) -> bool | None:
-    """If this text names a function, or can put its name together. None: nobody can tell."""
-    if (words := _words(data)) is None:
+def can_name(text: Words | None, name: str) -> bool | None:
+    """If a text with these words names a function, or can put its name together. None: nobody can tell."""
+    if text is None:
         return None
     wanted = name.encode()
-    return wanted in words.whole or any(wanted.startswith(first) and wanted.endswith(last) for first, last in words.made)
+    return wanted in text.whole or any(wanted.startswith(first) and wanted.endswith(last) for first, last in text.made)
 
 
 def written_name(scope: str, name: str) -> str | None:
@@ -93,4 +91,4 @@ def places(rows: Iterable[tuple[str, str]]) -> dict[str, tuple[str, bool]]:
     return found
 
 
-__all__ = ["Texts", "can_name", "places", "written_name"]
+__all__ = ["Texts", "Words", "can_name", "places", "words", "written_name"]

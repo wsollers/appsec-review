@@ -290,7 +290,7 @@ def with_not_found(proposal: Mapping[str, Any], packages: Sequence[Mapping[str, 
     def source_of(identity: str) -> SourceText | None:
         try:
             return open_source(identity)
-        except (ValueError, OSError, UnicodeError):
+        except ValueError:
             return None
 
     def found(name: str, package: Mapping[str, Any], item: Mapping[str, Any]) -> bool:
