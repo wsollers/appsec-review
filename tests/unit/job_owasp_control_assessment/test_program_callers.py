@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 
-from appsec_review.owasp_workbench import call_context, relied_on
+from appsec_review.owasp_workbench import call_context, relied_on, side_context
 from appsec_review.owasp_workbench.assessment import accept_obligations
 from appsec_review.owasp_workbench.call_context import exact_link
 from appsec_review.reachability import Edge, Function, Root
@@ -77,18 +77,22 @@ def test_an_established_way_stays_established_all_along(world, stores):  # noqa:
     assert "settles nothing: the asked function can" not in package["call_context"]["rule"]
 
 
-def _answer(world, stores, rationale, *edges, outcome="satisfied", sources=SOURCES, functions=FUNCTIONS):  # noqa: F811
-    """What is accepted of an answer that cites only the asked function."""
+def _answer(world, stores, rationale, *edges, outcome="satisfied", sources=SOURCES, functions=FUNCTIONS,  # noqa: F811
+            cite=None):
+    """What is accepted of an answer that cites only the asked function, or also the linked one called ``cite``."""
     item = world(sources)
     package, _ = item.package(stores=stores(*edges, functions=functions))
-    question = next(value for name, value in _questions(package).items() if name.endswith("Loader::parse"))
+    question = next(value for name, value in _questions(package).items() if name.endswith(functions[0].name.partition("(")[0]))
     own = next(record["reference"] for record in package["evidence_references"]
                if record["evidence_id"] == question["evidence_ids"][0])
+    own = [own, *(record["reference"] for record in package["evidence_references"]
+                  if cite and record.get("source_subject", {}).get("name") == cite)]
+    assert len(own) == 1 + bool(cite)
     adverse = outcome == "not_satisfied"
     proposals = [{"obligation_id": value["obligation_id"], "subject_id": value["subject_id"],
                   "outcome": outcome if value is question else "cannot_verify",
-                  "supporting": [own] if value is question and not adverse else [],
-                  "contradictory": [own] if value is question and adverse else [], "hypotheses": [], "assumptions": [],
+                  "supporting": own if value is question and not adverse else [],
+                  "contradictory": own if value is question and adverse else [], "hypotheses": [], "assumptions": [],
                   "evidence_requests": [], "limitations": [], "rationale": rationale if value is question else "r"}
                  for value in package["proof_obligations"] if value["supported"]]
     return next(result for result in accept_obligations(package, {"obligations": proposals}, item.resolver)
@@ -126,7 +130,94 @@ def test_the_class_of_the_asked_function_is_not_its_constructor(rationale, named
               "reference": {"locator": {"path": "src/Loader.cpp", "lines": [5, 9]}}}
     entry = {"kind": "call", "relation": "caller", "name": "Loader::Loader", "path": "src/Loader.cpp", "lines": [1, 3],
              "match": "possible", "primary_evidence_ids": ["e1"], "text": ""}
-    assert bool(relied_on.only_possible({"context": [entry]}, {"e1": record}, ["e1"], rationale)) is named
+    known = relied_on.callers({"context": [entry]}, {"e1": record}, ["e1"])
+    assert bool(relied_on.only_possible(known, rationale)) is named
+
+
+def _known(*entries, asked="Loader::parse"):
+    """The callers of the asked function in lines 40-60: name, lines and whether the call is established."""
+    record = {"evidence_id": "e1", "source_subject": {"name": asked},
+              "reference": {"locator": {"path": "src/box.cpp", "lines": [40, 60]}}}
+    return relied_on.callers({"context": [
+        {"kind": "call", "relation": "caller", "name": name, "path": "src/box.cpp", "lines": lines,
+         "match": "exact" if sure else "possible", "primary_evidence_ids": ["e1"], "text": ""}
+        for name, lines, sure in entries]}, {"e1": record}, ["e1"])
+
+
+@pytest.mark.parametrize(("other", "named"), [(("Loader::open", [10, 14], True), True),
+                                              (("open", [5, 5], True), False)], ids=["another-class", "same-lines"])
+def test_a_namesake_with_an_established_call_does_not_establish_another_caller(other, named):
+    known = _known(("Saver::open", [1, 8], False), other)
+    assert bool(relied_on.only_possible(known, "Saver::open checks may first.")) is named
+
+
+@pytest.mark.parametrize("rationale, named", [("The caller `parse` checks may first.", True),
+                                              ("It is only called by the parse of the saver.", True),
+                                              ("parse checks its own buffer.", False)])
+def test_a_caller_with_the_name_of_the_asked_function_counts_when_it_is_called_a_caller(rationale, named):
+    known = _known(("Saver::parse", [1, 8], False))
+    assert bool(relied_on.only_possible(known, rationale)) is named
+
+
+@pytest.mark.parametrize("ending", ["tpp", "txx", "c++", "h++"])
+def test_a_place_in_a_file_with_a_rare_ending_is_seen(ending):
+    record = {"evidence_id": "e1", "source_subject": {"name": "Loader::parse"},
+              "reference": {"locator": {"path": "src/loader.cpp", "lines": [1, 7]}}}
+    entry = {"kind": "call", "relation": "caller", "name": "Server::forward", "path": f"src/serve.{ending}",
+             "lines": [6, 9], "match": "possible", "primary_evidence_ids": ["e1"], "text": ""}
+    known = relied_on.callers({"context": [entry]}, {"e1": record}, ["e1"])
+    assert relied_on.only_possible(known, f"The permission is checked in src/serve.{ending}:7.")
+
+
+SPOKEN = ["The callers check permission before the call.", "Every call site checks it.", "It is checked upstream.",
+          "The dispatcher checks it first.", "It is only called by code that checks.", "The call_sites entry shows a check.",
+          "The input route has a check."]
+
+
+@pytest.mark.parametrize("outcome", ["satisfied", "not_applicable"])
+@pytest.mark.parametrize("rationale", SPOKEN)
+def test_a_control_does_not_pass_on_callers_without_a_name(world, stores, rationale, outcome):  # noqa: F811
+    result = _answer(world, stores, rationale, *WAY, outcome=outcome)
+    assert result["outcome"] == "cannot_verify"
+    assert any("the rationale speaks of callers" in reason for reason in result["gaps"])
+
+
+@pytest.mark.parametrize("rationale, edges, outcome", [
+    (SPOKEN[0], (WAY[0], WAY[1]._replace(kind="direct_call")), "satisfied"),
+    (SPOKEN[0], (), "satisfied"),
+    (SPOKEN[0], WAY, "not_satisfied"),
+    ("Dispatcher::ready only recalls its own value.", WAY, "satisfied")],
+    ids=["established-caller", "no-caller", "defect", "class-name"])
+def test_words_about_callers_block_only_a_pass_on_possible_ones(world, stores, rationale, edges, outcome):  # noqa: F811
+    result = _answer(world, stores, rationale, *edges, outcome=outcome)
+    assert (result["outcome"], result["gaps"]) == (outcome, [])
+
+
+@pytest.mark.parametrize("outcome, taken", [("satisfied", "cannot_verify"), ("not_satisfied", "not_satisfied")])
+def test_a_cited_caller_is_not_established_by_a_call_that_only_looks_plain(world, stores, outcome, taken):  # noqa: F811
+    sources = {"src/loader.cpp": ASKED.replace("Loader::", ""),
+               "src/serve.cpp": "bool forward(const char *text) {\n  if (!may_load(text)) return false;\n  return parse(text);\n}\n"}
+    functions = (Function("parse", "parse(const char *)", "src/loader.cpp", 1, 7),
+                 Function("forward", "forward(const char *)", "src/serve.cpp", 1, 4))
+    result = _answer(world, stores, "The own code decides it.", Edge("forward", "parse", "pointer_call", "src/serve.cpp", 3),
+                     outcome=outcome, cite="forward", sources=sources, functions=functions)
+    assert result["outcome"] == taken
+    assert any("the cited caller is only possible" in said for said in result["gaps" if taken != outcome else "limitations"])
+
+
+def test_a_request_without_a_possible_caller_keeps_the_words_it_had():
+    old = ("`context` holds code read from the reviewed source for the questions of its `primary_evidence_ids`. It has no "
+           "evidence identity, so it cannot be cited: cite the asked function, and name the path and lines of the context "
+           "in the rationale. That is enough for a prerequisite or criterion it settles, and none of it needs to be "
+           "requested again.")
+    macro = {"kind": "macro_function", "text": "a line [possible]"}
+    called = {"kind": "call", "relation": "caller", "match": "exact"}
+    assert side_context.rule([macro]).startswith(f"{old} A `macro_function` is called by")
+    for other in (called, {**called, "relation": "callee", "match": "possible"}):
+        assert side_context.rule([macro, other]).startswith(f"{old} A `caller` calls")
+    listed = {"kind": "call_sites", "text": "src/a.cpp:4 run: open(); [possible]"}
+    for possible in ({**called, "match": "possible"}, listed, {**listed, "kind": "input_route"}):
+        assert "what is marked `possible` settles none" in side_context.rule([macro, possible])
 
 
 def test_an_established_caller_may_be_named(world, stores):  # noqa: F811

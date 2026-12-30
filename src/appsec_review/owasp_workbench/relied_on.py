@@ -19,8 +19,14 @@ _MAX_NAMED = 3
 _CALLED = re.compile(r"(?P<path>[^\n]+?):(?P<line>\d+)(?: (?P<name>[^\n:]+))?:(?: |$)")
 _UNPLACED = re.compile(r"(?P<name>[^\n]+?): (?:calls the next one|hands the input back)")
 _LINES = r"\d+(?:\s*(?:-|\u2013|to)\s*\d+)?"
-_PLACE = re.compile(r"(?P<path>[\w./\\+-]+\.(?:c|cc|cpp|cxx|h|hh|hpp|hxx|inl|ipp|inc|m|mm)\b)|"
+_PLACE = re.compile(r"(?P<path>[\w./\\+-]+\.(?:c\+\+|h\+\+|c|cc|cpp|cxx|h|hh|hpp|hxx|inl|ipp|tpp|txx|inc|m|mm)(?!\w))|"
                     rf"(?:\blines?\s*|:|\bL)(?P<lines>{_LINES}(?:\s*(?:,|and|&)\s*{_LINES})*)", re.IGNORECASE)
+# Words that speak of callers without naming one; a class or namespace called so is a name.
+_OF_CALLERS = re.compile(r"(?<!\w)(?<!::)(?:callers?|call(?:ing)?[\s_-]*(?:sites?|paths?|chains?)|upstream|dispatchers?|"
+                         r"input[\s_-]*routes?|(?:called|invoked)\s+(?:by|from)|calling\s+(?:code|functions?|methods?))"
+                         r"(?!\w|::)", re.IGNORECASE)
+_CALLER_NAMED = re.compile(r"\b(?:[Cc]allers?|(?:called|invoked)\s+(?:by|from))[\s`'\"]+(?:(?:the|an?)[\s`'\"]+)?"
+                           r"(~?\w+)(?!\w|::)")
 
 
 class Caller(NamedTuple):
@@ -30,36 +36,63 @@ class Caller(NamedTuple):
     established: bool
 
 
-def only_possible(context: Mapping[str, Any], records: Mapping[str, Mapping[str, Any]],
-                  primaries: Iterable[str], rationale: str, *, bound: Iterable[str] = ()) -> list[str]:
-    """The callers of these questions that the rationale names although no established link to them is known.
+class Callers(NamedTuple):
+    asked: list[Caller]
+    established: list[Caller]
+    possible: list[Caller]  # without those that an established call also has
+    called: list[Caller]  # what the asked function calls: its name can be the same as that of a caller
+
+
+def callers(context: Mapping[str, Any], records: Mapping[str, Mapping[str, Any]], primaries: Iterable[str],
+            *, bound: Iterable[str] = ()) -> Callers:
+    """The known callers of these questions.
 
     ``bound`` holds the cited records in whose source a plain call of the asked function by its name was found.
     """
     primaries = set(primaries)
     found = list(_callers(context, records, primaries, set(bound)))
     sure = [caller for caller in found if caller.established]
-    known = {(calls._spelling(caller.path), _short(name)) for caller in sure for name in caller.names}
-    possible = {caller: None for caller in found if not caller.established and not any(
-        (calls._spelling(caller.path), _short(name)) in known for name in caller.names)}
     asked = [Caller((record["source_subject"]["name"],), locator["path"], tuple(locator["lines"]), True)
              for identity in sorted(primaries) if (record := records.get(identity)) and "source_subject" in record
              and "lines" in (locator := record["reference"]["locator"])]
-    if not possible or not asked:
+    return Callers(asked, sure, list(dict.fromkeys(
+        caller for caller in found if not caller.established and not any(_same(caller, other, found) for other in sure))),
+        list(_called(context, records, primaries)))
+
+
+def only_possible(known: Callers, rationale: str) -> list[str]:
+    """The callers that the rationale names although no established call from them is known."""
+    if not known.possible or not known.asked:
         return []
-    others = [*asked, *sure, *_called(context, records, primaries)]
-    places = _places(rationale, asked[0].path, {caller.path for caller in (*possible, *others) if caller.path})
+    others = [*known.asked, *known.established, *known.called]
+    places = _places(rationale, known.asked[0].path, {caller.path for caller in (*known.possible, *others) if caller.path})
+    as_callers = {found[1] for found in _CALLER_NAMED.finditer(rationale)} - {
+        _short(name) for caller in known.established for name in caller.names}
     said: dict[str, None] = {}
-    for caller in possible:
-        if any(_says(rationale, name, others) for name in caller.names) or _points_at(places, caller, others):
+    for caller in known.possible:
+        if any(_says(rationale, name, others) or _short(name) in as_callers for name in caller.names) \
+                or _points_at(places, caller, others):
             where = f"{caller.path}:{caller.lines[0]}" if caller.lines else caller.path
             said[f"{caller.names[0]}{where and ' at '}{where}"] = None
     return list(said)
 
 
+def of_callers(known: Callers, rationale: str) -> str | None:
+    """The word with which a rationale speaks of callers, if every known caller is only possible."""
+    if known.established or not known.possible:
+        return None
+    found = _OF_CALLERS.search(_without_files(rationale))
+    return " ".join(found[0].split()) if found else None
+
+
 def gap(named: list[str]) -> str:
     return ("the rationale rests on a caller that is only possible, and nothing establishes that it runs the asked "
             f"function: {_some(named)}")
+
+
+def unnamed_gap(word: str) -> str:
+    return (f"the rationale speaks of callers (\"{word}\"), and every known caller is only possible: nothing establishes "
+            "that one of them runs the asked function")
 
 
 def limitation(named: list[str]) -> str:
@@ -68,6 +101,20 @@ def limitation(named: list[str]) -> str:
 
 def _some(named: list[str]) -> str:
     return "; ".join(named[:_MAX_NAMED]) + (f" and {len(named) - _MAX_NAMED} more" if len(named) > _MAX_NAMED else "")
+
+
+def _same(one: Caller, other: Caller, found: Iterable[Caller]) -> bool:
+    """If both are one function. Two functions of a file can share the name without the class, so the lines decide: those
+    of the functions, or two calls within one of them. Without lines it is the name with its class."""
+    if calls._spelling(one.path) != calls._spelling(other.path) or not (
+            shared := {_short(name) for name in one.names} & {_short(name) for name in other.names}):
+        return False
+    if not one.lines or not other.lines:
+        return bool({name.partition("(")[0] for name in one.names} & {name.partition("(")[0] for name in other.names})
+    return _overlap(one.lines, other.lines) or any(
+        caller.lines and calls._spelling(caller.path) == calls._spelling(one.path)
+        and shared & {_short(name) for name in caller.names}
+        and _overlap(caller.lines, one.lines) and _overlap(caller.lines, other.lines) for caller in found)
 
 
 def _callers(context: Mapping[str, Any], records: Mapping[str, Mapping[str, Any]], primaries: set[str],
@@ -117,7 +164,7 @@ def _listed(line: str, established: bool) -> Caller | None:
 
 
 def _is_possible(line: str) -> bool:
-    return calls.POSSIBLE_LINE.search(line) is not None
+    return calls.listed_possible(line)
 
 
 def _short(name: str) -> str:
@@ -134,7 +181,7 @@ def _says(text: str, name: str, others: Iterable[Caller]) -> bool:
         return False
     same = [other for caller in others for other in caller.names if _short(other) == short]
     pattern = rf"(?<![\w~])((?:[\w~]+::)*){re.escape(short)}(?!\w|::)"
-    text = _PLACE.sub(lambda token: " " if token["path"] else token[0], text)
+    text = _without_files(text)
     if not same:
         return re.search(pattern, text) is not None
     owner = _owner(name)
@@ -144,6 +191,10 @@ def _says(text: str, name: str, others: Iterable[Caller]) -> bool:
                 not owner or f"::{owner}".endswith(f"::{said}")):
             return True
     return False
+
+
+def _without_files(text: str) -> str:
+    return _PLACE.sub(lambda token: " " if token["path"] else token[0], text)
 
 
 def _owner(name: str) -> str:

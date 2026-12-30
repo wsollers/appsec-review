@@ -600,12 +600,19 @@ place once, within the same bounds.
   functions can run there too. A caller further up is no better established than the weakest call between it and the asked
   function. This holds for its link, its plain lines and its line in a list of calls.
 - **What a possible caller can settle.** Nothing: the asked function can run without it. `satisfied` and `not_applicable` are not
-  accepted when their rationale names such a caller, by its name or by its file and lines, unless another established call has it.
+  accepted when their rationale names such a caller, by its name or by its file and lines, unless an established call from the
+  same function is known. Functions of one file that share a name are told apart by their class or their lines.
   The answer becomes `cannot_verify` with a named gap (`owasp_workbench/relied_on.py`, for both models). `not_satisfied` stands, with
   the limitation that this way is not established. A name counts wherever it occurs as a word, so a caller called `check` can
   leave a question open that was decided without it; the other mistake would pass a control. The request asks the models to name
   a caller that the conclusion depends on in `assumptions`, which has the same effect, and one that it doesn't depend on only in
-  `limitations`. A rationale that rests on "the callers" without naming one can't be recognized.
+  `limitations`.
+- **Callers without a name.** If every known caller is only possible, those two answers are also refused when their rationale
+  speaks of callers at all ("the callers check it", "call site", "upstream", "dispatcher", "called by", "input route"), with a
+  gap that has the word found. This also stops an answer that only says "returns the error to its caller". A rationale that rests on
+  such callers in other words can't be recognized. Functions that the asked one calls aren't part of this rule.
+- **Citing a possible caller.** `satisfied` and `not_applicable` can't cite it as a prerequisite, also when its source has what looks
+  like a plain call. For `not_satisfied` it becomes a limitation.
 - **Behind library code.** Often the direct caller is code whose source can't be shown, such as the library function that runs a
   stored lambda. The reader then goes up to the nearest functions with readable source, for example the dispatcher that picks
   a handler from a table. Such a caller has `toward` with the functions between and is always `possible`. It goes up at most 8 calls, stops where a
@@ -623,9 +630,12 @@ hold file hashes, so a call is used only if the function at its place in the acc
 The summary of the stores is an optional input. If a database has no store, or the job is off, the job has a gap that starts
 with `caller context:`, and the questions are asked with the callers from the graph alone. The gaps that a store records about
 itself are named in the same way, with a count per kind and build. The rules about possible callers and about lists of calls are part
-of a request, also without a store. So a recorded answer to a request that has such a caller or a `call_sites` entry from before these rules
-isn't used again, and the question is paid for once more. If `job_program_reachability` fails, this job and everything after it aren't
-started. That is intended, because later jobs need the stores anyway. There is no cycle: that job needs only the target catalog, the build and the CodeQL databases.
+of a request that has some, also without a store. A request with no caller marked `possible`, such as one with only macros and
+called functions beside its evidence, has the same bytes as before. A recorded answer to a request that has such a caller or a
+`call_sites` entry from before these rules isn't used again, and the question is paid for once more.
+
+If `job_program_reachability` fails, this job and everything after it aren't started. That is intended, because later jobs
+need the stores anyway. There is no cycle: that job needs only the target catalog, the build and the CodeQL databases.
 
 ### Macros and the builds that use them
 
