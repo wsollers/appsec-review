@@ -2134,6 +2134,7 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
                 "path": irc_verification.report_ref["path"],
                 "sha256": irc_verification.report_ref["sha256"],
             }
+            schemas.validate("handoff", handoff)
             irc_gap = bool(irc_verification.gaps)
             unit.job.events.write("INFERENCE_INDEPENDENT_CLUB_VERIFIED", **irc_verification.counts,
                                   gaps=len(irc_verification.gaps))
@@ -2146,7 +2147,7 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
                 club=() if club_report is None else club_report["propositions"],
                 chains=verified_chain_manifest["items"]), artifact=SCORES_AND_FINDINGS)
             handoff["verifier_results"] = {"path": results_ref["path"], "sha256": results_ref["sha256"]}
-        schemas.validate("handoff", handoff)
+            schemas.validate("handoff", handoff)
         artifact = _write(unit, "inference-review-handoff.json", handoff, artifact=SCORES_AND_FINDINGS)
         if projection.cells:
             _write(
