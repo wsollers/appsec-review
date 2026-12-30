@@ -24,8 +24,12 @@ KNOWN_EXPLOITED_MINIMUM = "high"
 UNDECIDED, INVALID, NO_LINE = "undecided", "invalid_output", "no_source_line"
 NO_SECOND_OPINION, NO_CVSS = "second_opinion_missing", "no_usable_cvss"
 REFUSED_SECOND_OPINION = "second_opinion_refused"
-#: Every configured model refused. Any other failed conversation can go better the next time.
+#: Every configured model refused.
 REFUSALS = frozenset({"refused", REFUSED_SECOND_OPINION})
+#: The issue alone, without any source, is too large for every configured model, or no try kept to the output limit.
+TOO_LARGE, OUTPUT_LIMIT = "request_too_large", "output_limit_every_try"
+#: A restart with the same settings ends like this again. Any other failed conversation can go better the next time.
+SAME_AGAIN = REFUSALS | {TOO_LARGE, OUTPUT_LIMIT}
 #: Goes into a second conversation, so that it is a request of its own and not answered from the recorded first one.
 SECOND_COPY = {"copy": "B"}
 

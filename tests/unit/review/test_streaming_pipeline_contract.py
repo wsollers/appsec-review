@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import copy
+from dataclasses import replace
 from pathlib import Path
 import threading
 import time
+from typing import Any
 
 import pytest
 
@@ -305,6 +307,34 @@ def test_reanalysis_eligibility_sanitization_and_unchanged_digest_short_circuit(
     assert ent_obs not in ticket.target_entities
     assert ReanalysisTicket.from_json(ticket.to_json()) == ticket
     assert compute_claim_evidence_digest(claim, [rel_construct]) == dec1.evidence_digest
+
+
+def test_a_missing_machine_check_alone_does_not_start_another_round() -> None:
+    entity = "asr:symbol:" + "1" * 64
+    claim = Claim(
+        claim_id=make_id("claim", 1, {"ent": entity}), lane=Lane.HUNT, package_id="pkg-1", affected_entities=(entity,),
+        weakness_cwe="CWE-120", security_predicate=SecurityPredicate.MEMORY_CORRUPTION, preconditions=(),
+        statement="The copy is not bounded.")
+
+    def triggers(outcome: str | None, *points: Predicate) -> tuple[Any, ...]:
+        relations = [EvidenceRelation(
+            relation_id=make_id("evidence_relation", 1, {"p": point.value}), claim_id=claim.claim_id, predicate=point,
+            kind=RelationKind.SUPPORTS, entity_id=entity, entity_kind="symbol", admissibility=Admissibility.DIRECT,
+            shard_id="s1", content_sha256=sha256_hex({"p": point.value}), locator="src/put.c:10", complete=True,
+            producing_cell_id="cell-" + "a" * 64, retrieval_receipt_sha256="b" * 64) for point in points]
+        adjudication = adjudicate(claim, relations, verifier_independent=False, scope_entities={entity},
+                                  existing_claim_ids=set())
+        assert adjudication.state is ClaimState.SUPPORTED
+        if outcome is not None:
+            adjudication = replace(adjudication, verifier_panel={"outcome": outcome})
+        return evaluate_reanalysis_eligibility(claim, adjudication, relations, bounce_index=0,
+                                               max_reanalysis_bounces=2, prior_digests=set()).trigger_reasons
+
+    but_guard = (Predicate.AFFECTED_CONSTRUCT, Predicate.ATTACKER_INPUT_CONTROL, Predicate.SOURCE_TO_SINK_REACHABILITY)
+    missing = ReanalysisTriggerReason.MISSING_REQUIRED_PREDICATE
+    assert missing not in triggers("confirmed_without_machine_check", *but_guard)
+    assert missing in triggers("confirmed_without_machine_check", *but_guard[:2])
+    assert missing in triggers("verifiers_disagree", *but_guard) and missing in triggers(None, *but_guard)
 
 
 def _elastic(slots, *, on_discovery, on_verify_refute=lambda _item, _handle: None, **options) -> CooperatingStagePipeline:

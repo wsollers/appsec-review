@@ -137,7 +137,7 @@ before this capability classification; they are not accepted as success-shaped a
 | Bucket | Packages |
 | --- | --- |
 | `publishable` | The handoff placed the package in `remediation_intake` (`confirmed`). |
-| `verification_backlog` | The handoff placed it in `verification_backlog` (`supported`, labelled unconfirmed). |
+| `verification_backlog` | The handoff placed it in `verification_backlog` (`supported`, labelled as not confirmed, or as confirmed without a machine check). |
 | `withheld` | The immutable finding asserts an unavailable PoC/chain reference (`poc_outcome_unavailable`, `attack_chain_unavailable`). A withheld package keeps its accepted ship-block status and remains listed. A merely absent optional enhancement does not itself withhold an otherwise valid finding. |
 
 `package_counts` always satisfies `total = publishable + verification_backlog + withheld` with
@@ -185,7 +185,7 @@ disabled-by-policy capability and never change either. `compile_only_nonexecutio
 | `lane_degraded` | gap | A lane's outcome is `DEGRADED`, `FAILED` or `CANCELED`. |
 | `gaps_recorded` | gap | The claim ledger holds any gap, with counts by class. |
 | `coverage_incomplete` | gap | Any lane B coverage cell is not `reviewed` (`gap`, `not_launched`). |
-| `claims_not_scored` | gap | Claims were held and not vetted because they have no severity rating: every model refused all claims of a lane or of the club, or the budget ended first. The statement repeats the review's gap texts, and the count is the number of those texts. |
+| `claims_not_scored` | gap | Claims of a lane or of the club have no severity rating: models refused them or gave no usable answer, or the budget ended first. They were held and not vetted, except those that are known to be exploited or about an open password or key. The statement repeats the review's gap texts, and the count is the number of those texts. |
 | `pending_distinct_verification` | gap | A finding is `ship_blocking_pending_distinct_verification`; the handoff's verifier warning is repeated. |
 | `technical_severity_unrated` | gap | A package has no `application_risk_matrix/3` rating (`technical_severity_unrated`). |
 | `decision_pending` | gap | A package has ship-block status `decision_pending`: its severity is unrated because scoring factors are missing. The gate verifies and projects the status verbatim and recounts it in the handoff totals. |
@@ -235,7 +235,9 @@ fails the job. No optional producer's latest pointer is read during report assem
 - `poc_outcomes`: certified compile-only statuses, function names and protected file refs;
 - `remediation_planning`, `remediation_validation`, `dossiers`: certified statuses/bindings/refs,
   never patches, source or PDF bytes; `capabilities` preserves exact disposition/counts;
-- `verification_backlog`: the supported packages, labelled `not_independently_confirmed`;
+- `verification_backlog`: the supported packages, labelled `not_independently_confirmed`, or `confirmed_without_machine_check`
+  when every verifier confirmed the claim but no machine check could judge the missing bound. The report counts the
+  latter above the backlog as findings that need a human decision before shipping;
 - `withheld`: withheld packages with their reasons;
 - `effectiveness_funnel.costs`: the rate-card estimate (not billing) of every model call the run had
   logged when `load.accepted_gate` ran. The figures are read from `data/logs/pipeline.jsonl` once and

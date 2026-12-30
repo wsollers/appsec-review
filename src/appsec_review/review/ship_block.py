@@ -113,6 +113,10 @@ def policy_sha256(settings: ShipBlockSettings, require_distinct_model: bool) -> 
                        "unrated_precedence": "qualifying_statuses_before_decision_pending"})
 
 
+# Every verifier confirmed the claim, and only the machine check of the missing bound has no data: a person decides.
+CONFIRMED_WITHOUT_MACHINE_CHECK = "confirmed_by_all_verifiers_without_machine_check"
+
+
 @dataclass(frozen=True, slots=True)
 class ShipBlockInputs:
     """Everything the policy reads for one finding; each field is cited in the decision record."""
@@ -128,6 +132,8 @@ class ShipBlockInputs:
     severity_missing_factors: tuple[str, ...] = ()
     severity_floor: str | None = None
     severity_ceiling: str | None = None
+    # Only names the reason a supported claim is not blocking; the cited adjudication records it.
+    machine_check_missing: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -190,9 +196,11 @@ def decide(inputs: ShipBlockInputs, settings: ShipBlockSettings = ShipBlockSetti
         reasons.append("verifier_model_not_distinct")
     elif state is ClaimState.SUPPORTED and qualifies:
         status = ShipBlockStatus.NEEDS_VERIFICATION
-        reasons.append("claim_not_confirmed")
+        reasons.append(CONFIRMED_WITHOUT_MACHINE_CHECK if inputs.machine_check_missing else "claim_not_confirmed")
     elif conditions["decision_input_missing"]:
         status = ShipBlockStatus.DECISION_PENDING
+        if state is ClaimState.SUPPORTED and inputs.machine_check_missing:
+            reasons.append(CONFIRMED_WITHOUT_MACHINE_CHECK)
     else:
         status = ShipBlockStatus.NOT_SHIP_BLOCKING
     return ShipBlockDecision(status, conditions, tuple(reasons), policy_sha256(settings, require_distinct_model))
@@ -209,5 +217,5 @@ def summarize(records: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
     return {"policy": POLICY_VERSION, "by_status": total, "by_lane": lanes}
 
 
-__all__ = ["DEPENDENCY_FAMILIES", "POLICY_VERSION", "SEVERITY_BANDS", "SEVERITY_PROVIDER", "ShipBlockDecision",
+__all__ = ["CONFIRMED_WITHOUT_MACHINE_CHECK", "DEPENDENCY_FAMILIES", "POLICY_VERSION", "SEVERITY_BANDS", "SEVERITY_PROVIDER", "ShipBlockDecision",
            "ShipBlockInputs", "ShipBlockSettings", "ShipBlockStatus", "decide", "policy_sha256", "summarize"]

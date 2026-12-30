@@ -290,17 +290,35 @@ ones that the club left open. Both look once more when the last area is rated, s
 Fewer than 10 claims are too few for the share. But a finished job is never asked again, so the last look also stops when
 not one claim of the hunt, about the leads, or of the club has a rating. Each of these three groups counts for itself:
 
-- **Another try can help.** At least one claim failed for something other than a refusal: a timeout, a provider error, an
-  invalid or empty answer, or a cause that the job doesn't know. The job stops with `UnusableAnswersError`. A request that
-  is too large, a model's token limit and a switched-off model profile count here too, although they need a change first. The
-  message gives the number per cause, and a restart asks only about the open claims again.
-- **Every configured model refused every claim.** A restart wouldn't change that, so the job goes on. The claims are held as
-  `not_scored`, and the job records the gap `claim_scoring_unrated: none of the claims about leads (3) has a rating:
-  refused: 3`, or `club_claim_scoring_unrated` for the club. The final report names it under `claims_not_scored`.
+- **Another try can help.** At least one claim failed for something that isn't on the list below: a timeout, a provider error,
+  an invalid or empty answer, or a cause that the job doesn't know. The job stops with `UnusableAnswersError`. A switched-off
+  model profile counts here too, although it needs a change first. The message gives the number per cause, and a restart asks
+  only about the open claims again. It also names each model that didn't answer with what the call said, for example
+  `no answer from gpt-x (model_not_found)`. A model that doesn't exist can never answer, so change that setting first:
+  `models.first_check`, `first_check.outage_fallback_model` or `inference.refusal_fallback_models`.
+- **A restart with the same settings would end the same way for every claim.** So the job goes on and records
+  the gap `claim_scoring_unrated: none of the claims about leads (3) has a rating: refused: 3`, or
+  `club_claim_scoring_unrated` for the club. The final report names it under `claims_not_scored`. The causes:
+  - `refused`: every configured model refused the claim.
+  - `request_too_large`: the claim alone, without any source, is over the input limit of every configured model that
+    didn't refuse it.
+  - `output_limit_every_try`: each of the at least two tries with the claim alone went over the model's output limit. A
+    model that refused isn't counted as a try. In a run in
+    [first-error mode](../architecture/review-inference-and-guidance.md) one try is enough. `model_token_limit` means that
+    another try ended differently, and stops the job.
+
+  If one model refuses or is over a limit, the other one is asked. When that one fails in a way that can be repaired, its
+  cause counts, and the job stops.
 - With `max_unusable_share = 1.0` the job goes on in the first case too, with the same gap.
 
 Claims that a model left undecided or rated without a valid source line, and those that the budget didn't reach, are no
 reason to stop here.
+
+A group that has ratings for some of its claims never stops here either, and a restart doesn't ask about the others again.
+The same gap then says `4 of 9 claims about leads have no rating: timeout: 4`. It counts every claim without a rating,
+whatever the cause: also undecided answers, a missing source line, an unreadable source and an answer without a usable CVSS
+rating. Only what the budget didn't reach has a gap of its own (below). Claims without a rating are held as `not_scored` and not
+vetted, except those that are known to be exploited or about an open password or key: they go on.
 
 A model that breaks late would stay below that share for a long time, and in a large review until the end. So the share
 also holds for the last issues in a row. There are as many of them as it takes for 10 to be the share, 100 at `0.1`, and

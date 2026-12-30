@@ -22,7 +22,7 @@ from appsec_review.review.claims import normalize_cwe
 from appsec_review.review.ledger import claim_from_json, gap_from_json, relation_from_json
 from appsec_review.review.models import ClaimState
 from appsec_review.review.team_contracts import SAST_SET_ASIDE_PREFIX
-from appsec_review.review.verifier_models import VerifierSlot
+from appsec_review.review.verifier_models import UNCHECKED, UNCHECKED_WORDS, VerifierSlot
 from appsec_review.review.verifier_pair import JOINT_OUTCOMES, VerifierPanel, answer_from_row
 from appsec_review.review.warrants import warrant_from_json
 
@@ -877,6 +877,8 @@ def _panel_words(panel: VerifierPanel, decided: Mapping[str, Any] | None) -> tup
     outcome = str((decided or {}).get("outcome") or "")
     if outcome not in JOINT_OUTCOMES and stance in {"confirmed", "supported"}:
         stance = outcome.replace("_", " ") or None      # all confirm, but not together
+    elif outcome == UNCHECKED:
+        stance = UNCHECKED_WORDS
     return stance, "; ".join(
         f"{item.model}: {item.rationale or item.reason or 'no reason given'}" for item in panel.answers) or None
 

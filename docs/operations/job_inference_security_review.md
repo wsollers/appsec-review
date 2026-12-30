@@ -1471,9 +1471,11 @@ fulfilled/unfulfilled accounting. Delivery of a citation is not satisfaction of 
    accounting, a lead that was set aside has a disposition of its own (`set_aside:<reason>`): it is neither
    reviewed nor lost.
 3. Publish finding packages only for supported/confirmed claims; label supported packages
-   `not_independently_confirmed`. Partition confirmed packages into remediation intake and
+   `not_independently_confirmed`, or `confirmed_without_machine_check` when all verifiers confirmed one but no machine
+   check could judge its missing bound. Partition confirmed packages into remediation intake and
    supported packages into verification backlog.
-4. Evaluate ship-block policy from accepted state, scores, references and verifier distinctness.
+4. Evaluate ship-block policy from accepted state, scores, references and verifier distinctness. A finding confirmed
+   without its machine check is not blocking; its reason is `confirmed_by_all_verifiers_without_machine_check`.
    Preserve pending/unrated decisions. Separately select PoC candidates from eligible judge
    verdicts, configured technical-severity ratings and bases with resolving entry/path identities;
    neither selection nor judge agreement confirms a claim.

@@ -29,6 +29,7 @@ that is unreadable, cut off or known to be incomplete never shows that.
 """
 from __future__ import annotations
 
+from enum import StrEnum
 from pathlib import PurePosixPath
 import re
 from typing import Any, Callable, Collection, Iterable, Mapping
@@ -346,18 +347,13 @@ def _performs_range_analysis(sink: Mapping[str, Any]) -> bool:
 _ONLY_EXCLUDES_ONE_VALUE = frozenset({("!=", "true_branch"), ("==", "false_branch")})
 
 
-def _sink_facts_show_no_bound(core: RetrievalCore, sink: Mapping[str, Any]) -> bool:
-    """True only when the sink's own guard and range facts were read, none is missing and none bounds it.
-
-    The export records at least one ``none`` or ``dominating`` guard row for every sink it analysed and,
-    where the language has range analysis, one range row per sink operand. A sink without them was not
-    analysed: that is a gap, not an unguarded sink.
-    """
+def _read_sink_facts(core: RetrievalCore, sink: Mapping[str, Any],
+                     ) -> tuple[list[Mapping[str, Any]], list[Mapping[str, Any]], bool]:
+    """The results of the sink's own guard and range facts, and whether all of them were read."""
     sink_id = str(sink["identity"])
     related = core.trace(identity=sink_id, relations=("GUARDS", "DERIVED_FROM"), depth=1,
                          limit=min(100, core.limits.max_results))
-    if related.get("status") != "ok" or related.get("truncated"):
-        return False
+    complete = related.get("status") == "ok" and not related.get("truncated")
     guard_results: list[Mapping[str, Any]] = []
     range_results: list[Mapping[str, Any]] = []
     for row in related.get("results", ()):
@@ -365,15 +361,30 @@ def _sink_facts_show_no_bound(core: RetrievalCore, sink: Mapping[str, Any]) -> b
             continue
         found = core.find(identity=row["source_id"], limit=1).get("results", ())
         if not found:
-            return False
+            complete = False
+            continue
         f_ent = found[0]
         f_pl = f_ent.get("payload") if isinstance(f_ent.get("payload"), Mapping) else {}
         f_res = f_pl.get("result") if isinstance(f_pl.get("result"), Mapping) else None
         if f_ent.get("kind") not in {EntityKind.GUARD_FACT.value, EntityKind.RANGE_FACT.value}:
             continue
         if f_res is None or any(str(gap).startswith(_LEFT_OUT_FACT_GAP_PREFIXES) for gap in f_pl.get("gaps") or ()):
-            return False
-        (guard_results if f_ent["kind"] == EntityKind.GUARD_FACT.value else range_results).append(f_res)
+            complete = False
+        if f_res is not None:
+            (guard_results if f_ent["kind"] == EntityKind.GUARD_FACT.value else range_results).append(f_res)
+    return guard_results, range_results, complete
+
+
+def _sink_facts_show_no_bound(core: RetrievalCore, sink: Mapping[str, Any]) -> bool:
+    """True only when the sink's own guard and range facts were read, none is missing and none bounds it.
+
+    The export records at least one ``none`` or ``dominating`` guard row for every sink it analysed and,
+    where the language has range analysis, one range row per sink operand. A sink without them was not
+    analysed: that is a gap, not an unguarded sink.
+    """
+    guard_results, range_results, complete = _read_sink_facts(core, sink)
+    if not complete:
+        return False
     if not any(g.get("guard_state") in {"none", "dominating"} for g in guard_results):
         return False
     if not range_results and _performs_range_analysis(sink):
@@ -440,6 +451,88 @@ def sinks_shown_unguarded(core: RetrievalCore, sinks: Collection[Mapping[str, An
         raise
     except (RetrievalGap, LookupError, ValueError, PermissionError, TypeError, OSError):
         return False
+
+
+class BoundCheck(StrEnum):
+    """What the recorded facts say about code that a verifier cites for a missing bound.
+
+    It is the ``reason`` of that relation when no check showed the code unguarded. Only the decision over several
+    verifiers reads it: the relation itself never satisfies an obligation.
+    """
+
+    NOT_ANALYSED = "machine_check:not_analysed"      # no sink of the code has guard or range facts
+    INCONCLUSIVE = "machine_check:inconclusive"      # there are facts, and they do not settle whether a bound holds
+    BOUND_RECORDED = "machine_check:bound_recorded"  # the facts of a sink the code may mean show a bound
+
+
+_BOUND_CHECK_KINDS = frozenset({
+    "symbol", "source_span", "ast_node", "ir_entity", "sink_site", "call_site", "binary_function", "binary_call_site"})
+
+
+def _sinks_meant(core: RetrievalCore, relation: EvidenceRelation, claim: Claim, cited: Collection[str],
+                 sinks_of: Callable[[RetrievalCore, str], list[Mapping[str, Any]] | None]) -> list[Mapping[str, Any]]:
+    """The sinks ``relation`` may mean, from the most exact source that names any.
+
+    First the sinks that the claim, this citation or the same answer (``cited``) names by identity. Without any, the
+    sinks at the cited lines, and without any there those at the places and in the functions the claim names.
+    """
+    def entity(identity: str) -> Mapping[str, Any]:
+        found = core.find(identity=identity, limit=1).get("results", ())
+        return found[0] if found else {}
+
+    def lines(identity: str) -> tuple[str, int, int] | None:
+        place = entity(identity).get("location") or {}
+        path, first = place.get("path"), place.get("start_line")
+        return (path, first, place.get("end_line") or first) if isinstance(path, str) and isinstance(first, int) else None
+
+    def at(sink: Mapping[str, Any], places: Iterable[tuple[str, int, int]]) -> bool:
+        spot = sink.get("location") or {}
+        line = spot.get("start_line")
+        return isinstance(line, int) and any(
+            spot.get("path") == path and first <= line <= last for path, first, last in places)
+
+    sink_prefix = f"asr:{EntityKind.SINK_SITE.value}:"
+    named = [entity(identity) for identity in sorted({relation.entity_id, *claim.affected_entities, *cited})
+             if identity.startswith(sink_prefix)]
+    if any(named):
+        return [sink for sink in named if sink]
+    place = lines(relation.entity_id)
+    at_lines = [sink for sink in (sinks_of(core, place[0]) or ()) if at(sink, (place,))] if place else []
+    if at_lines:
+        return at_lines
+    functions = {relation.entity_id, *claim.affected_entities}
+    places = [found for identity in claim.affected_entities
+              if not identity.startswith(f"asr:{EntityKind.SOURCE_FILE.value}:") and (found := lines(identity))]
+    paths = sorted({found[0] for found in (*places, place) if found})
+    return [sink for path in paths for sink in sinks_of(core, path) or () if at(sink, places) or (
+        ((sink.get("payload") or {}).get("result") or {}).get("enclosing_function") or {}).get("symbol") in functions]
+
+
+def bound_check(core: RetrievalCore, relation: EvidenceRelation, claim: Claim, *, cited: Collection[str] = (),
+                sinks_of: Callable[[RetrievalCore, str], list[Mapping[str, Any]] | None] = read_sinks) -> BoundCheck | None:
+    """Say why no machine check confirmed the code ``relation`` cites for a missing bound; ``None`` for other evidence.
+
+    ``cited`` are the entities the same answer cites for the claim. Where several sinks may be meant, one recorded
+    bound is enough to say so: the claim must then stay open.
+    """
+    if (not relation.complete or relation.kind is not RelationKind.SUPPORTS or satisfies(relation)
+            or relation.predicate is not Predicate.MISSING_OR_INEFFECTIVE_GUARD
+            or relation.entity_kind not in _BOUND_CHECK_KINDS):
+        return None
+    try:
+        analysed = False
+        for sink in _sinks_meant(core, relation, claim, cited, sinks_of):
+            guards, ranges, _complete = _read_sink_facts(core, sink)
+            size = sink_destination_bytes(guards)
+            if any(guard_bounds_destination(item).bounds for item in guards) or any(
+                    fact_bounds_destination("range_fact", item, size).bounds for item in ranges):
+                return BoundCheck.BOUND_RECORDED
+            analysed = analysed or bool(guards or ranges)
+        return BoundCheck.INCONCLUSIVE if analysed else BoundCheck.NOT_ANALYSED
+    except RetrievalIntegrityError:
+        raise
+    except (RetrievalGap, LookupError, ValueError, PermissionError, TypeError, OSError):
+        return BoundCheck.NOT_ANALYSED
 
 
 def _read_accepted_file_lines(core: RetrievalCore, path: str) -> tuple[str, ...] | None:
