@@ -14,9 +14,11 @@ from appsec_review.config.inference_review import parse_inference_review_setting
 from appsec_review.inference import ModelResult, ReviewModelRequest
 from appsec_review.jobs.artifacts import INDEPENDENT_CLUB_VERIFICATION
 from appsec_review.jobs.bound_artifacts import read_bound_json
+from appsec_review.jobs.job_inference_security_review import independent_club_bridge
 from appsec_review.jobs.job_inference_security_review.independent_club_bridge import (
     INDEPENDENT_CLUB_VERIFICATION_SCHEMA,
     _qualify_sast_blind_verifier_relation,
+    _recorded_bound_check,
     _tool_confirms_zero_bounds_guard,
     lookup_sast_blind_dfd_peer_entities,
     verify_independent_club_propositions,
@@ -61,6 +63,7 @@ from appsec_review.review.models import (
     Role,
     SecurityPredicate,
 )
+from appsec_review.review.verifier_models import VerifierSlot
 from appsec_review.review.scope import AcceptedScope, SourceFile
 from appsec_review.runtime.artifacts import flip_current_symlink, write_instance_status
 from appsec_review.storage import atomic_json, file_sha256
@@ -623,7 +626,8 @@ def test_cwe843_memory_corruption_type_confusion_upgrades_construct_to_r5_confir
 
 @pytest.mark.parametrize("facts", ["no-guard", "unrelated-guard", "nonzero-check", "opaque-check", "bounding-check",
                                    "not-analysed"])
-def test_numeric_cwe120_confirms_only_an_analysed_unguarded_sink(tmp_path: Path, facts: str) -> None:
+def test_numeric_cwe120_confirms_only_an_analysed_unguarded_sink(
+        tmp_path: Path, facts: str, monkeypatch: pytest.MonkeyPatch) -> None:
     unguarded = facts in ("no-guard", "unrelated-guard", "nonzero-check")
     copy_rel = "app/src/copy_handler.cpp"
     copy_text = (
@@ -885,6 +889,13 @@ def test_numeric_cwe120_confirms_only_an_analysed_unguarded_sink(tmp_path: Path,
         }
         return ModelResult(proposal={"action": "final", "result": compact})
 
+    bound_checks: list[object] = []
+
+    def recorded(*args: Any) -> Any:
+        bound_checks.append(args)
+        return _recorded_bound_check(*args)
+
+    monkeypatch.setattr(independent_club_bridge, "_recorded_bound_check", recorded)
     res = verify_independent_club_propositions(
         unit=fx["unit"],
         scope=fx["scope"],
@@ -912,6 +923,7 @@ def test_numeric_cwe120_confirms_only_an_analysed_unguarded_sink(tmp_path: Path,
     ]
     assert len(guarded_mig) == 1
     assert guarded_mig[0]["admissibility"] == "analyst_assessed"
+    assert not bound_checks
 
     verifier = fx["settings"].profile_for(Role.INDEPENDENT_VERIFIER)
     pair = verify_independent_club_propositions(
@@ -933,6 +945,7 @@ def test_numeric_cwe120_confirms_only_an_analysed_unguarded_sink(tmp_path: Path,
     assert (row["state"], row["verifier_panel"]["outcome"]) == {
         "opaque-check": unchecked, "not-analysed": unchecked,
         "bounding-check": ("insufficient_evidence", "verifiers_undecided")}.get(facts, ("confirmed", "confirmed"))
+    assert bound_checks
 
 
 @pytest.mark.parametrize("bounded,free", [("first", "second"), ("second", "first")])
@@ -1013,7 +1026,7 @@ def test_the_bound_is_read_at_the_sink_that_is_meant(tmp_path: Path, bounded: st
                 lane = _qualify_blind_construct_relation(core, relation, claim, RelationKind.SUPPORTS, cited=answer,
                                                          role=Role.INDEPENDENT_VERIFIER, name_bound_check=several)
                 assert (club.reason, lane.reason) == (reason, reason), number
-                assert club.admissibility is lane.admissibility is Admissibility.ANALYST_ASSESSED
+                assert club.admissibility is lane.admissibility is relation.admissibility
 
             # The way of the review lanes from a verifier's answer, with two configured verifiers and with one.
             items = [{"predicate": Predicate.MISSING_OR_INEFFECTIVE_GUARD.value, "kind": "supports", "entity_id": cited.value},
@@ -1024,11 +1037,10 @@ def test_the_bound_is_read_at_the_sink_that_is_meant(tmp_path: Path, bounded: st
                                             (Role.HYPOTHESIS_HUNTER, ("a", "b"), relation.reason)):
                 cell = SimpleNamespace(cell_id="cell-" + "1" * 64, evidence_core=core, spec=SimpleNamespace(role=role),
                                        capability=SimpleNamespace(scanner_blind=True),
-                                       outcome=SimpleNamespace(retrieval_receipt_sha256="2" * 64))
-                profile = fx["settings"].profile_for(Role.INDEPENDENT_VERIFIER)
+                                       record=SimpleNamespace(receipt_sha256="2" * 64))
                 settings = SimpleNamespace(
-                    warrants=None, models={"a": profile, "b": replace(profile, model="another-model")},
-                    verification=SimpleNamespace(independent_verifiers=verifiers))
+                    warrants=None, verification=SimpleNamespace(independent_verifiers=verifiers),
+                    verifier_slots=lambda names=verifiers: tuple(VerifierSlot(name, "synthetic", name) for name in names))
                 context = SimpleNamespace(core=core, rule_predicates={}, settings=settings)
                 rows, _ = _relations(context, cell, claim.claim_id, items, answer, claim=claim)
                 bound, = (row for row in rows if row.predicate is Predicate.MISSING_OR_INEFFECTIVE_GUARD)
