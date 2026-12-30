@@ -18,7 +18,9 @@ from appsec_review.config import load_config
 from appsec_review.config.inference_settings import parse_inference_settings
 from appsec_review.inference import _copilot_worker, copilot_sdk, worker_scope
 from appsec_review.inference.conversation import _update, apply_update
-from appsec_review.inference.errors import ExecutionLimit, ModelOutputError, ModelTimeout, ProviderError
+from appsec_review.inference.errors import (
+    ExecutionLimit, ModelOutputError, ModelTimeout, PromptLimitExceeded, ProviderError,
+)
 from appsec_review.inference.execution import CallContext, Execution
 from appsec_review.inference.recording import MODE_ENVIRONMENT, RECORDINGS, recorded, unit_scope
 from appsec_review.inference.request import ReviewModelRequest, review_user_text
@@ -31,16 +33,21 @@ ROOT = Path(__file__).parents[3]
 
 @pytest.fixture
 def runtime(monkeypatch, tmp_path):
-    """Copilot, as far as the adapter sees it. `script` holds what the next sends do; the default is an answer."""
+    """Copilot, as far as the adapter sees it. `script` holds what the next sends do; the default is an answer.
+
+    A dict is what the runtime does to the session before the model answers: `removed` messages, `compaction`
+    without a report of what that cost, or `replaced` by a summary with one. `then` is the step after that.
+    """
     package, session, events = (ModuleType(name) for name in
                                 ("copilot", "copilot.session", "copilot.session_events"))
     session.ModelCapabilitiesOverride = session.ModelLimitsOverride = SimpleNamespace
     session.PermissionDecisionUserNotAvailable = lambda: SimpleNamespace(kind="user-not-available")
     for name in ("RawSessionEventData", "AssistantMessageData", "AssistantUsageData", "SessionErrorData",
-                 "SessionWarningData"):
+                 "SessionWarningData", "SessionUsageInfoData", "SessionTruncationData", "SessionCompactionStartData",
+                 "SessionCompactionCompleteData"):
         setattr(events, name, type(name, (SimpleNamespace,), {}))
     state = SimpleNamespace(script=[], sends=[], open=0, sessions=0, directories=[], resume_error=None,
-                            input_tokens=1000)
+                            input_tokens=1000, runtime_tokens=1000, token_limit=100_000)
 
     class Session:
         def __init__(self, options, session_id, resumed):
@@ -73,6 +80,23 @@ def runtime(monkeypatch, tmp_path):
                 text=prompt, seen=seen, model=self.options["model"], resumed=self.resumed,
                 answers=[item["text"] for item in before if item["type"] == "assistant.message"]))
             number, step = len(state.sends), state.script.pop(0) if state.script else None
+
+            def emit(name, **values):
+                self.options["on_event"](SimpleNamespace(agent_id=None, data=getattr(events, name)(**values)))
+
+            shortened = step if isinstance(step, dict) else {}
+            if state.runtime_tokens is not None:
+                emit("SessionUsageInfoData", current_tokens=state.runtime_tokens, token_limit=state.token_limit)
+            removed = shortened.get("removed", 0)
+            emit("SessionTruncationData", messages_removed_during_truncation=removed, token_limit=state.token_limit,
+                 tokens_removed_during_truncation=700 * removed,
+                 pre_truncation_tokens_in_messages=state.runtime_tokens and state.runtime_tokens + 700 * removed)
+            if shortened.keys() & {"compaction", "replaced"}:
+                emit("SessionCompactionStartData", current_tokens=state.runtime_tokens)
+            if "replaced" in shortened:
+                emit("SessionCompactionCompleteData", success=True, messages_removed=3, compaction_tokens_used=(
+                    SimpleNamespace(input_tokens=600, output_tokens=60, cache_read_tokens=None)))
+            step = step.get("then") if isinstance(step, dict) else step
             if isinstance(step, BaseException):
                 raise step
             if isinstance(step, SimpleNamespace):
@@ -334,12 +358,134 @@ def test_a_session_that_cannot_be_reopened_is_replaced(runtime):
     assert _resumed(runtime) == [False, False]
 
 
-def test_a_conversation_that_would_pass_the_input_limit_starts_again(runtime):
-    execution, runtime.input_tokens = _execution(), 99_900
+@pytest.mark.parametrize("provider, counted, limit, continued", [
+    (74_000, 74_000, 100_000, True), (74_000, 76_000, 100_000, False), (76_000, 74_000, 100_000, False),
+    (40_000, 40_000, 50_000, False), (1000, None, 100_000, False),
+], ids=["below", "runtime-counts-more", "provider-counts-more", "runtime-limit", "no-runtime-count"])
+def test_a_conversation_is_continued_only_well_below_the_input_limit(runtime, provider, counted, limit, continued):
+    execution = _execution()
+    runtime.input_tokens, runtime.runtime_tokens, runtime.token_limit = provider, counted, limit
     for turn in (1, 2):
         execution.call(copilot_sdk.send, _request(turn), timeout_seconds=30)
     _check(runtime, _request(1), _request(2))
-    assert _resumed(runtime) == [False, False]
+    assert _resumed(runtime) == [False, continued]
+    assert [item.transport["sent"] for item in execution.receipts] == ["whole", "continued" if continued else "whole"]
+    assert execution.receipts[1].transport["runtime_tokens"] == counted
+
+
+def _tokens(receipt: Any) -> tuple[Any, ...]:
+    usage = receipt.usage
+    return usage.input_tokens, usage.output_tokens, usage.cache_tokens, usage.unavailable_reason
+
+
+@pytest.mark.parametrize("then", [
+    None, "not an answer", "I can't help with that request.", ProviderError("disconnected", code="network"),
+    SimpleNamespace(error_type="query", message="blocked", status_code=400, error_code="content_filter"),
+], ids=["answer", "unreadable", "refusal", "error", "blocked"])
+def test_an_answer_to_a_shortened_conversation_never_counts(runtime, tmp_path, monkeypatch, then):
+    monkeypatch.setenv(MODE_ENVIRONMENT, "reuse")
+    runtime.script = [None, {"removed": 5, "then": then}]
+    for attempt in (1, 2):
+        execution = _execution(tmp_path / RUN)
+        with unit_scope(run_root=tmp_path / RUN, job_id=JOB, repository_root=None, target_root=None, run_id=RUN,
+                        attempt_id=f"attempt_{attempt:04d}", unit_id="unit", events=None):
+            results = [execution.call(recorded(copilot_sdk.send), _request(turn), timeout_seconds=30)
+                       for turn in (1, 2, 3)]
+        if attempt == 1:
+            receipts = execution.receipts
+    # The second attempt gets the answer to the whole text from the recordings and asks nothing.
+    assert [result.usage_source for result in results] == ["replay"] * 3
+    assert [result.proposal["answer"] for result in results] == [1, 3, 4]
+    _check(runtime, _request(1), _request(2), _request(2), _request(3))
+    assert _resumed(runtime) == [False, True, False, True]
+    # Both sends of turn 2 were paid for. One that failed before its report leaves the total incomplete.
+    lost = isinstance(then, (Exception, SimpleNamespace))
+    assert [_tokens(item) for item in receipts] == [
+        (1000, 1, 5, None), (1000, 3, 5, "incomplete_provider_usage") if lost else (2000, 5, 10, None),
+        (1000, 4, 5, None)]
+    assert receipts[1].transport == {"sent": "whole", "runtime_tokens": 1000, "messages_removed": 5,
+                                     "compaction": False, "discarded_answers": 1}
+    assert receipts[2].transport["messages_removed"] == 0
+
+
+@pytest.mark.parametrize("failure, raised", [
+    (TimeoutError(), (ModelTimeout, TimeoutError)),
+    (ProviderError("rejected", code="rpc_invalid_request"), ProviderError),
+    (SimpleNamespace(error_type="query", message="prompt is too long: context length exceeded", status_code=413),
+     ExecutionLimit),
+], ids=["timeout", "error", "context"])
+def test_the_cost_of_a_dropped_answer_stays_when_the_whole_text_fails_too(runtime, failure, raised):
+    execution = _execution()
+    execution.call(copilot_sdk.send, _request(1), timeout_seconds=30)
+    runtime.script = [{"removed": 5}, failure]
+    with pytest.raises(raised):
+        execution.call(copilot_sdk.send, _request(2), timeout_seconds=30)
+    assert _resumed(runtime)[:3] == [False, True, False]
+    receipt = execution.receipts[1]
+    assert _tokens(receipt)[:3] == (1000, 2, 5) and receipt.transport["discarded_answers"] == 1
+    assert receipt.usage.unavailable_reason in {None, "incomplete_provider_usage"}
+
+
+def test_a_refusal_of_the_whole_text_after_a_dropped_answer_still_goes_to_the_other_model(runtime):
+    execution = _execution()
+    runtime.script = [None, {"removed": 5}, ProviderError("blocked", code="content_filter")]
+    for turn in (1, 2):
+        execution.call(copilot_sdk.send, _request(turn), timeout_seconds=30)
+    _check(runtime, _request(1), _request(2), _request(2), _request(2, model=NEON))
+    assert _resumed(runtime) == [False, True, False, False]
+    assert [_tokens(item) for item in execution.receipts] == [
+        (1000, 1, 5, None), (1000, 2, 5, "incomplete_provider_usage"), (1000, 4, 5, None)]
+
+
+def test_a_whole_text_that_the_runtime_shortens_fails_as_too_long(runtime, tmp_path, monkeypatch):
+    monkeypatch.setenv(MODE_ENVIRONMENT, "reuse")
+    execution, runtime.runtime_tokens = _execution(tmp_path / RUN), 99_000
+    runtime.script = [{"removed": 5}]
+    with unit_scope(run_root=tmp_path / RUN, job_id=JOB, repository_root=None, target_root=None, run_id=RUN,
+                    attempt_id="attempt_0001", unit_id="unit", events=None):
+        with pytest.raises(PromptLimitExceeded) as caught:
+            execution.call(recorded(copilot_sdk.send), _request(1), timeout_seconds=30)
+    assert (caught.value.tokens, caught.value.cap) == (102_500, 100_000) and len(runtime.sends) == 1
+    assert _tokens(execution.receipts[0]) == (1000, 1, 5, None)
+    assert execution.receipts[0].failure_code == "model_token_cap"
+    assert not [path for path in (tmp_path / RUN / RECORDINGS / JOB).glob("??/*.json")
+                if json.loads(path.read_text(encoding="utf-8")).get("result")]
+
+
+def test_a_summary_beside_the_answer_leaves_the_usage_incomplete_and_ends_the_session(runtime):
+    execution = _execution()
+    runtime.script = [None, {"compaction": True}]
+    for turn in (1, 2, 3):
+        execution.call(copilot_sdk.send, _request(turn), timeout_seconds=30)
+    _check(runtime, _request(1), _request(2), _request(3))
+    assert _resumed(runtime) == [False, True, False]
+    assert [_tokens(item) for item in execution.receipts] == [
+        (1000, 1, 5, None), (1000, 2, 5, "incomplete_provider_usage"), (1000, 3, 5, None)]
+    assert [item.transport["compaction"] for item in execution.receipts] == [False, True, False]
+
+
+def test_an_answer_to_a_summary_never_counts_and_both_are_paid(runtime):
+    execution = _execution()
+    runtime.script = [None, {"replaced": True}]
+    results = [execution.call(copilot_sdk.send, _request(turn), timeout_seconds=30) for turn in (1, 2)]
+    _check(runtime, _request(1), _request(2), _request(2))
+    assert _resumed(runtime) == [False, True, False] and results[1].proposal["answer"] == 3
+    assert _tokens(execution.receipts[1]) == (2600, 65, 10, "incomplete_provider_usage")
+    assert execution.receipts[1].transport["discarded_answers"] == 1
+
+
+def test_how_a_request_was_sent_is_in_the_receipt_and_not_in_the_recording(runtime, tmp_path, monkeypatch):
+    monkeypatch.setenv(MODE_ENVIRONMENT, "reuse")
+    root = tmp_path / RUN
+    for attempt in (1, 2):
+        execution = _execution(root)
+        with unit_scope(run_root=root, job_id=JOB, repository_root=None, target_root=None, run_id=RUN,
+                        attempt_id=f"attempt_{attempt:04d}", unit_id="unit", events=None):
+            execution.call(recorded(copilot_sdk.send), _request(1), timeout_seconds=30)
+        stored = json.loads((root / execution.receipt_refs[0]["path"]).read_text(encoding="utf-8"))
+        assert (stored["transport"] or {}).get("sent") == ("whole" if attempt == 1 else None)
+    recordings = [path.read_text(encoding="utf-8") for path in (root / RECORDINGS / JOB).glob("??/*.json")]
+    assert len(recordings) == 1 and '"transport"' not in recordings[0]
 
 
 @pytest.mark.parametrize("change", [

@@ -23,6 +23,9 @@ from .request import ReviewModelRequest
 
 _KEPT = 2  # the last turn, and the one before it for when the last answer is rejected
 _MAX_HISTORY_BYTES = 32 * 1024 * 1024
+#: The part of the prompt limit up to which a session is continued. The runtime starts to summarize a session at
+#: 80% and removes its oldest messages at the limit; a whole text in a new session does neither.
+_CONTINUE_UP_TO = 0.75
 
 #: What may differ between two turns of one conversation. Any other difference is another task.
 _CHANGING = (
@@ -42,6 +45,13 @@ UPDATE_NOTE = (
     "under 'remove' no longer apply, and the entries under 'append_to_transcript' come after the last entry of "
     "'transcript'. Answer the request as it now stands."
 )
+
+
+class HistoryCut(ProviderError):
+    """The model answered, but the runtime had taken a part of the request out of the session before."""
+
+    def __init__(self) -> None:
+        super().__init__("Copilot runtime shortened the request", retryable=True, code="network")
 
 
 class SessionNotContinued(ProviderError):
@@ -79,10 +89,14 @@ class Turn:
     session_id: str = ""
     history: bytes = b""
     context_tokens: int = 0
+    token_limit: int | None = None
 
     def answered(self, config_directory: str | Path, *, session_id: str, message_id: Any,
-                 context_tokens: int | None) -> Turn:
-        """This turn with the history of its closed session, or without one if that is not certainly whole."""
+                 context_tokens: int | None, token_limit: int | None = None) -> Turn:
+        """This turn with the history of its closed session, or without one if that is not certainly whole.
+
+        `context_tokens` is the size of the session with the answer, and `token_limit` the limit the runtime applies.
+        """
         if "repair" in self.prompt or not context_tokens or not isinstance(message_id, str) or not message_id:
             return self  # after a repair, the next turn must not see the rejected answer again
         path = history_path(config_directory, session_id)
@@ -94,7 +108,8 @@ class Turn:
             return self
         if not history.endswith(b"\n") or json.dumps(message_id).encode() not in history:
             return self
-        return replace(self, session_id=session_id, history=history, context_tokens=context_tokens)
+        return replace(self, session_id=session_id, history=history, context_tokens=context_tokens,
+                       token_limit=token_limit)
 
 
 class Conversation:
@@ -119,8 +134,9 @@ class Conversation:
             if update is None:
                 continue
             text = _text(update)
-            # Two bytes for a token is a careful estimate: past the limit the reply would not count.
-            if before.context_tokens + len(text.encode("utf-8")) // 2 <= max_input_tokens:
+            limit = min(max_input_tokens, before.token_limit or max_input_tokens)
+            # Two bytes for a token is a careful estimate of a message that nobody has counted yet.
+            if before.context_tokens + len(text.encode("utf-8")) // 2 <= limit * _CONTINUE_UP_TO:
                 return Turn(identity, prompt, Continuation(before.session_id, before.history, text))
         return Turn(identity, prompt)
 

@@ -1000,6 +1000,7 @@ def _record(scope: _Scope, store: _Store, key: str, sequence: int, wire: str | N
     else:
         result = Usage.from_result(result).normalize(result)
         serialized = asdict(result)
+        serialized.pop("transport", None)  # how this one call was sent is for its receipt, not for a replay
         if serialized["refusal_fallback"] is None:
             serialized.pop("refusal_fallback")
         proposal, raw = serialized["proposal"], serialized["raw_response"]
@@ -1099,6 +1100,7 @@ def _as_replay(result: ModelResult) -> ModelResult:
         client_cold_start_ms=None,
         model_limits=None,
         model_answer=None,
+        transport=None,
     )
     return attach_peak_tokens(
         replayed,

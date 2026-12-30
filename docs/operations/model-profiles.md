@@ -266,14 +266,18 @@ the new transcript entries and the changed fields.
 | --- | --- |
 | Which calls | Every `copilot-sdk` conversation of more than one turn, for all jobs and models. |
 | What the model gets | The first request in full, its own answers, and one message per later turn with the changes. Applied in order, the messages give exactly the request that would otherwise be sent; the adapter checks this before each turn. |
-| When a turn is sent in full again | The first turn; the first live turn after recorded answers; after a timeout, a failure or a refusal; for another model or reasoning level; when earlier text changed; when the session would pass the input limit. |
+| When a turn is sent in full again | The first turn; the first live turn after recorded answers; after a timeout, a failure or a refusal; for another model or reasoning level; when earlier text changed; when the session would pass 75% of the input limit. |
 | An invalid answer | The repair request follows it in the same session. The turn after the repair continues from before the invalid answer. |
 | What stays between turns | A copy of the session history in the memory of the worker. The session itself is closed and its files are removed after every turn. Cells never share one. |
-| Recordings and receipts | Unchanged: they hold the whole request, so earlier recordings stay valid. |
+| Near the input limit | The runtime counts tokens differently from the provider, and at its own limit it removes or summarises the oldest messages. The larger of the two counts, plus the last answer and the new message, must therefore stay under 75% of the limit. If the runtime reports no count, the next turn is sent in full. |
+| If the runtime still removes messages | The answer is dropped and never recorded, its tokens are counted, and the turn is sent again in full. A full request that the runtime shortens fails as `model_token_cap`, like any request that is too long. |
+| If the runtime still summarises | The summary is a model call without a usage report. The usage of the call is marked `incomplete_provider_usage`, the budget keeps the full reservation as possible extra cost, and the next turn is sent in full. |
+| Recordings | Unchanged: they hold the whole request, so earlier recordings stay valid. |
+| Receipts | They hold the whole request too. `transport`, which is not part of the request hash, says how it was sent. |
 
 **In a run:** `cache_tokens` of a receipt is what was read from the cache, `cache_write_tokens` what was written.
-From the second turn on, most of the input should be read. The cache expires after some minutes, so a turn that waits
-longer than that pays the full price again.
+From the second turn on, most of the input should be read, until the conversation passes 75% of the input limit: from
+there every turn pays the full price. So does a turn that waits some minutes, because the cache expires.
 
 **Switch it off** with `continue_copilot_sessions = false` under `[inference]`, in `appsec-review.toml` or in a
 profile. Every turn is then sent in full in a new session.

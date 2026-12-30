@@ -269,6 +269,8 @@ class CallReceipt:
     model_answer: Mapping[str, Any] | None = None
     # The models that refused before this call; set only on calls to a refusal fallback model.
     refusal_fallback: Mapping[str, Any] | None = None
+    # How the Copilot adapter sent the request. Not part of the request, its hash or its recording.
+    transport: Mapping[str, Any] | None = None
 
 
 def _sanitize_provider_detail(error: BaseException | None) -> dict[str, Any] | None:
@@ -609,12 +611,13 @@ class Execution:
             observed_usage = getattr(observed, "usage", None)
             if getattr(exc, "usage_source", None) == "replay":
                 usage = Usage(source="replay", unavailable_reason="recorded_replay")
-            if (isinstance(observed, (ModelOutputError, CopilotRoutingError, ProviderError, PromptLimitExceeded))
+            if (isinstance(observed, (ModelOutputError, CopilotRoutingError, ProviderError, ExecutionLimit, TimeoutError))
                     and result is None and isinstance(observed_usage, Mapping)):
                 usage = Usage.from_result(ModelResult(
                     {}, **{name: observed_usage.get(name) for name in
                            ("input_tokens", "output_tokens", "cache_tokens", "cache_write_tokens")},
-                    usage_source=usage.source))
+                    usage_source=usage.source,
+                    usage_unavailable_reason=getattr(observed, "usage_unavailable_reason", None)))
             safety.retain_failure("inference.execution", exc, request_sha256=request_hash,
                                   execution_id=self.execution_id)
             raise
@@ -662,7 +665,7 @@ class Execution:
                 queue_delay_ms, call_latency_ms, prompt_metrics, reused if type(reused) is bool else None,
                 token_count(getattr(connection, "client_cold_start_ms", None)),
                 provider_detail, getattr(connection, "model_limits", None),
-                getattr(connection, "model_answer", None), before)
+                getattr(connection, "model_answer", None), before, getattr(connection, "transport", None))
             self.receipts.append(receipt)
             if self.context is not None:
                 context = self.context
@@ -688,6 +691,7 @@ class Execution:
                     model_limits=receipt.model_limits,
                     model_answer=receipt.model_answer,
                     refusal_fallback=receipt.refusal_fallback,
+                    transport=receipt.transport,
                     accounting_error_class=receipt.accounting_error_class,
                     execution_mode="replay" if usage.source == "replay" else "inference",
                     usage_source=usage.source, usage_unavailable_reason=usage.unavailable_reason, **usage.actual)
