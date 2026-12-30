@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections import deque
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from concurrent.futures import FIRST_EXCEPTION, wait
 import copy
 from dataclasses import asdict, fields, replace
@@ -68,7 +68,7 @@ from .batching import (
     trim,
 )
 from . import relied_on
-from .call_context import REACHED, exact_link, is_indirect, possible_links, reached_link
+from .call_context import REACHED, exact_link, is_indirect, known_link, possible_links, reached_link
 from .containment import MAX_ERROR_CHARS, PART_FAILED, ReceiptIntegrityError, containable_failure, error_text
 from .control_groups import for_cheaper_model
 from . import failure_check, follow_up
@@ -77,6 +77,7 @@ from .evidence import EvidenceResolver, prerequisite_binding, redact
 from .first_pass import mark_set_aside, run_first_pass
 from .gap_counts import asked_places, with_condensed_gaps
 from .guidance import compose, pin_bundle
+from .known_callers import KNOWN_CALLERS
 from .looked_up import definitions_of, lookups_of, with_gaps, with_looked_up
 from .missing_source import MAX_FOLLOW_UPS, Missing, missing_definitions, missing_source, with_not_found
 from .obligations import CALLER_RULES, VERSION, procedure_for, subjects
@@ -1679,6 +1680,8 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
             for entry in entries:
                 if entry["readable"]:
                     allowed.setdefault(entry["identity"], package["component"]["component_id"])
+        for identity in _readable_callers(package, package.get(KNOWN_CALLERS, ())):
+            allowed.setdefault(identity, package["component"]["component_id"])
     queries = 0
     refunded = 0  # Reads that were not returned for lack of room; they may be asked again.
     unread = UnreadSource()
@@ -2531,6 +2534,12 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
     return outcome
 
 
+def _readable_callers(package: Mapping[str, Any], primaries: Iterable[str]) -> list[str]:
+    """The files with callers of these questions that can be read as evidence of this component."""
+    return [caller["identity"] for primary in primaries for known in package.get(KNOWN_CALLERS, {}).get(primary, ())
+            for caller in known["callers"] if caller.get("readable")]
+
+
 @retrieval_caller(job_id="job_owasp_control_assessment", caller_kind="owasp_assessment")
 def accept_obligations(package: Mapping[str, Any], proposal: Mapping[str, Any] | None,
                        resolver: EvidenceResolver | None, *,
@@ -2559,6 +2568,7 @@ def accept_obligations(package: Mapping[str, Any], proposal: Mapping[str, Any] |
             *package.get("expansion_identities", ()),
             *(entry["identity"] for identity in obligation["evidence_ids"]
               for entry in package.get(REACHED, {}).get(identity, ()) if entry["readable"]),
+            *_readable_callers(package, obligation["evidence_ids"]),
         }
         resolved_citations = []
         first_pass_failures: list[tuple[str, str, str | None, bool]] = []
@@ -2614,6 +2624,11 @@ def accept_obligations(package: Mapping[str, Any], proposal: Mapping[str, Any] |
                             bindings.append(linked)
                             continue
                         unsure = possible_links(package.get("call_context"), subject, resolved)
+                        if not unsure and (caller := known_link(package, subject, resolved)):
+                            if caller[0]["match"] == "exact":
+                                bindings.append(caller[1])
+                                continue
+                            unsure = [{**caller[0], "relation": "caller"}]
                         try:
                             binding = prerequisite_binding(subject, resolved)
                             link = next((link for link in unsure if link["relation"] == binding["kind"]
@@ -2684,7 +2699,16 @@ def accept_obligations(package: Mapping[str, Any], proposal: Mapping[str, Any] |
                     str(resolved.get("evidence_id")) for _, resolved, check in resolved_citations
                     if (check.get("prerequisite_binding") or {}).get("kind") == "caller"],
                 reached=[entry for identity in obligation["evidence_ids"]
-                         for entry in package.get(REACHED, {}).get(identity, ())])
+                         for entry in package.get(REACHED, {}).get(identity, ())],
+                known=[known for identity in obligation["evidence_ids"]
+                       for known in package.get(KNOWN_CALLERS, {}).get(identity, ())])
+            if outcome != "not_satisfied":
+                gap, limits = relied_on.all_callers(callers, str(item["rationale"]), [
+                    (locator["path"], locator["lines"]) for _, resolved, check in resolved_citations
+                    if (check.get("prerequisite_binding") or {}).get("kind") == "caller"
+                    and (locator := resolved["reference"]["locator"]).get("lines")])
+                value["gaps"].extend(gap)
+                value["limitations"].extend(limit for limit in limits if limit not in value["limitations"])
             named = relied_on.only_possible(callers, str(item["rationale"]))
             if named and outcome == "not_satisfied":
                 value["limitations"].append(relied_on.limitation(named))

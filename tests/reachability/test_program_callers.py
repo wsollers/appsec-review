@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 
-from appsec_review.reachability import Edge, Function, Gap, Root, callers
+from appsec_review.reachability import Edge, Function, Gap, Root, Unresolved, callers
 from appsec_review.reachability.callers import ProgramCallers
 
 from .test_binary_evidence import FILE, ONE, candidates, key, program, row, target_set  # noqa: F401
@@ -159,3 +159,26 @@ def test_what_a_store_lacks_is_said_by_kind_and_build(tmp_path):
     found.look_up("src/a.cpp", 21, 29, "Loader::load")
     found.close()
     assert found.gaps[-1] == "the program store of build one records 1 callers not recorded, 2 pointer targets missing"
+
+
+@pytest.mark.parametrize("edges, lacking, roots, here, anywhere", [
+    ((), (), (), 0, 0),
+    ((), [Gap("callers_not_recorded", "load")], (), 1, 0),
+    ((), [Gap("caller_files_missing", path="src/lost.cpp")], (), 0, 1),
+    ((Edge("idle", "load", "address_taken", "src/a.cpp", 60),), [Gap("pointer_targets_missing", "check")], (), 1, 0),
+    ((Edge("idle", "load", "address_taken", "src/a.cpp", 60),), (), (), 0, 0),
+    ((), [Unresolved("check", "it->load", "src/a.cpp", 34, "template")], (), 1, 0),
+    ((), [Unresolved("check", "it->other", "src/a.cpp", 34, "template")], (), 0, 0),
+    ((), (), [Root("load", "export")], 1, 0)],
+    ids=["none", "function", "program", "pointer", "no-open-pointer", "by-name", "another-name", "started-outside"])
+def test_reasons_why_calls_can_be_missing(tmp_path, edges, lacking, roots, here, anywhere):
+    idle = function("idle()", 60, 60, key="idle")
+    found = ProgramCallers([build(tmp_path / "s", (*EDGES, *edges), [INPUT, Root("serve", "main"), *roots],
+                                  functions=[*FUNCTIONS, idle], gaps=[gap for gap in lacking if isinstance(gap, Gap)],
+                                  unresolved=[call for call in lacking if isinstance(call, Unresolved)])])
+    try:
+        lacks = found.unrecorded("src/a.cpp", 21, 29, "Loader::load")
+        assert (lacks.builds, len(lacks.here), len(lacks.anywhere)) == (("server",), here, anywhere), lacks
+        assert found.unrecorded("src/a.cpp", 900, 901, "gone") is None
+    finally:
+        found.close()

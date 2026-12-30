@@ -30,6 +30,7 @@ from . import side_context
 from .c_subjects import blank
 from .call_context import REACHED
 from .evidence import redact
+from .known_callers import CODE_BYTES, KNOWN_CALLERS, MAX_CODE, SPEAKS_OF_CALLERS, code_of, listed as list_of
 from .macros import MAX_PLACES, conditions_at, in_files, of_index
 from .read_focus import ReadFocus, SourceText, simple_name, subtract
 from .subject_selection import C_CPP
@@ -93,13 +94,17 @@ def missing_source(proposal: Mapping[str, Any], packages: Sequence[Mapping[str, 
     """The lookups for what the `cannot_verify` answers of this proposal name, at most `most`."""
     subjects = {(package["row_id"], item["obligation_id"]): str((item.get("subject") or {}).get("name") or "")
                 for package in packages for item in package["proof_obligations"] if item.get("supported")}
+    # Known callers come with the definitions. A search in the text for a common name finds calls of other functions.
+    known = {(package["row_id"], item["obligation_id"]) for package in packages for item in package["proof_obligations"]
+             if any("lines" in caller for identity in item.get("evidence_ids", ())
+                    for entry in package.get(KNOWN_CALLERS, {}).get(identity, ()) for caller in entry["callers"])}
     texts, needed, asked, own = [], [], set(), set()
     for row, item in _undecided(proposal):
         texts.append(_said(item))
         needed.append(_said_missing(item))
         if subject := subjects.get((row["row_id"], item["obligation_id"])):
             own.add(_class_of(subject))
-            if _CALLERS.search(texts[-1]):
+            if _CALLERS.search(texts[-1]) and (row["row_id"], item["obligation_id"]) not in known:
                 asked.add(simple_name(subject))
     said, limit = "\n".join(texts), min(most, MAX_LOOKUPS)
     names, missing, classes = _named(said), _named("\n".join(needed)), _classes(said)
@@ -148,13 +153,16 @@ def missing_definitions(proposal: Mapping[str, Any], packages: Sequence[Mapping[
 
     ``definitions`` is the macro table of the run with its ``files`` and, per path, the numbers of those ``around`` it.
     The ``listed`` files are left to the lookups, which give evidence that can be cited. A function of another
-    component that established calls lead to is given too: it cannot be read as evidence of this one.
+    component that established calls lead to is given too: it cannot be read as evidence of this one. An answer that
+    speaks of callers gets the known ones that it had not been given, and if these are all.
     """
     definitions = definitions or {}
     readable = _own_files_first(packages, listed)[:MAX_FILES]
-    listed, found, unsent, size = set(listed), [], [], 0
     answers = {(row["row_id"], item["obligation_id"]): item for row, item in _undecided(proposal)}
+    listed, found, unsent, size = set(listed), [], [], 0
+    callers: list[dict[str, Any]] = []
     before = [entry for turn in transcript for entry in turn.get("definitions", ())]
+    read = [record for turn in transcript for record in turn.get("evidence", ()) if "excerpt" in record]
     sources: dict[str, SourceText | None] = {}
 
     def source_of(identity: str) -> SourceText | None:
@@ -188,6 +196,10 @@ def missing_definitions(proposal: Mapping[str, Any], packages: Sequence[Mapping[
                               [record["reference"]["source_identity"], *readable], source_of) if names else []
             entries += _defined_around(names - {simple_name(entry["name"]) for entry in (*entries, *behind) if "name" in entry},
                                        path, definitions, listed, source_of, classes, own)
+            if SPEAKS_OF_CALLERS.search(_said(answer)):
+                _add_callers(callers, package, item, record, function, held, [*records.values(), *read], [
+                    entry["name"] for entry in before if entry["kind"] == KNOWN_CALLERS and function in entry.get("asked", ())],
+                             source_of)
             for entry in (*behind, *entries):
                 length = side_context.length(entry)
                 if _place(entry) in held:
@@ -210,7 +222,54 @@ def missing_definitions(proposal: Mapping[str, Any], packages: Sequence[Mapping[
                     unsent.append({**side_context.only_named(entry), "asked": [function], "component_id": component_id,
                                    "primary_evidence_ids": [record["evidence_id"]],
                                    "obligation_ids": [item["obligation_id"]]})
-    return [*found, *unsent] if found else []
+    return [*found, *unsent, *callers] if found or callers else []
+
+
+def _add_callers(found: list[dict[str, Any]], package: Mapping[str, Any], item: Mapping[str, Any],
+                 record: Mapping[str, Any], function: str, held: set[tuple[Any, ...]], records: Sequence[Mapping[str, Any]],
+                 listed: Iterable[str], source_of: Callable[[str], SourceText | None]) -> None:
+    """The code of the known callers that the request had not, the nearest first, then for each function if they are all.
+
+    One caller of many asked functions, such as a dispatcher, is given once.
+    """
+    component_id = package["component"]["component_id"]
+    own = {"asked": function, "primary_evidence_ids": record["evidence_id"], "obligation_ids": item["obligation_id"]}
+
+    def shown(caller: Mapping[str, Any]) -> bool:
+        return "lines" in caller and ((caller["path"], *caller["lines"]) in held or any(
+            _covers(other, caller["path"], caller["lines"]) for other in records) or _given(caller) is not None)
+
+    def _given(caller: Mapping[str, Any]) -> dict[str, Any] | None:
+        return next((entry for entry in found if entry["kind"] == side_context.CALL and entry["component_id"] == component_id
+                     and [entry["path"], entry["lines"]] == [caller["path"], list(caller["lines"])]
+                     and (caller["line"] == entry["call_line"] or "not shown]" not in entry["text"])), None)
+
+    def add(entry: dict[str, Any]) -> None:
+        found.append({**entry, "component_id": component_id, **{key: [value] for key, value in own.items()}})
+
+    new = False
+    for known in package.get(KNOWN_CALLERS, {}).get(record["evidence_id"], ()):
+        if above := known.get("above"):
+            if new:
+                break  # What calls the callers is for an answer that has seen all of these.
+        for caller in known["callers"]:
+            if "lines" not in caller:
+                continue
+            if (same := _given(caller)) is not None:
+                if same.get("toward") != caller.get("toward"):
+                    same.pop("toward", None)  # Its `reason` still says that it is not a call by name.
+                for key, value in own.items():
+                    if value not in same[key]:
+                        same[key].append(value)
+                new = True
+            elif not shown(caller) and (entry := code_of(
+                    {**caller, "toward": [known["name"]]} if above else caller, source_of, _hide)) is not None:
+                code = [side_context.length(other) for other in found if other["kind"] == side_context.CALL]
+                if len(code) < MAX_CODE and sum(code) + side_context.length(entry) <= CODE_BYTES:
+                    add(entry)
+                    new = True
+        if new or known["complete"] and known["name"] not in listed:
+            add(list_of(known, shown))
 
 
 def with_not_found(proposal: Mapping[str, Any], packages: Sequence[Mapping[str, Any]], identities: Iterable[str],
@@ -345,6 +404,14 @@ def _behind(packages: Sequence[Mapping[str, Any]], names: set[str], classes: Map
                       **{key: entry[key] for key in ("through", "builds") if key in entry},
                       "text": side_context.excerpt(source.lines, *entry["lines"], hide=_hide)})
     return found
+
+
+def _covers(record: Mapping[str, Any], path: str, lines: Sequence[int]) -> bool:
+    """If an evidence record holds these lines, without a cut."""
+    held = record["reference"].get("locator") or {}
+    return held.get("path") == path and bool(held.get("lines")) and held["lines"][0] <= lines[0] \
+        and lines[1] <= held["lines"][1] and bool(record.get("excerpt")) \
+        and not any("excerpt character cap" in str(gap) for gap in record.get("limitations", ()))
 
 
 def _place(entry: Mapping[str, Any]) -> tuple[Any, ...]:

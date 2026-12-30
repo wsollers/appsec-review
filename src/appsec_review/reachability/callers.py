@@ -11,7 +11,7 @@ For each build the call graph is read once, turned round and dropped, so only a 
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 import sqlite3
@@ -19,8 +19,8 @@ import struct
 from typing import Any
 
 from .query import View, view_of
-from .store import KINDS, Meter, Program, StoreError, numbers, short_name
-from .sweep import CERTAIN, DATA, HANDED_BACK, JUDGED, POSSIBLE, Graph, sweep
+from .store import KINDS, REASONS, Meter, Program, StoreError, numbers, short_name
+from .sweep import CERTAIN, DATA, HANDED_BACK, JUDGED, POSSIBLE, STARTS, Graph, sweep
 
 DIRECT, VIRTUAL, POINTER, BINARY_ONLY, THREAD, REFERENCE = (
     "direct", "virtual", "pointer", "binary only", "thread start", "reference")
@@ -112,6 +112,15 @@ class Known:
     route: Route | None
 
 
+@dataclass(frozen=True, slots=True)
+class Unrecorded:
+    """Why a function can have calls that no store holds."""
+
+    builds: tuple[str, ...]  # that have the function
+    here: tuple[str, ...]  # what a store says about this function, its name or its file
+    anywhere: tuple[str, ...]  # what it says about its whole program
+
+
 class _Build:
     """One store with its calls turned round and its best way from the input to each function."""
 
@@ -122,6 +131,8 @@ class _Build:
             graph = Graph(self.program, Meter())
             self.view: View = view_of(self.program, sweep(self.program, graph=graph))
             self.start, self.sources = graph.callers()
+            self.named = frozenset(graph.names_of)  # a call without a known target has their name
+            self.pointed = bytes(graph.indirect) if graph.pointers or graph.open_calls else b""
             self.sets = [(number, numbers(targets)) for number, targets in self.program.store.execute(
                 "SELECT id,targets FROM target_sets ORDER BY id")]
         except BaseException:
@@ -169,6 +180,17 @@ class _Build:
                 found.append(self._made(source, BINARY_ONLY, False, path, line or None, sizes[item], False))
                 shown.add((*self._who(source), path, line))
         return found, shown, left_out
+
+    def unrecorded(self, number: int) -> Iterator[str]:
+        """Why this function can have calls that the store doesn't hold."""
+        yield from (REASONS.get(kind, kind) for kind in self.view.recorded_gaps(number, self.view.function(number)))
+        if number in self.named:
+            yield REASONS["unresolved_calls"]
+        if self.pointed and self.pointed[number]:
+            yield REASONS["pointer_targets_missing"]
+        if self.program.store.execute(f"SELECT 1 FROM roots WHERE function=? AND kind IN ({','.join('?' * len(STARTS))})",  # noqa: S608
+                                      (number, *STARTS)).fetchone():
+            yield "code outside the program starts it"
 
     def gaps(self) -> str:
         """What the store itself says it lacks, by kind."""
@@ -354,6 +376,17 @@ class ProgramCallers:
         return Known(tuple(calls[key] for key in sorted(calls, key=lambda key: (key[0], key[1] or 0, key[2]))),
                      len(left_out - shown), best if best is not None and len(best.steps) > 1 else None)
 
+    def unrecorded(self, path: str, first: int, last: int, name: str) -> Unrecorded | None:
+        """What the stores say about calls of this function that they can lack, or None if no store has it."""
+        builds, here, anywhere = [], set(), set()
+        for build in self._opened():
+            if ids := build.find(path, first, last, short_name(name)):
+                builds.append(build.program.build)
+                anywhere.update(REASONS.get(kind, kind) for kind in build.view.anywhere)
+                for number in ids:
+                    here.update(build.unrecorded(number))
+        return Unrecorded(tuple(builds), tuple(sorted(here)), tuple(sorted(anywhere - here))) if builds else None
+
     def callees(self, path: str, first: int, last: int, name: str) -> Called | None:
         """What a function calls, or None if no store has it. The weaker word of two builds about a call counts."""
         found: dict[Any, Callee] = {}
@@ -415,4 +448,4 @@ def _both(one: Call, other: Call) -> Call:
 
 
 __all__ = ["BINARY_ONLY", "DIRECT", "FEW_TARGETS", "POINTER", "REFERENCE", "THREAD", "VIRTUAL", "Call", "Called", "Callee",
-           "Known", "Open", "ProgramCallers", "Route", "Step"]
+           "Known", "Open", "ProgramCallers", "Route", "Step", "Unrecorded"]

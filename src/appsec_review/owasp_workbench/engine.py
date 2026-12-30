@@ -20,6 +20,7 @@ from .build_files import NOT_COMPILED
 from .call_context import CallContext
 from .c_subjects import CRYPTOGRAPHY, INPUT_ENTRY, LOGIN_CHECK, REMOTE_REQUEST, of_family, only_apart
 from .guidance import assign, load_registry
+from .known_callers import KNOWN_CALLERS
 from .logged_secrets import logs_secret
 from .request_code import called_function
 from .standards import StandardCatalog, control_records, digest
@@ -46,7 +47,7 @@ def _hash(value: Any) -> str:
 def package_identity(package: Mapping[str, Any]) -> str:
     """The id of a package's content, which is the same whichever attempt built it."""
     content = {key: value for key, value in package.items()
-               if key not in {"package_id", "guidance", "guidance_by_role"}}
+               if key not in {"package_id", "guidance", "guidance_by_role", KNOWN_CALLERS}}  # The last is never sent.
     if "retrieval_manifest" in content:
         content["retrieval_manifest"] = without_location(content["retrieval_manifest"])
     return f"package-{_hash(content)[:24]}"

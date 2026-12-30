@@ -507,6 +507,9 @@ obtained by rescanning an inline excerpt outside its class.
 Assumed semantics and requested prerequisites still prevent a decisive
 outcome; Python authorization retains its complete-module prerequisite gate.
 
+A V16.5.1 question about a function that hands out no data about an error, only a fixed status, is `not_applicable` whatever the
+callers do.
+
 The error-handling controls whose procedure asks what the callers do (`V16.3.4`, `V16.5.1`, `V16.5.3`) also
 get direct callers from the accepted code graph (`call_context.py`). Two parts of it are searched. The call-site
 facts of the builds hold the calls a compiler resolved, but in a large build only for the neighbourhood of the
@@ -615,7 +618,8 @@ place once, within the same bounds.
 - **Callers without a name.** If every known caller is only possible, those two answers are also refused when their rationale
   speaks of callers at all ("the callers check it", "call site", "upstream", "dispatcher", "called by", "input route"), with a
   gap that has the word found. This also stops an answer that only says "returns the error to its caller". A rationale that rests on
-  such callers in other words can't be recognized. For called functions there is no such rule about words, only the next one.
+  such callers in other words can't be recognized. [A pass that rests on callers](#a-pass-that-rests-on-callers) has more rules.
+  For called functions there is no such rule about words, only the next one.
 - **A possible called function in the reason.** What a possible caller can't settle, a called function that is only possible
   can't settle either: another one can run in its place. `satisfied` and `not_applicable` are refused when their rationale names
   one, or a function listed in `open_calls`, and no established call from the asked function leads there. `not_satisfied` stands
@@ -638,7 +642,7 @@ place once, within the same bounds.
 A lookup ends after a fixed number of database steps, not after a time, so the same question gets the same package on every
 machine. A lookup that ends early is a gap.
 
-A missing call shows nothing: the package never says that all callers are there or that there are none. The stores don't
+A missing call shows nothing: the first request never says that all callers are there or that there are none. The stores don't
 hold file hashes, so a call is used only if the function at its place in the accepted source is the one that the store names.
 
 The summary of the stores is an optional input. If a database has no store, or the job is off, the job has a gap that starts
@@ -648,6 +652,29 @@ and lists of calls are part of a request that has some, also without a store. A 
 evidence, has none of these words. A part that is cut from a larger package keeps the rules of the
 whole one, so it can have these words although its own questions have no such caller (T-5323). A recorded answer to a request
 that has these words, or a `call_sites` entry, from before these rules isn't used again, and the question is paid for once more.
+
+#### A pass that rests on callers
+
+What one caller checks says nothing about the others. The package keeps, unsent, who calls each asked function and who calls
+its established callers (`known_callers`, `owasp_workbench/known_callers.py`), with the lines of each caller and an answer to
+the question if these are all. They are all (`complete`) only if
+
+- each known call is made by name, and the lines around each can be shown,
+- no program store has a gap about the function, such as a file with compile errors, a call without a known target that may
+  mean it, a library that can call it, an address that is taken while calls through unknown pointers exist, or a start from
+  outside the program, and
+- at least one call and a store with the function exist.
+
+What a store lacks for its program as a whole, such as files that couldn't be exported, is not counted here but stays a limitation
+of the answer. So `complete` means "nothing known speaks against it", not a proof.
+
+If the rationale of `satisfied` or `not_applicable` names a known caller, or speaks of callers and cites one, it must name or
+cite every one, and `complete` must hold; the same goes for the callers of a caller. If it speaks of callers without naming one, there may be
+only one known and `complete` must hold. Otherwise the answer becomes `cannot_verify` with a gap that says how many callers are
+missing or why there can be others. "Returns it to the caller" and "the caller's buffer" don't count as such words. A plain word
+such as `check` names one of several callers only with its class, quoted or with a bracket. Whether the code of every caller
+was read isn't checked, only that each is named; the list that the models get marks callers `not given`, and its rule says that
+their code is needed. `not_satisfied` can rest on a single caller with an established call.
 
 If `job_program_reachability` fails, this job and everything after it aren't started. That is intended, because later jobs
 need the stores anyway. There is no cycle: that job needs only the target catalog, the build and the CodeQL databases.
@@ -866,6 +893,12 @@ searched, the asked function's own file first. The class that the answer gives w
 same name in another class is read only if there is no better match. What was read this way can be cited like other source.
 Named functions that no readable source has are listed in the `limitations` of the answer, so the reason for an open
 question is a fact that is really missing.
+If the open answer speaks of callers, a call site, a dispatcher or what is upstream, the turn gives the code of the known callers
+that it had not (at most 8 and 16,000 characters, a long one around its call) and a `known_callers` list with `complete`, the
+reasons why there can be others, and which code is `not given`. If all of these were shown, the callers of the callers come next.
+A dispatcher that runs many asked functions through a table is given once, marked `possible`, with all of them in `asked`. A
+known caller with an established call can also be cited when a lookup read it. The files are searched for calls of the asked name
+only if no caller is known, because a common name also finds calls of other functions.
 The same extra turn gives definitions of what the answer names as missing even if no listed file has them: a macro, a
 constant, the size of an array, a type or a function, from the headers the asked file includes and the sources beside
 them. At most six and 6,000 characters are sent, small ones first; others are only named. They are plain lines and
