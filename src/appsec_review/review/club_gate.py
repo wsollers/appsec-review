@@ -116,7 +116,7 @@ def check_ratings(ratings: Iterable[tuple[str, Rating]], settings: Any) -> str |
 
     ``score_issues`` looks after every area, and waits for claims of several areas before it stops. Here no area comes any
     more, so a club with one or two of them stops too, with ``UnusableAnswersError``. So does a club without a single
-    rating, unless every model refused all of its claims: then the text of its gap is returned (``check_scored``).
+    rating, unless a restart would change nothing about that: then the text of its gap is returned (``check_scored``).
     """
     areas: dict[str, Counter[str | None]] = {}
     for area_id, rating in ratings:

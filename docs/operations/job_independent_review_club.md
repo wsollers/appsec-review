@@ -836,7 +836,8 @@ in `O(1)` memory:
   reported with its reason, so the club cannot end `SUCCEEDED` with areas left over.
 - Unrated propositions: `club_claim_scoring_unfinished` gives the number of propositions that were never asked about, because the
   budget for ratings or the time of the club was used up. `club_claim_scoring_unrated` says that no proposition has a rating
-  because every model refused all of them. They are held as `not_scored`.
+  and a restart wouldn't change that: every model refused them, or they are over the models' token limits. They are held as
+  `not_scored`.
 - Partial caller lists: `caller_edges` ends with one `{"caller_list": "partial", "reasons": [...]}`
   entry when a caller lookup was unanswered, cut or joined to an incomplete graph. The verifier is
   told not to read such a list as all the callers.

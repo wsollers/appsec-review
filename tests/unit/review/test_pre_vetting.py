@@ -18,12 +18,14 @@ import pytest
 from appsec_review.config.inference_review import parse_inference_review_settings
 from appsec_review.config.vetting import SEVERITY_LEVELS, VettingSettings
 from appsec_review.inference import ModelResult
-from appsec_review.inference.errors import ModelTimeout, ProviderError
+from appsec_review.inference.errors import (
+    ExecutionLimit, ModelTimeout, ModelTokenCapExceeded, PromptLimitExceeded, ProviderError,
+)
 from appsec_review.inference.recording import request_key
 from appsec_review.jobs.job_inference_security_review.schemas import SchemaSet
 from appsec_review.review import pre_vetting, scoring_total
 from appsec_review.review.budget import JobBudget
-from appsec_review.review.issue_scores import REFUSALS, combined, in_scope, score_counts, settled
+from appsec_review.review.issue_scores import SAME_AGAIN, combined, in_scope, score_counts, settled
 from appsec_review.review.lead_first_check import LeadCheckOutageError, ScoringLimitError, UnusableAnswersError
 from appsec_review.review.lead_triage import request_sha256
 from appsec_review.review.references import CweConsequence, CweEntry, CweReference
@@ -608,8 +610,87 @@ def test_an_issue_counts_as_refused_only_if_every_model_refused_it(main, second,
     assert (score.status, score.cause) == ("unscored", cause)
 
 
+def _too_large() -> ExecutionLimit:
+    return ExecutionLimit("model_token_cap")        # the provider's own count, so nothing here could tell before
+
+
+def _over_output() -> ModelTokenCapExceeded:
+    return ModelTokenCapExceeded(ModelResult({"schema": RESULT, "items": []}, input_tokens=100, output_tokens=9000),
+                                 tokens=9000, cap=8000)
+
+
+@pytest.mark.parametrize("error", [
+    _too_large, lambda: ExecutionLimit("input_byte_bound"), lambda: PromptLimitExceeded(tokens=9, cap=8),
+    lambda: ModelTokenCapExceeded(ModelResult({"schema": RESULT, "items": []}, input_tokens=9, output_tokens=1),
+                                  tokens=9, cap=8, dimension="input")])
+def test_an_issue_that_is_too_large_for_every_model_is_told_from_a_used_up_budget(error, tmp_path, settings) -> None:
+    asked: list[tuple[str, int]] = []
+
+    def fails(request: Any) -> Exception:
+        asked.append((request.model, len(request.task_input["sources"])))
+        return error()
+
+    score = _score(_context(tmp_path, settings, _failing(_Model(), fails)), settings, (1,))["claim-001"]
+    assert (score.status, score.cause) == ("unscored", "request_too_large")
+    assert asked == [(MAIN, 1), (SECOND, 1), (MAIN, 0), (SECOND, 0)]        # and without its source
+
+
+def test_an_issue_that_no_request_has_room_for_costs_no_call(tmp_path, settings) -> None:
+    small = replace(settings, models={**settings.models, settings.pre_vetting.model_profile: replace(
+        settings.models[settings.pre_vetting.model_profile], max_input_tokens=1)})
+    model = _Model()
+    score = _score(_context(tmp_path, small, model), small, (1,))["claim-001"]
+    assert (score.cause, model.requests) == ("request_too_large", [])
+
+
+@pytest.mark.parametrize("error", [_too_large, _over_output])
+def test_what_is_over_the_limit_of_one_model_is_rated_by_the_other(error, tmp_path, settings) -> None:
+    infer = _failing(_Model(), lambda request: error() if request.model == MAIN else None)
+    scores = _score(_context(tmp_path, settings, infer), settings, (1, 2))
+    assert {(score.status, score.model) for score in scores.values()} == {("scored", SECOND)}
+
+
+def test_an_issue_too_large_for_the_provider_is_asked_about_without_its_source(tmp_path, settings) -> None:
+    infer = _failing(_Model(lambda _number: "high"), lambda request: _too_large() if request.task_input["sources"] else None)
+    scores = _score(_context(tmp_path, settings, infer), settings, (1, 2))
+    assert {score.cause for score in scores.values()}.isdisjoint({"request_too_large", "budget"})
+
+
+@pytest.mark.parametrize(("main", "second", "cause"), [
+    (_over_output, _over_output, "output_limit_every_try"),
+    (_over_output, _refusal, "output_limit_every_try"),
+    (_too_large, _refusal, "request_too_large"),
+    (_refusal, _too_large, "request_too_large"),
+    (_over_output, _too_large, "output_limit_every_try"),
+    # The other model may answer after a restart
+    (_too_large, lambda: ModelTimeout("no reply"), "timeout"),
+    (lambda: ModelTimeout("no reply"), _too_large, "timeout"),
+    (_over_output, lambda: ModelTimeout("no reply"), "timeout"),
+    (lambda: ModelTimeout("no reply"), _over_output, "timeout")])
+def test_a_limit_stands_as_the_cause_only_if_every_model_has_one(main, second, cause, tmp_path, settings) -> None:
+    infer = _failing(_Model(), lambda request: main() if request.model == MAIN else second())
+    score = _score(_context(tmp_path, settings, infer), settings, (1,))["claim-001"]
+    assert (score.status, score.cause) == ("unscored", cause)
+    assert (cause in SAME_AGAIN) == (cause != "timeout")
+
+
+@pytest.mark.parametrize(("errors", "cause"), [
+    ([_over_output, _over_output], "output_limit_every_try"),
+    ([lambda: ModelTimeout("no reply"), _over_output], "model_token_limit"),
+    ([_over_output, lambda: ModelTimeout("no reply")], "timeout")])
+def test_the_output_limit_stands_only_when_every_try_met_it(errors, cause, tmp_path, settings) -> None:
+    alone = replace(settings, first_check=replace(settings.first_check, outage_fallback_model=""),
+                    retry=replace(settings.retry, retry_on_timeout=False))
+    left = [*errors, *errors[-1:] * 3]
+    infer = _failing(_Model(), lambda request: _over_output() if len(_numbers(request)) > 1 else left.pop(0)()
+                     if _numbers(request) == [1] else None)
+    scores = _score(_context(tmp_path, alone, infer), alone, (1, 2))        # a limit of both together is no try of one
+    assert (scores["claim-001"].cause, scores["claim-002"].status) == (cause, "scored")
+
+
 @pytest.mark.parametrize(("error", "cause"), [
-    (_refusal, "second_opinion_refused"), (lambda: ModelTimeout("no reply"), "second_opinion_missing")])
+    (_refusal, "second_opinion_refused"), (lambda: ModelTimeout("no reply"), "second_opinion_missing"),
+    (_too_large, "request_too_large"), (_over_output, "output_limit_every_try")])
 def test_a_refused_second_opinion_is_told_from_one_that_another_try_can_bring(error, cause, tmp_path, settings) -> None:
     asked: list[Any] = []
 
@@ -624,12 +705,13 @@ def test_a_refused_second_opinion_is_told_from_one_that_another_try_can_bring(er
 
 
 @pytest.mark.parametrize("refused", [1, 2])               # their order follows from what they say
-def test_two_issues_with_one_id_count_as_refused_only_if_both_are(refused, tmp_path, settings) -> None:
-    infer = _failing(_Model(lambda _number: None), lambda request: _refusal() if refused in _numbers(request) else None)
+@pytest.mark.parametrize("error", [_refusal, _too_large])
+def test_two_issues_with_one_id_count_as_refused_only_if_both_are(error, refused, tmp_path, settings) -> None:
+    infer = _failing(_Model(lambda _number: None), lambda request: error() if refused in _numbers(request) else None)
     issues = [_issue(1, statement=f"statement {number}") for number in (1, 2)]
     score, = score_issues(_context(tmp_path, settings, infer), settings, scope_id="package-1", lane="hunt",
                           issues=issues).values()
-    assert score.status == "unscored" and score.cause not in REFUSALS
+    assert score.status == "unscored" and score.cause not in SAME_AGAIN
 
 
 def test_one_refused_issue_does_not_cost_its_neighbours_their_rating(tmp_path, settings) -> None:

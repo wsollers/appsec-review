@@ -290,13 +290,21 @@ ones that the club left open. Both look once more when the last area is rated, s
 Fewer than 10 claims are too few for the share. But a finished job is never asked again, so the last look also stops when
 not one claim of the hunt, about the leads, or of the club has a rating. Each of these three groups counts for itself:
 
-- **Another try can help.** At least one claim failed for something other than a refusal: a timeout, a provider error, an
-  invalid or empty answer, or a cause that the job doesn't know. The job stops with `UnusableAnswersError`. A request that
-  is too large, a model's token limit and a switched-off model profile count here too, although they need a change first. The
-  message gives the number per cause, and a restart asks only about the open claims again.
-- **Every configured model refused every claim.** A restart wouldn't change that, so the job goes on. The claims are held as
+- **Another try can help.** At least one claim failed for something that isn't on the list below: a timeout, a provider error,
+  an invalid or empty answer, or a cause that the job doesn't know. The job stops with `UnusableAnswersError`. A switched-off
+  model profile counts here too, although it needs a change first. The message gives the number per cause, and a restart asks
+  only about the open claims again.
+- **A restart with the same settings would end the same way for every claim.** So the job goes on. The claims are held as
   `not_scored`, and the job records the gap `claim_scoring_unrated: none of the claims about leads (3) has a rating:
-  refused: 3`, or `club_claim_scoring_unrated` for the club. The final report names it under `claims_not_scored`.
+  refused: 3`, or `club_claim_scoring_unrated` for the club. The final report names it under `claims_not_scored`. The causes:
+  - `refused`: every configured model refused the claim.
+  - `request_too_large`: the claim alone, without any source, is over the input limit of every configured model that
+    didn't refuse it.
+  - `output_limit_every_try`: each of the at least two tries with the claim alone went over the model's output limit (with
+    `stop_on_fault`, the only one). `model_token_limit` means that another try ended differently, and stops the job.
+
+  If one model refuses or is over a limit, the other one is asked. When that one fails in a way that can be repaired, its
+  cause counts, and the job stops.
 - With `max_unusable_share = 1.0` the job goes on in the first case too, with the same gap.
 
 Claims that a model left undecided or rated without a valid source line, and those that the budget didn't reach, are no
