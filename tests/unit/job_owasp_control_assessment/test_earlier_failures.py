@@ -245,23 +245,36 @@ def test_a_changed_function_or_snapshot_has_no_earlier_finding():
     assert earlier_failures.with_findings([package()], [{**row, "target_id": "t2"}], found) == 0
 
 
-def test_the_job_checks_an_earlier_failure_for_every_component_and_asks_a_settled_one_once(tmp_path, raw):  # noqa: F811
-    fixture = one_store_in_two_components(tmp_path)
+def with_a_third_model(fixture, raw, *outcomes):
+    """Run the job once per outcome; how often each attempt asked the third model, and the last attempt's rows."""
     folder = fixture.run_root / "jobs" / "job_owasp_control_assessment" / "default"
     changes = {"failure_verifier_profile": "checker", "models": {
         "checker": {**raw["models"]["reviewer"], "model": "gpt-checker"}}}
     asked_third = []
-    for number, outcome in enumerate(("not_satisfied", "satisfied", "satisfied"), 1):
+    for number, outcome in enumerate(outcomes, 1):
         shutil.rmtree(fixture.run_root / "data" / "indexes" / "owasp", ignore_errors=True)
         transport = ScriptedAssessment(outcome)
         outputs = execute(fixture, transport, attempt=number, changes=changes)
         (folder / f"attempt_{number:04d}" / "status.json").write_text(json.dumps({"terminal_status": "COMPLETED_WITH_GAPS"}))
         asked_third.append(sum(call.model == "gpt-checker" for call in transport.calls))
-        rows = [row for row in outputs["join.deterministic_join"]["joined"]["results"]
-                if row["control_identity"] == "ASVS:5.0.0:V1.2.4"]
-        checked_rows = [row for row in rows if any(earlier_failures.RECORD in item for item in row["obligations"])]
-        assert (len({row["component_id"] for row in checked_rows}) >= 2) is (number == 2) is bool(checked_rows)
-        if number == 2:
-            assert all(any(FAILED in text for text in row["limitations"]) for row in checked_rows)
-            assert not any(FAILED in text for row in rows for text in row["gaps"])
+    return asked_third, [row for row in outputs["join.deterministic_join"]["joined"]["results"]
+                         if row["control_identity"] == "ASVS:5.0.0:V1.2.4"]
+
+
+def checked_again(rows):
+    return [row for row in rows if any(earlier_failures.RECORD in item for item in row["obligations"])]
+
+
+def test_the_job_checks_an_earlier_failure_for_every_component(tmp_path, raw):  # noqa: F811
+    asked_third, rows = with_a_third_model(one_store_in_two_components(tmp_path), raw, "not_satisfied", "satisfied")
+    assert all(asked_third)
+    assert len({row["component_id"] for row in checked_again(rows)}) >= 2
+    assert all(any(FAILED in text for text in row["limitations"]) for row in checked_again(rows))
+    assert not any(FAILED in text for row in rows for text in row["gaps"])
+
+
+def test_the_job_checks_a_settled_earlier_failure_once(tmp_path, raw):  # noqa: F811
+    asked_third, rows = with_a_third_model(
+        accepted_fixture(tmp_path), raw, "not_satisfied", "satisfied", "satisfied")
     assert asked_third[0] and asked_third[1] and not asked_third[2]
+    assert rows and not checked_again(rows)
