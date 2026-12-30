@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+import errno
 import sqlite3
 
 import pytest
@@ -211,6 +212,36 @@ def test_a_lookup_that_failed_through_the_disk_is_not_a_function_that_is_nowhere
     failed.__cause__ = sqlite3.OperationalError("disk I/O error")
     with pytest.raises(MachineFault, match="disk I/O error"):
         told()
+
+
+@pytest.mark.parametrize("fault", [OSError(errno.EMFILE, "too many open files"), OSError(errno.EIO, "disk")], ids=str)
+def test_a_file_is_not_passed_over_through_a_fault_of_the_machine(fault):
+    reached = {"name": "Second::Validate", "identity": "app/a.cpp", "path": "app/a.cpp", "file_sha256": "s", "lines": [4, 6],
+               "readable": False, "through": ["Check"]}
+    errors = []
+
+    def look(name, reached, search, *arguments, **options):
+        proposal, packages, source = undecided(f"The body of {name} is missing.", reached)
+
+        def read(identity):
+            if errors:
+                raise errors[0]
+            return source(identity)
+
+        return search(proposal, packages, *arguments, open_source=read, **options)
+
+    for asked in (
+            ("Third::Validate", [], missing_source.missing_source, (), (), CLASSES),
+            ("Second::Validate", [reached], missing_source.missing_definitions, None)):
+        options = {"most": 2, "max_lines": 100} if len(asked) > 4 else {"listed": ["app/b.cpp"]}
+        errors[:] = []
+        assert look(*asked, **options)
+        errors[:] = [fault]
+        with pytest.raises(OSError) as raised:
+            look(*asked, **options)
+        assert raised.value is fault
+        errors[:] = [FileNotFoundError(errno.ENOENT, "gone")]
+        assert not look(*asked, **options)
 
 
 def test_the_function_that_an_established_call_leads_to_comes_first():

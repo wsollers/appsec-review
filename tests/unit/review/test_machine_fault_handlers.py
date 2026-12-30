@@ -7,14 +7,17 @@ from typing import Any
 
 import pytest
 
+from appsec_review.graph import settings as graph_settings
 from appsec_review.jobs.job_inference_security_review import evidence_fulfillment
 from appsec_review.machine_faults import MachineFault
 from appsec_review.retrieval import EntityKind
+from appsec_review.retrieval import core as retrieval_core
 from appsec_review.retrieval.core import RetrievalGap
-from appsec_review.review import cell_retrieval, evidence
+from appsec_review.review import cell_retrieval, cells, evidence, ledger, references, scope
 from appsec_review.review.asked_source import reads_of
 from appsec_review.review.lead_first_check_sources import AcceptedLookSources
 from appsec_review.review.lead_triage_settings import FirstCheckSettings
+from appsec_review.review.ledger import IntegrityError
 from appsec_review.review.package_view import ViewLimits, _Builder
 
 LIMITS = SimpleNamespace(max_results=100)
@@ -109,6 +112,7 @@ ANSWERS: dict[str, tuple[Callable[[Exception], Any], Any]] = {
         {"lead_family": "dependency_advisory", "rule_id": "CVE-2020-0001"}]},
         query_sca_reachability=raising(error)).sca_reachability_info()[0], []),
     "view file of a call": (call_site_file, False),
+    "cell cursor": (lambda error: cells._cursor_after(core(find=raising(error)), "find", {"kind": "symbol"}, [{}], 1), None),
     "view documents of a route": (lambda error: routes("documents", error), []),
     "view code of a route": (lambda error: routes("source", error), []),
 }
@@ -172,3 +176,57 @@ def test_a_cell_is_not_told_that_a_lookup_was_unanswered_when_the_machine_failed
 def test_a_receipt_that_cannot_be_read_names_no_lines(monkeypatch, tmp_path, error):
     monkeypatch.setattr(Path, "read_text", raising(error))
     assert reads_of(SimpleNamespace(receipt_paths=(tmp_path / "receipt.json",))) == {}
+
+
+def expand(error: Exception) -> Any:
+    lookup = SimpleNamespace(tool="find", parameters={"limit": 5}, filter_sha256="f")
+    return cells._expand(
+        SimpleNamespace(view=None), SimpleNamespace(seen=set()),
+        SimpleNamespace(max_depth=1, authorize=lambda *_args, **_options: lookup),
+        core(find=raising(error)), SimpleNamespace(parameters={"ref": "asr:symbol:" + "0" * 64}))
+
+
+def test_expanding_an_identity_does_not_skip_a_lookup_that_failed_through_the_machine():
+    fault = OSError(errno.EMFILE, "too many open files")
+    with pytest.raises(OSError) as raised:
+        expand(fault)
+    assert raised.value is fault
+    gap = RetrievalGap("the lookup failed")
+    assert {item["code"] for item in expand(gap)[1]} == {"tool_error:RetrievalGap"}
+    gap.__cause__ = fault
+    with pytest.raises(MachineFault, match="too many open files"):
+        expand(gap)
+
+
+@pytest.mark.parametrize("place", ["index", "ledger", "settings"])
+def test_a_fault_in_what_the_run_accepted_can_be_tried_again(place, tmp_path, monkeypatch):
+    """Changed content stops the review at once. A step that ran out of files gets its second try."""
+    def look(error: Exception) -> None:
+        with monkeypatch.context() as patched:
+            if place == "index":
+                patched.setattr(scope, "load_verified_manifest", raising(error))
+                scope._verified(tmp_path, tmp_path / "accepted.json", "0" * 64)
+            elif place == "ledger":
+                patched.setattr(ledger.DiskRows, "raw", raising(error))
+                ledger.LedgerEvents.raw(object.__new__(ledger.LedgerEvents), 0)
+            else:
+                patched.setattr(Path, "read_text", raising(error))
+                folder = tmp_path / "data" / "configuration"
+                folder.mkdir(parents=True, exist_ok=True)
+                (folder / "manifest.json").write_bytes(b"{}")
+                graph_settings.run_configuration(tmp_path)
+
+    fault = OSError(errno.EMFILE, "too many open files")
+    with pytest.raises(OSError) as raised:
+        look(fault)
+    assert raised.value is fault
+    with pytest.raises((IntegrityError, graph_settings.RunConfigurationError)):
+        look(CONTENT[1])
+
+
+def test_the_reference_catalogue_is_not_called_unavailable_through_a_fault(tmp_path, monkeypatch):
+    monkeypatch.setattr(retrieval_core, "resolve_accepted_manifest", raising(CONTENT[1]))
+    assert references.accepted_feed_pins(tmp_path)[0] is None
+    monkeypatch.setattr(retrieval_core, "resolve_accepted_manifest", raising(OSError(errno.EIO, "disk")))
+    with pytest.raises(OSError, match="disk"):
+        references.load_cwe_reference(tmp_path)

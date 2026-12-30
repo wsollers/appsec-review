@@ -25,7 +25,8 @@ fair-share allocation, and the attempt's :class:`JobBudget`. A team runs:
 Every cell runs through ``review.cells.reuse_or_run``; every cited relation is re-resolved through
 ``review.evidence.resolve_relation``; every failure is a typed gap with exactly one terminal cell
 record. Only :class:`IntegrityError`, a fault of this machine and a stop before vetting is paid for
-(:class:`VettingStoppedError`) propagate; the step then runs once more, unless the error forbids it. The lane's events are sealed into one ledger shard.
+(:class:`VettingStoppedError`) propagate; the step then runs once more, unless the error forbids it.
+The lane's events are sealed into one ledger shard.
 """
 from __future__ import annotations
 
