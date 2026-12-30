@@ -200,8 +200,8 @@ reachability step let through, set aside and held. It has the numbers of the rev
   analysed build records the C or C++ file as not compiled, and `file_not_parsed` if tree-sitter has no usable output for the
   file. `missing_facts` counts the facts by name. `without_a_function` counts the issues in C and C++ files for which no
   build has a function: `file_not_built`, and two kinds that go on, `no_function_at_the_place` (a build has the file) and
-  `path_without_function_or_gap` (no store says anything about the file). The last one mixes compiled files without a function
-  with paths that no store has seen, so it doesn't prove that paths are spelled differently.
+  `path_without_function_or_gap` (no store says anything about the file). If a store lacks the list of its build's files, the
+  last one mixes compiled files without a function with paths that no store has seen, so it doesn't prove that paths are spelled differently.
 - `lead_scoring`: all leads that were scored without a lead package.
 - `proposals`: rows before issues found several times were joined, and how many of those were set aside although the
   same issue went on elsewhere.

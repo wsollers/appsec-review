@@ -9,7 +9,7 @@ last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 # Review package and finding-lead contract
 
 Status: implementation contract. Inference review packages are schema version 7
-(`appsec-review/review-package/7`, assembly rule `assemble-review-packages/19`); the catalog-derived
+(`appsec-review/review-package/7`, assembly rule `assemble-review-packages/20`); the catalog-derived
 document packages below stay at version 3. Accepted-manifest scope assembly, lane A
 finding-lead packages for every lead family, lane B review-unit ranking and hunt packages,
 membership audits and the package manifest are implemented in `src/appsec_review/review/`
@@ -80,7 +80,7 @@ fact and are counted in `omitted_tokens`. When a file has both kinds of fact, it
 | Contract field | Accepted source and current query |
 |---|---|
 | `run_id`, `manifest_sha256`, `target_snapshot` | `resolve_accepted_manifest` and `load_verified_manifest` in `retrieval/core.py` and `retrieval/index.py`; verify each shard and the source snapshot before assembly. |
-| `scope`, `source_ids`, `artifact_ids` | Catalog component, source, build-unit and artifact entities; `find`, `query_artifacts`. `trust_boundary_id` is set only when every file of the package is in one accepted trust boundary and in no other (`trust_boundaries.basis: member_files`), or when the data flows of a hunted operation cross one (`data_flow`); otherwise it is `null` and `trust_boundaries.reason` says why. `trust_boundaries` (since `assemble-review-packages/19`) also gives the `state`, how many boundaries hold the files (`total`) and up to eight of them (`candidates`). Their facts are `context` entries of role `trust_boundary`. A boundary whose file list the index cut leaves the answer open and is a gap of the package. These links are routing context, not evidence. On a hunt package (v7) `scope` has no `source_ids`: the unit's source identities are in the referenced unit context document. |
+| `scope`, `source_ids`, `artifact_ids` | Catalog component, source, build-unit and artifact entities; `find`, `query_artifacts`. `trust_boundary_id` is set only when every file of the package is in one accepted trust boundary and in no other (`trust_boundaries.basis: member_files`), or when the data flows of a hunted operation cross one (`data_flow`); otherwise it is `null` and `trust_boundaries.reason` says why. With `data_flow`, `state` and `candidates` still are the answer of the file map, and `reason` says so when that answer is another one. `trust_boundaries` (since `assemble-review-packages/19`) also gives the `state`, how many boundaries hold the files (`total`) and up to eight of them (`candidates`). A hunt package or its view that is too big leaves `package_files` and `candidates` out before it leaves out a lead, and joins the gaps about cut file lists into one with their number; the unit context document has every candidate and `omitted_rows.jsonl` lists those the package doesn't show (since `/20`). Their facts are `context` entries of role `trust_boundary`. A boundary whose file list the index cut leaves the answer open and is a gap of the package. These links are routing context, not evidence. On a hunt package (v7) `scope` has no `source_ids`: the unit's source identities are in the referenced unit context document. |
 | `unit_context` (v7) | `{schema, path, sha256, size_bytes, counts}`: the hash-pinned reference to the unit's context document (`package-unit-context/2`, `unit-context/<sha256>.json` beside the packages), published once per hunted unit and listed in the manifest under `unit_contexts`. It holds the unit's `context` entries, `scope.source_ids`, unit-wide `entity_ids` and, from `/2`, the unit's collation `facets` ([collation-pass.md](collation-pass.md)); the body's `context` is empty and its `retrieval.entity_ids` are the partition's own. The document also lists every coverage gap of the unit, every neighborhood row, every scanner lead with the partition that shows its source, and every function and entry point of its campaign area. A finding-lead package has such a document as soon as `max_context_entries` or `max_package_bytes` cuts anything from it: written before the first cut, it lists every context entry (tags by name), evidence gap and granted identity. `null` on a finding-lead package that is shown whole. Consumers read the body through `resolve_package_document`, which verifies and merges the document back ([dataflow-bounded-slices.md](dataflow-bounded-slices.md), "Package, view and manifest"). |
 | `lead_menu` | `review/lead_families.py`: one versioned rule per lead family (see gate 3). Source-SAST and CodeQL reuse `normalize_reported_severity` and the accepted `scanner_correlation` lead facts of `indexing/sast.py` for suppression, duplicate and flow identities. Each lead keeps its accepted identity, scanner, rule, bounded `message`, `rule_cwe` (from the scanner's CWE fields or its SARIF rule and result tags, else from the CERT rule; `retrieval/rule_tags.py`, `review/cert_weaknesses.py`), native severity, reported severity, `severity_rule` and `severity_basis`. `severity_record` preserves the original values, any audited assessment and reason, the effective value, and any unresolved triage gap. |
 | `lead_menu[].unlocated_disposition`, `lead_menu[].unlocated_detail` | Only on a lead whose scanner names no source file: `undecided` or `first_party`, and the reason from the accepted `scanner_correlation` lead fact's `origin` (`indexing/bytecode_origin.py`). An `undecided` lead may be in a library; the reviewer has to settle that first. The unit context's `scanner_leads` repeats the disposition without the reason. |
@@ -318,7 +318,7 @@ required keys, validated at load:
 | `max_slice_lines` | slice lines per package | 1–2000 |
 | `max_slice_lines_per_function` | slice lines per function | 1–`max_slice_lines` |
 
-**The model-facing view (`package-view/9`, `review/package_view.py`).** A cell is shown a view built at cell time
+**The model-facing view (`package-view/10`, `review/package_view.py`).** A cell is shown a view built at cell time
 from the stored package, never stored as an identity and never part of a reuse basis (the basis stays the hash of the
 stored package). Labels are assigned in a fixed order so one package always yields the same labels: `L` lead, `S`
 source, `K` sink, `R` range, `G` guard, `F` call site (chain hops first, then callers, then callees), `P` flow, `E`
@@ -351,7 +351,8 @@ View rule history: `/2` added the secret redaction; `/3` carries a lead's `artif
 artifact lead without a source path out of source rendering, and adds the scope's artifact ids to the retrieval
 terms; `/4` renders dataflow-bounded leads as slice lines and adds the slice summary (paths, lines, omitted lines,
 strategy states) to the neighborhood summary; `/8` adds `omitted_rows.jsonl`, the context entries of a cut
-finding-lead package in `unit_context.jsonl` and the campaign files to the paths a locator may name.
+finding-lead package in `unit_context.jsonl` and the campaign files to the paths a locator may name; `/10` drops the
+candidate trust boundaries before a hunt's leads and says beside every threat model check that it is a place to look.
 
 **Nothing that is cut is out of reach.** A package or view may show the start of a list; its gap then names a route
 that brings the rest, to the end: `expand` for the `.jsonl` files, `query_code_graph` for callers, callees, flows,
@@ -507,8 +508,8 @@ The three view bounds live next to the package bounds:
    the following one. Its menu lists the leads at that source, those without a finding-lead package of
    their own first, then by reported severity and identity, and embeds no source or raw scanner
    output. There is no fixed number of leads per package. When a body exceeds `max_package_bytes`,
-   neighborhood and campaign routing rows go first and only as many as needed, then leads from the
-   end of the menu; the unit context document keeps all of them, the view lists what is left out in
+   neighborhood and campaign routing rows go first and only as many as needed, then the candidate trust
+   boundaries, then leads from the end of the menu; the unit context document keeps all of them, the view lists what is left out in
    `omitted_rows.jsonl`, and a `truncated` gap of the package names each cut with its count. Context beyond
    `max_context_entries`, or beyond the byte bound of a single-lead package, is omitted with a
    `truncated` gap and `omitted_context`. Leads are never dropped, and one lead never

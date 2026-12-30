@@ -130,7 +130,9 @@ from appsec_review.review.source_windows import (
     SourceBudget, SourceText, SourceWindow, UnitSource, UnitWindows, assign as assign_windows, holds_program,
     never_shown,
 )
-from appsec_review.review.threat_links import BOUNDARY_ROLE, MODEL_CHECK_ROLE, QUERY_SET as THREAT_LINKS, ThreatLinks
+from appsec_review.review.threat_links import (
+    BOUNDARY_ROLE, MODEL_CHECK_ROLE, QUERY_SET as THREAT_LINKS, Placement, ThreatLinks, reduced_record,
+)
 from appsec_review.review.tool_paths import (
     PACKAGE_TIERS, compact_tool_path, merge_tool_paths, omitted_tool_path_gap, reduce_tool_path, tool_path_gap,
     unread_tool_path_gap,
@@ -148,7 +150,7 @@ from appsec_review.storage.atomic import canonical_json
 
 
 PACKAGE_SCHEMA = "appsec-review/review-package/7"
-ASSEMBLY_RULE = "appsec-review/assemble-review-packages/19"
+ASSEMBLY_RULE = "appsec-review/assemble-review-packages/20"
 UNIT_CONTEXT_SCHEMA = "appsec-review/package-unit-context/2"
 UNIT_FACETS_RULE = "appsec-review/unit-facets/2"
 HUNT_FACET_OBLIGATION_RULE = "appsec-review/hunt-facet-obligations/1"
@@ -524,7 +526,8 @@ def merge_unit_context(document: Mapping[str, Any], unit_document: Mapping[str, 
     ``retrieval.entity_ids`` the sorted union of the body's own identities and the document's. The coverage gaps
     are the body's, which say what it leaves out, and then those only the document lists. ``campaign_listing``,
     ``neighborhood_listing`` and ``lead_listing`` are the complete lists of which a hunt body may have room for
-    only a part; the leads are those at the partition's own source. The ``unit_context`` reference stays, so a
+    only a part; the leads are those at the partition's own source. ``trust_boundary_listing`` holds the candidate
+    trust boundaries the body doesn't name. The ``unit_context`` reference stays, so a
     view can show the reference instead of the entries; the entries a finding-lead body embeds itself are named in
     ``embedded_context``.
     """
@@ -553,6 +556,10 @@ def merge_unit_context(document: Mapping[str, Any], unit_document: Mapping[str, 
     if document["kind"] == "hunt":
         if "neighborhood" in unit_document:
             merged["neighborhood_listing"] = unit_document["neighborhood"]
+        if "trust_boundaries" in unit_scope:
+            named = {item["boundary_id"] for item in scope["trust_boundaries"].get("candidates", ())}
+            merged["trust_boundary_listing"] = [item for item in unit_scope["trust_boundaries"]["candidates"]
+                                                if item["boundary_id"] not in named]
         if "scanner_leads" in unit_document:
             number = document["partition"]["number"]
             merged["lead_listing"] = [lead for lead in unit_document["scanner_leads"] if lead["partition"] == number]
@@ -4693,7 +4700,7 @@ class _Assembler:
                               rest: Sequence[ContextEntry] = (), leads: Sequence[tuple[int, Lead]] = (),
                               neighborhood: Mapping[str, Any] | None = None,
                               gaps: Iterable[ScopeGap] = (), campaign: Mapping[str, Any] | None = None,
-                              scanner_blind: bool = False, trust_boundary_id: str | None = None) -> UnitContext:
+                              scanner_blind: bool = False, placement: Placement | None = None) -> UnitContext:
         """The unit-wide material of one hunted unit, published once and referenced by every partition.
 
         ``entity_ids`` are the identities every partition of the unit grants: the unit's source files,
@@ -4703,7 +4710,8 @@ class _Assembler:
         with the number of the partition that shows its source, ``gaps`` the unit's coverage gaps, ``campaign`` its
         area record and ``neighborhood`` its sinks and entry points: the document lists them all and grants the
         identities of the leads, functions and entry points, also where a partition has no room for them.
-        ``trust_boundary_id`` is the boundary the packages of the unit name.
+        ``placement`` gives the boundary the packages of the unit name and every candidate, of which a package may
+        have room for none.
         """
         listing = {key: [{name: value for name, value in item.items() if value is not None}
                          for item in campaign.get(key, ())] for key in ("functions", "entry_points")} if campaign else None
@@ -4741,8 +4749,9 @@ class _Assembler:
                 entity_ids = [identity for identity in entity_ids if not identity.startswith("asr:tool_observation:")]
             return {
                 "schema": UNIT_CONTEXT_SCHEMA, "assembly_rule": ASSEMBLY_RULE, "unit_key": unit.key,
-                "scope": {"component_id": unit.component_id, "trust_boundary_id": trust_boundary_id,
-                          "build_unit_id": unit.build_unit_id, "source_ids": list(unit.source_ids)},
+                "scope": {"component_id": unit.component_id, "trust_boundary_id": placement.boundary_id if placement else None,
+                          "build_unit_id": unit.build_unit_id, "source_ids": list(unit.source_ids),
+                          **({"trust_boundaries": dict(placement.listing)} if placement else {})},
                 "context": [_context_entry_record(item, tier) for item in entries],
                 "facets": facets,
                 "entity_ids": entity_ids,
@@ -4920,7 +4929,8 @@ class _Assembler:
                                       f"the source of this unit's {len(unit.paths)} files is not divided over its "
                                       "packages: no accepted source could be read"))
         unit_gaps.extend(self.document_gaps)
-        unit_gaps.extend(ScopeGap(THREAT_LINKS, item.boundary_id, "truncated", item.reason) for item in placement.cut)
+        cut_gaps = [ScopeGap(THREAT_LINKS, item.boundary_id, "truncated", item.reason) for item in placement.cut]
+        unit_gaps.extend(cut_gaps)
         families, graph_shards, graph_gaps = self.graph.families(unit.build_unit_id, unit.paths, unit.key)
         graph_scopes = self.graph.scopes(unit.build_unit_id, unit.paths)
         neighborhood = self.graph.unit_neighborhood(embedded, self.graph_settings.max_call_depth)
@@ -4973,7 +4983,7 @@ class _Assembler:
             unit, embedded, rest=beyond, neighborhood=neighborhood,
             leads=[(share, lead) for share, found in enumerate(menus) for lead, *_ in found],
             gaps=(*unit_gaps, *bounded_gaps, *graph_gaps, *missing), campaign=campaign, scanner_blind=scanner_blind,
-            trust_boundary_id=placement.boundary_id)
+            placement=placement)
         self.unit_contexts[unit.key] = unit_context
         limit = self.settings.max_package_bytes
         whole = len(canonical_json([neighborhood, campaign]))
@@ -4988,6 +4998,8 @@ class _Assembler:
             key = f"{unit.key}#{share:05d}"
             following = f"{unit.key}#{share + 1:05d}" if share + 1 < len(shares) else None
             source_gaps = [] if unit_windows is None else [self._windows_gap(unit, unit_windows, share)]
+
+            links_reduced = False
 
             def build(dropped: int = 0, shown: int = len(found), control_tier: int = 0, gap_tier: int = 0,
                       oversize: Sequence[ScopeGap] = ()) -> tuple[str, bytes, list[ScopeGap], list]:
@@ -5012,7 +5024,15 @@ class _Assembler:
                         "lists the others"))
                 _, lead_gaps = ([], []) if scanner_blind else self.bounded_analysis.for_leads(
                     [lead for lead, *_ in chunk])
-                gaps = [*unit_gaps, *lead_gaps, *graph_gaps, *missing]
+                own_gaps = unit_gaps
+                if links_reduced:
+                    part_scope["trust_boundaries"] = reduced_record(placement.record)
+                    if len(cut_gaps) > 1:
+                        own_gaps = [*(gap for gap in unit_gaps if gap not in cut_gaps), ScopeGap(
+                            THREAT_LINKS, key, "truncated",
+                            f"files are missing from the file lists of {len(cut_gaps)} trust boundaries, so a file "
+                            "that is not listed there can still belong to them; gaps.jsonl names each")]
+                gaps = [*own_gaps, *lead_gaps, *graph_gaps, *missing]
                 if scanner_blind:
                     gaps = [gap for gap in gaps if not gap.scope.startswith("asr:tool_observation:")]
                 if gap_tier:
@@ -5051,6 +5071,12 @@ class _Assembler:
             if len(built[1]) <= limit:
                 return built
             shown = len(found)
+            if placement.record["candidates"] or len(cut_gaps) > 1:
+                # What the threat model says about the place goes before leads; the unit's document has it whole.
+                links_reduced = True
+                built = build(all_rows, shown, control_tier)
+                if len(built[1]) <= limit:
+                    return built
             if shown > 1:
                 shown = max(1, bisect_right(range(1, shown + 1), limit,
                                             key=lambda count: len(build(all_rows, count, control_tier)[1])))
