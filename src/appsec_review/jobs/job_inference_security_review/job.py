@@ -1475,6 +1475,8 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
                     ctx.core.close()
                 shared_sem.mark_lane_completed(lane, status="FAILED")
                 if not isinstance(exc, (IntegrityError, WorkAccountingError, VettingStoppedError)):
+                    if ctx is not None:
+                        ctx.budget.take_back_launches(lane)
                     from appsec_review.runtime import execution_safety as safety
                     safety.retain_failure(f"review.lane.{lane.value}", exc, ledger_path=str(ledger_path))
                     safety.fail(f"review lane failed: {type(exc).__name__}", action=f"review.lane.{lane.value}")
