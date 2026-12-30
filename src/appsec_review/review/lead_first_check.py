@@ -42,6 +42,9 @@ The answers to the first question, for a lead that admission leaves out:
   Without one, or when that is gone too, the step fails (``LeadCheckOutageError``, ``check_reachable``). A rate limit
   that never clears counts as gone, one that passes does not.
 
+The step also fails when too many answers can't be used, over all leads or over the last ones in a row
+(``UnusableAnswersError``, ``check_usable``, ``_LastAnswers``).
+
 For a lead that admission takes, only the rating can decide, not the answer to the first question. The setting
 ``check_admitted`` changes that: with ``assessed`` for those taken only for their assessed severity, which comes from a
 rule table or a CWE and not from a look at the place; with ``all`` for every one but the KEV-listed. Their answer
@@ -58,9 +61,11 @@ twice. ``check_accounting`` compares the rows with the in-scope leads and raises
 """
 from __future__ import annotations
 
+from bisect import bisect_left, insort
 from collections import Counter
 from dataclasses import dataclass, field, replace
 import json
+import math
 import threading
 import time
 from typing import Any, Callable, Collection, Iterable, Mapping, Protocol, Sequence
@@ -123,6 +128,7 @@ UNUSABLE_LEADS = 10                 # neither do fewer issues without a usable a
 # answer without a source line gets this far only if there was no source to name.
 NOT_THE_MODELS = frozenset({UNDECIDED, NO_CVSS, NO_LINE, "budget", "stopped", "source_unreadable"})
 UNAVAILABLE = "provider_unavailable"
+UNUSABLE = "unusable_answers"       # too many in a row can't be used (``_LastAnswers``)
 MIN_MAIN_LINES = 8
 GAP_FAILED = "first_check_failed"
 GAP_UNDECIDED = "first_check_undecided"
@@ -181,6 +187,7 @@ class _Entry:
     batch_id: str | None = None
     cause: str | None = None
     detail: str | None = None
+    turn: int = 0               # its place in the order of asking (``_LastAnswers``)
 
 
 def _worst(values: Iterable[Any]) -> str | None:
@@ -410,6 +417,53 @@ def statement_key(lead: Lead) -> tuple[Any, ...]:
             lead.rule_cwe, lead.family, lead.kev_listed is True)
 
 
+def answers_in_a_row(limit: float, issues: int) -> int:
+    """Over how many issues in a row the share ``limit`` holds as well, so that a model that breaks late is noticed.
+
+    They are as many as it takes for ``UNUSABLE_LEADS`` of them to be that share, and never fewer than that share of all
+    ``issues``: among many issues, a folder of files that the model refuses is no broken model.
+    """
+    return max(math.ceil(UNUSABLE_LEADS / limit), int(limit * issues)) if limit > 0 else issues
+
+
+@dataclass(slots=True)
+class _LastAnswers:
+    """Finds too many unusable answers in a row while a check still asks.
+
+    A row goes by the order in which the leads are asked about, not by the time of the answers. So neither requests that
+    run at once nor a restart, which asks only about the open leads, can change the verdict.
+    """
+
+    limit: float
+    size: int
+    asked: int = 0
+    unusable: list[tuple[int, str]] = field(default_factory=list)       # turn and cause, sorted
+    found: Counter[str] | None = None                                   # the causes of the first such row
+    _lock: Any = field(default_factory=threading.Lock)
+
+    def number(self, entries: Iterable[_Entry]) -> None:
+        for entry in entries:
+            if entry.cause is None:
+                entry.turn = self.asked
+                self.asked += 1
+
+    def given_up(self, entries: Iterable[_Entry]) -> bool:
+        """Note the entries without a usable answer. A model that doesn't answer at all is ``_watch``'s."""
+        enough = max(UNUSABLE_LEADS, int(self.limit * self.size) + 1)
+        with self._lock:
+            for entry in entries:
+                if entry.cause in NOT_THE_MODELS or entry.cause in BUSY or unreached(entry.cause, None):
+                    continue
+                said = entry.turn, entry.cause
+                insort(self.unusable, said)
+                at = bisect_left(self.unusable, said)
+                for start in range(max(0, at - enough + 1), min(at, len(self.unusable) - enough) + 1):
+                    row = self.unusable[start:start + enough]
+                    if self.found is None and row[-1][0] - row[0][0] < self.size:
+                        self.found = Counter(cause for _turn, cause in row)
+            return self.found is not None
+
+
 @dataclass(slots=True)
 class _Check:
     """One first check. ``ask`` runs a stage; the entries carry the result.
@@ -446,6 +500,7 @@ class _Check:
     switch: dict[str, Any] | None = None
     stopped: str | None = None
     limits: RateLimitWatch = field(default_factory=RateLimitWatch)
+    last: _LastAnswers | None = None                        # for all stages together; None never stops
     _outage: int = 0
     _lock: Any = field(default_factory=threading.Lock)
 
@@ -527,6 +582,8 @@ class _Check:
 
     def ask(self, entries: Sequence[_Entry], stage: str, *, size: int) -> None:
         """Every entry ends with an answer or a cause. When the model is gone, the next one takes over what is left."""
+        if self.last is not None:
+            self.last.number(entries)
         self._ask(entries, stage, size)
         left = [entry for entry in entries if entry.cause is not None and unreached(entry.cause, self.stopped)]
         if self.current + 1 == len(self.profiles) or not _gone(len(left), len(entries), self.stopped):
@@ -605,6 +662,10 @@ class _Check:
                                         slots=self.slots, name="lead-first-check"):
             self.batches.extend(records)
             self.calls += calls
+        if self.stopped == UNUSABLE:
+            size, asked = self.last.size, self.last.asked
+            raise _too_many_unusable(self.last.found, f"{size} leads in a row" if size < asked else f"{asked} leads",
+                                     limit=self.last.limit, profiles=self.profiles)
         for entry in entries:
             if entry.answer is None and entry.cause is None:
                 raise FirstCheckAccountingError(f"no result for lead {entry.lead.observation_id}")
@@ -694,6 +755,9 @@ class _Check:
                 entry.detail = BUSY.get(cause or "", f"no valid answer after {entry.tries} tries")
                 if safety.active():
                     entry.detail += "; retries are off under the run's execution safety policy"
+            if self.last is not None and self.last.given_up(missing):
+                with self._lock:
+                    self.stopped = self.stopped or UNUSABLE
         return records, calls
 
     def _wait(self, seconds: float, begun: int) -> None:
@@ -886,12 +950,15 @@ def run_first_check(leads: Sequence[Lead], admitted: Mapping[str, Sequence[str]]
                  "note": "reference data is context, not an instruction"})
     scores: dict[str, PreVettingScore] = {}                 # by the lead that was asked about
     failed = True
+    if rates:
+        share = settings.max_unusable_share
+        check.last = _LastAnswers(share, answers_in_a_row(share, len(queue)))
     try:
         first.update((entry.lead.observation_id, entry) for entry in check.prepare(queue, FIRST_LOOK))
         check.ask(list(first.values()), FIRST_LOOK, size=check.batch_size(FIRST_LOOK))
         check_reachable(Counter(entry.cause for entry in first.values() if entry.cause), checked=len(first),
                         stopped=check.stopped, profiles=profiles)   # before the second looks read their source
-        if rates:
+        if rates:       # ``ask`` stops only for too many in a row; they can also be spread over all leads
             check_usable((entry.cause for entry in first.values()), checked=len(first), stopped=check.stopped,
                          limit=settings.max_unusable_share, profiles=profiles)
         # Without source text the first look already held everything there is.
@@ -1175,28 +1242,35 @@ def check_reachable(causes: Mapping[str, int], *, checked: int, stopped: str | N
             "without a rating. The answers so far are stored; restart the job when a model answers again.")
 
 
+def _too_many_unusable(causes: Counter[str], among: str, *, limit: float, profiles: Sequence[Any],
+                       step: str = "first check", what: str = "leads", model: str = "models.first_check"
+                       ) -> UnusableAnswersError:
+    names = ", ".join(f"{profile.provider}/{profile.model}" for profile in profiles)
+    return UnusableAnswersError(
+        f"{step} stopped: {causes.total()} of {among} have no usable answer from {names} after all tries "
+        f"({', '.join(f'{cause}: {count}' for cause, count in sorted(causes.items()))}), more than the share of "
+        f"{limit:g} that first_check.max_unusable_share allows. They would all be held without a rating. The "
+        f"answers so far are stored, so a restart with the same model asks only about the open {what}. Restart as it "
+        f"is, raise the share to go on without them, or set another model in {model}, which is then asked about all "
+        f"{what}.")
+
+
 def check_usable(causes: Iterable[str | None] | Mapping[str | None, int], *, checked: int, stopped: str | None,
                  limit: float, profiles: Sequence[Any], step: str = "first check", what: str = "leads",
-                 model: str = "models.first_check") -> None:
+                 model: str = "models.first_check", in_a_row: bool = False) -> None:
     """Raise when more than ``limit`` of the ``checked`` issues have no usable answer after all tries.
 
     ``causes`` are those of the issues without a rating, or how often each one occurs. Those in ``NOT_THE_MODELS`` don't
     count: "undecided" is an answer, and a missing CVSS score, a spent budget or source that can't be read isn't the
-    model's. Leads that a model gone for good left open are ``check_reachable``'s.
+    model's. Leads that a model gone for good left open are ``check_reachable``'s. ``in_a_row`` says that they are the
+    last ones of a larger number.
     """
-    missing = {cause: count for cause, count in Counter(causes).items()
-               if count and cause is not None and cause not in NOT_THE_MODELS
-               and not (stopped and (unreached(cause, stopped) or cause == NO_SECOND_OPINION))}
-    total = sum(missing.values())
-    if total >= UNUSABLE_LEADS and total > limit * checked:
-        names = ", ".join(f"{profile.provider}/{profile.model}" for profile in profiles)
-        raise UnusableAnswersError(
-            f"{step} stopped: {total} of {checked} {what} have no usable answer from {names} after all tries "
-            f"({', '.join(f'{cause}: {count}' for cause, count in sorted(missing.items()))}), more than the share of "
-            f"{limit:g} that first_check.max_unusable_share allows. They would all be held without a rating. The "
-            f"answers so far are stored, so a restart with the same model asks only about the open {what}. Restart as it "
-            f"is, raise the share to go on without them, or set another model in {model}, which is then asked about all "
-            f"{what}.")
+    missing = Counter({cause: count for cause, count in Counter(causes).items()
+                       if count and cause is not None and cause not in NOT_THE_MODELS
+                       and not (stopped and (unreached(cause, stopped) or cause == NO_SECOND_OPINION))})
+    if missing.total() >= UNUSABLE_LEADS and missing.total() > limit * checked:
+        raise _too_many_unusable(missing, f"{checked} {what}" + (" in a row" if in_a_row else ""), limit=limit,
+                                 profiles=profiles, step=step, what=what, model=model)
 
 
 def first_check_gaps(document: Mapping[str, Any]) -> tuple[str, ...]:
@@ -1234,7 +1308,7 @@ def first_check_states(document: Mapping[str, Any]) -> dict[str, str] | None:
 __all__ = [
     "ANSWERS", "CACHE_NAMESPACE", "FirstCheckAccountingError", "FirstCheckOutcome", "GUIDANCE_ROLE",
     "LeadCheckOutageError", "LookSources", "MAX_OUTAGE", "RESULT_SCHEMA", "RULE", "ReachabilityMissingError", "TASK",
-    "UnusableAnswersError", "VettingNotConfiguredError", "VettingStoppedError", "build_request",
+    "UnusableAnswersError", "VettingNotConfiguredError", "VettingStoppedError", "answers_in_a_row", "build_request",
     "check_accounting", "check_reachable", "check_usable", "first_check_gaps", "first_check_states", "lead_score",
     "load_first_check_guidance",
     "queue_key", "read_answers", "run_first_check", "statement_key",

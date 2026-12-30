@@ -282,6 +282,19 @@ claims of both together, before anything else is paid for. `job_independent_revi
 count of its own, and so has the review when it rates the ones that the club left open. The message then says "scoring
 stopped" and names the claims.
 
+A model that breaks late would stay below that share for a long time, and in a large review until the end. So the share
+also holds for the last issues in a row. There are as many of them as it takes for 10 to be the share, 100 at `0.1`, and
+never fewer than the share of all issues, 5,000 of 50,000 leads. The second part keeps a folder of files that the model
+refuses from ending a large review. The message then says "11 of 100 leads in a row".
+
+- For leads the row goes by the order in which they are asked about, second looks and second opinions included, and it is
+  checked while the first check still asks. The leads that were not asked about yet cost nothing. Because the order
+  doesn't depend on when an answer arrives, a restart with the stored answers comes to the same verdict.
+- For claims it is the claims that were rated last, checked after each package. One package with 11 refused claims can
+  therefore stop a review at `0.1` at any time, and not only near its start. `merge.claims` looks at all claims only.
+- Timeouts and provider errors don't count here. They count in the share of all leads, and when they come in a row,
+  [the second model takes over](#first-check-of-every-lead) or the job stops.
+
 A budget that ends before every claim has a score doesn't stop the job, but it leaves the review incomplete. The job then
 ends `COMPLETED_WITH_GAPS` with the gap `claim_scoring_unfinished`, or `club_claim_scoring_unfinished` for the claims of the
 club. The gap gives the number of claims that were never asked about, and `merge.json` lists those of the hunt and the lead
@@ -343,8 +356,9 @@ the check admits:
 - `admit_not_real` (default `false`): `true` admits the leads that don't look real as well. The model's answer stays on
   record. With fewer than all levels vetted, the rating can still set such a lead aside.
 - `max_unusable_share` (`0.1` in `appsec-review.toml`): the largest share of the asked leads, and of the claims, that may
-  stay without a usable answer, see [above](#when-too-many-answers-cant-be-used). `1` switches the limit off, and so does a
-  configuration without it, as a run frozen before it existed has.
+  stay without a usable answer, over all of them and over the last ones in a row, see
+  [above](#when-too-many-answers-cant-be-used). `1` switches the limit off, and so does a configuration without it, as a
+  run frozen before it existed has.
 - `outage_fallback_model` (default empty, no second model): the model that answers the remaining leads when the
   profile's model can't be reached or its rate limit never clears. It uses the same provider, reasoning and limits. `copilot-dev` asks
   `gemini-4-hydrogen` and falls back to `claude-haiku-5.5`.

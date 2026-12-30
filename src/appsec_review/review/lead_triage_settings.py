@@ -198,8 +198,9 @@ class FirstCheckSettings:
     (every one but the KEV-listed). Their answer decides as it does for a left-out lead.
 
     ``max_unusable_share`` is the largest share of the asked leads that may stay without a usable answer (refused,
-    invalid, missing, timed out) after all tries. Above it the job stops, because those leads would be held without a
-    rating and nobody would have looked at them. 1 never stops.
+    invalid, missing, timed out) after all tries, of all of them and of the last ones in a row
+    (``lead_first_check.answers_in_a_row``). Above it the job stops, because those leads would be held without a rating
+    and nobody would have looked at them. 1 never stops.
     """
 
     enabled: bool = False

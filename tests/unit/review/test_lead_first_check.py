@@ -9,9 +9,10 @@ from dataclasses import replace
 import hashlib
 import os
 from pathlib import Path
+import random
 import sys
 import threading
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from typing import Any
 
 import pytest
@@ -577,14 +578,77 @@ def test_too_many_refused_answers_end_the_job_and_a_restart_asks_only_the_open_l
     with publication_scope_for_owner(shared):
         with pytest.raises(UnusableAnswersError, match=r"11 of 100 leads have no usable answer .*\(refused: 11\), more "
                                                        r"than the share of 0\.1 that first_check\.max_unusable_share") as stopped:
-            _run(leads, _refusing(model, *range(11)), **settings)
+            _run(leads, _refusing(model, *range(89, 100)), **settings)
         outcome = _run(leads, again, **settings)
 
     assert is_fail_closed_exception(stopped.value)
     assert {stage for stage, _leads in model.asked} == {"first_look"}       # it stops before it pays for more
     assert {lead_id for stage, leads in again.asked if stage == "first_look" for lead_id in leads} == {
-        f"lead-{number:03d}" for number in range(11)}
+        f"lead-{number:03d}" for number in range(89, 100)}
     assert outcome.document["counts"]["score_unscored"] == 0
+
+
+@pytest.mark.parametrize("at_once", [1, 4])
+def test_a_model_that_breaks_late_ends_the_job_and_a_restart_comes_to_the_same_verdict(at_once, tmp_path) -> None:
+    """12 of 120 leads are the share and not more, but it is less than 11 of the last 100."""
+    leads, shared = [_lead(f"lead-{number:03d}") for number in range(120)], _shared(tmp_path)
+    settings = {"shared": shared, "vetting": SEVERE, "max_unusable_share": 0.1, "at_once": at_once, "batch_size": 10}
+    models = [_Model(lambda *_args: "looks_real") for _ in range(3)]
+    late, message = range(108, 120), r"11 of 100 leads in a row have no usable answer .*\(refused: 11\)"
+
+    with publication_scope_for_owner(shared):
+        with pytest.raises(UnusableAnswersError, match=message):
+            _run(leads, _refusing(models[0], *late), **settings)
+        with pytest.raises(UnusableAnswersError, match=message):
+            _run(leads, _refusing(models[1], *late), **settings)
+        outcome = _run(leads, models[2], **settings)
+
+    assert models[1].asked == []                    # all it could answer was stored
+    assert {lead_id for _stage, leads in models[2].asked for lead_id in leads} == {f"lead-{number}" for number in late}
+    assert outcome.document["counts"]["score_unscored"] == 0
+
+
+def test_a_broken_model_is_not_asked_about_all_other_leads_first() -> None:
+    refused: list[Any] = []
+
+    def refusing(request: Any, *, timeout_seconds: int) -> ModelResult:
+        refused.append(request)
+        raise ProviderError("no", code="content_filter")
+
+    with pytest.raises(UnusableAnswersError, match="11 of 100 leads in a row"):
+        _run([_lead(f"lead-{number:03d}") for number in range(300)], refusing, vetting=SEVERE, max_unusable_share=0.1)
+
+    assert len({finding["lead_id"] for request in refused for finding in request.task_input["findings"]}) < 20
+
+
+@pytest.mark.parametrize("count, refused, code", [
+    pytest.param(300, range(0, 300, 10), "content_filter", id="spread evenly"),
+    pytest.param(2000, range(1000, 1020), "content_filter", id="one folder of a large run"),
+    pytest.param(300, range(280, 300), "network", id="no answer at all is the outage rule's"),
+])
+def test_unusable_answers_in_a_row_end_the_job_only_above_the_share_of_a_long_row(count, refused, code) -> None:
+    model, lost = _Model(lambda *_args: "looks_real"), {f"lead-{number:04d}" for number in refused}
+
+    def infer(request: Any, *, timeout_seconds: int) -> ModelResult:
+        if any(finding["lead_id"] in lost for finding in request.task_input["findings"]):
+            raise ProviderError("no", code=code)
+        return model(request, timeout_seconds=timeout_seconds)
+
+    outcome = _run([_lead(f"lead-{number:04d}") for number in range(count)], infer, batch_size=20, vetting=SEVERE,
+                   max_unusable_share=0.1)
+
+    assert {row["lead_id"] for row in outcome.document["leads"] if row["state"] == "unchecked"} == lost
+
+
+def test_the_order_of_the_answers_does_not_decide_whether_there_are_too_many_in_a_row() -> None:
+    def ends(turns: list[int]) -> bool:
+        last = lead_first_check._LastAnswers(0.1, 100)
+        return any([last.given_up([SimpleNamespace(cause="refused", turn=turn)]) for turn in turns])
+
+    close, apart = [*range(5), *range(94, 100)], [*range(5), *range(95, 101)]
+    for seed in range(20):
+        order = random.Random(seed)
+        assert ends(order.sample(close, 11)) and not ends(order.sample(apart, 11))
 
 
 @pytest.mark.parametrize("leads, refused, options", [
@@ -601,12 +665,17 @@ def test_fewer_unusable_answers_never_end_the_job(leads, refused, options) -> No
 
 
 def test_answers_without_a_usable_rating_count_as_unusable_too() -> None:
-    """The first look had an answer for every lead; only the second opinions are missing."""
-    model = _Model(lambda *_args: "looks_real", lambda *_args: "low", again=lambda *_args: None)
-    leads = [_lead(f"lead-{number:03d}", "high") for number in range(20)]
+    """All second opinions are missing, or some of them and some first looks: together too many, but not in a row."""
+    def run(count: int, share: float, refused: int, without: int) -> None:
+        model = _Model(lambda *_args: "looks_real", lambda *_args: "low",
+                       again=lambda lead_id, _stage: None if int(lead_id[-3:]) >= without else "looks_real")
+        _run([_lead(f"lead-{number:03d}", "high") for number in range(count)], _refusing(model, *range(refused)),
+             vetting=SEVERE, max_unusable_share=share)
 
-    with pytest.raises(UnusableAnswersError, match=r"20 of 20 leads .*\(second_opinion_missing: 20\)"):
-        _run(leads, model, vetting=SEVERE, max_unusable_share=0.5)
+    with pytest.raises(UnusableAnswersError, match=r"11 of 20 leads in a row .*\(missing_item: 11\)"):
+        run(20, 0.5, refused=0, without=0)
+    with pytest.raises(UnusableAnswersError, match=r"12 of 100 leads have .*\(refused: 6, second_opinion_missing: 6\)"):
+        run(100, 0.1, refused=6, without=94)
 
 
 def test_undecided_leads_are_answered_ones() -> None:

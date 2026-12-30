@@ -442,6 +442,27 @@ def test_too_many_claims_without_a_usable_answer_end_the_job_and_a_restart_asks_
     assert {score.status for score in scores.values()} == {"scored"}
 
 
+def test_a_model_that_breaks_late_ends_the_job_although_most_claims_have_a_rating(tmp_path, settings) -> None:
+    broken: list[Any] = []
+    context = _context(tmp_path, settings, _failing(_Model(), lambda _request: _refusal() if broken else None))
+    for package in range(12):
+        _score(context, settings, range(20), f"package-{package}")
+    broken.append(True)
+    _score(context, settings, range(500, 510), "package-late")      # 10 of 100 are the share and not more
+    with pytest.raises(UnusableAnswersError, match="scoring stopped: 11 of 100 claims in a row have no usable answer"):
+        score_issues(context, settings, scope_id="package-0", lane="hunt",      # a changed claim is one of the last
+                     issues=[_issue(0, statement="another statement 0")])
+
+
+def test_refused_claims_that_are_spread_over_the_packages_do_not_end_the_job(tmp_path, settings) -> None:
+    refusing = _failing(_Model(), lambda request: _refusal() if 7 in _numbers(request) else None)
+    context = _context(tmp_path, settings, refusing)
+
+    scores = [_score(context, settings, range(10), f"package-{package}") for package in range(15)]
+
+    assert [found["claim-007"].status for found in scores] == ["unscored"] * 15
+
+
 def test_the_share_counts_only_answers_that_a_model_owed_and_that_decide_something(tmp_path, settings) -> None:
     refused = _failing(_Model(), lambda _request: _refusal())
     uncited = _Model(lambda _number: {"severity": "low", "lines": []})

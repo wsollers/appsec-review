@@ -9,8 +9,8 @@ the first one agrees.
 An issue without a valid answer is ``unscored`` with the cause and never reads as harmless. ``issue_stream.decide``
 holds it, except for the kinds that ``issue_gate.ScoredIssue`` names. What one model refuses, the other one is asked.
 When no configured model can be reached any more, the call raises ``LeadCheckOutageError`` and the job stops. A rate
-limit is waited for. The job also stops when too large a share of the attempt's issues has no usable answer
-(``check_claims_usable``).
+limit is waited for. The job also stops when too large a share of the attempt's issues, or of the last ones, has no
+usable answer (``check_claims_usable``).
 
 One request holds issues of one scope (a review package) only. Everything in it follows from the issues themselves: no
 run or attempt id, no time, no running number. A restarted attempt that finds the same candidates therefore sends the
@@ -23,6 +23,7 @@ from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from functools import lru_cache, partial, reduce
+from itertools import islice
 from pathlib import Path
 import threading
 import time
@@ -37,7 +38,7 @@ from appsec_review.review.issue_scores import (
     with_critical_type, with_second_opinion,
 )
 from appsec_review.review.lead_first_check import (
-    NOT_THE_MODELS, LeadCheckOutageError, REACHED, check_usable, failure_cause,
+    NOT_THE_MODELS, LeadCheckOutageError, REACHED, answers_in_a_row, check_usable, failure_cause,
 )
 from appsec_review.review.lead_triage import (
     BUSY, RateLimitWatch, TriageGuidance, _batch_record, _converse, _limit_delays, _TriageCallAccounting, cache_read,
@@ -384,16 +385,21 @@ class _Reach:
         with self._lock:
             self.late = self.late + 1 if cause == "timeout" else 0
 
-    def rated(self, lane: str, scope_id: str, causes: Mapping[str, str | None]) -> Counter[str | None]:
-        """Note how the issues of one scope ended, ``None`` for a rating. Returns the counts over the whole attempt."""
+    def rated(self, lane: str, scope_id: str, causes: Mapping[str, str | None], limit: float = 1.0
+              ) -> tuple[Counter[str | None], Counter[str | None]]:
+        """Note how the issues of one scope ended, ``None`` for a rating.
+
+        Returns the counts over the whole attempt, and those over the last issues in a row that ``limit`` holds for.
+        """
         with self._lock:
             for issue_id, cause in causes.items():
                 key = lane, scope_id, issue_id
-                if key in self._ended:          # rated again in the same attempt
-                    self._causes[self._ended[key]] -= 1
+                if key in self._ended:          # rated again in the same attempt: counts once, as one of the last
+                    self._causes[self._ended.pop(key)] -= 1
                 self._ended[key] = cause
                 self._causes[cause] += 1
-            return Counter(self._causes)
+            row = answers_in_a_row(limit, len(self._ended))
+            return Counter(self._causes), Counter(islice(reversed(self._ended.values()), row))
 
 
 _reaches: dict[tuple[str, str], _Reach] = {}
@@ -737,7 +743,8 @@ def score_issues(context: Any, settings: Any, *, scope_id: str, lane: Any, issue
     the club the run log counts what that would have kept.
 
     Raises ``UnusableAnswersError`` when more than ``first_check.max_unusable_share`` of all issues that this process has
-    rated for the attempt so far have no usable answer. ``claim_gate.check_lanes`` does the same for both lanes together.
+    rated for the attempt so far, or of the last ones in a row (``answers_in_a_row``), have no usable answer.
+    ``claim_gate.check_lanes`` does the same for all claims of both lanes together.
 
     An id that comes twice is rated once, or once per content when the rows differ; the higher rating then counts. The
     log names such an id.
@@ -788,17 +795,22 @@ def score_issues(context: Any, settings: Any, *, scope_id: str, lane: Any, issue
     _event(context, SCORED_EVENT, scope_id, lane, duplicate_ids=len(duplicates),
            **score_counts((lane, score) for score in found.values())[lane])
     if vetting.rates:
-        check_claims_usable(_reach_of(context).rated(lane, scope_id, {
+        every, last = _reach_of(context).rated(lane, scope_id, {
             issue_id: None if score.status == SCORED else score.cause or INVALID
-            for issue_id, score in found.items()}), settings)
+            for issue_id, score in found.items()}, settings.first_check.max_unusable_share)
+        check_claims_usable(every, settings)
+        check_claims_usable(last, settings, in_a_row=True)
     return found
 
 
-def check_claims_usable(causes: Counter[str | None], settings: Any) -> None:
-    """Raise when too many claims have no usable answer. ``causes`` counts why, and the rated ones under ``None``."""
+def check_claims_usable(causes: Counter[str | None], settings: Any, *, in_a_row: bool = False) -> None:
+    """Raise when too many claims have no usable answer. ``causes`` counts why, and the rated ones under ``None``.
+
+    ``in_a_row`` says that they are the claims that were rated last, and not all.
+    """
     check_usable(causes, checked=causes.total(), stopped=None, limit=settings.first_check.max_unusable_share,
                  profiles=_profiles(settings), step="scoring", what="claims",
-                 model=f"models.{settings.pre_vetting.model_profile}")
+                 model=f"models.{settings.pre_vetting.model_profile}", in_a_row=in_a_row)
 
 
 def budget_end(stage: str, causes: Mapping[str, str | None], *, ends: Collection[str] = ("budget",)
