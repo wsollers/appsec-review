@@ -217,7 +217,10 @@ def failure_category(error: BaseException) -> FailureCategory:
 # This machine or this installation could not make the call or hear the answer. No provider failed.
 _LOCAL_PROVIDER_CODES = frozenset({PROCESS_LIMIT, WORKER_DIED, "cli_io", "cli_unavailable", "sdk_unavailable"})
 # EAGAIN is not here: it also means that a lock is taken. ``shows_start_refusal`` knows when it is a shortage.
-_MACHINE_ERRNOS = frozenset({errno.ENOMEM, errno.EMFILE, errno.ENFILE, errno.ENOSPC, errno.EDQUOT})
+_MACHINE_ERRNOS = frozenset({
+    errno.ENOMEM, errno.EMFILE, errno.ENFILE, errno.ENOSPC, errno.EDQUOT, errno.EIO, errno.ESTALE, errno.ENOTCONN,
+    errno.ENOBUFS, errno.ENOLCK,
+})
 _MACHINE_SQLITE_TEXTS = ("disk i/o error", "database or disk is full", "unable to open database file")
 
 

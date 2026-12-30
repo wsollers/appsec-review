@@ -6,11 +6,15 @@ import errno
 import json
 import sqlite3
 import subprocess
+from urllib.error import URLError
+from urllib.request import Request
 
 import pytest
 
+from appsec_review.inference import anthropic_api
 from appsec_review.inference.errors import (
-    ExecutionLimit, ModelCancelled, ModelOutputError, ProviderError, is_system_fault, process_limit_error,
+    ExecutionLimit, ModelCancelled, ModelOutputError, ProviderError, is_provider_outage, is_system_fault,
+    process_limit_error, shows_machine_fault,
 )
 from appsec_review.retrieval.core import RetrievalGap
 
@@ -59,3 +63,24 @@ def test_a_fault_of_this_system(error) -> None:
 ], ids=lambda error: type(error).__name__)
 def test_a_named_gap_of_the_review_or_a_stop(error) -> None:
     assert not is_system_fault(error)
+
+
+@pytest.mark.parametrize("number", (
+    errno.ENOMEM, errno.EMFILE, errno.ENFILE, errno.ENOSPC, errno.EDQUOT, errno.EIO, errno.ESTALE, errno.ENOTCONN,
+    errno.ENOBUFS, errno.ENOLCK,
+), ids=errno.errorcode.get)
+def test_a_fault_of_the_machine_shows_through_the_error_that_wraps_it(number) -> None:
+    fault = OSError(number, "a fault of the machine")
+    assert shows_machine_fault(fault)
+    assert is_system_fault(_caused_by(RetrievalGap("no index"), fault))
+
+
+@pytest.mark.parametrize("number", (errno.ENOTCONN, errno.ENOBUFS), ids=errno.errorcode.get)
+def test_a_lost_connection_to_the_provider_is_an_outage_and_no_fault_of_the_machine(monkeypatch, number) -> None:
+    def lost(*_args, **_kwargs):
+        raise URLError(OSError(number, "the connection is gone"))
+
+    monkeypatch.setattr(anthropic_api, "urlopen", lost)
+    with pytest.raises(ProviderError) as caught:
+        anthropic_api._read_response(Request("https://provider.invalid"), 5, 100)
+    assert is_provider_outage(caught.value)
