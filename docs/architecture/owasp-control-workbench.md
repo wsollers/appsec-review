@@ -612,9 +612,9 @@ place once, within the same bounds.
   speaks of callers at all ("the callers check it", "call site", "upstream", "dispatcher", "called by", "input route"), with a
   gap that has the word found. This also stops an answer that only says "returns the error to its caller". A rationale that rests on
   such callers in other words can't be recognized. Functions that the asked one calls aren't part of this rule.
-- **Citing a possible caller.** `satisfied` and `not_applicable` can't cite it as a prerequisite, also when its source has what looks
-  like a plain call. This also holds for an indirect call that only the code graph has. For `not_satisfied` it becomes a
-  limitation, but the answer still has to cite the asked function itself.
+- **Citing a possible caller or called function.** `satisfied` and `not_applicable` can't cite one that is reached by an indirect
+  call as a prerequisite, also when the source has what looks like a plain call. This also holds for an indirect call that only
+  the code graph has. For `not_satisfied` it becomes a limitation, but the answer still has to cite the asked function itself.
 - **Behind library code.** Often the direct caller is code whose source can't be shown, such as the library function that runs a
   stored lambda. The reader then goes up to the nearest functions with readable source, for example the dispatcher that picks
   a handler from a table. Such a caller has `toward` with the functions between and is always `possible`. It goes up at most 8 calls, stops where a
@@ -634,7 +634,7 @@ with `caller context:`, and the questions are asked with the callers from the gr
 itself are named in the same way, with a count per kind and build. The rules about possible callers and about lists of calls are part
 of a request that has some, also without a store. A package with no caller marked `possible`, such as one with only macros and
 called functions beside its evidence, has the same bytes as before. A part that is cut from a larger package keeps the rules of the
-whole one, so it can have these words although its own questions have no such caller (T-180). A recorded answer to a request
+whole one, so it can have these words although its own questions have no such caller (T-5323). A recorded answer to a request
 that has these words, or a `call_sites` entry, from before these rules isn't used again, and the question is paid for once more.
 
 If `job_program_reachability` fails, this job and everything after it aren't started. That is intended, because later jobs

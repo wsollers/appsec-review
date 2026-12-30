@@ -1204,29 +1204,17 @@ def exact_link(context: Mapping[str, Any] | None, primary: Mapping[str, Any],
     return None
 
 
-def indirect_caller(context: Mapping[str, Any] | None, primary: Mapping[str, Any],
-                    resolved: Mapping[str, Any]) -> str | None:
-    """Why a cited caller is only possible although its source can hold a plain call of that name; None for others."""
-    return next((link["reason"] for link in _possible_callers(context, primary, resolved) if is_indirect(link)), None)
-
-
-def possible_caller(context: Mapping[str, Any] | None, primary: Mapping[str, Any],
-                    resolved: Mapping[str, Any]) -> str | None:
-    """Why a cited record is linked to the asked function only as a possible caller; None if it isn't such a caller."""
-    return next((link["reason"] for link in _possible_callers(context, primary, resolved)), None)
+def possible_links(context: Mapping[str, Any] | None, primary: Mapping[str, Any],
+                   resolved: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    """The links between a cited record and the asked function, in either direction, that are only possible."""
+    return [link for link in (context or {}).get("links", ())
+            if link["match"] == "possible" and link["evidence_id"] == resolved.get("evidence_id")
+            and link["primary_evidence_id"] == primary.get("evidence_id")]
 
 
 def is_indirect(link: Mapping[str, Any]) -> bool:
     """If the call goes through a base class, a pointer or library code. Only the stores mark it with a key of its own."""
     return bool({"call", "toward"} & link.keys()) or says_indirect(link.get("reason"))
-
-
-def _possible_callers(context: Mapping[str, Any] | None, primary: Mapping[str, Any],
-                      resolved: Mapping[str, Any]) -> Iterable[Mapping[str, Any]]:
-    return (link for link in (context or {}).get("links", ())
-            if link["relation"] == "caller" and link["match"] == "possible"
-            and link["evidence_id"] == resolved.get("evidence_id")
-            and link["primary_evidence_id"] == primary.get("evidence_id"))
 
 
 def keep_links(value: Mapping[str, Any], *, primaries: Iterable[str], records: Iterable[str]) -> dict[str, Any]:

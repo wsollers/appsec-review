@@ -255,6 +255,46 @@ def test_an_indirect_call_that_only_the_graph_has_establishes_no_caller(  # noqa
     assert any("forward" in reason and "is only possible" in reason for reason in said)
 
 
+def _calls_in_graph(item, *, scope=("Loader::", "Reader::"), dispatch="virtual_resolved", candidates=1):
+    asked, called = f"{scope[0]}parse(const char *)", f"{scope[1]}read(const char *)"
+    item.merged.symbol(asked, "src/loader.cpp", 1, 7)
+    item.merged.symbol(called, "src/read.cpp", 1, 4)
+    item.merged.call(asked, called, "src/loader.cpp", 6, dispatch=dispatch, candidates=candidates)
+
+
+CALLING = {"src/loader.cpp": ASKED.replace("return true", "return source->read(text)"),
+           "src/read.cpp": "bool Reader::read(const char *text) {\n  if (!may_load(text)) return false;\n  return text[0];\n}\n"}
+PLAIN_CALLING = {"src/loader.cpp": ASKED.replace("Loader::", "").replace("return true", "return read(text)"),
+                 "src/read.cpp": CALLING["src/read.cpp"].replace("Reader::", "")}
+
+
+@pytest.mark.parametrize("outcome, own, taken", [
+    ("not_satisfied", True, "not_satisfied"), ("not_satisfied", False, "cannot_verify"),
+    ("satisfied", True, "cannot_verify"), ("not_applicable", True, "cannot_verify")],
+    ids=["defect", "defect-without-own-citation", "satisfied", "not-applicable"])
+def test_a_possible_called_function_of_a_class_only_limits_a_defect(world, stores, outcome, own, taken):  # noqa: F811
+    result = _answer(world, stores, "The own code decides it.", outcome=outcome, cite="Reader::read", own=own,
+                     sources=CALLING, graph=_calls_in_graph)
+    assert (result["outcome"], bool(result["gaps"])) == (taken, taken != outcome)
+    said = [reason for reason in result["limitations"] if "the cited called function is only possible" in reason]
+    assert len(said) == (taken == "not_satisfied")
+
+
+@pytest.mark.parametrize("dispatch, candidates, outcome, taken", [
+    ("function_pointer_resolved", 3, "satisfied", "cannot_verify"),
+    ("function_pointer_resolved", 3, "not_applicable", "cannot_verify"),
+    ("function_pointer_resolved", 3, "not_satisfied", "not_satisfied"),
+    ("direct", 1, "satisfied", "satisfied")])
+def test_an_indirect_call_that_looks_plain_establishes_no_called_function(  # noqa: F811
+        world, stores, dispatch, candidates, outcome, taken):
+    result = _answer(world, stores, "The own code decides it.", outcome=outcome, cite="read", sources=PLAIN_CALLING,
+                     graph=partial(_calls_in_graph, scope=("", ""), dispatch=dispatch, candidates=candidates),
+                     functions=PLAIN_FUNCTIONS)
+    assert (result["outcome"], bool(result["gaps"])) == (taken, taken != outcome)
+    said = result["gaps" if taken != outcome else "limitations"]
+    assert any("the cited called function is only possible" in reason for reason in said) is (dispatch != "direct")
+
+
 def test_a_plain_call_read_from_the_source_text_still_counts(world, stores):  # noqa: F811
     def graph(item):
         item.merged.symbol("parse", "src/loader.cpp", 1, 7)

@@ -68,7 +68,7 @@ from .batching import (
     trim,
 )
 from . import relied_on
-from .call_context import exact_link, indirect_caller, possible_caller
+from .call_context import exact_link, is_indirect, possible_links
 from .containment import MAX_ERROR_CHARS, PART_FAILED, ReceiptIntegrityError, containable_failure, error_text
 from .control_groups import for_cheaper_model
 from .engine import AGREED_ONLY, REACH_NOT_SHOWN, untrusted_input_reach
@@ -2539,28 +2539,28 @@ def accept_obligations(package: Mapping[str, Any], proposal: Mapping[str, Any] |
                         if linked := exact_link(package.get("call_context"), subject, resolved):
                             bindings.append(linked)
                             continue
+                        unsure = possible_links(package.get("call_context"), subject, resolved)
                         try:
                             binding = prerequisite_binding(subject, resolved)
-                            if binding["kind"] == "caller" and (
-                                    reason := indirect_caller(package.get("call_context"), subject, resolved)):
-                                reason = f"the cited caller is only possible: {reason}"
-                                if item["outcome"] in {"satisfied", NOT_APPLICABLE}:
-                                    raise ValueError(reason)
-                                if item["outcome"] == "not_satisfied" and reason not in value["limitations"]:
-                                    value["limitations"].append(reason)
-                            bindings.append(binding)
+                            link = next((link for link in unsure if link["relation"] == binding["kind"]
+                                         and is_indirect(link)), None)
                         except ValueError as exc:
-                            # A defect stands on the asked function's own citation, so this caller only limits it.
-                            if item["outcome"] == "not_satisfied" and (
-                                    reason := possible_caller(package.get("call_context"), subject, resolved)):
-                                reason = f"the cited caller is only possible: {reason}"
-                                if reason not in value["limitations"]:
-                                    value["limitations"].append(reason)
-                                bindings.append({"kind": "possible_caller", "basis": "possible call; not established",
-                                                 "primary": dict(subject["reference"]),
-                                                 "context": dict(resolved["reference"])})
-                            else:
+                            # A defect stands on the asked function's own citation, so a possible call only limits it.
+                            if item["outcome"] != "not_satisfied" or not unsure:
                                 reasons.append(str(exc))
+                                continue
+                            link = unsure[0]
+                            binding = {"kind": f"possible_{link['relation']}", "basis": "possible call; not established",
+                                       "primary": dict(subject["reference"]), "context": dict(resolved["reference"])}
+                        if link:
+                            reason = (f"the cited {'caller' if link['relation'] == 'caller' else 'called function'} "
+                                      f"is only possible: {link['reason']}")
+                            if item["outcome"] in {"satisfied", NOT_APPLICABLE}:
+                                reasons.append(reason)
+                                continue
+                            if item["outcome"] == "not_satisfied" and reason not in value["limitations"]:
+                                value["limitations"].append(reason)
+                        bindings.append(binding)
                     if not bindings:
                         raise ValueError("authentic evidence does not concern the obligation's named subject "
                                          "or a source-bound caller/callee prerequisite"

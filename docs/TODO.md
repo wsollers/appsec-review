@@ -199,7 +199,6 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 | T-177 | [Rebuild and register container images compile CodeQL packs and refresh Dagster pins](#t-177-rebuild-and-register-container-images-compile-codeql-packs-and-refresh-dagster-pins) | images | done (2026-11-17, docs/tasks/2026-11-17-t177-wsl-container-dagster-smoke-readiness.md) |
 | T-178 | [Publish the delay-load imports of built Windows programs](#t-178-publish-the-delay-load-imports-of-built-windows-programs) | binary | open |
 | T-179 | [Hide credentials that an excerpt shows only in part](#t-179-hide-credentials-that-an-excerpt-shows-only-in-part) | review | open |
-| T-180 | [Give each part of an OWASP package only the rules that its own callers need](#t-180-give-each-part-of-an-owasp-package-only-the-rules-that-its-own-callers-need) | review | open |
 | T-5000 | [Hunt packages reference their unit's context once](#t-5000-hunt-packages-reference-their-units-context-once) | review | in-progress |
 | T-5001 | [Bound the run-wide pipeline log and stream its reporting consumers](#t-5001-bound-the-run-wide-pipeline-log-and-stream-its-reporting-consumers) | pipeline | open |
 | T-5002 | [Bind OWASP finding packages to their obligations so a batch fits the model input budget](#t-5002-bind-owasp-finding-packages-to-their-obligations-so-a-batch-fits-the-model-input-budget) | review | done (2026-11-25, T-5002 entry) |
@@ -540,6 +539,7 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 | T-5319 | [Find the places for replay, workflow state and client-supplied state](#t-5319-find-the-places-for-replay-workflow-state-and-client-supplied-state) | review | open |
 | T-5320 | [Write check cards for build pipelines, containers and cloud files](#t-5320-write-check-cards-for-build-pipelines-containers-and-cloud-files) | review | open |
 | T-5321 | [Find the places for signal handlers, page protection and mail](#t-5321-find-the-places-for-signal-handlers-page-protection-and-mail) | review | open |
+| T-5323 | [Give each part of an OWASP package only the rules that its own callers need](#t-5323-give-each-part-of-an-owasp-package-only-the-rules-that-its-own-callers-need) | review | open |
 
 ## Active entries
 
@@ -3174,15 +3174,6 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 - **Scope:** choose the excerpt's credentials from the whole file and hide them in the part that is shown, join assignments over lines and adjacent string parts, and keep line numbers and citations as they are. This changes the text of requests in several jobs, so recorded answers of those jobs are asked again.
 - **Done when:** unit tests show the value hidden for an excerpt that starts after the name, for a value on the next line and for a string in several parts, with the number of lines unchanged and no change to text without credentials.
 - **Refs:** `src/appsec_review/review/secret_redaction.py`, `src/appsec_review/review/named_credentials.py`, `src/appsec_review/owasp_workbench/evidence.py` (`redact`), `tests/unit/job_owasp_control_assessment/test_shared_redaction.py`.
-
-### T-180 — Give each part of an OWASP package only the rules that its own callers need
-
-- **State:** open
-- **Area:** review
-- **Why:** `keep_links` hands the rule text of the whole package to every part that is cut from it. A part without a possible caller can therefore have the words about possible callers, which costs tokens and changes the key of its recorded answer.
-- **Scope:** Build the rule in `keep_links` from the links and the code that the part keeps. This changes request text, so do it together with another change that asks the questions anew anyway.
-- **Done when:** a test cuts a package with one possible caller in two, and only the part that keeps this caller has those words.
-- **Refs:** `src/appsec_review/owasp_workbench/call_context.py`, `docs/architecture/owasp-control-workbench.md`
 
 ### T-5000 — Hunt packages reference their unit's context once
 
@@ -7126,6 +7117,15 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 - **Scope:** Add facts for the registration of a signal handler, for calls that make memory executable on Windows and Linux, and for sending mail. Name them in `applies_to` of the cards that hold the items.
 - **Done when:** fixtures with each of the three get their item without another fact at the place, and the design document no longer lists them as kinds of place without a fact.
 - **Refs:** T-5318, T-5319, `data/reference/check-cards/cards/`, `docs/architecture/check-cards.md`
+
+### T-5323 — Give each part of an OWASP package only the rules that its own callers need
+
+- **State:** open
+- **Area:** review
+- **Why:** `keep_links` hands the rule text of the whole package to every part that is cut from it. A part without a possible caller can therefore have the words about possible callers, which costs tokens and changes the key of its recorded answer.
+- **Scope:** Build the rule in `keep_links` from the links and the code that the part keeps. This changes request text, so do it together with another change that asks the questions anew anyway.
+- **Done when:** a test cuts a package with one possible caller in two, and only the part that keeps this caller has those words.
+- **Refs:** `src/appsec_review/owasp_workbench/call_context.py`, `docs/architecture/owasp-control-workbench.md`
 
 ## Legacy backlog
 
