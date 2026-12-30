@@ -9,6 +9,8 @@ import json
 from pathlib import Path
 from typing import Any
 
+from appsec_review.machine_faults import raise_machine_fault
+
 #: Models that get a request another Copilot model refused, in this order.
 DEFAULT_REFUSAL_FALLBACK_MODELS: tuple[str, ...] = (
     "gemini-4-neon",
@@ -89,7 +91,8 @@ def run_inference_setting(run_root: Path | None, name: str) -> Any:
         try:
             status = path.stat()
             section = _section(str(path), status.st_mtime_ns, status.st_size)
-        except (OSError, ValueError):
+        except (OSError, ValueError) as exc:
+            raise_machine_fault(exc)  # The default would replace what the run was started with.
             continue
         if name in section:
             return section[name]

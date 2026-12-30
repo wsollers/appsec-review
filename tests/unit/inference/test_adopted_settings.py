@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from datetime import datetime, timezone
+import errno
 import json
 import os
 from pathlib import Path
@@ -10,13 +11,14 @@ from typing import Any
 
 import pytest
 
-from appsec_review.config import load_config
+from appsec_review.config import inference_settings, load_config
 from appsec_review.config.inference_settings import DEFAULT_REFUSAL_FALLBACK_MODELS, run_inference_setting
 from appsec_review.inference import copilot_sdk
 from appsec_review.inference.execution import CallContext, Execution
 from appsec_review.inference.recording import MODE_ENVIRONMENT, RECORDINGS, recorded
 from appsec_review.inference.refusal_fallback import resolve_refusal_fallback_models
 from appsec_review.inference.response_remediation import resolve_response_remediation_attempts
+from appsec_review.machine_faults import MachineFault
 from appsec_review.runtime import Job, JobRunner, Unit, configuration
 from appsec_review.runtime.configuration import AttemptConfigurationError, persist_configuration_revision
 from appsec_review.storage.shared import PublicationThreadPoolExecutor
@@ -227,3 +229,24 @@ def test_an_unrelated_change_keeps_the_requests_and_the_answers_already_paid_for
 
     assert first == second and len(runtime.sends) == len(kept) == 2
     assert _answers(run) == kept
+
+
+@pytest.mark.parametrize("number", [errno.EMFILE, errno.EIO, errno.ENOMEM])
+def test_the_settings_of_the_run_are_not_replaced_by_defaults_through_a_fault(tmp_path, monkeypatch, number) -> None:
+    run = _Run(tmp_path, OFF + "[turn_limits]\nresponse_remediation_attempts = 5\n")
+    inference_settings._section.cache_clear()
+    real = Path.read_text
+
+    def failing(self: Path, *args: Any, **options: Any) -> str:
+        if self.parent.name == "configuration":
+            raise OSError(number, os.strerror(number))
+        return real(self, *args, **options)
+
+    with monkeypatch.context() as machine:
+        machine.setattr(Path, "read_text", failing)
+        for read in (lambda: run_inference_setting(run.root, "continue_copilot_sessions"),
+                     lambda: resolve_response_remediation_attempts(run_root=run.root)):
+            with pytest.raises((MachineFault, OSError), match=os.strerror(number)):
+                read()
+    assert run_inference_setting(run.root, "continue_copilot_sessions") is False
+    assert resolve_response_remediation_attempts(run_root=run.root) == 5

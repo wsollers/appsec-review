@@ -3307,7 +3307,7 @@ def preverify_independent_club_propositions(
 
                 def _executed_model_from_outcome(cell_out: CellOutcome, default_spec: CellSpec) -> tuple[str, str]:
                     if cell_out.receipt_paths:
-                        with contextlib.suppress(OSError, ValueError):
+                        with suppress_unless_machine_fault():
                             rec_doc = json.loads(cell_out.receipt_paths[-1].read_text(encoding="utf-8"))
                             eff_mod = rec_doc.get("effective_model") or rec_doc.get("model")
                             eff_prov = rec_doc.get("provider") or default_spec.provider
@@ -3412,7 +3412,7 @@ def preverify_independent_club_propositions(
                 if outcome.record.status is CellStatus.SUCCEEDED and outcome.result is not None:
                     seen_ids: set[str] = set(granted_entities)
                     if outcome.receipt_paths:
-                        with contextlib.suppress(OSError, ValueError):
+                        with suppress_unless_machine_fault():
                             rec_json = json.loads(outcome.receipt_paths[-1].read_text(encoding="utf-8"))
                             seen_ids.update(str(s) for s in rec_json.get("seen_identities", ()))
                     receipt_sha = outcome.record.receipt_sha256
@@ -3492,7 +3492,7 @@ def preverify_independent_club_propositions(
                         # A reused cell sent no request: its recorded check holds for this cell, attempt
                         # and marker set, or the verdict stays not independent.
                         recorded = None
-                        with contextlib.suppress(OSError, ValueError):
+                        with suppress_unless_machine_fault():
                             recorded = json.loads(sidecar.read_text(encoding="utf-8"))
                         if is_valid_verifier_request_check(
                             recorded,

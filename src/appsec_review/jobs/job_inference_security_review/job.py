@@ -1465,22 +1465,27 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
             finally:
                 if ctx is not None and hasattr(ctx.core, "close"):
                     ctx.core.close()
-            record_unanswered(unit, ctx.unanswered)
-            for package_id, reason in ctx.lookup_gaps():
-                unit.job.record_gap(
-                    producer_gap(GapCode.INPUT_UNAVAILABLE, reason[:500], unit_id=unit.unit_id,
-                                 scope_id=package_id, retryable=False),
-                    unit_id=unit.unit_id, code=GapCode.INPUT_UNAVAILABLE.value, retryable=False,
+            try:
+                record_unanswered(unit, ctx.unanswered)
+                for package_id, reason in ctx.lookup_gaps():
+                    unit.job.record_gap(
+                        producer_gap(GapCode.INPUT_UNAVAILABLE, reason[:500], unit_id=unit.unit_id,
+                                     scope_id=package_id, retryable=False),
+                        unit_id=unit.unit_id, code=GapCode.INPUT_UNAVAILABLE.value, retryable=False,
+                    )
+                return _publish_lane_document(
+                    unit,
+                    lane=lane,
+                    settings=settings,
+                    packages_doc=packages_doc,
+                    works=works,
+                    ledger_path=ledger_path,
+                    document=document,
                 )
-            return _publish_lane_document(
-                unit,
-                lane=lane,
-                settings=settings,
-                packages_doc=packages_doc,
-                works=works,
-                ledger_path=ledger_path,
-                document=document,
-            )
+            except Exception:
+                # The step runs again from the start, so its packages must find room in the budget again.
+                ctx.budget.take_back_launches(lane)
+                raise
 
         return handler
 

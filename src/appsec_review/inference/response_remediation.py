@@ -21,6 +21,7 @@ import re
 from typing import Any
 
 from appsec_review.config.turn_limits import DEFAULT_RESPONSE_REMEDIATION_ATTEMPTS
+from appsec_review.machine_faults import raise_machine_fault
 from appsec_review.runtime import execution_safety as safety
 
 from .cyber_filter import (
@@ -117,8 +118,8 @@ def resolve_response_remediation_attempts(
                         val = tl_doc.get("response_remediation_attempts")
                         if type(val) is int and 0 <= val <= 16:
                             return val
-                except Exception:
-                    pass
+                except Exception as exc:
+                    raise_machine_fault(exc)
 
     return DEFAULT_RESPONSE_REMEDIATION_ATTEMPTS
 

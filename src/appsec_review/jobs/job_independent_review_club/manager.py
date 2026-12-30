@@ -5528,7 +5528,7 @@ def _make_blue_expander(
 
 
 def _read_seen_identities(receipt_path: Path, into: set[str]) -> None:
-    with contextlib.suppress(OSError, ValueError):
+    with suppress_unless_machine_fault():
         doc = json.loads(receipt_path.read_text(encoding="utf-8"))
         for item in doc.get("seen_identities", ()) or ():
             if isinstance(item, str) and LOGICAL_ID_RE.fullmatch(item) and not item.startswith(TOOL_OBSERVATION_PREFIX):
