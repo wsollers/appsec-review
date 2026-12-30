@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import errno
 from multiprocessing.connection import Connection
+from multiprocessing.reduction import ForkingPickler
 import os
 from pathlib import Path
 import signal
@@ -31,6 +32,7 @@ from appsec_review.start_refusal import shows_start_refusal, start_thread
 # Below this size, starting processes costs about as much as they save.
 PROCESS_MIN_BYTES = 32 * 1024 ** 2
 _POLL_SECONDS = 1.0
+_EXIT_SECONDS = 5.0  # How long a process that closed its socket may take to exit.
 
 Request = tuple[Path, Path, str, str, Mapping[str, Any]]
 
@@ -81,8 +83,12 @@ class _Checker:
         except (EOFError, OSError) as error:
             raise _Ended from error
 
-    def end(self) -> int:
-        self.process.kill()
+    def end(self, exit_seconds: float = 0) -> int:
+        """End the process and return its exit code, its own one if it exits within ``exit_seconds``."""
+        try:
+            self.process.wait(exit_seconds)
+        except subprocess.TimeoutExpired:
+            self.process.kill()
         self._calls.close()
         return self.process.wait()
 
@@ -106,7 +112,7 @@ class ShardCheckers:
             try:
                 state, value = checker.ask(request)
             except _Ended:
-                status = self._drop(checker)
+                status = self._drop(checker, _EXIT_SECONDS)
                 self._stop_if_closed()
                 if last_attempt:
                     raise RuntimeError(f"the process that checks index shard {request[1].name} ended twice "
@@ -167,10 +173,11 @@ class ShardCheckers:
         checker.end()
         raise _Closed
 
-    def _drop(self, checker: _Checker) -> int:
+    def _drop(self, checker: _Checker, exit_seconds: float = 0) -> int:
+        status = checker.end(exit_seconds)
         with self._lock:
-            self._busy.discard(checker)
-        return checker.end()
+            self._busy.discard(checker)  # Only now, so that ``close`` can cut the wait short.
+        return status
 
 
 def _end_with(parent: int) -> None:
@@ -187,11 +194,13 @@ def serve(socket_fd: int, memory_bytes: int, parent: int) -> None:
     calls = Connection(socket_fd)
     while True:
         request = calls.recv()
+        # What ``Connection.send`` does, but packed before the first byte is sent: a result that fits the
+        # limit and cannot be packed within it is a failure like any other, and never half an answer.
         try:
-            answer = ("checked", _check(request))
+            answer = ForkingPickler.dumps(("checked", _check(request)))
         except Exception as error:  # noqa: BLE001 - the calling thread raises it
-            answer = ("failed", packed_error(error))
-        calls.send(answer)
+            answer = ForkingPickler.dumps(("failed", packed_error(error.with_traceback(None))))
+        calls.send_bytes(answer)
         del request, answer
 
 

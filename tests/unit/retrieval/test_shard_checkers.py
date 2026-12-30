@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import replace
 import errno
 import os
 from pathlib import Path
@@ -18,6 +19,7 @@ from appsec_review.retrieval import (
     EntityKind, IndexIdentity, LogicalIdentity, RelationKind, RelationRecord, index, shard_checkers,
 )
 from appsec_review.retrieval.worker_process import packed_error
+from appsec_review.runtime import host_sizing
 from appsec_review.runtime.host_sizing import SQLITE_THREADS
 from appsec_review.storage import file_sha256, shard_receipts
 from appsec_review.storage.validation import validation_scope
@@ -27,8 +29,8 @@ pytestmark = pytest.mark.skipif(not shard_checkers.supported(), reason="shards a
 SNAPSHOT = "target-sha256:" + "2" * 64
 
 
-def _shard(root: Path, name: str) -> dict:
-    """The manifest entry of a sealed shard with one open relation and one generated source."""
+def _shard(root: Path, name: str, more_open: int = 0) -> dict:
+    """The manifest entry of a sealed shard with one open relation, or more, and one generated source."""
     path = root / "data/indices" / f"{name}.sqlite"
     path.parent.mkdir(parents=True, exist_ok=True)
     inside, outside = (LogicalIdentity.derive(EntityKind.SYMBOL, SNAPSHOT, {"symbol": f"{name}-{side}"})
@@ -44,10 +46,13 @@ def _shard(root: Path, name: str) -> dict:
         database.executemany("INSERT INTO metadata VALUES (?, ?)", [
             ("schema", index.INDEX_SCHEMA), ("name", "analysis"), ("fingerprint", "f" * 64), ("shard_id", name),
             ("target_snapshot", SNAPSHOT), ("entity_kind_counts", '{"symbol":1}'),
-            ("relation_kind_counts", '{"calls":1}')])
+            ("relation_kind_counts", '{"calls":%d}' % (1 + more_open))])
         database.execute("INSERT INTO entities VALUES (?, 'symbol', '{}')", (inside.value,))
         database.execute("INSERT INTO relations VALUES (?, ?, ?, '{}')",
                          (relation.relation_id, inside.value, outside.value))
+        database.executemany("INSERT INTO relations VALUES (?, ?, ?, '{}')", (
+            (f"calls:sha256:{number:064x}", inside.value, f"symbol:sha256:{number:064x}")
+            for number in range(more_open)))
         database.execute("INSERT INTO locations VALUES ('gen/a.c', ?, ?)", ("b" * 64, backing))
     database.close()
     path.chmod(0o444)
@@ -167,6 +172,53 @@ def test_a_shard_is_checked_here_if_a_process_has_no_room_for_it(run, monkeypatc
     monkeypatch.setattr(index, "_validate_payload_database",
                         lambda *args, **kwargs: checked_here.append(1) or check(*args, **kwargs))
     assert len(list(_checked(run))) == len(checked_here) == len(_receipts(run[0])) == 3
+
+
+_NOTING_FINISHED_CHECKS = """
+import sys
+from appsec_review.retrieval import shard_checkers
+check, notes = shard_checkers._check, sys.argv.pop(1)
+def noting(request):
+    found = check(request)
+    with open(notes, "a", encoding="utf-8") as stream:
+        stream.write(request[1].stem + "\\n")
+    return found
+shard_checkers._check = noting
+shard_checkers.serve(*map(int, sys.argv[1:]))
+"""
+
+
+def test_a_shard_is_checked_here_if_its_result_cannot_be_packed(run, started, monkeypatch, tmp_path) -> None:
+    """Nothing is faked: the check fits the limit, and its result together with the packed copy does not."""
+    root = run[0]
+    # A single shard is never given to a process.
+    shards = [run[1][0], _shard(root, "open", more_open=140_000)]
+    monkeypatch.setattr(host_sizing, "SQLITE_THREADS", replace(SQLITE_THREADS, worker_bytes=128 * 1024 ** 2))
+    with monkeypatch.context() as patch:
+        patch.setattr(shard_checkers, "supported", lambda: False)
+        expected = list(_checked((root, shards)))
+    receipts = {path: path.read_bytes() for path in _receipts(root)}
+    assert len(receipts) == 2
+    for path in receipts:
+        path.unlink()
+
+    notes, asked, checked_here = tmp_path / "finished", [], []
+    start, check = shard_checkers.subprocess.Popen, index._checked_payload
+    monkeypatch.setattr(shard_checkers.subprocess, "Popen", lambda command, **options: start(
+        [command[0], "-c", _NOTING_FINISHED_CHECKS, str(notes), *command[3:]], **options))
+    monkeypatch.setattr(index, "_checked_payload", lambda *request: (
+        checked_here.append(request[1].stem), check(*request))[1])
+    _before_asking(monkeypatch, lambda checker, name: asked.append(name))
+    assert list(_checked((root, shards))) == expected
+    assert sorted(notes.read_text(encoding="utf-8").split()) == ["open", "scope-0"], "the check itself had no room"
+    assert sorted(asked) == ["open", "scope-0"] and checked_here == ["open"]
+    assert {path: path.read_bytes() for path in _receipts(root)} == receipts
+
+
+def test_a_process_that_crashes_is_reported_with_its_own_exit_code(run, started, monkeypatch) -> None:
+    _before_asking(monkeypatch, lambda checker, name: checker._calls.send_bytes(b"not a request"))
+    with pytest.raises(RuntimeError, match=r"ended twice without a result \(exit code 1\)"):
+        list(_checked(run))
 
 
 @pytest.mark.parametrize("stop", ["caller", "error"])
