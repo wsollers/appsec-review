@@ -131,9 +131,9 @@ def test_an_unknown_count_keeps_both_answers_and_refutes_nothing(tmp_path: Path)
 
 def test_a_claim_that_names_a_deleted_revision_decides_nothing(tmp_path: Path) -> None:
     run = _run(tmp_path)
+    run.answer("contradicted", cell=1)
     run.claim(run.adopted)
     shutil.rmtree(run.revision.parent)
-    run.answer("contradicted", cell=1)
     assert run.decision() == (STATUS_UNDETERMINED, f"contradicted; {UNKNOWN}")
     run.answer("confirmed", cell=2)
     assert run.decision() == (STATUS_UNDETERMINED, f"verifiers: contradicted / confirmed; {UNKNOWN}")
