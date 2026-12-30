@@ -50,6 +50,7 @@
     "label": {
       "enum": [
         "confirmed",
+        "confirmed_without_machine_check",
         "not_independently_confirmed"
       ]
     },
@@ -318,7 +319,10 @@
       "else": {
         "properties": {
           "label": {
-            "const": "not_independently_confirmed"
+            "enum": [
+              "confirmed_without_machine_check",
+              "not_independently_confirmed"
+            ]
           }
         }
       }

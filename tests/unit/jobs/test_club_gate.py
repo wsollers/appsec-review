@@ -348,7 +348,9 @@ def test_a_club_statement_and_a_lane_claim_with_one_id_are_two_issues(club, tmp_
 
 
 UNRATED = ("club_claim_scoring_unrated: none of the claims of the club ({}) has a rating: {}. "
-           "They are listed as not scored and were not vetted")
+           "Those that are held as not scored were not vetted")
+SOME = ("club_claim_scoring_unrated: {} claims of the club {} no rating: {}. "
+        "Those that are held as not scored were not vetted")
 
 
 class Refusing(Model):
@@ -370,14 +372,18 @@ def test_a_review_that_can_rate_no_claim_of_the_club_reports_that(club, tmp_path
 @pytest.mark.parametrize(("areas", "stops", "gap"), [
     ([{"refused": 12}], True, None),
     ([{"refused": 6}, {"refused": 6}], True, None),
-    ([{"refused": 12}, {None: 2}], False, None),                                     # one odd area is no broken model
+    ([{"refused": 12}, {None: 2}], False, SOME.format("12 of 14", "have", "refused: 12")),       # one odd area is no broken model
     ([{"refused": 2}, {"second_opinion_refused": 1}], False, UNRATED.format(3, "refused: 2, second_opinion_refused: 1")),
     ([{"refused": 2}, {"undecided": 1}], False, UNRATED.format(3, "refused: 2, undecided: 1")),
     ([{"refused": 2}, {"timeout": 1}], True, None),
     ([{"undecided": 2, "something new": 1}], True, None),                            # an unknown cause may pass
-    ([{"timeout": 1}, {None: 1}], False, None),
-    ([{"budget": 12}, {"undecided": 1}], False, None),                               # not the model's doing
-    ([{None: 200, "refused": 12}], False, None),
+    ([{"timeout": 1}, {None: 1}], False, SOME.format("1 of 2", "has", "timeout: 1")),
+    ([{"timeout": 4}, {None: 5}], False, SOME.format("4 of 9", "have", "timeout: 4")),
+    ([{"budget": 12}, {"undecided": 1}], False, UNRATED.format(13, "budget: 12, undecided: 1")),    # not the model's doing
+    ([{"budget": 12}, {None: 1}], False, None),                                      # which has a gap of its own
+    ([{"stopped": 1}, {None: 1}], False, SOME.format("1 of 2", "has", "stopped: 1")),
+    ([{None: 200, "refused": 12}], False, SOME.format("12 of 212", "have", "refused: 12")),
+    ([{None: 5}], False, None),
 ])
 def test_the_last_look_at_the_ratings_of_the_club(settings, areas, stops, gap) -> None:  # noqa: F811
     ratings = [(f"area-{number}", LOW if cause is None else Rating(cause=cause))
@@ -387,6 +393,11 @@ def test_the_last_look_at_the_ratings_of_the_club(settings, areas, stops, gap) -
             check_ratings(ratings, settings)
     else:
         assert check_ratings(ratings, settings) == gap
+
+
+def test_a_club_whose_time_ran_out_is_not_named_twice(settings) -> None:  # noqa: F811
+    ratings = [("area-1", LOW), ("area-1", Rating(cause="stopped")), ("area-2", Rating(cause="budget"))]
+    assert check_ratings(ratings, settings, ends=("budget", "stopped")) is None
 
 
 def test_a_club_without_a_rating_goes_on_when_the_share_allows_it(settings) -> None:  # noqa: F811

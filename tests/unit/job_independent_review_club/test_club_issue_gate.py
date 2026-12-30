@@ -539,7 +539,19 @@ def test_a_club_whose_few_claims_have_no_rating_reports_that(area, monkeypatch) 
     assert published["terminal_status"] == "COMPLETED_WITH_GAPS"
     assert [gap["reason"] for gap in published["gaps"] if gap["scope_id"] == "club_claim_scoring"] == [
         "club_claim_scoring_unrated: none of the claims of the club (2) has a rating: refused: 2. "
-        "They are listed as not scored and were not vetted"]
+        "Those that are held as not scored were not vetted"]
+
+
+def test_the_club_job_names_claims_that_its_deadline_left_open_only_once(area, monkeypatch) -> None:
+    class Listening(ClubManager):
+        def __init__(self, **options: Any) -> None:
+            super().__init__(**options)
+            named.append(options["check_ratings"]([("area", RATINGS["minor"]), ("area", RATINGS["stopped"])]))
+
+    named: list[str | None] = []
+    monkeypatch.setattr(club_job, "ClubManager", Listening)
+    _handler("club.run_teams", Club([MINOR]))(_unit(area(), monkeypatch))
+    assert named == [None]
 
 
 def test_a_club_whose_few_claims_another_try_can_rate_stops(area, monkeypatch) -> None:

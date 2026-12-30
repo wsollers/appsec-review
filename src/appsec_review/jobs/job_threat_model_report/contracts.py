@@ -15,7 +15,7 @@ THREAT_MODEL_REPORT_SCHEMA_SHA256: Mapping[str, str] = MappingProxyType({
 })
 
 PDF_RECEIPT_SCHEMA_SHA256: Mapping[str, str] = MappingProxyType({
-    "common.schema.json": "5dad4c421d43facd4ac346c0e4e3dc72ac4e56c06f3cb834f98634e857e26793",
+    "common.schema.json": "ee08c4f1d118ca95d4a1005dd24fce0e33f8f797451748f835e24a4277774ae0",
     "final-report-pdf-receipt.schema.json": "e7251e7025f9effd79a7390a1ae6119bd101eaf69d91c31d9b3f1ef57199134a",
 })
 

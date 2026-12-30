@@ -191,10 +191,9 @@ def test_a_control_does_not_pass_on_callers_without_a_name(world, stores, ration
 
 @pytest.mark.parametrize("rationale, edges, outcome", [
     (SPOKEN[0], (WAY[0], WAY[1]._replace(kind="direct_call")), "satisfied"),
-    (SPOKEN[0], (), "satisfied"),
     (SPOKEN[0], WAY, "not_satisfied"),
     ("Dispatcher::ready only recalls its own value.", WAY, "satisfied")],
-    ids=["established-caller", "no-caller", "defect", "class-name"])
+    ids=["established-caller", "defect", "class-name"])
 def test_words_about_callers_block_only_a_pass_on_possible_ones(world, stores, rationale, edges, outcome):  # noqa: F811
     result = _answer(world, stores, rationale, *edges, outcome=outcome)
     assert (result["outcome"], result["gaps"]) == (outcome, [])
@@ -305,7 +304,8 @@ def test_a_plain_call_read_from_the_source_text_still_counts(world, stores):  # 
 
     result = _answer(world, stores, "The caller forward checks may_load.", cite="forward", sources=PLAIN,
                      functions=PLAIN_FUNCTIONS, graph=graph)
-    assert (result["outcome"], result["gaps"]) == ("satisfied", [])
+    gap, = result["gaps"]
+    assert "there can be others: " in gap and "only possible" not in gap  # Without a program store nobody knows them all.
 
 
 def test_a_request_without_a_possible_caller_keeps_the_words_it_had():
