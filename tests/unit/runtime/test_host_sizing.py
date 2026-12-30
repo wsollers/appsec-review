@@ -221,7 +221,7 @@ def test_the_checked_shards_are_the_same_for_every_worker_count(monkeypatch, tmp
     events = []
     monkeypatch.setattr(capacity, "_write_event", lambda details, event=None: events.append((event, details)))
 
-    def check(root, raw, manifest, *, swift_enabled, selected):
+    def check(root, raw, manifest, *, swift_enabled, selected, checkers):
         time.sleep(0.002 * (raw["number"] % 3))
         return raw["number"], None
 

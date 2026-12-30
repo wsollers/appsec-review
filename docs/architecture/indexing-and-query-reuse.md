@@ -467,6 +467,22 @@ expected, the check's result, and the file's device, inode, size, mtime and ctim
   is ignored. The full check then runs and replaces it.
 - **When one is written.** Only after the check passed, and only if the file had the same stamp before
   and after it. A failed check writes nothing, so the next process checks and fails again.
+- **What makes a payload check another check.** Its receipts name `PAYLOAD_CHECK_VERSION` in
+  `src/appsec_review/retrieval/index.py` and a hash of the policy values the check uses, not the files its
+  code is in. A change elsewhere in those files keeps every receipt valid.
+  `tests/unit/retrieval/test_payload_check_version.py` pins a hash of all functions, classes and constants
+  the check reaches, and fails when one changes. Raise the version if the check could then accept, refuse
+  or return anything else, and update the pin either way.
+- **Receipts from before the version.** They name the check by the hashes of its three files. Exactly one
+  such set of hashes still counts, because its code is the same check as version 2. It stops counting
+  with the next version or policy value.
+- **Where payload checks run.** Threads hash the files and handle locks and receipts. A shard of at least
+  32 MiB without a receipt is checked in a process of its own
+  (`src/appsec_review/retrieval/shard_checkers.py`), because threads that read SQLite rows in one process
+  mostly wait for each other. There is at most one process per thread, so the pool's limit doesn't change.
+  Each may use 256 MiB, not counting the pages of the shard. If it needs more, or the machine can't start
+  another process, the thread does the check itself. A process that dies is replaced once; the second time
+  the load fails, and no receipt is written. On Windows the threads do all checks.
 - **Checks in progress.** A process that needs a check another process is doing waits for its receipt.
   The kernel frees the lock when its holder dies. The wait for a holder that hangs ends after one minute
   plus one second per 16 MiB of shard; the waiting process then does the check itself. A lookup with a
