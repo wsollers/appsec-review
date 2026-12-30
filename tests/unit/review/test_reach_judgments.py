@@ -88,7 +88,8 @@ class Sources:
         return self.files.get(path, WHOLE)
 
     def text(self, path):
-        return None
+        """The same nine lines, as code that uses nothing."""
+        return None if path in self.missing else (f"void {Path(path).stem}()", "{", *[""] * 6, "}")
 
     def function_at(self, path, line):
         return None
@@ -552,9 +553,8 @@ def test_a_gap_whose_place_cannot_be_shown_is_not_asked_about(tmp_path):
                                ("file", Gap("callers_not_recorded", "hidden", "macro.cpp", line=5), ("macro.cpp",))):
         model = Model(lambda *_: "no")
         decisions, _ = judge(build(tmp_path / f"{name}.sqlite", HIDDEN, gaps=[gap]), model, "hidden", *LATE, sources=Sources(missing))
-        # The items behind it are judged by their callers, which are all shown. The function itself can't be.
-        assert states(decisions) == {"hidden": KEPT, **dict.fromkeys(LATE, ASIDE)}
-        assert {kind for kind, _ in model.asked} == {"item"}
+        # Input may get to the items behind it from a caller that isn't shown, so no answer about them could count either.
+        assert states(decisions) == dict.fromkeys(("hidden", *LATE), KEPT) and not model.asked
 
 
 def test_more_gaps_than_items_go_into_the_question_about_the_item(tmp_path):

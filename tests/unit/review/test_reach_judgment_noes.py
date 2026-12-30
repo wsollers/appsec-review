@@ -64,11 +64,11 @@ def test_a_no_counts_when_everything_is_shown(tmp_path):
 
 # -- lines -------------------------------------------------------------------------------------------
 def test_a_long_line_is_read_and_shown_to_its_end(tmp_path):
-    long = "\treturn own_sink ? own_sink : " + "first(1) + " * 60 + "far_sink;"
-    source = "static CSink *far_sink;\n" + SINK.replace("\treturn own_sink ? own_sink : shared_sink;", long)
+    long = "\treturn own_sink ? own_sink : " + "1 + " * 90 + "far_sink;"
+    source = "static const CSink *far_sink;\n" + SINK.replace("\treturn own_sink ? own_sink : shared_sink;", long)
     functions = {**FUNCTIONS, "set_shared_sink": ("src/sink.cpp", 5, 8), "current_sink": ("src/sink.cpp", 10, 13)}
     whole, _, (finding, lines) = counts(tmp_path, files={"src/sink.cpp": source}, functions=functions)
-    assert whole and also_shown(finding) == ["far_sink", "own_sink"] and lines["src/sink.cpp"][12] == f" {long}"
+    assert whole and also_shown(finding) == ["own_sink", "far_sink"] and lines["src/sink.cpp"][12] == f" {long}"
 
 
 def test_a_no_about_a_line_that_does_not_fit_does_not_count(tmp_path):
@@ -132,25 +132,110 @@ def test_a_no_does_not_count_while_code_that_is_not_shown_gets_the_address(tmp_p
     assert told["may_also_change_it"] == [{"function": "read_into", "path": "src/load.cpp", "line": 3}]
 
 
-def test_it_counts_once_the_code_that_gets_the_address_is_shown(tmp_path):
+def test_it_does_not_count_either_when_the_code_that_gets_the_address_is_shown(tmp_path):
+    """That code can keep the address or hand it on."""
     _, found, shown = answers(tmp_path, after("What `read_into()` does isn't shown."), files=LOAD, **READ_INTO)
     finding, lines = shown["hand_back"]
-    assert verdict(found["hand_back"]) == "no" and "not_shown" not in found["hand_back"] and lines["src/read.cpp"][3] == " \t*out = connect();"
-    assert all("may_also_change_it" not in one for one in finding["also_shown"])
+    assert lines["src/read.cpp"][3] == " \t*out = connect();" and any("may_also_change_it" in one for one in finding["also_shown"])
+    assert verdict(found["hand_back"]) == SHORT and found["hand_back"]["not_shown"] == {"shared_sink": reach_judgments.MAY_CHANGE}
 
 
-def test_a_function_that_can_only_read_what_it_gets_does_not_matter(tmp_path):
+@pytest.mark.parametrize(("declared", "line"), [
+    ("CState g_state", "if(g_state) return;"),                      # the only one with which a no counts
+    *(("CState g_state", line) for line in (
+        "g_state->Fill(packet);", "g_state.load(packet);", "g_state.count(packet);", "swap(g_state, packet);", "size(g_state, packet);",
+        "g_state.Fill<int>(packet);", "g_state(packet);", "(g_state.*fn)(packet);", "read_into(ok ? g_state : other);", "Reader r{g_state};")),
+    ("char g_state[4]", "iov.iov_base = g_state;")])
+def test_a_form_in_which_code_may_change_a_variable_is_never_missed(tmp_path, declared, line):
+    source = f"static {declared};\n" + SINK.replace("own_sink : shared_sink", "own_sink : (g_state ? shared_sink : nullptr)")
+    whole, record, _ = counts(tmp_path, files={"src/sink.cpp": source, "src/load.cpp": f"void load(CPacket *packet)\n{{\n\t{line}\n}}\n"},
+                              functions={"set_shared_sink": ("src/sink.cpp", 5, 8), "current_sink": ("src/sink.cpp", 10, 13)})
+    assert whole == line.startswith("if(") and record.get("not_shown") == (None if whole else {"g_state": reach_judgments.MAY_CHANGE})
+
+
+@pytest.mark.parametrize(("declared", "line", "own", "whole"), [
+    ("char g_state[4]", "n = strlen(g_state);", "", True),
+    ("char g_state[4]", "n = strlen(g_state);", "size_t strlen(char *text)\n{\n\ttext[0] = 0;\n}\n", False),    # not the one of the C library
+    ("char g_state[4]", "n = strlen(g_state);", "RESULT(size_t)\nstrlen(\n\tchar *text)\n{\n\ttext[0] = 0;\n}\n", False),
+    ("char g_state[4]", "n = strlen(g_state);", "size_t CText::strlen(char *text)\n{\n\ttext[0] = 0;\n}\n", False),
+    ("char g_state[4]", "n = strlen(g_state);", "void run()\n{\n\tif(ok)\n\t\tstrlen(name);\n\tn = 1 + strlen(name) + std::strlen(\n\t\tname);\n}\n", True),
+    ("char g_state[4]", "n = strlen(g_state);", "#define strlen(text) fill(text)\n", False),
+    ("const int g_state = 1", "keep(&g_state);", "", True),
+    ("int g_state = 1", "keep(&g_state);", "", False),
+    ("const int g_state = 1", "keep(&g_state);", "extern int g_state;\n", False)])         # one of two declarations doesn't say so
+def test_what_the_c_library_or_a_constant_allows_is_only_for_these(tmp_path, declared, line, own, whole):
+    source = f"static {declared};\n" + SINK.replace("own_sink : shared_sink", "own_sink : (g_state ? shared_sink : nullptr)")
+    files = {"src/sink.cpp": source, "src/load.cpp": f"void load(int n)\n{{\n\t{line}\n}}\n", "src/own.cpp": own}
+    assert counts(tmp_path, files=files, functions={"set_shared_sink": ("src/sink.cpp", 5, 8), "current_sink": ("src/sink.cpp", 10, 13)})[0] == whole
+
+
+# -- a name that is used, and where it is declared --------------------------------------------------------
+@pytest.mark.parametrize(("declared", "use", "found"), [
+    ("static int g_state;", "g_state", True),
+    ("struct state g_state;", "g_state", True), ("enum state g_state;", "g_state", True), ("union state g_state;", "g_state", True),
+    ("char g_state[SIZE(4)];", "g_state[0]", True), ("alignas(16) int g_state;", "g_state", True), ("namespace { int g_state; }", "g_state", True),
+    ("__declspec(thread) int g_state;", "g_state", True), ("__attribute__((used)) int g_state;", "g_state", True), ("namespace game {\nint g_state;\n}", "g_state", True),
+    ("CBuf g_state(64);", "g_state", True), ("CBuf g_state(SIZE);", "g_state", True),
+    ("CBuf g_state(size);", "g_state", False), ("int (*g_state)(int);", "g_state", False),        # not clearly a variable
+    ("DEFINE_BUFFER(g_state, 64);", "g_state[0]", False), ("extern int g_state;", "g_state", False),
+    ("struct CSelf { int g_state; };", "g_state", False), ("", "g_state", False)])
+def test_a_used_name_is_shown_with_all_its_lines_or_named_as_missing(tmp_path, declared, use, found):
+    lines = declared.count("\n")
+    source = f"{declared}\n" + SINK.replace("own_sink : shared_sink", f"own_sink : ({use} ? shared_sink : nullptr)")
+    whole, record, (_, shown) = counts(
+        tmp_path, files={"src/sink.cpp": source, "src/load.cpp": "void load()\n{\n\tg_state = 1;\n}\n"},
+        functions={"set_shared_sink": ("src/sink.cpp", 5 + lines, 8 + lines), "current_sink": ("src/sink.cpp", 10 + lines, 13 + lines)})
+    assert whole == found and list(record.get("not_shown", ())) == ([] if found else ["g_state"])
+    if found:
+        assert shown["src/load.cpp"][3] == " \tg_state = 1;"
+
+
+@pytest.mark.parametrize("other", ["struct g_state { int x; };", "#define g_state(x) use(x)", "enum { g_state = 4 };"])
+def test_a_variable_with_the_name_of_something_else_is_not_taken_for_that(tmp_path, other):
+    source = "static int g_state;\n" + SINK.replace("own_sink : shared_sink", "own_sink : (g_state ? shared_sink : nullptr)")
+    whole, _, (_, shown) = counts(
+        tmp_path, files={"src/sink.cpp": source, "src/load.cpp": "void load()\n{\n\tg_state = 1;\n}\n", "src/other.h": f"{other}\n"},
+        functions={"set_shared_sink": ("src/sink.cpp", 5, 8), "current_sink": ("src/sink.cpp", 10, 13)})
+    assert not whole or shown["src/load.cpp"][3] == " \tg_state = 1;"
+
+
+@pytest.mark.parametrize(("body", "missing"), [
+    ("(4)", ()), ("(current_sink())", ()), ("(far_sink)", ("far_sink",)),       # code that has ``PICK`` can set ``far_sink`` with it
+    ("(current_sink() ? 1 : m_pSink)", ("m_pSink",)), ("(far_ ## sink)", ("PICK",)), ("(lost_sink())", ("lost_sink",))])
+def test_what_a_used_macro_uses_is_looked_up_too(tmp_path, body, missing):
+    source = f"#define PICK {body}\nstatic const CSink *far_sink;\n" + SINK.replace("own_sink : shared_sink", "own_sink : PICK")
+    whole, record, (_, shown) = counts(
+        tmp_path, files={"src/sink.cpp": source, "src/load.cpp": "void load()\n{\n\tfar_sink = nullptr;\n}\n"},
+        functions={"set_shared_sink": ("src/sink.cpp", 6, 9), "current_sink": ("src/sink.cpp", 11, 14)})
+    assert whole == (not missing) and set(record.get("not_shown", ())) == set(missing)
+    assert ("src/load.cpp" in shown) == ("far_sink" in body)
+
+
+def test_a_called_name_that_the_program_does_not_have_is_named(tmp_path):
+    source = SINK.replace("own_sink : shared_sink", "own_sink : find_sink(shared_sink)")
+    whole, record, _ = counts(tmp_path, files={"src/sink.cpp": source})
+    assert not whole and record["not_shown"]["find_sink"] == reach_judgments.NO_FUNCTION
+
+
+@pytest.mark.parametrize(("takes", "calls", "whole"), [
+    ("const CSink *in", True, True), ("CSink *in", True, False), ("const CSink *&in", True, False),
+    ("const CSink *in", False, False)])                     # the store doesn't say that this is the function that is called
+def test_a_function_that_can_only_read_what_it_gets_does_not_matter(tmp_path, takes, calls, whole):
     files = {"src/load.cpp": "void load()\n{\n\tread_into(shared_sink);\n}\n",
-             "src/read.cpp": "void read_into(const CSink *in)\n{\n\tuse(*in);\n}\n"}
-    assert counts(tmp_path, files=files, **READ_INTO)[0]
+             "src/read.cpp": f"void read_into({takes})\n{{\n\tuse(*in);\n}}\n"}
+    assert counts(tmp_path, files=files, functions={"read_into": ("src/read.cpp", 1, 4), "load": ("src/load.cpp", 1, 4)}, edges=[
+        ("main", "load", "direct_call", 4), ("load" if calls else "main", "read_into", "direct_call", 3)])[0] == whole
 
 
-@pytest.mark.parametrize(("path", "whole"), [(None, True), ("/usr/include/atomic", True), ("", False), ("src/read.cpp", False)])
-def test_the_line_with_a_standard_method_shows_the_write_unless_the_project_has_one_of_that_name(tmp_path, path, whole):
-    files = {"src/load.cpp": "void load()\n{\n\tshared_sink.store(connect());\n}\n",
+@pytest.mark.parametrize(("declared", "whole"), [
+    ("std::atomic<const CSink *>", True), ("CHolder", False), ("holders::atomic<const CSink *>", False), ("auto", False)])
+@pytest.mark.parametrize("known", [False, True])
+def test_the_line_with_a_standard_method_shows_the_write_if_the_variable_has_a_standard_type(tmp_path, declared, whole, known):
+    files = {"src/sink.cpp": SINK.replace("static const CSink *shared_sink = nullptr;", f"static {declared} shared_sink;"),
+             "src/load.cpp": "void load()\n{\n\tshared_sink.store(nullptr);\n}\n",
              "src/read.cpp": "void CHolder::store(CSink *in)\n{\n\tm_pSink = in ? in : other();\n}\n"}
-    known = {} if path is None else {"functions": {"CHolder::store": (path, 1, 4)}, "edges": [("main", "CHolder::store", "direct_call", 4)]}
-    assert counts(tmp_path, files=files, **known)[0] == whole
+    options = {"functions": {"CHolder::store": ("src/read.cpp", 1, 4)}, "edges": [("main", "CHolder::store", "direct_call", 4)]} if known else {}
+    assert counts(tmp_path, files=files, **options)[0] == whole
 
 
 # -- functions that an answer names --------------------------------------------------------------------
@@ -221,9 +306,10 @@ def test_a_name_that_is_local_in_only_one_of_the_shown_functions_is_looked_up(tm
     state, found, _ = answers(tmp_path, "no", then=after(reason))
     assert state == KEPT and found["item"]["local"] == ["packet"] and "looked_up" not in found["item"]
 
-    main = "int main()\n{\n\tlisten();\n\tparse(current_sink(), packet);\n}\n"
+    main = "int main()\n{\n\tlisten();\n\tparse(current_sink(), packet == nullptr);\n}\n"
     state, found, shown = answers(tmp_path, "no", then=after(reason),
-                                  files={"src/main.cpp": main, "src/first.cpp": "CPacket *packet = nullptr;\n"})
+                                  files={"src/main.cpp": main, "src/first.cpp": "CPacket *packet = nullptr;\n",
+                                         "src/parse.cpp": FILES["src/parse.cpp"].replace("->m_Size", " != nullptr"), "src/packet.cpp": ""})
     assert state == ASIDE and found["item"]["looked_up"] == ["packet"] and "src/first.cpp" in shown["item"][1]
 
 
@@ -270,9 +356,9 @@ def test_a_caller_that_is_shown_in_part_can_not_be_split_off():
 
 def test_a_list_of_places_that_is_cut_says_so(tmp_path, monkeypatch):
     names = [f"keep{number}" for number in range(100)]
-    files = {"src/keep.cpp": "".join(f"void {name}() {{ kept = worker; }}\n" for name in names)}
-    functions = {**FUNCTIONS, **{name: ("src/keep.cpp", at, at) for at, name in enumerate(names, start=1)}}
-    edges = [*THREAD_START, *((name, "worker", "address_taken", at) for at, name in enumerate(names, start=1))]
+    files = {"src/keep.cpp": "static void *kept;\n" + "".join(f"void {name}() {{ kept = worker; }}\n" for name in names)}
+    functions = {**FUNCTIONS, **{name: ("src/keep.cpp", at, at) for at, name in enumerate(names, start=2)}}
+    edges = [*THREAD_START, *((name, "worker", "address_taken", at) for at, name in enumerate(names, start=2))]
     for most, given in ((8, "no"), (0.01, SHORT)):
         monkeypatch.setattr(reach_judgments, "MOST_REQUESTS", most)
         model = Model(lambda *_: "no")
@@ -292,7 +378,7 @@ def test_every_function_with_input_that_it_calls_is_named_or_a_no_does_not_count
     monkeypatch.setattr(reach_judgments, "NAMES_SHARE", share)
     names = [f"reader{number}" for number in range(12)]
     state, found, shown = answers(
-        tmp_path, "no", files={"src/readers.cpp": "".join(f"int {name}() {{ return recv(); }}\n" for name in names)},
+        tmp_path, "no", files={"src/readers.cpp": "".join(f"int {name}() {{ return 1; }}\n" for name in names)},
         functions={name: ("src/readers.cpp", at, at) for at, name in enumerate(names, start=1)},
         edges=[("parse", name, "direct_call", 3) for name in names], readers=names)
     if share == 2:
@@ -336,7 +422,18 @@ def test_a_no_counts_only_for_the_build_that_shows_everything(tmp_path, monkeypa
 @pytest.mark.parametrize(("path", "text", "lines"), [
     ("tests/parse_test.cpp", "TEST(Parse, Short)\n{\n\tparse(&short_packet);\n}\n", [3]),
     ("tools/run.py", "import game\ngame.parse(b'1')\n", [2]),
-    ("tests/parse_test.cpp", "int parse(CPacket *packet);\n", None),            # only declares it
+    *((path, f"{line}\n", [1]) for path, line in (
+        ("tests/a.cpp", "do parse(packet); while(ok);"), ("tests/a.cpp", "again: parse(packet);"), ("tests/a.cpp", "default: parse(packet);"),
+        ("tests/a.cpp", "CHECKED parse(packet);"), ("tests/a.cpp", "* parse(packet);"), ("tests/a.cpp", "if(not parse(packet)) stop();"),
+        ("tests/a.cpp", "not parse(packet);"), ("tests/a.cpp", "\tparse,"), ("tests/a.cpp", 'int n = 0; use("parse");'),
+        ("tests/a.cpp", "#define RUN parse(packet)"), ("tests/a.cpp", "int first(int), n = parse(packet);"),
+        ("tests/a.go", "go parse(packet)"), ("tests/a.go", "defer parse(packet)"), ("tests/a.rs", "parse(packet)"),
+        ("tests/a.cs", "await parse(packet);"), ("tests/a.lua", "parse(packet)"), ("tests/run.sh", "parse packet"),
+        ("tests/CMakeLists.txt", "add_test(parse)"))),
+    *((path, f"{line}\n", None) for path, line in (                             # clearly only declares it, or a comment
+        ("tests/a.h", "extern int parse(CPacket *packet);"), ("tests/a.h", "static inline const int *parse(CPacket *packet);"),
+        ("tests/a.h", "/* parse(packet) */ int n;"), ("tests/a.h", "class CParser { int parse(CPacket *packet); };"))),
+    ("tests/parse_test.cpp", "int parse(CPacket *packet);\n", None),
     ("tests/parse_test.cpp", "// parse(packet) isn't tested\n", None),
     ("tests/parse_test.cpp", "int n = parse_all(packet);\n", None),
     ("docs/parse.md", "Call parse(packet).\n", None)])
@@ -395,3 +492,36 @@ def test_an_outside_place_that_cannot_be_read_keeps_the_question_unasked(tmp_pat
 
     state, found, _ = answers(tmp_path, "no", source=Unreadable, files={"tests/parse_test.cpp": "int n = parse(&packet);\n"})
     assert state == KEPT and found["item"]["status"] == "evidence_shortened"
+
+
+@pytest.mark.parametrize(("text", "lines"), [
+    ("#ifdef SERVER\nvoid serve()\n{\n\tparse(current_sink());\n}\n#endif\n", [4]),
+    ("#if 0\nvoid serve() {}\n#else\nint n = parse(current_sink());\n#endif\n", [4]),
+    ("#ifdef SERVER\nint parse(CPacket *packet);\n#endif\n", None),
+    ("#ifndef SERVE_H\n#define SERVE_H\nint n = parse(current_sink());\n#endif\n", None)])      # only against reading it twice
+def test_a_call_that_the_preprocessor_may_have_left_out_of_a_built_file_is_shown(tmp_path, text, lines):
+    model = Model(lambda *_: "no")
+    place = store(tmp_path / "a.sqlite", [HANDED_BACK[0], ("main", "parse", "direct_call", 4)], "current_sink", build_files=("src/serve.cpp",))
+    judge(tmp_path, place, model, "parse", files={**FILES, "src/serve.cpp": text})
+    finding = next(one for one, _ in reversed(model.shown) if one["question"] == "item")
+    assert finding.get("named_outside_the_build") == (None if lines is None else [{"path": "src/serve.cpp", "lines": lines}])
+
+
+def test_a_conditional_call_that_a_build_has_is_an_ordinary_caller(tmp_path):
+    model = Model(lambda *_: "no")
+    place = store(tmp_path / "a.sqlite", [HANDED_BACK[0], ("main", "serve", "direct_call", 4), ("serve", "parse", "direct_call", 4)], "current_sink",
+                  {**FUNCTIONS, "serve": ("src/serve.cpp", 2, 5)})
+    judge(tmp_path, place, model, "parse", files={**FILES, "src/serve.cpp": "#ifdef SERVER\nvoid serve()\n{\n\tparse(1);\n}\n#endif\n"})
+    finding = next(one for one, _ in reversed(model.shown) if one["question"] == "item")
+    assert "named_outside_the_build" not in finding
+
+
+# -- the question about the item itself ------------------------------------------------------------------
+@pytest.mark.parametrize("missing", [False, True])
+def test_an_item_stays_unknown_when_a_step_to_it_lacked_evidence(tmp_path, missing):
+    """Two noes to the item itself don't replace a no to the step that nobody could decide."""
+    source = SINK.replace("own_sink : shared_sink", "own_sink : m_pSink") if missing else SINK
+    state, found, shown = answers(tmp_path, "no", files={"src/sink.cpp": source})
+    decision, = map(json.loads, (tmp_path / "decisions.jsonl").read_text().splitlines())
+    assert verdict(found["hand_back"]) == (SHORT if missing else "no") and state == (KEPT if missing else ASIDE)
+    assert (decision["reasons"][0] == SHORT) == missing and ("item" in shown) != missing and ("item" in found) != missing

@@ -13,7 +13,7 @@ from appsec_review.jobs.job_inference_security_review.schemas import SchemaSet
 from appsec_review.reachability import Builder, Edge, Function, Root
 from appsec_review.review.lead_triage import TriageGuidance
 from appsec_review.review.reach_judgment_estimate import FolderSources
-from appsec_review.review.reach_judgment_evidence import Place, Places, declared_variables, is_local, words
+from appsec_review.review.reach_judgment_evidence import MACRO, Place, Places, is_local, words
 from appsec_review.review.reach_judgment_settings import ReachJudgmentSettings
 from appsec_review.review.reach_judgments import judge_reachability
 
@@ -22,15 +22,15 @@ KEPT, JUDGED, ASIDE = ("goes_on", "unknown"), ("goes_on", "model_judged"), ("set
 NOTHING_NAMED = "Nothing shows it."
 
 SINK = """\
-static CSink *own_sink = nullptr;
-static CSink *shared_sink = nullptr;
+static const CSink *own_sink = nullptr;
+static const CSink *shared_sink = nullptr;
 
-void set_shared_sink(CSink *sink)
+void set_shared_sink(const CSink *sink)
 {
 	shared_sink = sink;
 }
 
-CSink *current_sink()
+const CSink *current_sink()
 {
 	return own_sink ? own_sink : shared_sink;
 }
@@ -77,6 +77,8 @@ int main()
 FILES = {"src/sink.cpp": SINK, "src/thread.cpp": THREAD, "src/server.cpp": SERVER, "src/parse.cpp": PARSE, "src/main.cpp": MAIN,
          "src/packet.cpp": "void fill(CPacket *packet)\n{\n\tpacket->m_Size = 4;\n}\n",
          "docs/packet.md": "m_Size is the size.\n"}
+LIMITED = {**FILES, "src/parse.cpp": PARSE.replace("m_Size;", "m_Size < max_size;"), "src/limit.cpp": "int max_size = 4;\n",
+           "docs/packet.md": "max_size is the limit.\n"}
 FUNCTIONS = {"set_shared_sink": ("src/sink.cpp", 4, 7), "current_sink": ("src/sink.cpp", 9, 12), "run_thread": ("src/thread.cpp", 1, 5),
              "start_thread": ("src/thread.cpp", 7, 12), "worker": ("src/server.cpp", 1, 4), "listen": ("src/server.cpp", 6, 10),
              "parse": ("src/parse.cpp", 1, 4), "main": ("src/main.cpp", 1, 5), "fill": ("src/packet.cpp", 1, 4)}
@@ -207,19 +209,27 @@ def item_question(then):
 
 def test_a_question_is_asked_again_with_what_the_answer_says_is_missing(tmp_path):
     place = store(tmp_path / "a.sqlite", HANDED_BACK, "current_sink")
-    model = Model(item_question(missing("m_Size", "yes")))
-    decided, _, summary = judge(tmp_path, place, model, "parse")
+    model = Model(item_question(missing("max_size", "yes")))
+    decided, _, summary = judge(tmp_path, place, model, "parse", files=LIMITED)
     asked = [lines for finding, lines in model.shown if finding["question"] == "item"]
     assert decided == {"parse": JUDGED} and len(asked) == 2 and summary["asked_again_with_more"] == 1
-    assert "src/packet.cpp" not in asked[0] and asked[1]["src/packet.cpp"][3] == " \tpacket->m_Size = 4;"
+    assert "src/limit.cpp" not in asked[0] and asked[1]["src/limit.cpp"][1] == " int max_size = 4;"
     assert "docs/packet.md" not in asked[1]
     record = records(tmp_path)["item"]
-    assert record["looked_up"] == ["m_Size"] and [look["answer"] for look in record["looks"]] == ["cannot_tell", "yes"]
+    assert record["looked_up"] == ["max_size"] and [look["answer"] for look in record["looks"]] == ["cannot_tell", "yes"]
 
-    decided, rows, summary = judge(tmp_path, place, Model(item_question(missing("m_Size", "no"))), "parse")
+    decided, rows, summary = judge(tmp_path, place, Model(item_question(missing("max_size", "no"))), "parse", files=LIMITED)
     assert decided == {"parse": ASIDE} and summary["second_looks"] == 2           # still two separate noes, both with citations
     proof = next(one for one in rows["parse"]["ruled_out_by"] if one["kind"] == "item")
     assert [answer["answer"] for answer in proof["answers"]] == ["no", "no"] and all(answer["evidence"] for answer in proof["answers"])
+
+
+def test_a_question_that_must_be_whole_is_not_asked_again_with_the_lines_of_a_member(tmp_path):
+    """Code can also set it with the whole object, so no answer would be whole."""
+    model = Model(item_question(missing("m_Size", "no")))
+    decided, _, summary = judge(tmp_path, store(tmp_path / "a.sqlite", HANDED_BACK, "current_sink"), model, "parse")
+    assert decided == {"parse": KEPT} and summary["asked_again_with_more"] == 0
+    assert records(tmp_path)["item"]["not_shown"].keys() == {"m_Size"}
 
 
 def test_there_is_no_second_question_without_new_source(tmp_path):
@@ -236,8 +246,8 @@ def test_there_is_no_second_question_without_new_source(tmp_path):
 
 
 def test_it_ends_when_the_answers_name_nothing_new(tmp_path):
-    model = Model(item_question(lambda *_: ("cannot_tell", "Where `m_Size` is set isn't shown.")))
-    decided, _, summary = judge(tmp_path, store(tmp_path / "a.sqlite", HANDED_BACK, "current_sink"), model, "parse")
+    model = Model(item_question(lambda *_: ("cannot_tell", "Where `max_size` is set isn't shown.")))
+    decided, _, summary = judge(tmp_path, store(tmp_path / "a.sqlite", HANDED_BACK, "current_sink"), model, "parse", files=LIMITED)
     assert decided == {"parse": KEPT} and summary["asked_again_with_more"] == 1
 
 
@@ -245,15 +255,15 @@ class Unsure(FolderSources):
     """Can't say whether it saw every file with the name."""
 
     def naming(self, word):
-        return super().naming(word)[0], word != "m_Size"
+        return super().naming(word)[0], word not in ("m_Size", "max_size")
 
 
 def test_an_incomplete_search_never_leads_to_a_no(tmp_path):
-    source = folder(tmp_path, FILES)
+    source = folder(tmp_path, LIMITED)
     place = store(tmp_path / "a.sqlite", HANDED_BACK, "current_sink")
-    model = Model(item_question(missing("m_Size", "no")))
+    model = Model(item_question(missing("max_size", "no")))
     decided, _, _ = judge(tmp_path, place, model, "parse", sources=Unsure(source))
-    assert decided == {"parse": KEPT} and records(tmp_path)["item"]["not_shown"].keys() == {"m_Size"}
+    assert decided == {"parse": KEPT} and records(tmp_path)["item"]["not_shown"].keys() == {"max_size"}
 
     # The step can still turn out to be possible, so it is asked again with what there is. A no then doesn't count.
     for then, state in (("no", KEPT), ("yes", JUDGED)):
@@ -271,9 +281,9 @@ def test_an_incomplete_search_never_leads_to_a_no(tmp_path):
 
 
 def test_a_restart_makes_the_same_requests(tmp_path):
-    source = FolderSources(folder(tmp_path, FILES))
+    source = FolderSources(folder(tmp_path, LIMITED))
     place = store(tmp_path / "a.sqlite", [*HANDED_BACK, *THREAD_START], "current_sink")
-    first, second = (Model(item_question(missing("m_Size", "no"))) for _ in range(2))
+    first, second = (Model(item_question(missing("max_size", "no"))) for _ in range(2))
     for model in (first, second):
         judge(tmp_path, place, model, "parse", "worker", sources=source)
     assert [request.task_input for request in first.requests] == [request.task_input for request in second.requests]
@@ -389,15 +399,10 @@ def test_a_parameter_or_local_variable_is_not_looked_up():
     assert [name for name in ("packet", "size", "rows", "row", "total", "found") if is_local(name, lines)] == ["packet", "size", "rows", "row"]
 
 
-def test_the_variables_that_a_line_declares():
-    assert declared_variables("static std::map<int, CItem> items = {};") == ["items"]
-    assert declared_variables("struct CItem {") == declared_variables("#define LIMIT 4") == declared_variables("int parse(int size);") == []
-
-
 def test_a_name_that_defines_a_type_or_macro_is_shown_as_that(tmp_path):
     files = {"a.h": "#define LIMIT(x) \\\n\tcheck(x)\n\nstruct CItem\n{\n\tint size;\n};\n", "b.cpp": "CItem item;\nint n = LIMIT(4);\n"}
     places = Places(FolderSources(folder(tmp_path, files)), lambda *_: None, 64_000)
-    assert places.of("LIMIT") == ((Place("a.h", 1, 2),), True, True)
+    assert places.of("LIMIT") == ((Place("a.h", 1, 2),), True, True, {MACRO})
     assert places.of("CItem").places == (Place("a.h", 3, 7),)
     assert places.of("size").places == (Place("a.h", 2, 7),) and not places.of("size").definition
 
@@ -405,4 +410,4 @@ def test_a_name_that_defines_a_type_or_macro_is_shown_as_that(tmp_path):
 def test_a_name_in_more_places_than_a_request_holds_is_not_shown_in_part(tmp_path):
     files = {"a.cpp": "use(m_Everywhere);\n" * 40}
     places = Places(FolderSources(folder(tmp_path, files)), lambda *_: None, 8 * 20)
-    assert places.of("m_Everywhere") == ((), False, False)
+    assert places.of("m_Everywhere") == ((), False, False, frozenset())

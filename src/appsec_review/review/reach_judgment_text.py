@@ -25,6 +25,7 @@ _LINES = "This part is only about what the shown lines do. A value from lines th
 _PLACES = "This part is only about the callers and places that are listed or shown here, and not about all of them."
 
 _ALL_PLACES = "all_places_shown_that_name"
+NOT_SHOWN_OF = "source_not_shown_of"            # functions that have a part in the question
 
 Read = Callable[[], SourceBlock | None]
 
@@ -46,14 +47,14 @@ class Evidence:
     ways: list[Way] = field(default_factory=list)
     signatures: list[Read] = field(default_factory=list)    # the first lines are enough
     last_signatures: list[Read] = field(default_factory=list)   # the same, shown after the ways
-    extra: list[Read] = field(default_factory=list)
+    extra: list[tuple[str, Read | None]] = field(default_factory=list)   # by function, None: over the limit
     whole: bool = True
     window: Callable[[int], SourceBlock | None] | None = None   # so many lines of a main source that is too long
     splits: bool = True             # whether noes to its parts would be one to the question
     # What decides it, to be looked up before it is asked:
     helpers: list[tuple[str, Read]] = field(default_factory=list)   # functions, by name
     places: list[tuple[str, int]] = field(default_factory=list)     # what these lines name
-    variables_of: str = ""                                          # the variables of this file that the main source uses
+    variables_of: tuple[str, int, int] | None = None                # what these lines of a file use: the main source
     left_out: int = 0               # ways that not even all parts could show
 
 
@@ -186,14 +187,32 @@ def text_of(shown: Evidence, room: int, *, piece: Piece | None = None, more: Mor
             found[block] = None
             added.append(block)
             left -= size
-    for read in shown.extra:
-        block = read()
-        if block is None or block in found or any(other.covers(block) for other in added):
-            continue
-        if (size := tokens({}, [block])) < left:
-            found[block] = None
-            left -= size
+    extra = [(name, read() if read is not None else None) for name, read in shown.extra]
+    extra = [(name, block) for name, block in extra
+             if block is None or block not in found and not any(other.covers(block) for other in added)]
+    fitting, without = _fitting(extra, left)
+    if without:
+        left -= told_tokens({NOT_SHOWN_OF: [name for name, _ in extra]})
+        fitting, without = _fitting(extra, left)
+        if left < 0:
+            too_large = True
+        else:
+            content[NOT_SHOWN_OF] = without
+    found.update(dict.fromkeys(fitting))
     return Text(content, tuple(found), missing, too_large, left_out)
+
+
+def _fitting(extra: Sequence[tuple[str, SourceBlock | None]], left: int) -> tuple[list[SourceBlock], list[str]]:
+    """The blocks that so many tokens can hold, and the names of the other functions."""
+    fitting: list[SourceBlock] = []
+    without: dict[str, None] = {}
+    for name, block in extra:
+        if block is None or (size := tokens({}, [block])) >= left:
+            without[name] = None
+        else:
+            fitting.append(block)
+            left -= size
+    return fitting, list(without)
 
 
 def is_shortened(block: SourceBlock) -> bool:

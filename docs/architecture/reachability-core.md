@@ -947,7 +947,11 @@ rounds:
    caller may be missing, whether code outside the program may call it, and every call through an unknown pointer that fits.
    A no must hold for all of them. If they don't all fit into one request, the question is asked in parts (below). If one
    can't be shown, the item isn't asked about and stays in scope with the status `evidence_shortened`. The same holds if the
-   list of callers may be incomplete (see "Callers outside the builds"). There is no limit on rounds or questions.
+   list of callers may be incomplete (see "Callers outside the builds"). Source on the way to the caller that doesn't fit is named
+   in `source_not_shown_of`. There is no limit on rounds or questions.
+   If evidence was missing for an open step that input may come through to the item, the item isn't asked about either: what a
+   model says about the item's own function can't make up for that. It stays `unknown`, with `evidence_shortened` as the first
+   reason.
 
 A `yes` or `no` must cite a line that was shown and isn't empty, or it counts as `cannot_tell`. A `no` counts only if the
 source was shown whole and a second request, which doesn't mention the first one, also says `no`. For a question in parts
@@ -964,8 +968,8 @@ asked (`source_unreadable`) and its items stay in scope.
 **What decides an answer is shown.** The program store and the source index often have what a step depends on, so a question
 shows it from the start:
 
-- "Does this function hand input on?": the functions of the same file that it calls, and each variable of that file that it
-  uses, with every line in the source that names the variable.
+- "Does this function hand input on?": the functions of the same file that it calls, and each variable that it uses and doesn't
+  declare, with every line in the source that names the variable. What a macro in it uses is looked up, too.
 - "Can this call happen?": the functions that the call line or the place where the address is taken passes the pointer to,
   with what they call in the same file, and the variables and members that the pointer goes through, with every line that
   names them.
@@ -986,10 +990,17 @@ start and for what is looked up later:
   listed in `without_source`, unless their declaration shows that they are pure virtual.
 - "Every line that names a variable" means every file that may hold code. Only files with a known ending for documents or data are
   left out. If a file can't be read, the list isn't complete.
-- Code can also change a variable without its name on that line. If a shown line takes its address, or passes it on so that it can be
-  written, the receiver's source must be shown. Otherwise the place is listed in `may_also_change_it`. A standard method
-  that changes the variable on the shown line itself, such as `clear` or `push_back`, needs no source. One that returns an
-  iterator, a pointer or a reference, such as `begin` or `data`, does.
+- Every name that the function or the call line uses is shown or listed in `not_shown`. Not listed are its own local variables,
+  functions that the stores have, and names of the standard library that the source doesn't define. If a name is both a type or
+  macro and a variable, its lines count, not only the definition. A variable whose declaration isn't clear, a name that only a
+  header of the system has, and a member of an object are listed: other code can set them under another name.
+- Code can also change a variable without its name on that line. So each mention of a variable counts as handed on, and is listed in
+  `may_also_change_it`, unless it is one of a short list of plain uses: the value in a calculation, comparison, condition or index,
+  a copy to a number, the variable set by the line itself, an argument whose declared type is a value or `const`, a `const` method
+  that the source declares, and a few functions and methods of the standard library. A function counts as one of the standard
+  library only if the source has none with its name, and a method only if the variable is declared with a type of `std`. A form that
+  the check doesn't know counts as handed on (`reach_judgment_writes.py`). A no doesn't count while anything is listed there, also
+  if the source of the function that gets the variable is shown.
 
 If one of these isn't met, a no about a step ends as `evidence_shortened`, and a question about an item or a gap isn't asked at all.
 The judgments file has `looked_up`, `not_shown` with the reason for each name that couldn't be shown, `local` for names that are
@@ -997,9 +1008,10 @@ local variables of shown code and so weren't looked up, and `left_out`.
 
 **Callers outside the builds.** The stores only know the callers in files that were compiled. So the question about an item also
 searches the source index for the function's name in the files that no build has, or that a store names only because of a
-gap. The lines found are shown as `named_outside_the_build`, without comments and declarations. They are evidence and don't
+gap. It also searches the parts of compiled files that `#if` may have left out. The lines found are shown as
+`named_outside_the_build`. Only a line that is clearly a comment or a declaration is dropped. The lines are evidence and don't
 decide anything: a call that only a test makes is for the model to weigh. If the index is incomplete or a file can't be read,
-the question isn't asked. Not searched for are `main` and its variants, lambdas and operators that convert to a built-in type,
+the question isn't asked. Data and configuration files (`.xml`, `.json`, `.ini`, `.yaml`) aren't searched. Not searched for are `main` and its variants, lambdas and operators that convert to a built-in type,
 because no call has their name. The search doesn't see names that a macro puts together with `##`, macros defined on the command
 line, or a constructor called without its name.
 
