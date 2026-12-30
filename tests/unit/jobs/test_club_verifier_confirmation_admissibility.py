@@ -14,14 +14,17 @@ from appsec_review.config.inference_review import parse_inference_review_setting
 from appsec_review.inference import ModelResult, ReviewModelRequest
 from appsec_review.jobs.artifacts import INDEPENDENT_CLUB_VERIFICATION
 from appsec_review.jobs.bound_artifacts import read_bound_json
+from appsec_review.jobs.job_inference_security_review import independent_club_bridge
 from appsec_review.jobs.job_inference_security_review.independent_club_bridge import (
     INDEPENDENT_CLUB_VERIFICATION_SCHEMA,
     _qualify_sast_blind_verifier_relation,
+    _recorded_bound_check,
     _tool_confirms_zero_bounds_guard,
     lookup_sast_blind_dfd_peer_entities,
     verify_independent_club_propositions,
 )
 from appsec_review.jobs.job_inference_security_review.schemas import SCHEMA_DIRECTORY, SchemaSet
+from appsec_review.jobs.job_inference_security_review.teams import _qualify_blind_construct_relation, _relations
 from appsec_review.retrieval import (
     EntityKind,
     EntityRecord,
@@ -60,6 +63,7 @@ from appsec_review.review.models import (
     Role,
     SecurityPredicate,
 )
+from appsec_review.review.verifier_models import VerifierSlot
 from appsec_review.review.scope import AcceptedScope, SourceFile
 from appsec_review.runtime.artifacts import flip_current_symlink, write_instance_status
 from appsec_review.storage import atomic_json, file_sha256
@@ -620,8 +624,10 @@ def test_cwe843_memory_corruption_type_confusion_upgrades_construct_to_r5_confir
     assert all(r["admissibility"] == "direct_for_mapped_predicate" for r in guard_rels)
 
 
-@pytest.mark.parametrize("facts", ["no-guard", "unrelated-guard", "nonzero-check", "opaque-check", "not-analysed"])
-def test_numeric_cwe120_confirms_only_an_analysed_unguarded_sink(tmp_path: Path, facts: str) -> None:
+@pytest.mark.parametrize("facts", ["no-guard", "unrelated-guard", "nonzero-check", "opaque-check", "bounding-check",
+                                   "not-analysed"])
+def test_numeric_cwe120_confirms_only_an_analysed_unguarded_sink(
+        tmp_path: Path, facts: str, monkeypatch: pytest.MonkeyPatch) -> None:
     unguarded = facts in ("no-guard", "unrelated-guard", "nonzero-check")
     copy_rel = "app/src/copy_handler.cpp"
     copy_text = (
@@ -730,6 +736,12 @@ def test_numeric_cwe120_confirms_only_an_analysed_unguarded_sink(tmp_path: Path,
              "comparison": None, "constrains_sink_operand": True},
             {"applicability": "not_applicable", "interval": None},
         ),
+        "bounding-check": (
+            {"guard_state": "dominating", "condition": {"text": "n < 16"}, "polarity": "true_branch",
+             "comparison": {"operator": "<", "operands": [{"role": "lhs"}, {"role": "rhs", "kind": "constant", "value": 16}]},
+             "constrains_sink_operand": True, "destination": {"object_bytes": 16}},
+            {"applicability": "not_applicable", "interval": None},
+        ),
         "not-analysed": (None, None),
     }[facts]
     if guard_result is not None and range_result is not None:
@@ -818,6 +830,20 @@ def test_numeric_cwe120_confirms_only_an_analysed_unguarded_sink(tmp_path: Path,
         )
         assert isinstance(rel_copy, EvidenceRelation)
         assert _tool_confirms_zero_bounds_guard(core, rel_copy, claim_copy) is unguarded
+        alone, beside_another = (_qualify_sast_blind_verifier_relation(
+            rel_copy, claim_copy, RelationKind.SUPPORTS, blind_raw_core=core, name_bound_check=named)
+            for named in (False, True))
+        lane_alone, lane_beside_another = (_qualify_blind_construct_relation(
+            core, rel_copy, claim_copy, RelationKind.SUPPORTS, role=Role.INDEPENDENT_VERIFIER, name_bound_check=named)
+            for named in (False, True))
+        if unguarded:
+            assert alone == beside_another and alone.admissibility is Admissibility.DIRECT_FOR_MAPPED_PREDICATE
+        else:
+            assert alone == lane_alone == rel_copy
+            named = {"opaque-check": "machine_check:inconclusive", "bounding-check": "machine_check:bound_recorded",
+                     "not-analysed": "machine_check:not_analysed"}[facts]
+            for tagged in (beside_another, lane_beside_another):
+                assert tagged == replace(rel_copy, relation_id=tagged.relation_id, reason=named)
 
         claim_frame = Claim(
             claim_id=prop_guarded.claim_id,
@@ -863,6 +889,13 @@ def test_numeric_cwe120_confirms_only_an_analysed_unguarded_sink(tmp_path: Path,
         }
         return ModelResult(proposal={"action": "final", "result": compact})
 
+    bound_checks: list[object] = []
+
+    def recorded(*args: Any) -> Any:
+        bound_checks.append(args)
+        return _recorded_bound_check(*args)
+
+    monkeypatch.setattr(independent_club_bridge, "_recorded_bound_check", recorded)
     res = verify_independent_club_propositions(
         unit=fx["unit"],
         scope=fx["scope"],
@@ -890,6 +923,128 @@ def test_numeric_cwe120_confirms_only_an_analysed_unguarded_sink(tmp_path: Path,
     ]
     assert len(guarded_mig) == 1
     assert guarded_mig[0]["admissibility"] == "analyst_assessed"
+    assert not bound_checks
+
+    verifier = fx["settings"].profile_for(Role.INDEPENDENT_VERIFIER)
+    pair = verify_independent_club_propositions(
+        unit=fx["unit"],
+        scope=fx["scope"],
+        settings=replace(
+            fx["settings"],
+            models={**fx["settings"].models, "verifier": replace(verifier, model="claude-opus-5.6"),
+                    "verifier_second": replace(verifier, model="gemini-4-neon")},
+            verification=replace(fx["settings"].verification, independent_verifiers=("verifier", "verifier_second"))),
+        repository_root=REPO_ROOT,
+        infer=fake_infer,
+        schemas=fx["schemas"],
+        projection=fx["projection"],
+    )
+    row = {r["proposition_id"]: r for r in read_bound_json(fx["run_root"], pair.report_ref)["propositions"]}[
+        "prop-copy-unguarded"]
+    unchecked = ("supported", "confirmed_without_machine_check")
+    assert (row["state"], row["verifier_panel"]["outcome"]) == {
+        "opaque-check": unchecked, "not-analysed": unchecked,
+        "bounding-check": ("insufficient_evidence", "verifiers_undecided")}.get(facts, ("confirmed", "confirmed"))
+    assert bound_checks
+
+
+@pytest.mark.parametrize("bounded,free", [("first", "second"), ("second", "first")])
+def test_the_bound_is_read_at_the_sink_that_is_meant(tmp_path: Path, bounded: str, free: str) -> None:
+    """Two copies in one function: one with a recorded bound, one without any recorded fact and only partly covered."""
+    path = "app/src/put.cpp"
+    text = ("void put(char* out, const char* src, unsigned n) {\n"
+            "    char tmp[16];\n"
+            "    if (n < 16) {\n"
+            "    copy(out);\n"
+            "    strcpy(tmp, src);\n"
+            "    strcpy(out, src); }\n"
+            "}\n")
+    sha = hashlib.sha256(text.encode()).hexdigest()
+    lines = {"first": 5, "second": 6}
+
+    def identity(kind: EntityKind, name: str) -> LogicalIdentity:
+        return LogicalIdentity.derive(kind, SNAPSHOT, {"put": name})
+
+    function, guard = identity(EntityKind.SYMBOL, "function"), identity(EntityKind.GUARD_FACT, "guard")
+    sinks = {name: identity(EntityKind.SINK_SITE, name) for name in lines}
+    nodes = {name: identity(EntityKind.AST_NODE, name) for name in lines}
+    scope = {"scope": {"scope_id": "dataflow", "language": "cpp"}}
+    entities = [EntityRecord(function, "sym:put", "put", "sym", {"scope": {"scope_id": "call_graph"}}, _loc(path, sha, 1, 7))]
+    for name, line in lines.items():
+        entities += [
+            EntityRecord(sinks[name], f"sink:{name}", "strcpy", "sink",
+                         {**scope, "gaps": ["partial_coverage"] if name == free else [],
+                          "result": {"enclosing_function": {"symbol": function.value, "display": "put"}}},
+                         _loc(path, sha, line, line)),
+            EntityRecord(nodes[name], f"ast:{name}", "strcpy", "ast", {}, _loc(path, sha, line, line))]
+    entities.append(EntityRecord(guard, "guard", "guard", "fact", {**scope, "gaps": [], "result": {
+        "sink": {"sink_site": sinks[bounded].value}, "guard_state": "dominating", "condition": {"text": "n < 16"},
+        "polarity": "true_branch", "constrains_sink_operand": True, "destination": {"object_bytes": 16},
+        "comparison": {"operator": "<", "operands": [{"role": "lhs"}, {"role": "rhs", "kind": "constant", "value": 16}]},
+    }}, _loc(path, sha, 3, 3)))
+    prop = _make_prop("prop-put", area_id="area:put", component_id="component:put", cwe_id="CWE-120",
+                      security_predicate=SecurityPredicate.MEMORY_CORRUPTION, statement="put copies src unbounded.",
+                      affected_entities=(function.value,), admitted_evidence_ids=(function.value,))
+    source_id = LogicalIdentity.derive(EntityKind.SOURCE_FILE, SNAPSHOT, {"path": path}).value
+    fx = _build_multi_file_fixture(
+        tmp_path, files={path: text}, graph_entities=entities,
+        graph_relations=(RelationRecord(IndexRelation.GUARDS, guard.value, sinks[bounded].value, True, 1.0),),
+        graph_coverage={f"graph:dataflow:{family}": ("partial", "facts cover some functions")
+                        for family in ("guard_fact", "range_fact")},
+        board_items=[{"area_id": "area:put", "component_id": "component:put", "source_paths": [path],
+                      "entity_ids": [source_id, function.value]}],
+        propositions=[prop])
+    recorded, unknown = "machine_check:bound_recorded", "machine_check:not_analysed"
+    cases = [  # what the claim names beside the function, what is cited for the missing bound, what else is cited
+        ((sinks[bounded],), function, (), recorded),
+        ((sinks[free],), function, (), unknown),
+        ((sinks[bounded],), nodes[free], (), recorded),
+        ((), sinks[bounded], (), recorded),
+        ((), sinks[free], (), unknown),
+        ((), function, (sinks[bounded],), recorded),
+        ((), function, (sinks[free],), unknown),
+        ((sinks[free],), function, (sinks[bounded],), recorded),    # two sinks named: which one is meant is open
+        ((), function, (), recorded),                               # none named: every sink of the function may be
+        ((), nodes[bounded], (), recorded),
+        ((), nodes[free], (), unknown),                             # the cited lines come before the whole function
+    ]
+    with RetrievalCore(fx["run_root"].parent, fx["run_root"].name, manifest_path=fx["manifest_path"],
+                       manifest_sha256=fx["manifest_sha"], selection=fx["selection"]) as core:
+        for number, (named, cited, also, expected) in enumerate(cases):
+            claim = Claim(claim_id=prop.claim_id, lane=Lane.HUNT, package_id="pkg-put",
+                          affected_entities=(function.value, *(item.value for item in named)), weakness_cwe="CWE-120",
+                          security_predicate=SecurityPredicate.MEMORY_CORRUPTION, preconditions=(), statement="copy")
+            relation = resolve_relation(
+                core, claim_id=claim.claim_id, predicate=Predicate.MISSING_OR_INEFFECTIVE_GUARD,
+                kind=RelationKind.SUPPORTS, entity_id=cited.value, producing_cell_id="cell-" + "1" * 64,
+                retrieval_receipt_sha256="2" * 64, role=Role.INDEPENDENT_VERIFIER.value)
+            assert isinstance(relation, EvidenceRelation)
+            answer = {cited.value, *(item.value for item in also)}
+            for several, reason in ((True, expected), (False, relation.reason)):
+                club = _qualify_sast_blind_verifier_relation(relation, claim, RelationKind.SUPPORTS, blind_raw_core=core,
+                                                             name_bound_check=several, cited=answer)
+                lane = _qualify_blind_construct_relation(core, relation, claim, RelationKind.SUPPORTS, cited=answer,
+                                                         role=Role.INDEPENDENT_VERIFIER, name_bound_check=several)
+                assert (club.reason, lane.reason) == (reason, reason), number
+                assert club.admissibility is lane.admissibility is relation.admissibility
+
+            # The way of the review lanes from a verifier's answer, with two configured verifiers and with one.
+            items = [{"predicate": Predicate.MISSING_OR_INEFFECTIVE_GUARD.value, "kind": "supports", "entity_id": cited.value},
+                     *({"predicate": Predicate.AFFECTED_CONSTRUCT.value, "kind": "supports", "entity_id": item.value}
+                       for item in also)]
+            for role, verifiers, reason in ((Role.INDEPENDENT_VERIFIER, ("a", "b"), expected),
+                                            (Role.INDEPENDENT_VERIFIER, ("a",), relation.reason),
+                                            (Role.HYPOTHESIS_HUNTER, ("a", "b"), relation.reason)):
+                cell = SimpleNamespace(cell_id="cell-" + "1" * 64, evidence_core=core, spec=SimpleNamespace(role=role),
+                                       capability=SimpleNamespace(scanner_blind=True),
+                                       record=SimpleNamespace(receipt_sha256="2" * 64))
+                settings = SimpleNamespace(
+                    warrants=None, verification=SimpleNamespace(independent_verifiers=verifiers),
+                    verifier_slots=lambda names=verifiers: tuple(VerifierSlot(name, "synthetic", name) for name in names))
+                context = SimpleNamespace(core=core, rule_predicates={}, settings=settings)
+                rows, _ = _relations(context, cell, claim.claim_id, items, answer, claim=claim)
+                bound, = (row for row in rows if row.predicate is Predicate.MISSING_OR_INEFFECTIVE_GUARD)
+                assert bound.reason == reason, (number, role, verifiers)
 
 
 def test_numeric_cwe120_without_graph_or_cfg_coverage_fails_closed(tmp_path: Path) -> None:

@@ -232,9 +232,13 @@ def test_too_many_claims_of_both_lanes_together_without_a_usable_answer_stop_the
 
     claim_gate.check_lanes(refused, unlimited, VettingSettings())
     claim_gate.check_lanes(refused, limited, EVERY_SEVERITY)
-    assert claim_gate.check_lanes(attempt("one-lane", "lead"), limited, VettingSettings()) == (None, [])
+    assert claim_gate.check_lanes(attempt("one-lane", "lead"), limited, VettingSettings()) == (None, [
+        f"claim_scoring_unrated: 6 of 20 claims about leads have no rating: refused: 6. {HELD}"])
     claim_gate.check_lanes(attempt("budget", "lead", "hunt", cause="budget"), limited, VettingSettings())
     claim_gate.check_lanes(tmp_path / "no-claims", limited, VettingSettings())
+
+
+HELD = "Those that are held as not scored were not vetted"
 
 
 def _claims(root: Path, **lanes: Mapping[str | None, int]) -> Path:
@@ -260,12 +264,18 @@ def test_a_lane_whose_few_claims_have_no_rating_stops_or_says_so(lane, tmp_path)
         assert accounting is None
         return found
 
-    refused = (f"claim_scoring_unrated: none of the {name} (3) has a rating: refused: 3. "
-               "They are listed as not scored and were not vetted")
+    def text(said: str) -> str:
+        return f"claim_scoring_unrated: {said}. {HELD}"
+
+    refused = text(f"none of the {name} (3) has a rating: refused: 3")
+    beside = {"lead": "claims about leads", "hunt": "claims of the hunt"}[other]
     assert gaps("refused", limited, **{lane: {"refused": 3}}) == [refused]
-    assert gaps("beside", limited, **{lane: {"refused": 3}, other: {None: 2, "timeout": 1}}) == [refused]
-    assert gaps("undecided", limited, **{lane: {"undecided": 3}}) == []
-    assert gaps("some", limited, **{lane: {None: 1, "timeout": 2}}) == []
+    assert sorted(gaps("beside", limited, **{lane: {"refused": 3}, other: {None: 2, "timeout": 1}})) == [
+        text(f"1 of 3 {beside} has no rating: timeout: 1"), refused]
+    assert gaps("undecided", limited, **{lane: {"undecided": 3}}) == [
+        text(f"none of the {name} (3) has a rating: undecided: 3")]
+    assert gaps("some", limited, **{lane: {None: 1, "timeout": 2}}) == [text(f"2 of 3 {name} have no rating: timeout: 2")]
+    assert gaps("rated", limited, **{lane: {None: 3}}) == []
     for folder, others in (("mixed", {}), ("mixed-beside", {other: {None: 40}})):
         mixed = {lane: {"refused": 2, "timeout": 1}, **others}
         with pytest.raises(UnusableAnswersError, match=rf"none of the {name} \(3\) has a rating: refused: 2, timeout: 1.*"
@@ -273,6 +283,17 @@ def test_a_lane_whose_few_claims_have_no_rating_stops_or_says_so(lane, tmp_path)
             gaps(folder, limited, **mixed)
         without, = gaps(f"{folder}-unlimited", unlimited, **mixed)
         assert without.startswith(f"claim_scoring_unrated: none of the {name} (3) has a rating: refused: 2, timeout: 1.")
+
+
+@pytest.mark.parametrize("cause", [
+    "undecided", "no_source_line", "source_unreadable", "no_usable_cvss", "timeout", "something new"])
+def test_a_lane_that_misses_some_ratings_says_so_for_every_cause(cause, tmp_path) -> None:
+    settings = parse_inference_review_settings(toml_document(Path(__file__).resolve().parents[3] / "appsec-review.toml")[
+        "jobs"]["job_inference_security_review"]["settings"])
+    _claims(tmp_path, lead={None: 5, cause: 4}, hunt={None: 1, "budget": 1})
+    accounting, gaps = claim_gate.check_lanes(tmp_path, settings, VettingSettings())
+    assert gaps == [f"claim_scoring_unrated: 4 of 9 claims about leads have no rating: {cause}: 4. {HELD}"]
+    assert accounting["waiting"] == 1                   # the budget has a gap of its own, so the hunt isn't named twice
 
 
 def test_one_package_without_a_usable_answer_stops_a_review_only_if_it_is_the_only_one(tmp_path) -> None:

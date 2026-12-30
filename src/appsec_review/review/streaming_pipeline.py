@@ -42,6 +42,7 @@ from appsec_review.review.models import (
     Predicate,
     Role,
 )
+from appsec_review.review.verifier_models import machine_check_missing
 from appsec_review.runtime.capacity import CapacityExecutor
 from appsec_review.storage.atomic import timed_fsync
 from appsec_review.storage.shared import PublicationThreadPoolExecutor
@@ -539,7 +540,10 @@ def evaluate_reanalysis_eligibility(
         adjudication.deciding_row is DecidingRow.UNRESOLVED_CONTRADICTION
     ):
         triggers.append(ReanalysisTriggerReason.BLUE_SCOPE_CRITIQUE)
-    if adjudication.deciding_row is DecidingRow.SUPPORTED and unresolved_required:
+    # Another round of questions cannot supply a missing machine check of a point every verifier confirmed.
+    open_points = [item for item in unresolved_required if item is not Predicate.MISSING_OR_INEFFECTIVE_GUARD
+                   or not machine_check_missing(adjudication.verifier_panel)]
+    if adjudication.deciding_row is DecidingRow.SUPPORTED and open_points:
         triggers.append(ReanalysisTriggerReason.MISSING_REQUIRED_PREDICATE)
     elif (
         adjudication.deciding_row is DecidingRow.INSUFFICIENT_EVIDENCE

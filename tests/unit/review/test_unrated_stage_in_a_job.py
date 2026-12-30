@@ -22,8 +22,9 @@ from appsec_review.runtime.artifacts import iter_instance_gaps, read_instance_st
 from tests.capture_fakes import build_capture_toml
 from tests.issue_stream_support import gate_record
 from tests.unit.review.test_pre_vetting import (  # noqa: F401 - pytest fixtures
-    _context, _failing, _issue, _Model, _numbers, _refusal, fresh, settings,
+    _context, _failing, _issue, _Model, _numbers, _over_output, _refusal, _too_large, fresh, settings,
 )
+from tests.unit.review_decision_audit_wiring.helpers import verified_document
 
 PAID = Artifact("job_paid", "paid_out", "paid.json", kind="json")
 OPEN, RATED = (1, 2, 3), (11, 12)
@@ -65,7 +66,7 @@ class Stage:
         for lane, number in [(beside, number) for number in RATED] + [(self.lane, number) for number in OPEN]:
             score, = score_issues(context, self.settings, scope_id=f"package-{number}", lane=lane,
                                   issues=[_issue(number)]).values()
-            ratings[lane].append((f"package-{number}", Rating(score.floor, score.ceiling, cause=score.cause)))
+            ratings[lane].append((f"package-{number}", Rating.from_score(score)))
         if self.lane == "club":
             gap = check_ratings(ratings["club"], self.settings)
             gaps = [gap] if gap else []
@@ -95,8 +96,9 @@ def _one_timeout(number: int) -> Exception | None:
 def test_claims_that_another_try_can_rate_leave_no_result_and_a_restart_asks_only_them(
         lane, tmp_path, settings) -> None:  # noqa: F811
     stage = Stage(tmp_path, lane, settings)
-    stage.fails = _one_timeout
-    stopped = rf"rate\.claims: .*none of the {NAMES[lane]} \(3\) has a rating: refused: 2, timeout: 1"
+    stage.fails = lambda number: {1: _too_large(), 2: _over_output(), 3: ModelTimeout("no reply")}.get(number)
+    stopped = (rf"rate\.claims: .*none of the {NAMES[lane]} \(3\) has a rating: "
+               "(?=.*request_too_large: 1)(?=.*output_limit_every_try: 1)(?=.*timeout: 1)")
     with pytest.raises(RuntimeError, match=stopped):
         stage.run()
     run_root, = (tmp_path / "runs").glob("2026-12-16-*")
@@ -108,16 +110,25 @@ def test_claims_that_another_try_can_rate_leave_no_result_and_a_restart_asks_onl
     assert read_instance_status(run_root, "job_paid")["terminal_status"] == "SUCCEEDED"
 
 
-@pytest.mark.parametrize("unlimited", [False, True])
-@pytest.mark.parametrize("lane", ["hunt", "lead", "club"])
-def test_a_job_whose_few_claims_are_all_refused_finishes_and_the_report_says_so(
-        lane, unlimited, tmp_path, settings) -> None:  # noqa: F811
-    causes = "refused: 3"
-    if unlimited:                                   # the way out when asking again is not wanted
-        settings = replace(settings, first_check=replace(settings.first_check, max_unusable_share=1.0))
-        causes = "refused: 2, timeout: 1"
+@pytest.mark.parametrize("lane", ["hunt", "club"])
+def test_a_switched_off_model_stops_the_job(lane, tmp_path, settings) -> None:  # noqa: F811
     stage = Stage(tmp_path, lane, settings)
-    stage.fails = _one_timeout if unlimited else lambda number: _refusal() if number in OPEN else None
+    off = {name: replace(profile, enabled=False) for name, profile in settings.models.items()}
+    stage.settings = replace(settings, models=off)
+    with pytest.raises(RuntimeError, match="model_profile_disabled: "):
+        stage.run()
+
+
+@pytest.mark.parametrize(("error", "causes"), [
+    (_refusal, "refused: 3"), (_too_large, "request_too_large: 3"), (_over_output, "output_limit_every_try: 3"),
+    (None, "refused: 2, timeout: 1")])              # the way out when asking again is not wanted
+@pytest.mark.parametrize("lane", ["hunt", "lead", "club"])
+def test_a_job_whose_few_claims_can_never_be_rated_finishes_and_the_report_says_so(
+        lane, error, causes, tmp_path, settings) -> None:  # noqa: F811
+    if error is None:
+        settings = replace(settings, first_check=replace(settings.first_check, max_unusable_share=1.0))
+    stage = Stage(tmp_path, lane, settings)
+    stage.fails = _one_timeout if error is None else lambda number: error() if number in OPEN else None
     stage.run()
 
     run_root, = (tmp_path / "runs").glob("2026-12-16-*")
@@ -125,3 +136,37 @@ def test_a_job_whose_few_claims_are_all_refused_finishes_and_the_report_says_so(
     texts = classify.unscored_claim_gaps(iter_instance_gaps(resolve_current_attempt(run_root, "job_paid")))
     text, = texts
     assert f"none of the {NAMES[lane]} (3) has a rating: {causes}." in text
+
+
+@pytest.mark.parametrize(("missing", "text"), [
+    ((3,), "1 of 3 {} has no rating: timeout: 1"), ((2, 3), "2 of 3 {} have no rating: timeout: 2")])
+@pytest.mark.parametrize("lane", ["hunt", "lead", "club"])
+def test_a_job_that_some_claims_have_no_rating_in_finishes_and_the_report_says_so(
+        lane, missing, text, tmp_path, settings) -> None:  # noqa: F811
+    stage = Stage(tmp_path, lane, settings)
+    stage.fails = lambda number: ModelTimeout("no reply") if number in missing else None
+    stage.run()
+
+    run_root, = (tmp_path / "runs").glob("2026-12-16-*")
+    assert read_instance_status(run_root, "job_paid")["terminal_status"] == "COMPLETED_WITH_GAPS"
+    verified = {**verified_document(), "unscored_claim_gaps": classify.unscored_claim_gaps(
+        iter_instance_gaps(resolve_current_attempt(run_root, "job_paid")))}
+    row, = [row for row in classify.classify(verified)["limitations"] if row["limitation_id"] == "claims_not_scored"]
+    assert text.format(NAMES[lane]) + "." in row["statement"]
+
+
+@pytest.mark.parametrize("lane", ["hunt", "lead", "club"])
+def test_a_stop_names_the_model_that_can_never_answer(lane, tmp_path, settings) -> None:  # noqa: F811
+    """Every model that can be reached refuses, and the last one doesn't exist: a restart ends the same way."""
+    def unknown_fallback(_number: int) -> Exception:
+        error = _refusal()
+        error.refusal_fallback = {"refused_models": [], "failed_models": [{"model": "gone-1", "reason": "model_not_found"}]}
+        return error
+
+    stage = Stage(tmp_path, lane, settings)
+    stage.fails = lambda number: unknown_fallback(number) if number in OPEN else None
+    with pytest.raises(RuntimeError, match=rf"none of the {NAMES[lane]} \(3\) has a rating: .*"
+                                           r"no answer from gone-1 \(model_not_found\).*inference\.refusal_fallback_models"):
+        stage.run()
+    run_root, = (tmp_path / "runs").glob("2026-12-16-*")
+    assert resolve_current_attempt(run_root, "job_paid") is None

@@ -39,7 +39,6 @@ from appsec_review.jobs.artifacts import (
     POC_GENERATION_SUMMARY,
     POC_REPRODUCERS,
     POC_WRITER_CELLS,
-    PRECOMPUTED_PRODUCTS,
     PUBLICATION_GATE_DECISIONS,
     REMEDIATION_PLANNING_SUMMARY,
     REMEDIATION_PROPOSALS,
@@ -194,12 +193,8 @@ def build_job(*, repository_root: Path | None = None) -> Job:
         document.update(verify_attachments(unit.job.run_root, document, repository_root=repo(unit), enabled=enabled))
         document["jobs_lost"] = lost_jobs(unit.job.run_root)
         lost = {row["job"] for row in document["jobs_lost"]}
-        document["reference_feed_gaps"] = classifier.reference_feed_gaps(
-            gap for _instance, gap in unit.job.iter_upstream_gaps(PRECOMPUTED_PRODUCTS.job))
-        document["unscored_claim_gaps"] = classifier.unscored_claim_gaps(
-            gap for _instance, gap in unit.job.iter_upstream_gaps(SCORES_AND_FINDINGS.job))
-        document["unanswered_packages"] = classifier.unanswered_packages({
-            job: (gap for _instance, gap in unit.job.iter_upstream_gaps(job)) for job in classifier.ASKED_PACKAGES})
+        document.update(classifier.recorded_gaps(
+            lambda job_id: (gap for _instance, gap in unit.job.iter_upstream_gaps(job_id))))
         configuration_ref = {"path": configuration_path.relative_to(unit.job.run_root).as_posix(),
                              "sha256": configuration_sha}
         bound_configuration = [ref for ref in document["bindings"] if ref["path"] == configuration_ref["path"]]

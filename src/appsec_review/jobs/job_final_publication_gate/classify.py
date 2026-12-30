@@ -9,9 +9,10 @@ be verified. Claim states and ship-block statuses are never recomputed or change
 from __future__ import annotations
 
 import re
-from typing import Any, Collection, Iterable, Mapping, Sequence
+from typing import Any, Callable, Collection, Iterable, Mapping, Sequence
 
 from appsec_review.interchange import ProducerGap
+from appsec_review.jobs.artifacts import PRECOMPUTED_PRODUCTS, SCORES_AND_FINDINGS
 from appsec_review.jobs.lost_jobs import NOT_CHECKED
 from appsec_review.review.accounting import describe_incomplete
 from appsec_review.review.decision_audit import contracts as audit_contracts
@@ -78,8 +79,15 @@ _UNSCORED_CLAIMS = re.compile(r"(?:club_)?claim_scoring_(?:unrated|unfinished): 
 
 
 def unscored_claim_gaps(gaps: Iterable[ProducerGap]) -> list[str]:
-    """What the review recorded about claims that it held because they have no severity rating. Several steps repeat it."""
+    """What the review recorded about claims that have no severity rating. Several steps repeat it."""
     return sorted({gap.reason for gap in gaps if _UNSCORED_CLAIMS.fullmatch(gap.reason)})
+
+
+def recorded_gaps(gaps_of: Callable[[str], Iterable[ProducerGap]]) -> dict[str, Any]:
+    """What ``classify`` reads from the gaps of earlier jobs. Whoever derives a gate again needs it next to the review."""
+    return {"reference_feed_gaps": reference_feed_gaps(gaps_of(PRECOMPUTED_PRODUCTS.job)),
+            "unscored_claim_gaps": unscored_claim_gaps(gaps_of(SCORES_AND_FINDINGS.job)),
+            "unanswered_packages": unanswered_packages({job: gaps_of(job) for job in ASKED_PACKAGES})}
 
 
 def decision_audit_summary(audit: AcceptedAudit | None, handoff_sha256: str) -> dict[str, Any]:
@@ -255,8 +263,9 @@ def limitations(verified: Mapping[str, Any], packages: Sequence[Mapping[str, Any
         add("packages_not_checked", "gap", f"{count} package(s) were not fully checked because the model provider gave no "
             f"answer, also when asked again. What is wrong there is unknown, not absent. {detail}.", count)
     if unscored := verified.get("unscored_claim_gaps", ()):
-        add("claims_not_scored", "gap", "Claims without a severity rating were held and not vetted, which is not evidence "
-            "that the target is free of defects. " + "; ".join(unscored) + ".", len(unscored))
+        add("claims_not_scored", "gap", "Some claims have no severity rating. They were held and not vetted, except those that "
+            "are known to be exploited or about an open password or key. That is not evidence that the target is free of "
+            "defects. " + "; ".join(unscored) + ".", len(unscored))
     for item in (*repeated_pattern_limitations(verified.get("repeated_patterns", ())),
                  *package_limitations(packages, verified["verification"]["warning"])):
         found[item["limitation_id"]] = item

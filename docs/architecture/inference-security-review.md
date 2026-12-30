@@ -467,15 +467,15 @@ on is up to `issue_stream.decide`.
 
 An unscored issue is never treated as low: it is [held as not scored](filtered-issue-stream.md#severity), unless it is known
 to be exploited or about an open password or key. Missing or invalid items are asked again in smaller
-batches and then left unscored. A rate limit is waited out. After a refusal the other model is asked once. When the
-configured model can't be reached, `first_check.outage_fallback_model` answers the rest; when neither can be reached the
+batches and then left unscored. A rate limit is waited out. After a refusal, or when an issue alone is over a token limit of
+one model, the other model is asked once. When the configured model can't be reached, `first_check.outage_fallback_model` answers the rest; when neither can be reached the
 job stops with `LeadCheckOutageError`, because an outage says nothing about an issue. It stops with
 `UnusableAnswersError` when more than `first_check.max_unusable_share` of the tools' leads, or of the claims, have no usable
 answer, over all of them or over the last ones in a row, and for claims not only because of one package. Each lane
 checks the claims it has rated so far, and `merge.claims` checks those of both lanes together. The club's claims are
 checked after each area and once more at the end. Fewer than 10 claims stop a job too when none of a lane or of the club has a
-rating, unless every model refused all of them: then the review goes on with a named gap
-([why](../operations/lead-severity-triage.md#when-too-many-answers-cant-be-used)). Two issues with one id are each
+rating, unless a restart would change nothing (every model refused, or a token limit is in the way): then the review goes
+on with a named gap ([why](../operations/lead-severity-triage.md#when-too-many-answers-cant-be-used)). Two issues with one id are each
 rated, the higher rating counts for the id, and the run log names it (`PRE_VETTING_DUPLICATE_ISSUE`). A job also stops, with
 `ScoringLimitError`, before the run asks more scoring questions than `first_check.max_questions`
 ([what counts](../operations/lead-severity-triage.md#a-limit-on-the-questions-of-a-run)). The default is no limit.

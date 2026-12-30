@@ -405,7 +405,7 @@ class VerificationSettings:
     ``ship_blocking_pending_distinct_verification``. Confirmation itself (R5/R6) never depends on it.
 
     ``independent_verifiers``: the model profiles that each check every claim on their own; only when all of
-    them confirm the same fault is it confirmed (``independent-verifiers/1``). Empty (the default) means the one
+    them confirm the same fault is it confirmed (``independent-verifiers/2``). Empty (the default) means the one
     profile of the ``independent_verifier`` role.
     """
 

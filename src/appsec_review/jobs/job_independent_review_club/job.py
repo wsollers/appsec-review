@@ -606,7 +606,9 @@ def build_job(
             if issue_gate is not None:
                 manager_kwargs["issue_gate"] = deciding(unit, issue_gate, core)
                 if issue_gate.vetting.rates:
-                    manager_kwargs["check_ratings"] = lambda ratings: check_ratings(ratings, _review_settings(unit))
+                    # The deadline of the club ends its budget, and ``ClubManager`` names that itself.
+                    manager_kwargs["check_ratings"] = lambda ratings: check_ratings(
+                        ratings, _review_settings(unit), ends=("budget", "stopped"))
 
             # After a fault this step runs again in the same attempt. What the first try had claimed or closed on its
             # board has no result any more, so the board starts empty; finished cells are read from their receipts.

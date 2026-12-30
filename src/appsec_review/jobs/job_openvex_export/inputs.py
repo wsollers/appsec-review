@@ -20,7 +20,6 @@ from appsec_review.indexing.store import AcceptedHandoff, accepted_handoff
 from appsec_review.interchange import (
     HANDOFF_SCHEMA as JOB_HANDOFF_SCHEMA,
     OUTCOMES_SCHEMA,
-    ProducerGap,
     decode_handoff,
 )
 from appsec_review.jobs.accepted_review import (
@@ -30,7 +29,6 @@ from appsec_review.jobs.accepted_review import (
     load_accepted_review,
     project_score,
 )
-from appsec_review.jobs.artifacts import PRECOMPUTED_PRODUCTS, SCORES_AND_FINDINGS
 from appsec_review.jobs.engineering_contracts import (
     FINAL_PUBLICATION_GATE_HANDOFF_SCHEMA, FINAL_PUBLICATION_GATE_SCHEMA,
 )
@@ -1231,17 +1229,9 @@ def verify_inputs(
         document["jobs_lost"] = lost_jobs(reader.root)
         # The gate names a missing or stale reference feed, claims without a rating and packages without an answer as
         # limitations, so the projection needs the same gaps.
-
-        def gaps_of(producer: str) -> Iterator[ProducerGap]:
-            for _instance, attempt, _status in completed_instances(reader.root, producer):
-                yield from iter_instance_gaps(attempt)
-
-        for name, found_in, producer in (
-                ("reference_feed_gaps", classifier.reference_feed_gaps, PRECOMPUTED_PRODUCTS.job),
-                ("unscored_claim_gaps", classifier.unscored_claim_gaps, SCORES_AND_FINDINGS.job)):
-            document[name] = found_in(gaps_of(producer))
-        document["unanswered_packages"] = classifier.unanswered_packages(
-            {job: gaps_of(job) for job in classifier.ASKED_PACKAGES})
+        document.update(classifier.recorded_gaps(lambda producer: (
+            gap for _instance, attempt, _status in completed_instances(reader.root, producer)
+            for gap in iter_instance_gaps(attempt))))
         expected = classifier.gate_document(FINAL_PUBLICATION_GATE_SCHEMA, document, classifier.classify(document))
         _require(canonical_bytes(gate) == canonical_bytes(expected),
                  "accepted gate does not exactly equal its authoritative classifier projection", Reason.INPUT_STALE)

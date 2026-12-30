@@ -42,6 +42,7 @@ from appsec_review.review.models import (
     IntegrityError, Predicate, RelationKind, SecurityPredicate,
 )
 from appsec_review.review.numeric_reasoning import is_numeric_weakness
+from appsec_review.review.verifier_models import machine_check_missing
 from appsec_review.review.warrants import (
     PredicateWarrant, SubjectBinding, UNCOMMISSIONED_GUARD_SECURITY_PREDICATES, WarrantCoverage,
     WarrantReasonCode, WarrantResult, WarrantScope, bind_claim_subject, evaluate_warrant,
@@ -1646,12 +1647,14 @@ def _parse_adjudication_summary(raw: Any) -> _ParsedAdjudicationSummary:
         state = _enum_or_str(raw.get("state"))
         raw_missing = raw.get("missing_predicates")
         raw_preds = raw.get("predicates")
+        panel = raw.get("verifier_panel")
     else:
         claim_id = str(raw.claim_id)
         deciding_row = _enum_or_str(getattr(raw, "deciding_row", None))
         state = _enum_or_str(getattr(raw, "state", None))
         raw_missing = getattr(raw, "missing_predicates", None)
         raw_preds = getattr(raw, "predicates", None)
+        panel = getattr(raw, "verifier_panel", None)
 
     has_contradicted_predicate = False
     derived_missing: list[str] | None = None
@@ -1685,6 +1688,10 @@ def _parse_adjudication_summary(raw: Any) -> _ParsedAdjudicationSummary:
         missing_predicates = tuple(sorted(set(derived_missing)))
     else:
         missing_predicates = None
+    if missing_predicates is not None and machine_check_missing(panel):
+        # Every verifier confirmed the point; another round of questions cannot supply the machine check.
+        missing_predicates = tuple(
+            item for item in missing_predicates if item != Predicate.MISSING_OR_INEFFECTIVE_GUARD.value)
 
     is_refuted = (
         deciding_row == "r4_direct_contradiction"
@@ -1768,7 +1775,8 @@ def select_packages_for_followup_round(
        Round-1 obligation on a non-terminal claim (``reason="fulfilled_evidence_available"``), OR
     2. ``claim_adjudications`` has a non-refuted ``r6_supported`` claim missing at most 1 required
        predicate AND a pending ``OPEN`` ``EvidenceObligation`` on that exact ``(claim_id, predicate)``
-       (``reason="single_predicate_supported_gap"``).
+       (``reason="single_predicate_supported_gap"``). A guard that every verifier confirmed as missing and
+       that only lacks its machine check is not a missing predicate here.
 
     Qualifying packages rank by ``("fulfilled_evidence_available" < "single_predicate_supported_gap",
     -fulfilled_count, package_id)`` and are capped at ``max_followup_packages``. Clean packages,

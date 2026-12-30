@@ -45,7 +45,7 @@ from itertools import zip_longest
 from pathlib import Path
 import threading
 import time
-from typing import Any, Callable, Iterable, Mapping, Sequence
+from typing import Any, Callable, Collection, Iterable, Mapping, Sequence
 from uuid import uuid4
 
 from appsec_review.config.inference_review import InferenceSecurityReviewSettings, ModelProfileSettings, TeamPackageBudget
@@ -101,7 +101,7 @@ from appsec_review.review.claim_gate import gate_claims
 from appsec_review.review.claims import merge_preconditions, normalize_claim
 from appsec_review.review.compact import Expander, expand_blue, expand_judge, expand_red, expand_verifier
 from appsec_review.review.fact_summary import summarize_fact
-from appsec_review.review.evidence import resolve_relation, resolve_warranted_relation, satisfies
+from appsec_review.review.evidence import bound_check, resolve_relation, resolve_warranted_relation, satisfies
 from appsec_review.review.evidence_obligations import (
     BudgetDisposition,
     EvidenceObligation,
@@ -2386,8 +2386,14 @@ def _qualify_blind_construct_relation(
     requested_kind: RelationKind,
     *,
     role: Role,
+    name_bound_check: bool = False,
+    cited: Collection[str] = (),
 ) -> EvidenceRelation:
-    """Qualify scanner-blind / blind-verifier construct citations while preserving numeric-reasoning-guardrail/1."""
+    """Qualify scanner-blind / blind-verifier construct citations while preserving numeric-reasoning-guardrail/1.
+
+    ``name_bound_check`` records why no machine check backs a cited missing bound, for the decision over several
+    verifiers; ``cited`` are the entities the same answer cites. The citation stays unqualified.
+    """
     if not rel.complete or rel.predicate is Predicate.SECURITY_IMPACT:
         return rel
     if rel.admissibility in {Admissibility.DIRECT, Admissibility.DIRECT_FOR_MAPPED_PREDICATE}:
@@ -2398,6 +2404,14 @@ def _qualify_blind_construct_relation(
         ):
             return _rebind_relation(core, rel, admissibility=rel.admissibility, kind=RelationKind.CONTRADICTS, reason=None)
         return rel
+
+    is_num = (
+        is_numeric_weakness(claim.weakness_cwe)
+        or claim.security_predicate in _NUMERIC_GUARD_PREDICATES
+    )
+    if rel.predicate is Predicate.MISSING_OR_INEFFECTIVE_GUARD and is_num:
+        check = bound_check(core, rel, claim, cited=cited) if name_bound_check else None
+        return rel if check is None else _rebind_relation(core, rel, admissibility=rel.admissibility, reason=check.value)
 
     can_upgrade = False
     if rel.entity_kind in _BLIND_ANALYST_CONSTRUCT_KINDS and rel.admissibility is Admissibility.ANALYST_ASSESSED:
@@ -2410,13 +2424,6 @@ def _qualify_blind_construct_relation(
         can_upgrade = True
 
     if not can_upgrade:
-        return rel
-
-    is_num = (
-        is_numeric_weakness(claim.weakness_cwe)
-        or claim.security_predicate in _NUMERIC_GUARD_PREDICATES
-    )
-    if rel.predicate is Predicate.MISSING_OR_INEFFECTIVE_GUARD and is_num:
         return rel
 
     if requested_kind is RelationKind.CONTRADICTS and role in {Role.INDEPENDENT_VERIFIER, Role.BLUE_TEAM_REFUTER}:
@@ -2447,6 +2454,9 @@ def _relations(ctx: ReviewContext, cell: _Cell, claim_id: str, items: Iterable[M
     receipt = cell.record.receipt_sha256 if cell.record else None
     warrants_enabled = _warrants_enabled(ctx) and claim is not None
     qualify_blind = not warrants_enabled and claim is not None and _uses_blind_construct_admissibility(cell)
+    name_bound_check = cell.spec.role is Role.INDEPENDENT_VERIFIER and bool(_verifier_slots(ctx))
+    items = list(items)
+    cited = {str(item["entity_id"]) for item in items if item["kind"] == RelationKind.SUPPORTS.value}
     for item in items:
         kind = RelationKind(item["kind"])
         predicate = Predicate(item["predicate"])
@@ -2477,8 +2487,8 @@ def _relations(ctx: ReviewContext, cell: _Cell, claim_id: str, items: Iterable[M
             if isinstance(resolved, EvidenceRelation):
                 if qualify_blind and claim is not None:
                     resolved = _qualify_blind_construct_relation(
-                        ctx.core, resolved, claim, kind, role=cell.spec.role
-                    )
+                        ctx.core, resolved, claim, kind, role=cell.spec.role, name_bound_check=name_bound_check,
+                        cited=cited)
                 relations.append(resolved)
             else:
                 gaps.append(resolved)
