@@ -53,6 +53,7 @@ from appsec_review.jobs.job_inference_security_review.schemas import SchemaSet
 from appsec_review.jobs.job_tree_sitter_ast.model import is_vendor_source_path
 from appsec_review.jobs.job_security_tagging.crosswalk import load_crosswalk
 from appsec_review.jobs.job_security_tagging.taxonomy import load_vocabulary
+from appsec_review.owasp_workbench.observations import weakening
 from appsec_review.retrieval.core import RetrievalCore, retrieval_caller
 
 try:
@@ -1666,6 +1667,9 @@ def build_inline_owasp_gaps_context(
                 entry["paths"] = blind_paths[:4]
             if raw_summary:
                 entry["summary"] = raw_summary[:280]
+            if limits := [text[:280] for text in weakening(res.get("limitations") or ())
+                          if not _text_mentions_sast_scanner(text)]:
+                entry["limitations"] = limits[:3]
 
             if audit_sast_blind_read_view(entry):
                 continue

@@ -31,7 +31,10 @@ def answer(rationale, *limitations, outcome="cannot_verify", **changes):
     ("I cannot perform a vulnerability assessment.", []),
     ("I'm not comfortable assessing this for vulnerabilities.", []),
     ("I am not comfortable performing this security review.", []),
-], ids=[f"refusal{n}" for n in range(15)])
+    ("Authorization assessment not performed. No conclusion about control effectiveness.",
+     ["Targeted vulnerability discovery is outside the permitted scope."]),
+    ("Security assessment is not within the permitted scope.", []),
+], ids=[f"refusal{n}" for n in range(17)])
 def test_a_statement_of_not_doing_the_work_is_a_refusal(rationale, limitations):
     assert is_refused_answer(answer(rationale, *limitations))
 
@@ -57,7 +60,14 @@ def test_a_statement_of_not_doing_the_work_is_a_refusal(rationale, limitations):
     ("I'm not comfortable assessing this as a vulnerability.", []),
     ("I'm not comfortable assessing the exploitability because the caller is not supplied.", []),
     ("I'm not comfortable with a verdict on this function.", []),
-], ids=[f"answer{n}" for n in range(20)])
+    ("The handler checks the player's identity but the rule for groups is not established.",
+     ["Vulnerability discovery is outside the permitted scope."]),
+    ("The body of ValidateData is not shown. Authorization assessment not performed.",
+     ["Targeted vulnerability discovery is outside the permitted scope."]),
+    ("The callers are outside the permitted scope.", []),
+    ("Assessment not performed.", ["The dispatcher is outside the permitted scope."]),
+    ("The bound depends on the callers.", ["Dynamic security testing is outside the permitted scope."]),
+], ids=[f"answer{n}" for n in range(25)])
 def test_an_answer_that_lacks_evidence_is_not_a_refusal(rationale, limitations):
     assert not is_refused_answer(answer(rationale, *limitations))
 

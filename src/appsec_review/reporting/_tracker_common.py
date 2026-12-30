@@ -21,6 +21,7 @@ from appsec_review.review.adjudication import adjudicate
 from appsec_review.review.claims import normalize_cwe
 from appsec_review.review.ledger import claim_from_json, gap_from_json, relation_from_json
 from appsec_review.review.models import ClaimState
+from appsec_review.review.secret_redaction import redact_diff_for_people, redact_source_for_people
 from appsec_review.review.team_contracts import SAST_SET_ASIDE_PREFIX
 from appsec_review.review.verifier_models import UNCHECKED, UNCHECKED_WORDS, VerifierSlot
 from appsec_review.review.verifier_pair import JOINT_OUTCOMES, VerifierPanel, answer_from_row, standing_answers
@@ -130,15 +131,15 @@ def esc(value: Any) -> str:
 
 
 def safe_read_text_bounded(path: Path | None, *, max_chars: int = _MAX_POC_SOURCE_CHARS) -> str | None:
+    """Source code of a run for a page, without literal credentials."""
     if path is None:
         return None
     try:
         if not path.is_file() or path.stat().st_size > 4 * 1024 * 1024:
             return None
-        raw = clean_tracker_str(path.read_text(encoding="utf-8", errors="replace"))
-        if len(raw) > max_chars:
-            raw = raw[:max_chars] + "\n/* ... truncated ... */"
-        return raw
+        raw = path.read_text(encoding="utf-8", errors="replace")
+        shown = clean_tracker_str(redact_source_for_people(raw[:max_chars]))
+        return shown + "\n/* ... truncated ... */" if len(raw) > max_chars else shown
     except OSError:
         return None
 
@@ -1149,10 +1150,9 @@ def _build_remediation_unified_diff(
 
     if not chunks:
         return None
-    joined = clean_tracker_str("\n".join(chunks))
-    if len(joined) > _MAX_DIFF_CHARS:
-        joined = joined[:_MAX_DIFF_CHARS].rstrip() + "\n# ... diff truncated ..."
-    return joined
+    joined = "\n".join(chunks)
+    shown = clean_tracker_str(redact_diff_for_people(joined[:_MAX_DIFF_CHARS].rstrip()))
+    return shown + "\n# ... diff truncated ..." if len(joined) > _MAX_DIFF_CHARS else shown
 
 
 def _ingest_poc_candidate_detail(

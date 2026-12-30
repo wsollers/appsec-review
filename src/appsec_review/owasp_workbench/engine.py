@@ -1239,7 +1239,7 @@ NEEDS_OUTSIDE_INPUT = frozenset({
 
 
 def agreed_failures(record: Mapping[str, Any]) -> list[Mapping[str, Any]]:
-    """The failed answers that the independent reviewer confirmed, whatever became of the other questions."""
+    """The failed answers that an independent model confirmed, whatever became of the other questions."""
     return [item for item in record.get("obligations") or ()
             if isinstance(item, Mapping) and item.get("final_outcome") == "not_satisfied"
             and item.get("disposition") == "independently_assessed"]
@@ -1314,9 +1314,12 @@ def _failing_references(record: Mapping[str, Any]) -> list[Any]:
     if not failing:
         return control_evidence_references(record)
     reviews = [item.get("independent_assessment") or {} for item in failing]
-    citations = [citation for relation in ("contradictory", "supporting") for group in (failing, reviews)
-                 for item in group for citation in item.get(relation) or ()]
-    return list({_hash(citation): citation for citation in citations}.values())
+    citations = {_hash(citation): citation for relation in ("contradictory", "supporting") for group in (failing, reviews)
+                 for item in group for citation in item.get(relation) or ()}
+    # A place that no known call ties to the failing function comes last: the first one is taken for the failure's own.
+    apart = {_hash(check["reference"]) for item in (*failing, *reviews) for check in item.get("citation_checks") or ()
+             if (check.get("prerequisite_binding") or {}).get("kind") == "unlinked"}
+    return [citations[key] for key in sorted(citations, key=apart.__contains__)]
 
 
 def _extract_subject_spans(record: Mapping[str, Any], resolver: Any) -> list[dict[str, Any]]:
@@ -1359,12 +1362,16 @@ def _failing_mechanisms(record: Mapping[str, Any]) -> list[str]:
     return sorted({text.strip()[:MAX_MECHANISM_CHARS] for texts in stated.values() for text in texts})
 
 
+def _clipped(limitations: Iterable[str]) -> list[str]:
+    return sorted({text.strip()[:MAX_MECHANISM_CHARS] for text in limitations if text.strip()})
+
+
 def _gap_failures(record: Mapping[str, Any]) -> list[dict[str, Any]]:
     """Every failure of a gap with its own reachability: one shown input says nothing about the others.
 
     A failure that names no function is listed without a place. The list is empty when no failure has one.
     """
-    from .failures import obligation_id, place_of, reach_of
+    from .failures import limitations_of, obligation_id, place_of, reach_of
 
     found = []
     failing = failing_obligations(record)
@@ -1374,6 +1381,7 @@ def _gap_failures(record: Mapping[str, Any]) -> list[dict[str, Any]]:
         reach = reach_of(record.get("control_identity"), answer)
         found.append({"obligation_id": obligation_id(answer), **(place_of(answer) or {}),
                       **({"untrusted_input": reach} if reach else {}),
+                      **({"limitations": limits} if (limits := _clipped(limitations_of([answer]))) else {}),
                       "mechanisms": _failing_mechanisms({**record, "obligations": [answer]})})
     return found
 
@@ -1407,6 +1415,8 @@ def extract_verified_control_gaps(
     A gap holds the confirmed failures of its row and nothing of the disputed or open ones, so its status is theirs.
     A confirmed failure whose evidence does not resolve is named as a coverage gap; the others stay.
     """
+    from .failures import limitations_of
+
     controls_assessed = sum(
         1 for row in results
         if str(row.get("assessment_mode") or "") == "assessment"
@@ -1450,6 +1460,7 @@ def extract_verified_control_gaps(
             **({"untrusted_input": reach} if reach else {}),
             "cwe_ids": sorted(cwe_ids),
             "mechanisms": _failing_mechanisms(row),
+            **({"limitations": limits} if (limits := _clipped(limitations_of(failing_obligations(row)))) else {}),
             "subject_spans": spans,
             **({"failures": failures} if (failures := _gap_failures(row)) else {}),
         })

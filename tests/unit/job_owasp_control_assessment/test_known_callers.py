@@ -117,7 +117,12 @@ def test_a_cited_caller_counts_as_named_when_the_rationale_speaks_of_callers():
     ("The length check is left to the callers, which reject longer text.", True), ("The size is passed to callers that limit it.", True),
     ("Every call passes a constant size.", True), ("All entry points validate it.", True),
     ("It checks the size and returns an error to its caller.", False), ("The caller's buffer is checked against 8 bytes.", False),
-    ("All calls to memcpy in it are bounded.", False)])
+    ("All calls to memcpy in it are bounded.", False), ("The text is validated before this function is called.", True),
+    ("It is safe thanks to the caller's sanitization.", True), ("It is safe thanks to the callers.", True),
+    ("It checks the size and hands the result to the caller.", False),
+    ("The checked text goes to the caller's buffer.", False),
+    ("The caller's limit parameter is compared in line 4.", False),
+    ("The callers' limit check comes first.", True)])
 def test_words_for_what_callers_get_hide_no_check_that_they_do(rationale, rests):
     known = _known(("Server::forward", 10), ("Tool::check", 20))
     assert bool(_gap(rationale, known)) is rests
