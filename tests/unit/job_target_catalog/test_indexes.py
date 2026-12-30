@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import sqlite3
 
 import pytest
@@ -216,7 +217,7 @@ def test_symbol_source_integrity_cannot_become_partial_coverage(tmp_path, damage
     assert not list((unit.job.attempt_root / "out/declaration_symbols").glob("*.sqlite"))
 
 
-@pytest.mark.parametrize("mode", ["byte-bound", "missing", "unicode"])
+@pytest.mark.parametrize("mode", ["byte-bound", "missing", "unicode", "unreadable"])
 def test_symbol_index_records_file_scoped_bounds_and_decode_gaps(tmp_path, monkeypatch, mode):
     builders = capture_indexes(monkeypatch)
     unit = context(tmp_path, INDEX_UNITS[1])
@@ -225,6 +226,10 @@ def test_symbol_index_records_file_scoped_bounds_and_decode_gaps(tmp_path, monke
         entry["size_bytes"] = 16 * 1024 * 1024 + 1
     if mode == "missing":
         (unit.job.target_root / entry["path"]).unlink()
+    if mode == "unreadable":
+        if os.geteuid() == 0:
+            pytest.skip("root reads every file")
+        (unit.job.target_root / entry["path"]).chmod(0)
     unit.outputs[PARTITION] = partition([entry])
     result = handler(unit.unit_id)(unit)
     validate_unit_output(result, unit_id=unit.unit_id, strict_gaps=True)

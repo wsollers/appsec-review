@@ -23,6 +23,7 @@ from appsec_review.jobs.job_post_build_security_assessment import job as post_bu
 from appsec_review.jobs.job_project_build import job as project_build
 from appsec_review.jobs.job_remediation_validation.static_validator import extract_declared_functions, verify_patched_syntax
 from appsec_review.python_source import parse_python, python_literal
+from appsec_review.retrieval.source_resolution import SourceUnreadable, _read_exact, read_source_bytes
 from appsec_review.storage import canonical_json, file_sha256
 from appsec_review.storage.odd_names import decode_path, storable_path
 
@@ -172,3 +173,21 @@ def test_a_full_memory_while_python_is_parsed_stays_a_fault(monkeypatch) -> None
     for read in (parse_python, python_literal):
         with pytest.raises(MemoryError):
             read("x = 1")
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads every file")
+@pytest.mark.parametrize("closed", ["file", "folder"])
+def test_a_target_file_that_cannot_be_opened_is_unavailable_but_a_file_of_the_run_is_a_fault(tmp_path: Path, closed: str) -> None:
+    path = tmp_path / "folder" / "a.py"
+    path.parent.mkdir()
+    path.write_bytes(b"x = 1\n")
+    reference = {"path": "folder/a.py", "sha256": file_sha256(path), "size_bytes": 6}
+    blocked, mode = (path, 0o600) if closed == "file" else (path.parent, 0o700)
+    blocked.chmod(0)
+    try:
+        with pytest.raises(SourceUnreadable, match="Permission denied"):
+            read_source_bytes(tmp_path, tmp_path, target_snapshot="s", path=reference["path"], sha256=reference["sha256"])
+        with pytest.raises(PermissionError):
+            _read_exact(tmp_path, reference, 100)
+    finally:
+        blocked.chmod(mode)
