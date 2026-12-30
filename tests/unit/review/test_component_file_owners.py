@@ -103,11 +103,14 @@ def test_most_exposed_owner_comes_first_in_any_order(accepted, tmp_path, classes
         assert listed.component_for(IO).component_id == NATIVE
 
 
-def test_runs_without_source_lists_keep_folder_ownership(accepted, tmp_path):
+def test_runs_without_source_lists_keep_folder_ownership_and_say_so(accepted, tmp_path):
     _, scope = accepted
-    assert with_file_owners(scope, []) is scope
     old = saved(tmp_path, scope, {PARSE: (SVC,)}, schema="appsec-review/tag-scope/2")
-    assert with_file_owners(scope, old) is scope
+    for documents in ([], old):
+        without = with_file_owners(scope, documents)
+        assert answers(without) == answers(scope)
+        [gap] = set(without.gaps) - set(scope.gaps)
+        assert (gap.producer, gap.scope, gap.state) == ("security_tagging", "project_sources", "missing")
     empty = with_file_owners(scope, saved(tmp_path / "empty", scope, {}))
     assert answers(empty) == answers(scope) and empty.gaps == scope.gaps
     collection = collect_leads(scope)

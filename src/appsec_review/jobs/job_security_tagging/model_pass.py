@@ -9,7 +9,8 @@ proposal that validates against the closed ``unit-purpose-proposal/1`` contract:
 ``asset`` value in the vocabulary, every claim citing a supplied line or a deterministic assignment id,
 a purpose paragraph within its bound. An accepted claim becomes a ``reported`` assignment with the
 cited line (hash-verified span) or the cited assignment as evidence. A rejected proposal records a
-named gap. Permitted transport exceptions become gaps only outside active fail-stop admission.
+named gap. Permitted transport exceptions become gaps only outside active fail-stop admission. A failure
+of the machine or our own code fails the step.
 An enabled pass remains subject to global provider-failure, cancellation and integrity stops:
 deterministic artifacts survive, but do not authorize continued publication. ReviewStopped is
 never swallowed. Nothing here is evidence of a weakness; tags remain routing data.
@@ -196,7 +197,7 @@ def run_model_pass(*, repository_root: Path, run_root: Path, indexes: AcceptedIn
     from appsec_review.guidance.fragments import GuidanceError
     from appsec_review.guidance.workers import worker_bundle
     from appsec_review.inference import ModelRequest
-    from appsec_review.inference.errors import ModelOutputError
+    from appsec_review.inference.errors import CopilotRoutingError, ModelOutputError, is_system_fault
     from appsec_review.inference.refusal_fallback import (
         RefusalFallback, refusal_fallback_of, resolve_refusal_fallback_models, with_refusals,
     )
@@ -406,6 +407,8 @@ def run_model_pass(*, repository_root: Path, run_root: Path, indexes: AcceptedIn
             document["components"].append(entry)
             continue
         except failures as exc:
+            if is_system_fault(exc) and not isinstance(exc, CopilotRoutingError):
+                raise
             reason = with_refusals(type(exc).__name__, exc)
             gaps.append(f"collation:model_pass_failed:{cid}: {reason}")
             entry.update(status="failed", reason=reason)

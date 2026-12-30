@@ -2141,9 +2141,10 @@ def assemble_review_packages(
                 key: payload["result"][key] for key in (
                     "file_sha256", "start_line", "end_line", "interactions", "proves", "flow_ids", "entry_point_ids",
                     "boundary_ids", "enclosing_symbols")}} for payload, row in checks]))
+    document_owners = accepted_component_owners(view) if document_facts else None
     resolve_doc_subject = (
-        _build_document_subject_resolver(core, view, priority_by_path, accepted_component_owners(view).lookup)
-        if document_facts
+        _build_document_subject_resolver(core, view, priority_by_path, document_owners.lookup)
+        if document_owners is not None
         else None
     )
     for payload, row in sorted(document_facts, key=lambda pair: pair[1].identity):
@@ -2167,7 +2168,10 @@ def assemble_review_packages(
         if omitted:
             local_gaps.append(_gap("document_context", row.identity, "truncated",
                                    f"{omitted} document source record(s) exceeded the package grant bound"))
-        assert resolve_doc_subject is not None
+        assert resolve_doc_subject is not None and document_owners is not None
+        if document_owners.problem:
+            local_gaps.append(_gap("document_context", "component_ownership", "partial", _bound_reason(
+                f"component ownership: {document_owners.problem}; the document's components follow folders only")))
         component_id, mapped_sources, mapping_gap = resolve_doc_subject(row, result)
         if mapping_gap is not None:
             local_gaps.append(mapping_gap)

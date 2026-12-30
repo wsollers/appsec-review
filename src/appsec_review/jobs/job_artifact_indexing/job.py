@@ -1527,6 +1527,7 @@ def build_job() -> Job:
         units=units,
         produces=PRODUCES,
         strict_gaps=False,
+        stop_on_fault=True,
         consumes=CONSUMES,
         target_access=TargetAccess.NONE,
     )

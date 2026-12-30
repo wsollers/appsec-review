@@ -22,14 +22,15 @@ from tests.capture_fakes import build_capture_toml
 ROOT = Path(__file__).resolve().parents[3]
 # Without the result of one of these jobs, a later paid job or the report would look complete and be empty.
 STOPS = (
-    "job_code_graph_index", "job_codeql_analysis", "job_cpp_compiled_analysis", "job_detailed_finding_report",
-    "job_evidence_collection", "job_final_publication_gate", "job_final_report_publication",
-    "job_image_pin_verification", "job_independent_review_club", "job_inference_security_review",
-    "job_language_build", "job_model_connectivity", "job_openvex_export", "job_owasp_control_assessment",
-    "job_program_reachability", "job_project_build", "job_results_repository_push", "job_review_data_indexing",
-    "job_review_intake", "job_review_package_assembly", "job_review_prioritization",
-    "job_target_acquisition", "job_target_analysis_plan", "job_target_catalog", "job_threat_model_generation",
-    "job_tree_sitter_ast",
+    "job_artifact_indexing", "job_artifact_security_analysis", "job_build_environment_analysis",
+    "job_clang_static_analysis", "job_code_graph_index", "job_codeql_analysis", "job_cpp_compiled_analysis",
+    "job_detailed_finding_report", "job_evidence_collection", "job_final_publication_gate",
+    "job_final_report_publication", "job_image_pin_verification", "job_independent_review_club",
+    "job_inference_security_review", "job_language_build", "job_model_connectivity", "job_openvex_export",
+    "job_owasp_control_assessment", "job_program_reachability", "job_project_build", "job_results_repository_push",
+    "job_review_data_indexing", "job_review_intake", "job_review_package_assembly", "job_review_prioritization",
+    "job_security_tagging", "job_source_history_analysis", "job_target_acquisition", "job_target_analysis_plan",
+    "job_target_catalog", "job_threat_model_generation", "job_tree_sitter_ast",
 )
 FAULT = "can't start new thread"
 registry = builtin_registry()  # importing every job module takes longer than one test

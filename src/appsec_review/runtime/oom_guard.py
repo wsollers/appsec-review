@@ -73,7 +73,6 @@ _FAIL_CLOSED_CLASS_SUFFIXES = (
     "JobStoppedByFaultError",
     "GraphLookupBuildError",
     "PackageAssemblyError",
-    "SecurityTaggingError",
     "LeadCheckOutageError",
     "ReachabilityMissingError",
     "UnusableAnswersError",

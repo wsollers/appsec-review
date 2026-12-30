@@ -1123,5 +1123,5 @@ def build_job(*, scanner_runner: ScannerRunner | None = None) -> Job:
                input_validators=(_validate_config,), schema_identity=SCHEMA,
                implementation_identity=implementation, validation_identity=implementation, units=units,
                produces=PRODUCES,
-        strict_gaps=False, consumes=CONSUMES, target_access=TargetAccess.NONE,
+        strict_gaps=False, stop_on_fault=True, consumes=CONSUMES, target_access=TargetAccess.NONE,
                schedule_after=("job_artifact_indexing", "job_language_build"))

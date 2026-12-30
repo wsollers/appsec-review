@@ -2351,7 +2351,7 @@ def build_job(*, executor_factory: ExecutorFactory | None = None,
     return Job("job_source_history_analysis", "source_history_analysis", execute_job,
                produces=PRODUCES, consumes=CONSUMES,
                dispatch=DispatchClass.REVIEW_GRAPH, target_access=TargetAccess.CHECKOUT,
-               always_execute=False, propagate_handoff=True,
+               always_execute=False, propagate_handoff=True, stop_on_fault=True,
                input_validators=(_validate,), schema_identity=SCHEMA,
                units=units,
                run_input_identity=_run_history_identity)
