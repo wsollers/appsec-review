@@ -617,8 +617,9 @@ def active_configuration_sha256(run_root: Path) -> str | None:
     owner = current()
     if owner is None or not _same_folder(owner.run_root, run_root):
         return None
-    if owner.context is not None and owner.context.resolved_config_sha256:
-        return str(owner.context.resolved_config_sha256)
+    sha = getattr(owner.context, "resolved_config_sha256", None)
+    if sha:
+        return str(sha)
     claim_path = owner.attempt_root / "claim.json"
     if claim_path.is_file():
         sha = json.loads(claim_path.read_bytes()).get("resolved_config_sha256")
