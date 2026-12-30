@@ -1150,11 +1150,13 @@ This list is closed and stable. A name keeps its meaning; a new cause gets a new
 | `ruled_out_by_model` | a model ruled out every step that leads here from untrusted input, and nothing else leads here |
 | `function_without_body` | only the declaration is in the program |
 | `function_not_in_program` | the key isn't in the store |
-| `file_not_in_program` | no function of that file is in the store, and no gap says why. This doesn't show that the file isn't compiled |
+| `file_not_in_program` | no function of that file is in the store |
 | `line_not_in_a_function` | the file is known, but the line is outside every function |
 | `path_ambiguous` | several files differ only in case |
 | `several_functions_match` | different functions hold this line, and their answers differ |
 | `item_has_no_location` | the item has neither a key nor a path and line |
+
+`file_not_in_program` also means that no gap says why. It doesn't show that the file isn't compiled.
 
 ### What unknown functions wait for
 
