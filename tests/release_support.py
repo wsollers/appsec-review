@@ -3,7 +3,7 @@ import re
 from pathlib import Path
 
 from appsec_review.runtime.release import build_release, MANIFEST_NAME
-from appsec_review.storage import atomic_json
+from appsec_review.storage import atomic_json, canonical_json, file_sha256
 
 
 def declare_releases(config_text: str, **releases: str) -> str:
@@ -53,3 +53,20 @@ def write_release(root: Path, job_ids, *, version: int = 1):
     value = build_release(root, manifest, tuple(job_ids))
     atomic_json(root / MANIFEST_NAME, value)
     return value
+
+
+def admit_revision(root: Path, sha256: str, release: dict) -> None:
+    """The records of a restart of the run ``root`` that adopted its stored configuration revision ``sha256``."""
+    def reference(path: str) -> dict:
+        return {"path": path, "sha256": file_sha256(root / path), "size_bytes": (root / path).stat().st_size}
+
+    (root / "data/recovery").mkdir(parents=True, exist_ok=True)
+    (root / "data/recovery/release.json").write_bytes(canonical_json(release))
+    (root / "data/recovery/repair.json").write_bytes(canonical_json({
+        "schema": "appsec-review/repair-admission/1", "admitted": True, "run_id": root.name, "deployment": "platform",
+        "release_sha256": release["sha256"], "resolved_config_sha256": sha256,
+        "configuration": reference(f"data/configuration/revisions/{sha256}/manifest.json")}))
+    atomic_json(root / "data/recovery/current.json", {
+        "schema": "appsec-review/implementation-binding/1", "deployment": "platform",
+        "release_sha256": release["sha256"], "release": reference("data/recovery/release.json"),
+        "repair": reference("data/recovery/repair.json")})

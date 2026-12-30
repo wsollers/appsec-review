@@ -210,6 +210,10 @@ configuration. This is how `inference.continue_copilot_sessions`, `inference.ref
 the resource limits of its containers. They only decide how missing queries run. Stored query results and stores are found
 by the database, the query and the CodeQL release, so a change of these settings doesn't make finished queries run again.
 
+`job_model_connectivity` asks the models of the revision, so a newly adopted model is checked before the review uses it.
+The issue trackers have no active attempt. They take the number of independent verifiers from the last admitted repair
+(`observability.monitor_inputs.admitted_run_configuration`).
+
 ## Targeted parent re-execution
 
 **In normal use, run `review-restart`.** It does this whole procedure for one application run: stop,
