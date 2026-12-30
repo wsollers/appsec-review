@@ -314,7 +314,7 @@ builds the first two; the document hunt package comes only from the separate
 Both reviews wait for both lanes' packages. If accepting the scope, assessing the leads, planning the hunts or
 assembling either lane still fails after its one retry, the job fails with `PackageAssemblyError` instead of
 reviewing an empty lane: a restart is cheap at that point, a review without its hunts is not. A single
-malformed package is still skipped with its own gap.
+malformed package fails its step too: we write the packages ourselves, so it is our own fault, not a gap.
 
 The lead-lane assembly task also publishes `excluded-leads.json` beside `lead-packages.json`
 (`review/excluded_leads.py`, `inference-review-excluded-leads/1`): every lead the manifest did not admit to
@@ -1032,13 +1032,14 @@ and nothing semantic depends on it.
 
 Every ordinary failure becomes a typed, recorded gap, and the job publishes with status
 `DEGRADED`. This covers:
-- a provider outage, timeout, crash, or invalid output after retries;
-- a team failure;
+- a provider outage, timeout, or invalid output after retries;
+- a team that lacks an index or the budget it needs;
 - a tool error;
 - a missing upstream shard;
 - a failed strategy.
 
-A fault of a whole step, for example of an entire lane, is not one of them. The step is retried once, and a second
+A failure of the machine or of our own code, even in one package, is not one of them: it faults its whole step. The
+step is retried once, and a second
 fault fails the job and stops the review (`Job.stop_on_fault`), so an empty review is never published as finished.
 
 A model *requesting* a forbidden tool, path, or capability is expected adversarial input. It
@@ -1996,7 +1997,7 @@ Errors are split so operators can distinguish an incomplete review from a compro
 | `authority_error` | model output requesting target/evaluator-guide access, a widened readable root, or an unapproved tool/capability; conflicting guidance; unauthorized transition | cell gap plus security event; the job fails only if the application granted the request (an `integrity_error`) |
 | `routing_gap` | no persona or stack profile matched, a hunt strategy's required source is unavailable, a unit is below the hunt cutoff | `generalist`/`generic` routing or a skipped lens; recorded in the coverage matrix |
 | `schema_error` | malformed worker output, unknown enum, missing required identity, oversize output | bounded repair/retry, then exact cell gap |
-| `worker_gap` | provider unavailable, timeout, crash, budget denial, canceled/not launched cell | gap; siblings continue |
+| `worker_gap` | provider unavailable, timeout, budget denial, canceled/not launched cell | gap; siblings continue |
 | `coverage_gap` | missing/unavailable producer shard, truncated query, unsupported language/platform, incomplete graph | ledger gap; never clean evidence |
 | `evidence_gap` | unresolved locator, stale evidence, unsatisfied/unsatisfiable request, missing direct evidence, unresolved contradiction | claim remains proposed/supported/insufficient |
 | `independence_gap` | same actor/cache/provider where policy forbids it, verifier saw narratives, verifier produced no independent evidence | no confirmation; reroute or gap |

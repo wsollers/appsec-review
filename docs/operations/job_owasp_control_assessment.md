@@ -822,9 +822,9 @@ environment-bound runtime/manual and live-model efficacy acceptance work; catalo
 does not close it.
 
 A step that faults is retried once. A second fault of the same step fails the job and stops the review
-(`Job.stop_on_fault`): nothing is sealed as `current`, and no later job starts. A failed batch that
-its cell handles stays a gap. Fix the cause and restart the same run
-([recovery runbook](recovery-repair.md#a-step-that-fails-twice)).
+(`Job.stop_on_fault`): nothing is sealed as `current`, and no later job starts. A batch without a
+usable answer stays a gap; a batch that failed through the machine or our own code faults its step. Fix
+the cause and restart the same run ([recovery runbook](recovery-repair.md#a-step-that-fails-twice)).
 
 ## Acceptance
 

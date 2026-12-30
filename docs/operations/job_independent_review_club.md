@@ -45,10 +45,10 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `board` | `board.assemble_board` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_independent_review_club/job.py#L535) |
-| `club` | `club.run_teams` | 1 | `inference_teams` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_independent_review_club/job.py#L568) |
-| `publication` | `publication.publish_handoff` | 1 | `lifecycle` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_independent_review_club/job.py#L663) |
-| `publication` | `publication.publish_ledger_and_timeline` | 1 | `lifecycle` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_independent_review_club/job.py#L647) |
+| `board` | `board.assemble_board` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_independent_review_club/job.py#L536) |
+| `club` | `club.run_teams` | 1 | `inference_teams` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_independent_review_club/job.py#L569) |
+| `publication` | `publication.publish_handoff` | 1 | `lifecycle` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_independent_review_club/job.py#L669) |
+| `publication` | `publication.publish_ledger_and_timeline` | 1 | `lifecycle` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_independent_review_club/job.py#L653) |
 
 ### Accepted input declarations
 
@@ -851,8 +851,9 @@ in `O(1)` memory:
   (`UnusableAnswersError`) end the attempt with the name of what is wrong.
 
 A step that faults is retried once. A second fault of the same step fails the job and stops the review
-(`Job.stop_on_fault`): nothing is sealed as `current`, and no later job starts. Fix the cause and restart the
-same run ([recovery runbook](recovery-repair.md#a-step-that-fails-twice)).
+(`Job.stop_on_fault`): nothing is sealed as `current`, and no later job starts. A worker that failed
+through the machine or our own code, not through a model answer, faults its step too. Fix the cause and restart
+the same run ([recovery runbook](recovery-repair.md#a-step-that-fails-twice)).
 
 ## Acceptance
 

@@ -8,7 +8,9 @@ from typing import Any, Mapping
 
 from appsec_review.guidance.compose import compose_comparison_bundle, pin_bundle, render_prompt
 from appsec_review.inference import ModelOutputError, ReviewModelRequest
-from appsec_review.inference.errors import CopilotRoutingError, ExecutionLimit, FailureCategory, ProviderError
+from appsec_review.inference.errors import (
+    CopilotRoutingError, ExecutionLimit, FailureCategory, ProviderError, is_system_fault,
+)
 from appsec_review.inference.execution import CallContext, Execution
 from appsec_review.inference.recording import MODE_ENVIRONMENT, answer_rejected
 from appsec_review.inference.refusal_fallback import with_refusals
@@ -229,7 +231,7 @@ def compare_question(ctx: ReviewContext, work: PackageWork, question: ClubQuesti
                     outcome["execution"] = "exhausted"
                 break
             except ProviderError as exc:
-                if safety.active():
+                if safety.active() or is_system_fault(exc):
                     raise
                 outcome["reason"] = with_refusals(f"provider_error:{type(exc).__name__}", exc)
                 if any(call.dispatched for call in execution.last_call_receipts):

@@ -1,0 +1,93 @@
+"""A fault of the machine or of our own code in one area runs the club's step again; if it lasts, the review stops."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from appsec_review.config.vetting import SEVERITY_LEVELS, VettingSettings
+from appsec_review.inference import recording
+from appsec_review.inference.errors import ProviderError, process_limit_error
+from appsec_review.review import cells
+from tests.guarded_step import Calls, run_step
+from tests.unit.job_independent_review_club.test_club_issue_gate import _handler, _unit
+from tests.unit.job_independent_review_club.test_club_replay_after_restart import _answer
+from tests.unit.job_independent_review_club.test_club_streaming_reanalysis import (
+    REPO_ROOT, _base_settings, _build_multi_area_fixture,
+)
+
+JOB = "job_independent_review_club"
+AREAS = 3
+
+
+@pytest.fixture
+def club(tmp_path, monkeypatch):
+    """Run the club's step on three areas: ``run(attempt, fail)``, where ``fail`` may raise for one area's challenge."""
+    monkeypatch.setattr(cells.time, "sleep", lambda _seconds: None)
+    monkeypatch.setattr(recording.os, "fsync", lambda _descriptor: None)
+    monkeypatch.setenv(recording.MODE_ENVIRONMENT, "reuse")
+    run_root = tmp_path / "runs" / "2026-12-26-9102"
+    core, scope, _ = _build_multi_area_fixture(run_root, tuple(
+        (f"part{n}", f"part{n}/work.py", f"work_{n}", f"def work_{n}(arg: str):\n    return open('/srv/' + arg)\n# {n}\n")
+        for n in range(AREAS)))
+    paid = Calls(tmp_path / "paid")
+
+    def run(number: int, fail) -> dict | None:
+        attempt_root, published = run_root / "jobs" / JOB / "default" / f"attempt_{number:04d}", tmp_path / f"{number}.json"
+        attempt_root.mkdir(parents=True)
+        unit = _unit(SimpleNamespace(run_root=run_root, attempt_root=attempt_root, core=core, scope=scope), monkeypatch,
+                     vetting=VettingSettings(severities=SEVERITY_LEVELS, reachable_only=False))
+        unit.job.config.typed_settings = _base_settings(teams=2, max_reanalysis_bounces=0)
+
+        def infer(request, *, timeout_seconds):
+            inner = request.task_input["input"]
+            phase = inner.get("phase_name") or request.task_input["task"]
+            if phase == "embedded_blue_challenge" and inner["area"]["area_id"] == "area:part1":
+                fail()
+            paid.add(recording.request_key(request)[0])
+            return _answer(request)
+
+        def step():
+            with recording.unit_scope(run_root=run_root, job_id=JOB, repository_root=REPO_ROOT, target_root=None,
+                                      attempt_id=attempt_root.name, unit_id="club"):
+                result = _handler("club.run_teams", recording.recorded(infer))(unit)
+            published.write_text(json.dumps({
+                "gaps": result["gaps"], "state": str(run_root / result["artifact"]["path"])}), encoding="utf-8")
+            return {"done_count": result["item_count"]}
+
+        if run_step(tmp_path / f"job-{number}", monkeypatch, JOB, step) is None:
+            assert not published.exists()
+            return None
+        found = json.loads(published.read_text(encoding="utf-8"))
+        return {**found, "state": json.loads(Path(found["state"]).read_text(encoding="utf-8"))}
+    return SimpleNamespace(run=run, paid=paid, faults=Calls(tmp_path / "faults"))
+
+
+@pytest.mark.parametrize("lasting", [False, True])
+@pytest.mark.parametrize("fault", [lambda: RuntimeError("can't start new thread"), process_limit_error,
+                                   lambda: KeyError("lost_key")], ids=["thread", "process", "code"])
+def test_a_system_fault_in_one_area_is_no_gap(club, fault, lasting) -> None:
+    def fail() -> None:
+        if club.faults.add("fault") == 1 or lasting:
+            raise fault()
+
+    result = club.run(1, fail)
+    assert (result is None) == lasting and club.paid.all()
+    if lasting:
+        assert len(club.faults.all()) == 2
+        result = club.run(2, lambda: None)
+    assert result["gaps"] == [] and result["state"]["accounting"]["areas_closed"] == AREAS
+    assert {row["proposition_id"] for row in result["state"]["blue_challenges"]} == {
+        row["proposition_id"] for row in result["state"]["verifier_propositions"]}
+    assert len(club.paid.all()) == len(set(club.paid.all())), "a paid answer was asked for again"
+
+
+def test_a_refused_answer_stays_a_named_gap_and_the_club_goes_on(club) -> None:
+    def fail() -> None:
+        club.faults.add("refused")
+        raise ProviderError("The model declined", code="content_filter")
+
+    result = club.run(1, fail)
+    assert club.faults.all() and result["gaps"] and result["state"]["verifier_propositions"]

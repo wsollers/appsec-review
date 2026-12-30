@@ -119,7 +119,7 @@ def _bound_to(package: Mapping[str, Any], question: Mapping[str, Any], answer: M
                 references.append(resolver.materialize(
                     reference["source_identity"], component_id=package["component"]["component_id"],
                     locator=reference["locator"])["reference"])
-            except (ValueError, OSError, UnicodeError):
+            except ValueError:
                 references.append(reference)
         item[relation] = references
     return item

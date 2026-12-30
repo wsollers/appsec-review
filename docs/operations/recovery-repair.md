@@ -63,8 +63,16 @@ A step that faults is retried once with fewer workers. What a second fault does 
 - **The review can go on without it** (for example change context or test coverage). The job ends as
   `COMPLETED_WITH_GAPS` with a gap that names the step.
 
-A failure that a job handles itself, such as a refused answer, a used-up budget or one failed package, stays a gap in
-both cases.
+In the paid reviews (inference review, review club, OWASP) the cause decides about a failure inside a step, for example
+in one package, cell, lead or batch:
+
+- **Named gap, the job goes on:** the model refused, the answer stayed invalid after its repairs, a budget or token limit
+  was reached, a call timed out, or the provider and its fallback models gave no answer.
+- **Fault of the whole step:** the machine or our own code failed. Examples are a thread or process that can't start,
+  full memory or disk, too many open files, a broken worker pool, unreadable run files or a programming error. An error
+  of an unknown type counts as this too. Integrity and permission errors stop the review at once, without the retry.
+
+The answers that other packages already got are used again, by the retry and by a restart with `--recording reuse`.
 
 ### Reusing paid answers after a restart
 

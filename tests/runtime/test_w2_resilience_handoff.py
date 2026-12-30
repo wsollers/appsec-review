@@ -57,7 +57,6 @@ from appsec_review.jobs.job_inference_security_review.teams import (
     _run_packages_streaming,
     _seal,
     lane_completed_marker_path,
-    lane_failure,
     requeue_orphaned_claimed_tickets,
 )
 from appsec_review.orchestration.dagster.adapter import (
@@ -88,7 +87,7 @@ from appsec_review.review.independent_club import (
     JOB_ID as CLUB_JOB_ID,
     JOB_SCHEMA as CLUB_JOB_SCHEMA,
 )
-from appsec_review.review.ledger import cell_json, claim_json, merge_shards, project, relation_json
+from appsec_review.review.ledger import cell_json, claim_json, relation_json
 from appsec_review.review.models import (
     Admissibility,
     CellRecord,
@@ -674,55 +673,6 @@ def test_worker_pool_exits_before_finalize_and_seal_reuses_terminal_obligations(
         "hunt_review.teams",
     )
     assert sealed["counts"]["claims"] == 1
-
-
-@pytest.mark.parametrize("case", ["no request", "request", "no core to be had"])
-def test_a_failed_lane_looks_up_open_requests_with_a_new_core_only(tmp_path, monkeypatch, case) -> None:
-    class Core:
-        def __init__(self, closed: bool) -> None:
-            self.closed, self.asked = closed, 0
-
-        def find(self, **_query: Any) -> dict[str, Any]:
-            assert not self.closed, "the core of the failed lane is closed"
-            self.asked += 1
-            return {"status": "ok", "results": []}
-
-        trace = find
-
-    symbol, claim_id, cell_id = "asr:symbol:" + "6" * 64, "claim-" + "2" * 64, "cell-" + "3" * 64
-    work = PackageWork(package_id="hunt-" + "1" * 64, lane=Lane.HUNT, sha256="a" * 64,
-                       document={"retrieval": {"entity_ids": [symbol]}}, unit_key="u1", rank=(0, "1"), basis="b" * 64,
-                       entities=(symbol,))
-    team = TeamResult(package_id=work.package_id, lane=Lane.HUNT, unit_key="u1", launched=True)
-    team.cells.append(CellRecord(cell_id=cell_id, lane=Lane.HUNT, package_id=work.package_id,
-                                 role=Role.HYPOTHESIS_HUNTER, persona="memory_safety", stack_profile="cpp_native_service",
-                                 task="sink_to_source", claim_id=None, status=CellStatus.SUCCEEDED, attempts=1))
-    team.capabilities.append({"cell_id": cell_id, "role": Role.HYPOTHESIS_HUNTER.value, "round": 0})
-    team.claims.append(Claim(claim_id=claim_id, lane=Lane.HUNT, package_id=work.package_id, affected_entities=(symbol,),
-                             weakness_cwe="CWE-78", security_predicate=SecurityPredicate.COMMAND_INJECTION,
-                             preconditions=(), statement="test claim", origin_cell_ids=(cell_id,)))
-    if case != "no request":
-        team.requests.append({"request_id": "evreq-" + "4" * 64, "claim_id": claim_id,
-                              "predicate": Predicate.MISSING_OR_INEFFECTIVE_GUARD.value, "requested_kind": "guard_fact",
-                              "origin_cell_id": cell_id, "round": 0, "anchors": (symbol,), "question": "check guard"})
-    monkeypatch.setattr(teams_mod, "harvest_settled_spool_claims", lambda *_a, **_kw: ({work.package_id: team}, 1))
-    settings = parse_inference_review_settings(
-        toml_document(REPO_ROOT / "appsec-review.toml")["jobs"]["job_inference_security_review"]["settings"])
-    ctx, opened = SimpleNamespace(core=Core(closed=True), settings=settings, rule_predicates={}), []
-
-    def reopen() -> Core:
-        opened.append(Core(closed=False))
-        if case == "no core to be had":
-            raise OSError(24, "Too many open files")
-        return opened[-1]
-
-    document = lane_failure(Lane.HUNT, [work], "OSError", tmp_path / "ledger.jsonl", "hunt_review.teams",
-                            ctx=ctx, reopen_core=reopen)
-    assert document["counts"]["claims"] == document["salvaged_claims"] == 1
-    assert len(opened) == (case != "no request")
-    assert bool(opened and opened[0].asked) == (case == "request")
-    reasons = [gap.reason for gap in project(merge_shards([tmp_path / "ledger.jsonl"]).events).gaps]
-    assert (case == "no core to be had") == any("evidence requests not looked up" in reason for reason in reasons)
 
 
 def test_spool_requeues_orphans_and_writes_lane_completed_on_failure(

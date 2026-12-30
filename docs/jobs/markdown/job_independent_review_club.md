@@ -470,8 +470,9 @@ in `O(1)` memory:
   club outputs.
 
 A step that faults is retried once. A second fault of the same step fails the job and stops the review
-(`Job.stop_on_fault`): nothing is sealed as `current`, and no later job starts. Fix the cause and restart the
-same run ([recovery runbook](../../operations/recovery-repair.md#a-step-that-fails-twice)).
+(`Job.stop_on_fault`): nothing is sealed as `current`, and no later job starts. A worker that failed
+through the machine or our own code, not through a model answer, faults its step too. Fix the cause and restart
+the same run ([recovery runbook](../../operations/recovery-repair.md#a-step-that-fails-twice)).
 
 ### Acceptance Checks (Charter A–D)
 

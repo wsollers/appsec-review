@@ -1202,7 +1202,6 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
             records = []
             left_out = _excluded(shared.scope)
             per_pkg_gaps: list[str] = []
-            malformed: dict[str, str] = {}
             max_bytes = settings.packages.max_package_bytes
             too_big = [package for package in mine if len(package.body) > max_bytes]
             for package in too_big:
@@ -1212,59 +1211,52 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
                                       bytes=len(package.body), max_package_bytes=max_bytes,
                                       largest_part=part, largest_part_bytes=part_bytes)
             for package in mine:
-                try:
-                    document = package.document()
-                    if lane is Lane.LEAD:
-                        # lane A order uses the effective severity (reported if known, else assessed by triage)
-                        rank = lead_package_rank(document)
-                    else:
-                        base_unit_key = str(package.unit_key or "").split("@area:", 1)[0]
-                        pos = shared.positions.get(package.unit_key)
-                        if pos is None:
-                            pos = shared.positions.get(base_unit_key)
-                        if pos is None:
-                            pos = len(shared.positions)
-                            per_pkg_gaps.append(
-                                f"{lane.value}: fallback rank for unmapped unit_key {package.unit_key}"
-                            )
-                        # A unit about files becomes many packages, those with the most severe leads first. Its later
-                        # ones follow after every unit's first, so a ceiling leaves out the lowest risk.
-                        scope = document["scope"]
-                        part = int(str(scope["partition_key"]).rpartition("#")[2] or 0)
-                        round_index = 0 if scope.get("operation") else part
-                        rank = (round_index * (len(shared.positions) + 1) + int(pos),
-                                f"{part:05d}:{package.package_id}")
-                    sanitized = {key: value for key, value in document.items()
-                                 if key not in {"package_id", "manifest_sha256", "input_fingerprint", "run_id"}}
-                    pkg_entities = shared.entities_by_package.get(package.package_id, ())
-                    shards = sorted({label for identity in pkg_entities
-                                     for label in shared.membership.get(identity, ())})
-                    basis = sha256_hex({"package": sanitized, "shards": shards, "assembly": ASSEMBLY_RULE,
-                                        **evidence_rules})
-                    sca_lens = resolve_sca_review_lens(document.get("lead_family"))
-                    pkg_record: dict[str, Any] = {
-                        "package_id": package.package_id, "kind": package.kind, "lane": lane.value,
-                        "sha256": package.sha256, "unit_key": package.unit_key, "rank": list(rank),
-                        "basis": basis, "dependency_shards": shards,
-                        "entities": sorted(set(document["retrieval"]["entity_ids"]) - left_out),
-                        "path": (manifest_path.parent / "packages" / f"{package.package_id}.json")
-                        .resolve().relative_to(unit.job.run_root.resolve()).as_posix(),
-                    }
-                    if package.unit_context is not None:
-                        # The unit's identities stay in its context file: written out per package they repeat
-                        # thousands of identities for every part of the unit.
-                        pkg_record["unit_context"] = package.unit_context.reference()
-                    if sca_lens is not None:
-                        pkg_record["review_lens"] = sca_lens
-                    records.append(pkg_record)
-                except Exception as exc:  # noqa: BLE001
-                    malformed[package.package_id] = f"{type(exc).__name__}: {str(exc)[:140]}"
-                    per_pkg_gaps.append(
-                        f"{lane.value}: skipped malformed package {package.package_id}: "
-                        f"{malformed[package.package_id]}"
-                    )
+                document = package.document()
+                if lane is Lane.LEAD:
+                    # lane A order uses the effective severity (reported if known, else assessed by triage)
+                    rank = lead_package_rank(document)
+                else:
+                    base_unit_key = str(package.unit_key or "").split("@area:", 1)[0]
+                    pos = shared.positions.get(package.unit_key)
+                    if pos is None:
+                        pos = shared.positions.get(base_unit_key)
+                    if pos is None:
+                        pos = len(shared.positions)
+                        per_pkg_gaps.append(
+                            f"{lane.value}: fallback rank for unmapped unit_key {package.unit_key}"
+                        )
+                    # A unit about files becomes many packages, those with the most severe leads first. Its later
+                    # ones follow after every unit's first, so a ceiling leaves out the lowest risk.
+                    scope = document["scope"]
+                    part = int(str(scope["partition_key"]).rpartition("#")[2] or 0)
+                    round_index = 0 if scope.get("operation") else part
+                    rank = (round_index * (len(shared.positions) + 1) + int(pos),
+                            f"{part:05d}:{package.package_id}")
+                sanitized = {key: value for key, value in document.items()
+                             if key not in {"package_id", "manifest_sha256", "input_fingerprint", "run_id"}}
+                pkg_entities = shared.entities_by_package.get(package.package_id, ())
+                shards = sorted({label for identity in pkg_entities
+                                 for label in shared.membership.get(identity, ())})
+                basis = sha256_hex({"package": sanitized, "shards": shards, "assembly": ASSEMBLY_RULE,
+                                    **evidence_rules})
+                sca_lens = resolve_sca_review_lens(document.get("lead_family"))
+                pkg_record: dict[str, Any] = {
+                    "package_id": package.package_id, "kind": package.kind, "lane": lane.value,
+                    "sha256": package.sha256, "unit_key": package.unit_key, "rank": list(rank),
+                    "basis": basis, "dependency_shards": shards,
+                    "entities": sorted(set(document["retrieval"]["entity_ids"]) - left_out),
+                    "path": (manifest_path.parent / "packages" / f"{package.package_id}.json")
+                    .resolve().relative_to(unit.job.run_root.resolve()).as_posix(),
+                }
+                if package.unit_context is not None:
+                    # The unit's identities stay in its context file: written out per package they repeat
+                    # thousands of identities for every part of the unit.
+                    pkg_record["unit_context"] = package.unit_context.reference()
+                if sca_lens is not None:
+                    pkg_record["review_lens"] = sca_lens
+                records.append(pkg_record)
             accounting = {"packages": account(f"{lane.value}_package_assembly", [item.package_id for item in mine],
-                                              done=[item["package_id"] for item in records], failed=malformed)}
+                                              done=[item["package_id"] for item in records])}
             if lane is Lane.HUNT:
                 rows = assembly.manifest["units"]
                 accounting["units"] = account(

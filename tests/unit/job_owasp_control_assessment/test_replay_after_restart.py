@@ -11,6 +11,7 @@ import pytest
 
 from appsec_review.guidance import compose as guidance
 from appsec_review.inference import ModelResult, recording
+from appsec_review.inference.errors import ProviderError, process_limit_error
 from appsec_review.jobs.job_owasp_control_assessment import build_job, job as job_module
 from appsec_review.jobs.job_owasp_control_assessment.job import _questions
 from appsec_review.owasp_workbench.assessment import TURN_SCHEMA
@@ -23,6 +24,7 @@ from appsec_review.reporting import owasp_batches
 from appsec_review.runtime import capacity, oom_guard
 from appsec_review.runtime.registry import builtin_registry
 from appsec_review.runtime.runner import JobRunner
+from tests.guarded_step import Calls
 from tests.unit.job_owasp_control_assessment.support import (
     ROOT, ScriptedAssessment, _base_app_config, accepted_fixture, context_for,
 )
@@ -175,6 +177,54 @@ def test_a_step_that_fails_twice_stops_the_job_and_its_restart_pays_only_for_wha
     assert {call.role for call in paid.calls} == {"control_assessor"}
     assert {call.role for call in new.calls} == {"independent_reviewer"}
     assert finished() == {**sealed, f"{JOB}/default": claim["attempt_id"]}
+
+
+@pytest.mark.parametrize("cause", ["passing fault", "lasting fault", "refused answer"])
+def test_only_a_system_fault_in_a_batch_stops_the_job(linked, tmp_path, monkeypatch, cause):
+    monkeypatch.setenv(recording.MODE_ENVIRONMENT, "reuse")
+    for name, value in ((oom_guard.OOM_WORKER_START_METHOD_ENV, "fork"),
+                        (oom_guard.OOM_QUIESCE_MAX_SECONDS_ENV, "0.05"),
+                        (oom_guard.OOM_QUIESCE_POLL_SECONDS_ENV, "0.01")):
+        monkeypatch.setenv(name, value)
+    paid, hit, healed = Calls(tmp_path / "paid"), Calls(tmp_path / "hit"), tmp_path / "healed"
+
+    class Failing(Provider):
+        """The first batch that has looked something up gets no further answer."""
+
+        def __call__(self, request, **options):
+            batch = request.cell_id.split(":")[1]
+            if request.transcript and not healed.exists() and batch in (hit.all() or [batch]):
+                times = hit.add(batch)
+                if cause == "refused answer":
+                    raise ProviderError("The model declined", code="content_filter")
+                if times == 1 or cause == "lasting fault":
+                    raise process_limit_error()
+            paid.add(recording.request_key(request)[0])
+            return super().__call__(request, **options)
+
+    def whole():
+        job, runner, claim = started(linked, Failing())
+        outputs = {}
+        try:
+            for unit in (unit.unit_id for unit in job.units):
+                outputs[unit] = runner.execute_unit(job, claim, unit, oom_guard=unit.startswith("validation."))
+        except oom_guard.JobStoppedByFaultError as stop:
+            runner.fail_attempt(job, claim, stop)
+            return None
+        runner.finalize_attempt(job, claim)
+        return outputs["join.deterministic_join"]["joined"]["results"]
+
+    current = linked.run_root / "jobs" / JOB / "default" / "current"
+    rows = whole()
+    assert (rows is None) == (cause == "lasting fault") and current.exists() == (rows is not None)
+    if rows is None:
+        assert len(hit.all()) == 2
+        healed.touch()
+        rows = whole()
+    gaps = [gap for row in rows for gap in row["gaps"] if "ProviderError" in gap or "declined" in gap]
+    assert bool(gaps) == (cause == "refused answer")
+    if cause != "refused answer":
+        assert len(paid.all()) == len(set(paid.all())), "a paid answer was asked for again"
 
 
 def test_a_limited_attempt_is_published_as_partial(linked):

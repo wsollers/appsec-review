@@ -29,6 +29,8 @@ from appsec_review.inference.errors import (
     PromptLimitExceeded,
     ProviderError,
     failure_category,
+    is_system_fault,
+    shows_machine_fault,
 )
 from appsec_review.runtime import execution_safety as safety
 from appsec_review.runtime.oom_guard import is_memory_retry, is_reduced_concurrency_enabled
@@ -1998,6 +2000,8 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
             except (ModelOutputError, CopilotRoutingError, ProviderError, TimeoutError, subprocess.TimeoutExpired, ExecutionLimit) as exc:
                 if isinstance(exc, CopilotRoutingError) and (safety.active() or exc.__cause__ is not None):
                     raise
+                if not isinstance(exc, CopilotRoutingError) and is_system_fault(exc):
+                    raise
                 salvaged_proposal: Mapping[str, Any] | None = None
                 if isinstance(exc, ModelTokenCapExceeded) and getattr(exc, "dimension", None) == "output":
                     cand_prop, cand_raw, cand_res = _extract_token_cap_reply(exc)
@@ -2335,7 +2339,9 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
                     responses.append(resolver.materialize(query["source_identity"],
                         component_id=allowed[query["source_identity"]], locator=locator,
                         max_lines=settings.max_source_lines))
-            except (ValueError, OSError, UnicodeError) as exc:
+            except ValueError as exc:
+                if shows_machine_fault(exc):
+                    raise
                 resolver.metrics["denials"] += 1
                 responses.append({"gap": f"{type(exc).__name__}: {exc}"})
                 retrieval.update(terminal_status="FAILED", error_class=type(exc).__name__,
@@ -2534,7 +2540,9 @@ def accept_obligations(package: Mapping[str, Any], proposal: Mapping[str, Any] |
                         raise ValueError("complete function does not resolve external authorization policy, "
                                          "middleware, consumer identity or service-guard prerequisites")
                     resolved_citations.append((relation, resolved, check))
-                except (ValueError, OSError, UnicodeError) as exc:
+                except ValueError as exc:
+                    if shows_machine_fault(exc):
+                        raise
                     check["reason"] = f"{type(exc).__name__}: {exc}"
                     first_pass_failures.append((relation, check["reason"], source_identity, aux_incomplete))
                 value["citation_checks"].append(check)

@@ -1,11 +1,14 @@
 """Closed failure categories at the model transport/application boundary."""
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from concurrent.futures import BrokenExecutor
 from typing import Any
 
 import asyncio
 from enum import Enum
+import errno
+import sqlite3
 import subprocess
 
 from appsec_review.runtime.execution_safety import ReviewStopped
@@ -192,3 +195,53 @@ def failure_category(error: BaseException) -> FailureCategory:
     if isinstance(error, ExecutionLimit):
         return FailureCategory.BUDGET
     return FailureCategory.CONTRACT
+
+
+# This machine or this installation could not make the call. No provider was asked.
+_LOCAL_PROVIDER_CODES = frozenset({PROCESS_LIMIT, "cli_io", "cli_unavailable", "sdk_unavailable"})
+# EAGAIN is not here: it also means that a lock is taken. ``shows_start_refusal`` knows when it is a shortage.
+_MACHINE_ERRNOS = frozenset({errno.ENOMEM, errno.EMFILE, errno.ENFILE, errno.ENOSPC, errno.EDQUOT})
+_MACHINE_SQLITE_TEXTS = ("disk i/o error", "database or disk is full", "unable to open database file")
+
+
+def error_chain(error: BaseException) -> Iterator[BaseException]:
+    """The error with its causes and what it was raised from."""
+    seen: set[int] = set()
+    pending: list[BaseException | None] = [error]
+    while pending:
+        item = pending.pop()
+        if item is None or id(item) in seen:
+            continue
+        seen.add(id(item))
+        yield item
+        pending.extend((item.__cause__, None if item.__suppress_context__ else item.__context__))
+        if isinstance(item, BaseExceptionGroup):
+            pending.extend(item.exceptions)
+
+
+def shows_machine_fault(error: BaseException) -> bool:
+    """Whether this machine ran out of something (memory, threads, files, disk) or could not make the call at all."""
+    return any(
+        isinstance(item, (MemoryError, ChildProcessError, BrokenExecutor))
+        or (isinstance(item, OSError) and item.errno in _MACHINE_ERRNOS)
+        or (isinstance(item, sqlite3.Error) and str(item).lower().startswith(_MACHINE_SQLITE_TEXTS))
+        or (isinstance(item, ProviderError) and item.code in _LOCAL_PROVIDER_CODES)
+        or shows_start_refusal(item)
+        for item in error_chain(error)
+    )
+
+
+def is_system_fault(error: BaseException) -> bool:
+    """Whether a failed package, cell, lead or batch says something about this system, not about the review.
+
+    The review may go on with a named gap only after what is known to concern one question: a provider or time
+    limit that remained after its retries, an answer that stayed invalid, a budget, a lookup without an answer.
+    Everything else, also an unknown error, must reach the step. It then runs again, and the review stops if it
+    fails again.
+    """
+    from appsec_review.retrieval.core import RetrievalGap
+
+    category = failure_category(error)
+    if category is FailureCategory.CANCELLED:
+        return False
+    return (category is FailureCategory.CONTRACT and not isinstance(error, RetrievalGap)) or shows_machine_fault(error)

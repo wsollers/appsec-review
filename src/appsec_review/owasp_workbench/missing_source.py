@@ -99,7 +99,7 @@ def missing_source(proposal: Mapping[str, Any], packages: Sequence[Mapping[str, 
     for identity in list(identities)[:MAX_FILES]:
         try:
             source = open_source(identity)
-        except (ValueError, OSError, UnicodeError):
+        except ValueError:
             continue
         given = focus.given.get((source.path, source.sha256), [])
         spans = _spans(source, names, asked)
@@ -135,7 +135,7 @@ def missing_definitions(proposal: Mapping[str, Any], packages: Sequence[Mapping[
         if identity not in sources:
             try:
                 sources[identity] = open_source(identity)
-            except (ValueError, OSError, UnicodeError):
+            except ValueError:
                 sources[identity] = None
         return sources[identity]
 

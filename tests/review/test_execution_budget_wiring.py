@@ -12,7 +12,7 @@ from appsec_review.inference import ModelResult
 from appsec_review.inference.errors import ModelCancelled
 from appsec_review.jobs.job_inference_security_review.teams import _Cell, _Guard, _run
 from appsec_review.review.budget import JobBudget
-from appsec_review.review.models import CellStatus, IntegrityError
+from appsec_review.review.models import CellStatus
 from tests.review.test_budget import _limits
 from tests.review.test_cells import FakeCore, LEAD, capability, final, spec, validate
 from tests.test_bounded_execution import request
@@ -122,9 +122,8 @@ def test_contract_failure_survives_team_gap_boundary(tmp_path):
         raise TypeError("bad Infer implementation")
 
     ctx = context(tmp_path, broken)
-    with pytest.raises(IntegrityError, match="execution contract failed") as raised:
+    with pytest.raises(TypeError, match="bad Infer implementation"):
         _run(ctx, cell(), validate)
-    assert isinstance(raised.value.__cause__, TypeError)
     assert ctx.budget.snapshot().model_turns == 1
 
 
@@ -208,7 +207,7 @@ def test_await_ordered_fails_fast_and_aborts_sibling_launches(tmp_path):
 
     ctx._abort_event = threading.Event()
 
-    with pytest.raises(IntegrityError, match="TypeError"):
+    with pytest.raises(TypeError, match="synthetic contract bug"):
         with PublicationThreadPoolExecutor(max_workers=2) as pool:
             f0 = pool.submit(_run, ctx, first_cell, validate)
             f1 = pool.submit(run_broken)

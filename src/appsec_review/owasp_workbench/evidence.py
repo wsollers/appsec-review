@@ -51,6 +51,10 @@ class EvidenceLookupError(ValueError):
     """An evidence lookup did not complete after its retries; nothing is known about the record."""
 
 
+class EvidenceRecordError(ValueError):
+    """One accepted record can't be used: its place, owner or build unit is missing, ambiguous or contradictory."""
+
+
 class _LookupInterrupted(Exception):
     """The index answered that it ran out of time or failed; the answer is not a real truncation."""
 
@@ -429,7 +433,7 @@ class EvidenceResolver:
                     if result.get("status") in {"timeout", "error"}:
                         raise _LookupInterrupted("; ".join(map(str, result.get("coverage_gaps", ())))
                                                  or str(result["status"]))
-                    raise ValueError("citation lookup was truncated")
+                    raise EvidenceRecordError("citation lookup was truncated")
                 for item in result["results"]:
                     shard = self.shards.get((item["index"], item["shard_id"]))
                     if shard is None:
@@ -449,7 +453,7 @@ class EvidenceResolver:
                 if not cursor:
                     break
             else:
-                raise ValueError("citation lookup exceeded accepted shard bound")
+                raise EvidenceRecordError("citation lookup exceeded accepted shard bound")
             if values:
                 break
         authoritative = [item for item in values if item["index"] == original]
@@ -461,12 +465,12 @@ class EvidenceResolver:
             if catalog:
                 values = catalog
         if not values:
-            raise ValueError("citation is missing, ambiguous or outside accepted upstream publications")
+            raise EvidenceRecordError("citation is missing, ambiguous or outside accepted upstream publications")
         values.sort(key=lambda item: (item["index"], item["shard_id"]))
         comparable = lambda item: {key: item.get(key) for key in (
             "identity", "kind", "native_id", "name", "payload", "location")}
         if any(comparable(item) != comparable(values[0]) for item in values[1:]):
-            raise ValueError("citation has conflicting accepted original records")
+            raise EvidenceRecordError("citation has conflicting accepted original records")
         # Retain only byte-pinned record data. Every reuse reopens all searched shards through
         # the live grant, publication-receipt and custody verifier above.
         shards = tuple(shard for name in sorted(checked_indexes)
@@ -590,14 +594,14 @@ class EvidenceResolver:
                     graph_scope.get("build_unit_id") if isinstance(graph_scope, Mapping) else None,
                     shard.get("producer", {}).get("build_unit_id")) if value is not None]
         if any(not isinstance(value, str) or not value for value in declared):
-            raise ValueError("accepted evidence has an invalid build-unit identity")
+            raise EvidenceRecordError("accepted evidence has an invalid build-unit identity")
         owners = {item.build_unit_id for item in self._owners(location.get("path"), self.scope.build_units)}
         if not declared and len(owners) == 1:
             declared.extend(owners)
         if len(set(declared)) > 1 or (declared and owners and declared[0] not in owners):
-            raise ValueError("accepted evidence build unit disagrees with source scope")
+            raise EvidenceRecordError("accepted evidence build unit disagrees with source scope")
         if declared and declared[0] not in self._by_id("build_unit_id", self.scope.build_units):
-            raise ValueError("accepted evidence names an unknown build unit")
+            raise EvidenceRecordError("accepted evidence names an unknown build unit")
         return declared[0] if declared else None
 
     def _component(self, entity: Mapping[str, Any], component_id: str) -> str | None:
@@ -613,7 +617,7 @@ class EvidenceResolver:
         subject = payload.get("subject")
         graph_scope = payload.get("scope") or {}
         if location.get("ambiguous"):
-            raise ValueError("accepted evidence source mapping is ambiguous")
+            raise EvidenceRecordError("accepted evidence source mapping is ambiguous")
         path = location.get("path") or (subject.get("path") if isinstance(subject, Mapping) else None)
         path = path or payload.get("path")
         for owner in (payload, subject):
@@ -623,7 +627,7 @@ class EvidenceResolver:
             # about still has owners here. A source the disposition excluded never gets one.
             if (str(owner["component_ownership"]) not in _REBOUND_OWNERSHIP or not self._is_first_party(path)
                     or str(owner.get("component_ownership_basis") or "").startswith("source-disposition:")):
-                raise ValueError("accepted evidence has shared, ambiguous or unresolved component ownership")
+                raise EvidenceRecordError("accepted evidence has shared, ambiguous or unresolved component ownership")
         resolved = self.path_owners(path)
         owners = resolved.owners
         declared = [value for value in (payload.get("component_id"), payload.get("component"),
@@ -631,24 +635,24 @@ class EvidenceResolver:
                     graph_scope.get("component_id") if isinstance(graph_scope, Mapping) else None)
                     if value is not None]
         if any(not isinstance(value, str) or not value for value in declared):
-            raise ValueError("accepted evidence has an invalid component identity")
+            raise EvidenceRecordError("accepted evidence has an invalid component identity")
         if not owners and path is not None and not path.startswith("@generated/"):
-            raise ValueError("accepted evidence source has no component ownership")
+            raise EvidenceRecordError("accepted evidence source has no component ownership")
         unit = self._build(entity)
         build = self._by_id("build_unit_id", self.scope.build_units).get(unit)
         if not owners and build is not None:
             owners = tuple(item.component_id for item in self._owners(build.root, self.scope.components))
             if len(owners) > 1 and not declared:
-                raise ValueError("accepted evidence has ambiguous component ownership")
+                raise EvidenceRecordError("accepted evidence has ambiguous component ownership")
         if len(set(declared)) > 1:
-            raise ValueError("accepted evidence component disagrees with source scope")
+            raise EvidenceRecordError("accepted evidence component disagrees with source scope")
         if declared and owners and declared[0] not in owners:
             if declared[0] not in resolved.folder:
-                raise ValueError("accepted evidence component disagrees with source scope")
+                raise EvidenceRecordError("accepted evidence component disagrees with source scope")
             # The producer derived this component from the folder; the project listing is stronger.
             return owners
         if declared and declared[0] not in self._by_id("component_id", self.scope.components):
-            raise ValueError("accepted evidence names an unknown component")
+            raise EvidenceRecordError("accepted evidence names an unknown component")
         return (declared[0],) if declared else owners
 
     def subject_index(self, bound: int) -> _SubjectIndex:
@@ -735,7 +739,7 @@ class EvidenceResolver:
                 entity.get("kind") == "source_file"
                 and location["end_line"] <= len(decode_source_text(data).text.splitlines()))
         ):
-            raise ValueError("accepted source span is outside verified content")
+            raise EvidenceRecordError("accepted source span is outside verified content")
         return data
 
     def _subjects(self, data: bytes, sha: str, language: str, off: tuple[Range, ...] = ()
@@ -1163,7 +1167,7 @@ def component_evidence(resolver: EvidenceResolver, component_id: str, files: Any
         entity = resolver._entity(source.identity)
         location = entity.get("location")
         if location is None or location["path"] != source.path:
-            raise ValueError("accepted source inventory disagrees with original source location")
+            raise EvidenceRecordError("accepted source inventory disagrees with original source location")
         try:
             owner = resolver._component(entity, component_id)
         except ValueError:
@@ -1209,7 +1213,7 @@ def component_evidence(resolver: EvidenceResolver, component_id: str, files: Any
                 if not pinned:
                     continue  # A scanner may have read other bytes; its record is no hint for this source.
                 # The index and the inventory describe different bytes: mixed or altered publications.
-                raise ValueError("accepted subject index location disagrees with original source")
+                raise EvidenceRecordError("accepted subject index location disagrees with original source")
             if (
                 line_count > 0
                 and hint["end_line"] == line_count + 1
@@ -1312,7 +1316,7 @@ def component_evidence(resolver: EvidenceResolver, component_id: str, files: Any
     for identity in extra_ids[:available]:
         try:
             value = resolver.materialize(identity, component_id=component_id)
-        except (ValueError, OSError, UnicodeError) as exc:
+        except ValueError as exc:
             unreadable.setdefault(f"{type(exc).__name__}: {exc}", []).append(identity)
         else:
             evidence.append({"component_id": component_id, **value})

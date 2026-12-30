@@ -44,7 +44,7 @@ from appsec_review.guidance.compose import compose_bundle, load_registry, pin_bu
 from appsec_review.inference import ModelOutputError, ModelResult, ReviewModelRequest
 from appsec_review.inference.cyber_filter import is_cyber_policy_rejection, is_cyber_refusal_exception
 from appsec_review.inference.refusal_fallback import FALLBACK_PROVIDER, unanswered_refusal
-from appsec_review.inference.errors import CopilotRoutingError, ExecutionLimit, ProviderError
+from appsec_review.inference.errors import CopilotRoutingError, ExecutionLimit, ProviderError, is_system_fault
 from appsec_review.inference.execution import CallContext
 from appsec_review.inference.response_remediation import resolve_response_remediation_attempts
 from appsec_review.inference.usage import Usage
@@ -7188,6 +7188,8 @@ class ClubManager:
             except (IntegrityError, ReviewStopped, KeyboardInterrupt, SystemExit):
                 raise
             except Exception as exc:
+                if is_system_fault(exc):
+                    raise
                 caught_exc = exc
 
             if outcome is not None:

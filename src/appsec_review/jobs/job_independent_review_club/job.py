@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterator, Mapping, Sequence
 import json
+import shutil
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -599,6 +600,11 @@ def build_job(
             if issue_gate is not None:
                 manager_kwargs["issue_gate"] = deciding(unit, issue_gate, core)
 
+            # After a fault this step runs again in the same attempt. What the first try had claimed or closed on its
+            # board has no result any more, so the board starts empty; finished cells are read from their receipts.
+            for left in ("coordination", "handoff_spool"):
+                if (unit.job.attempt_root / left).exists():
+                    shutil.rmtree(unit.job.attempt_root / left)
             manager = ClubManager(**manager_kwargs)
             result = manager.run()
         finally:

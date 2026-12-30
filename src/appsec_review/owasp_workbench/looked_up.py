@@ -75,7 +75,7 @@ def with_looked_up(packages: Sequence[Mapping[str, Any]], lookups: Sequence[Mapp
         try:
             record = resolver.materialize(lookup["source_identity"], component_id=lookup["component_id"],
                                           locator=lookup["locator"], max_lines=max_lines)
-        except (ValueError, OSError, UnicodeError):
+        except ValueError:
             continue  # The reviewer can still ask for it; a source that cannot be read is no evidence.
         record = {**with_condensed_gaps(record, asked), "looked_up": True}
         if record["evidence_id"] not in paid:

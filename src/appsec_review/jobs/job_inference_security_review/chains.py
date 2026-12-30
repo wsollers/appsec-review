@@ -514,10 +514,7 @@ def _load_component_severities(ctx: Any, explicit: Mapping[str, str] | None
     scores_file = Path(receipts_root).parent / "out" / "scores_and_findings" / "scores.json"
     if not scores_file.is_file():
         return {}
-    try:
-        doc = json.loads(scores_file.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
+    doc = json.loads(scores_file.read_text(encoding="utf-8"))
     return {cid: (rating.floor, None) if rating.floor == rating.ceiling else (None, rating.upper)
             for cid, rating in final_ratings(doc.get("scores", ())).items()}
 

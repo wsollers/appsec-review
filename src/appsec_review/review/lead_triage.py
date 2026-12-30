@@ -48,7 +48,7 @@ from uuid import uuid4
 from appsec_review.inference.cyber_filter import is_json_embedded_cyber_refusal
 from appsec_review.inference.errors import (
     CopilotRoutingError, ExecutionLimit, FailureCategory, ModelOutputError, ModelTokenCapExceeded,
-    PromptLimitExceeded, ProviderError,
+    PromptLimitExceeded, ProviderError, is_system_fault, shows_machine_fault,
 )
 from appsec_review.runtime import capacity, execution_safety as safety
 from appsec_review.runtime.capacity import CapacityExecutor, Slots, model_slots
@@ -660,6 +660,8 @@ def finding_input(lead: Lead, *, settings: TriageSettings, reader: ExcerptReader
         except (ArtifactIntegrityError, RetrievalIntegrityError, IntegrityError):
             raise                                 # corrupted evidence stops the run, never becomes a note
         except (OSError, LookupError, ValueError, UnicodeError) as exc:  # an unreadable file is a note
+            if shows_machine_fault(exc):
+                raise
             lines, reason = None, f"{type(exc).__name__}"
         if lines is None:
             note = _short(reason or "source unavailable", 120)
@@ -1463,6 +1465,8 @@ def _converse(request: Any, group: Sequence[_Pending], *, infer: Callable[..., A
                 )
             last_error = None
         except (subprocess.TimeoutExpired, TimeoutError) as exc:
+            if is_system_fault(exc):
+                raise
             last_error = exc
             attempt["error"] = f"{type(exc).__name__}"
             category, candidate_gap = FailureCategory.TIMEOUT, "triage_failed:timeout"
@@ -1481,6 +1485,8 @@ def _converse(request: Any, group: Sequence[_Pending], *, infer: Callable[..., A
             attempt["error"] = exc.code
             return None, attempts, f"triage_failed:{exc.code}", execution.calls
         except ProviderError as exc:
+            if is_system_fault(exc):
+                raise
             last_error = exc
             limited = capacity._is_refusal(exc)
             busy = (OVERLOADED if (exc.provider_detail or {}).get("status_code") in {503, 529}

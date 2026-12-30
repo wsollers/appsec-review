@@ -494,6 +494,27 @@ def test_provider_failures_are_worker_gaps_never_exceptions(tmp_path: Path, erro
     assert len(outcome.receipt_paths) == 2
 
 
+@pytest.mark.parametrize(("error", "paid_again"), [
+    (RuntimeError("can't start new thread"), 1), (OSError(28, "No space left on device"), 1), (KeyError("bug"), 2),
+], ids=["thread", "disk", "code"])
+def test_a_system_fault_leaves_the_cell_and_a_machine_fault_keeps_its_paid_turns(
+        tmp_path: Path, monkeypatch, error, paid_again) -> None:
+    monkeypatch.setenv(recording.MODE_ENVIRONMENT, "reuse")
+
+    def cell(number: int, infer):
+        with recording.unit_scope(run_root=tmp_path / "2026-10-12-0001", job_id="job_paid", repository_root=None,
+                                  target_root=None, run_id="2026-10-12-0001", attempt_id=f"attempt_{number:04d}",
+                                  unit_id="unit"):
+            return run(tmp_path / str(number), recording.recorded(infer), max_attempts=2)
+
+    turns = (retrieve({"tool": "search", "arguments": {"query": "memcpy"}}), final(SPAN))
+    with pytest.raises(type(error)):
+        cell(1, ScriptedInfer(turns[0], error))
+    restarted = ScriptedInfer(*turns[-paid_again:])
+    assert cell(2, restarted).record.status is CellStatus.SUCCEEDED
+    assert len(restarted.requests) == paid_again
+
+
 def test_unparseable_model_output_is_a_schema_error(tmp_path: Path) -> None:
     outcome = run(tmp_path, ScriptedInfer(ModelOutputError("no object")))
     assert outcome.record.status is CellStatus.INVALID

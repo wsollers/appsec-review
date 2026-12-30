@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import asdict, replace
+import errno
 import json
 import os
 from pathlib import Path
@@ -15,16 +16,17 @@ import pytest
 from referencing import Registry, Resource
 
 from appsec_review.config import load_config
-from appsec_review.inference import ModelResult
-from appsec_review.inference.errors import ProviderError
+from appsec_review.inference import ModelResult, recording
+from appsec_review.inference.errors import ProviderError, process_limit_error
 from appsec_review.jobs.job_inference_security_review import teams as team_handler
 from appsec_review.jobs.job_inference_security_review.job import (
     TARGET_GUIDANCE, _excluded, lead_package_rank, package_works, review_context,
 )
 from appsec_review.jobs.job_inference_security_review.schemas import SchemaSet
 from appsec_review.jobs.job_inference_security_review.teams import (
-    lane_allocation, lane_failure, run_lane, run_team, team_semaphore_for_run,
+    lane_allocation, run_lane, run_team, team_semaphore_for_run,
 )
+from appsec_review.retrieval.core import RetrievalGap
 from appsec_review.review.accounting import exact_accounting
 from appsec_review.review.adjudication import adjudicate
 from appsec_review.review.budget import JobBudget
@@ -37,6 +39,7 @@ from tests.fixtures.inference_review.acceptance import JOB, ROOT, write_config
 from tests.fixtures.inference_review.builder import build_accepted_index_set
 from tests.fixtures.inference_review.fake_infer import NARRATIVES, ScriptedInfer
 from tests.final_report_support import job_tables
+from tests.guarded_step import Calls, run_step
 
 
 def _full_protocol(settings):
@@ -666,7 +669,7 @@ def test_a_team_failure_preserves_completed_red_records_and_names_the_gap(prepar
     from appsec_review.jobs.job_inference_security_review import teams
 
     def broken(*args, **kwargs):
-        raise RuntimeError("normalization bug")
+        raise RetrievalGap("no index for this package")
 
     monkeypatch.setattr(teams, "_normalize", broken)
     result = run_team(prepared.context(prepared.infer), prepared.work("lead", "sast_critical"), launch=True)
@@ -701,7 +704,7 @@ def test_rejected_routing_records_failed_cell_and_completes_lane_with_gaps(prepa
     assert document["counts"]["cells"] == 1
 
 
-def test_an_entire_lane_failing_never_raises(prepared) -> None:
+def test_a_provider_outage_in_an_entire_lane_never_raises(prepared) -> None:
     def outage(request, *, timeout_seconds):
         raise ProviderError("provider down", retryable=True)
 
@@ -719,10 +722,91 @@ def test_an_entire_lane_failing_never_raises(prepared) -> None:
     assert statuses == ["failed"] * (reds * launched) + ["not_launched"] * (reds * (len(works) - launched))
     assert not projection.claims
     assert document["counts"]["cells"] == reds * len(works)
-    failed = lane_failure(Lane.HUNT, package_works(prepared.fixture.run_root, prepared.documents("hunt")),
-                          "RuntimeError", prepared.tmp / "failed.jsonl", "hunt_review.teams")
-    gaps = project(merge_shards([prepared.tmp / "failed.jsonl"]).events).gaps
-    assert {gap.subject_id for gap in gaps} == set(failed["packages"]) and not failed["expected_cells"]
+
+
+def _lane_step(prepared, monkeypatch, name: str, infer):
+    """One lane as a step: two packages, the same files at every try, and paid answers kept for the next one."""
+    folder = prepared.tmp / name
+    monkeypatch.setenv(recording.MODE_ENVIRONMENT, "reuse")
+
+    def step():
+        ctx = prepared.context(recording.recorded(infer), attempt=name)
+        works = [prepared.work("lead", key) for key in ("sast_high", "sast_critical")]
+        with recording.unit_scope(run_root=ctx.run_root, job_id=JOB, repository_root=ROOT, target_root=None,
+                                  attempt_id=name, unit_id="lead_review"):
+            document = run_lane(ctx, Lane.LEAD, works, other_lane_count=0, ledger_path=folder / "lead.jsonl",
+                                stream="lead_review.teams", signal_dir=folder / "lanes")
+        return {"done_count": len(document["launched"])}
+    return folder, step
+
+
+def _lane_result(folder: Path):
+    projection = project(merge_shards([folder / "lead.jsonl"]).events)
+    return projection, {records[0].cell_id: records[0].status for records in projection.cells.values()}
+
+
+SYSTEM_FAULTS = [
+    (None, lambda: RuntimeError("can't start new thread")),
+    (None, process_limit_error),
+    ("_ingest_completed_red_cell", lambda: KeyError("lost_key")),
+    ("_ingest_completed_red_cell", lambda: OSError(errno.EMFILE, "Too many open files")),
+]
+
+
+@pytest.mark.parametrize("lasting", [False, True])
+@pytest.mark.parametrize(("where", "fault"), SYSTEM_FAULTS, ids=["thread", "process", "code", "files"])
+def test_a_system_fault_in_one_package_runs_the_step_again_and_a_lasting_one_stops_the_review(
+        prepared, monkeypatch, where, fault, lasting) -> None:
+    hit, asked = Calls(prepared.tmp / "hit"), Calls(prepared.tmp / "asked")
+    healed = prepared.tmp / "healed"
+
+    def trip(key: str) -> None:
+        """Fail for the first key that comes here: once, or until the cause is gone."""
+        if key not in (hit.all() or [key]) or healed.exists():
+            return
+        if hit.add(key) == 1 or lasting:
+            raise fault()
+
+    def infer(request, *, timeout_seconds):
+        if where is None and request.role == "independent_verifier":
+            trip(request.cell_id)
+        asked.add(f"{request.cell_id} {len(request.transcript)} {len(request.repair_errors)}")
+        return prepared.infer(request, timeout_seconds=timeout_seconds)
+
+    if where is not None:
+        original = getattr(team_handler, where)
+
+        def broken(coord, pkg_state, *args, **kwargs):
+            trip(pkg_state.work.package_id)
+            return original(coord, pkg_state, *args, **kwargs)
+        monkeypatch.setattr(team_handler, where, broken)
+
+    folder, step = _lane_step(prepared, monkeypatch, "first", infer)
+    status = run_step(prepared.tmp / "job-first", monkeypatch, JOB, step)
+    assert len(hit.all()) == 2 if lasting else status is not None
+    assert (status is None) == lasting and asked.all()
+    if lasting:
+        healed.touch()
+        folder, step = _lane_step(prepared, monkeypatch, "restarted", infer)
+        assert run_step(prepared.tmp / "job-restarted", monkeypatch, JOB, step) is not None
+    projection, cells = _lane_result(folder)
+    assert projection.claims and set(cells.values()) == {CellStatus.SUCCEEDED}
+    assert not [gap for gap in projection.gaps if gap.gap_class is GapClass.WORKER_GAP]
+    assert len(asked.all()) == len(set(asked.all())), "a paid answer was asked for again"
+
+
+def test_a_refused_answer_stays_a_named_gap_and_the_review_goes_on(prepared, monkeypatch) -> None:
+    def infer(request, *, timeout_seconds):
+        if request.role == "independent_verifier":
+            raise ProviderError("The model declined", code="content_filter")
+        return prepared.infer(request, timeout_seconds=timeout_seconds)
+
+    folder, step = _lane_step(prepared, monkeypatch, "refused", infer)
+    assert run_step(prepared.tmp / "job", monkeypatch, JOB, step) is not None
+    projection, cells = _lane_result(folder)
+    refused = {cell_id for cell_id, status in cells.items() if status is CellStatus.FAILED}
+    assert refused and CellStatus.SUCCEEDED in cells.values() and projection.claims
+    assert refused <= {gap.subject_id for gap in projection.gaps if gap.gap_class is GapClass.WORKER_GAP}
 
 
 def test_budgets_end_cells_not_launched_or_timed_out_and_are_never_retried(prepared) -> None:
@@ -747,8 +831,8 @@ def test_budgets_end_cells_not_launched_or_timed_out_and_are_never_retried(prepa
     assert {item.status for item in again.cells} == {CellStatus.NOT_LAUNCHED}
     assert any(gap.gap_class is GapClass.BUDGET_GAP for gap in again.gaps)
 
-    profile = prepared.settings.models["default"]
-    capped = MappingProxyType({"default": replace(profile, max_input_tokens=50)})
+    models, profile = prepared.settings.models, prepared.settings.models["default"]
+    capped = MappingProxyType({**models, "default": replace(profile, max_input_tokens=50)})
     # Direct final answers over max_input_tokens are preserved with an input-token BUDGET_GAP, while
     # retrieve turns over max_input_tokens (lead_red_failure_modes on sast_critical) stop TIMED_OUT without retry.
     result = run_team(prepared.context(prepared.infer, attempt="tokens", models=capped),
@@ -768,7 +852,7 @@ def test_budgets_end_cells_not_launched_or_timed_out_and_are_never_retried(prepa
         time.sleep(1.2)
         return prepared.infer(request, timeout_seconds=timeout_seconds)
 
-    short = MappingProxyType({"default": replace(profile, timeout_seconds=1, max_turns=1)})
+    short = MappingProxyType({**models, "default": replace(profile, timeout_seconds=1, max_turns=1)})
     teams = replace(prepared.settings.teams, red_per_team=1)
     retry = replace(prepared.settings.retry, max_attempts=1)
     result = run_team(prepared.context(slow, attempt="clock", models=short, teams=teams, retry=retry),
@@ -892,7 +976,7 @@ def test_a_package_whose_team_fails_gives_its_memory_back(prepared, monkeypatch,
     ctx, work, seen = prepared.context(prepared.infer), prepared.work("lead", "sast_critical"), []
 
     def broken(*args, **kwargs):
-        raise RuntimeError("bug")
+        raise RetrievalGap("no index for this package")
 
     def look(pkg_state):
         seen.append(pkg_state.failed_early)
