@@ -71,15 +71,16 @@ from appsec_review.review.lead_first_check_sources import Look, SourceBlock
 from appsec_review.review.lead_triage import (ROLE, UNTRUSTED_NOTICE, TriageGuidance, _TriageCallAccounting,
                                               estimated_tokens, load_triage_guidance, run_queue)
 from appsec_review.review.line_owners import C_FAMILY, FILE_NOT_PARSED, Function, ParsedFile
-from appsec_review.review.reach_judgment_code import (OTHER_WORDS, Code, Tokens, Use, declared, declares_function, declares_type, is_name,
-                                                        names_of_macro, used_names)
+from appsec_review.review.reach_judgment_code import (OTHER_WORDS, Code, Tokens, Type, Use, declared, declares_function, declares_type,
+                                                        is_name, names_of_macro, static_types, used_names)
 from appsec_review.review.reach_judgment_code import tokens as tokens_of
 from appsec_review.review.reach_judgment_evidence import (COMPILED, CONSTANT, KEYWORDS, LINE_TOKENS, MACRO, SCRIPTS, Place, Places, code_of,
                                                           is_local, may_be_code, suffix, whole_word, words)
 from appsec_review.review.reach_judgment_settings import ReachJudgmentSettings
 from appsec_review.review.reach_judgment_text import (MOST_REQUESTS, SIGNATURE_LINES, WHOLE, Evidence, More, Piece, Read, Text, Way,
                                                       hash_of, is_shortened, split, text_of, told_tokens, tokens)
-from appsec_review.review.reach_judgment_writes import HandedOn, constant, handed_on, only_reads, statement_lines, types_of
+from appsec_review.review.reach_judgment_types import is_plain
+from appsec_review.review.reach_judgment_writes import WELL_KNOWN, HandedOn, constant, handed_on, only_reads, statement_lines, types_of
 from appsec_review.review.reach_missing_facts import GOES_ON, MissingFacts
 from appsec_review.review.without_input import MISSING_FACT_KEPT, reason_without_input
 from appsec_review.runtime.capacity import Slots, model_slots
@@ -139,6 +140,10 @@ OUTSIDE_NOTE = ("lines with this function's name that no analysed build compiled
                 "analysis doesn't know whether they call it")
 STEP_NOTE = ("nobody could decide whether input gets past a step on the way to this function, because code that decides it couldn't be shown. "
              "Don't take that as a sign that no input gets here. If the answer depends on it, answer cannot_tell")
+
+# What the evidence can't hold, so that a no can still miss it.
+LIMITS = ("Configuration and documentation files aren't searched for the names of functions and variables: a call that only they name is missed.",
+          "A name that a macro joins from parts (##) isn't found where the macro is used.")
 
 # Constants that every program can have without a declaration in its source.
 STANDARD = frozenset(("EOF", "SIZE_MAX", "SSIZE_MAX", "PTRDIFF_MAX", "CHAR_BIT", "PATH_MAX", "RAND_MAX", "BUFSIZ", "FLT_MAX", "FLT_MIN",
@@ -662,6 +667,7 @@ class _Step:
         self.named = Places(sources, self._around, check.profile.max_input_tokens)
         self.variable = lru_cache(maxsize=4_096)(self._variable)
         self.own_name = lru_cache(maxsize=1_024)(self._own_name)
+        self.type_lines = lru_cache(maxsize=1_024)(self._type_lines)
         self.calls_of = lru_cache(maxsize=4_096)(self._calls_of)
         self.outside: dict[str, tuple[tuple[tuple[Place, tuple[int, ...]], ...], bool]] = {}    # by short name: ``_outside_build``
         self.lacking: list[bytearray] = []                  # per build: the functions behind a step that lacked evidence
@@ -1370,7 +1376,7 @@ class _Step:
         left = self._room() - text.tokens - MORE_TOKENS
         found: list[_Found] = []
         for name, one in chain(((name, _Found(name, {"name": name, "what": WHAT_FUNCTIONS}, (read,))) for name, read in shown.helpers),
-                               self._variables(shown.variables_of, question.piece) if shown.variables_of else (),
+                               self._variables(shown.variables_of, question.piece, left) if shown.variables_of else (),
                                self._on_lines(shown, left)):
             new = one if isinstance(one, str) else self._new(one, blocks, left)
             if isinstance(new, str) or isinstance(one, _Found) and not one.reads:
@@ -1397,11 +1403,16 @@ class _Step:
             question.names[one.name] = question.names.get(one.name) or one.lacks or None
         question.unfound = tuple(name for name, why in question.names.items() if why is not None)
 
-    def _variables(self, main: tuple[str, int, int], piece: Piece | None) -> Iterator[tuple[str, _Found | str]]:
-        """What the main source uses and doesn't declare itself, or what the shown part of it does."""
+    def _variables(self, main: tuple[str, int, int], piece: Piece | None, room: int) -> Iterator[tuple[str, _Found | str]]:
+        """What the main source uses and doesn't declare itself, or what the shown part of it does. Then the functions that it calls,
+        which can be in other files."""
         path, first, last = main
         shown = (piece.first, piece.last) if piece is not None else (first, last)
-        yield from self._used(path, (first, last), shown, {})
+        called: list[str] = []
+        yield from self._used(path, (first, last), shown, {}, called=called)
+        for name in called:
+            if (source := self._functions(name, room)) is not None:
+                yield name, source
 
     def _on_lines(self, shown: Evidence, left: int) -> Iterator[tuple[str, _Found | str]]:
         """What a call goes through: the functions that get the pointer, and the variables and members it is in."""
@@ -1417,14 +1428,17 @@ class _Step:
                 yield f"{path}:{line}", NOT_ALL
             yield from self._used(path, around or (line, line), whole or (line, line), seen, left)
 
-    def _used(self, path: str, around: tuple[int, int], lines: tuple[int, int], seen: dict[str, Use], left: int | None = None
-              ) -> Iterator[tuple[str, _Found | str]]:
+    def _used(self, path: str, around: tuple[int, int], lines: tuple[int, int], seen: dict[str, Use], left: int | None = None,
+              called: list[str] | None = None) -> Iterator[tuple[str, _Found | str]]:
         """What code of a function uses that the function doesn't declare, and what the macros in it use: the lines that name it, or
-        why they don't show all that sets it. ``left``: also the source of functions that it uses, if so many tokens can hold it."""
+        why they don't show all that sets it. ``left``: also the source of functions that it uses, if so many tokens can hold it.
+        ``called``: takes the names of these functions instead."""
         code = self.named.code(path)
         if code is None or suffix(path) in OTHER_LANGUAGES:
             yield path, NOT_ALL
             return
+        for name in self._lasting(code, around, lines):
+            yield name, _Found(name, {}, (), MAY_CHANGE)
         waiting = deque(used_names(code, *around, lines=lines).items())
         while waiting:
             name, use = waiting.popleft()
@@ -1438,6 +1452,8 @@ class _Step:
                     source = self._functions(name, left, helpers=True)
                     assert source is not None
                     yield name, source
+                elif called is not None and (use.member or name not in WELL_KNOWN or not self._of_library(name)):
+                    called.append(name)
                 # What has the name of a function can also be a variable or a member that holds one.
                 if not (use.value and (use.member or lines_of.declared) or use.member and lines_of.member):
                     continue
@@ -1466,6 +1482,26 @@ class _Step:
                 if left is None and found.lacks and path not in lines_of.declared:
                     found = _Found(name, {}, (), found.lacks)
             yield name, found
+
+    def _lasting(self, code: Code, around: tuple[int, int], lines: tuple[int, int]) -> list[str]:
+        """The ``static`` variables of a function that are used in these lines and that other code can change without their name."""
+        found = static_types(code, *around)
+        used = {token for number in range(lines[0], min(lines[1], len(code)) + 1) for token in tokens_of(code.lines[number - 1])} if found else ()
+        return [name for name, types in found.items() if name in used and not all(one is not None and self._is_plain(one) for one in types)]
+
+    def _is_plain(self, one: Type) -> bool:
+        return "constexpr" in one.words or is_plain(one, self.type_lines)
+
+    def _type_lines(self, name: str) -> tuple[tuple[Code, int], ...] | None:
+        """The lines of the project's C and C++ code that name a type. None if they aren't all known."""
+        files, complete = self.sources.naming(name)
+        found: list[tuple[Code, int]] = []
+        for path in files if complete else ():
+            if may_be_code(path) and suffix(path) not in OTHER_LANGUAGES:
+                if (code := self.named.code(path)) is None:
+                    return None
+                found += [(code, number) for number, line in enumerate(code.lines, start=1) if name in line]
+        return tuple(found) if complete else None
 
     def _macros(self, name: str, places: Iterable[Place]) -> Iterator[dict[str, Use] | None]:
         """What each definition of the macro uses. None: it makes names from others."""
@@ -1504,16 +1540,18 @@ class _Step:
         for path, first, last in places.places:
             text = self.sources.text(path) or ()
             lines[path].extend((number, self._around(path, number)) for number in range(first, last + 1) if named.search(text[number - 1]))
-        types = []
+        types: list[Type] = []
+        declared_at: list[tuple[str, int]] = []
         files: set[str] = set()
         defined = member = False
         for path, numbers in lines.items():
             if suffix(path) not in OTHER_LANGUAGES and (code := self.named.code(path)) is not None:
                 said = types_of(name, code, (number for number, around in numbers if around is None))
                 types += said.types
+                declared_at += [(path, number) for number in said.lines]
                 defined, member = defined or said.defined, member or said.otherwise
                 files |= {path} if said.types else set()
-        changes = list(self._changes(name, lines, types))
+        changes = list(self._changes(name, lines, types, declared_at))
         one = _Found(name, {"name": name, "what": WHAT_LINES}, reads)
         if changes:
             one = _Found(name, {**one.told, "may_also_change_it": changes, "about_may_also_change_it": WHAT_CHANGES}, reads, MAY_CHANGE)
@@ -1521,12 +1559,18 @@ class _Step:
             one = _lacking(one, NOT_DECLARED)
         return _Lines(one, frozenset(files), member)
 
-    def _changes(self, name: str, lines: Mapping[str, Iterable[tuple[int, tuple[int, int] | None]]], types: Sequence[Any]
-                 ) -> Iterator[dict[str, Any]]:
-        """Where the lines with a variable give it to code that may change it, once for each function that gets it."""
+    def _changes(self, name: str, lines: Mapping[str, Iterable[tuple[int, tuple[int, int] | None]]], types: Sequence[Type],
+                 declared_at: Sequence[tuple[str, int]]) -> Iterator[dict[str, Any]]:
+        """Where the lines with a variable give it to code that may change it, once for each function that gets it. An object of a class
+        can give itself away where it is declared, also a constant one."""
+        told = set()
+        for one, (path, number) in zip(types, declared_at, strict=True):
+            if not self._is_plain(one):
+                told.add("")
+                yield {"path": path, "line": number}
+                break
         if constant(types):
             return
-        told = set()
         for path, numbers in lines.items():
             code = self.named.code(path) if suffix(path) not in OTHER_LANGUAGES else None
             for number, around in numbers:
@@ -1535,21 +1579,30 @@ class _Step:
                         told.add(one.receiver)
                         yield {**({"function": one.receiver} if one.receiver else {}), "path": path, "line": number}
 
-    def _leaves_it(self, path: str, handed: HandedOn, types: Sequence[Any]) -> bool:
+    def _leaves_it(self, path: str, handed: HandedOn, types: Sequence[Type]) -> bool:
         """Whether every function that can be meant by the receiver's name can't change what it gets."""
         name = handed.receiver
         if not name:
             return False
-        with self.lock:
-            functions = [program.function(number) for program in self.programs for number, in program.store.execute(
-                "SELECT id FROM functions WHERE short=? ORDER BY id", (name,)).fetchall()]
         if handed.library:
-            return not self.own_name(name) and not any(one["path"] and self.sources.text(one["path"]) is not None for one in functions)
+            return self._of_library(name)
+        functions = self._with_name(name)
         called: dict[int, bool] = defaultdict(bool)
         for at, number in self._enclosing(path, handed.line):
             called[at] = called[at] or name in self.calls_of(at, number)
-        return bool(functions) and bool(called) and all(called.values()) and all(only_reads(
+        # A name that is called in a build has a function there, so there is at least one to look at.
+        return bool(called) and all(called.values()) and all(only_reads(
             self._head(one["path"], one["start_line"] or 0), name, handed.argument, types if handed.itself else ()) for one in functions)
+
+    def _with_name(self, name: str) -> list[dict[str, Any]]:
+        with self.lock:
+            return [program.function(number) for program in self.programs for number, in program.store.execute(
+                "SELECT id FROM functions WHERE short=? ORDER BY id", (name,)).fetchall()]
+
+    def _of_library(self, name: str) -> bool:
+        """Whether a name of the C library can't mean code of the project."""
+        return not self.own_name(name) and not any(
+            one["path"] and self.sources.text(one["path"]) is not None for one in self._with_name(name))
 
     def _calls_of(self, at: int, number: int) -> frozenset[str]:
         """The short names of the functions that a function may call."""
@@ -2035,6 +2088,7 @@ class _Step:
         calls = self.check.calls
         return {
             "schema": SUMMARY, "enabled": self.settings.enabled, "items": len(self.items), "estimate": self.estimate,
+            "limits": list(LIMITS),
             "states": {state: states[state] for state in states_of(self.proof)}, "items_in_no_build": nowhere.pop("items", 0),
             "in_no_build_by_reason": dict(sorted(nowhere.items())), "places_without_a_function": self._places(),
             "kept_in_by_reason": {**self._kept_in(), **self.unproved},

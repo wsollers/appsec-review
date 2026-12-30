@@ -133,6 +133,10 @@ def test_the_whole_statement_of_a_call_is_read_for_the_names_that_it_uses(tmp_pa
     assert record.get("not_shown", {}) == missing and verdict(record) == (SHORT if missing else "no")
 
 
+# A type of which an object does nothing by itself, so that only the lines with a variable count.
+PLAIN = {"src/state.h": "struct CState\n{\n\tint m_Part;\n};\n"}
+
+
 # -- a variable that other code can change -------------------------------------------------------------
 LOAD = {"src/load.cpp": "void load()\n{\n\tread_into(&shared_sink);\n}\n",
         "src/read.cpp": "void read_into(CSink **out)\n{\n\t*out = connect();\n}\n"}
@@ -162,9 +166,54 @@ def test_it_does_not_count_either_when_the_code_that_gets_the_address_is_shown(t
     ("char g_state[4]", "iov.iov_base = g_state;")])
 def test_a_form_in_which_code_may_change_a_variable_is_never_missed(tmp_path, declared, line):
     source = f"static {declared};\n" + SINK.replace("own_sink : shared_sink", "own_sink : (g_state ? shared_sink : nullptr)")
-    whole, record, _ = counts(tmp_path, files={"src/sink.cpp": source, "src/load.cpp": f"void load(CPacket *packet)\n{{\n\t{line}\n}}\n"},
+    whole, record, _ = counts(tmp_path, files={**PLAIN, "src/sink.cpp": source, "src/load.cpp": f"void load(CPacket *packet)\n{{\n\t{line}\n}}\n"},
                               functions={"set_shared_sink": ("src/sink.cpp", 5, 8), "current_sink": ("src/sink.cpp", 10, 13)})
     assert whole == line.startswith("if(") and record.get("not_shown") == (None if whole else {"g_state": reach_judgments.MAY_CHANGE})
+
+
+SELF = "class CVar\n{\npublic:\n\tCVar(const char *pName, int Value) { g_vars.add(this); }\n\tint m_Value;\n};\n"
+HOLDS = "struct CState\n{\n\tint n;\n\tCVar m_Var{\"state\", 30};\n};\n"
+
+
+@pytest.mark.parametrize(("declared", "types", "whole"), [
+    *((declared, SELF, False) for declared in (
+        'static CVar g_state("state", 30);', 'static CVar g_state{"state", 30};', 'static CVar g_state = CVar("state", 30);', "static CVar g_state;",
+        'const CVar g_state("state", 30);', "static CVar g_state[4];", "static std::vector<CVar> g_state;", "static struct CVar g_state;")),
+    ('static CVarOf<bool> g_state("state", true);', "template<class T> class CVarOf { };\n", False),
+    ('static cl::opt<bool> g_state("state", cl::init(true));', "", False),
+    ("static CState g_state;", SELF + HOLDS, False),
+    ('auto g_state = CVar("state", 30);', SELF, False), ("static CSetting g_state;", SELF + "using CSetting = CVar;\n", False),
+    ("static CSetting g_state;", SELF + "typedef CVar CSetting;\n", False), ("static CState g_state;", "", False),    # not known what it is
+    ("static CState g_state;", PLAIN["src/state.h"], True), ("static CVar *g_state;", SELF, True), ("static int g_state;", SELF, True)])
+def test_an_object_that_can_give_itself_away_can_change_without_its_name(tmp_path, declared, types, whole):
+    source = f"{declared}\n" + SINK.replace("own_sink : shared_sink", "own_sink : (g_state ? shared_sink : nullptr)")
+    counted, record, _ = counts(tmp_path, files={"src/sink.cpp": source, "src/var.h": types}, functions={
+        "set_shared_sink": ("src/sink.cpp", 5, 8), "current_sink": ("src/sink.cpp", 10, 13)})
+    assert counted == whole and record.get("not_shown", {}) == ({} if whole else {"g_state": reach_judgments.MAY_CHANGE})
+
+
+@pytest.mark.parametrize("body", [
+    "m_pOwn->n = Read();", "m_Cached = Read();", "const_cast<CState *>(this)->n = Read();"])
+def test_a_const_method_can_write(tmp_path, body):
+    files = {"src/sink.cpp": "static CState g_state;\n" + SINK.replace("own_sink : shared_sink", "own_sink : (g_state ? shared_sink : nullptr)"),
+             "src/state.h": "class CState\n{\n\tCOwn *m_pOwn;\n\tmutable int m_Cached;\n\tint n;\npublic:\n\tint Get() const;\n};\n",
+             "src/state.cpp": f"int CState::Get() const\n{{\n\t{body}\n\treturn 1;\n}}\n",
+             "src/load.cpp": "void load()\n{\n\tint n = g_state.Get();\n}\n"}
+    whole, record, _ = counts(tmp_path, files=files, edges=[("main", "load", "direct_call", 4), ("load", "CState::Get", "direct_call", 3)], functions={
+        "CState::Get": ("src/state.cpp", 1, 5), "load": ("src/load.cpp", 1, 4),
+        "set_shared_sink": ("src/sink.cpp", 5, 8), "current_sink": ("src/sink.cpp", 10, 13)})
+    assert not whole and record["not_shown"] == {"g_state": reach_judgments.MAY_CHANGE}
+
+
+@pytest.mark.parametrize(("declared", "whole"), [
+    ('static CVar s_state("state", 30);', False), ("static const CVar s_state;", False), ('static int s_first, s_state = 2;', True),
+    ("static const CVar *s_state = find();", True), ("static int &s_state = *find();", False), ("CVar s_state;", True), ('static CVar *s_first, s_state("state", 30);', False)])
+def test_a_variable_of_a_function_that_stays_can_change_without_its_name_too(tmp_path, declared, whole):
+    source = SINK.replace("\treturn own_sink ? own_sink : shared_sink;", f"\t{declared}\n\treturn s_state ? own_sink : shared_sink;")
+    files = {"src/sink.cpp": source, "src/var.h": SELF, "src/find.cpp": "const CVar *find()\n{\n\treturn nullptr;\n}\n"}
+    counted, record, _ = counts(tmp_path, files=files, edges=[("current_sink", "find", "direct_call", 11)], functions={
+        "find": ("src/find.cpp", 1, 4), "current_sink": ("src/sink.cpp", 9, 13)})
+    assert counted == whole and record.get("not_shown", {}) == ({} if whole else {"s_state": reach_judgments.MAY_CHANGE})
 
 
 @pytest.mark.parametrize(("declared", "line", "own", "whole"), [
@@ -189,10 +238,10 @@ def test_what_the_c_library_or_a_constant_allows_is_only_for_these(tmp_path, dec
 # -- a name that is used, and where it is declared --------------------------------------------------------
 @pytest.mark.parametrize(("declared", "use", "found"), [
     ("static int g_state;", "g_state", True),
-    ("struct state g_state;", "g_state", True), ("enum state g_state;", "g_state", True), ("union state g_state;", "g_state", True),
+    ("struct CState g_state;", "g_state", True), ("enum state g_state;", "g_state", True),
     ("char g_state[SIZE(4)];", "g_state[0]", True), ("alignas(16) int g_state;", "g_state", True), ("namespace { int g_state; }", "g_state", True),
     ("__declspec(thread) int g_state;", "g_state", True), ("__attribute__((used)) int g_state;", "g_state", True), ("namespace game {\nint g_state;\n}", "g_state", True),
-    ("CBuf g_state(64);", "g_state", True), ("CBuf g_state(SIZE);", "g_state", True),
+    ("CState g_state(64);", "g_state", True), ("CState g_state(SIZE);", "g_state", True),
     ("CBuf g_state(size);", "g_state", False), ("int (*g_state)(int);", "g_state", False),        # not clearly a variable
     ("DEFINE_BUFFER(g_state, 64);", "g_state[0]", False), ("extern int g_state;", "g_state", False),
     ("struct CSelf { int g_state; };", "g_state", False), ("static int g_state;\nstruct CSelf { int g_state; };", "g_state", False),
@@ -201,7 +250,7 @@ def test_a_used_name_is_shown_with_all_its_lines_or_named_as_missing(tmp_path, d
     lines = declared.count("\n")
     source = f"{declared}\n" + SINK.replace("own_sink : shared_sink", f"own_sink : ({use} ? shared_sink : nullptr)")
     whole, record, (_, shown) = counts(
-        tmp_path, files={"src/sink.cpp": source, "src/load.cpp": "void load()\n{\n\tg_state = 1;\n}\n"},
+        tmp_path, files={**PLAIN, "src/sink.cpp": source, "src/load.cpp": "void load()\n{\n\tg_state = 1;\n}\n"},
         functions={"set_shared_sink": ("src/sink.cpp", 5 + lines, 8 + lines), "current_sink": ("src/sink.cpp", 10 + lines, 13 + lines)})
     assert whole == found and list(record.get("not_shown", ())) == ([] if found else ["g_state"])
     if found:
@@ -227,6 +276,28 @@ def test_what_a_used_macro_uses_is_looked_up_too(tmp_path, body, missing):
         functions={"set_shared_sink": ("src/sink.cpp", 6, 9), "current_sink": ("src/sink.cpp", 11, 14)})
     assert whole == (not missing) and set(record.get("not_shown", ())) == set(missing)
     assert ("src/load.cpp" in shown) == ("far_sink" in body)
+
+
+@pytest.mark.parametrize(("bodyless", "long"), [((), False), (("far_sink",), False), ((), True)])
+def test_a_function_of_another_file_that_the_code_calls_is_shown_or_named(tmp_path, bodyless, long):
+    body = "\treturn pick(1);\n" * (4 * MANY if long else 1)
+    source = SINK.replace("own_sink : shared_sink", "own_sink : far_sink()")
+    whole, record, (_, shown) = counts(
+        tmp_path, files={"src/sink.cpp": source, "src/far.cpp": f"const CSink *far_sink()\n{{\n{body}}}\n"}, bodyless=bodyless, room=30_000,
+        functions={"far_sink": ("src/far.cpp", 1, 3 + body.count("\n"))}, edges=[("current_sink", "far_sink", "direct_call", 11)])
+    shown_too = not bodyless and not long
+    assert whole == shown_too and ("src/far.cpp" in shown) == shown_too
+    assert list(record.get("not_shown", ())) == ([] if shown_too else ["far_sink"])
+
+
+@pytest.mark.parametrize(("name", "path", "own", "whole"), [
+    ("strlen", "/usr/include/string.h", "", True), ("fwrite", "/usr/include/stdio.h", "", True), ("qsort", "/usr/include/stdlib.h", "", False),
+    ("strlen", "/usr/include/string.h", "#define strlen(text) fill(text)\n", False), ("strlen", "src/far.cpp", "MAKE(str, len)\n", False)])
+def test_what_a_function_of_the_c_library_does_needs_no_source(tmp_path, name, path, own, whole):
+    source = SINK.replace("own_sink : shared_sink", f"own_sink : ({name}(0) ? own_sink : nullptr)")
+    counted, record, _ = counts(tmp_path, files={"src/sink.cpp": source, "src/far.cpp": own}, bodyless=(name,), functions={name: (path, 1, 1)},
+                                edges=[("current_sink", name, "direct_call", 11)])
+    assert counted == whole and list(record.get("not_shown", ())) == ([] if whole else [name])
 
 
 def test_a_called_name_that_the_program_does_not_have_is_named(tmp_path):
@@ -256,7 +327,7 @@ def test_every_function_that_the_name_can_mean_has_to_only_read_it(tmp_path, tak
 
 @pytest.mark.parametrize(("given", "whole"), [("g_state", True), ("g_state.m_Part", False)])
 def test_a_constant_reference_to_a_part_can_be_one_to_something_new(tmp_path, given, whole):
-    files = {"src/sink.cpp": "static CState g_state;\n" + SINK.replace("own_sink : shared_sink", "own_sink : (g_state ? shared_sink : nullptr)"),
+    files = {**PLAIN, "src/sink.cpp": "static CState g_state;\n" + SINK.replace("own_sink : shared_sink", "own_sink : (g_state ? shared_sink : nullptr)"),
              "src/load.cpp": f"void load()\n{{\n\tread_into({given});\n}}\n", "src/read.cpp": "void read_into(const CState &in)\n{\n}\n"}
     assert counts(tmp_path, files=files, edges=[("main", "load", "direct_call", 4), ("load", "read_into", "direct_call", 3)], functions={
         "read_into": ("src/read.cpp", 1, 3), "load": ("src/load.cpp", 1, 4),

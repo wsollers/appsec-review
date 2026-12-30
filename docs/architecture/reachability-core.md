@@ -992,16 +992,25 @@ start and for what is looked up later:
 - "Every line that names a variable" means every file that may hold code. Only files with a known ending for documents or data are
   left out. If a file can't be read, the list isn't complete.
 - Every name that the function or the call line uses is shown or listed in `not_shown`. Not listed are its own local variables,
-  functions that the stores have, and names of the standard library that the source doesn't define. If a name is both a type or
+  the function itself, and names of the standard library that the source doesn't define. If a name is both a type or
   macro and a variable, its lines count, not only the definition. A variable whose declaration isn't clear, a name that only a
   header of the system has, and a member of an object are listed: other code can set them under another name.
 - Code can also change a variable without its name on that line. So each mention of a variable counts as handed on, and is listed in
   `may_also_change_it`, unless it is one of a short list of plain uses: the value in a calculation, comparison, condition or index,
-  a copy to a number, the variable set by the line itself, an argument whose declared type is a value or `const`, a `const` method
-  that the source declares, and a few functions and methods of the standard library. A function counts as one of the standard
+  a copy to a number, the variable set by the line itself, an argument whose declared type is a value or `const`,
+  and a few functions and methods of the standard library. A `const` method of the source isn't one of them, because it can
+  change `mutable` members and what its object points at. A function counts as one of the standard
   library only if the source has none with its name, and a method only if the variable is declared with a type of `std`. A form that
   the check doesn't know counts as handed on (`reach_judgment_writes.py`). A no doesn't count while anything is listed there, also
   if the source of the function that gets the variable is shown.
+- An object can give itself away where it is declared, such as one that registers itself in its constructor. So a variable is
+  listed with the line of its declaration unless its type is plain: a number, a pointer, an `enum`, a `struct` that has only
+  variables of plain types and no base, constructor or method, a `typedef` or `using` of one of these, or a type of `std` that
+  owns its value, such as `std::string` or `std::vector<int>`. `std::string_view`, `std::span`, smart pointers and iterators refer
+  to something else and aren't plain. If the source doesn't show what a type is, it isn't plain. This also holds for `const`
+  objects and for `static` variables of the function (`reach_judgment_types.py`).
+- The functions that the main source calls are shown if they fit, also those of other files, or listed in `not_shown`. Common
+  functions of the C library, such as `strlen`, aren't listed if the source has none with the name.
 
 If one of these isn't met, a no about a step ends as `evidence_shortened`. A question about an item or a gap isn't asked at all if
 its own evidence is incomplete; if only a step on the way to the item lacked evidence, it is asked for a possible yes (step 4 above).
@@ -1015,7 +1024,7 @@ gap. It also searches the parts of compiled files that `#if` may have left out. 
 decide anything: a call that only a test makes is for the model to weigh. If the index is incomplete or a file can't be read,
 the question isn't asked. Data and configuration files (`.xml`, `.json`, `.ini`, `.yaml`) aren't searched. Not searched for are `main` and its variants, lambdas and operators that convert to a built-in type,
 because no call has their name. The search doesn't see names that a macro puts together with `##`, macros defined on the command
-line, or a constructor called without its name.
+line, or a constructor called without its name. The summary of each run names the first two limits in `limits`.
 
 **A question in parts.** There is no limit on the lines of a function: it is shown whole if it fits into the model's
 input. If it doesn't, the question is asked in parts. Each part shows the beginning of the function and a piece of the
@@ -1165,7 +1174,8 @@ false or the code safe. A yes gives `model_judged`. Everything else stays `unkno
 A no must also name its ground in `through`: `fixed_values`, `not_used` or `not_passed_on`. With `supplier` (the input is
 trusted, or an attack unlikely), any other word or none, it counts as `cannot_tell`: who would attack is for the later review
 to judge. The record then has `given: no` and `refused: not_about_the_path`, and the summary counts it in
-`noes_not_about_the_path`. A model can still name the wrong ground, so the reason is stored beside it.
+`noes_not_about_the_path`. The same happens to a no that cites only comments, empty lines or brackets, with
+`refused: citation_not_found`. A model can still name the wrong ground, so the reason is stored beside it.
 
 A no about part of the evidence would mean nothing. So an issue isn't asked about, and goes on, if something is missing.
 `open` then has one of these statuses:

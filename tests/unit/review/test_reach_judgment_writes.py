@@ -88,7 +88,8 @@ def test_a_method_only_reads_if_every_declaration_has_the_library_type():
 
 @pytest.mark.parametrize(("declared", "line"), [
     ("std::vector<int> *g;", "n = g.size();"), ("std::vector<int> g[4];", "n = g.size();"), ("std::vector<CBox> g;", "n = g[0].size();"),
-    ("std::atomic<int> g;", "Fill(g.exchange(3));"), ("std::vector<int> g;", "g.push_back(3).Fill();")])
+    ("std::atomic<int> g;", "Fill(g.exchange(3));"), ("std::vector<int> g;", "g.push_back(3).Fill();"),
+    ("std::string_view g;", "n = g.size();"), ("std::span<int> g;", "n = g.size();"), ("std::shared_ptr<int> g;", "g.reset();")])
 def test_a_library_method_only_counts_on_the_variable_itself_and_a_changing_one_only_as_a_statement(declared, line):
     assert found(line, declared)
 
@@ -124,7 +125,7 @@ def test_it_is_constant_only_if_every_declaration_says_so(lines, fixed):
     ("void Read(int size)", 0, True), ("void Read(int &size)", 0, False), ("void Read(int *size)", 0, False), ("void Read(const CSink *in)", 0, True),
     ("void Read(const Writer &in)", 0, False), ("void Read(const char **in)", 0, False), ("void Read(CSink in)", 0, False),
     ("void Read(int first,\n\tint &size)", 1, False), ("void Read(int first)", 1, False), ("void Read(...)", 0, False),
-    ("int Read() const", -1, True), ("int Read()", -1, False), ("char *Read() const", -1, False), ("const char *Read() const", -1, True),
+    ("int Read() const", -1, False), ("int Read()", -1, False), ("char *Read() const", -1, False), ("const char *Read() const", -1, False),
     ("READER", 0, False)])
 def test_whether_a_function_can_change_what_it_gets(head, argument, reads):
     assert only_reads(head, "Read", argument) == reads

@@ -11,6 +11,7 @@ import re
 from typing import NamedTuple
 
 from appsec_review.review.reach_judgment_code import CONTROL, NUMBERS, Code, Tokens, Type, declared, is_name, tokens, type_of
+from appsec_review.review.reach_judgment_types import is_standard_value
 
 STATEMENT_LINES = 200               # a longer statement isn't read
 STATEMENT_CHARACTERS = 20_000
@@ -18,6 +19,11 @@ STATEMENT_CHARACTERS = 20_000
 # Functions of the C library, with the first argument that they only read. The others before it are set as the line shows.
 LIBRARY = {"strlen": 0, "strnlen": 0, "strcmp": 0, "strncmp": 0, "memcmp": 0, "printf": 0, "fprintf": 1, "snprintf": 1, "memcpy": 1,
            "memmove": 1, "memset": 1, "strcpy": 1, "strncpy": 1, "strcat": 1, "strncat": 1}
+# Others of the C library. The name says what each does, so the source isn't needed: none of them calls code that it gets.
+WELL_KNOWN = frozenset(LIBRARY) | {
+    "abort", "abs", "atof", "atoi", "atol", "calloc", "fclose", "feof", "ferror", "fflush", "fgets", "fopen", "fputc", "fputs", "fread", "free",
+    "fseek", "ftell", "fwrite", "isalnum", "isalpha", "isdigit", "isspace", "isxdigit", "malloc", "memchr", "putchar", "puts", "realloc",
+    "strcasecmp", "strchr", "strcspn", "strncasecmp", "strrchr", "strspn", "strstr", "strtol", "strtoul", "tolower", "toupper"}
 _ONLY_NUMBERS = frozenset(("printf", "fprintf", "snprintf"))        # ``%n`` sets what it gets the address of
 # Methods of the standard library that only read, and those that change their object in the way that the line shows.
 _READS = frozenset(("size", "empty", "length", "capacity", "count", "contains", "c_str", "has_value", "compare", "starts_with",
@@ -102,17 +108,12 @@ def constant(types: Sequence[Type]) -> bool:
 
 
 def only_reads(head: str, name: str, argument: int, types: Sequence[Type] = ()) -> bool:
-    """Whether a function that begins with this text can't change what it gets as this argument, or for -1 its own object. ``types``:
-    how that is declared, none if it isn't known."""
+    """Whether a function that begins with this text can't change what it gets as this argument. ``types``: how that is declared, none if
+    it isn't known. For its own object (-1) that is never sure: a ``const`` method can write to what a member points to."""
     text = Tokens(tokens(head))
     opened = next((at for at in range(len(text)) if text[at] == "(" and text[at - 1] == name and at in text.partner), None)
-    if opened is None:
+    if opened is None or argument < 0:
         return False
-    closed = text.partner[opened]
-    if argument < 0:
-        returned = _type_before(text, opened - 1)
-        return text[closed + 1] == "const" and returned is not None and (
-            returned.value or returned.read_only or returned.names in (("void",), ("std", "string")) and not returned.stars + returned.reference)
     at = opened + 1
     for _ in range(argument):
         at = text.end(at, _COMMA) + 1
@@ -304,7 +305,7 @@ class _Mention:
     def _method(self, method: str) -> HandedOn | tuple[()]:
         text, closed = self.text, self.text.partner[self.end + 2]
         standard = (self.end == self.at + 1 and bool(self.types)
-                    and all(one.names[0] == "std" and not one.stars and not one.dimensions for one in self.types))
+                    and all(is_standard_value(one) and not one.stars and not one.dimensions for one in self.types))
         if standard and method in _READS and (method != "load" or self.value.counts):
             return ()
         if standard and method in _SHOWN and self._is_statement(self.first, closed + 1):
@@ -506,13 +507,14 @@ class Declared(NamedTuple):
     """How a variable is declared outside of functions and classes."""
 
     types: list[Type]
+    lines: list[int]                        # of each type
     defined: bool                           # one of them says more than ``extern``
     otherwise: bool                         # something else of this name is declared too, like a member
 
 
 def types_of(name: str, code: Code, numbers: Iterable[int]) -> Declared:
     """What these lines, which are outside of functions, say about a variable."""
-    found, otherwise = [], False
+    found, lines, otherwise = [], [], False
     pointer = re.compile(rf"\(\s*(?:\w+\s*::\s*)*\*[\s*]*(?:const\s+)?{re.escape(name)}\s*[)\[]")        # ``void (*name)(int)``
     for number in numbers:
         if code.directives[number - 1] or name not in code.lines[number - 1]:
@@ -527,9 +529,10 @@ def types_of(name: str, code: Code, numbers: Iterable[int]) -> Declared:
             if token == name and (one := declared(text, len(before) + at)) is not None and not one[1]:
                 if code.in_namespace(number, at):
                     found.append(one[0])
+                    lines.append(number)
                 else:
                     otherwise = True
-    return Declared(found, any("extern" not in one.words for one in found), otherwise)
+    return Declared(found, lines, any("extern" not in one.words for one in found), otherwise)
 
 
-__all__ = ["Declared", "HandedOn", "LIBRARY", "constant", "handed_on", "only_reads", "statement_lines", "types_of"]
+__all__ = ["Declared", "HandedOn", "LIBRARY", "WELL_KNOWN", "constant", "handed_on", "only_reads", "statement_lines", "types_of"]
