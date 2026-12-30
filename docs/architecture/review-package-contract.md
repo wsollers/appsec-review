@@ -471,6 +471,9 @@ The three view bounds live next to the package bounds:
    key pattern is hidden. No knowledge of the target is needed. A field that holds a path by contract goes through
    `redact_path_field`, which skips the prose rules. A random segment shorter than about 16 characters inside a
    path cannot always be told from a name.
+   The rules above take time in step with the length of a line, so a data file with one line of a megabyte takes
+   seconds. A rule that looks at the rest of the line for each name or string would undo that;
+   `test_long_line_redaction.py` checks it.
    Report text goes through one more step (`redact_keeping_technology_names`, used by `sanitize_report_text` and
    `sanitize_report_path`). In a path to a known kind of file, a segment with a public technology word in it (`Win32`,
    `Aes128`, `D3D12`, `Rfc6520`, `V12.0.0`) is judged without that word, so `KTMixer_XAudio2.cpp` stays readable. The
