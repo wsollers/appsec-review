@@ -2,12 +2,15 @@
 from __future__ import annotations
 
 from dataclasses import replace
+import sqlite3
 
 import pytest
 
 from appsec_review.inference import ModelResult
+from appsec_review.machine_faults import MachineFault
 from appsec_review.owasp_workbench import assessment, macros, missing_source, side_context, subject_selection
 from appsec_review.owasp_workbench.assessment import ModelOutputError
+from appsec_review.owasp_workbench.evidence import EvidenceLookupError
 from appsec_review.owasp_workbench.macros import Macros
 from tests.unit.job_owasp_control_assessment.test_audit_assessment import (
     BATCH, PROFILE, ROOT, assessment_package, unknown_turn,
@@ -191,6 +194,23 @@ def test_a_failing_disk_is_not_a_function_that_is_nowhere():
 
     with pytest.raises(OSError, match="doesn't answer"):
         missing_source.with_not_found(proposal, packages, CLASSES, (), None, open_source=broken, max_items=9, max_chars=900)
+
+
+def test_a_lookup_that_failed_through_the_disk_is_not_a_function_that_is_nowhere():
+    proposal, packages, _ = undecided("The body of Gone::check() is missing.")
+    failed = EvidenceLookupError("citation lookup did not complete")
+
+    def broken(identity):
+        raise failed
+
+    def told():
+        return missing_source.with_not_found(proposal, packages, CLASSES, (), None, open_source=broken, max_items=9,
+                                             max_chars=900)["results"][0]["obligations"][0]["limitations"]
+
+    assert told() == [missing_source.NOT_FOUND + "Gone::check"]
+    failed.__cause__ = sqlite3.OperationalError("disk I/O error")
+    with pytest.raises(MachineFault, match="disk I/O error"):
+        told()
 
 
 def test_the_function_that_an_established_call_leads_to_comes_first():
