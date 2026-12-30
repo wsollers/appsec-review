@@ -25,6 +25,7 @@ from ._critical_sast_tracker import (
     is_noise_scanner_rule,
 )
 from ._tracker_common import (
+    NOT_CHALLENGED,
     STATUS_LABELS,
     STATUS_NOT_AN_ISSUE,
     STATUS_ORDER,
@@ -1790,6 +1791,9 @@ def build_hunt_blind_tracker(
             club_ver_info = downstream.club_by_prop.get(c_pid) if c_pid else None
             claim_dec_c = downstream.claims.get(c_cid) if c_cid else None
             b_info_c = downstream.club_blue_by_prop.get(c_pid) or {}
+            c_challenge = str(lead["club_challenge"])
+            c_challenged = not c_challenge.startswith(NOT_CHALLENGED)
+            c_stage = str(lead.get("live_stage") or "queued_for_verification")
 
             c_bounces = (
                 int(lead["bounces_executed"])
@@ -1800,7 +1804,7 @@ def build_hunt_blind_tracker(
                 lead.get("blue_rationale")
                 or b_info_c.get("rationale")
                 or (club_ver_info.blue_rationale if club_ver_info is not None else None)
-                or (claim_dec_c.blue_rationale if claim_dec_c is not None else None)
+                or (claim_dec_c.blue_rationale if claim_dec_c is not None and c_challenged else None)
             )
             c_judge_rat = (
                 lead.get("judge_rationale")
@@ -1855,7 +1859,7 @@ def build_hunt_blind_tracker(
                 "finding_package_id": lead.get("finding_package_id"),
                 "status": str(lead.get("status") or STATUS_UNDETERMINED),
                 "status_label": str(lead.get("status_label") or STATUS_LABELS[STATUS_UNDETERMINED]),
-                "live_stage": str(lead.get("live_stage") or "queued_for_verification"),
+                "live_stage": c_stage,
                 "review_area": str(lead.get("review_area") or "unknown"),
                 "topic": str(lead.get("topic") or "Other"),
                 "security_predicate": str(lead.get("security_predicate") or "other"),
@@ -1864,8 +1868,8 @@ def build_hunt_blind_tracker(
                 "question": clean_tracker_str(lead.get("question")) if lead.get("question") else None,
                 "proposing_actor": str(lead.get("proposing_team") or "unknown"),
                 "reconciliation_id": lead.get("reconciliation_id"),
-                "blue_challenge": str(lead.get("club_challenge") or "Unresolved"),
-                "blue_stance": str(lead.get("club_challenge") or "").lower() or None,
+                "blue_challenge": c_challenge,
+                "blue_stance": c_challenge.lower() if c_challenged else None,
                 "blue_rationale": normalize_redacted_text(c_blue_rat),
                 "verifier_stance": lead.get("verifier_stance"),
                 "verifier_independent": lead.get("verifier_independent"),
@@ -1881,7 +1885,7 @@ def build_hunt_blind_tracker(
                 "remediation": c_remediation,
                 "dossier_sources": c_dossier_sources,
                 "rationale": normalize_redacted_text(lead.get("rationale")),
-                "settled_tickets": 1 if lead.get("live_stage") != "queued_for_verification" else 0,
+                "settled_tickets": int(c_stage not in ("queued_for_verification", downstream.club_set_aside.get(c_pid))),
                 "stop_reasons": [],
                 "bounces_executed": c_bounces,
                 "cited_labels": list(lead.get("cited_labels") or ()),

@@ -1811,3 +1811,67 @@ def test_a_lead_that_the_filter_set_aside_is_undetermined_and_named_as_such(tmp_
     assert {row["line"]: (row["triage_status"], row["triage_label"]) for row in bundle["findings"]} == {
         33: ("unclear", "Unclear: not vetted"), 44: ("unclear", "Unclear: not reachable"),
         55: ("unclear", "Unclear: no input path found (model-judged)")}
+
+
+def _club_answers(run_root: Path, dispositions: list[str | None], decisions: dict[str, Any] | None) -> None:
+    """Give the fixture's propositions these answers of Blue; ``decisions`` is what the club's issue gate published."""
+    path = run_root / "jobs/job_independent_review_club/default/current/out/verifier_handoffs/verifier-handoffs.json"
+    handoffs = json.loads(path.read_text("utf-8"))
+    for proposition, disposition in zip(handoffs["propositions"], dispositions, strict=True):
+        proposition["blue_disposition"] = disposition
+    if decisions is not None:
+        handoffs["issue_decisions"] = decisions
+    _write_json(path, handoffs)
+
+
+def _club_trackers(run_root: Path, out_dir: Path) -> tuple[dict[str, Any], dict[str, Any], str]:
+    refresh_run_issue_trackers(run_root, out_dir=out_dir)
+    leads, hunt = (json.loads((out_dir / name).read_text("utf-8")) for name in (VERIFIER_LEADS_JSON_NAME, HUNT_BLIND_JSON_NAME))
+    return leads, hunt, (out_dir / VERIFIER_LEADS_HTML_NAME).read_text("utf-8")
+
+
+def test_a_club_lead_without_a_challenge_never_looks_as_if_blue_had_checked_it(tmp_path: Path) -> None:
+    run_root = tmp_path / "runs" / "2026-12-17-test"
+    claims = _build_club_fixture(run_root)
+    not_vetted = {"outcome": "below_severity", "label": "not vetted", "rating": None, "reachability": None}
+    _club_answers(run_root, [None, "unresolved", None], {"prp_111111111111111111111111": not_vetted})
+
+    leads, hunt, html = _club_trackers(run_root, tmp_path / "out")
+
+    expected = {claims[0]: "Not challenged (not vetted)", claims[1]: "Unresolved",
+                claims[2]: "Not challenged (no challenge recorded)"}
+    assert {row["claim_id"]: row["club_challenge"] for row in leads["leads"]} == expected
+    assert {key: leads["summary"][key] for key in (
+        "narrowed_by_challenger", "unresolved_by_challenger", "not_challenged", "set_aside_before_verification")} == {
+        "narrowed_by_challenger": 0, "unresolved_by_challenger": 1, "not_challenged": 2, "set_aside_before_verification": 0}
+    assert {row["claim_id"]: (row["blue_challenge"], row["blue_stance"]) for row in hunt["vulnerabilities"]} == {
+        claims[0]: (expected[claims[0]], None), claims[1]: ("Unresolved", "unresolved"), claims[2]: (expected[claims[2]], None)}
+    assert "<strong>0 / 1 / 2</strong>narrowed / unresolved / no challenge" in html
+    assert "<h1>3 leads sent to verification</h1>" in html
+
+
+def test_a_club_lead_that_the_review_job_set_aside_is_not_shown_as_sent_to_the_verifier(tmp_path: Path) -> None:
+    from appsec_review.reporting.suite import extract_findings_bundle
+
+    run_root = tmp_path / "runs" / "2026-12-17-test"
+    claims = _build_club_fixture(run_root)
+    missing_fact = {"outcome": "missing_fact", "label": "no route found, not ruled out (missing fact)", "rating": None, "reachability": None}
+    _club_answers(run_root, [None, "narrows", "unresolved"], {"prp_111111111111111111111111": missing_fact})
+    _write_json(
+        _seal_job(run_root, "job_inference_security_review") / "out/independent_club_verification/preverified-propositions.json",
+        {"items": [], "all_board_entities": [], "warrants_enabled": False, "set_aside": [
+            {"idx": 0, "proposition_id": "prp_111111111111111111111111", "claim_id": claims[0], "area_id": "area:auth",
+             "cwe_id": "CWE-287", "security_predicate": "authn_bypass", **missing_fact}]})
+
+    leads, hunt, html = _club_trackers(run_root, tmp_path / "out")
+
+    assert {row["claim_id"]: row["live_stage"] for row in leads["leads"]} == {
+        claims[0]: "set_aside:missing_fact", claims[1]: "queued_for_verification", claims[2]: "queued_for_verification"}
+    assert leads["summary"]["set_aside_before_verification"] == 1
+    assert "<h1>3 club leads, 2 sent to verification</h1>" in html
+    assert "The issue gate set 1 of them aside, the independent verifier got 2." in html
+    assert {row["claim_id"]: row["settled_tickets"] for row in hunt["vulnerabilities"]} == dict.fromkeys(claims, 0)
+
+    bundle = extract_findings_bundle(run_root, trackers={"verifier_leads": leads, "hunt_and_blind": hunt})
+    assert {row["claim_id"]: row["triage_label"] for row in bundle["findings"]} == {
+        claims[0]: "Unclear: no route found, not ruled out (missing fact)", claims[1]: "Unclear", claims[2]: "Unclear"}

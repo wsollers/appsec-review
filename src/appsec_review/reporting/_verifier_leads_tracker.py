@@ -13,6 +13,7 @@ from appsec_review.review.claims import normalize_cwe
 from appsec_review.review.risk_exceptions import keep_rows
 
 from ._tracker_common import (
+    NOT_CHALLENGED,
     STATUS_LABELS,
     STATUS_NOT_AN_ISSUE,
     STATUS_ORDER,
@@ -340,6 +341,17 @@ def _format_label_counts(counts: Counter[str]) -> str:
     return "; ".join(parts) + "."
 
 
+def _challenge_label(disposition: Any, decision: Mapping[str, Any] | None) -> str:
+    """What the club's Blue challenger made of a proposition, or why there is no challenge.
+
+    The issue gate sets a proposition aside before the challenge; ``decision`` is its published word. Others have no
+    challenge because the club's deadline came first or the challenger's answer left them out.
+    """
+    if disposition:
+        return {"narrows": "Narrowed", "contradicts": "Contradicted"}.get(str(disposition).lower(), "Unresolved")
+    return f"{NOT_CHALLENGED} ({(decision or {}).get('label') or 'no challenge recorded'})"
+
+
 def build_verifier_leads_tracker(
     run_root: Path,
     *,
@@ -390,6 +402,7 @@ def build_verifier_leads_tracker(
     )
 
     propositions = [p for p in vh_doc["propositions"] if isinstance(p, Mapping)]
+    issue_decisions = vh_doc.get("issue_decisions") or {}       # absent when the club ran without an issue gate
     used_team_props: set[tuple[str, int]] = set()
 
     lead_rows: list[dict[str, Any]] = []
@@ -407,14 +420,8 @@ def build_verifier_leads_tracker(
         sec_pred = str(prop.get("security_predicate") or "other")
         topic = PREDICATE_TO_TOPIC.get(sec_pred, "Other")
         cwe_id = normalize_cwe(str(prop.get("cwe_id") or "")) if prop.get("cwe_id") else None
-        blue_disp_raw = str(prop.get("blue_disposition") or "unresolved").lower()
-        challenge_label = (
-            "Narrowed"
-            if blue_disp_raw == "narrows"
-            else "Contradicted"
-            if blue_disp_raw == "contradicts"
-            else "Unresolved"
-        )
+        challenge_label = _challenge_label(prop.get("blue_disposition"), issue_decisions.get(prop_id))
+        challenged = not challenge_label.startswith(NOT_CHALLENGED)
         neutral_stmt = clean_tracker_str(prop.get("neutral_predicate") or "").strip()
 
         # Match originating team reconciliation proposition
@@ -516,7 +523,7 @@ def build_verifier_leads_tracker(
             gaps = list(claim_dec.gaps)
         else:
             status = STATUS_UNDETERMINED
-            live_stage = "queued_for_verification"
+            live_stage = downstream.club_set_aside.get(prop_id, "queued_for_verification")
             verifier_stance = None
             verifier_indep = None
             adj_state = None
@@ -533,7 +540,7 @@ def build_verifier_leads_tracker(
         blue_rationale = (
             b_info.get("rationale")
             or (club_ver.blue_rationale if club_ver is not None else None)
-            or (claim_dec.blue_rationale if claim_dec is not None else None)
+            or (claim_dec.blue_rationale if claim_dec is not None and challenged else None)
         )
         bounces_executed = int(club_ver.bounces_executed) if club_ver is not None else 0
 
@@ -642,6 +649,7 @@ def build_verifier_leads_tracker(
     area_counts = Counter(r["review_area"] for r in lead_rows)
     topic_counts = Counter(r["topic"] for r in lead_rows)
     challenge_counts = Counter(r["club_challenge"] for r in lead_rows)
+    not_challenged = sum(count for label, count in challenge_counts.items() if label.startswith(NOT_CHALLENGED))
 
     areas_available = int(acc_doc.get("areas_available") or board_doc.get("areas_available") or len(area_names))
     areas_closed = int(acc_doc.get("areas_closed") or board_doc.get("areas_closed") or len(area_names))
@@ -682,6 +690,8 @@ def build_verifier_leads_tracker(
             "undetermined": int(status_counts.get(STATUS_UNDETERMINED, 0)),
             "narrowed_by_challenger": int(challenge_counts.get("Narrowed", 0)),
             "unresolved_by_challenger": int(challenge_counts.get("Unresolved", 0)),
+            "not_challenged": not_challenged,
+            "set_aside_before_verification": sum(1 for r in lead_rows if r["proposition_id"] in downstream.club_set_aside),
             "asvs_mapped": mapped_cwe_count,
             "asvs_no_exact_link": unlinked_cwe_count,
             "asvs_no_cwe": no_cwe_count,
@@ -809,6 +819,14 @@ def _render_verifier_leads_html(
     proposed = int(summary["propositions_proposed"])
     narrowed = int(summary["narrowed_by_challenger"])
     unresolved = int(summary["unresolved_by_challenger"])
+    not_challenged = int(summary["not_challenged"])
+    set_aside = int(summary["set_aside_before_verification"])
+    sent = total - set_aside
+    heading = f"{total} club leads, {sent} sent to verification" if set_aside else f"{total} leads sent to verification"
+    handed_over = (
+        f"handed over {total} propositions. The issue gate set {set_aside} of them aside, the independent verifier got {sent}."
+        if set_aside else f"sent {total} propositions to the independent verifier."
+    )
     dups_removed = max(0, proposed - total)
 
     run_id = str(json_doc["run_id"])
@@ -906,22 +924,22 @@ def _render_verifier_leads_html(
 
     return "\n".join([
         '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">',
-        f'<meta name="color-scheme" content="light dark"><title>{total} leads sent to verification | {esc(run_id)}</title>',
+        f'<meta name="color-scheme" content="light dark"><title>{heading} | {esc(run_id)}</title>',
         "<style>",
         tracker_stylesheet(),
         "</style></head><body><main>",
         f'<header><div class="eyebrow">Independent Review Club &middot; {esc(profile)} &middot; Run {esc(run_id)}</div>',
-        f"<h1>{total} leads sent to verification</h1>",
+        f"<h1>{heading}</h1>",
         f"<p>Scanner-blind teams reviewed {areas_closed} of {areas_avail} areas without seeing SAST alerts. "
         f"They proposed {proposed} leads, removed {dups_removed} duplicate{'s' if dups_removed != 1 else ''}, "
-        f"and sent {total} propositions to the independent verifier.</p></header>",
+        f"and {handed_over}</p></header>",
         '<div class="stats">'
         f'<div class="stat-real"><strong>{real_cnt}</strong>{esc(STATUS_LABELS[STATUS_REAL_ISSUE])}</div>'
         f'<div class="stat-no"><strong>{no_cnt}</strong>{esc(STATUS_LABELS[STATUS_NOT_AN_ISSUE])}</div>'
         f'<div class="stat-unk"><strong>{unk_cnt}</strong>{esc(STATUS_LABELS[STATUS_UNDETERMINED])}</div>'
         f"<div><strong>{areas_closed} / {areas_avail}</strong>assigned areas closed</div>"
         f"<div><strong>{proposed} &rarr; {total}</strong>proposed &rarr; handed off</div>"
-        f"<div><strong>{narrowed} / {unresolved}</strong>narrowed / unresolved challenge</div>"
+        f"<div><strong>{narrowed} / {unresolved} / {not_challenged}</strong>narrowed / unresolved / no challenge</div>"
         "</div>",
         f'<p class="note"><strong>Live verification tracker.</strong> {esc(stage_note)}</p>',
         f'<nav><a href="#origin">Lead sources</a> &nbsp;&middot;&nbsp; <a href="#inventory">Go to the {total} leads</a> '
@@ -929,8 +947,8 @@ def _render_verifier_leads_html(
         '<h2 id="origin">Who raised the leads and how are they verified?</h2>',
         f"<p><strong>All {total} originated in the Independent Review Club.</strong> Each matches a proposition recorded by "
         "a scanner-blind club team. None entered this queue as a SAST alert, an OWASP control-review lead, or a threat-model "
-        "prompt. Downstream, each proposition is checked in a blinded independent-verifier session and scored by deterministic "
-        "R5 evidence-qualified adjudication.</p>",
+        "prompt. Downstream, each proposition that was sent on is checked in a blinded independent-verifier session and "
+        "scored by deterministic R5 evidence-qualified adjudication.</p>",
         "<h2>Verification status, areas, and topics</h2>"
         '<div class="columns">',
         render_bar_column("Verification status", status_bars),
@@ -953,7 +971,7 @@ def _render_verifier_leads_html(
         f'<label>Evidence cited<select id="evidence">{evidence_options}</select></label>',
         f'<label>ASVS control area<select id="asvs">{asvs_options}</select></label>',
         f'<button type="button" id="reset">Reset</button></div><p id="shown" role="status">Showing all {total} leads.</p>',
-        '<div class="scroll"><table><caption class="muted">One row per proposition sent to verification</caption>'
+        '<div class="scroll"><table><caption class="muted">One row per proposition that the club handed over</caption>'
         '<thead><tr><th scope="col">Lead ID</th><th scope="col">Status</th><th scope="col">Review area</th>'
         '<th scope="col">Lead source</th><th scope="col">Question for verification</th>'
         '<th scope="col" aria-sort="ascending">Club topic / CWE &#8593;</th>'

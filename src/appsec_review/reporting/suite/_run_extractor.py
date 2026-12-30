@@ -4398,7 +4398,7 @@ def extract_findings_bundle(
         triage_label = {
             "real_issue": "Real issue",
             "not_an_issue": "Not an issue",
-            "unclear": _set_aside_label(sast) or "Unclear",
+            "unclear": _set_aside_label(sast) or _set_aside_label(ver) or "Unclear",
         }[triage_status]
 
         adjudicated_state = (

@@ -738,6 +738,7 @@ Source: [job handler](../../src/appsec_review/jobs/job_independent_review_club/j
    `propositions_set_aside` in `accounting.json` counts it. `scored_with` in each decision names the models, prompt and settings
    of the rating; the review job asks again if its own differ. When several teams made the same claim, one that was let through is
    kept, otherwise one without a score, then a held one. A copy below the setting is only kept if all copies are.
+   The issue trackers show such a claim as "Not challenged" with the reason, never as unresolved by Blue.
 5. Run [`club_blue_challenger`](../generated/guidance.md#roles-club_blue_challenger)
    (`team_composition.blue_per_team = 1`; answer schema `appsec-review/club-blue-challenge/1`,
    published as `appsec-review/independent-club-challenge/1` under `out/embedded_blue_challenges/`) to test
