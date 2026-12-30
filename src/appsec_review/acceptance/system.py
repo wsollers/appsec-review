@@ -183,10 +183,24 @@ def accepted_final_report(run_root: Path, schema_root: Path | None = None) -> tu
         return _accepted_final_report(Path(run_root), schema_root)
 
 
+def _gate_again(run_root: Path, gate: dict, review: Any) -> dict:
+    """The gate that follows from the accepted ``review``, with everything the gate job adds to it before it classifies."""
+    from appsec_review.jobs.accepted_review import merge_promoted_club_into_verified_review
+    from appsec_review.jobs.job_final_publication_gate import classify as classifier
+    from appsec_review.runtime.artifacts import completed_instances, iter_instance_gaps
+
+    verified = {**merge_promoted_club_into_verified_review(run_root, review.document, max_packages=len(gate["packages"])),
+                **{key: gate[key] for key in ("capabilities", "attachments", "bindings")}}
+    verified["_decision_audit"] = classifier.decision_audit_summary(
+        review.decision_audit, verified["inputs"]["job_handoff"]["sha256"])
+    verified.update(classifier.recorded_gaps(lambda job_id: (
+        gap for _instance, attempt, _status in completed_instances(run_root, job_id) for gap in iter_instance_gaps(attempt))))
+    return classifier.gate_document(gate["schema"], verified, classifier.classify(verified))
+
+
 def _accepted_final_report(run_root: Path, schema_root: Path | None) -> tuple[dict, Any, dict]:
     from appsec_review.indexing.store import accepted_handoff
     from appsec_review.jobs.bound_artifacts import read_bound_json
-    from appsec_review.jobs.job_final_publication_gate.classify import classify, gate_document
     from appsec_review.jobs.job_final_publication_gate.verify import load_accepted_gate, load_accepted_review
     from appsec_review.jobs.job_inference_security_review.schemas import SchemaSet
     from appsec_review.retrieval.core import RetrievalCore
@@ -211,14 +225,14 @@ def _accepted_final_report(run_root: Path, schema_root: Path | None) -> tuple[di
     accepted_gate, gate = load_accepted_gate(run_root, schemas)
     gate_ref = {"path": accepted_gate.path, "sha256": accepted_gate.sha256}
     gate_output = accepted_gate.handoff["outputs"]["acceptance.publish_handoff"]
-    verified = load_accepted_review(
+    review = load_accepted_review(
         run_root, SchemaSet(schema_root / "docs" / "schemas" / "inference-security-review"),
-        max_packages=len(gate["packages"])).document
+        max_packages=len(gate["packages"]), include_decision_audit=True)
+    verified = review.document
     certified = {(row["path"], row["sha256"]) for row in gate["bindings"]}
     if not {(row["path"], row["sha256"]) for row in verified["bindings"]} <= certified:
         raise IntegrityError("current gate does not certify every current review binding")
-    verified.update(capabilities=gate["capabilities"], attachments=gate["attachments"], bindings=gate["bindings"])
-    if gate != gate_document(gate["schema"], verified, classify(verified)):
+    if gate != _gate_again(run_root, gate, review):
         raise IntegrityError("current gate does not project the currently accepted review")
     provenance = report["provenance"]
     if (report["run_id"] != run_root.name or gate["run_id"] != run_root.name

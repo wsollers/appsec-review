@@ -1270,8 +1270,8 @@ def check_reachable(causes: Mapping[str, int], *, checked: int, stopped: str | N
 
 
 def _too_many_unusable(causes: Counter[str], among: str, *, limit: float, profiles: Sequence[Any],
-                       step: str = "first check", what: str = "leads", model: str = "models.first_check"
-                       ) -> UnusableAnswersError:
+                       step: str = "first check", what: str = "leads", model: str = "models.first_check",
+                       reasons: str = "") -> UnusableAnswersError:
     names = ", ".join(f"{profile.provider}/{profile.model}" for profile in profiles)
     return UnusableAnswersError(
         f"{step} stopped: {causes.total()} of {among} have no usable answer from {names} after all tries "
@@ -1279,25 +1279,25 @@ def _too_many_unusable(causes: Counter[str], among: str, *, limit: float, profil
         f"{limit:g} that first_check.max_unusable_share allows. They would all be held without a rating. The "
         f"answers so far are stored, so a restart with the same model asks only about the open {what}. Restart as it "
         f"is, raise the share to go on without them, or set another model in {model}, which is then asked about all "
-        f"{what}.")
+        f"{what}." + (f" Said about them: {reasons}." if reasons else ""))
 
 
 def check_usable(causes: Iterable[str | None] | Mapping[str | None, int], *, checked: int, stopped: str | None,
                  limit: float, profiles: Sequence[Any], step: str = "first check", what: str = "leads",
-                 model: str = "models.first_check", in_a_row: bool = False) -> None:
+                 model: str = "models.first_check", in_a_row: bool = False, reasons: str = "") -> None:
     """Raise when more than ``limit`` of the ``checked`` issues have no usable answer after all tries.
 
     ``causes`` are those of the issues without a rating, or how often each one occurs. Those in ``NOT_THE_MODELS`` don't
     count: "undecided" is an answer, and a missing CVSS score, a spent budget or source that can't be read isn't the
     model's. Leads that a model gone for good left open are ``check_reachable``'s. ``in_a_row`` says that they are the
-    last ones of a larger number.
+    last ones of a larger number, and ``reasons`` what was said about them, for the message.
     """
     missing = Counter({cause: count for cause, count in Counter(causes).items()
                        if count and cause is not None and cause not in NOT_THE_MODELS
                        and not (stopped and (unreached(cause, stopped) or cause == NO_SECOND_OPINION))})
     if missing.total() >= UNUSABLE_LEADS and missing.total() > limit * checked:
         raise _too_many_unusable(missing, f"{checked} {what}" + (" in a row" if in_a_row else ""), limit=limit,
-                                 profiles=profiles, step=step, what=what, model=model)
+                                 profiles=profiles, step=step, what=what, model=model, reasons=reasons)
 
 
 def first_check_gaps(document: Mapping[str, Any]) -> tuple[str, ...]:

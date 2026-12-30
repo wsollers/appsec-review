@@ -544,6 +544,7 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 | T-5322 | [Close two weak spots in how two verifiers agree and are replaced](#t-5322-close-two-weak-spots-in-how-two-verifiers-agree-and-are-replaced) | review | open |
 | T-5323 | [Give each part of an OWASP package only the rules that its own callers need](#t-5323-give-each-part-of-an-owasp-package-only-the-rules-that-its-own-callers-need) | review | open |
 | T-5324 | [Find every refusal of a restart before the run is stopped](#t-5324-find-every-refusal-of-a-restart-before-the-run-is-stopped) | pipeline | open |
+| T-5325 | [Close the open points of the OWASP rule for passes that rest on callers](#t-5325-close-the-open-points-of-the-owasp-rule-for-passes-that-rest-on-callers) | review | open |
 
 ## Active entries
 
@@ -7166,6 +7167,23 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 - **Scope:** Make the launch checks of (1), (2) and (5) in the dry run and before the stop as well, from the same code. Let each refusal say what was stopped, reloaded or updated so far, and advise only what the next attempt accepts.
 - **Done when:** a test for each case gets its refusal before any stop, and a test with `--update` reads a message that names the new checkout.
 - **Refs:** `deploy/dagster/bin/reexecute_run.py`, `deploy/dagster/bin/ops_restart.py`, `deploy/dagster/bin/ops.py`, `tests/test_operator_scripts.py`, `docs/operations/operator-scripts.md`
+
+### T-5325 — Close the open points of the OWASP rule for passes that rest on callers
+
+- **State:** open
+- **Area:** review
+- **Why:** A `satisfied` or `not_applicable` that rests on callers needs all of them. Four things are still weak: what a prebuilt
+  library can call is only a limitation; the search in files that couldn't be read fully doesn't see a macro there that calls the
+  function by way of a macro in another file; the words "unauthorized callers" can mean a remote client and still block a good
+  answer, but "unauthorized callers can't reach it" does rest on callers, so the words alone don't settle it; and nothing checks by
+  code that every call site passes a literal format string.
+- **Scope:** For a function whose caller list is otherwise complete, check whether the symbols of the prebuilt libraries name it.
+  Follow the macros that such a file uses into the other files of its build. Settle what "callers" means when an answer is about
+  a remote client. Add a recorded fact "the format argument is a literal at every known call" for the format-string questions.
+- **Done when:** the caller list says for such a function that no prebuilt library names it, a macro by way of another file blocks
+  the list, both wordings have a test, and a format-string question gets the fact.
+- **Refs:** [a pass that rests on callers](architecture/owasp-control-workbench.md#a-pass-that-rests-on-callers),
+  `owasp_workbench/known_callers.py`, `owasp_workbench/relied_on.py`
 
 ## Legacy backlog
 
