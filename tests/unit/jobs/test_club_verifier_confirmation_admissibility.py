@@ -946,6 +946,14 @@ def test_numeric_cwe120_confirms_only_an_analysed_unguarded_sink(
         "opaque-check": unchecked, "not-analysed": unchecked,
         "bounding-check": ("insufficient_evidence", "verifiers_undecided")}.get(facts, ("confirmed", "confirmed"))
     assert bound_checks
+    published = {item["proposition_id"]: read_bound_json(fx["run_root"], item["finding_package"])
+                 for item in read_bound_json(fx["run_root"], pair.report_ref)["promoted_findings"]}
+    if facts == "bounding-check":
+        assert "prop-copy-unguarded" not in published
+    else:
+        finding = published["prop-copy-unguarded"]
+        assert finding["label"] == row["verifier_panel"]["outcome"]
+        assert ("confirmed_by_all_verifiers_without_machine_check" in finding["ship_block"]["reasons"]) is not unguarded
 
 
 @pytest.mark.parametrize("bounded,free", [("first", "second"), ("second", "first")])
@@ -968,8 +976,13 @@ def test_the_bound_is_read_at_the_sink_that_is_meant(tmp_path: Path, bounded: st
     function, guard = identity(EntityKind.SYMBOL, "function"), identity(EntityKind.GUARD_FACT, "guard")
     sinks = {name: identity(EntityKind.SINK_SITE, name) for name in lines}
     nodes = {name: identity(EntityKind.AST_NODE, name) for name in lines}
+    whole, entry, call = (identity(kind, "whole") for kind in (EntityKind.AST_NODE, EntityKind.ENTRY_POINT, EntityKind.CALL_SITE))
     scope = {"scope": {"scope_id": "dataflow", "language": "cpp"}}
     entities = [EntityRecord(function, "sym:put", "put", "sym", {"scope": {"scope_id": "call_graph"}}, _loc(path, sha, 1, 7))]
+    entities += [
+        EntityRecord(whole, "ast:put", "function_definition", "ast", {}, _loc(path, sha, 1, 7)),
+        EntityRecord(entry, "entry:put", "put", "entry", {"scope": {"scope_id": "call_graph"}}, _loc(path, sha, 1, 1)),
+        EntityRecord(call, "call:put", "put", "call", {"scope": {"scope_id": "call_graph"}}, _loc(path, sha, 1, 7))]
     for name, line in lines.items():
         entities += [
             EntityRecord(sinks[name], f"sink:{name}", "strcpy", "sink",
@@ -984,7 +997,7 @@ def test_the_bound_is_read_at_the_sink_that_is_meant(tmp_path: Path, bounded: st
     }}, _loc(path, sha, 3, 3)))
     prop = _make_prop("prop-put", area_id="area:put", component_id="component:put", cwe_id="CWE-120",
                       security_predicate=SecurityPredicate.MEMORY_CORRUPTION, statement="put copies src unbounded.",
-                      affected_entities=(function.value,), admitted_evidence_ids=(function.value,))
+                      affected_entities=(function.value,), admitted_evidence_ids=(function.value, entry.value, call.value))
     source_id = LogicalIdentity.derive(EntityKind.SOURCE_FILE, SNAPSHOT, {"path": path}).value
     fx = _build_multi_file_fixture(
         tmp_path, files={path: text}, graph_entities=entities,
@@ -992,7 +1005,8 @@ def test_the_bound_is_read_at_the_sink_that_is_meant(tmp_path: Path, bounded: st
         graph_coverage={f"graph:dataflow:{family}": ("partial", "facts cover some functions")
                         for family in ("guard_fact", "range_fact")},
         board_items=[{"area_id": "area:put", "component_id": "component:put", "source_paths": [path],
-                      "entity_ids": [source_id, function.value]}],
+                      "entity_ids": [source_id, function.value, entry.value, call.value,
+                                     *(item.value for item in sinks.values())]}],
         propositions=[prop])
     recorded, unknown = "machine_check:bound_recorded", "machine_check:not_analysed"
     cases = [  # what the claim names beside the function, what is cited for the missing bound, what else is cited
@@ -1007,6 +1021,14 @@ def test_the_bound_is_read_at_the_sink_that_is_meant(tmp_path: Path, bounded: st
         ((), function, (), recorded),                               # none named: every sink of the function may be
         ((), nodes[bounded], (), recorded),
         ((), nodes[free], (), unknown),                             # the cited lines come before the whole function
+        ((), nodes[bounded], (sinks[free],), recorded),             # the missing guard is cited at the bounded copy
+        ((sinks[free],), nodes[bounded], (), recorded),
+        ((nodes[bounded],), function, (sinks[free],), recorded),    # the claim names the bounded copy's line
+        ((nodes[bounded],), nodes[free], (), recorded),
+        ((nodes[free],), nodes[free], (sinks[free],), unknown),
+        ((sinks[free],), whole, (), unknown),                       # a whole function names no copy in it
+        ((sinks[free], whole), function, (), unknown),
+        ((whole,), whole, (), recorded),
     ]
     with RetrievalCore(fx["run_root"].parent, fx["run_root"].name, manifest_path=fx["manifest_path"],
                        manifest_sha256=fx["manifest_sha"], selection=fx["selection"]) as core:
@@ -1045,6 +1067,29 @@ def test_the_bound_is_read_at_the_sink_that_is_meant(tmp_path: Path, bounded: st
                 rows, _ = _relations(context, cell, claim.claim_id, items, answer, claim=claim)
                 bound, = (row for row in rows if row.predicate is Predicate.MISSING_OR_INEFFECTIVE_GUARD)
                 assert bound.reason == reason, (number, role, verifiers)
+
+    # The way of the club from a verifier's answer: the copy it cites elsewhere in its answer is the one it means.
+    def infer(request: ReviewModelRequest, *, timeout_seconds: int) -> ModelResult:
+        sink, = (row["label"] for row in request.task_input["input"]["area_entities"]
+                 if row["kind"] == "sink_site" and row["lines"] == f"{lines[free]}-{lines[free]}")
+        cites = {"affected_construct": sink, "attacker_input_control": _label_for(request, kind="entry_point"),
+                 "source_to_sink_reachability": _label_for(request, kind="call_site"),
+                 "missing_or_ineffective_guard": _label_for(request, kind="symbol")}
+        return ModelResult(proposal={"action": "final", "result": {
+            "schema": "appsec-review/verifier-compact/1", "disposition": "confirmed", "why": "The copy has no bound.",
+            "per_predicate": {point: {"stance": "supports", "cites": [label], "why": "Read."}
+                              for point, label in cites.items()}}})
+
+    verifier = fx["settings"].profile_for(Role.INDEPENDENT_VERIFIER)
+    settings = replace(
+        fx["settings"], models={**fx["settings"].models, "verifier": replace(verifier, model="claude-opus-5.6"),
+                                "verifier_second": replace(verifier, model="gemini-4-neon")},
+        verification=replace(fx["settings"].verification, independent_verifiers=("verifier", "verifier_second")))
+    result = verify_independent_club_propositions(
+        unit=fx["unit"], scope=fx["scope"], settings=settings, repository_root=REPO_ROOT, infer=infer,
+        schemas=fx["schemas"], projection=fx["projection"])
+    row, = read_bound_json(fx["run_root"], result.report_ref)["propositions"]
+    assert row["verifier_panel"]["outcome"] == "confirmed_without_machine_check"
 
 
 def test_numeric_cwe120_without_graph_or_cfg_coverage_fails_closed(tmp_path: Path) -> None:

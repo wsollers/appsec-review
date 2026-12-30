@@ -317,9 +317,10 @@ verifiers' proof: the claim is shown as confirmed by all verifiers with the miss
 machine-proven, never ships as blocking by itself and stays out of the issues. This needs several verifiers; a run
 with one verifier behaves as before.
 
-The sinks that the claim, the citation or the same answer names by identity are judged first, then those at the cited
-lines, then those of the named function. If any of them has a recorded bound, that verifier stays undecided. So it does
-when a recorded fact, whoever cited it, speaks against any other required point, for example a data flow path against
+Judged are the sinks that the claim, the citation or the same answer names by identity and those at the cited lines and
+at the places the claim names, so a bound recorded at the cited guard line counts although another copy is named as the
+sink. The sinks of a whole function count only when nothing more exact names one. If any of them has a recorded bound,
+that verifier stays undecided. So it does when a recorded fact, whoever cited it, speaks against any other required point, for example a data flow path against
 reachability. The review lanes and the club use the same rule. As for a full confirmation, one of the verifiers may run
 on the model that found the claim as long as another confirming verifier does not.
 
