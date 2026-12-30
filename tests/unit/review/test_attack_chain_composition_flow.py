@@ -913,3 +913,22 @@ def test_two_verifiers_each_check_the_weakest_link(tmp_path: Path) -> None:
     checks = [c for c in final.attack_chains[item["chain_id"]].challenges if c.kind == "weakest_link_verifier"]
     assert len(checks) == 2 and all(check.independent for check in checks)
     assert item["status"] == ChainStatus.QUALIFIED_SUPPORTED.value
+
+
+def test_a_chain_names_the_missing_machine_check_and_not_a_missing_confirmation() -> None:
+    guard, reach = "missing_or_ineffective_guard", "source_to_sink_reachability"
+
+    def missing(outcome: str | None, *points: str, state: str = "supported") -> tuple[str, ...]:
+        record: dict[str, Any] = {"state": state, "predicates": [
+            {"predicate": item, "required": True, "outcome": "unresolved" if item in points else "satisfied"}
+            for item in (guard, reach)]}
+        if outcome is not None:
+            record["verifier_panel"] = {"outcome": outcome}
+        return chains._missing_points(record)
+
+    unchecked = "confirmed_without_machine_check"
+    assert missing(unchecked) == missing(unchecked, guard) == ("machine_check_of_missing_guard",)
+    assert missing(unchecked, guard, reach) == ("machine_check_of_missing_guard", reach)
+    assert missing("verifiers_disagree", guard) == (guard,)
+    assert missing(None) == missing("verifiers_disagree") == ("independent_confirmation",)
+    assert missing("confirmed", state="confirmed") == ()

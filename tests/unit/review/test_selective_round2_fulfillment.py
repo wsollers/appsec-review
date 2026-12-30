@@ -799,6 +799,29 @@ def test_select_packages_for_followup_round_gates_ranks_and_caps(
 
 
 
+def test_a_missing_machine_check_alone_selects_no_package() -> None:
+    claim = _make_claim("machine-check", ("asr:symbol:" + "1" * 64,))
+    guard, reach = Predicate.MISSING_OR_INEFFECTIVE_GUARD, Predicate.SOURCE_TO_SINK_REACHABILITY
+    obligations, _ = _build_pending(claim, [
+        ("Is the guard missing?", claim.affected_entities, "guard_fact", guard),
+        ("Does the input reach the sink?", claim.affected_entities, "call_site", reach)])
+
+    def selected(outcome: str | None, *missing: Predicate) -> bool:
+        record: dict[str, Any] = {"claim_id": claim.claim_id, "state": "supported", "deciding_row": "r6_supported",
+                                  "missing_predicates": [item.value for item in missing]}
+        if outcome is not None:
+            record["verifier_panel"] = {"outcome": outcome}
+        decision, = select_packages_for_followup_round([{
+            "package_id": claim.package_id, "obligations": obligations, "fulfilled_items": (),
+            "claim_adjudications": [record]}], max_followup_packages=1)
+        return decision.selected
+
+    unchecked = "confirmed_without_machine_check"
+    assert not selected(unchecked, guard)
+    assert selected(unchecked, reach) and selected(unchecked, guard, reach)
+    assert selected(None, guard) and selected("verifiers_disagree", guard)
+
+
 def test_followup_gate_predicate_mismatch_and_validation_edges(
     multi_file_core: tuple[RetrievalCore, dict[str, str], dict[str, str]],
 ) -> None:

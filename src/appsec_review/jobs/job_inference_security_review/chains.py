@@ -39,17 +39,20 @@ from appsec_review.review.models import (
     GapClass,
     IntegrityError,
     Lane,
+    Predicate,
     Role,
     make_gap,
 )
 from appsec_review.review.native_continuity import NativeLinkFacts
 from appsec_review.review.verifier_models import (
     VerifierSlot,
+    machine_check_missing,
     models_beside,
     panel_slots,
     same_model,
     stand_in_allowed,
 )
+from appsec_review.review.verifier_pair import panel_of
 from appsec_review.runtime.long_queue import LongQueue, PlaceAccounting
 from appsec_review.runtime.work_accounting import account, unfinished_gap
 from appsec_review.runtime.work_batches import Slots, default_slots, drain_queue
@@ -635,6 +638,16 @@ def _recorded(work: Mapping[str, Any]) -> dict[str, Any]:
             "unfinished_total": len(work["unfinished"])}
 
 
+def _missing_points(record: Mapping[str, Any]) -> tuple[str, ...]:
+    """What a finding of a chain still lacks. For one that every verifier confirmed, that is the machine check."""
+    missing = {item["predicate"] for item in record.get("predicates", ())
+               if item.get("required") and item.get("outcome") != "satisfied"}
+    if record["state"] == ClaimState.SUPPORTED.value and machine_check_missing(panel_of(record)):
+        return tuple(sorted(missing - {Predicate.MISSING_OR_INEFFECTIVE_GUARD.value} | {"machine_check_of_missing_guard"}))
+    return tuple(sorted(missing)) or (
+        ("independent_confirmation",) if record["state"] == ClaimState.SUPPORTED.value else ())
+
+
 def compose(
     ctx: ReviewContext,
     projection: Projection,
@@ -713,15 +726,7 @@ def compose(
             not_admitted += 1
             continue
         state = ClaimState(record["state"])
-        missing = tuple(
-            sorted(
-                item["predicate"]
-                for item in record.get("predicates", ())
-                if item.get("required") and item.get("outcome") != "satisfied"
-            )
-        )
-        if state is ClaimState.SUPPORTED and not missing:
-            missing = ("independent_confirmation",)
+        missing = _missing_points(record)
         requires_extra = (cid in extra_verifier_claims) if extra_verifier_claims is not None else True
         components[cid] = policy.Component(cid, record["adjudication_id"], state, missing, requires_extra)
 

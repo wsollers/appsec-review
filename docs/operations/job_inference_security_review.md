@@ -1474,7 +1474,8 @@ fulfilled/unfulfilled accounting. Delivery of a citation is not satisfaction of 
    `not_independently_confirmed`, or `confirmed_without_machine_check` when all verifiers confirmed one but no machine
    check could judge its missing bound. Partition confirmed packages into remediation intake and
    supported packages into verification backlog.
-4. Evaluate ship-block policy from accepted state, scores, references and verifier distinctness.
+4. Evaluate ship-block policy from accepted state, scores, references and verifier distinctness. A finding confirmed
+   without its machine check is not blocking; its reason is `confirmed_by_all_verifiers_without_machine_check`.
    Preserve pending/unrated decisions. Separately select PoC candidates from eligible judge
    verdicts, configured technical-severity ratings and bases with resolving entry/path identities;
    neither selection nor judge agreement confirms a claim.

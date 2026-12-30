@@ -50,7 +50,7 @@ from appsec_review.review.scoring.factors import (
 from appsec_review.review.scoring.interface import ScoreProviderResult, ScoreRequest, SeverityAssessment
 from appsec_review.review import ship_block
 from appsec_review.review.ship_block import ShipBlockInputs, ShipBlockSettings
-from appsec_review.review.verifier_models import VerifierSlot, package_label
+from appsec_review.review.verifier_models import VerifierSlot, machine_check_missing, package_label
 from appsec_review.review.verifier_pair import PanelOutcome, VerifierPanel, panel_counts, panel_of, verifier_summary
 from appsec_review.review.warrants import PredicateWarrant
 from appsec_review.storage import atomic_bytes, atomic_json, canonical_json, file_sha256
@@ -1165,8 +1165,8 @@ def handoff_status(accounting: Accounting) -> str:
 
 
 def _ship_block_inputs(state: ClaimState, claim_scores: Sequence[Mapping[str, Any]],
-                       references: Mapping[str, Any], lead_families: Sequence[str], model_distinct: bool
-                       ) -> tuple[ShipBlockInputs, dict[str, Any]]:
+                       references: Mapping[str, Any], lead_families: Sequence[str], model_distinct: bool,
+                       *, machine_check_missing: bool = False) -> tuple[ShipBlockInputs, dict[str, Any]]:
     """The policy inputs of one finding and its displayed (never deciding) context."""
     deciding = sorted((item for item in claim_scores if item["provider"] == ship_block.SEVERITY_PROVIDER),
                       key=lambda item: item["score_id"])
@@ -1177,7 +1177,8 @@ def _ship_block_inputs(state: ClaimState, claim_scores: Sequence[Mapping[str, An
         severity_score_id=severity["score_id"] if severity else None, lead_families=tuple(lead_families),
         severity_missing_factors=tuple(sorted(assessment.get("unresolved_factors", ()))),
         severity_floor=assessment.get("severity_floor"), severity_ceiling=assessment.get("severity_ceiling"),
-        kev_listed=references.get("kev_listed"), verifier_model_distinct=bool(model_distinct))
+        kev_listed=references.get("kev_listed"), verifier_model_distinct=bool(model_distinct),
+        machine_check_missing=machine_check_missing)
     displayed = {
         "reference_cvss": [dict(item) for item in references.get("reference_cvss", ())],
         "non_deciding_scores": sorted(item["score_id"] for item in claim_scores
@@ -1301,7 +1302,8 @@ def finding_packages(projection: Projection, adjudications: Sequence[Mapping[str
         claim_scores = by_claim_scores.get(claim.claim_id, ())
         inputs, displayed = _ship_block_inputs(state, claim_scores,
                                                (references or {}).get(claim.claim_id) or {},
-                                               (lead_families or {}).get(claim.claim_id, ()), model_distinct)
+                                               (lead_families or {}).get(claim.claim_id, ()), model_distinct,
+                                               machine_check_missing=machine_check_missing(panel))
         decision = ship_block.decide(inputs, ship_block_settings, require_distinct_model=require_distinct_model)
         judged = projection.judge_verdicts.get(claim.claim_id, ())
         judge = finding_judge(judged)

@@ -644,7 +644,11 @@ def _attachment_blocks(report: Mapping[str, Any]) -> list[Any]:
 
 
 def _backlog_verification(row: Mapping[str, Any]) -> str:
-    independent = (row.get("independence") or {}).get("independent")
+    independence = row.get("independence") or {}
+    if row.get("label") == verifier_models.UNCHECKED:
+        return (f"{verifier_models.UNCHECKED_WORDS.capitalize()} ({verifier_models.finding_words(independence)}). "
+                "Not machine-proven; needs a human decision before shipping.")
+    independent = independence.get("independent")
     if "verification_review_id" not in row:
         link = "Review link unknown"
     elif row["verification_review_id"] is None:
@@ -653,17 +657,17 @@ def _backlog_verification(row: Mapping[str, Any]) -> str:
         link = "No verification review linked"
     else:
         link = "Verification review linked"
-    checked = f" {verifier_models.UNCHECKED_WORDS.capitalize()}." if row.get("label") == verifier_models.UNCHECKED else ""
-    return f"{link}. Verifier independence: {_yes(independent)}.{checked}"
+    return f"{link}. Verifier independence: {_yes(independent)}."
 
 
 def _backlog_blocks(report: Mapping[str, Any]) -> list[Any]:
     backlog, withheld = report["verification_backlog"], report["withheld"]
+    unchecked = verifier_models.unchecked_count(backlog)
     return [
         Heading(1, "Verification backlog and withheld packages", "backlog"),
-        Box(BoxKind.COUNTER, "Supported but not fully confirmed" if any(
-                row.get("label") == verifier_models.UNCHECKED for row in backlog) else
+        Box(BoxKind.COUNTER, "Supported but not fully confirmed" if unchecked else
             "Supported but not independently confirmed", items=(
+            *((Para(unchecked),) if unchecked else ()),
             Para("Missing predicates are requirements not established by the accepted evidence. "
                  "An empty list or a linked review does not establish confirmation."),
             _table(("Title / package", "Accepted state", "Missing predicates", "Verification record"),

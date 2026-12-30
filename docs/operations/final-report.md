@@ -137,7 +137,7 @@ before this capability classification; they are not accepted as success-shaped a
 | Bucket | Packages |
 | --- | --- |
 | `publishable` | The handoff placed the package in `remediation_intake` (`confirmed`). |
-| `verification_backlog` | The handoff placed it in `verification_backlog` (`supported`, labelled unconfirmed). |
+| `verification_backlog` | The handoff placed it in `verification_backlog` (`supported`, labelled as not confirmed, or as confirmed without a machine check). |
 | `withheld` | The immutable finding asserts an unavailable PoC/chain reference (`poc_outcome_unavailable`, `attack_chain_unavailable`). A withheld package keeps its accepted ship-block status and remains listed. A merely absent optional enhancement does not itself withhold an otherwise valid finding. |
 
 `package_counts` always satisfies `total = publishable + verification_backlog + withheld` with
@@ -235,7 +235,8 @@ fails the job. No optional producer's latest pointer is read during report assem
 - `remediation_planning`, `remediation_validation`, `dossiers`: certified statuses/bindings/refs,
   never patches, source or PDF bytes; `capabilities` preserves exact disposition/counts;
 - `verification_backlog`: the supported packages, labelled `not_independently_confirmed`, or `confirmed_without_machine_check`
-  when every verifier confirmed the claim but no machine check could judge the missing bound;
+  when every verifier confirmed the claim but no machine check could judge the missing bound. The report counts the
+  latter above the backlog as findings that need a human decision before shipping;
 - `withheld`: withheld packages with their reasons;
 - `effectiveness_funnel.costs`: the rate-card estimate (not billing) of every model call the run had
   logged when `load.accepted_gate` ran. The figures are read from `data/logs/pipeline.jsonl` once and
