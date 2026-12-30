@@ -3093,6 +3093,7 @@ def preverify_independent_club_propositions(
                     )),
                     texts=(clean_view["neutral_predicate"],),
                     known_callers=issue_gate.known_callers if issue_gate is not None else None,
+                    known_callees=issue_gate.known_callees if issue_gate is not None else None,
                     reachability=reached.get(seed.idx),
                     given=lines_shown((*ver_excerpts, *peer_excerpts)),
                     indexes=admitted_indexes,

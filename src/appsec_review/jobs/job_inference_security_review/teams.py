@@ -1343,6 +1343,7 @@ def _verifier_source(ctx: Any, work: PackageWork, claim: Claim, view: PackageVie
         return _VerifierSource(claim_context(
             reader, ctx.core, places=sorted(places), texts=claim.preconditions,
             known_callers=ctx.issue_gate.known_callers if ctx.issue_gate is not None else None,
+            known_callees=ctx.issue_gate.known_callees if ctx.issue_gate is not None else None,
             reachability=reachability, given=given, indexes=indexes, room=room))
     context = before.context
     in_request = together(given, lines_shown(context.rows))

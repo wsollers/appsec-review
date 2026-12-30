@@ -21,7 +21,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from appsec_review.config.vetting import SEVERITY_LEVELS, VettingSettings
-from appsec_review.reachability.callers import Known, ProgramCallers
+from appsec_review.reachability.callers import Called, Known, ProgramCallers
 from appsec_review.reachability.published import (
     NO_CODEQL_RESULT, NO_CPP_DATABASE, PublishedStores, cpp_databases, published_stores,
 )
@@ -268,12 +268,19 @@ class IssueGate:
     def known_callers(self, path: str, first: int, last: int, name: str) -> Known | None:
         """The calls of a function in the analysed builds, or None if no program store has it. The first question reads
         the stores, which takes a while for a large program; all lanes share the result."""
+        return self._recorded("look_up", path, first, last, name)
+
+    def known_callees(self, path: str, first: int, last: int, name: str) -> Called | None:
+        """What a function calls in the analysed builds, or None if no program store has it."""
+        return self._recorded("callees", path, first, last, name)
+
+    def _recorded(self, question: str, *function: Any) -> Any:
         if not self.stores.paths:
             return None
         with self._callers_lock:
             if self._callers is None:
                 self._callers = ProgramCallers(self.stores.paths, self.stores.gaps)
-            return self._callers.look_up(path, first, last, name)
+            return getattr(self._callers, question)(*function)
 
     def writer(self, lane: str) -> IssueGateWriter:
         with self._writers_lock:

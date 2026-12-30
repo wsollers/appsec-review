@@ -720,14 +720,17 @@ def test_the_callers_that_the_program_stores_know_are_read_once_and_unknown_with
             made.append((tuple(paths), tuple(gaps)))
 
         look_up = staticmethod(lambda *function: function)
+        callees = staticmethod(lambda *function: ("callees", *function))
         close = staticmethod(lambda: made.append("closed"))
 
     monkeypatch.setattr(issue_gate, "ProgramCallers", Callers)
     asked = gate(tmp_path / "a")
     assert [asked.known_callers("a.cpp", 1, 9, name) for name in ("f", "g")] == [
         ("a.cpp", 1, 9, "f"), ("a.cpp", 1, 9, "g")]
+    assert asked.known_callees("a.cpp", 1, 9, "f") == ("callees", "a.cpp", 1, 9, "f")
     asked.close()
     assert made == [(STORE.paths, STORE.gaps), "closed"]
     without = gate(tmp_path / "b", stores=PublishedStores(gaps=("reachability: no program store",)),
                    vetting=VettingSettings(allow_missing_reachability=True))
-    assert without.known_callers("a.cpp", 1, 9, "f") is None and len(made) == 2
+    assert without.known_callers("a.cpp", 1, 9, "f") is None and without.known_callees("a.cpp", 1, 9, "f") is None
+    assert len(made) == 2

@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import pytest
 
 from appsec_review.jobs.job_inference_security_review import teams
-from appsec_review.reachability.callers import Call, Known
+from appsec_review.reachability.callers import Call, Called, Callee, Known, Open
 from appsec_review.retrieval.core import RetrievalGap
 from appsec_review.review import verifier_context
 from appsec_review.review.asked_source import lines_shown, next_source, places_read, wants_in
@@ -235,6 +235,17 @@ def test_callers_say_whether_they_are_established():
     assert {item["caller"]: item["certainty"] for item in calls["callers"]} == {
         "on_packet": "exact", "by_table": "possible", "guess": "possible"}
     assert calls["callers"][0]["text"] == "parser.Read(p, n);" and "2 more" in calls["callers_note"]
+
+
+def test_callees_of_the_store_say_what_is_established_and_that_a_wide_call_has_many_targets():
+    def callee(name, how="direct", path="src/net.cpp"):
+        return Callee(how=how, certain=True, name=name, path=path, extent=(7, 10), line=201, builds=("b",))
+    known = Called((callee("by_table", "virtual"), callee("copy"), callee("hidden", path="AGENTS.md")),
+                   (Open("pointer", 202, 90, ("a", "b")),), frozenset({"lost"}))
+    [calls] = context(known_callees=lambda *_function: known).calls
+    assert [(item["name"], item["certainty"], item["called_at"]) for item in calls["callees"]] == [
+        ("copy", "exact", 201), ("by_table", "possible", 201), ("a, b", "possible", 202)]
+    assert "90 known functions" in calls["callees"][2]["how"] and "may be incomplete" in calls["callees_note"]
 
 
 def test_without_a_store_callers_are_found_by_name_and_only_possible():

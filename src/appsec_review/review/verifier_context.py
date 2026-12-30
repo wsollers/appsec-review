@@ -13,7 +13,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any
 
-from appsec_review.reachability.callers import BINARY_ONLY, DIRECT, HOW, REFERENCE, THREAD, Known
+from appsec_review.reachability.callers import BINARY_ONLY, DIRECT, HOW, REFERENCE, THREAD, Called, Known
 from appsec_review.reachability.store import short_name
 from appsec_review.retrieval.core import RetrievalGap
 from appsec_review.retrieval.cpg_callers import functions_at, incoming_calls, outgoing_calls
@@ -28,6 +28,7 @@ ROUTE = "route_from_untrusted_input"
 EXACT, POSSIBLE = "exact", "possible"
 
 KnownCallers = Callable[[str, int, int, str], "Known | None"]
+KnownCallees = Callable[[str, int, int, str], "Called | None"]
 Place = tuple[str, int, int]
 
 HANDED_SOURCE = 64 * 1024       # bytes of source in a request, for a verifier without a budget of its own
@@ -44,6 +45,7 @@ def handed_source_room(max_input_tokens: int) -> int:
 
 _CALLS_ROOM = 16 * 1024         # of all lists of callers and callees
 _MAX_CALLS = 200                # read from the code graph for one function
+_ESTABLISHED = frozenset((DIRECT, THREAD, BINARY_ONLY))     # a known virtual or pointer call can have more targets
 _MAX_NAMES = 200                # called names of one function that are looked up
 _COMMON = 40                    # a name in more files than this is not searched for callers
 _AROUND = 40                    # lines before and after a claimed place that is in no function
@@ -94,8 +96,9 @@ class VerifierContext:
 
 
 def claim_context(reader: SourceReads | None, core: Any, *, places: Sequence[Place], texts: Sequence[str] = (),
-                  known_callers: KnownCallers | None = None, reachability: Any = None, given: Lines | None = None,
-                  indexes: Sequence[str] = (), room: int = DEFAULT_ROOM) -> VerifierContext:
+                  known_callers: KnownCallers | None = None, known_callees: KnownCallees | None = None,
+                  reachability: Any = None, given: Lines | None = None, indexes: Sequence[str] = (),
+                  room: int = DEFAULT_ROOM) -> VerifierContext:
     """The context of a claim's first round.
 
     ``places`` are the claimed source ranges, the most important first. ``given`` are the lines that the request holds
@@ -130,7 +133,7 @@ def claim_context(reader: SourceReads | None, core: Any, *, places: Sequence[Pla
         if left < 1_500:
             notes.append(f"no room for the callers and callees of {name}; read_source with its name gives its uses")
             continue
-        entry = _calls_of(reader, graph, known_callers, file, first, last, name, left)
+        entry = _calls_of(reader, graph, known_callers, known_callees, file, first, last, name, left)
         calls.append(entry)
         left -= _bytes(entry)
     return VerifierContext(tuple(rows), (), tuple(notes), tuple(calls), route)
@@ -167,11 +170,11 @@ def _claimed(reader: SourceReads, places: Sequence[Place], texts: Sequence[str])
 # -- calls ---------------------------------------------------------------------------------------------
 
 
-def _calls_of(reader: SourceReads, graph: _Graph, known_callers: KnownCallers | None, file: Any, first: int, last: int,
-              name: str, room: int) -> dict[str, Any]:
+def _calls_of(reader: SourceReads, graph: _Graph, known_callers: KnownCallers | None, known_callees: KnownCallees | None,
+              file: Any, first: int, last: int, name: str, room: int) -> dict[str, Any]:
     word = short_name(name)
     callers, more = _callers(reader, graph, known_callers, file, first, last, word)
-    callees, unfinished = _callees(reader, graph, file, first, last, word)
+    callees, unfinished = _callees(reader, graph, known_callees, file, first, last, word)
     entry: dict[str, Any] = {"function": name, "path": file.path, "first_line": first, "last_line": last}
     for key, found, extra, share in (("callers", callers, more, room * 2 // 3), ("callees", callees, unfinished, room)):
         kept: list[dict[str, Any]] = []
@@ -196,7 +199,7 @@ def _callers(reader: SourceReads, graph: _Graph, known_callers: KnownCallers | N
     if known is not None and known.calls:
         found = [{"caller": call.caller, "path": call.path, "line": call.line,
                   # Whoever shows a virtual or pointer call has to say that its known target is not the only possible one.
-                  "certainty": EXACT if call.certain and call.how in (DIRECT, THREAD, BINARY_ONLY) else POSSIBLE,
+                  "certainty": EXACT if call.certain and call.how in _ESTABLISHED else POSSIBLE,
                   "how": "its address is taken here" if call.how == REFERENCE else call.how,
                   **({"through": list(call.toward)} if call.toward else {}),
                   **({"outside_input_reaches_the_caller": True} if call.from_input else {})}
@@ -226,8 +229,20 @@ def _callers(reader: SourceReads, graph: _Graph, known_callers: KnownCallers | N
     return _with_text(reader, found), -1 if found or not whole else 0
 
 
-def _callees(reader: SourceReads, graph: _Graph, file: Any, first: int, last: int, word: str
-             ) -> tuple[list[dict[str, Any]], int]:
+def _callees(reader: SourceReads, graph: _Graph, known_callees: KnownCallees | None, file: Any, first: int, last: int,
+             word: str) -> tuple[list[dict[str, Any]], int]:
+    known = known_callees(file.path, first, last, word) if known_callees is not None else None
+    if known is not None and (known.callees or known.open):
+        named = [{"name": call.name, "path": call.path, "line": call.extent[0],
+                  "certainty": EXACT if call.certain and call.how in _ESTABLISHED else POSSIBLE,
+                  "how": "its address is taken here" if call.how == REFERENCE else call.how,
+                  **({"called_at": call.line} if call.line is not None else {})}
+                 for call in known.callees if call.path and not never_shown(call.path)]
+        # A call with very many possible targets is one row, so that nobody takes its first names for all of them.
+        named += [{"name": ", ".join(call.names), "certainty": POSSIBLE,
+                   "how": f"{call.how}; any of {call.targets} known functions can run",
+                   **({"called_at": call.line} if call.line is not None else {})} for call in known.open]
+        return sorted(named, key=lambda item: item["certainty"] != EXACT), -1 if known.unresolved else 0
     found, whole = graph.callees(file.path, file.sha256, first, last, word)
     listed = [{"name": short_name(item.name) or item.name, "path": item.path, "line": item.line,
                "certainty": EXACT if item.rank == 0 else POSSIBLE, **({"how": item.reason} if item.reason else {})}
