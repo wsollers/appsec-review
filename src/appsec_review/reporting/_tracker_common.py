@@ -816,15 +816,16 @@ def _normalize_judge_verdict(raw_jv: Any) -> tuple[str | None, str | None]:
     return None, None
 
 
-def _verifiers_required(run_root: Path) -> int:
-    """How many independent verifiers the run asks for each claim, also if a restart changed that.
+def _verifiers_required(run_root: Path, attempt_dir: Path) -> int:
+    """How many independent verifiers the shown review attempt asks for each claim.
 
-    A report has no active attempt, so the last admitted repair decides. If its records can't be verified, the original
-    configuration is used.
+    The attempt's claim names its configuration, also one that a restart adopted. If that can't be verified, the
+    original configuration is used.
     """
-    from appsec_review.observability.monitor_inputs import admitted_run_configuration
+    from appsec_review.runtime.configuration import configuration_snapshot
     try:
-        document, _sha256, _manifest = admitted_run_configuration(run_root, require_base_schema=False)
+        claim = json.loads((attempt_dir / "claim.json").read_text(encoding="utf-8"))
+        document: Any = configuration_snapshot(run_root, claim["resolved_config_sha256"]).document
     except (OSError, ValueError, TypeError, KeyError, AttributeError):
         document = safe_read_json(run_root / "data" / "configuration" / "resolved.json")
     for key in ("jobs", "job_inference_security_review", "settings", "verification", "independent_verifiers"):
@@ -2117,7 +2118,7 @@ def _collect_inflight_isr_cells(run_root: Path, isr_att: JobAttemptRef, snap: Do
     cells_dir = isr_att.attempt_dir / "cells"
     # Several configured verifiers answer a claim each: the last answer of each one counts.
     verifier_by_claim: dict[str, dict[str, tuple[str, str | None]]] = defaultdict(dict)
-    verifiers_required = _verifiers_required(run_root)
+    verifiers_required = _verifiers_required(run_root, isr_att.attempt_dir)
     blue_by_claim: dict[str, list[tuple[str, str | None]]] = defaultdict(list)
     judge_by_claim: dict[str, list[tuple[str, str | None]]] = defaultdict(list)
     red_cells: list[tuple[str | None, Mapping[str, Any]]] = []
