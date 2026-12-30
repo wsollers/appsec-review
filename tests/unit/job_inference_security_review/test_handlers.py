@@ -361,6 +361,12 @@ def test_scope_and_package_units_execute_directly_and_reject_manifest_drift(_ind
         outputs[uid] = _run_unit(job, job_ctx, uid, outputs)
         assert outputs[uid]["terminal_status"] in {"SUCCEEDED", "COMPLETED_WITH_GAPS"}
 
+    # The fixture's tagging saved no source lists: the job says so, and no hunt package names it (its identity would change).
+    assert ("security_tagging", "project_sources", "missing") in {
+        (gap["producer"], gap["scope"], gap["state"]) for gap in outputs["scope.assemble_scope"]["scope_gaps"]}
+    written = (run_root / outputs["packages.assemble_hunt_packages"]["artifact"]["path"]).read_text(encoding="utf-8")
+    assert "project_sources" not in written
+
     drifted = {
         **outputs,
         "scope.accept_manifest": {**outputs["scope.accept_manifest"], "manifest_sha256": "f" * 64},

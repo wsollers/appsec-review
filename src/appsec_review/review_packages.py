@@ -19,7 +19,7 @@ from jsonschema import Draft202012Validator
 from appsec_review.application_paths import application_asset
 from appsec_review.indexing.compile_facts import (
     BUILD_FACT_TYPES, C_FAMILY_SOURCES, FACT_TYPE as FLAG_FACT_TYPE, commands_for, flag_facts, package_command, sources_of)
-from appsec_review.indexing.component_owners import OwnerLookup, accepted_component_owners
+from appsec_review.indexing.component_owners import ComponentOwners, OwnerLookup, accepted_component_owners
 from appsec_review.indexing.products_base import AcceptedShards, Row
 from appsec_review.indexing.store import shard_key
 from appsec_review.jobs.artifacts import ASSEMBLED_REVIEW_PACKAGES
@@ -350,6 +350,13 @@ def published_package_directories(attempt_dir: Path) -> list[Path]:
 def _gap(producer: str, scope: str, state: str, reason: str) -> dict[str, str]:
     return {"gap_id": _digest([producer, scope, state, reason]), "producer": producer,
             "scope": scope, "state": state, "reason": reason}
+
+
+def _ownership_gaps(owners: ComponentOwners) -> list[dict[str, str]]:
+    """That the components of documents follow folders. The manifest says it, not the packages: their identity would
+    change, and with it that of every answer already paid for them."""
+    return [_gap("document_context", "component_ownership", "partial", _bound_reason(
+        f"component ownership: {owners.problem}; the components of documents follow folders only"))] if owners.problem else []
 
 
 def _coverage_gaps(
@@ -2147,6 +2154,8 @@ def assemble_review_packages(
         if document_owners is not None
         else None
     )
+    if document_owners is not None:
+        run_gaps.extend(_ownership_gaps(document_owners))
     for payload, row in sorted(document_facts, key=lambda pair: pair[1].identity):
         result = payload["result"]
         named = result.get("members") or {}
@@ -2168,10 +2177,7 @@ def assemble_review_packages(
         if omitted:
             local_gaps.append(_gap("document_context", row.identity, "truncated",
                                    f"{omitted} document source record(s) exceeded the package grant bound"))
-        assert resolve_doc_subject is not None and document_owners is not None
-        if document_owners.problem:
-            local_gaps.append(_gap("document_context", "component_ownership", "partial", _bound_reason(
-                f"component ownership: {document_owners.problem}; the document's components follow folders only")))
+        assert resolve_doc_subject is not None
         component_id, mapped_sources, mapping_gap = resolve_doc_subject(row, result)
         if mapping_gap is not None:
             local_gaps.append(mapping_gap)
@@ -2360,16 +2366,18 @@ def verify_review_packages(
     stream.finish()
     check_groups, check_gaps = _model_check_groups(view, manifest["max_page_size"], resolved_bounds)
     counts = _package_counts(leads, menus, documents, check_groups, expected)
-    gaps = sorted({
-        **{gap["gap_id"]: gap for gap in [*_input_gaps(view, scanner_available=bool(facts)), *check_gaps]},
-        **stream.package_gaps,
-    }.values(), key=lambda item: item["gap_id"])
+    gaps = {**{gap["gap_id"]: gap for gap in [*_input_gaps(view, scanner_available=bool(facts)), *check_gaps]},
+            **stream.package_gaps}
+    # A manifest written before the ownership gap was named does not have it and stays valid.
+    owner_gaps = {gap["gap_id"]: gap for gap in (_ownership_gaps(accepted_component_owners(view)) if documents else ())}
+    stated = {gap["gap_id"]: gap for gap in manifest["coverage_gaps"]}
+    gaps |= {key: gap for key, gap in owner_gaps.items() if key in stated}
     expected_menus = {
         f"{menu['menu']}:{menu['component_id']}:{menu['partition']:05d}":
             ([item["observation_id"] for item in sorted(menu["members"], key=lambda item: item["observation_id"])],
              menu["next_partition"]) for menu in menus}
     if (manifest["counts"] != counts
-            or manifest["coverage_gaps"] != gaps
+            or manifest["coverage_gaps"] != sorted(gaps.values(), key=lambda item: item["gap_id"])
             or stream.kind_counts != Counter(
                 {key: counts[key] for key in ("finding_lead", "hunt", "document_hunt", "threat_model_hunt")
                  if counts.get(key)})

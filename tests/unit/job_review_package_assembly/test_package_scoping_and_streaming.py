@@ -739,14 +739,15 @@ def test_streaming_verify_review_packages_retains_constant_memory_and_accepts_ge
         verify_review_packages(core, pkg_dir)
 
 
-def _gaps_besides_ownership(document: dict[str, Any]) -> list[dict[str, Any]]:
-    """These runs have no source lists of security tagging, which the packages with documents have to say."""
+def _gaps_besides_ownership(manifest: dict[str, Any]) -> list[dict[str, Any]]:
+    """These runs have no source lists of security tagging. The manifest says so; no package does, which keeps their
+    identities the same as before it was said."""
     ownership, others = [], []
-    for gap in document["coverage_gaps"]:
+    for gap in manifest["coverage_gaps"]:
         (ownership if gap["reason"].startswith("component ownership: ") else others).append(gap)
     assert [(gap["state"], gap["reason"]) for gap in ownership] == [(
         "partial", "component ownership: security tagging saved no project source lists; "
-                   "the document's components follow folders only")]
+                   "the components of documents follow folders only")]
     return others
 
 
@@ -822,11 +823,11 @@ def test_document_hunt_maps_unique_implementations_and_ignores_outbound_cpp_clie
     assert doc_pkgs["route:GET /internal/ledger"]["scope"]["component_id"] == "comp-ledger"
     assert doc_pkgs["boundary:gateway_ingress"]["scope"]["component_id"] == "comp-gateway"
     for pkg in doc_pkgs.values():
-        assert _gaps_besides_ownership(pkg) == []
+        assert pkg["coverage_gaps"] == []
         assert pkg["scope"]["source_ids"]
 
 
-def test_document_hunt_emits_gap_only_when_unmapped_or_ambiguous(tmp_path: Path) -> None:
+def test_document_hunt_emits_gap_only_when_unmapped_or_ambiguous(tmp_path: Path, monkeypatch) -> None:
     py_a = b'from flask import Flask\napp = Flask(__name__)\n@app.get("/api/dup")\ndef handler():\n    return {}\n'
     py_b = b'from flask import Flask\napp = Flask(__name__)\n@app.get("/api/dup")\ndef handler():\n    return {}\n'
 
@@ -856,12 +857,19 @@ def test_document_hunt_emits_gap_only_when_unmapped_or_ambiguous(tmp_path: Path)
     missing_pkg = doc_pkgs["route:POST /api/missing"]
     assert missing_pkg["scope"]["component_id"] == "document-corpus"
     assert missing_pkg["scope"]["source_ids"] == []
-    assert [g["state"] for g in _gaps_besides_ownership(missing_pkg)] == ["unavailable"]
+    assert [g["state"] for g in missing_pkg["coverage_gaps"]] == ["unavailable"]
 
     dup_pkg = doc_pkgs["route:GET /api/dup"]
     assert dup_pkg["scope"]["component_id"] == "document-corpus"
     assert dup_pkg["scope"]["source_ids"] == []
-    assert [g["state"] for g in _gaps_besides_ownership(dup_pkg)] == ["ambiguous"]
+    assert [g["state"] for g in dup_pkg["coverage_gaps"]] == ["ambiguous"]
+
+    # Packages of a run from before the ownership gap was named are the same ones, and stay valid without it.
+    with monkeypatch.context() as patched:
+        patched.setattr(review_packages, "_ownership_gaps", lambda _owners: [])
+        earlier, earlier_manifest = publish_review_packages_with_manifest(core, max_page_size=20)
+    assert len(earlier_manifest["coverage_gaps"]) == len(_manifest["coverage_gaps"]) - 1
+    assert verify_review_packages(core, earlier)["packages"] == _manifest["packages"]
 
 
 def test_a_document_subject_in_a_file_without_a_component_is_unassigned(tmp_path: Path) -> None:
@@ -1481,4 +1489,4 @@ def test_components_that_only_member_files_name_do_not_move_a_document_hunt(tmp_
             component_links_omitted=0)])])
     hunt = next(item for item in _packages(run) if item["kind"] == "document_hunt")
     assert hunt["scope"]["component_id"] == "comp-a"
-    assert _gaps_besides_ownership(hunt) == []
+    assert hunt["coverage_gaps"] == []

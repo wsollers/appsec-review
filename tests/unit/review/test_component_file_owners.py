@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from appsec_review.jobs.job_inference_security_review.file_owners import with_file_owners
+from appsec_review.jobs.job_inference_security_review.file_owners import missing_source_lists, with_file_owners
 from appsec_review.jobs.job_security_tagging.producers import ownership_rules
 from appsec_review.jobs.project_sources import ProjectListing
 from appsec_review.review.behavior import graph_operations
@@ -103,16 +103,15 @@ def test_most_exposed_owner_comes_first_in_any_order(accepted, tmp_path, classes
         assert listed.component_for(IO).component_id == NATIVE
 
 
-def test_runs_without_source_lists_keep_folder_ownership_and_say_so(accepted, tmp_path):
+def test_runs_without_source_lists_keep_their_packages_and_say_so_in_the_job_only(accepted, tmp_path):
     _, scope = accepted
     old = saved(tmp_path, scope, {PARSE: (SVC,)}, schema="appsec-review/tag-scope/2")
     for documents in ([], old):
-        without = with_file_owners(scope, documents)
-        assert answers(without) == answers(scope)
-        [gap] = set(without.gaps) - set(scope.gaps)
+        assert with_file_owners(scope, documents) is scope
+        [gap] = missing_source_lists(replace(scope, gaps=()))
         assert (gap.producer, gap.scope, gap.state) == ("security_tagging", "project_sources", "missing")
     empty = with_file_owners(scope, saved(tmp_path / "empty", scope, {}))
-    assert answers(empty) == answers(scope) and empty.gaps == scope.gaps
+    assert answers(empty) == answers(scope) and empty.gaps == scope.gaps and missing_source_lists(empty) == ()
     collection = collect_leads(scope)
     assert build_units(empty, collection, unit_max_files=20) == build_units(scope, collection, unit_max_files=20)
 

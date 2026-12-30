@@ -134,7 +134,7 @@ from appsec_review.review.risk_exceptions import (
     RECORD_NAME, TrackerExceptions, job_policy, review_exceptions_record, review_tracker_exceptions,
 )
 from appsec_review.review.scoring.cwe_impact import ImpactCatalog
-from appsec_review.review.scope import AcceptedScope, ScopeGap, accept_manifest
+from appsec_review.review.scope import AcceptedScope, ScopeGap, accept_manifest, sorted_gaps
 from appsec_review.review.slicing.sources import AcceptedSliceSources
 from appsec_review.review.teams import ReviewTeamSemaphore
 from appsec_review.review.scoring.evidence_source import AcceptedEvidenceSource
@@ -152,7 +152,7 @@ from appsec_review.storage.rows import document_chunks, read_document
 from appsec_review.storage.whole_file import read_file_bytes
 
 from . import audit, bounded_publication, chain_check, chains, stages
-from .file_owners import with_file_owners
+from .file_owners import missing_source_lists, with_file_owners
 from .schemas import SchemaSet, SCHEMA_DIRECTORY
 from .teams import (
     WARRANTS_SCHEMA,
@@ -788,13 +788,14 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
     def assemble_scope(unit: UnitContext) -> Mapping[str, Any]:
         scope = _scope(unit)
         evidence_map = scope.evidence_map()
-        gaps = [f"{gap.producer}:{gap.scope}: {gap.state}" for gap in scope.gaps]
+        scope_gaps = sorted_gaps((*scope.gaps, *missing_source_lists(scope)))
+        gaps = [f"{gap.producer}:{gap.scope}: {gap.state}" for gap in scope_gaps]
         return {"artifact": _write(unit, "evidence-map.json", evidence_map, artifact=REVIEW_ACCEPTED_SCOPE),
                 "evidence_map_sha256": sha256_hex(evidence_map),
                 "components": sorted(item.identity for item in scope.components),
                 "source_languages": {item.identity: item.language for item in scope.source_files if item.language},
                 "build_unit_languages": {item.build_unit_id: list(item.languages) for item in scope.build_units},
-                "scope_gaps": [gap.record() for gap in scope.gaps], "gaps": bounded_gap_messages(gaps, 200),
+                "scope_gaps": [gap.record() for gap in scope_gaps], "gaps": bounded_gap_messages(gaps, 200),
                 "terminal_status": _status(gaps)}
 
     # triage -------------------------------------------------------------------------------------
