@@ -27,7 +27,7 @@ from appsec_review.inference.cyber_filter import is_refused_answer
 from appsec_review.machine_faults import raise_machine_fault
 from appsec_review.storage import canonical_json
 
-from . import member_uses, named_code, queued, side_context
+from . import member_uses, named_code, queued, side_context, switches
 from .c_subjects import blank
 from .call_context import REACHED
 from .evidence import redact
@@ -223,12 +223,19 @@ def missing_definitions(proposal: Mapping[str, Any], packages: Sequence[Mapping[
                         function, FUNCTION, record["reference"]["source_identity"], source.path, lines), hide=_hide)
                     shown = {(entry["name"], entry["path"]) for entry in released}  # with the declaration
                     entries = [*released, *(entry for entry in entries if (entry.get("name"), entry.get("path")) not in shown)]
+                if source:
+                    own_text = "\n".join(source.lines[lines[0] - 1:lines[1]])
+                    decided = switches.entries(whole, [own_text, *(
+                        entry["text"] for entry in (*behind, *entries, *before, *beside) if entry.get("text"))],
+                        said=_said(answer), names=_named(_said(answer)), own=own, hide=_hide)
+                    shown = {(entry["name"], entry.get("path")) for entry in decided}
+                    entries = [*decided, *(entry for entry in entries if (entry.get("name"), entry.get("path")) not in shown)]
                 if source and queued.SPEAKS_OF_LATER.search(_said(answer)):
                     called = [entry for entry in (*behind, *entries, *before, *beside) if entry.get("text")
                               and entry["kind"] in {DEFINITION, side_context.CALL, named_code.NAMED_CODE}
                               and entry.get("relation") != "caller"]
                     entries = [*queued.entries(whole, [
-                        (function, "\n".join(source.lines[lines[0] - 1:lines[1]])),
+                        (function, own_text),
                         *((entry.get("name", ""), entry["text"]) for entry in called)],
                         asked=Place(function, FUNCTION, source.path, source.path, lines), said=said, hide=_hide), *entries]
             had = given.get(package["row_id"], {}).get(item["obligation_id"], ())
@@ -431,6 +438,8 @@ def _behind(packages: Sequence[Mapping[str, Any]], names: set[str], classes: Map
 
 
 def _place(entry: Mapping[str, Any]) -> tuple[Any, ...]:
+    if entry["kind"] == named_code.SWITCH:
+        return entry["kind"], entry["name"]  # Said again of a definition that the request has: the kind is what is new.
     if "definitions" in entry:
         return entry["kind"], entry["name"], canonical_json(entry["definitions"])
     if "path" not in entry or entry["kind"] == named_code.MEMBER_USES:

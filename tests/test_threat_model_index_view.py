@@ -696,7 +696,8 @@ def test_scoped_control_citations_must_select_a_reviewed_obligation_in_the_accep
         {"row_id": "route", "obligations": [
             {"final_outcome": "cannot_verify", "disposition": "pending"},
             {"final_outcome": "satisfied", "disposition": "independently_assessed",
-             "obligation": {"subject": {"subject_id": "route"}}}]}]})
+             "obligation": {"subject": {"subject_id": "route"}}},
+            {"final_outcome": "depends_on_switch", "disposition": "depends_on_switch"}]}]})
     run.accept_artifacts(producer, [shard])
     with admitted(run):
         view = run.view()

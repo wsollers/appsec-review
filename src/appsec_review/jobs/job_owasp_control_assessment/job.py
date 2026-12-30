@@ -132,6 +132,7 @@ from appsec_review.owasp_workbench.not_asked import set_aside
 from appsec_review.owasp_workbench.compiled_branches import load as load_branches
 from appsec_review.owasp_workbench.recorded_expansions import load as load_macro_facts
 from appsec_review.owasp_workbench.repeats import ask_once, is_repeat, record_repeats
+from appsec_review.owasp_workbench.switches import DEPENDS_ON_SWITCH
 from appsec_review.owasp_workbench.versions import implemented_parser_versions
 from appsec_review.owasp_workbench.whole_source import WholeSource
 from appsec_review.reachability.callers import ProgramCallers
@@ -2728,6 +2729,8 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
                 item.get("final_outcome") == NOT_APPLICABLE for row in results for item in row.get("obligations", ())),
             "questions_without_a_failure_found": sum(
                 item.get("final_outcome") == NO_FAILURE_FOUND for row in results for item in row.get("obligations", ())),
+            "questions_that_depend_on_a_switch": sum(
+                item.get("final_outcome") == DEPENDS_ON_SWITCH for row in results for item in row.get("obligations", ())),
             "failures_claimed_by_one_model": sum(
                 (dispute_of(item) or {}).get("reason") == ASSESSOR_ONLY
                 for row in results for item in row.get("obligations", ())),

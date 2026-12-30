@@ -23,6 +23,7 @@ from .whole_source import ONE_OF, Place, WholeSource, choose, fits
 NAMED_CODE = "named_code"
 QUEUED_WORK = "queued_work"
 MEMBER_USES = "member_uses"
+SWITCH = "switch"
 KINDS = frozenset({NAMED_CODE, QUEUED_WORK})  # those of which one marked `possible` carries no pass
 POSSIBLE_GAP = "the answer relies on code that was only given as possibly what is meant: "
 DECLARED_ONLY = "declared"
@@ -78,11 +79,11 @@ def entries(whole: WholeSource, names: Iterable[str], *, own: str, path: str, li
     for name in names:
         chosen = choose(whole, name, own)
         if chosen is None:
-            macros = _macro(whole, name, hide)
+            macros = of_macro(whole, name, hide)
             found += macros
             holder = name.rpartition("::")[0] or own
             if not macros and holder:
-                found += [_entry(whole, place, name, hide, found_as=DECLARED_ONLY) for place in whole.declared(holder, simple_name(name))
+                found += [definition(whole, place, name, hide, found_as=DECLARED_ONLY) for place in whole.declared(holder, simple_name(name))
                           if place.identity not in listed and not _has(held, place)]
             continue
         places = sorted(chosen.places, key=lambda place: -len(commonprefix([place.path, path])))
@@ -91,7 +92,7 @@ def entries(whole: WholeSource, names: Iterable[str], *, own: str, path: str, li
         others = [place for place in (*places, *chosen.others) if place not in given]
         several = chosen.match == ONE_OF
         unseen = [place for place in others if not _has(held, place)]
-        found += [entry for place in given if (entry := _entry(
+        found += [entry for place in given if (entry := definition(
             whole, place, name, hide, found_as=chosen.match,
             **({"one_of": len(places) + len(chosen.others)} if several and len(places) + len(chosen.others) > 1 else {}),
             **({"match": "possible"} if several and (unseen or not chosen.complete) else {}),
@@ -113,7 +114,7 @@ def _open(whole: WholeSource, identity: str) -> SourceText | None:
         return None
 
 
-def _entry(whole: WholeSource, place: Place, name: str, hide: Callable[[str], str], **about: Any) -> dict[str, Any] | None:
+def definition(whole: WholeSource, place: Place, name: str, hide: Callable[[str], str], **about: Any) -> dict[str, Any] | None:
     if (source := _open(whole, place.identity)) is None:
         return None
     inside = conditions_at("\n".join(source.lines), place.lines[0]) if source.language == C_CPP else []
@@ -123,7 +124,7 @@ def _entry(whole: WholeSource, place: Place, name: str, hide: Callable[[str], st
             "text": side_context.excerpt(source.lines, *place.lines, hide=hide, most=MAX_LINES)}
 
 
-def _macro(whole: WholeSource, name: str, hide: Callable[[str], str]) -> list[dict[str, Any]]:
+def of_macro(whole: WholeSource, name: str, hide: Callable[[str], str]) -> list[dict[str, Any]]:
     """The macro of this name, with the definitions of every file that has one."""
     texts = {source.path: "\n".join(source.lines) for identity in whole.look(name).macros
              if (source := _open(whole, identity)) is not None}
@@ -131,7 +132,7 @@ def _macro(whole: WholeSource, name: str, hide: Callable[[str], str]) -> list[di
 
 
 def shown(context: Iterable[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
-    return [entry for entry in context if entry.get("kind") in KINDS or entry.get("kind") == MEMBER_USES]
+    return [entry for entry in context if entry.get("kind") in {*KINDS, MEMBER_USES, SWITCH}]
 
 
 def only_possible(given: Iterable[Mapping[str, Any]], primaries: Sequence[str]) -> list[str]:

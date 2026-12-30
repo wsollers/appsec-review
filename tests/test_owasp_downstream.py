@@ -20,7 +20,7 @@ from appsec_review.indexing.store import ShardSet
 from appsec_review.jobs.job_review_data_indexing.job import owasp_status
 from appsec_review.owasp_workbench import indexes
 from appsec_review.owasp_workbench.evidence import EvidenceResolver
-from appsec_review.owasp_workbench.engine import extract_verified_control_gaps, verified_control_gap_candidate
+from appsec_review.owasp_workbench.engine import agreed_failures, extract_verified_control_gaps, verified_control_gap_candidate
 from appsec_review.retrieval import (
     EntityKind, EntityRecord, IndexIdentity, LogicalIdentity, RetrievalCore, SourceLocation, write_manifest,
 )
@@ -545,6 +545,21 @@ def test_precomputed_interpretation_is_indirect_even_with_only_resolving_source(
     for predicate in Predicate:
         assert classify(EntityKind.PRECOMPUTED_FACT, predicate, tuple(Predicate),
                         fact_payload=payload) is Admissibility.INDIRECT
+
+
+def test_an_answer_that_depends_on_a_switch_is_neither_a_pass_nor_a_lead_for_later_steps(tmp_path):
+    fixture = _fixture(tmp_path)
+    row = _record(*_references(fixture))
+    row.update(control_status="cannot_verify", verification_status="unresolved", lead_eligible=False)
+    row["observations"] = []
+    row["obligations"][0].update(outcome="cannot_verify", final_outcome="depends_on_switch", disposition="depends_on_switch",
+                                 depends_on_switch=["CheckEnabled"])
+    _publish(fixture, [row])
+    controls = [entry for package in project_and_assemble(fixture).assembly.packages
+                for entry in package.resolved()["context"] if entry.get("control_assessment")]
+    assert controls and {entry["role"] for entry in controls} == {"control_context"}
+    assert {entry["control_assessment"]["control_status"] for entry in controls} == {"cannot_verify"}
+    assert not agreed_failures(row) and not verified_control_gap_candidate(row)
 
 
 def test_scoped_effective_controls_reach_blue_context_without_claiming_component_safety(tmp_path):

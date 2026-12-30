@@ -903,6 +903,7 @@ def test_a_satisfied_control_is_shown_with_its_place_and_lowers_no_threat() -> N
 
 @pytest.mark.parametrize("answers", [
     pytest.param([_answer(start=100, end=140)], id="another-function"),
+    pytest.param([_answer(final_outcome="depends_on_switch", disposition="depends_on_switch")], id="only-as-shipped"),
     pytest.param([_answer("server/other.c")], id="another-file"),
     pytest.param([_answer(requirement="V16.5.3")], id="another-control"),
     pytest.param([_answer(component="component:other")], id="another-component"),

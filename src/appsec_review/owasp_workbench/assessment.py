@@ -70,7 +70,7 @@ from .batching import (
     reading_order,
     trim,
 )
-from . import c_subjects, member_uses, named_code, other_flaws, own_links, queued, relied_on, unmet_condition
+from . import c_subjects, member_uses, named_code, other_flaws, own_links, queued, relied_on, switches, unmet_condition
 from .call_context import REACHED, exact_link, is_indirect, known_link, possible_links, reached_link
 from .containment import MAX_ERROR_CHARS, PART_FAILED, ReceiptIntegrityError, containable_failure, error_text
 from .control_groups import for_cheaper_model
@@ -147,6 +147,8 @@ def _round_limit(settings: OwaspSettings, role: str) -> int:
         return min(settings.max_turns, settings.max_assessor_rounds)
     return settings.max_turns
 SOME_NOT_APPLICABLE = "question(s) do not apply to the code they name; the row is not counted as satisfied"
+SOME_DEPEND_ON_SWITCH = ("question(s) hold only with a build option or runtime setting as shipped; the row is not counted "
+                         "as satisfied")
 SOME_WITHOUT_FAILURE = ("question(s) without a failure found: one answer says satisfied, the other that the question does "
                         "not apply; the row is not counted as satisfied")
 CONTROL_UNRESOLVED = "material obligations remain unresolved; no safe/unsafe conclusion"
@@ -2836,13 +2838,18 @@ def accept_obligations(package: Mapping[str, Any], proposal: Mapping[str, Any] |
             value["gaps"].append("material prerequisites remain assumed or requested, not established")
         if outcome == "satisfied" and (not value["supporting"] or value["contradictory"]):
             value["gaps"].append("satisfied proposal has unresolved material proof requirements")
+        as_shipped, limitations = switches.said(item["limitations"], str(item["rationale"]))
         if outcome in {"satisfied", NOT_APPLICABLE}:
+            if switches.unnamed(limitations) or as_shipped and outcome == NOT_APPLICABLE:
+                value["gaps"].append(switches.UNNAMED)
+            elif unseen := switches.not_given(as_shipped, shown, obligation["evidence_ids"]):
+                value["gaps"].append(switches.NOT_SHOWN + ", ".join(unseen))
             cited = [resolved for _, resolved, check in resolved_citations if check.get("reason") is None]
-            if unmet := unmet_condition.gap(item["limitations"], [
+            if unmet := unmet_condition.gap(limitations, [
                     lines for resolved in cited if (lines := resolved["reference"]["locator"].get("lines"))], [
                     str((resolved.get("source_subject") or {}).get("name") or "") for resolved in cited]):
                 value["gaps"].append(unmet)
-            if flaw := other_flaws.gap(package["control"]["id"], item["limitations"],
+            if flaw := other_flaws.gap(package["control"]["id"], limitations,
                                        str((obligation.get("subject") or {}).get("name") or "").rpartition(" in ")[2]):
                 value["gaps"].append(flaw)
         if outcome == NOT_APPLICABLE and (not value["supporting"] or value["contradictory"]):
@@ -2889,10 +2896,13 @@ def accept_obligations(package: Mapping[str, Any], proposal: Mapping[str, Any] |
             value["gaps"].append(named_code.POSSIBLE_GAP + ", ".join(unsure))
         if obligation["evidence_mode"] in {"dynamic_runtime", "manual_observation"}:
             value["gaps"].append("no accepted environment-bound runtime/manual evidence adapter is available")
+        if as_shipped and outcome == "satisfied" and not value["gaps"]:
+            value[switches.FIELD] = as_shipped
+            value["gaps"].append(switches.HOLDS_AS_SHIPPED + ", ".join(as_shipped))
         value["outcome"] = outcome if not value["gaps"] else "cannot_verify"
         if value["outcome"] == "not_satisfied":
             value["hypotheses"] = list(item["hypotheses"])
-        if value["outcome"] == "cannot_verify" and not value["evidence_requests"]:
+        if value["outcome"] == "cannot_verify" and not value["evidence_requests"] and switches.FIELD not in value:
             value["evidence_requests"] = ["Obtain decisive subject-bound evidence for the invariant and alternate paths."]
         accepted.append(value)
     return accepted
@@ -3214,8 +3224,11 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
             shared = _shared_models(written.get(obligation_id), checked.get(obligation_id)) if reviewed else []
             for model in shared[:1]:
                 same_model[model] = same_model.get(model, 0) + 1
+            depends_on = switches.of_both(first, second) if reviewed and not shared else []
             disposition = (
-                "independently_assessed"
+                switches.DEPENDS_ON_SWITCH
+                if depends_on
+                else "independently_assessed"
                 if reviewed and not shared and status == review_status and status != "cannot_verify"
                 else NO_FAILURE_FOUND
                 if reviewed and not shared and no_failure_found(status, review_status)
@@ -3237,7 +3250,7 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
                     and package["row_id"] in to_review_ids and obligation_id not in unreviewed
                     and not earlier_failures.settle(first, second, rechecked[obligation_id], finding, written=[
                         checked.get(obligation_id), checker.get("answered_by", {}).get(package["row_id"], {}).get(
-                            obligation_id)]) and disposition in {"independently_assessed", NO_FAILURE_FOUND}):
+                            obligation_id)]) and disposition in {"independently_assessed", NO_FAILURE_FOUND, switches.DEPENDS_ON_SWITCH}):
                 disposition = "unresolved"
             # A failure that the second verifier confirms against the reviewer is settled, but the dispute stays visible.
             settled = disposition == "independently_assessed" and status != review_status
@@ -3250,14 +3263,14 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
                                           "second_verifier_rationale": again.get("rationale")}
                                          if (again := first.get(failure_check.NAME)) else {}),
                                       **({"settled": True} if settled else {})})
-            if disposition == NO_FAILURE_FOUND:
-                status = NO_FAILURE_FOUND
+            if disposition in {NO_FAILURE_FOUND, switches.DEPENDS_ON_SWITCH}:
+                status = disposition
             elif status == failure_check.FAILED and not failure_check.stands(first):
                 status = "cannot_verify"
             elif status in {"satisfied", NOT_APPLICABLE} and disposition != "independently_assessed":
                 status = "cannot_verify"
             first.update({"disposition": disposition, "independent_assessment": second,
-                          "final_outcome": status})
+                          "final_outcome": status, **({switches.FIELD: depends_on} if status == switches.DEPENDS_ON_SWITCH else {})})
             if besides := other_flaws.of_answers(package["control"]["id"], first["obligation"], {
                     "assessor": first, "independent_reviewer": second}):
                 first[other_flaws.FIELD] = besides
@@ -3278,7 +3291,7 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
         observations.extend(missing_reviewer_only(package["row_id"], assessed, observations))
         # A row with some questions that do not fit is neither satisfied nor not_applicable as a whole.
         status = ("not_satisfied" if "not_satisfied" in states else states[0]
-                  if len(set(states)) == 1 and states[0] != NO_FAILURE_FOUND else "cannot_verify")
+                  if len(set(states)) == 1 and states[0] not in {NO_FAILURE_FOUND, switches.DEPENDS_ON_SWITCH} else "cannot_verify")
         supported_items = [item for item in assessed if item["obligation"].get("supported")]
         has_verified_violation = (
             status == "not_satisfied"
@@ -3302,7 +3315,8 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
                 gaps.append(CONTROL_UNRESOLVED)
             else:
                 gaps.extend(f"{states.count(state)} {text}" for state, text in (
-                    (NOT_APPLICABLE, SOME_NOT_APPLICABLE), (NO_FAILURE_FOUND, SOME_WITHOUT_FAILURE)) if state in states)
+                    (NOT_APPLICABLE, SOME_NOT_APPLICABLE), (NO_FAILURE_FOUND, SOME_WITHOUT_FAILURE),
+                    (switches.DEPENDS_ON_SWITCH, SOME_DEPEND_ON_SWITCH)) if state in states)
         # A batch dispatched in parts (batching.plan_parts) reports each row's own status and budget gaps.
         row_completion = _row_completion(row_worker, package["row_id"])
         for role, result in (("worker", row_worker), ("reviewer", row_reviewer)):
@@ -3326,7 +3340,7 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
             "status": status, "execution_completion": row_completion,
             "verification_status": verification, "coverage_completeness": NOT_APPLICABLE
             if status == NOT_APPLICABLE else "partial"
-            if not states or any(state == "cannot_verify" for state in states) else "scoped",
+            if not states or {"cannot_verify", switches.DEPENDS_ON_SWITCH} & set(states) else "scoped",
             "assessment_mode": "assessment", "obligations": assessed,
             "observations": observations, "disagreements": disagreements,
             "worker_attempt_count": sum(attempt.get("dispatched", False)
