@@ -145,6 +145,10 @@ POSSIBLE_CALLER = (" A check in a caller marked `possible`, or above a `possible
                    "speaks of callers at all while no established one is given: "
                    "mention a caller that the conclusion does not depend on in `limitations` only. For `not_satisfied`, "
                    "call a way through it possible, not established.")
+POSSIBLE_CALLED = (" The same holds for a called function marked `possible` and for one named in `open_calls`: another one can run "
+                   "in its place. `satisfied` and `not_applicable` are not accepted when their rationale names one: if the "
+                   "conclusion depends on what it does, answer `cannot_verify` and name it in `assumptions`, else mention it in "
+                   "`limitations` only.")
 _WEAKER_BELOW = "a later call on the way to the asked function is only possible: {reason}"
 _BY_WAY = "the call goes through functions whose source can't be shown, such as library code that runs a stored function; {known}"
 # Why a call from the program stores is only possible.
@@ -390,6 +394,10 @@ class CallContext:
         if any(link["relation"] == "caller" and link["match"] == "possible" for link in links.values()) or any(
                 map(side_context.is_possible, beside)):
             rule += POSSIBLE_CALLER
+        if any(link["relation"] == "callee" and link["match"] == "possible" for link in links.values()) or any(
+                entry["kind"] == OPEN or entry["kind"] == side_context.CALL and entry["relation"] == "callee"
+                and entry["match"] == "possible" for entry in beside):
+            rule += POSSIBLE_CALLED
         package["call_context"] = _context(rule, list(links.values()), unknown, side_context.once(beside))
         if not added:
             return

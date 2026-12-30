@@ -81,13 +81,14 @@ def test_an_established_way_stays_established_all_along(world, stores):  # noqa:
 
 
 def _answer(world, stores, rationale, *edges, outcome="satisfied", sources=SOURCES, functions=FUNCTIONS,  # noqa: F811
-            cite=None, graph=None, own=True):
+            cite=None, graph=None, own=True, control="V16.5.1"):
     """What is accepted of an answer that cites only the asked function, or also the linked one called ``cite``, which
     without ``own`` is the only one. With ``graph`` the calls that it adds are the only known ones."""
     item = world(sources)
     if graph:
         graph(item)
-    package, _ = item.package(stores=None if graph else stores(*edges, functions=functions))
+    package, _ = item.package(control, stores=None if graph else stores(*edges, functions=functions, **(
+        {} if control == "V16.5.1" else {"roots": ()})))
     question = next(value for name, value in _questions(package).items() if name.endswith(functions[0].name.partition("(")[0]))
     cited = [record["reference"] for record in package["evidence_references"]
              if own and record["evidence_id"] == question["evidence_ids"][0]]
@@ -539,6 +540,47 @@ def test_the_same_question_ends_its_lookup_after_the_same_work(world, stores, mo
     package, provider = item.package("V8.2.2", stores=stores(OWN_CHECK, functions=ORDER_FUNCTIONS, roots=()))
     assert any("did not finish" in gap for gap in provider.gaps())
     assert not package["call_context"]["links"]
+
+
+CHECKS = (OWN_CHECK, RULE)
+MANY = tuple(Function(f"rule{at}", f"Rule{at}::check_access(int)", "src/other.cpp", 4, 6) for at in range(12))
+OPEN_CHECK = (OWN_CHECK, *(RULE._replace(target=item.key, kind="virtual_call") for item in MANY))
+
+
+@pytest.mark.parametrize("rationale, edges, stands", [
+    ("`rule->check_access` refuses a foreign order.", CHECKS, False),
+    ("Line 10 calls Rule::check_access, which refuses it.", CHECKS, False),
+    ("The access is checked in src/other.cpp lines 4-6.", CHECKS, False),
+    ("check_access refuses it, whichever class it is of.", OPEN_CHECK, False),
+    ("DeleteOrderMsg::check_owner refuses a foreign order.", CHECKS, True),
+    ("Line 9 returns when check_owner (src/order.cpp:1-3) is false.", CHECKS, True),
+    ("Rule is only read and the order is checked in line 9.", CHECKS, True)],
+    ids=["short", "class", "lines", "one-of-many", "established", "established-lines", "class-alone"])
+@pytest.mark.parametrize("outcome", ["satisfied", "not_applicable", "not_satisfied"])
+def test_a_control_does_not_pass_on_a_named_function_that_is_only_possibly_called(  # noqa: F811
+        world, stores, rationale, edges, stands, outcome):
+    result = _answer(world, stores, rationale, *edges, outcome=outcome, sources=ORDERS,
+                     functions=(*ORDER_FUNCTIONS, *(MANY if edges is OPEN_CHECK else ())), control="V8.2.2")
+    kept = stands or outcome == "not_satisfied"
+    assert (result["outcome"], bool(result["gaps"])) == (outcome if kept else "cannot_verify", not kept)
+    assert any("rests on a called function that is only possible" in gap for gap in result["gaps"]) is not kept
+    assert any("a call that is only possible is not established" in text for text in result["limitations"]) is (
+        kept and not stands)
+
+
+def test_only_a_request_with_a_possible_called_function_says_what_that_means(world, stores):  # noqa: F811
+    for edges, said in ((CHECKS, True), (OPEN_CHECK, True), ((OWN_CHECK,), False)):
+        _, package = _callees(world, stores, *edges, functions=(*ORDER_FUNCTIONS, *(MANY if edges is OPEN_CHECK else ())))
+        assert (call_context.POSSIBLE_CALLED in package["call_context"]["rule"]) is said
+
+
+@pytest.mark.parametrize("rationale, named", [
+    ("The array holds Item pointers and its length is a byte.", False), ("Item::Item sets the length to zero.", True),
+    ("The `Item` constructor sets the length to zero.", True), ("The constructor of Item sets it.", True)])
+def test_the_name_of_a_class_does_not_name_its_constructor(rationale, named):
+    known = relied_on.Callers([relied_on.Caller(("Store::Copy",), "src/a.cpp", (1, 9), True)], [], [], [],
+                              [relied_on.Caller(("Item::Item(int)",), "src/item.cpp", (4, 6), False)])
+    assert bool(relied_on.only_possibly_called(known, rationale)) is named
 
 
 DEEP = {

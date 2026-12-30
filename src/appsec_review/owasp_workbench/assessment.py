@@ -2643,7 +2643,9 @@ def accept_obligations(package: Mapping[str, Any], proposal: Mapping[str, Any] |
                 context, {record.get("evidence_id"): record for record in package["evidence_references"]},
                 obligation["evidence_ids"], bound=[
                     str(resolved.get("evidence_id")) for _, resolved, check in resolved_citations
-                    if (check.get("prerequisite_binding") or {}).get("kind") == "caller"])
+                    if (check.get("prerequisite_binding") or {}).get("kind") == "caller"],
+                reached=[entry for identity in obligation["evidence_ids"]
+                         for entry in package.get(REACHED, {}).get(identity, ())])
             named = relied_on.only_possible(callers, str(item["rationale"]))
             if named and outcome == "not_satisfied":
                 value["limitations"].append(relied_on.limitation(named))
@@ -2651,6 +2653,11 @@ def accept_obligations(package: Mapping[str, Any], proposal: Mapping[str, Any] |
                 value["gaps"].append(relied_on.gap(named))
             elif outcome != "not_satisfied" and (word := relied_on.of_callers(callers, str(item["rationale"]))):
                 value["gaps"].append(relied_on.unnamed_gap(word))
+            if called := relied_on.only_possibly_called(callers, str(item["rationale"])):
+                if outcome == "not_satisfied":
+                    value["limitations"].append(relied_on.called_limitation(called))
+                else:
+                    value["gaps"].append(relied_on.called_gap(called))
         if obligation["evidence_mode"] in {"dynamic_runtime", "manual_observation"}:
             value["gaps"].append("no accepted environment-bound runtime/manual evidence adapter is available")
         value["outcome"] = outcome if not value["gaps"] else "cannot_verify"
@@ -3044,6 +3051,7 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
             "limitations": sorted(set([*package.get("limitations", ()),
                 *(text for item in assessed for text in item["limitations"]),
                 *(text for item in reviewed_obligations for text in item["limitations"]),
+                *(text for item in assessed for text in (item.get(failure_check.NAME) or {}).get("limitations", ())),
                 *([AGREED_ONLY] if has_verified_violation and untrusted_input_reach(
                     {"control_identity": package["control"]["id"],
                      "obligations": supported_items}) == REACH_NOT_SHOWN else [])])),

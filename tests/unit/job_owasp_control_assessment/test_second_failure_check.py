@@ -101,6 +101,20 @@ def test_a_failure_that_the_second_verifier_does_not_confirm_is_kept_but_not_ver
         assert both["reviewer_rationale"] and both["second_verifier_rationale"]
 
 
+def test_what_limits_the_confirmation_of_the_second_verifier_is_in_the_finding(case, tmp_path):  # noqa: F811
+    confirm = judged(case, {"independent_reviewer": FAILED})
+
+    def limited(request, **options):
+        turn = confirm(request, **options)
+        for row in turn.proposal["results"]:
+            for item in row["obligations"]:
+                item["limitations"] = ["Seen only for the way over the network."]
+        return turn
+
+    row, = checked(case, tmp_path, limited)[0]["results"]
+    assert len(agreed_failures(row)) == 4 and "Seen only for the way over the network." in row["limitations"]
+
+
 def test_only_agreed_failures_are_asked_again(case, tmp_path):  # noqa: F811
     mixed = ["not_satisfied", "satisfied", "not_applicable", "not_satisfied"]
     _, calls = checked(case, tmp_path, assessor=mixed, reviewer=mixed[:3] + ["satisfied"])
