@@ -1,4 +1,4 @@
-"""Decide whether anyone outside the project can influence an issue that isn't in a C++ function.
+"""Decide whether input can reach an issue that isn't in a C++ function, whoever supplies it.
 
 ``review.reach_judgments`` answers from the calls of the program, so a workflow, a Dockerfile, a lock file, a script or a
 declaration comes out of it as ``unknown`` for lack of a function. ``judge_outside_code`` takes its rows and answers those:
@@ -7,7 +7,8 @@ declaration comes out of it as ``unknown`` for lack of a function. ``judge_outsi
   basis ``movable_reference``: the owner can point the name at other code. No model is asked.
 - About the others the model gets one question, with the file and every place that names the subject as evidence
   (``review.reach_outside_evidence``). As in ``reach_judgments``, a no counts only if all of the evidence was shown, a second
-  request says no as well, and both cite lines that were shown. Everything else leaves the issue ``unknown`` and in scope.
+  request says no as well, and both cite lines that were shown. A no also has to say what it rests on, and who supplies the
+  input isn't enough. Everything else leaves the issue ``unknown`` and in scope.
 
 All other rows are copied as they are. Set aside means that the question was answered with no, never that the issue is
 false or the code safe. See docs/architecture/reachability-core.md.
@@ -29,8 +30,9 @@ from appsec_review.review.lead_triage import TriageGuidance, estimated_tokens, l
 from appsec_review.review.line_owners import C_FAMILY
 from appsec_review.review.reach_judgment_settings import ReachJudgmentSettings
 from appsec_review.review.reach_judgment_text import Evidence
-from appsec_review.review.reach_judgments import (GUIDANCE_ROLE, JUDGMENT, NO, YES, FunctionSources, Subject, _Answers, _Judge,
-                                                  _no_call, _publish, _Question, _Step, judge_for, states_of)
+from appsec_review.review.reach_judgments import (CANNOT_TELL, GUIDANCE_ROLE, JUDGMENT, NO, OFF_THE_PATH, YES, FunctionSources,
+                                                  Subject, _Answers, _Judge, _no_call, _publish, _Question, _Step, judge_for,
+                                                  states_of)
 from appsec_review.review.reach_outside_evidence import KINDS, NO_LOCATION, Outside, Reference
 from appsec_review.review.without_input import REASONS as WITHOUT_INPUT_REASONS
 from appsec_review.runtime.capacity import Slots, model_slots
@@ -40,6 +42,8 @@ SUMMARY = "appsec-review/reachability-outside-summary/1"
 ESTIMATE = "appsec-review/reachability-outside-estimate/1"
 TASK = "judge_outside_code"
 MOVABLE = "movable_reference"
+PATH_GROUNDS = ("fixed_values", "not_used", "not_passed_on")
+SUPPLIER = "supplier"           # the no rests on who supplies the input, so it says nothing about the path
 NO_FUNCTION = NOT_HERE | OUTSIDE_FUNCTIONS | {NO_LOCATION}
 LIBRARY_FIELDS = ("id", "cve_id", "library", "version", "binary", "status")
 _LOG = logging.getLogger(__name__)
@@ -50,8 +54,18 @@ def load_outside_code_guidance(repository_root: Path) -> TriageGuidance:
 
 
 class _OutsideJudge(_Judge):
-    rule = "appsec-review/reach-outside-judgment/1"
+    rule = "appsec-review/reach-outside-judgment/2"
     task = TASK
+    grounds = (*PATH_GROUNDS, SUPPLIER)
+
+    def read(self, proposal: Any, entries: Sequence[Any], problems: dict[str, str]
+             ) -> tuple[list[dict[str, Any] | None] | None, list[str]]:
+        """A no counts only on a ground in the shown code. Who supplies the input, or how likely that is, is none."""
+        answers, errors = super().read(proposal, entries, problems)
+        for answer in filter(None, answers or ()):
+            if answer["answer"] == NO and answer["through"] not in PATH_GROUNDS:
+                answer.update(answer=CANNOT_TELL, given=NO, refused=OFF_THE_PATH)
+        return answers, errors
 
 
 class _Case(NamedTuple):

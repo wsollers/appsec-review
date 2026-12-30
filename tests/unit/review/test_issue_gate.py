@@ -80,7 +80,7 @@ class Judge:
             "items": len(items), "states": {state: states[state] for state in self.STATES}, "items_in_no_build": 0,
             "items_without_a_function": 0, "outside": {},
             "in_no_build_by_reason": {}, "places_without_a_function": {}, "kept_in_by_reason": {}, "missing_facts": {}, "calls": 1, "reused_answers": 0, "second_looks": 0,
-            "second_look_disagreements": 0, "citations_not_found": 0, "tokens": {"input": 10}, "stopped": None,
+            "second_look_disagreements": 0, "citations_not_found": 0, "noes_not_about_the_path": 0, "tokens": {"input": 10}, "stopped": None,
             "seconds": 0.1, "answers": {"yes": 1} if not unanswered else {"yes": 0}, "unanswered": unanswered, **given}
         return summary
 

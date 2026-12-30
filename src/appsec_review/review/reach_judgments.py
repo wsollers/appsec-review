@@ -90,6 +90,8 @@ RESULT_SCHEMA_NAME = "reach-judgment-result"
 GUIDANCE_ROLE = "reach_judge"               # its calls are made, counted and priced as ``lead_triager`` calls
 TASK = "judge_reachability_step"
 YES, NO, CANNOT_TELL = ANSWERS = ("yes", "no", "cannot_tell")
+# Why a yes or no counts as cannot_tell: it cites a line that isn't shown, or the no is about who supplies the input.
+UNCITED, OFF_THE_PATH = "citation_not_found", "not_about_the_path"
 HAND_BACK, CALL, GAP, ITEM = "hand_back", "call", "gap", "item"
 NO_ROUTE_FOUND, MISSING_FACT, UNPARSED, UNBUILT = HELD = ("no_route_found", "missing_fact", "file_not_parsed", "file_not_built")
 STATES = ("reachable", "model_judged", "unknown", "set_aside_by_model", "not_reachable", *HELD)
@@ -190,7 +192,7 @@ class _Looked(NamedTuple):
     number: int                         # 1, or 2 for the second look at a no
     place: int | None = None
     reused: bool = False
-    uncited: bool = False               # it cited a line that isn't there
+    refused: str | None = None          # why its yes or no counts as cannot_tell
     cause: str | None = None            # why there is no answer
     detail: str | None = None
 
@@ -306,6 +308,7 @@ class _Judge(_Check):
     object_schema = "appsec-review/reach-judgment-object/1"
     namespace = "reach-judgment"
     task = TASK
+    grounds: tuple[str, ...] = ()       # the words of which a no has to give one in ``through``
 
     def __init__(self, **fields: Any):
         super().__init__(**fields)
@@ -353,6 +356,7 @@ class _Judge(_Check):
             "answer": {"schema": RESULT_SCHEMA, "one_item_per_lead": True,
                        "lead_ids": [entry.lead.observation_id for entry in entries], "answers": list(ANSWERS),
                        "evidence": "source label and line number, from that finding's own sources",
+                       **({"through_of_a_no": list(self.grounds)} if self.grounds else {}),
                        "max_reason_chars": ASKED_REASON_CHARS}}
         profile = self.profile
         return ReviewModelRequest(
@@ -1562,7 +1566,7 @@ class _Step:
         self._look(questions, f"{stage}-1", 1)
         asked, again = questions, 1
         while asked := [question for question in asked
-                        if question.looks[-1].answer == CANNOT_TELL and not question.looks[-1].uncited]:
+                        if question.looks[-1].answer == CANNOT_TELL and question.looks[-1].refused is None]:
             added = run_queue(self._add, asked, slots=self.check.slots, name="reach-judgment-more")
             asked = [question for question, new in zip(asked, added, strict=True) if new]
             again += 1
@@ -1603,7 +1607,8 @@ class _Step:
             if (answer := entry.answer) is None:
                 question.looks.append(_Looked(None, number, cause=entry.cause, detail=entry.detail))
             else:
-                question.looks.append(_Looked(answer["answer"], number, entry.place, entry.origin == "cache", "given" in answer))
+                question.looks.append(_Looked(answer["answer"], number, entry.place, entry.origin == "cache",
+                                              answer.get("refused", UNCITED if "given" in answer else None)))
 
     # -- the files --------------------------------------------------------------------------------------
     def _beside(self, name: str) -> Path:
@@ -1800,7 +1805,7 @@ class _Step:
         if look.place is None:
             return {"cause": look.cause, "detail": look.detail}
         answer = self.answers.at(look.place)
-        kept = ("answer", "given", "through", "reason", "evidence")
+        kept = ("answer", "given", "refused", "through", "reason", "evidence")
         return {**{name: answer[name] for name in kept if answer.get(name) is not None},
                 "model": answer.get("answered_by"), "reused": look.reused}
 
@@ -1813,7 +1818,8 @@ class _Step:
         return {
             "effects": dict(sorted(Counter(question.effect or question.status or "" for question in questions).items())),
             "answers": {answer: sum(look.answer == answer for look in looks) for answer in ANSWERS},
-            "citations_not_found": sum(look.uncited for look in looks),
+            "citations_not_found": sum(look.refused == UNCITED for look in looks),
+            "noes_not_about_the_path": sum(look.refused == OFF_THE_PATH for look in looks),
             "questions_in_parts": sum(bool(question.parts) for question in questions),
             "asked_again_with_more": len(looks) - second - sum(bool(unit.looks) for unit in units),
             "second_looks": second, "second_look_disagreements": sum(unit.status == "disagreement" for unit in units),

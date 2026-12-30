@@ -1117,7 +1117,8 @@ never confirmed.
 
 A workflow, a Dockerfile, a lock file, a script or a declaration has no function in the program, so `judge_reachability`
 leaves an issue there `unknown`. `appsec_review.review.reach_outside_code.judge_outside_code` takes its rows with the same
-items and decides these. "Reachable" means here that somebody outside the project can influence it. A row is taken if it is
+items and decides these. "Reachable" means here that input can get to it: anything that isn't fixed in the shown code, whoever
+supplies it, also a file of the project itself, a command line or a download. A row is taken if it is
 `unknown`, no build found a function for it, and its only reasons are `file_not_in_program`, `path_unknown_to_every_build`,
 `compiled_file_without_function`, `source_file_not_compiled`,
 `function_without_body`, `line_not_in_a_function` and `item_has_no_location`. In a file that isn't C or C++,
@@ -1146,6 +1147,11 @@ declaration. If there is no such function, all of the file is shown. Evidence th
 in parts, by the rules above. A place is shown with 8 lines before and after it. An answer counts as described above: only two noes that
 cite shown lines give `set_aside_by_model`, with the reason `ruled_out_by_model`, and that never means that the issue is
 false or the code safe. A yes gives `model_judged`. Everything else stays `unknown` and goes on.
+
+A no must also name its ground in `through`: `fixed_values`, `not_used` or `not_passed_on`. With `supplier` (the input is
+trusted, or an attack unlikely), any other word or none, it counts as `cannot_tell`: who would attack is for the later review
+to judge. The record then has `given: no` and `refused: not_about_the_path`, and the summary counts it in
+`noes_not_about_the_path`. A model can still name the wrong ground, so the reason is stored beside it.
 
 A no about part of the evidence would mean nothing. So an issue isn't asked about, and goes on, if something is missing.
 `open` then has one of these statuses:

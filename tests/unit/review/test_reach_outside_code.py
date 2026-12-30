@@ -106,10 +106,13 @@ ASIDE = ("set_aside", "set_aside_by_model", None)
 
 
 class Model:
-    """Answers by rule: ``rule(finding, look)``, and cites the first line of the first source."""
+    """Answers by rule: ``rule(finding, look)``, and cites the first line of the first source.
 
-    def __init__(self, rule, line=None):
-        self.rule, self.line = rule, line
+    ``ground(look)`` is what a no rests on.
+    """
+
+    def __init__(self, rule, line=None, ground=lambda _look: "fixed_values"):
+        self.rule, self.line, self.ground = rule, line, ground
         self.asked: list[str] = []
         self.shown: dict[str, dict] = {}            # the finding, and its sources by path and first line
         self.requests = []
@@ -123,7 +126,9 @@ class Model:
             self.asked.append(subject)
             sources = [given[label] for label in finding["sources"]]
             self.shown[subject] = {**finding, "sources": {(source["path"], source["first_line"]): source["lines"] for source in sources}}
-            items.append({"lead_id": finding["lead_id"], "answer": self.rule(finding, self.asked.count(subject)), "through": None,
+            look = self.asked.count(subject)
+            answer = self.rule(finding, look)
+            items.append({"lead_id": finding["lead_id"], "answer": answer, "through": self.ground(look) if answer == "no" else None,
                           "reason": "The line shows it.",
                           "evidence": [{"source": finding["sources"][0], "line": self.line or sources[0]["first_line"]}]})
         return ModelResult({"schema": "appsec-review/reach-judgment-result/1", "items": items}, input_tokens=100, output_tokens=10)
@@ -342,6 +347,28 @@ def test_only_two_answers_of_no_that_cite_shown_lines_set_an_issue_aside(tmp_pat
         else:
             assert "file_not_in_program" in decisions["script"]["reasons"] and decisions["script"]["open"], name
             assert summary["states"]["set_aside_by_model"] == 0, name
+
+
+@pytest.mark.parametrize("ground, asked", [
+    (lambda _look: "supplier", 1), (lambda _look: None, 1), (lambda _look: "only the owner starts it", 1),
+    (lambda look: "fixed_values" if look == 1 else "supplier", 2)])
+def test_a_no_because_of_who_supplies_the_input_sets_no_issue_aside(tmp_path, ground, asked):
+    model = Model(lambda *_: "no", ground=ground)
+    decisions, summary = decide(tmp_path, model, SCRIPT_READ)
+    assert states(decisions) == {"script": KEPT} and len(model.asked) == asked
+    record, = rows(tmp_path / "outside.judgments.jsonl")
+    look = record["looks"][-1]
+    assert (look["answer"], look["given"], look["refused"]) == ("cannot_tell", "no", "not_about_the_path")
+    assert (summary["noes_not_about_the_path"], summary["citations_not_found"]) == (1, 0)
+
+
+def test_the_request_names_what_a_no_can_rest_on(tmp_path):
+    model = always("no")
+    decisions, _ = decide(tmp_path, model, SCRIPT_READ)
+    assert states(decisions) == {"script": ASIDE}
+    grounds = model.requests[0].task_input["answer"]["through_of_a_no"]
+    text = load_outside_code_guidance(ROOT).text
+    assert "supplier" in grounds and [word for word in grounds if f"`{word}`" not in text] == []
 
 
 def test_an_issue_goes_on_when_the_two_noes_behind_it_are_missing(tmp_path, monkeypatch):
