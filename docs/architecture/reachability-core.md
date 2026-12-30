@@ -946,8 +946,8 @@ rounds:
 4. An item that is still unknown gets one question about its own function. It shows every caller, the places where a
    caller may be missing, whether code outside the program may call it, and every call through an unknown pointer that fits.
    A no must hold for all of them. If they don't all fit into one request, the question is asked in parts (below). If one
-   can't be shown, the item isn't asked about and stays in scope with the status `evidence_shortened`. There is no limit on
-   rounds or questions.
+   can't be shown, the item isn't asked about and stays in scope with the status `evidence_shortened`. The same holds if the
+   list of callers may be incomplete (see "Callers outside the builds"). There is no limit on rounds or questions.
 
 A `yes` or `no` must cite a line that was shown and isn't empty, or it counts as `cannot_tell`. A `no` counts only if the
 source was shown whole and a second request, which doesn't mention the first one, also says `no`. For a question in parts
@@ -972,11 +972,36 @@ shows it from the start:
 
 If the answer is still `cannot_tell`, the names in its reason are looked up in all stores and in the source index: a function's
 body, who runs that function, or every line that names a variable, member, type or macro. If that gives something that wasn't
-shown, the question is asked again with it (`also_shown`), and so on until an answer names nothing new. Only complete finds are
-added: a search that didn't see every file, or a body that doesn't fit, gives none. A question about an item or a gap is only
-asked again if everything that its answer named was found, because otherwise a no couldn't count. The other two are also asked
-again with a part of it, and then only a yes counts. The judgments file has `looked_up`, and in `not_shown` each name that
-couldn't be shown, with the reason.
+shown, the question is asked again with it (`also_shown`), and so on until an answer names nothing new. A question about an item
+or a gap is only asked again if everything that its answer named was found, because otherwise a no couldn't count. The other two
+are also asked again with a part of it, and then only a yes counts.
+
+**What a no needs.** A no counts only if nothing that belongs to the evidence is missing. This holds for what is shown from the
+start and for what is looked up later:
+
+- Source lines are shown whole, however long they are. A line that no request can hold ends in `...[line cut]`, and the block says so.
+- All ways in, callers and places are listed as far as they fit. What doesn't fit is counted (`left_out`), and the question says
+  that there are more.
+- If the answer names `A::f`, a function `f` of another class isn't taken for it. Functions of that name without source are
+  listed in `without_source`, unless their declaration shows that they are pure virtual.
+- "Every line that names a variable" means every file that may hold code. Only files with a known ending for documents or data are
+  left out. If a file can't be read, the list isn't complete.
+- Code can also change a variable without its name on that line. If a shown line takes its address, or passes it on so that it can be
+  written, the receiver's source must be shown. Otherwise the place is listed in `may_also_change_it`. A standard method
+  that changes the variable on the shown line itself, such as `clear` or `push_back`, needs no source. One that returns an
+  iterator, a pointer or a reference, such as `begin` or `data`, does.
+
+If one of these isn't met, a no about a step ends as `evidence_shortened`, and a question about an item or a gap isn't asked at all.
+The judgments file has `looked_up`, `not_shown` with the reason for each name that couldn't be shown, `local` for names that are
+local variables of shown code and so weren't looked up, and `left_out`.
+
+**Callers outside the builds.** The stores only know the callers in files that were compiled. So the question about an item also
+searches the source index for the function's name in the files that no build has, or that a store names only because of a
+gap. The lines found are shown as `named_outside_the_build`, without comments and declarations. They are evidence and don't
+decide anything: a call that only a test makes is for the model to weigh. If the index is incomplete or a file can't be read,
+the question isn't asked. Not searched for are `main` and its variants, lambdas and operators that convert to a built-in type,
+because no call has their name. The search doesn't see names that a macro puts together with `##`, macros defined on the command
+line, or a constructor called without its name.
 
 **A question in parts.** There is no limit on the lines of a function: it is shown whole if it fits into the model's
 input. If it doesn't, the question is asked in parts. Each part shows the beginning of the function and a piece of the
@@ -984,7 +1009,10 @@ rest, and pieces overlap. Callers and other places are spread over parts, too, w
 The parts together show every line and every place. A yes to one part is a yes to the question. A no needs a confirmed no to every
 part. Any other answer to a part leaves the item in scope. Parts are asked in groups of 1, 2, 4 and so on, and the rest isn't
 asked as soon as the answer is known. If the callers or places need more than 8 requests, or one of them fits into none, the
-question isn't asked (`evidence_shortened`).
+question isn't asked (`evidence_shortened`), and `left_out` has the number of those that didn't fit.
+
+Two builds can give the same question while only one of them has everything that a no needs. Then these are two questions, and the
+ID of the second one ends in `-cut` or `-whole`.
 
 | `state` | `decision` | Meaning |
 |---|---|---|

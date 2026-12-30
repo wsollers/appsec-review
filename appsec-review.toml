@@ -3793,7 +3793,8 @@ max_leads = 60
 # with the reason first_check_undecided, or first_check_no_source when it points at no source text. A failed or
 # missing answer is asked again in smaller batches and then recorded as unchecked, never as rejected. There is no
 # lead limit: the queue (KEV-listed, then severity) is worked through in batches until it is empty. The line bounds
-# limit one lead's evidence; a shortened excerpt is a named gap. The model is the profile "first_check".
+# limit one lead's evidence; a shortened excerpt is a named gap. Lines are shown whole; if a request can't hold the lead's own
+# code, the answer can't set the lead aside. The model is the profile "first_check".
 # admit_true_but_harmless decides only where job.vetting holds every severity: true admits the harmless leads with the
 # reason first_check_true_but_harmless, false keeps them out with that reason on record.
 # admit_undecided = false keeps out the undecided leads whose own code was shown whole; undecided leads without

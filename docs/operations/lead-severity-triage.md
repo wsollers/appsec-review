@@ -64,7 +64,8 @@ source excerpt, and the finding's bounded `tool_facts`. Secret-family excerpts p
 admission permit it; active first-error mode does not promise a retry. Provider failure, timeout, an
 oversized request, insufficient context, or uncited numeric reasoning leaves the lead `unknown`
 with a named `triage_failed:*`, `triage_skipped:*`, or `triage_unresolved:*` gap; it never becomes
-`low` by default.
+`low` by default. The excerpt's lines are shown whole, however long they are. A finding whose excerpt doesn't fit into a
+request of its own gets no severity (`triage_failed:request_too_large`).
 
 ## Numeric reasoning must cite a tool fact
 
@@ -159,6 +160,13 @@ The model sees the scanner's rule, message, CWE reference and position, and the 
 the line. It does not see any severity that a tool reported or that the triage assessed, nor a CVSS score. A lead without source text, and every dependency advisory, comes with its
 scanner's record as well: package, version, advisory text, fixed versions and whether the program uses the package, or
 the checked property of a built file. An advisory in a manifest or lock file shows the entries that name the package.
+
+Source lines are shown whole, however long they are. If a lead's evidence doesn't fit into a request of its own, related code is
+left out first, then the ends of the longest lines, the lead's own line last, and then the lines farthest from it. A cut line
+ends in `...[line cut]`, and the block lists it in `cut_lines`. If this happens to the lead's own code, the answer can't set the
+lead aside: "true but harmless" and "does not look real" count as `undecided`, and a rating below the setting doesn't keep the
+lead out. A function that is longer than the line bounds is shown as a window, as before. The request says so, and the answer counts.
+
 The model answers per lead, with a short reason, the evidence labels it used, a severity and, only if the evidence
 leaves it open, a range:
 
@@ -338,7 +346,8 @@ number asks only the rest.
 The number is what the run asks at most for the leads and claims it knows at that moment:
 
 - A lead or claim counts once. A restart, a second attempt and the switch to the second model don't count it again. A
-  changed lead or claim, and another model in `models.first_check`, are new questions.
+  changed lead or claim, and another model in `models.first_check`, are new questions. So is a lead whose evidence has a line of
+  more than 200 characters if its answer is from a version that cut such lines. All other stored answers stay valid.
 - A second opinion counts from the start wherever it is possible, and is taken off again when the first rating needs none.
   When not both critical and high are vetted, one is possible for every issue ([why](#first-check-of-every-lead)).
 - A second look at a lead counts once the first one asked for more source.
@@ -442,7 +451,8 @@ When `unresolved` is nonzero, inspect the lead rows and batch gaps in `lead-tria
   lead unknown until a tool supplies the fact;
 - `triage_failed:timeout` or `triage_failed:provider_error`: restore the configured Haiku provider and rerun;
 - `triage_failed:invalid_output`: inspect the two bounded attempts and the recorded validation errors;
-- `triage_failed:request_too_large`: reduce excerpt or batch bounds;
+- `triage_failed:request_too_large`: the excerpt of a single finding is too large. Lower the excerpt bound, or raise the
+  profile's input limit;
 - `triage_skipped:max_leads`: only in runs from before the cap was retired.
 
 For the first check, look at the rows of `first_check.leads` and these gaps:
@@ -455,6 +465,8 @@ For the first check, look at the rows of `first_check.leads` and these gaps:
   that names no shown source line), `invalid_output`, `refused` and `model_token_limit` inspect the recorded attempts;
 - `first_check_undecided:needs_more_context`: the second look was not enough;
 - `first_check_undecided:no_further_source`: the accepted evidence holds no more source for this lead;
+- `first_check_undecided:own_code_cut`: the lead's own code didn't fit into a request, so the answer can't set the lead aside.
+  A higher input limit of the profile helps;
 - `first_check_no_source`: the lead points at no source text, and its record did not settle it;
 - `first_check_undecided:not_admitted`: undecided and left out by `admit_undecided = false`; a person decides.
 
