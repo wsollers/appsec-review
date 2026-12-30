@@ -21,7 +21,7 @@ from appsec_review.runtime.artifacts import Artifact, completed_instances
 
 def read_attempt_status(attempt_dir: Path) -> dict:
     return json.loads((attempt_dir / 'status.json').read_text(encoding='utf-8'))
-from appsec_review.runtime.configuration import configuration_snapshot
+from appsec_review.runtime.configuration import configuration_snapshot, persist_configuration_revision
 from appsec_review.runtime.contracts import TargetAccess
 from appsec_review.runtime.repair import prepare_topological_restart
 from appsec_review.runtime.resume import ResumePlanner
@@ -292,6 +292,7 @@ def test_new_connectivity_attempt_passes_effective_timeout_without_salvaging_com
         (CONNECTIVITY, ("settings", "timeout_seconds"), initial_timeout, next_timeout)
     ]
 
+    persist_configuration_revision(tuned, run_root)  # as a restart does before it starts anything
     second_job = build_job(check_models=check)
     outcome = JobRunner(tuned).run(second_job, target_root=target, source_fingerprint="none", run_id=run_id)
     assert outcome["attempt_id"] == "attempt_0002" and outcome["status"]["terminal_status"] == "SUCCEEDED"

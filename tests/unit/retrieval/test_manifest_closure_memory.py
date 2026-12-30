@@ -1145,6 +1145,9 @@ def _rewrite(path: Path, *, resign: bool, **changes) -> None:
     ("writable", ["sha256", "payload"]),
     ("digest-validator", ["sha256"]),
     ("payload-validator", ["payload"]),
+    ("earlier-payload-validator", []),
+    ("earlier-payload-validator-other-code", ["payload"]),
+    ("earlier-payload-validator-new-version", ["payload"]),
     ("hash-receipt-only", ["payload"]),
     ("hash-receipt-as-payload", ["payload"]),
     ("truncated", ["sha256", "payload"]),
@@ -1161,7 +1164,7 @@ def test_a_shard_check_counts_for_the_run_until_anything_differs(
     (hashed,), (checked,) = _receipts(root, "sha256"), _receipts(root, "payload")
 
     if change == "touched":
-        os.utime(shard)
+        os.utime(shard, ns=(shard.stat().st_atime_ns, shard.stat().st_mtime_ns + 1))  # now may be the same clock tick
     elif change == "copied":
         shutil.copy2(shard, copy := shard.with_suffix(".copy"))
         os.replace(copy, shard)
@@ -1171,6 +1174,13 @@ def test_a_shard_check_counts_for_the_run_until_anything_differs(
         monkeypatch.setattr(validation_mod, "DIGEST_VALIDATOR", "sha256/other")
     elif change == "payload-validator":
         monkeypatch.setattr(index_mod, "_payload_validator", lambda: "payload/other")
+    elif change.startswith("earlier-payload-validator"):
+        ((earlier,),) = index_mod._EARLIER_PAYLOAD_VALIDATORS.values()
+        if change.endswith("other-code"):
+            earlier = earlier[:-1] + "0"
+        _rewrite(checked, resign=True, validator=earlier)
+        if change.endswith("new-version"):
+            monkeypatch.setattr(index_mod, "PAYLOAD_CHECK_VERSION", index_mod.PAYLOAD_CHECK_VERSION + 1)
     elif change == "hash-receipt-only":
         checked.unlink()
     elif change == "hash-receipt-as-payload":

@@ -200,6 +200,7 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 | T-178 | [Publish the delay-load imports of built Windows programs](#t-178-publish-the-delay-load-imports-of-built-windows-programs) | binary | open |
 | T-179 | [Hide credentials that an excerpt shows only in part](#t-179-hide-credentials-that-an-excerpt-shows-only-in-part) | review | open |
 | T-180 | [Hide short and plain passwords in text of model requests](#t-180-hide-short-and-plain-passwords-in-text-of-model-requests) | review | open |
+| T-182 | [Read adopted settings in the remaining jobs and reports](#t-182-read-adopted-settings-in-the-remaining-jobs-and-reports) | pipeline | open |
 | T-5000 | [Hunt packages reference their unit's context once](#t-5000-hunt-packages-reference-their-units-context-once) | review | in-progress |
 | T-5001 | [Bound the run-wide pipeline log and stream its reporting consumers](#t-5001-bound-the-run-wide-pipeline-log-and-stream-its-reporting-consumers) | pipeline | open |
 | T-5002 | [Bind OWASP finding packages to their obligations so a batch fits the model input budget](#t-5002-bind-owasp-finding-packages-to-their-obligations-so-a-batch-fits-the-model-input-budget) | review | done (2026-11-25, T-5002 entry) |
@@ -3186,6 +3187,15 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 - **Scope:** for the next run that starts fresh, give `redact_prose_for_request` and `redact_message_for_request` the rules of text for people. Not in a run that is to be resumed. `_control_assessment` in `indexing/products.py` and the club's `_looks_unsafe_text`, which rejects a text instead of changing it, use the request side too; check the second for texts that it would newly refuse.
 - **Done when:** `test_products_preserves_diagnostic_token_cap_codes_and_openvex_declares_consumes`, which fails for exactly this until then, passes, and both entry points give the same text for the cases in `tests/unit/review/test_prose_for_people.py`.
 - **Refs:** `src/appsec_review/review/secret_redaction.py` (`_REQUEST_RULES`, `_PEOPLE_RULES`), `src/appsec_review/indexing/products.py`, `src/appsec_review/retrieval/package_view.py`, T-179.
+
+### T-182 — Read adopted settings in the remaining jobs and reports
+
+- **State:** open
+- **Area:** pipeline
+- **Why:** A setting that a restart adopts is stored in a revision under `data/configuration/revisions/`. The inference settings, the reachability queries, the connectivity check and the verifier count of the trackers now use it. Some places still read the original `resolved.json`. Jobs: `debug_symbols/execution.py` `execution_plan` ignores an adopted `reader.memory`, so the reader container keeps the old memory limit; `job_review_intake` checks the original models and records the original configuration if it runs again. Reports: the size limits and timeouts of the telemetry and efficacy reports (`reporting/__main__.py`), the models and workers shown by `model_comparison_report.py`, `reporting/suite/_run_extractor.py` and `smoke_benchmark.py`, and the enabled jobs in `_run_extractor.py` are those of the original; so are those read by `reporting/smoke_score.py` and `observability/funnel.py`. The verifier count of the trackers (`reporting/_tracker_common.py`) uses `admitted_run_configuration`, which needs `data/recovery/current.json`; `review-restart` doesn't write that file, so after a real restart the trackers still show the original count.
+- **Scope:** use `attempt_configuration_revision` in the two jobs. In the reports and trackers take the hash from the `claim.json` of the attempt shown and load that revision. The execution plan is part of the input fingerprint of the debug-symbol job, so show which stored results stay usable. Readers whose values can't be adopted (source dispositions, record and feed folders, tool images, CodeQL version) don't need a change.
+- **Done when:** unit tests with an original and an admitted revision show the adopted reader memory, the adopted models at intake and the adopted values in each report named above, and unchanged results for a run without revisions.
+- **Refs:** `src/appsec_review/runtime/configuration.py` (`attempt_configuration_revision`), `src/appsec_review/observability/monitor_inputs.py` (`admitted_run_configuration`), `src/appsec_review/config/operational.py`, `docs/operations/recovery-repair.md`.
 
 ### T-5000 — Hunt packages reference their unit's context once
 

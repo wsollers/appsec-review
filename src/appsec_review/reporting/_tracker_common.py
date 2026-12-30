@@ -821,8 +821,16 @@ def _normalize_judge_verdict(raw_jv: Any) -> tuple[str | None, str | None]:
 
 
 def _verifiers_required(run_root: Path) -> int:
-    """How many independent verifiers the run's configuration asks for each claim."""
-    document = safe_read_json(run_root / "data" / "configuration" / "resolved.json")
+    """How many independent verifiers the run asks for each claim, also if a restart changed that.
+
+    A report has no active attempt, so the last admitted repair decides. If its records can't be verified, the original
+    configuration is used.
+    """
+    from appsec_review.observability.monitor_inputs import admitted_run_configuration
+    try:
+        document, _sha256, _manifest = admitted_run_configuration(run_root, require_base_schema=False)
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        document = safe_read_json(run_root / "data" / "configuration" / "resolved.json")
     for key in ("jobs", "job_inference_security_review", "settings", "verification", "independent_verifiers"):
         document = document.get(key) if isinstance(document, Mapping) else None
     return max(1, len(document)) if isinstance(document, list) else 1

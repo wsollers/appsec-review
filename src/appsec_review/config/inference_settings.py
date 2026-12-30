@@ -71,9 +71,19 @@ def _section(path: str, _mtime_ns: int, _size: int) -> Mapping[str, Any]:
 
 
 def run_inference_setting(run_root: Path | None, name: str) -> Any:
-    """This ``[inference]`` setting in the resolved configuration of a run, or None where the run has none."""
+    """This ``[inference]`` setting for the active attempt, or None for the default.
+
+    An attempt that was admitted with settings adopted at a restart uses only those; otherwise the run's original
+    configuration counts.
+    """
     if run_root is None:
         return None
+    from appsec_review.runtime.configuration import attempt_configuration_revision
+
+    revision = attempt_configuration_revision(run_root)
+    if revision is not None:
+        adopted = revision.get("inference")
+        return adopted.get(name) if isinstance(adopted, Mapping) else None
     for document in ("resolved-configuration.json", "resolved.json"):
         path = Path(run_root) / "data" / "configuration" / document
         try:

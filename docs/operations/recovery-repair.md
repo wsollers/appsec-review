@@ -213,6 +213,26 @@ attempt's deadline. Retaining an accepted output does not claim expanded coverag
 its original limitations. Configuration compatibility does not waive source, target,
 contract, custody, stopped-worker or publication-integrity checks.
 
+Code that has only the run's folder uses `runtime.configuration.attempt_configuration_revision(run_root)`.
+It gives the revision that the active attempt was admitted with, or nothing if the attempt uses the original
+configuration. This is how `inference.continue_copilot_sessions`, `inference.refusal_fallback_models` and
+`turn_limits.response_remediation_attempts` take effect after a restart:
+
+- A key that the revision leaves out has its default, whatever the original says.
+- A revision on disk that the attempt was not admitted with is never read.
+- If the admitted revision is missing or damaged, the attempt fails with `AttemptConfigurationError`. It never goes on
+  with the original settings, and it doesn't become a failed cell or a gap.
+- `review-restart` stores the revision before it starts anything. A changed configuration that nobody stored, for
+  example with a direct `appsec-review resume`, stops at the first job that needs it.
+
+`job_program_reachability` takes the settings of the CodeQL job the same way: the Windows engine, threads, memory and
+the resource limits of its containers. They only decide how missing queries run. Stored query results and stores are found
+by the database, the query and the CodeQL release, so a change of these settings doesn't make finished queries run again.
+
+`job_model_connectivity` asks the models of the revision, so a newly adopted model is checked before the review uses it.
+The issue trackers have no active attempt. They take the number of independent verifiers from the last admitted repair
+(`observability.monitor_inputs.admitted_run_configuration`).
+
 ## Targeted parent re-execution
 
 **In normal use, run `review-restart`.** It does this whole procedure for one application run: stop,

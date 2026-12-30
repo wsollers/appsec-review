@@ -88,6 +88,8 @@ class ShardCheck:
     parameters: Mapping[str, Any] = field(default_factory=dict)
     # A payload check does not read the digest itself: the stamp under which its caller verified it.
     digest_stamp: FileStamp | None = None
+    # Earlier versions known to be the same check; their receipts count too, but new ones never name them.
+    same_validators: tuple[str, ...] = ()
 
     def _receipt_path(self, stamp: FileStamp) -> Path | None:
         directory = os.path.join(os.path.realpath(self.run_root), RECEIPT_DIRECTORY, self.kind)
@@ -124,6 +126,8 @@ class ShardCheck:
         except (OSError, ValueError, RecursionError):
             return None
         sha256, expected, result = (document.pop(key, None) for key in ("sha256", "expected_sha256", "result"))
+        if document.get("validator") in self.same_validators:
+            document["validator"] = self.validator
         if document != self._identity(stamp) or not isinstance(sha256, str) or not _HASH_RE.fullmatch(sha256):
             return None
         if expected not in (None, sha256) or self.expected_sha256 not in (None, sha256):

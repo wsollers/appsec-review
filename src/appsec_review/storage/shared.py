@@ -27,6 +27,7 @@ from .validation import (
     validation_scope,
     verified_digest,
 )
+from .whole_file import read_file_bytes
 
 if TYPE_CHECKING:
     from appsec_review.runtime.job import JobContext
@@ -212,7 +213,7 @@ def immutable_bytes(root: Path, relative: str, payload: bytes) -> dict[str, Any]
     digest = hashlib.sha256(payload).hexdigest()
     if path.exists() or path.is_symlink():
         with activity("file.verify_existing", path=path):
-            if not path.is_file() or path.is_symlink() or path.read_bytes() != payload:
+            if not path.is_file() or path.is_symlink() or read_file_bytes(path) != payload:
                 raise ValueError(f"immutable shared artifact conflicts: {relative}")
         remember_digest(root, path, digest)
         return reference(root, path, expected_sha256=digest)
@@ -229,7 +230,7 @@ def immutable_bytes(root: Path, relative: str, payload: bytes) -> dict[str, Any]
             try:
                 os.link(temporary, path)
             except FileExistsError:
-                if not path.is_file() or path.is_symlink() or path.read_bytes() != payload:
+                if not path.is_file() or path.is_symlink() or read_file_bytes(path) != payload:
                     raise ValueError(f"immutable shared artifact conflicts: {relative}") from None
         remember_digest(root, path, digest)
         return reference(root, path, expected_sha256=digest)
@@ -599,6 +600,33 @@ class PublicationThreadPoolExecutor(SteadyThreadPoolExecutor):
                 _cleanup_over(exc_val, cleanup)
             raise
         return False
+
+
+def _same_folder(first: Path, second: Path) -> bool:
+    """Also for a relative or linked path, another mount of the folder, or a Windows path in another case."""
+    try:
+        return os.path.samefile(first, second)
+    except OSError:
+        return Path(first).resolve() == Path(second).resolve()
+
+
+def active_configuration_sha256(run_root: Path) -> str | None:
+    """The configuration admitted for the active attempt of this run, or None without one.
+
+    It comes from the attempt itself, never from the newest revision on disk: that one may not be admitted.
+    """
+    owner = current()
+    if owner is None or not _same_folder(owner.run_root, run_root):
+        return None
+    sha = getattr(owner.context, "resolved_config_sha256", None)
+    if sha:
+        return str(sha)
+    claim_path = owner.attempt_root / "claim.json"
+    if claim_path.is_file():
+        sha = json.loads(claim_path.read_bytes()).get("resolved_config_sha256")
+        if isinstance(sha, str) and sha:
+            return sha
+    return None
 
 
 @contextmanager

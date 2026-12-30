@@ -30,6 +30,7 @@ from appsec_review.jobs.job_codeql_analysis.source_coverage import _compile_comm
 from appsec_review.reachability.pack import PAGE, Pack, Query, page_library
 from appsec_review.runtime import UnitContext
 from appsec_review.runtime.artifacts import resolve_artifact_inputs, sanitize_instance_slug
+from appsec_review.runtime.configuration import attempt_configuration_revision
 from appsec_review.runtime.resources import Reservation, ResourceAdmission
 from appsec_review.storage.shared import safe_path
 
@@ -61,7 +62,10 @@ class _Settings:
 
 
 def codeql_settings(run_root: Path) -> tuple[CodeQLAnalysisSettings, Mapping[str, Any]]:
-    resolved = json.loads((run_root / "data/configuration/resolved.json").read_text(encoding="utf-8"))
+    """The settings of the CodeQL job that the active attempt was admitted with, or the run's original ones without one."""
+    resolved = attempt_configuration_revision(run_root)
+    if resolved is None:
+        resolved = json.loads((run_root / "data/configuration/resolved.json").read_text(encoding="utf-8"))
     raw = resolved["jobs"][CODEQL_JOB]["settings"]
     try:
         return parse_codeql_settings(raw), raw

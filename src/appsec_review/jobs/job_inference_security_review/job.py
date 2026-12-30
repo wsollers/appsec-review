@@ -148,6 +148,7 @@ from appsec_review.runtime.work_accounting import WorkAccountingError, account, 
 from appsec_review.storage import atomic_json, bounded_file_lock, file_sha256
 from appsec_review.storage.atomic import atomic_chunks
 from appsec_review.storage.rows import document_chunks, read_document
+from appsec_review.storage.whole_file import read_file_bytes
 
 from . import audit, bounded_publication, chain_check, chains, stages
 from .file_owners import with_file_owners
@@ -393,7 +394,7 @@ def _load_published_assembly(manifest_path: Path, *, run_root: Path) -> Assembly
     unit_contexts_list: list[PackageUnitContext] = []
     uc_by_sha: dict[str, PackageUnitContext] = {}
     for entry in manifest_doc["unit_contexts"]:
-        uc_bytes = (assembly_dir / str(entry["path"])).read_bytes()
+        uc_bytes = read_file_bytes(assembly_dir / str(entry["path"]))
         uc = PackageUnitContext(
             unit_key=str(entry["unit_key"]),
             document=json.loads(uc_bytes.decode("utf-8")),
@@ -404,7 +405,7 @@ def _load_published_assembly(manifest_path: Path, *, run_root: Path) -> Assembly
     packages_list: list[Package] = []
     for entry in manifest_doc["packages"]:
         pkg_path = assembly_dir / "packages" / f"{entry['package_id']}.json"
-        pkg_bytes = pkg_path.read_bytes()
+        pkg_bytes = read_file_bytes(pkg_path)
         pkg_doc = json.loads(pkg_bytes.decode("utf-8"))
         uc_sha = entry.get("unit_context_sha256")
         packages_list.append(

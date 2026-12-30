@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+from functools import lru_cache
 import hashlib
 import json
 from pathlib import Path
@@ -10,8 +11,9 @@ import re
 from typing import Any, TYPE_CHECKING
 
 from appsec_review.config.operational import configuration_compatible, operational_changes
+from appsec_review.runtime.execution_safety import ReviewStopped
 from appsec_review.storage import canonical_json, file_sha256
-from appsec_review.storage.shared import immutable_bytes, reference, safe_path
+from appsec_review.storage.shared import active_configuration_sha256, immutable_bytes, reference, safe_path
 from appsec_review.storage.validation import current_validation
 
 if TYPE_CHECKING:
@@ -244,6 +246,39 @@ def configuration_document(run_root: Path, expected_sha256: str | None = None) -
 
 def context_configuration(context: Any) -> Mapping[str, Any]:
     return configuration_document(context.run_root, getattr(context, "resolved_config_sha256", None))
+
+
+class AttemptConfigurationError(ReviewStopped):
+    """The configuration admitted for this attempt is missing or damaged. It stops the attempt, not one cell of it."""
+
+
+@lru_cache(maxsize=8)
+def _admitted_revision(run_root: Path, sha256: str) -> Mapping[str, Any] | None:
+    if sha256 == base_configuration_sha256(run_root):
+        return None
+    return configuration_snapshot(run_root, sha256).document
+
+
+def attempt_configuration_revision(run_root: Path) -> Mapping[str, Any] | None:
+    """The settings adopted at a restart that the active attempt was admitted with. Read-only: callers share it.
+
+    None without an active attempt of this run, or if it uses the run's original configuration. The revision is the whole
+    configuration: a setting that it doesn't have is at its default, whatever the original says.
+    """
+    sha256 = None
+    try:
+        sha256 = active_configuration_sha256(run_root)
+        if sha256 is None:
+            return None
+        root = Path(run_root).resolve()
+        folder = root / "data" / "configuration"
+        if not (folder / "manifest.json").is_file() and not (folder / "revisions").exists():
+            return None     # no configuration was ever bound to this run
+        return _admitted_revision(root, sha256)
+    except Exception as error:
+        raise AttemptConfigurationError(
+            f"the configuration admitted for this attempt ({(sha256 or 'unknown')[:12]}) can't be used: "
+            f"{type(error).__name__}: {error}") from error
 
 
 def candidate_configuration_changes(config: AppConfig, run_root: Path) -> list[dict[str, Any]]:

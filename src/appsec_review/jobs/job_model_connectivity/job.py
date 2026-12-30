@@ -18,6 +18,7 @@ from appsec_review.jobs.cataloging import write_json
 from appsec_review.jobs.job_review_intake.job import (
     PREFLIGHT_SCHEMA, required_models, resolved_configuration, verify_configured_models)
 from appsec_review.runtime import Job, Unit, UnitContext, UnitExecutor
+from appsec_review.runtime.configuration import attempt_configuration_revision
 from appsec_review.runtime.contracts import DispatchClass, TargetAccess
 from appsec_review.storage import file_sha256
 
@@ -70,7 +71,9 @@ def build_job(*, check_models: ModelCheck | None = None) -> Job:
             raise ValueError("model connectivity check is not wired into this job instance")
 
     def resolve_models(unit: UnitContext) -> Mapping[str, Any]:
-        required, not_required = required_models(resolved_configuration(unit.job.run_root))
+        run_root = unit.job.run_root
+        required, not_required = required_models(
+            attempt_configuration_revision(run_root) or resolved_configuration(run_root))
         return {"required": required, "not_required": not_required,
                 "model_count": len(_pairs(required)),
                 "not_required_count": len(_pairs(not_required) - _pairs(required))}

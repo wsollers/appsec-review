@@ -291,3 +291,45 @@ def test_sitecustomize_shim_activates_before_application_code(verifier_dir, sign
     else:
         assert result.returncode == 0, result.stderr
         assert result.stdout.splitlines() == ["continued", "VerifiedSourceLoader 42"]
+
+
+def test_processes_that_check_index_shards_start_from_verified_modules_only(verifier_dir, signing_key, tmp_path):
+    openssl, private_key, trusted_dir = signing_key
+    root = tmp_path / "site" / "appsec_review"
+    shutil.copytree(SIGNING_SOURCE.parent, root, ignore=shutil.ignore_patterns("__pycache__"))
+    envelope = tmp_path / "python-modules.json"
+    sign_modules(openssl, private_key, root, envelope)
+    site = tmp_path / "sitecustomize-dir"
+    site.mkdir()
+    shutil.copyfile(verifier_dir / "sitecustomize_shim.py", site / "sitecustomize.py")
+    script = """
+from pathlib import Path
+import sys
+from appsec_review.retrieval import shard_checkers
+from appsec_review.runtime import host_sizing
+
+print(type(shard_checkers.__spec__.loader).__name__)
+question = {"name": "n", "schema": "s", "fingerprint": "f", "shard_id": "i", "producer_job": "j",
+            "target_snapshot": "t", "swift_enabled": False}
+request = Path(sys.argv[1]), Path(sys.argv[1], "missing.sqlite"), "missing.sqlite", "0" * 64, question
+def check():
+    checkers = shard_checkers.ShardCheckers("shard-validation", host_sizing.SQLITE_THREADS)
+    try:
+        checkers.check(request)
+    except Exception as error:
+        print(type(error).__name__, error)
+    finally:
+        checkers.close()
+check()
+with Path(shard_checkers.__file__).open("a") as module:
+    module.write("# changed after signing\\n")
+check()
+"""
+    env = _signed_env(Signed(root.resolve(), envelope, trusted_dir), PYTHONPATH=str(site),
+                      APPSEC_REVIEW_SIGNING_BOOTSTRAP_DIR=str(verifier_dir), APPSEC_REVIEW_REQUIRE_SIGNED_MODULES="1")
+    result = subprocess.run([sys.executable, "-c", script, str(tmp_path)], capture_output=True, text=True,
+                            timeout=120, env=env, cwd=tmp_path)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == [
+        "VerifiedSourceLoader", "ValueError unknown physical index name: n",
+        "RuntimeError the process that checks index shard missing.sqlite ended twice without a result (exit code 78)"]

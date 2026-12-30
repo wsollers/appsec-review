@@ -10,6 +10,8 @@ from typing import Any, Iterable
 
 from appsec_review.fault_context import activity
 
+from .whole_file import read_pieces
+
 
 _CANONICAL_JSON_OPTIONS: dict[str, Any] = {
     "sort_keys": True, "separators": (",", ":"), "ensure_ascii": False,
@@ -109,7 +111,7 @@ def platform_file_sha256(path: Path) -> str:
         raise ValueError(f"platform file is missing or symbolic: {candidate.name}")
     digest = hashlib.sha256()
     with candidate.open("rb") as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+        for chunk in read_pieces(stream):
             digest.update(chunk)
     return digest.hexdigest()
 
@@ -123,7 +125,7 @@ def file_sha256(path: Path) -> str:
         stream = Path(path).open("rb")
     with stream:
         with activity("file.read_digest", path=path):
-            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            for chunk in read_pieces(stream):
                 digest.update(chunk)
                 size += len(chunk)
     from appsec_review.observability.spans import count_work
