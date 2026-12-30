@@ -16,9 +16,11 @@ import threading
 import time
 from typing import Any
 
+from appsec_review.config.inference_review import parse_frozen_inference_review_settings
 from appsec_review.config.timeouts import retrieval_limits
 from appsec_review.config.owasp import AssessmentMode, OwaspSettings, parse_resolved_settings as parse_settings
 from appsec_review.applicability import resolved_configuration_identity
+from appsec_review.graph.settings import run_configuration
 from appsec_review.inference import Infer
 from appsec_review.interchange import CoverageDisposition, GapCode, ProducerStatus, producer_gap
 from appsec_review.observability import PipelineLog
@@ -26,6 +28,7 @@ from appsec_review.observability.events import MAX_RECORD_BYTES
 from appsec_review.inference.recording import share_answers_with
 from appsec_review.retrieval.core import RetrievalCore, resolve_context_manifest
 from appsec_review.retrieval.index import IndexSelection
+from appsec_review.review.provider_outage import DEFAULT_GAP_RATIO, HealthCheck, OutageGate, require_answers
 from appsec_review.runtime import DispatchClass, Job, TargetAccess, Unit, UnitContext, UnitExecutor
 from appsec_review.runtime.capacity import CapacityExecutor, model_slots, share_calls
 from appsec_review.runtime.oom_guard import (
@@ -881,6 +884,31 @@ def _reviewed_result(record: Mapping[str, Any] | None,
     return dict(result)
 
 
+def _outage_ratio(unit: UnitContext) -> float:
+    """The share of its questions that a step may leave without an answer; the review's setting holds here too."""
+    document = run_configuration(unit.job.run_root, getattr(unit.job, "resolved_config_sha256", None)) or {}
+    review = (document.get("jobs") or {}).get("job_inference_security_review")
+    return DEFAULT_GAP_RATIO if review is None else (
+        parse_frozen_inference_review_settings(review["settings"]).lanes.incomplete_gap_ratio)
+
+
+def _outage_gate(unit: UnitContext, failed: threading.Event, infer: Infer) -> OutageGate:
+    return OutageGate(_outage_ratio(unit), cancelled=failed.is_set, health=HealthCheck(
+        infer, unit.job.run_root, unit.job.run_id, "job_owasp_control_assessment", unit.job.attempt_id))
+
+
+def _require_answers(unit: UnitContext, batches: Iterable[Mapping[str, Any]], *roles: str) -> None:
+    """Stop the job if the provider left too many rows of these batches without an answer."""
+    parts = [part for batch in batches for role in roles for part in (batch.get(role) or {}).get("parts", ())
+             if part.get("dispatch")]
+    missing = [part for part in parts if part.get("no_answer")]
+    if missing:
+        asked = {row_id for part in parts for row_id in part["row_ids"]}
+        silent = {row_id for part in missing for row_id in part["no_answer"]}
+        # One question about many rows is one question, and so are many about one row.
+        require_answers(min(len(missing), len(silent)), len(silent) / len(asked), _outage_ratio(unit))
+
+
 class _EarlyReviews:
     """A cell's independent reviews of batches whose first pass it has just finished.
 
@@ -905,11 +933,13 @@ class _EarlyReviews:
         self._resolver: Any = None
         self._stopped = threading.Event()
         self._stop_error: Exception | None = None
+        self._gate: OutageGate | None = None
 
-    def open(self, resolver: Any, part_pool: CapacityExecutor | None, *, limit: int | None) -> None:
+    def open(self, resolver: Any, part_pool: CapacityExecutor | None, *, limit: int | None,
+             gate: OutageGate | None = None) -> None:
         if part_pool is None:
             return
-        self._resolver = resolver
+        self._resolver, self._gate = resolver, gate
         reviewer = self._settings["models"][self._typed.reviewer_profile]
         if _same_lane(self._settings["model"], reviewer):
             self._parts = part_pool  # queued behind the first passes that wait there
@@ -954,7 +984,7 @@ class _EarlyReviews:
                 reviewed = _independent_review(
                     self._unit, batch=batch, packages=self._packages[batch["batch_id"]], validated=validated,
                     settings=self._settings, typed=self._typed, resolver=resolver, infer=self._infer,
-                    part_pool=self._parts, unit_id=f"verification.{CELLS[pos % len(CELLS)]}")
+                    part_pool=self._parts, unit_id=f"verification.{CELLS[pos % len(CELLS)]}", outage_gate=self._gate)
             finally:
                 _close_resolver_thread_pool(resolver)
             atomic_spool_json(path, {
@@ -1001,7 +1031,8 @@ class _EarlyReviews:
 
 def _independent_review(unit: UnitContext, *, batch: Mapping[str, Any], packages: Sequence[Mapping[str, Any]],
                         validated: Mapping[str, Any], settings: Mapping[str, Any], typed: Any, resolver: Any,
-                        infer: Infer, part_pool: CapacityExecutor | None, unit_id: str) -> dict[str, Any]:
+                        infer: Infer, part_pool: CapacityExecutor | None, unit_id: str,
+                        outage_gate: OutageGate | None = None) -> dict[str, Any]:
     reviewer = settings["models"][typed.reviewer_profile]
     return run_batch(
         repository_root=unit.job.repository_root, run_root=unit.job.run_root, batch=batch, packages=packages,
@@ -1009,7 +1040,7 @@ def _independent_review(unit: UnitContext, *, batch: Mapping[str, Any], packages
         resolver=resolver, infer=infer, worker_result=validated["worker"],
         failure_profile=settings["models"].get(typed.failure_verifier_profile),
         validation_retrieval=validated["metrics"].get("retrieval"), part_pool=part_pool,
-        attempt_id=unit.job.attempt_id, unit_id=unit_id)
+        attempt_id=unit.job.attempt_id, unit_id=unit_id, outage_gate=outage_gate)
 
 
 def _log_contained(unit: UnitContext, *, step_id: str, batch_id: str, error: Exception) -> None:
@@ -1716,6 +1747,7 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
                 *,
                 key_sha: str = "",
                 part_pool: CapacityExecutor | None = None,
+                outage_gate: OutageGate | None = None,
             ) -> dict[str, Any]:
                 batch = batches[pos]
                 canonical_cell = CELLS[pos % len(CELLS)]
@@ -1739,7 +1771,7 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
                             first_pass_profile=settings["models"].get(typed.first_pass_profile),
                             group_profile=settings["models"].get(typed.control_groups.model_profile),
                             resolver=_res, infer=transport(), independent=False,
-                            part_pool=part_pool,
+                            part_pool=part_pool, outage_gate=outage_gate,
                             attempt_id=unit.job.attempt_id, unit_id=_uid))
                         if typed.mode is AssessmentMode.ASSESSMENT else None)
                 except Exception as error:
@@ -1784,7 +1816,10 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
                 remaining_launched = sum(1 for pos in remaining_positions if _is_launched(pos))
                 base_resolver = None
                 shared_part_pool: CapacityExecutor | None = None
+                gate: OutageGate | None = None
+                failed = threading.Event()
                 if remaining_launched > 0 and typed.mode is AssessmentMode.ASSESSMENT:
+                    gate = _outage_gate(unit, failed, infer)
                     base_resolver = _resolver(unit)
                     _warm_resolver(base_resolver)
                     shared_part_pool = _part_pool(limit, "owasp-val-part")
@@ -1794,7 +1829,7 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
                                 and remaining_launched > 1
                                 and worker_count > 1)
                     if reviews is not None and use_pool:
-                        reviews.open(base_resolver, shared_part_pool, limit=limit)
+                        reviews.open(base_resolver, shared_part_pool, limit=limit, gate=gate)
 
                     def _finished(pos: int) -> dict[str, Any] | None:
                         return None if batches_dir is None else _read_spool_record(
@@ -1817,7 +1852,7 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
                             if claim_path is not None and (existing := _finished(pos)) is not None:
                                 return existing
                             record = _evaluate_position(
-                                pos, base_resolver, key_sha=key_sha, part_pool=shared_part_pool,
+                                pos, base_resolver, key_sha=key_sha, part_pool=shared_part_pool, outage_gate=gate,
                             )
                             # Claimed before the first pass is visible, so that no verification cell
                             # starts the same review.
@@ -1876,6 +1911,7 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
                                     if exc is not None and first_exc is None:
                                         first_exc = exc
                                 if first_exc is not None:
+                                    failed.set()
                                     with queue_lock:
                                         queue.clear()
                                     for fut in pending:
@@ -1918,6 +1954,9 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
                         if reviews is not None:
                             reviews.finish()
                     return outcomes
+                except BaseException:
+                    failed.set()
+                    raise
                 finally:
                     try:
                         if reviews is not None:
@@ -2082,6 +2121,7 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
                     task_id=cell_id,
                     details=_worker_completed_details(batch["batch_id"], result),
                 )
+            _require_answers(unit, results, "worker")
             failed = sum(result["terminal_state"] == "failed" for result in results)
             # The review runs next; what it will answer is not a gap yet.
             rows = [{**row, "gaps": gaps_before_review(row)} for result in results for row in result["results"]]
@@ -2119,7 +2159,10 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
             needs_review = any(batch_requires_independent_review(batch) for batch in items)
             base_resolver = _resolver(unit) if needs_review else None
             review_part_pool: CapacityExecutor | None = None
+            gate: OutageGate | None = None
+            failed = threading.Event()
             if base_resolver is not None:
+                gate = _outage_gate(unit, failed, infer)
                 _warm_resolver(base_resolver)
                 review_part_pool = _part_pool(verify_workers, "owasp-rev-part")
             try:
@@ -2132,7 +2175,10 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
                         return _contained_review(
                             unit, batch=batches_by_id[bid], packages=packages_by_batch[bid], validated=batch,
                             settings=settings, typed=typed, resolver=batch_resolver, infer=transport(),
-                            part_pool=review_part_pool, unit_id=unit.unit_id)
+                            part_pool=review_part_pool, unit_id=unit.unit_id, outage_gate=gate)
+                    except BaseException:
+                        failed.set()
+                        raise
                     finally:
                         _close_resolver_thread_pool(batch_resolver)
 
@@ -2251,6 +2297,8 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
             res_lock = threading.Lock()
             base_resolver_box: list[Any] = []
             part_pool_box: list[CapacityExecutor] = []
+            failed = threading.Event()
+            gate = _outage_gate(unit, failed, infer)
 
             def _ensure_resources() -> tuple[Any, CapacityExecutor]:
                 with res_lock:
@@ -2297,7 +2345,7 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
                         reviewed = _contained_review(
                             unit, batch=batches_by_id[bid], packages=packages_by_batch[bid], validated=val_b,
                             settings=settings, typed=typed, resolver=batch_res, infer=transport(),
-                            part_pool=part_pool, unit_id=f"verification.{canonical_cell}")
+                            part_pool=part_pool, unit_id=f"verification.{canonical_cell}", outage_gate=gate)
                     finally:
                         _close_resolver_thread_pool(batch_res)
                     atomic_spool_json(
@@ -2376,6 +2424,7 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
                                         with cond:
                                             queued_or_done.discard(pos)
                                 except BaseException as exc:
+                                    failed.set()
                                     with cond:
                                         if not worker_exc:
                                             worker_exc.append(exc)
@@ -2527,6 +2576,7 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
                     own_val_batches,
                     worker_cap=cell_verify_cap,
                 )
+            _require_answers(unit, reviewed_batches, "independent_review", "failure_check")
             cell_gaps = _row_gaps(
                 unit, cell_verified, _package_places(unit.output("batching.build_packages")["packages"]),
                 [([{**row, "gaps": gaps_before_review(row)} for batch in own_val_batches for row in batch["results"]],
@@ -2580,6 +2630,9 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
             )
             gaps = _row_gaps(unit, verified, _package_places(
                 unit.output("batching.build_packages").get("packages", {})))
+        # An outage may have left so few open questions in each cell that none of them stopped.
+        _require_answers(unit, reviewed_batches, "worker")
+        _require_answers(unit, reviewed_batches, "independent_review", "failure_check")
         row_gap_reasons = [gap for result in verified for gap in result.get("gaps", ())]
         gap_count = len(row_gap_reasons) + len({gap["reason"] for gap in gaps} - set(row_gap_reasons))
         states = [observation.get("state") for value in verified

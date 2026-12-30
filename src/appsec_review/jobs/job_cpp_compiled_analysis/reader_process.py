@@ -12,6 +12,8 @@ import multiprocessing
 import signal
 from typing import Any
 
+from appsec_review.start_refusal import start_process
+
 # Processor time, so that a busy host does not decide which files are read. The slowest
 # file seen so far takes under 5 seconds.
 CPU_SECONDS = 120
@@ -61,7 +63,7 @@ def read_within_limit(reader: Callable[..., Any], *args: Any, cpu_seconds: int |
                               args=(sender, cpu_seconds, wall_seconds, reader, args, kwargs))
     with receiver:
         with sender:
-            process.start()
+            start_process(process)
         try:
             succeeded, value = receiver.recv()
         except EOFError:

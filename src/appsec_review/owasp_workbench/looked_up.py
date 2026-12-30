@@ -7,7 +7,6 @@ from __future__ import annotations
 
 from typing import Any, Iterable, Mapping, Sequence
 
-from appsec_review.machine_faults import raise_machine_fault
 from appsec_review.storage import canonical_json
 
 from . import side_context
@@ -76,8 +75,7 @@ def with_looked_up(packages: Sequence[Mapping[str, Any]], lookups: Sequence[Mapp
         try:
             record = resolver.materialize(lookup["source_identity"], component_id=lookup["component_id"],
                                           locator=lookup["locator"], max_lines=max_lines)
-        except (ValueError, OSError, UnicodeError) as exc:
-            raise_machine_fault(exc)
+        except ValueError:
             continue  # The reviewer can still ask for it; a source that cannot be read is no evidence.
         record = {**with_condensed_gaps(record, asked), "looked_up": True}
         if record["evidence_id"] not in paid:

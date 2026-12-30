@@ -21,6 +21,7 @@ import re
 from typing import Any
 
 from appsec_review.config.turn_limits import DEFAULT_RESPONSE_REMEDIATION_ATTEMPTS
+from appsec_review.machine_faults import raise_machine_fault
 from appsec_review.runtime import execution_safety as safety
 
 from .cyber_filter import (
@@ -117,8 +118,8 @@ def resolve_response_remediation_attempts(
                         val = tl_doc.get("response_remediation_attempts")
                         if type(val) is int and 0 <= val <= 16:
                             return val
-                except Exception:
-                    pass
+                except Exception as exc:
+                    raise_machine_fault(exc)
 
     return DEFAULT_RESPONSE_REMEDIATION_ATTEMPTS
 
@@ -292,6 +293,8 @@ def _json_decode_detail(raw_text: str | None, exc: BaseException | None) -> tupl
     except json.JSONDecodeError as err:
         best_err = err
         best_pos = err.pos
+    except (ValueError, RecursionError):
+        pass
     brace = probe.find("{")
     if brace > 0:
         try:
@@ -300,6 +303,8 @@ def _json_decode_detail(raw_text: str | None, exc: BaseException | None) -> tupl
             if brace + inner.pos >= best_pos:
                 best_err = inner
                 best_pos = brace + inner.pos
+        except (ValueError, RecursionError):  # a number or a nesting that no position explains
+            pass
     if best_err is not None:
         line_no = probe.count("\n", 0, best_pos) + 1
         last_nl = probe.rfind("\n", 0, best_pos)

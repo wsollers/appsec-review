@@ -20,6 +20,7 @@ from appsec_review.jobs.job_openvex_export import contracts as c, inputs
 from appsec_review.jobs.job_openvex_export.settings import OpenVexExportSettings
 from appsec_review.interchange import HANDOFF_SCHEMA, decode_handoff
 from appsec_review.review.models import IntegrityError
+from appsec_review.review.provider_outage import NOT_CHECKED
 from appsec_review.runtime.artifacts import GapStreamWriter, completed_instances, write_instance_status
 
 from tests.openvex_input_support import AcceptedInputDisk
@@ -332,7 +333,9 @@ def test_real_hash_bound_disk_and_exact_classifier_projection(tmp_path, monkeypa
     (PRECOMPUTED_PRODUCTS.job, "precompute.dependency_advisories", "epss_stale_feed: the pinned EPSS snapshot is too old",
      "reference_feed_gaps", "reference_feed_stale"),
     (inputs.REVIEW_JOB, "review.a", "claim_scoring_unrated: none of the claims about leads (3) has a rating: refused: 3",
-     "unscored_claim_gaps", "claims_not_scored")])
+     "unscored_claim_gaps", "claims_not_scored"),
+    ("job_independent_review_club", "review.a", f"{NOT_CHECKED} (review.a)", "unanswered_packages", "packages_not_checked"),
+])
 def test_a_gate_that_names_a_gap_of_an_earlier_job_is_still_exported(
         tmp_path, monkeypatch, job_id, unit_id, text, key, limitation):
     disk = AcceptedInputDisk(tmp_path, monkeypatch)
@@ -347,7 +350,7 @@ def test_a_gate_that_names_a_gap_of_an_earlier_job_is_still_exported(
                           attempt_id="attempt_0001", terminal_status="COMPLETED_WITH_GAPS", gap_count=1, duration_ms=1,
                           started_at="2026-10-28T09:00:00Z", completed_at="2026-10-28T09:01:00Z")
     (index.parent / "current").symlink_to("attempt_0001")
-    disk.authority[key] = getattr(classifier, key)([gap])
+    disk.authority[key] = getattr(classifier, key)({job_id: [gap]} if key == "unanswered_packages" else [gap])
     disk.publish_gate()
     del disk.authority[key]                                           # the accepted review doesn't carry it
     assert limitation in {row["limitation_id"] for row in disk.gate["limitations"]}

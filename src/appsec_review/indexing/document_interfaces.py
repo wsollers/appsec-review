@@ -231,7 +231,7 @@ def _step_json_pointer(root: Node | None, ref: str) -> Node | None:
                 return None
             current = entry[1]
         elif isinstance(current, SequenceNode):
-            if not (token == "0" or (token.isdigit() and not token.startswith("0"))):
+            if not re.fullmatch("0|[1-9][0-9]{0,8}", token):
                 return None
             index = int(token)
             if index >= len(current.value):

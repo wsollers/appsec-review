@@ -1326,13 +1326,14 @@ def build_job() -> Job:
     def history_values(unit: UnitContext, settings: Mapping[str, Any]) -> tuple[dict[str, Any], list[str], str]:
         if not settings["sources"]["history"]:
             return {"files": {}, "symbols": {}}, ["history_hotspots_disabled"], "SKIPPED_POLICY"
-        if not has_handoff(unit.job.run_root, "job_source_history_analysis"):
-            return {"files": {}, "symbols": {}}, ["history_hotspots_unavailable: source history analysis has no accepted handoff"], "UNAVAILABLE"
         from appsec_review.jobs.job_source_history_analysis import load_accepted_history
+        history = (load_accepted_history(unit.job.run_root)
+                   if has_handoff(unit.job.run_root, "job_source_history_analysis") else None)
+        if history is None:
+            return {"files": {}, "symbols": {}}, ["history_hotspots_unavailable: source history analysis has no accepted handoff"], "UNAVAILABLE"
         handoff, _ = accepted_handoff(unit.job.run_root, "job_source_history_analysis")
         publication = handoff.get("outputs", {}).get("publish.publish_handoff") or {}
         upstream_status = _completion_status(handoff, publication)
-        history = load_accepted_history(unit.job.run_root) or {}
         decision = str(history.get("decision"))
         repositories = history.get("sources", {}).get("repositories")
         histories = ([read_json(unit.job.run_root, source["artifact"]) for source in repositories]

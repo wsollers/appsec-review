@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 from contextlib import ExitStack, closing
+from dataclasses import replace
 from functools import cached_property
 from typing import Any
 
@@ -16,12 +17,19 @@ from appsec_review.review.lead_first_check_sources import AcceptedLookSources, S
 from appsec_review.review.lead_triage_settings import FirstCheckSettings
 from appsec_review.review.line_owners import ParsedFile, read_parsed
 from appsec_review.review.neighborhood import function_extent
+from appsec_review.review.secret_redaction import redact_message_for_request
 from appsec_review.review.slicing import spans
+from appsec_review.review.tool_paths import unconfirmed_name
 
 # The source index always reports that it leaves out the folder of the version control, which holds no source.
 _NO_SOURCE_THERE = frozenset(gap["gap_id"] for gap in path_gap_records(
     "retrieval_indexes.build_path_index",
     [{"path": folder, "reason": "excluded_directory"} for folder in (".git", ".hg", ".svn")]))
+
+# Why a lead has no place in the reviewed source.
+OUTSIDE_SOURCE, UNMAPPED_FILE = "outside_reviewed_source", "file_not_matched"
+BYTECODE, BUILT_FILE, LIBRARY, NO_PLACE_NAMED = "bytecode_without_source", "built_file", "library", "tool_names_no_place"
+_DETAIL_CHARS = 300
 
 _INDEXED_CHARACTERS = 131_072       # of a file's text (retrieval.index); a search doesn't see the rest
 
@@ -54,8 +62,8 @@ class AcceptedFunctionSources(AcceptedLookSources):
         if last - first + 1 <= limit:
             return found
         shown = found.around(min(max(around or first, first), last), limit)
-        return SourceBlock("code", shown.path, shown.first_line, shown.lines, name,
-                           f"lines {shown.first_line}-{shown.last_line} of a function from line {first} to {last}")
+        return replace(shown, kind="code", name=name, partial="; ".join(filter(None, (
+            f"lines {shown.first_line}-{shown.last_line} of a function from line {first} to {last}", found.partial))))
 
     def lines(self, path: str, line: int, context: int) -> SourceBlock | None:
         """``line`` and up to ``context`` lines on each side of it."""
@@ -134,7 +142,28 @@ class AcceptedFunctionSources(AcceptedLookSources):
             if record is not None and record.get("package"):
                 found["package"] = record["package"]
                 found["advisory"] = {name: record[name] for name in ("advisories", "advisory_text") if record.get(name)}
+        if not lead.path:
+            found["no_place"] = self._no_place(lead)
         return found
+
+    def _no_place(self, lead: Lead) -> dict[str, Any]:
+        """Why the lead has no place in the reviewed source. A file outside it is named, but never read."""
+        if lead.unlocated_disposition is not None:
+            return {"reason": BYTECODE, "source": lead.unlocated_disposition,
+                    "detail": redact_message_for_request(lead.unlocated_detail, bound=_DETAIL_CHARS)}
+        if lead.family == "dependency_advisory":
+            return {"reason": LIBRARY}
+        if lead.family in ("artifact_scanner", "post_build_hardening"):
+            return {"reason": BUILT_FILE}
+        rows, _cut = self._rows(self.core.find, identity=lead.observation_id)
+        for row in rows:
+            for location in (row.get("payload") or {}).get("locations") or ():
+                if isinstance(location, Mapping) and (name := unconfirmed_name(location)) is not None:
+                    producer = location.get("producer_location")
+                    outside = isinstance(producer, Mapping) and producer.get("outside_target") is True
+                    return {"reason": OUTSIDE_SOURCE if outside else UNMAPPED_FILE, "file": name,
+                            "line": location.get("start_line")}
+        return {"reason": NO_PLACE_NAMED}
 
     def _code_file(self, path: str, name: str) -> _File | None:
         rows, _cut = self._rows(self.core.find, kind="symbol", path=path, indexes=("graph",))

@@ -1019,6 +1019,7 @@ def build_job(*, executor_factory: Any = None) -> Job:
         units=units,
         produces=PRODUCES,
         strict_gaps=False,
+        stop_on_fault=True,
         consumes=CONSUMES,
         target_access=TargetAccess.CHECKOUT,
         schedule_after=("job_cpp_compiled_analysis",),

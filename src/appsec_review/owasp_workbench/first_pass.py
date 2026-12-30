@@ -18,6 +18,7 @@ from appsec_review.inference import Infer, ReviewModelRequest
 from appsec_review.inference.cyber_filter import is_json_embedded_cyber_refusal
 from appsec_review.inference.errors import (
     CopilotRoutingError, ExecutionLimit, ModelOutputError, ProviderError, failure_category,
+    is_system_fault,
 )
 from appsec_review.inference.execution import CallContext, Execution
 from appsec_review.inference.recording import recorded
@@ -166,6 +167,8 @@ def run_first_pass(*, repository_root: Path, run_root: Path, batch: Mapping[str,
             except (ModelOutputError, CopilotRoutingError, ProviderError, TimeoutError, subprocess.TimeoutExpired,
                     ExecutionLimit) as exc:
                 if isinstance(exc, CopilotRoutingError) and (safety.active() or exc.__cause__ is not None):
+                    raise
+                if not isinstance(exc, CopilotRoutingError) and is_system_fault(exc):
                     raise
                 retry_reason = failure_category(exc).value
                 attempt.update(error_class=type(exc).__name__, error=error_text(exc))

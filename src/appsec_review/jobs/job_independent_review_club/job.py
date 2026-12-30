@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterator, Mapping, Sequence
 import json
+import shutil
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -407,10 +408,14 @@ def _resolve_settings(context_or_unit: Any) -> IndependentClubSettings:
     return parse_independent_club_settings(cfg.settings)
 
 
+def _review_document(unit: UnitContext) -> Mapping[str, Any] | None:
+    document = run_configuration(unit.job.run_root, unit.job.resolved_config_sha256) or {}
+    return (document.get("jobs") or {}).get(_REVIEW_JOB)
+
+
 def _review_settings(unit: UnitContext) -> InferenceSecurityReviewSettings:
     """The review's settings. Its models and limits rate the propositions here, too."""
-    document = run_configuration(unit.job.run_root, unit.job.resolved_config_sha256) or {}
-    review = (document.get("jobs") or {}).get(_REVIEW_JOB)
+    review = _review_document(unit)
     if review is None:
         raise IntegrityError(f"[vetting] filters issues, but the run's configuration has no {_REVIEW_JOB}, whose settings "
                              "say how the club's propositions are rated")
@@ -596,6 +601,8 @@ def build_job(
             }
             if clock_ns is not None:
                 manager_kwargs["clock_ns"] = clock_ns
+            if _review_document(unit) is not None:
+                manager_kwargs["outage_ratio"] = _review_settings(unit).lanes.incomplete_gap_ratio
             if issue_gate is not None:
                 manager_kwargs["issue_gate"] = deciding(unit, issue_gate, core)
                 if issue_gate.vetting.rates:
@@ -603,6 +610,11 @@ def build_job(
                     manager_kwargs["check_ratings"] = lambda ratings: check_ratings(
                         ratings, _review_settings(unit), ends=("budget", "stopped"))
 
+            # After a fault this step runs again in the same attempt. What the first try had claimed or closed on its
+            # board has no result any more, so the board starts empty; finished cells are read from their receipts.
+            for left in ("coordination", "handoff_spool"):
+                if (unit.job.attempt_root / left).exists():
+                    shutil.rmtree(unit.job.attempt_root / left)
             manager = ClubManager(**manager_kwargs)
             result = manager.run()
         finally:

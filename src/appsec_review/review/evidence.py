@@ -30,6 +30,7 @@ that is unreadable, cut off or known to be incomplete never shows that.
 from __future__ import annotations
 
 from enum import StrEnum
+import math
 from pathlib import PurePosixPath
 import re
 from typing import Any, Callable, Collection, Iterable, Mapping
@@ -573,6 +574,14 @@ def _read_accepted_file_lines(core: RetrievalCore, path: str) -> tuple[str, ...]
     return None
 
 
+def _c_number(digits: str) -> float:
+    """The value of a number in C, in which a leading 0 means octal; infinite, so no bound, for one like 08 that has none."""
+    try:
+        return int(digits, 16 if digits[:2].lower() == "0x" else 8 if digits[0] == "0" else 10)
+    except ValueError:
+        return math.inf
+
+
 def _infer_callee_capacity(core: RetrievalCore, callee: Mapping[str, Any]) -> int | None:
     """The destination size ``callee`` states, or ``None`` when it states none or could not be read."""
     location = callee.get("location") if isinstance(callee.get("location"), Mapping) else {}
@@ -599,8 +608,9 @@ def _infer_callee_capacity(core: RetrievalCore, callee: Mapping[str, Any]) -> in
     if len(caps) == 1:
         return next(iter(caps))
     scan_end = min(len(lines), callee_line + 25)
-    array_caps = {int(m.group("cap"), 0) for ln in lines[:scan_end] for m in _FIXED_CHAR_ARRAY_RE.finditer(ln) if int(m.group("cap"), 0) > 0}
-    return min(array_caps) if len(array_caps) == 1 else None
+    array_caps = {size for ln in lines[:scan_end] for m in _FIXED_CHAR_ARRAY_RE.finditer(ln) if (size := _c_number(m["cap"]))}
+    size = array_caps.pop() if len(array_caps) == 1 else math.inf
+    return int(size) if size != math.inf else None
 
 
 def _single_call_site_masks_or_bounds_arg(
@@ -646,7 +656,7 @@ def _single_call_site_masks_or_bounds_arg(
     args_text = call_stmt[open_paren + 1 :] if open_paren >= 0 else call_stmt
     arg_tokens = {tok.strip() for tok in re.findall(r"\b[A-Za-z_]\w*\b", args_text)}
 
-    def _within_cap(val: int, *, inclusive: bool = False) -> bool:
+    def _within_cap(val: float, *, inclusive: bool = False) -> bool:
         if val < 0:
             return False
         return val <= callee_capacity if inclusive else val < callee_capacity
@@ -654,15 +664,15 @@ def _single_call_site_masks_or_bounds_arg(
     for im in _INLINE_MASK_RE.finditer(args_text):
         # Ignore ring-slot indexing masks like &g_ring[seq & 0x0fu] by checking comma-level argument outside [...]
         prefix = args_text[:im.start()]
-        if prefix.count("[") == prefix.count("]") and _within_cap(int(im.group("mask"), 0)):
+        if prefix.count("[") == prefix.count("]") and _within_cap(_c_number(im.group("mask"))):
             return True
 
     window = lines[caller_start - 1 : call_line - 1]
-    masked_vars: dict[str, int] = {}
+    masked_vars: dict[str, float] = {}
     for idx_ln, raw_ln in enumerate(window):
         for mm in _MASK_ASSIGN_RE.finditer(raw_ln):
             vname = mm.group("var")
-            mval = int(mm.group("mask"), 0)
+            mval = _c_number(mm.group("mask"))
             reassigned = any(
                 re.search(rf"\b{re.escape(vname)}\s*(?:=|\+=|-=|\*=|<<=)", later)
                 for later in window[idx_ln + 1 :]
@@ -672,11 +682,11 @@ def _single_call_site_masks_or_bounds_arg(
         for cm in _MIN_CLAMP_RE.finditer(raw_ln):
             assign_m = re.search(r"\b(?P<var>[A-Za-z_]\w*)\s*=", raw_ln[:cm.start()])
             if assign_m:
-                masked_vars[assign_m.group("var")] = int(cm.group("bound"), 0)
+                masked_vars[assign_m.group("var")] = _c_number(cm.group("bound"))
         gm = _EARLY_RETURN_GUARD_RE.search(raw_ln)
         if gm:
             gvar = gm.group("var")
-            gbound = int(gm.group("bound"), 0)
+            gbound = _c_number(gm.group("bound"))
             eff_max = gbound - 1 if gm.group("op") == ">=" else gbound
             reassigned = any(
                 re.search(rf"\b{re.escape(gvar)}\s*(?:=|\+=|-=|\*=|<<=)", later)

@@ -352,6 +352,7 @@ allow_files_not_built = false
 # for example to compare models. Other providers and other errors are not affected.
 # continue_copilot_sessions = false sends every turn of a Copilot conversation in full in a new session,
 # which the provider's prompt cache does not recognize. The default is true.
+# provider_wait_seconds: how long a job waits for a model provider that is down before it stops. The default is 600.
 [inference]
 refusal_fallback_models = ["gemini-4-neon", "gemini-helium", "gemini-4-hydrogen", "claude-opus-5.5"]
 
@@ -3803,7 +3804,9 @@ max_leads = 60
 # with the reason first_check_undecided, or first_check_no_source when it points at no source text. A failed or
 # missing answer is asked again in smaller batches and then recorded as unchecked, never as rejected. There is no
 # lead limit: the queue (KEV-listed, then severity) is worked through in batches until it is empty. The line bounds
-# limit one lead's evidence; a shortened excerpt is a named gap. The model is the profile "first_check".
+# limit the first look and the related code of the second one. An answer sets a lead aside only if its request showed the lead's
+# whole function, or without one the whole file; if the first look didn't, a second one does, limited by the profile's input
+# tokens alone. What doesn't fit goes on. The model is the profile "first_check".
 # admit_true_but_harmless decides only where job.vetting holds every severity: true admits the harmless leads with the
 # reason first_check_true_but_harmless, false keeps them out with that reason on record.
 # admit_undecided = false keeps out the undecided leads whose own code was shown whole; undecided leads without
@@ -3855,10 +3858,10 @@ batch_size = 20
 # Questions to the small model about reachability answers that stayed "unknown" (review/reach_judgments.py), for items in
 # scope only: does this function hand untrusted input on, can this call happen. A yes keeps an item in with the basis
 # "model_judged". A no counts only when a second, independent answer agrees and both cite source lines; everything else
-# leaves the item unknown and in scope. max_function_lines: a longer function is shown in part, and a no about it doesn't
-# count. The rating of the club's propositions shows such a function in parts of this length instead. A single unanswered
-# question leaves its items in scope. outage_fallback_model as above: when no model can be reached, the job stops instead of
-# vetting everything. enabled = false: no questions, only the program store decides.
+# leaves the item unknown and in scope. A function is shown whole however long it is, or in parts if no request can hold it.
+# max_function_lines: only the rating of the club's propositions uses it, as the length of the parts of a longer function. A
+# single unanswered question leaves its items in scope. outage_fallback_model as above: when no model can be reached, the job
+# stops instead of vetting everything. enabled = false: no questions, only the program store decides.
 [jobs.job_inference_security_review.settings.reach_judgments]
 enabled = true
 batch_size = 10

@@ -11,6 +11,7 @@ from typing import Any, Mapping, Sequence
 from appsec_review.guidance.compose import bundle_sha256, section_sha256, verify_bundle
 from appsec_review.guidance.fragments import GuidanceError
 from appsec_review.guidance.skills import REVIEW_QUERY_SKILL as EVIDENCE_QUERYING_SKILL_ID, load_runtime_skill
+from appsec_review.line_numbers import line_number
 from appsec_review.machine_faults import raise_machine_fault
 from appsec_review.retrieval.core import RetrievalGap, RetrievalIntegrityError, retrieval_caller
 from appsec_review.review.fact_summary import summarize_fact
@@ -110,7 +111,7 @@ class EvidenceFulfillmentOutcome:
 
 
 def _extract_query_terms(need: str) -> tuple[list[tuple[str, int]], list[str]]:
-    line_refs = [(m.group(1), int(m.group(2))) for m in _LINE_RE.finditer(need)]
+    line_refs = [(m.group(1), line_number(m.group(2))) for m in _LINE_RE.finditer(need)]
     tokens: list[str] = []
     for raw in _TOKEN_RE.findall(need):
         cleaned = raw.strip(".:/-")

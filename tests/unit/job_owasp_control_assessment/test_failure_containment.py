@@ -9,7 +9,9 @@ from types import SimpleNamespace
 
 import pytest
 
+from appsec_review.inference.errors import ProviderError
 from appsec_review.jobs.job_owasp_control_assessment import build_job, job as owasp_job
+from appsec_review.inference import ModelResult
 from appsec_review.owasp_workbench import assessment, evidence
 from appsec_review.owasp_workbench.containment import (
     FailureTally, OwaspAssessmentError, containable_failure, require_mostly_assessed,
@@ -59,7 +61,7 @@ def test_a_lookup_that_never_completes_is_named_as_such(case, monkeypatch):  # n
 
 @pytest.mark.parametrize("status, tries, error", [
     ("timeout", 3, evidence.EvidenceLookupError), ("error", 3, evidence.EvidenceLookupError),
-    ("ok", 1, ValueError)])
+    ("ok", 1, evidence.EvidenceRecordError)])
 def test_only_an_unfinished_answer_is_asked_again_not_a_truncated_one(
         case, monkeypatch, status, tries, error):  # noqa: F811
     resolver, asked = case[0].resolver, []
@@ -83,6 +85,39 @@ def test_changed_evidence_is_never_asked_again(case, monkeypatch):  # noqa: F811
     with pytest.raises(RetrievalIntegrityError):
         LOOKUP(resolver, "x")
     assert not pauses and len(pending) == 1
+
+
+@pytest.mark.parametrize("place", ["materialize", "resolve"])
+@pytest.mark.parametrize("machine", [False, True], ids=["one-request", "machine"])
+def test_a_lookup_that_this_machine_could_not_do_is_no_gap(case, tmp_path, monkeypatch, place, machine):  # noqa: F811
+    """``materialize`` reads what the model asks for, ``resolve`` what its answer cites."""
+    works, failed = getattr(case[0].resolver, place), []
+
+    def fail(*args, **options):
+        if place == "materialize" and failed:
+            return works(*args, **options)  # The citations of the answer are read too.
+        failed.append(args)
+        error = evidence.EvidenceRecordError("unreadable record")
+        error.__cause__ = OSError(errno.EMFILE, "Too many open files") if machine else None
+        raise error
+
+    def infer(request, **_):
+        if place == "materialize" and not request.transcript:
+            reference = next(iter(request.task_input["evidence"].values()))["reference"]
+            return ModelResult({"schema": assessment.TURN_SCHEMA, "action": "retrieve", "requests": [
+                {key: reference[key] for key in ("source_identity", "locator")}]})
+        return answer(request, served=request.model)
+
+    monkeypatch.setattr(case[0].resolver, place, fail)
+    case = (*case[:2], replace(case[2], max_turns=4))
+    if machine:
+        with pytest.raises(evidence.EvidenceRecordError):
+            run(case, tmp_path, infer)
+    else:
+        row, = run(case, tmp_path, infer)["results"]
+        assert failed
+        assert ({item["final_outcome"] for item in row["obligations"] if item["obligation"]["supported"]}
+                == ({"cannot_verify"} if place == "resolve" else {"not_satisfied"}))
 
 
 def one_question_per_part(case):  # noqa: F811
@@ -123,7 +158,7 @@ def test_a_failing_part_leaves_its_siblings_answered_and_names_its_reason(case, 
 def test_a_part_that_fails_after_a_paid_call_keeps_the_call_in_its_result(
         case, tmp_path, monkeypatch, during_call):  # noqa: F811
     name = "_strip_unsupported_obligations" if during_call else "_answered_by"
-    real, failures = getattr(assessment, name), [LookupError("no such row")]
+    real, failures = getattr(assessment, name), [RetrievalGap("no such row")]
 
     def failing_once(*arguments):
         if failures:
@@ -147,12 +182,13 @@ def test_a_part_that_fails_after_a_paid_call_keeps_the_call_in_its_result(
 
 @pytest.mark.parametrize("error", [
     RetrievalIntegrityError("changed"), MemoryError(), PermissionError("denied"),
-    RuntimeError("can't start new thread"),
+    RuntimeError("can't start new thread"), KeyError("row_id"), TypeError("bad call"), ValueError("unexpected"),
+    RuntimeError("unknown"), ProviderError("refused start", code="process_limit", retryable=True),
     *(OSError(getattr(errno, name), name) for name in (
         "EMFILE", "EIO", "ESTALE", "ENOTCONN", "EDQUOT", "ENOLCK", "ENOBUFS")),
     *(sqlite3.OperationalError(text) for text in (
-        "disk I/O error", "unable to open database file", "database or disk is full"))], ids=str)
-def test_custody_and_machine_failures_still_end_the_batch(case, tmp_path, monkeypatch, error):  # noqa: F811
+        "disk I/O error", "unable to open database file", "database or disk is full"))], ids=lambda error: repr(error)[:40])
+def test_custody_machine_and_code_failures_end_the_batch(case, tmp_path, monkeypatch, error):  # noqa: F811
     failing_part(monkeypatch, error)
     with pytest.raises(type(error)):
         run(one_question_per_part(case), tmp_path, lambda request, **_: answer(request, served=request.model))
@@ -217,8 +253,8 @@ def test_a_few_early_failures_do_not_end_a_running_assessment():
         tally.check(minimum=10)
 
 
-def executed(tmp_path, monkeypatch, fails):
-    """The real job; ``fails`` picks the batches whose first pass fails for a reason of its own."""
+def executed(tmp_path, monkeypatch, fails, error=evidence.EvidenceRecordError("unreadable record")):
+    """The real job; ``fails`` picks the batches whose first pass fails with ``error``."""
     context = context_for(_linked_fixture(tmp_path, others=False), max_batch_size=1)
     real, seen = owasp_job.run_batch, []
 
@@ -227,7 +263,7 @@ def executed(tmp_path, monkeypatch, fails):
         if arguments.get("worker_result") is None and name not in seen:
             seen.append(name)
         if arguments.get("worker_result") is None and fails(seen.index(name)):
-            raise ValueError("unreadable record")
+            raise error
         return real(**arguments)
 
     monkeypatch.setattr(owasp_job, "run_batch", batch)
@@ -246,7 +282,14 @@ def test_a_failing_batch_keeps_the_others_and_names_its_rows(tmp_path, monkeypat
                for batch in value.get("batch_results", ())]
     [failed] = [item for item in batches if item.get("contained_failure")]
     assert failed["batch_id"] == logged["details"]["batch_id"] and len(batches) > 1
-    assert all("ValueError: unreadable record" in row["gaps"] for row in failed["results"])
+    assert all("EvidenceRecordError: unreadable record" in row["gaps"] for row in failed["results"])
+
+
+def test_a_batch_that_fails_through_our_own_code_fails_its_step(tmp_path, monkeypatch):
+    result, context = executed(tmp_path, monkeypatch, lambda number: number == 0, KeyError("row_id"))
+    assert "publication.publish_handoff" not in result["outputs"]
+    assert "KeyError" in {unit["error"]["type"] for unit in result["units"].values() if unit.get("error")}
+    assert not events(context.run_root, "OWASP_BATCH_FAILED")
 
 
 def test_a_job_whose_batches_mostly_fail_does_not_publish(tmp_path, monkeypatch):

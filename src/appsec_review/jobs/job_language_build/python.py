@@ -11,7 +11,9 @@ import tomllib
 from typing import Any
 import zipfile
 
+from appsec_review.jobs.archives import ARCHIVE_ERRORS, blame_archive
 from appsec_review.storage import canonical_json, file_sha256
+from appsec_review.storage.odd_names import storable_path
 
 
 CAPTURE_IDENTITY = "appsec-review/python-package-build-capture/2"
@@ -140,9 +142,11 @@ def package_contents(path: Path, workspace: Path) -> tuple[list[dict[str, Any]],
                 members = archive.getmembers()
                 if len(members) > 100000:
                     return [], [f"{path.name}: package member bound exceeded"]
-                rows = [{"package_path": path.relative_to(workspace).as_posix(), "member": item.name,
+                rows = [{"package_path": path.relative_to(workspace).as_posix(), "member": storable_path(item.name),
                          "size_bytes": item.size} for item in members if item.isfile()]
-    except (OSError, tarfile.TarError, zipfile.BadZipFile):
+    except ARCHIVE_ERRORS as exc:
+        blame_archive(exc)
+        rows = []
         gaps.append(f"{path.name}: package archive could not be inspected")
     return rows, gaps
 

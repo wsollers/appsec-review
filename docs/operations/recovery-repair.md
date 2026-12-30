@@ -59,14 +59,99 @@ is a provider's answer to an identical request, described next.
 A step that faults is retried once with fewer workers. What a second fault does depends on the job:
 
 - **The review needs the job** (`Job.stop_on_fault`, for example the paid reviews, the build, the indexes and the final
-  reports). The job fails and the review stops: `current` keeps its old state, jobs that run beside it end or are
-  cancelled, and no later job starts. Fix the cause and restart the same run. The failed job runs again as a whole,
+  reports). The job fails and `current` keeps its old state. No job that needs its results starts, and the
+  run ends as failed. Fix the cause and restart the same run. The failed job runs again as a whole,
   finished jobs stay, and with `--recording reuse` the answers it already paid for are used again.
-- **The review can go on without it** (for example change context or test coverage). The job ends as
-  `COMPLETED_WITH_GAPS` with a gap that names the step.
+- **The review can go on without it** ([list](#jobs-the-review-can-go-on-without)). The job ends as
+  `COMPLETED_WITH_GAPS` with a gap that names the step. If it ran before the publication gate, the final report names it
+  under its limitations (`jobs_lost`), with what was not checked.
 
-A failure that a job handles itself, such as a refused answer, a used-up budget or one failed package, stays a gap in
-both cases.
+A failed job doesn't end the jobs that run beside it, and jobs that don't need it still start. **They can be paid
+jobs.** To avoid that cost, cancel the run when a job fails, or start it with `--stop-on-first-error`. That option
+starts nothing more after the first unexpected error, and it also skips the retry.
+
+In the paid reviews (inference review, review club, OWASP) the cause decides about a failure inside a step, for example
+in one package, cell, lead or batch:
+
+- **Named gap, the job goes on:** the model refused, the answer stayed invalid after its repairs, a budget or token limit
+  was reached. The same holds for few packages without an answer from the provider ([below](#when-the-model-provider-gives-no-answer)).
+- **Fault of the whole step:** the machine or our own code failed. Examples are a thread or process that can't start,
+  full memory or disk, too many open files, a broken worker pool, unreadable run files or a programming error. So is a
+  local model process that was killed or died: that call is sent up to two more times first. An error
+  of an unknown type counts as this too. Integrity and permission errors stop the review at once, without the retry.
+
+The answers that other packages already got are used again, by the retry and by a restart with `--recording reuse`.
+
+#### When the model provider gives no answer
+
+This rule holds for the steps of the paid reviews that ask about packages, cells or controls. It covers questions that
+only the provider left open: a timeout, a network or server error, a rate limit or a failed login, after the configured
+retries and fallback models. Refusals, invalid answers, spent budgets and too large requests never count.
+
+1. An open question waits until the step has asked nothing else for two minutes. That wait happens once per step.
+2. The job then asks the same model a tiny health question ("reply with OK"). All workers of the job share it. It is
+   skipped if any other question was answered after the miss. Any reply shows that the provider works, also a refusal or an
+   unusable one. A machine fault during the check is a fault of the whole step, as above.
+3. Without a reply it asks again every 30 seconds, up to `inference.provider_wait_seconds` (default 600, at most 3600).
+   Still no reply means that the provider is down: the job stops and nothing is sealed. Restart the same run when the
+   provider works again. With `--recording reuse` only the open questions are paid for.
+4. When the provider works, each open question is asked once more. If the provider fails again in between, the job
+   checks its health again, and the open questions get one more try.
+5. What is still open then has to do with the question, not the provider. Its package gets the gap
+   `not checked: no answer from the provider`, also when it is the only one of its step. The final report counts and names
+   these packages (`packages_not_checked`). A finished job is reused at a restart, so they aren't asked again.
+6. After 30 misses in a row the step sends nothing new until the provider has answered a health question.
+7. At the end of the step the job stops if at least four packages have open questions and these are more than
+   `lanes.incomplete_gap_ratio` of everything the step had to ask. So many open questions while the provider works point to a
+   fault of ours. Find the cause, for example a timeout that is too short, or raise the ratio at the restart.
+
+The share is the average over the packages of the step. A package is a lead, an area or a claim. The control assessment
+counts the rows without an answer instead, per cell and at the end over all its cells, and a control that was split into
+several requests counts once towards the four. The ratio of the inference review holds for all three jobs; without that
+review in the run it is 0.25.
+
+If a step ends because nothing finished any more (`stage_stall_seconds`), the packages that it never got to count as open in
+point 7. Below the limit they get their gaps, as after a step that ran out of budget. Waiting for the provider doesn't
+count towards `stage_stall_seconds`. It does count towards the total limits of a job (`budgets.timeout_seconds`,
+`club_deadline_seconds`), which are off by default.
+
+Health questions appear in the telemetry and the receipts with the role `provider-health`. They never use a recorded answer
+and aren't recorded. With `--recording replay` nothing is asked and the provider counts as working.
+
+Steps whose result everything later depends on have stricter rules of their own: the severity check of leads, the hunt
+plan, the rating of claims and the reachability judgments.
+
+#### Jobs the review can go on without
+
+Every job that isn't in this table fails on a second fault.
+
+| Job | Why the review can go on |
+| --- | --- |
+| `job_binary_evidence_indexing` | The reviews read the source. Binary evidence only adds to it. |
+| `job_build_iteration` | It isn't part of the review graph. The project build calls it and handles its failures. |
+| `job_cbmc_analysis` | An extra check. Findings stay reported without it. |
+| `job_change_context_analysis` | It only influences which code is reviewed first. |
+| `job_ci_configuration_analysis` | A separate area. The review of the code doesn't depend on it. |
+| `job_cpg_analysis` | The other indexes still answer lookups about calls and data flow. |
+| `job_cpp_symbol_index` | The other indexes still answer lookups about calls and definitions. |
+| `job_debug_symbol_indexing` | The reviews read the source. Debug symbols only add to it. |
+| `job_dependency_intelligence` | A separate area. The review of the target's own code doesn't depend on it. |
+| `job_document_issue_analysis` | The reviews find code issues without the comparison of documents and code. |
+| `job_dossier_publication` | It only presents results that are already stored. |
+| `job_lean_finding_verification` | An extra check. Findings stay reported without it. |
+| `job_lean_formalization` | An extra check. No finding depends on the baseline proofs. |
+| `job_library_reachability` | Known vulnerabilities stay reported, without a statement about reachability. |
+| `job_poc_generation` | It works on findings that are already reported. |
+| `job_post_build_security_assessment` | A separate area. The review of the code doesn't depend on it. |
+| `job_profile_data` | It only influences which code is reviewed first. |
+| `job_remediation_validation` | The fixes stay proposals that nobody has checked. |
+| `job_sanitizer_build` | It adds a build for run-time checks. The reviews read the source. |
+| `job_source_history_analysis` | It only influences which code is reviewed first. |
+| `job_source_only_judgment` | A second opinion on findings that are already judged. |
+| `job_svf_alias_analysis` | The other indexes still answer lookups about calls. Some indirect calls stay unresolved. |
+| `job_test_coverage` | It only influences which code is reviewed first. |
+| `job_third_party_data_sync` | It isn't part of the review graph. It updates stored data and no job reads its result. |
+| `job_threat_model_report` | It only presents the stored threat model, and no job reads the report. |
 
 ### Reusing paid answers after a restart
 
@@ -119,6 +204,8 @@ again.
   hash of the retrieval copy, though not where the copy is stored. In `job_owasp_control_assessment` the number of the
   request in its batch and the number of the try don't count, so a batch whose other questions changed keeps the rest.
 - A call that failed, timed out or was refused, and an answer that broke a limit.
+- An answer at which our own code failed, for example because it holds something the code didn't expect. Otherwise every
+  restart would meet the same error.
 - A conversation that ended without a valid answer because its repairs were used up: from its first invalid answer on.
 - An answer that secret redaction changed on disk, and a damaged, truncated or edited file.
 - Every call, if the recordings belong to another run ID. The event log then shows `MODEL_RECORDING_REUSE_REFUSED`.
@@ -229,8 +316,8 @@ contract, custody, stopped-worker or publication-integrity checks.
 
 Code that has only the run's folder uses `runtime.configuration.attempt_configuration_revision(run_root)`.
 It gives the revision that the active attempt was admitted with, or nothing if the attempt uses the original
-configuration. This is how `inference.continue_copilot_sessions`, `inference.refusal_fallback_models` and
-`turn_limits.response_remediation_attempts` take effect after a restart:
+configuration. This is how `inference.continue_copilot_sessions`, `inference.refusal_fallback_models`,
+`inference.provider_wait_seconds` and `turn_limits.response_remediation_attempts` take effect after a restart:
 
 - A key that the revision leaves out has its default, whatever the original says.
 - A revision on disk that the attempt was not admitted with is never read.

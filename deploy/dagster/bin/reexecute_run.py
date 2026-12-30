@@ -322,6 +322,16 @@ def left_out_graph(config, root: Path, left_out: list[str], roots: list[str],
     return without(edges, enabled, left_out)
 
 
+def continued_run_config(run_config, prior_policy: dict | None, safety: dict | None) -> dict:
+    """The parent's configuration; a first-error run gets the policy of the restart, for its own Dagster UUID."""
+    if (prior_policy is None) != (safety is None):
+        raise ValueError("a restart keeps the run's first-error mode; it neither adds nor drops it")
+    value = json.loads(json.dumps(run_config))
+    if safety is not None:
+        value.setdefault("execution", {}).setdefault("config", {})["safety"] = safety
+    return value
+
+
 def execute_request(request: dict) -> dict:
     from dagster import DagsterInstance, DagsterRunStatus, RunsFilter
     from dagster._core.execution.plan.state import KnownExecutionState
@@ -336,6 +346,7 @@ def execute_request(request: dict) -> dict:
         persist_configuration_revision,
     )
     from appsec_review.config.collection import check_collection_binding
+    from appsec_review.runtime import execution_safety
     from appsec_review.runtime.release import load_release
     from appsec_review.runtime.repair import (
         code_server_worker_status,
@@ -352,8 +363,11 @@ def execute_request(request: dict) -> dict:
     if config.collection_only:
         raise ValueError("collection requires a fresh run; re-execution is refused")
     root = RunStore(config.runtime.runs_dir).resolve(request["application_run_id"])
-    if (root / "data/configuration/execution-safety.json").exists():
-        raise ValueError("first-error recovery requires the existing successor-run procedure")
+    prior_policy = execution_safety.run_policy(root)
+    if prior_policy is not None:
+        alive = execution_safety.surviving_processes(config.runtime.metadata_dir, prior_policy)
+        if alive:
+            raise ValueError(f"processes of the stopped first-error run still work: {alive}")
     candidate_configuration_changes(config, root)
     release = load_release(config.runtime.repository_root)
     if release is None:
@@ -491,15 +505,20 @@ def execute_request(request: dict) -> dict:
             plan["from_steps"] = from_steps
         if changed:
             plan["changed_steps"] = changed
+        if prior_policy is not None:
+            plan["continues_safety_policy"] = execution_safety.identity(prior_policy)
         plan["sha256"] = hashlib.sha256(canonical(plan)).hexdigest()
         if request["action"] == "preview":
             return plan
         if request["plan"] != plan:
             raise ValueError("parent re-execution plan changed; inspect it again before submission")
+        run_config = continued_run_config(parent.run_config, prior_policy, request.get("safety"))
         with FileLock(root / "data" / "resume.lock"):
             check_collection_binding(root, config.collection_only, config.resolved_sha256)
             if config.resolved_sha256 != binding["base_resolved_config_sha256"]:
                 persist_configuration_revision(config, root)
+            if prior_policy is not None:
+                execution_safety.continue_run(root, request["safety"])
             for root_job in roots:
                 prepare_topological_restart(root, root_job, active_deps)
             if from_steps and retained_attempt_root is not None:
@@ -560,7 +579,7 @@ def execute_request(request: dict) -> dict:
             ROOT_RUN_ID_TAG: plan["root_run_id"],
         }
         run = instance.create_run(
-            job_name=parent.job_name, run_id=request["dagster_run_id"], run_config=parent.run_config,
+            job_name=parent.job_name, run_id=request["dagster_run_id"], run_config=run_config,
             resolved_op_selection=parent.resolved_op_selection, step_keys_to_execute=selected,
             status=DagsterRunStatus.NOT_STARTED, tags=tags,
             root_run_id=plan["root_run_id"], parent_run_id=parent.run_id,

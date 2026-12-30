@@ -18,7 +18,9 @@ from collections.abc import Iterable, Iterator, Mapping, Sequence
 import re
 from typing import Any, BinaryIO
 
-from .git import CHUNK_BYTES, iter_tokens
+from appsec_review.storage.odd_names import decode_path
+
+from .git import CHUNK_BYTES, HistoryFormatError, iter_tokens
 
 
 LINE_HISTORY_IDENTITY = "appsec-review/history-line-regions/1"
@@ -44,12 +46,12 @@ def parse_file_history(data: bytes) -> list[dict[str, Any]]:
             continue
         if not commits:
             if raw.strip():
-                raise ValueError("file history output does not begin with a commit header")
+                raise HistoryFormatError("file history output does not begin with a commit header")
             continue
         if raw.startswith(b"@@ -"):
             hunk = _HUNK.match(raw)
             if hunk is None:
-                raise ValueError("file history hunk header is malformed")
+                raise HistoryFormatError("file history hunk header is malformed")
             old_start, old_length, new_start, new_length = hunk.groups()
             commits[-1]["hunks"].append([int(old_start), 1 if old_length is None else int(old_length),
                                          int(new_start), 1 if new_length is None else int(new_length)])
@@ -99,7 +101,7 @@ def parse_rename_targets_stream(
     renamed: set[str] = set()
 
     def _add(raw_path: bytes) -> None:
-        rel = raw_path.decode("utf-8", "surrogateescape")
+        rel = decode_path(raw_path)
         renamed.add(rel if path_prefix == "." else f"{path_prefix}/{rel}")
 
     for raw in tokens:
@@ -115,7 +117,7 @@ def parse_rename_targets_stream(
             old_raw = next(tokens, None)
             new_raw = next(tokens, None)
             if old_raw is None or new_raw is None:
-                raise ValueError("git rename status record is truncated")
+                raise HistoryFormatError("git rename status record is truncated")
             _add(old_raw)
             _add(new_raw)
     return renamed
@@ -155,7 +157,7 @@ def parse_batched_file_history_stream(
                 continue
         if current_commit is None:
             if head.strip():
-                raise ValueError("file history output does not begin with a commit header")
+                raise HistoryFormatError("file history output does not begin with a commit header")
             continue
         if head.startswith(b"diff --git "):
             in_hunk_body = False

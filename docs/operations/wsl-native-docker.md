@@ -232,8 +232,9 @@ tools, model calls and repair attempts after an unexpected failure.
 When termination is authorized, `scripts/review-stop-id.sh DAGSTER_UUID --reason ...` uses
 `SAFE_TERMINATE`; `--now` only marks cancellation immediately and may leave work alive. Confirm
 descendant processes and tracked task containers are gone before releasing reservations.
-First-error mode rejects application-run resume. A linked fresh segment needs separate approval
-and compatible evidence; do not delete journals/reservations or resubmit blindly.
+A run stopped by first-error mode continues through
+[`review-restart`](operator-scripts.md#opt-in-first-error-policy) with the same application run ID;
+do not delete journals/reservations or resubmit blindly.
 
 Native Docker migration does not commission a bounded derived-image builder, egress or Skopeo.
 The inspected setup still had `builder=None` and no `APPSEC_NATIVE` activation. A required

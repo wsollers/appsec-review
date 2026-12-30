@@ -44,6 +44,7 @@ from appsec_review.indexing.history_coverage import NOT_PRODUCED, history_covera
 from appsec_review.inference.cyber_filter import is_json_embedded_cyber_refusal
 from appsec_review.inference.errors import (
     CopilotRoutingError, ExecutionLimit, FailureCategory, ModelOutputError, ModelTokenCapExceeded, ProviderError,
+    is_system_fault,
 )
 from appsec_review.runtime import execution_safety as safety
 from appsec_review.inference.execution import (
@@ -1074,6 +1075,8 @@ def run_planner(brief: Brief, *, settings: HuntingSettings, profile: Any, infer:
                 )
             last_error = None
         except (subprocess.TimeoutExpired, TimeoutError) as exc:
+            if is_system_fault(exc):
+                raise
             last_error = exc
             attempt["error"] = type(exc).__name__
             category, candidate_gap = FailureCategory.TIMEOUT, f"{FALLBACK_GAP}:timeout"
@@ -1091,6 +1094,8 @@ def run_planner(brief: Brief, *, settings: HuntingSettings, profile: Any, infer:
             gap = f"{FALLBACK_GAP}:{exc.code}"
             break
         except ProviderError as exc:
+            if is_system_fault(exc):
+                raise
             last_error = exc
             attempt["error"] = (
                 "cyber_policy_refusal" if exc.code == "content_filter_json" else type(exc).__name__

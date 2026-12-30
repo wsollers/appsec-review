@@ -14,7 +14,7 @@ from appsec_review.config import WarrantPolicySettings, load_config
 from appsec_review.jobs.job_inference_security_review import stages
 from appsec_review.jobs.job_inference_security_review.schemas import SCHEMA_DIRECTORY, SchemaSet
 from appsec_review.jobs.job_inference_security_review.teams import (
-    TeamResult, WARRANTS_SCHEMA, _relations, _seal, lane_failure,
+    TeamResult, WARRANTS_SCHEMA, _relations, _seal,
 )
 from appsec_review.review.adjudication import POLICY_SHA256, WARRANT_POLICY_SHA256
 from appsec_review.review.decision_audit import contracts as c
@@ -252,8 +252,6 @@ def test_run_lane_default_off_omits_warrants_and_preserves_default_policy(
 ) -> None:
     off = _run_synthetic_lane(wiring_core, tmp_path / "off", enabled=False)
     assert "warrants" not in off.doc
-    fail_off = lane_failure(Lane.HUNT, [], "unavailable", tmp_path / "off-fail" / "ledger.jsonl", "hunt_review.teams")
-    assert "warrants" not in fail_off
     off_merged = stages.merge_claims([off.doc], [off.ledger_path], off.pkg_entities, ())
     off_proj = ledger_project(stages.merge_verified([off.ledger_path]).events)
     off_adj = stages.apply_policy(off_merged, off_proj, tmp_path / "off-adj.jsonl", "adjudicate.apply_policy")
@@ -267,11 +265,6 @@ def test_run_lane_and_stages_emit_verified_warrants_when_enabled(
 ) -> None:
     on = _run_synthetic_lane(wiring_core, tmp_path / "on", enabled=True)
     assert "warrants" in on.doc
-    fail_on = lane_failure(
-        Lane.HUNT, [], "unavailable", tmp_path / "on-fail" / "ledger.jsonl", "hunt_review.teams",
-        warrants_enabled=True,
-    )
-    assert "warrants" in fail_on and fail_on["warrants"]["count"] == 0
     warrants_file = Path(on.doc["warrants"]["path"])
     assert warrants_file.exists()
     assert hashlib.sha256(warrants_file.read_bytes()).hexdigest() == on.doc["warrants"]["sha256"]

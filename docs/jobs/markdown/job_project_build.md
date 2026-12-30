@@ -237,7 +237,9 @@ flowchart LR
    Make optimization/hardening flags (such as `-O2` and `_FORTIFY_SOURCE`) and transitive CMake
    `PUBLIC`/`INTERFACE` header search paths without before/after SHA-256 workspace diff walks or
    `artifact_count_limit` truncation. Retain real commands, outputs and native
-   enforcement. An unexpected native execution error writes `failure.json` and raises
+   enforcement. A unit whose accepted source or recipe can't be built here (an unsupported
+   symlink, a command whose operands don't fit) gets an empty blocked receipt with a gap, and
+   the other units go on. Any other native execution error writes `failure.json` and raises
    `ProjectBuildFailed`.
 3. When the first build of an isolated native unit fails, ask the model for an image repair, rebuild
    the image and build again, up to `repair_attempts` (6) times. The last executed image and recipe

@@ -18,6 +18,7 @@ from appsec_review.container_runtime.project_images import ProjectImage
 from appsec_review.inference.errors import ModelOutputError
 from appsec_review.inference.request import ModelResult
 from appsec_review.jobs import build_topology_artifacts
+from appsec_review.jobs.build_recipe_commands import BuildUnitRefused
 from appsec_review.jobs.job_project_build import job as project_job
 from appsec_review.jobs.job_project_build.job import (
     BUILD_FAMILIES, REPAIR_CACHE_SCHEMA, SCHEMA, STATIC_LANES, ProjectBuildFailed,
@@ -1624,3 +1625,117 @@ def test_initial_project_image_build_error_on_planned_packages_falls_back_into_n
     verified_dispatch = _run_publish_and_verify_language_build(ctx, units, monkeypatch)
     assert verified_dispatch["image"]["image_id"] == ALT_IMAGE_ID
     assert verified_dispatch["recipe"]["system_packages"] == ["libreadline-dev"]
+
+
+def _native_units_with_images(ctx: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, *build_unit_ids: str,
+                              infer=None) -> dict[str, Any]:
+    """Run the plan and image steps for native units that need no image repair."""
+    _stub_topology_guards(monkeypatch)
+    monkeypatch.setattr(build_topology_artifacts, "guard_cache_action", lambda _r, act, **kw: act)
+    plan = _accepted_native_plan(ctx.job.target_root, system_packages=[], build_unit_id=build_unit_ids[0])
+    first = plan["build_topology"]["build_actions"][0]
+    plan["build_topology"]["build_actions"] = [
+        {**first, "build_unit_id": uid, "recipe": {**first["recipe"], "build_unit_id": uid}}
+        for uid in build_unit_ids]
+    monkeypatch.setattr(project_job, "load_accepted_plan", lambda _r: plan)
+
+    def _resolve(rec: Mapping[str, Any], prof: BuildProfile):
+        image = _native_image_for_recipe(ctx.job.target_root, ctx.job.review_policy.releases, rec, prof)
+        return image, b"FROM base\n", b"built"
+
+    units = {u.unit_id: u for u in build_job(
+        infer=infer, image_resolver_factory=lambda _u: SimpleNamespace(resolve=_resolve),
+        unity_executor_factory=lambda: None).units}
+    for unit_id in ("plan.load_recipes", "image.native"):
+        ctx.unit_id = unit_id
+        ctx.outputs[unit_id] = units[unit_id].handler(ctx)
+    ctx.unit_id = "probe.native"
+    return units
+
+
+def test_a_unit_whose_source_cannot_be_copied_is_blocked_and_its_sibling_is_built(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import appsec_review.jobs.job_language_build.job as lang_job
+
+    refused, built = NATIVE_UNIT_20, "build-unit-" + "7" * 20
+    ctx = _unit_context(tmp_path, unit_id="plan.load_recipes")
+    units = _native_units_with_images(ctx, monkeypatch, refused, built)
+    (ctx.job.target_root / "alias.c").symlink_to("main.c")
+    execute = lang_job._execute_one
+
+    def _execute(unit: Any, dispatch: Mapping[str, Any], *args: Any, **kwargs: Any) -> dict[str, Any]:
+        if dispatch["build_unit_id"] == refused:
+            return execute(unit, dispatch, *args, **kwargs)
+        return {"build_unit_id": built, "family": "native", "root": ".", "terminal_status": "SUCCEEDED",
+                "artifacts": [{"path": "a.o"}], "commands": [{"ordinal": 1, "exit_code": 0}], "gaps": [],
+                "enforcement": [_valid_enforcement(dispatch)]}
+
+    monkeypatch.setattr(lang_job, "_execute_one", _execute)
+    output = units["probe.native"].handler(ctx)
+    receipts = {item["build_unit_id"]: item for item in output["receipts"]}
+    assert output["terminal_status"] == "COMPLETED_WITH_GAPS"
+    assert receipts[built]["terminal_status"] == "SUCCEEDED"
+    assert receipts[refused]["terminal_status"] == receipts[refused]["probe_disposition"] == "BLOCKED"
+    assert [(gap["scope_id"], gap["reason"]) for gap in output["gaps"]] == [
+        (refused, "native build refused: build source contains an unsupported symlink")]
+    ctx.outputs["probe.native"] = output
+    ctx.unit_id = "build_dispatch.native"
+    dispatched = units["build_dispatch.native"].handler(ctx)["dispatches"]
+    assert {item["build_unit_id"] for item in dispatched} == {refused, built}
+
+
+@pytest.mark.parametrize("fault", [OSError(28, "No space left on device"), RuntimeError("our own mistake")],
+                         ids=["machine", "code"])
+def test_a_system_fault_in_one_native_unit_still_stops_the_job(
+    fault: Exception, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import appsec_review.jobs.job_language_build.job as lang_job
+
+    ctx = _unit_context(tmp_path, unit_id="plan.load_recipes")
+    units = _native_units_with_images(ctx, monkeypatch, NATIVE_UNIT_20)
+
+    def _copy(*_args: Any) -> None:
+        raise fault
+
+    monkeypatch.setattr(lang_job, "_copy_source", _copy)
+    with pytest.raises(ProjectBuildFailed):
+        units["probe.native"].handler(ctx)
+
+
+def test_a_refused_unit_after_an_image_repair_is_a_failed_repair(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import appsec_review.jobs.job_language_build.job as lang_job
+
+    def _infer(_request: Any, *, timeout_seconds: int) -> ModelResult:
+        return ModelResult(proposal={
+            "schema": REPAIR_SCHEMA, "system_packages": ["zlib1g-dev"], "environment": {},
+            "package_manager": None, "dependency_restores": [], "reason": "missing library"},
+            input_tokens=1, output_tokens=1, cache_tokens=0)
+
+    ctx = _unit_context(tmp_path, unit_id="plan.load_recipes", repair_attempts=1)
+    units = _native_units_with_images(ctx, monkeypatch, NATIVE_UNIT_20, infer=_infer)
+    calls: list[str] = []
+
+    def _execute(_unit: Any, dispatch: Mapping[str, Any], *_args: Any, **_kwargs: Any) -> dict[str, Any]:
+        calls.append(dispatch["build_unit_id"])
+        if len(calls) > 1:
+            raise BuildUnitRefused("make operands changed after configure")
+        return {"build_unit_id": dispatch["build_unit_id"], "family": "native", "root": ".",
+                "terminal_status": "FAILED", "artifacts": [], "commands": [{"ordinal": 1, "exit_code": 1}],
+                "gaps": ["command 1 exited with status 1"],
+                "enforcement": [_valid_enforcement(dispatch, proven=False)]}
+
+    monkeypatch.setattr(lang_job, "_execute_one", _execute)
+    receipt = units["probe.native"].handler(ctx)["receipts"][0]
+    assert len(calls) == 2
+    assert receipt["terminal_status"] == "FAILED"
+    assert receipt["attempts"][-1]["gaps"] == ["make operands changed after configure"]
+
+
+def test_a_recipe_command_that_cannot_be_planned_refuses_the_unit(tmp_path: Path) -> None:
+    from appsec_review.jobs.job_language_build.job import _recipe_command
+
+    with pytest.raises(BuildUnitRefused, match="recipe command is empty"):
+        _recipe_command(tmp_path, {"source_dir": ".", "build_dir": "build"}, "build", (), {"root": "."})

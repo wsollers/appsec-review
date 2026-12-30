@@ -838,9 +838,10 @@ active, failure reporting raises `ReviewStopped` at the first failure instead. C
 refusal is not successful coverage.
 Every unexpected canonical or ledger cause stops the walk.
 
-A step that faults is retried once. A second fault of the same step fails the job and stops the review
-(`Job.stop_on_fault`): nothing is sealed as `current`, and no later job starts. Fix the cause and restart the
-same run ([recovery runbook](../../operations/recovery-repair.md#a-step-that-fails-twice)).
+A step that faults is retried once. A second fault of the same step fails the job (`Job.stop_on_fault`):
+nothing is sealed as `current`, and no job that needs its results starts. Independent jobs, also paid ones, go on. A package that failed
+through the machine or our own code, not through a model answer, faults its step too. Fix the cause and restart
+the same run ([recovery runbook](../../operations/recovery-repair.md#a-step-that-fails-twice)).
 
 [T-150](../../TODO.md) is implemented as protected operational traceability, not new evidence or a
 worker/MCP grant. Policy-disabled audit publication is explicitly unavailable but adds no audit

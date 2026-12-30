@@ -1,10 +1,12 @@
 """The question sets: declared message handlers, the code that does their work, and functions found late."""
 from __future__ import annotations
 
+import errno
 import json
 
 import pytest
 
+from appsec_review.machine_faults import MachineFault
 from appsec_review.owasp_workbench.evidence import component_evidence
 from appsec_review.owasp_workbench.question_sets import handler_gap, question_sets, uncovered_handlers
 from tests.unit.job_owasp_control_assessment.support import ScriptedAssessment, accepted_fixture, execute
@@ -118,6 +120,24 @@ def test_a_block_that_cannot_be_read_is_a_named_gap_and_a_late_function_gets_its
     late, = found.evidence
     assert late["question_set"] == {"name": "late-read"} and late["source_subject"]["name"] == "copy"
     assert late["reference"]["locator"]["lines"] == [3, 5]
+
+
+@pytest.mark.parametrize("cause, stops", [(OSError(errno.EIO, "I/O error"), True), (KeyError("content"), False)],
+                         ids=["disk", "content"])
+def test_a_fault_of_the_machine_is_not_reported_as_a_file_that_cannot_be_read(accepted, settings, cause, stops) -> None:
+    boundary = accepted(FILES, languages=LANGUAGES)
+    evidence, _ = component_evidence(boundary.resolver, "api", boundary.files, settings)
+
+    def fail(*_: object) -> None:
+        raise ValueError("lookup failed") from cause
+
+    boundary.resolver._source = fail
+    if stops:
+        with pytest.raises(MachineFault, match="I/O error"):
+            question_sets(boundary.resolver, boundary.files, None, evidence)
+    else:
+        assert any("work.cpp can't be read" in gap for gap in question_sets(
+            boundary.resolver, boundary.files, None, evidence).gaps)
 
 
 def test_a_handler_without_an_asked_question_is_named() -> None:

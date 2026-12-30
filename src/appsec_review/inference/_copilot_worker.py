@@ -32,7 +32,7 @@ from appsec_review.config.limits import AUTO
 
 from .errors import (
     PROCESS_LIMIT, ExecutionContractError, ExecutionLimit, FailureCategory, ModelTimeout, ProviderError,
-    failure_category, is_start_refusal, process_limit_error,
+    failure_category, is_start_refusal, process_limit_error, worker_died_error,
 )
 from .usage import INCOMPLETE_USAGE, total_counts, usage_counts
 
@@ -42,6 +42,8 @@ if TYPE_CHECKING:
 
 _CLEANUP_SECONDS = 5
 _STOP_TIMEOUT_SECONDS = 3.0
+# After a lost connection the local process gets this long to show that it has ended.
+_EXIT_WAIT_SECONDS = 0.5
 _CATALOG_TTL_SECONDS = 300
 _IDLE_TTL_SECONDS = 180.0
 _SUSTAINED_SLOT_WAIT_EVICT_SECONDS = 2.0
@@ -738,7 +740,8 @@ async def _client():
                         or msg.startswith("Process exited with ")
                         or isinstance(exc.__cause__, BrokenPipeError)
                     ):
-                        raise ProviderError("Copilot connection failed", code="network", retryable=True) from None
+                        # Nothing remote is involved yet: this machine did not keep the process running.
+                        raise worker_died_error(_ended_with(client)) from None
                 raise
             status = await client.get_auth_status()
             if not status.isAuthenticated:
@@ -763,6 +766,47 @@ def _all_ended(processes: Sequence[object]) -> bool:
         elif getattr(process, "pid", None) is not None:
             return False
     return True
+
+
+def _ended_with(client, *, wait_seconds: float = 0.0) -> int | None:
+    """The exit code of the client's local process; ``None`` while it runs or when the client has none.
+
+    A closed pipe can be noticed before the exit, so the caller may allow a moment for it.
+    """
+    deadline = time.monotonic() + wait_seconds
+    while True:
+        for process in _collect_client_processes_and_transports(client):
+            poll = getattr(process, "poll", None)
+            code = poll() if callable(poll) else None
+            if type(code) is int:
+                return code
+        if time.monotonic() >= deadline:
+            return None
+        time.sleep(0.02)
+
+
+def _killed_here(client, error: BaseException, kills_before: int | None) -> ProviderError | None:
+    """The same failure as a fault of this machine, when the local process, not the provider, ended the call.
+
+    The process may live on while the kernel killed a child of it. Then only the container's count of such kills
+    tells, and only for a lost connection without any word from the provider.
+    """
+    if client is None or not isinstance(error, (ProviderError, ModelTimeout)):
+        return None
+    lost = isinstance(error, ProviderError) and error.code == "network" and not error.provider_detail
+    if not lost and not isinstance(error, ModelTimeout) and error.code != "session_error":
+        return None
+    if (code := _ended_with(client, wait_seconds=_EXIT_WAIT_SECONDS if lost else 0.0)) is not None:
+        return worker_died_error(code)
+    if lost and kills_before is not None and (_oom_kills() or 0) > kills_before:
+        return worker_died_error(out_of_memory=True)
+    return None
+
+
+def _oom_kills() -> int | None:
+    from appsec_review.runtime.oom_guard import oom_kill_count
+
+    return oom_kill_count()
 
 
 @asynccontextmanager
@@ -1070,7 +1114,7 @@ def _classify_sdk_error(error: BaseException) -> BaseException:
     cls = type(error)
     if cls.__module__.startswith("copilot"):
         if cls.__name__ == "ProcessExitedError":
-            return ProviderError("Copilot connection failed", code="network", retryable=True)
+            return worker_died_error()
         if cls.__name__ == "JsonRpcError":
             return _classify_jsonrpc_error(error)
     return error
@@ -1202,6 +1246,7 @@ class _Worker:
                 self.loop = asyncio.new_event_loop()
             if time.monotonic() >= effective_deadline:
                 raise ModelTimeout("Copilot call timed out")
+            kills_before = _oom_kills()
             task = self.loop.create_task(operation)
         except BaseException:
             operation.close()
@@ -1237,6 +1282,9 @@ class _Worker:
             original = _classify_sdk_error(error)
         else:
             original = None
+        if original is not None and (killed := _killed_here(self.client, original, kills_before)) is not None:
+            killed.__cause__ = original.__cause__
+            original = killed
 
         cleanup_deadline = time.monotonic() + _CLEANUP_SECONDS
         try:

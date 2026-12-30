@@ -348,6 +348,9 @@ All slice gaps use the producer `dataflow_slice`:
 - `path_step_unlocated`
 - `slice_function_unresolved`
 - `slice_function_fallback`
+
+A machine fault, for example full memory or too many open files, isn't a slice gap. It ends the package step, which then
+runs again.
 - `slice_out_of_span`
 - the inherited path gaps
 

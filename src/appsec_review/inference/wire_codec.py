@@ -26,6 +26,12 @@ _POST_BUILD_PROPOSAL_SCHEMA = "appsec-review/build-security-inference-proposal/1
 _HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
 
 
+def _as_list(value: Any) -> Any:
+    """A list as the model meant it: nothing is an empty one, one text is its only member. The validator of the
+    answer refuses anything else."""
+    return [value] if isinstance(value, str) and value else value or []
+
+
 def _strip_card_hashes(card: Any) -> Any:
     if not isinstance(card, Mapping):
         return card
@@ -147,8 +153,8 @@ class WireCodec:
             out["requests"] = reqs
             return out
 
-        if out.get("schema") == _OWASP_STAGE_SCHEMA or action in {"consider", "elaborate", "assess"}:
-            if action in {"consider", "elaborate"}:
+        if out.get("schema") == _OWASP_STAGE_SCHEMA or action in ("consider", "elaborate", "assess"):
+            if action in ("consider", "elaborate"):
                 field = "questions" if action == "consider" else "criteria"
                 if isinstance(out.get(field), Mapping):
                     out[field] = {self._resolve_row_id(k): v for k, v in out[field].items()}
@@ -218,10 +224,10 @@ class WireCodec:
                         "rationale": ob.get("rationale"),
                         "supporting": self._resolve_citation_list(ob.get("supporting", [])),
                         "contradictory": self._resolve_citation_list(ob.get("contradictory", [])),
-                        "assumptions": list(ob.get("assumptions") or []),
-                        "evidence_requests": list(ob.get("evidence_requests") or []),
-                        "hypotheses": list(ob.get("hypotheses") or []),
-                        "limitations": list(ob.get("limitations") or []),
+                        "assumptions": _as_list(ob.get("assumptions")),
+                        "evidence_requests": _as_list(ob.get("evidence_requests")),
+                        "hypotheses": _as_list(ob.get("hypotheses")),
+                        "limitations": _as_list(ob.get("limitations")),
                     }
                     canon_obs_list.append(rebuilt)
                 canon_rows.append({"row_id": canon_r, "obligations": canon_obs_list})

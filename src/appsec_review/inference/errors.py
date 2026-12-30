@@ -1,13 +1,14 @@
 """Closed failure categories at the model transport/application boundary."""
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from typing import Any
 
 import asyncio
 from enum import Enum
 import subprocess
 
+from appsec_review import machine_faults
 from appsec_review.runtime.execution_safety import ReviewStopped
 from appsec_review.start_refusal import shows_start_refusal
 
@@ -167,6 +168,23 @@ def process_limit_error() -> ProviderError:
                          retryable=True)
 
 
+WORKER_DIED = "worker_died"
+_KILLED_EXITS = frozenset({-9, 137})
+
+
+def worker_died_error(returncode: int | None = None, *, out_of_memory: bool = False) -> ProviderError:
+    """The provider did not fail: the local process that talked to it was gone before it answered."""
+    killed = out_of_memory or returncode in _KILLED_EXITS
+    text = ("The local model process was killed, most likely because memory ran out" if killed
+            else "The local model process ended before it answered")
+    return ProviderError(text if returncode is None else f"{text} (exit {returncode})", code=WORKER_DIED,
+                         retryable=True)
+
+
+def is_worker_death(error: BaseException | None) -> bool:
+    return isinstance(error, ProviderError) and error.code == WORKER_DIED
+
+
 def is_start_refusal(error: BaseException | None, _seen: frozenset[int] = frozenset()) -> bool:
     """Whether a refused process or thread start is what ended the call; a contract failure never is one."""
     if (error is None or id(error) in _seen
@@ -192,3 +210,67 @@ def failure_category(error: BaseException) -> FailureCategory:
     if isinstance(error, ExecutionLimit):
         return FailureCategory.BUDGET
     return FailureCategory.CONTRACT
+
+
+# This machine or this installation could not make the call or hear the answer. No provider failed.
+_LOCAL_PROVIDER_CODES = frozenset({PROCESS_LIMIT, WORKER_DIED, "cli_io", "cli_unavailable", "sdk_unavailable"})
+
+
+def error_chain(error: BaseException) -> Iterator[BaseException]:
+    """The error with its causes and what it was raised from."""
+    seen: set[int] = set()
+    pending: list[BaseException | None] = [error]
+    while pending:
+        item = pending.pop()
+        if item is None or id(item) in seen:
+            continue
+        seen.add(id(item))
+        yield item
+        pending.extend((item.__cause__, None if item.__suppress_context__ else item.__context__))
+        if isinstance(item, BaseExceptionGroup):
+            pending.extend(item.exceptions)
+
+
+def shows_machine_fault(error: BaseException) -> bool:
+    """Whether this machine ran out of something (memory, threads, files, disk) or could not make the call at all."""
+    return machine_faults.shows_machine_fault(error) or any(
+        isinstance(item, ProviderError) and item.code in _LOCAL_PROVIDER_CODES for item in error_chain(error)
+    )
+
+
+def is_system_fault(error: BaseException) -> bool:
+    """Whether a failed package, cell, lead or batch says something about this system, not about the review.
+
+    The review may go on with a named gap only after what is known to concern one question: a provider or time
+    limit that remained after its retries, an answer that stayed invalid, a budget, a lookup without an answer.
+    Everything else, also an unknown error, must reach the step. It then runs again, and the review stops if it
+    fails again.
+    """
+    from appsec_review.retrieval.core import RetrievalGap
+
+    category = failure_category(error)
+    if category is FailureCategory.CANCELLED:
+        return False
+    return (category is FailureCategory.CONTRACT and not isinstance(error, RetrievalGap)) or shows_machine_fault(error)
+
+
+# The provider turned this one request away for its size, or refused it. It did answer.
+REQUEST_DECLINED = frozenset({"content_filter", "content_filter_json", "http_413", "output_limit_rejected"})
+
+
+def is_provider_outage(error: object) -> bool:
+    """Whether the provider gave no answer at all: it could not be reached, failed, or ran into the time limit.
+
+    A refusal, an unusable answer, a budget and a request that is too large are not that, and neither is a fault of
+    this machine.
+    """
+    if not isinstance(error, BaseException) or is_system_fault(error):
+        return False
+    if failure_category(error) not in {FailureCategory.TIMEOUT, FailureCategory.PROVIDER}:
+        return False
+    from appsec_review.inference.cyber_filter import is_cyber_refusal_exception
+    from appsec_review.inference.refusal_fallback import unanswered_refusal
+
+    return not (str(getattr(error, "code", "")).strip().lower() in REQUEST_DECLINED
+                or (getattr(error, "provider_detail", None) or {}).get("unrequested_budget_limit")
+                or is_cyber_refusal_exception(error) or unanswered_refusal(error))

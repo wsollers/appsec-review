@@ -86,6 +86,10 @@ def source_native(row: Mapping[str, Any]) -> dict[str, Any]:
     return {}
 
 
+class SourceUnreadable(OSError, ValueError):
+    """An accepted file of the target that can't be opened, which says nothing about this machine."""
+
+
 def _read_exact(root: Path, reference: Mapping[str, Any], limit: int, *,
                 run_root: Path | None = None) -> bytes:
     from appsec_review.storage.validation import current_validation
@@ -250,13 +254,15 @@ def read_source_bytes(run_root: Path, target_root: Path, *, target_snapshot: str
     if parse_binary_source_path(path) is not None:
         raise ValueError("binary pseudo-C has no accepted backing")
     if domain == "target" and "source_backing" not in native:
-        candidate = safe_path(target_root, normalize_relative_path(path))
-        if not candidate.is_file():
-            raise ValueError("indexed source is unavailable")
         try:
+            candidate = safe_path(target_root, normalize_relative_path(path))
+            if not candidate.is_file():
+                raise ValueError("indexed source is unavailable")
             return _read_exact(target_root, {"path": path, "sha256": sha256,
                                              "size_bytes": candidate.stat().st_size}, limit,
                                run_root=run_root)
+        except (FileNotFoundError, NotADirectoryError, PermissionError) as exc:
+            raise SourceUnreadable(f"indexed source cannot be opened: {exc.strerror or type(exc).__name__}") from None
         except ValueError as exc:
             if "digest changed" in str(exc):
                 raise ValueError("target source changed after indexing") from exc

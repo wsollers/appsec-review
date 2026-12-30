@@ -35,6 +35,7 @@ from appsec_review.jobs.engineering_contracts import (
 from appsec_review.jobs.job_final_publication_gate import classify as classifier
 from appsec_review.jobs.job_final_publication_gate.verify import load_accepted_gate
 from appsec_review.jobs.job_inference_security_review.schemas import SCHEMA_DIRECTORY, SchemaSet
+from appsec_review.jobs.lost_jobs import lost_jobs, result_or_none
 from appsec_review.retrieval.index import MANIFEST_SCHEMA, load_verified_manifest
 from appsec_review.review.models import IntegrityError
 from appsec_review.review.ship_block import policy_sha256
@@ -644,6 +645,8 @@ def _accepted_immutable(
         raise ExportError("pinned upstream missing", reason=Reason.INPUT_MISSING, phase=reader.phase)
     with _errors(reader.phase, Reason.INPUT_TAMPERED):
         bound = accepted_handoff_binding(reader.root, job)
+    if optional:
+        bound = result_or_none(bound)
     if bound is None:
         if optional:
             return None
@@ -1223,8 +1226,9 @@ def verify_inputs(
                     "attachments": gate["attachments"], "bindings": gate["bindings"]}
         document["_decision_audit"] = classifier.decision_audit_summary(
             authoritative.decision_audit, document["inputs"]["job_handoff"]["sha256"])
-        # The gate names a missing or stale reference feed, and claims without a rating, as limitations, so the projection
-        # needs the same gaps.
+        document["jobs_lost"] = lost_jobs(reader.root)
+        # The gate names a missing or stale reference feed, claims without a rating and packages without an answer as
+        # limitations, so the projection needs the same gaps.
         document.update(classifier.recorded_gaps(lambda producer: (
             gap for _instance, attempt, _status in completed_instances(reader.root, producer)
             for gap in iter_instance_gaps(attempt))))

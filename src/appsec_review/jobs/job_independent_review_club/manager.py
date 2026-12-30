@@ -44,7 +44,7 @@ from appsec_review.guidance.compose import compose_bundle, load_registry, pin_bu
 from appsec_review.inference import ModelOutputError, ModelResult, ReviewModelRequest
 from appsec_review.inference.cyber_filter import is_cyber_policy_rejection, is_cyber_refusal_exception
 from appsec_review.inference.refusal_fallback import FALLBACK_PROVIDER, unanswered_refusal
-from appsec_review.inference.errors import CopilotRoutingError, ExecutionLimit, ProviderError
+from appsec_review.inference.errors import CopilotRoutingError, ExecutionLimit, ProviderError, is_system_fault
 from appsec_review.inference.execution import CallContext
 from appsec_review.inference.response_remediation import resolve_response_remediation_attempts
 from appsec_review.inference.usage import Usage
@@ -53,6 +53,7 @@ from appsec_review.jobs.job_inference_security_review.schemas import SchemaSet
 from appsec_review.jobs.job_tree_sitter_ast.model import is_vendor_source_path
 from appsec_review.jobs.job_security_tagging.crosswalk import load_crosswalk
 from appsec_review.jobs.job_security_tagging.taxonomy import load_vocabulary
+from appsec_review.line_numbers import line_number
 from appsec_review.machine_faults import raise_machine_fault, suppress_unless_machine_fault
 from appsec_review.owasp_workbench.observations import weakening
 from appsec_review.retrieval.core import RetrievalCore, retrieval_caller
@@ -157,6 +158,7 @@ from appsec_review.review.models import (
     SecurityPredicate,
 )
 from appsec_review.review.pre_vetting import IssueLocation, budget_end
+from appsec_review.review.provider_outage import HealthCheck, OutageGate, cell_reply, models_of, not_checked
 from appsec_review.review.references import load_cwe_reference
 from appsec_review.review.streaming_pipeline import (
     AtomicMaildirSpool,
@@ -644,8 +646,8 @@ def _requested_line_ranges(*texts: str) -> list[tuple[int, int]]:
     """The line ranges a follow-up names, e.g. "lines 120-180"."""
     ranges: list[tuple[int, int]] = []
     for match in _FOLLOWUP_LINE_RANGE_RE.finditer(" ".join(texts)):
-        first = int(match.group(1))
-        last = int(match.group(2)) if match.group(2) else first
+        first = line_number(match.group(1))
+        last = line_number(match.group(2)) if match.group(2) else first
         if first >= 1 and last >= 1:
             ranges.append((min(first, last), max(first, last)))
     return ranges
@@ -725,11 +727,11 @@ def _compute_omitted_line_intervals(
         intervals: list[tuple[int, int]] = []
         last_covered = 0
         for m in matches:
-            om_s, om_e = int(m.group(1)), int(m.group(2))
+            om_s, om_e = line_number(m.group(1)), line_number(m.group(2))
             if om_s <= om_e:
                 intervals.append((max(1, om_s), min(total_lines, om_e)))
             if m.group(4) is not None:
-                last_covered = max(last_covered, int(m.group(4)))
+                last_covered = max(last_covered, line_number(m.group(4)))
             else:
                 last_covered = max(last_covered, om_e)
         if last_covered < total_lines:
@@ -4660,6 +4662,11 @@ def _make_selection_expander(
         if errs:
             exp.errors.extend(errs)
             return exp
+        blank = [name for name in ("area_id", "selection_reason", "outside_in_question", "inside_out_question")
+                 if not raw[name].strip()]
+        if blank:
+            exp.errors.extend(f"{name} must not be blank" for name in blank)
+            return exp
         chosen_id = str(raw["area_id"]).strip()
         if allowed_set and chosen_id not in allowed_set:
             exp.errors.append(
@@ -5336,9 +5343,12 @@ def _make_reconciliation_expander(
                 area_source_paths=area_source_paths,
                 area_graph_scopes=area_graph_scopes,
             )
+            question = str(q["boundary_question"]).strip()
+            if not question:
+                exp.errors.append(f"cross_team_questions[{idx}].boundary_question must not be blank")
             clean_questions.append({
                 "target_area_id": str(q["target_area_id"]).strip(),
-                "boundary_question": str(q["boundary_question"]).strip(),
+                "boundary_question": question,
                 "citations": qcites,
             })
 
@@ -5519,7 +5529,7 @@ def _make_blue_expander(
 
 
 def _read_seen_identities(receipt_path: Path, into: set[str]) -> None:
-    with contextlib.suppress(OSError, ValueError):
+    with suppress_unless_machine_fault():
         doc = json.loads(receipt_path.read_text(encoding="utf-8"))
         for item in doc.get("seen_identities", ()) or ():
             if isinstance(item, str) and LOGICAL_ID_RE.fullmatch(item) and not item.startswith(TOOL_OBSERVATION_PREFIX):
@@ -5628,10 +5638,12 @@ class ClubManager:
         response_remediation_attempts: int | None = None,
         issue_gate: Callable[[Sequence[NeutralVerifierProposition], Callable[[], bool]], Sequence[IssueRecord]] | None = None,
         check_ratings: Callable[[Sequence[tuple[str, Rating]]], str | None] | None = None,
+        outage_ratio: float = 0.25,
     ) -> None:
         """``issue_gate`` decides all propositions of an area at once, before any is challenged. It gets a function that
         says whether to stop asking. ``None``: every proposition is challenged. ``check_ratings`` gets the area and the
-        rating of every proposition at the end. It raises when the ratings can't be used, or returns the text of a gap."""
+        rating of every proposition at the end. It raises when the ratings can't be used, or returns the text of a gap.
+        ``outage_ratio``: the largest share of the areas' questions that may stay without an answer from the provider."""
         if not settings.sast_blind:
             raise IntegrityError("Independent Review Club requires sast_blind=True")
         if scope.leaked_sast_fields:
@@ -5653,6 +5665,10 @@ class ClubManager:
         self._response_remediation_attempts = response_remediation_attempts
         self._issue_gate = issue_gate
         self._check_ratings = check_ratings
+        self._pipeline: CooperatingStagePipeline | None = None
+        self._outages = OutageGate(
+            outage_ratio, cancelled=lambda: self._pipeline is not None and self._pipeline.aborted,
+            health=HealthCheck(infer, self._run_root, run_id, JOB_ID, attempt_id))
 
         self._registry = load_registry(self._repository_root)
         tax_root = self._repository_root / TAXONOMY_DIRECTORY
@@ -6639,6 +6655,7 @@ class ClubManager:
         reasoning_override: str | None = None,
         on_lease_acquired: Callable[[], None] | None = None,
         record_failure_gap: bool = True,
+        rescue_follows: bool = False,
         preclaimed_lease: AssignmentLease | None = None,
     ) -> _AssignmentOutcome:
         model_cfg = (
@@ -7155,8 +7172,10 @@ class ClubManager:
             )
             outcome: CellOutcome | None = None
             caught_exc: BaseException | None = None
-            try:
-                outcome = run_cell(
+
+            def _ask() -> CellOutcome:
+                last_exc.clear()
+                return run_cell(
                     spec,
                     infer=_club_infer,
                     core=cell_core,
@@ -7183,10 +7202,17 @@ class ClubManager:
                         package_id=capability.package_id,
                     ),
                 )
+
+            try:
+                # Without an answer to the selection the board's order decides, so nothing stays unchecked.
+                outcome = _ask() if task == TASK_SELECT_AREA else self._outages.ask(
+                    cid, _ask, cell_reply, group=area.area_id, models=models_of(spec),
+                    fallback_follows=rescue_follows)
             except (IntegrityError, ReviewStopped, KeyboardInterrupt, SystemExit):
                 raise
             except Exception as exc:
-                raise_machine_fault(exc)
+                if is_system_fault(exc):
+                    raise
                 caught_exc = exc
 
             if outcome is not None:
@@ -8581,6 +8607,7 @@ class ClubManager:
             tool_free=True,
         )
         primary_cfg = self._model_for_assignment(role=Role.CLUB_TEAM_LEAD, task=TASK_RECONCILE)
+        rescue_target = self._resolve_reconcile_rescue_target(primary_cfg)
         primary_outcome = self._execute_assignment(
             token=team.lead,
             team_id=team.team_id,
@@ -8601,6 +8628,7 @@ class ClubManager:
             max_queries_override=0,
             tools_override=(),
             record_failure_gap=False,
+            rescue_follows=rescue_target is not None,
         )
         lead_outcomes.append(primary_outcome)
         primary_refused = (
@@ -8617,11 +8645,9 @@ class ClubManager:
             return primary_outcome
         # A refused Copilot request has already been to every model of the refusal fallback, or the
         # fallback is switched off. The rescue is for timeouts and other errors.
-        rescue_target = (
-            None
-            if primary_outcome.refused or (primary_refused and primary_cfg.provider == FALLBACK_PROVIDER)
-            else self._resolve_reconcile_rescue_target(primary_cfg)
-        )
+        if (primary_outcome.refused or (primary_refused and primary_cfg.provider == FALLBACK_PROVIDER)
+                or self._resolve_reconcile_rescue_target(primary_cfg) is None):
+            rescue_target = None
         if rescue_target is None:
             if primary_outcome.failure_gap is not None:
                 self._add_gap(primary_outcome.failure_gap)
@@ -10582,6 +10608,14 @@ class ClubManager:
                     precomputed_area_constructs=self._cached_area_constructs(target_area),
                     tool_free=True,
                 )
+                answer_rescue = (
+                    preferred_profile == "astra"
+                    and "default" in self._settings.models
+                    and (
+                        self._settings.models["default"].provider,
+                        self._settings.models["default"].model,
+                    ) != (answer_model_cfg.provider, answer_model_cfg.model)
+                )
                 primary_ans_outcome = self._execute_assignment(
                     token=responder_team.lead,
                     team_id=responder_team.team_id,
@@ -10605,6 +10639,7 @@ class ClubManager:
                     model_profile_override=preferred_profile,
                     reasoning_override="medium",
                     record_failure_gap=False,
+                    rescue_follows=answer_rescue,
                 )
                 ans_outcome = primary_ans_outcome
                 if (
@@ -10613,7 +10648,7 @@ class ClubManager:
                         or primary_ans_outcome.payload is None
                         or _is_reconcile_cyber_refusal(primary_ans_outcome.payload)
                     )
-                    and preferred_profile == "astra"
+                    and answer_rescue
                     and not (
                         answer_model_cfg.provider == FALLBACK_PROVIDER
                         and (
@@ -10621,11 +10656,6 @@ class ClubManager:
                             or _is_reconcile_cyber_refusal(primary_ans_outcome.payload)
                         )
                     )
-                    and "default" in self._settings.models
-                    and (
-                        self._settings.models["default"].provider,
-                        self._settings.models["default"].model,
-                    ) != (answer_model_cfg.provider, answer_model_cfg.model)
                     and not self._store.is_expired()
                     and self._budget.can_reserve_turn()[0]
                 ):
@@ -10779,6 +10809,7 @@ class ClubManager:
                     spool=self._spool,
                     name_prefix="irc-coop",
                 )
+                self._pipeline = pipeline
                 initial_turns = [
                     _TeamDiscoveryTurn(team=team, iteration=0)
                     for team in self._teams
@@ -10797,6 +10828,14 @@ class ClubManager:
                         self._settle_pending_cross_team_inbox()
                     finally:
                         self._helper_pool = None
+            for area_id in self._outages.finish(
+                    stalled=bool(self._settings.stage_stall_seconds and self._store.is_expired()
+                                 and not self._store.total_limit_reached()),
+                    never_asked=[entry["area_id"] for entry in self._store.list_board() if entry["uncovered"]]):
+                self._add_gap(producer_gap(
+                    GapCode.OUTPUT_MISSING, not_checked(self._unit_id), unit_id=self._unit_id, scope_id=area_id,
+                    retryable=True,
+                ))
 
             summary = self._store.close_session()
             for uncov_area_id in summary.get("uncovered_area_ids", ()):

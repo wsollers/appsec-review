@@ -22,6 +22,9 @@ from .test_subject_acceptance import SQL, package_for, proposal_for
     "The copy fits provided that the index is below capacity.",
     "The count is assumed to be within the array.",
     "Authorization depends on the dispatcher.",
+    "The index never reaches the length check.",
+    "The write runs without a bounds check, which is required.",
+    "There is no explicit capacity check, and the count is never above the limit only because callers clamp it.",
 ])
 def test_a_pass_that_names_an_unmet_condition_stays_open(accepted, limitation):
     boundary = accepted({"app.py": SQL})
@@ -47,6 +50,7 @@ def test_a_pass_that_names_an_unmet_condition_stays_open(accepted, limitation):
     "No explicit overflow check is needed because both operands are 8-bit.",
     "The index is never out of range: it is clamped.",
     "The length does not exceed the limit of the buffer.",
+    "The index never reaches the array limit.",
     "The conclusion does not rely on callers checking the size.",
     "The result does not depend on callers.",
     "The assessment relies solely on checks inside Execute.",
@@ -67,6 +71,18 @@ def test_an_ordinary_limitation_leaves_the_pass(limitation):
     ("Assumes that the size is bounded; it is clamped in Copy().", True),
     ("Assumes that the size is bounded; Resize checks it.", False),
     ("Lacks a MAX_SLOTS check; Copy clamps externally.", False),
+    pytest.param(f"Assumes that the size is bounded; it is checked in line {'9' * 5000}.", False, id="endless-line"),
+    pytest.param(f"Assumes that the size is bounded; it is checked in lines 3-{'9' * 5000}.", False, id="endless-range"),
+    ("The function has no explicit bounds check on the index; the pointer is checked in line 3.", False),
+    ("There is no explicit capacity check on the count. Copy checks the pointer first.", False),
+    ("The function has no explicit bounds check on the index; the count is checked in line 3.", False),
+    ("The function has no explicit bounds check on the index and assumes that the size is bounded; the size is checked in "
+     "line 3.", False),
+    ("Assumes that the size is bounded. Assumes that the index is bounded; it is checked in line 3.", False),
+    ("Assumes that the size is bounded; it is checked in line 3 only in debug builds.", False),
+    ("The function has no explicit bounds check on the slot index; the table index is checked in line 3.", False),
+    ("The function has no explicit bounds check on the index; the index is checked in line 3.", True),
+    ("There is no explicit capacity check on the count. Copy checks the count first.", True),
 ])
 def test_a_condition_that_the_cited_code_enforces_is_met(limitation, stands):
     assert (unmet_condition.gap([limitation], lines=[(2, 9)], names=["Store::Copy"]) is None) is stands

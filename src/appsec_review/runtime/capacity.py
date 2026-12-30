@@ -87,6 +87,8 @@ _LOAD_SECONDS = 5.0
 _SHARE_CALLS = 1000
 _CUT = 0.7
 _PAUSE_MAX_SECONDS = 60.0
+# How often a call is sent again after its local process was killed or ended.
+_WORKER_DEATH_RESENDS = 2
 # A refused call stays queued while its lane still completes calls; this long without one is an outage.
 _REFUSAL_PATIENCE_SECONDS = 900.0
 _WINDOW = 20
@@ -862,13 +864,15 @@ class Dispatcher:
     def send(self, send: Callable[..., Any], request: Any, timeout_seconds: float) -> Any:
         """Send one model call once there is room; a refused call queues again without failing.
 
-        It may be the provider that refuses, or this machine that starts no more processes or threads.
+        It may be the provider that refuses, or this machine that starts no more processes or threads. A call
+        whose local process was killed is sent again too, with fewer beside it, but only a few times: the request
+        itself may be what ends the process.
 
         Waiting happens before the transport starts, so it never uses up the call's own timeout. It is
         reported like the wait for a Copilot worker, so the caller's deadline moves by the same time.
         """
         from appsec_review.inference import _copilot_worker as worker
-        from appsec_review.inference.errors import is_start_refusal, process_limit_error
+        from appsec_review.inference.errors import is_start_refusal, is_worker_death, process_limit_error
         from appsec_review.runtime import execution_safety as safety
 
         if getattr(self._sending, "active", False):
@@ -879,6 +883,7 @@ class Dispatcher:
             self._order += 1
             order = self._order
         refused_at: float | None = None
+        deaths = 0
         while True:
             ticket = self._acquire(lane, order, safety.check_running)
             started = self._clock()
@@ -894,8 +899,10 @@ class Dispatcher:
             in_worker_queue = (worker.last_queue_delay_ms() or 0) / 1000
             refused = failure is not None and _is_refusal(failure)
             starved = is_start_refusal(failure)
+            died = is_worker_death(failure)
             self._settle(ticket, seconds=max(0.0, elapsed - in_worker_queue), error=failure, refused=refused,
-                         starved=starved, tokens=getattr(result, "output_tokens", None), role=str(getattr(request, "role", "")))
+                         starved=starved or died, tokens=getattr(result, "output_tokens", None),
+                         role=str(getattr(request, "role", "")))
             _release_spare_daemons()
             now = self._clock()
             if refused or starved:
@@ -910,6 +917,12 @@ class Dispatcher:
                     lasting = process_limit_error()
                     lasting.__cause__ = failure
                     failure = lasting
+            if died and deaths < _WORKER_DEATH_RESENDS:
+                deaths, failure = deaths + 1, None
+                with self._cond:
+                    self._requeued += 1
+                self._wait_while_paused(lane, safety.check_running, provider=False)
+                continue
             if (waited := int((started - entered) * 1000)) > 0:
                 worker.add_queue_delay_ms(waited)
             if failure is not None:
@@ -1243,7 +1256,7 @@ class Dispatcher:
 
     def _settle(self, ticket: _Ticket, *, seconds: float, tokens: int | None = None, role: str = "",
                 error: BaseException | None = None, refused: bool = False, starved: bool = False) -> None:
-        from appsec_review.inference.errors import ModelTimeout
+        from appsec_review.inference.errors import ModelTimeout, is_worker_death
 
         lane = ticket.lane
         events: list[dict[str, Any] | None] = []
@@ -1263,14 +1276,16 @@ class Dispatcher:
                 events.append(self._cut_locked(lane, "provider_refused", now, 1, refused=ticket, pause_seconds=pause,
                                                code=str(getattr(error, "code", ""))))
             elif starved:
-                # The call never ran. How many the machine really has room for shows only in a new reading.
+                # The call never ran, or its process did not live. How many the machine really has room for shows
+                # only in a new reading.
                 for calls in (lane.calls, lane.earlier):
                     if ticket in calls:
                         calls.remove(ticket)
                 self._machine.forget()
                 lane.paused_until = max(lane.paused_until, now + _SHORTAGE_PAUSE_SECONDS)
                 if ticket.round == lane.round:
-                    events.append(self._cut_locked(lane, "process_limit_reached", now, 1,
+                    reason = "model_process_ended" if is_worker_death(error) else "process_limit_reached"
+                    events.append(self._cut_locked(lane, reason, now, 1,
                                                    pause_seconds=_SHORTAGE_PAUSE_SECONDS))
             elif error is None:
                 lane.last_success = now
@@ -1537,8 +1552,8 @@ def share_calls(folder: Path) -> None:
 
 def _after_fork() -> None:
     # The parent's other threads may have held these locks, and its calls are not this process's.
-    global _DISPATCHER, _SWITCH
-    _SWITCH = threading.Lock()
+    global _DISPATCHER, _SWITCH, _IDLE_LOCK, _idle
+    _SWITCH, _IDLE_LOCK, _idle = threading.Lock(), threading.Lock(), 0
     if _DISPATCHER is not None:
         _DISPATCHER = Dispatcher(_DISPATCHER.settings, **_OPTIONS)
 
@@ -1554,10 +1569,29 @@ def send_model_call(send: Callable[..., Any], request: Any, timeout_seconds: flo
     return current.send(send, request, timeout_seconds)
 
 
+_idle = 0
+_IDLE_LOCK = threading.Lock()
+
+
+@contextmanager
+def idle_worker() -> Iterator[None]:
+    """The calling worker only waits for others to finish, so ``model_slots`` lets another one work in its place."""
+    global _idle
+    with _IDLE_LOCK:
+        _idle += 1
+    try:
+        yield
+    finally:
+        with _IDLE_LOCK:
+            _idle -= 1
+
+
 def model_slots(live: int, waiting: int) -> int:
     """How many threads may work on items that call a model."""
     current = _DISPATCHER
-    return current.slots(live, waiting) if current is not None else CapacitySettings().start_model_calls
+    start = CapacitySettings().start_model_calls if current is None else current.settings.start_model_calls
+    idle = min(_idle, start)       # each one is a thread more, so only so many are replaced
+    return idle + (current.slots(max(0, live - idle), waiting) if current is not None else start)
 
 
 def lookup_slots(live: int, waiting: int) -> int:

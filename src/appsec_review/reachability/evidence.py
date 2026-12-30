@@ -19,7 +19,8 @@ import sqlite3
 from typing import Any
 
 from .prebuilt import CALLED_BY_LIBRARY, WRITTEN_FOR_LIBRARY
-from .store import _RAW as RAW, BINARY, BINARY_DIRECT, BY_SITE, CODES, Builder, FromBinaries, Gap, clean_path, packed, short_name
+from .store import (_RAW as RAW, BINARY, BINARY_DIRECT, BY_SITE, CODES, Builder, FromBinaries, Gap, Unresolved, clean_path, packed,
+                    short_name)
 from .tables import KEY_VERSION
 
 SCHEMA = "appsec-review/program-evidence/1"
@@ -29,11 +30,13 @@ BASES, BASIS_CHARS = 1000, 500      # per file and per text: they stay in memory
 
 _HEADER = frozenset(("schema", "build", "key_version", "database_sha256", "tool", "tool_version", "binary", "binary_sha256",
                      "symbols_sha256"))
-_MORE = frozenset(("shared_libraries",))        # a header can be without them
+_MORE = frozenset(("shared_libraries", "open_calls_listed"))        # a header can be without them
 _CALL = frozenset(("kind", "caller", "path", "line", "complete", "certainty", "basis"))
 _FIELDS = {"target_set": frozenset(("kind", "set", "targets")),
            "no_other_callers": frozenset(("kind", "function", "references", "inlined_at", "without_key", "image_gaps", "basis")),
            "not_in_binary": frozenset(("kind", "function", "inlined_at", "basis")),
+           "open_call": frozenset(("kind", "caller", "calls", "basis")),
+           "open_calls_without_caller": frozenset(("kind", "calls", "basis")),
            "end": frozenset(("kind", "rows"))}
 _SHA = re.compile("[0-9a-f]{64}")
 # Why one row can't close a call or lift a gap, the first that applies. 0 is no reason.
@@ -107,6 +110,7 @@ class Evidence:
         self._unnamed_functions = 0
         self._closed = 0
         self._not_open = 0
+        self._open_calls: Counter[str] = Counter()  # that only a binary has, by basis
 
     # -- reading ----------------------------------------------------------------------------------------
     def add(self, builder: Builder) -> None:
@@ -122,9 +126,14 @@ class Evidence:
                 self._files.setdefault(self._same(path), builder._files[path])
         self._data = bytearray()
         self._rows: dict[str, list[tuple[Any, ...]]] = {"lists": [], "places": [], "set_calls": [], "absent": [], "unnamed": []}
+        self._opened: list[Unresolved] = []
         self._sets_unnamed: Counter[tuple[int, int, bytes]] = Counter()     # calls of a target set from an unknown caller
         self._names = [f"{header['binary']} sha256 {header['binary_sha256']} ({header['tool']} {header['tool_version']})"
                        for header, _ in self.sources]
+        # Files from before there were open calls have none, and that looks the same as a binary without such calls.
+        self._without_open_calls = [name for name, (header, _) in zip(self._names, self.sources, strict=True)
+                                    if not header.get("open_calls_listed")]
+        self._hidden_calls: Counter[str] = Counter()    # open calls in code that no function of the export has, by binary
         self._waiting = 0
         self._hashes = []
         with builder._meter.phase("read_evidence"):
@@ -132,6 +141,9 @@ class Evidence:
                 self._read(number, header, path)
             self._write()
             builder.add_gaps(self._gaps())
+            builder.add_gaps(Gap("open_calls_not_listed", detail=name) for name in self._without_open_calls)
+            builder.add_gaps(Gap("open_calls_without_caller", detail=f"{name}: {calls} calls")
+                             for name, calls in sorted(self._hidden_calls.items()))
         with builder._meter.phase("close_calls"):
             self._close_calls(exported)
         builder.evidence = self
@@ -153,7 +165,8 @@ class Evidence:
         self._sets: dict[str | int, tuple[bytes, int, int, array[int] | None]] = {}
         digest = hashlib.sha256()
         kinds = {"call_targets": self._call_targets, "target_set": self._target_set, "no_other_callers": self._no_other_callers,
-                 "not_in_binary": self._not_in_binary}
+                 "not_in_binary": self._not_in_binary, "open_call": self._open_call,
+                 "open_calls_without_caller": self._open_calls_without_caller}
         ended = False
         number = 0
         with path.open("rb") as stream:
@@ -208,8 +221,7 @@ class Evidence:
         """The number of the text that says where a fact comes from."""
         via = self._vias.get((what, basis))
         if via is None:
-            if type(basis) is not str or not 0 < len(basis) <= BASIS_CHARS:
-                raise ValueError(f"basis must be a text of at most {BASIS_CHARS} characters")
+            _basis(basis)
             if len(self._vias) >= BASES:
                 raise ValueError(f"more than {BASES} different texts in basis: it names the method, not the place")
             vias = self._builder._vias
@@ -243,6 +255,9 @@ class Evidence:
                 self._stage.executemany(_COUNT if table == "unnamed" else
                                         f"INSERT OR IGNORE INTO {table} VALUES({','.join('?' * len(rows[0]))})", rows)  # noqa: S608
                 rows.clear()
+        if self._opened:
+            self._builder.add_unresolved(self._opened)
+            self._opened.clear()
         self._waiting = 0
 
     def _list(self, targets: array[int]) -> bytes:
@@ -343,6 +358,30 @@ class Evidence:
         self._unnamed_callers(function, "unknown_copy", unknown)
         known = 0 if inlined is None else -1 if unknown else 1          # -1: also in a function that the export doesn't have
         self._put("absent", function, self._source, known, inlined.tobytes() if inlined is not None and known > 0 else b"", via)
+
+    def _open_call(self, row: dict[str, Any]) -> None:
+        """A function has calls through a pointer that the export lacks. They have no place, so no row can close them.
+
+        The calls of a function that the export doesn't have can still be to any function that it has.
+        """
+        _basis(row["basis"])
+        if row["basis"] not in self._open_calls and len(self._open_calls) >= BASES:
+            raise ValueError(f"more than {BASES} different texts in basis: it names the method, not the place")
+        calls = _calls(row)
+        if self._id(row["caller"]) is None:
+            self._ignored["unknown_caller"] += 1
+            self._hidden_calls[self._name] += calls
+            return
+        self._used["open_call"] += 1
+        self._open_calls[row["basis"]] += calls
+        self._opened.append(Unresolved(row["caller"], kind="pointer"))
+        self._waiting += 300
+
+    def _open_calls_without_caller(self, row: dict[str, Any]) -> None:
+        """Code that may belong to no function of the export has calls through a pointer. They may be to any function."""
+        _basis(row["basis"])
+        self._hidden_calls[self._name] += _calls(row)
+        self._used["open_calls_without_caller"] += 1
 
     def _inlined(self, keys: Any) -> tuple[array[int] | None, int]:
         return (None, 0) if keys is None else self._find(keys, "inlined_at")
@@ -546,6 +585,10 @@ class Evidence:
             warnings.append("which binaries the build consists of isn't known, so the evidence only added possible calls")
         warnings += [f"the binary {sha} of this build has no evidence, so no call was closed and no gap was lifted"
                      for sha in sorted(self.binaries - given)]
+        warnings += [f"the evidence of {name} doesn't say that it lists every open call, so nothing is ruled out: convert the index "
+                     "of that binary again" for name in self._without_open_calls]
+        warnings += [f"{name} has {calls} calls whose targets aren't all known, in code that may belong to no function of the export. "
+                     "They may be to any function, so nothing is ruled out" for name, calls in sorted(self._hidden_calls.items())]
         if self._unknown:
             warnings.append(f"{self._unknown.total()} function keys of the evidence aren't in the export")
         if self._unnamed_functions:
@@ -563,7 +606,9 @@ class Evidence:
             "edges_added": sum(count for _, count in added),
             "calls_with_target_set": store.execute("SELECT count(*) FROM set_calls").fetchone()[0],
             "open_calls_closed": self._closed, "open_calls_left_open": dict(sorted(self._left_open.items())),
-            "call_rows_without_open_call": self._not_open,
+            "call_rows_without_open_call": self._not_open, "open_calls_added": self._open_calls.total(),
+            "open_calls_added_by_basis": dict(sorted(self._open_calls.items())),
+            "open_calls_without_caller": self._hidden_calls.total(),
             "gaps_lifted": lifted, "gaps_kept": kept, "functions_without_that_gap": without,
             "functions_with_unnamed_callers": dict(sorted(self._unnamed.items())),
             "disagreements": {name: count for name, count in sorted(self._disagreements.items()) if count},
@@ -601,6 +646,8 @@ def _header(path: Path, expected: dict[str, str]) -> dict[str, Any]:
         libraries = header.get("shared_libraries")
         if "shared_libraries" in header and not (type(libraries) is list and all(type(name) is str and _file_name(name) for name in libraries)):
             raise ValueError("shared_libraries must be a list of file names")
+        if type(header.get("open_calls_listed", False)) is not bool:
+            raise ValueError("open_calls_listed must be true or false")
         _sha(header["binary_sha256"], "binary_sha256")
         if header["symbols_sha256"] is not None:
             _sha(header["symbols_sha256"], "symbols_sha256")
@@ -616,6 +663,11 @@ def _file_name(path: str) -> str:
     return path.replace("\\", "/").rpartition("/")[2].strip().casefold()
 
 
+def _basis(text: Any) -> None:
+    if type(text) is not str or not 0 < len(text) <= BASIS_CHARS:
+        raise ValueError(f"basis must be a text of at most {BASIS_CHARS} characters")
+
+
 def _sha(value: Any, what: str) -> str:
     if type(value) is not str or not _SHA.fullmatch(value):
         raise ValueError(f"{what} must be 64 lower-case hexadecimal digits, not {value!r}")
@@ -626,6 +678,12 @@ def _count(value: Any, what: str) -> int:
     if type(value) is not int or not 0 <= value < 1 << 32:
         raise ValueError(f"{what} must be a whole number from 0, not {value!r}")
     return value
+
+
+def _calls(row: dict[str, Any]) -> int:
+    if not (calls := _count(row["calls"], "calls")):
+        raise ValueError("calls must be at least 1")
+    return calls
 
 
 def _told(exc: Exception) -> str:

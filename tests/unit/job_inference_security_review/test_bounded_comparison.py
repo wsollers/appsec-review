@@ -1,3 +1,4 @@
+from contextlib import nullcontext
 from dataclasses import replace
 import json
 import time
@@ -9,14 +10,15 @@ import pytest
 from appsec_review.config.inference_review import BudgetSettings, ModelProfileSettings
 from appsec_review.guidance.compose import load_pinned_prompt
 from appsec_review.inference import ModelOutputError, ModelResult
-from appsec_review.inference.errors import ExecutionLimit, ProviderError
+from appsec_review.inference.errors import ExecutionLimit, ProviderError, process_limit_error
 from appsec_review.inference.recording import MODE_ENVIRONMENT
 from appsec_review.inference.request import review_prompt
-from appsec_review.jobs.job_inference_security_review.bounded_comparison import SCHEMA, compare_question
+from appsec_review.jobs.job_inference_security_review.bounded_comparison import SCHEMA, asked_together, compare_question
 from appsec_review.jobs.job_inference_security_review.schemas import schema_set
 from appsec_review.review.bounded_club import ClubQuestion
 from appsec_review.review.budget import JobBudget
 from appsec_review.review.models import IntegrityError, Lane, Role
+from appsec_review.review.provider_outage import HealthCheck, OutageGate, models_of
 from appsec_review.storage.shared import verify_reference
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -67,6 +69,34 @@ def cell(tmp_path):
     return Fixture(tmp_path)
 
 
+def test_questions_without_an_answer_are_asked_again_after_all_others(cell):
+    asked, slots = [], []
+    cell.ctx.budget = JobBudget(cell.ctx.run_root / "larger", BudgetSettings(1, 8, 65536, 8192, 2, 120),
+                                clock=time.monotonic, timing_mode="active_v2")
+    assert cell.ctx.budget.reserve(Lane.HUNT)
+
+    def infer(request, *, timeout_seconds):
+        if request.role == "provider-health":
+            return ModelResult(request.task_input)
+        question = request.task_input["question"]["question_id"]
+        asked.append(question)
+        if question == "q2" or asked.count(question) == 1:
+            raise ProviderError("scripted outage", code="upstream_error")
+        return cell.infer(request, timeout_seconds=timeout_seconds)
+
+    cell.ctx.infer = infer
+    cell.ctx.semaphore = SimpleNamespace(acquire=lambda lane: slots.append(lane) or nullcontext())
+    gate = OutageGate(0.25, health=HealthCheck(infer, cell.ctx.run_root, cell.ctx.run_id, "job_inference_security_review",
+                                               cell.ctx.attempt_id))
+    compare, ask_again = asked_together(gate, models_of(cell.profile))
+    cards = [cell.card, replace(cell.card, question_id="q2")]
+    assert [compare(cell.ctx, cell.work, card, cell.evidence)["execution"] for card in cards] == 2 * ["exhausted"]
+    second = ask_again()
+    assert asked == ["q1", "q2", "q1", "q2"] and slots == 2 * [Lane.HUNT]
+    assert {key: item["execution"] for key, item in second.items()} == {"q1": "valid_final", "q2": "exhausted"}
+    assert not any("no_answer" in item for item in second.values()) and gate.finish() == ["q2"]
+
+
 @pytest.mark.parametrize("disposition", ["property_supported", "mismatch_supported", "no_conclusion", "blocked"])
 def test_final_is_scoped_pinned_and_separate_from_dispatch(cell, disposition):
     cell.answer["disposition"] = disposition
@@ -101,7 +131,7 @@ def test_final_is_scoped_pinned_and_separate_from_dispatch(cell, disposition):
 
 @pytest.mark.parametrize("mutation", ["retrieve", "extra", "line", "quote", "ref", "narrative", "binding",
                                        "counter", "missing", "uncovered", "omitted_span", "supplier"])
-def test_invalid_final_is_job_failure_without_a_second_call(cell, mutation):
+def test_an_answer_that_stays_invalid_ends_only_its_question(cell, mutation):
     if mutation == "retrieve":
         cell.answer = {"action": "retrieve", "requests": []}
     elif mutation == "extra":
@@ -123,9 +153,16 @@ def test_invalid_final_is_job_failure_without_a_second_call(cell, mutation):
     else:
         cell.answer.update(disposition="blocked",
             missing={"deciding_fact": cell.card.deciding_fact, "supplier": "a peer"} if mutation == "supplier" else None)
+    out = cell.compare()
+    assert (out["execution"], out["reason"], out["answer"], out["no_answer"]) == ("exhausted", "invalid_answer", None, False)
+    assert out["receipt"] is not None and len(cell.calls) == 4 and cell.ctx.budget.snapshot().active_owners == ()
+
+
+def test_an_answer_that_stays_invalid_stops_a_run_that_stops_at_its_first_error(cell, monkeypatch):
+    cell.answer = {**cell.answer, "extra": True}
+    monkeypatch.setattr("appsec_review.jobs.job_inference_security_review.bounded_comparison.safety.active", lambda: True)
     with pytest.raises(ModelOutputError):
         cell.compare()
-    assert len(cell.calls) == 4 and cell.ctx.budget.snapshot().active_owners == ()
 
 
 @pytest.mark.parametrize("mutation", ["unapproved", "missing", "extra_id", "scanner", "elided"])
@@ -166,13 +203,13 @@ def test_capacity_does_not_manufacture_an_answer(cell, cause):
     assert cell.ctx.budget.snapshot().active_owners == ()
 
 
-@pytest.mark.parametrize("error_type", [ProviderError, RuntimeError])
-def test_provider_or_unexpected_error_propagates_and_settles(cell, error_type):
+@pytest.mark.parametrize("error", [process_limit_error(), RuntimeError("unavailable")], ids=["machine", "unexpected"])
+def test_a_system_fault_propagates_and_settles(cell, error):
     def fail(request, **kwargs):
         cell.calls.append(request)
-        raise error_type("unavailable")
+        raise error
     cell.ctx.infer = fail
-    with pytest.raises(error_type):
+    with pytest.raises(type(error)):
         cell.compare()
     assert len(cell.calls) == 1
     budget = cell.ctx.budget.snapshot()

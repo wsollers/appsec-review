@@ -19,20 +19,26 @@ from typing import Any
 import pytest
 
 from appsec_review.config import load_config
+from appsec_review.inference import ModelResult
 from appsec_review.inference.recording import MODE_ENVIRONMENT, recorded, unit_scope
+from appsec_review.jobs.job_independent_review_club.manager import _read_seen_identities
+from appsec_review.jobs.job_inference_security_review import job as lane_job
 from appsec_review.jobs.job_inference_security_review.job import JOB_ID, build_job
+from appsec_review.machine_faults import MachineFault
 from appsec_review.retrieval.core import RetrievalCore
 from appsec_review.retrieval.source_resolution import MAX_SOURCE_BYTES
 from appsec_review.retrieval.workers import LookupLost
+from appsec_review.review.cells import TURN_SCHEMA
 from appsec_review.review.ledger import merge_shards, project
 from appsec_review.runtime.oom_guard import JobStoppedByFaultError, execute_with_oom_guard
 from tests.conftest import open_lookups_in_process
+from tests.unit.jobs import test_club_bridge_parallel_and_cwe119 as club_fixture
 from tests.unit.job_inference_security_review.test_handlers import (
     ROOT, ScriptedInfer, _clone_workspace, _fast_infer, _fast_settings, _index_template, _make_job_ctx,
     _packages_template, _run_unit,
 )
 from tests.unit.review.test_repeat_after_memory_fault import (
-    JOB, UNIT, CountedInfer, _club_outcome, _club_run, _comparable, _fast_unit_fsync, _forked_worker, _guarded,
+    JOB, UNIT, CountedInfer, _club_answer, _club_outcome, _club_run, _comparable, _fast_unit_fsync, _forked_worker, _guarded,
     lane_run, multi_hop_fixture, shared_review_assets,
 )
 
@@ -141,13 +147,17 @@ def test_a_fault_that_stays_stops_the_job_and_nothing_is_accepted(
     assert not infer.log.exists() or infer.asked()["hypothesis_hunter"] == 1  # Paid once for both tries.
 
 
-def test_an_ordinary_error_in_one_package_is_still_a_gap(tmp_path, lane_run, monkeypatch) -> None:  # noqa: F811
+def test_an_unknown_error_in_one_package_runs_the_lane_again_and_is_no_gap(
+        tmp_path, lane_run, monkeypatch) -> None:  # noqa: F811
+    """Only what is known to concern one question may become a gap. This is a mistake in our own code."""
+    plain_step, *_ = lane_run("plain", recording=True)
+    plain = plain_step()
     marker = tmp_path / "failed.marker"
     _fail_at(monkeypatch, "read_source_lines", "source", RuntimeError("no such row"), marker)
     step, _infer, run_root, root = lane_run("failed", recording=True)
     outcome = _guarded(step, run_root, root)
-    assert marker.exists() and outcome.attempt_count == 1
-    assert any("RuntimeError" in json.dumps(gap, default=str) for gap in outcome.value["gaps"])
+    assert marker.exists() and outcome.attempt_count == 2
+    assert _comparable(outcome.value) == _comparable(plain)
 
 
 def _missing(path: Path) -> None:
@@ -228,6 +238,44 @@ def lead_lane(_packages_template, tmp_path, monkeypatch) -> Iterator[Callable[..
     yield prepare
 
 
+def _fail_once_reading(monkeypatch: pytest.MonkeyPatch, asking: str, marker: Path, *,
+                       only: Callable[[Path], bool] = lambda _path: True) -> None:
+    """The first file that the function ``asking`` opens cannot be opened, in whichever process that happens."""
+    def failing(real: Callable[..., Any]) -> Callable[..., Any]:
+        def read(self: Path, *args: Any, **options: Any) -> Any:
+            if sys._getframe(1).f_code.co_name == asking and not marker.exists() and only(self):
+                marker.touch()
+                raise FULL
+            return real(self, *args, **options)
+        return read
+
+    monkeypatch.setattr(Path, "open", failing(Path.open))
+    monkeypatch.setattr(Path, "read_text", failing(Path.read_text))
+
+
+def test_packages_are_counted_once_when_the_lane_fails_after_its_last_answer(
+        tmp_path, lead_lane, monkeypatch) -> None:
+    """The budget allows one package, so the second try finds room only if the first one gave it back."""
+    plain_step, plain_infer, *_ = lead_lane("plain")
+    plain = plain_step()
+    marker = tmp_path / "failed.marker"
+    step, infer, run_root, root = lead_lane("failed")
+    reading = lane_job.file_sha256
+
+    def failing(path: Path) -> str:
+        if Path(path).name == "ledger.jsonl" and not marker.exists():
+            marker.touch()
+            raise FULL
+        return reading(path)
+
+    monkeypatch.setattr(lane_job, "file_sha256", failing)
+    outcome = _guarded(step, run_root, root)
+
+    assert marker.exists() and outcome.attempt_count == 2
+    assert plain["claims"] and outcome.value == plain
+    assert infer.asked() == plain_infer.asked()
+
+
 LEAD_READS = [
     ("find", "artifact_security_info"), ("find", "location"), ("find", "route"), ("find", "_rows"),
     ("read_source_lines", "_read"), ("read_source_lines", "source"), ("resolve_evidence", "_resolve_citation_entity"),
@@ -277,3 +325,59 @@ def test_the_verification_of_a_club_proposition_runs_again_after_a_fault(
     assert marker.exists() and outcome.attempt_count == 2
     assert _club_outcome(outcome.value) == _club_outcome(undisturbed)
     assert asked.asked() == plain_asked.asked()
+
+
+def _answer_from_what_it_looked_up(request: Any, *, timeout_seconds: int) -> ModelResult:
+    """The verifier rests one predicate on a function that was not handed to it."""
+    if not request.transcript:
+        return ModelResult({"schema": TURN_SCHEMA, "action": "retrieve", "requests": [
+            {"tool": "find", "parameters": {"kind": "symbol", "limit": 5}}]}, input_tokens=80, output_tokens=40)
+    answer = _club_answer(request, timeout_seconds=timeout_seconds)
+    handed = {row["label"] for row in request.task_input["input"]["area_entities"]}
+    found = [row["label"] for item in request.transcript for response in item.get("responses", ())
+             for row in response["results"] if row["kind"] == "symbol" and row["label"] not in handed]
+    answer.proposal["result"]["per_predicate"]["missing_or_ineffective_guard"]["cites"] = found[:1]
+    return answer
+
+
+@pytest.mark.parametrize("asking", ["_execute_verifier_cell", "_executed_model_from_outcome"])
+def test_a_receipt_that_cannot_be_opened_once_takes_no_support_away(tmp_path, monkeypatch, asking) -> None:
+    """The function it rests on is in the graph the verifier may ask, and no area of the board hands it out."""
+    write, entity = club_fixture._write_bound_ref, club_fixture.EntityRecord
+
+    def in_the_call_graph(identity: Any, title: str, name: str, text: str, payload: Any, *rest: Any) -> Any:
+        return entity(identity, title, name, text, {**payload, "scope": {"scope_id": "call_graph"}}, *rest)
+
+    def without_functions(run_root: Path, name: str, document: Any) -> Any:
+        for area in document.get("board_items", ()):
+            area["entity_ids"] = [item for item in area["entity_ids"] if ":source_file:" in item]
+        return write(run_root, name, document)
+
+    monkeypatch.setattr(club_fixture, "_write_bound_ref", without_functions)
+    monkeypatch.setattr(club_fixture, "EntityRecord", in_the_call_graph)
+    plain_step, plain_asked, _ = _club_run(tmp_path, "plain", _answer_from_what_it_looked_up)
+    undisturbed = plain_step()
+    assert {row["state"] for row in undisturbed.values()} == {"confirmed"}
+    marker = tmp_path / "failed.marker"
+    step, asked, failed = _club_run(tmp_path, "failed", _answer_from_what_it_looked_up, recording=True)
+    _fail_once_reading(monkeypatch, asking, marker, only=lambda path: path.name.startswith("attempt-"))
+    outcome = _guarded(step, failed["run_root"], failed["unit"].job.attempt_root)
+
+    assert marker.exists() and outcome.attempt_count == 2
+    assert _club_outcome(outcome.value) == _club_outcome(undisturbed)
+    assert asked.asked() == plain_asked.asked()
+
+
+def test_the_club_does_not_forget_what_a_reviewer_looked_up_through_a_fault(tmp_path, monkeypatch) -> None:
+    receipt, seen = tmp_path / "attempt-1.json", set()
+    _read_seen_identities(receipt, seen)            # not there
+    receipt.write_text("{")
+    _read_seen_identities(receipt, seen)            # damaged
+    assert seen == set()
+    looked_up = f"asr:symbol:{'a' * 64}"
+    receipt.write_text(json.dumps({"seen_identities": [looked_up]}))
+    _fail_once_reading(monkeypatch, "_read_seen_identities", tmp_path / "failed.marker")
+    with pytest.raises((MachineFault, OSError), match="too many open files"):
+        _read_seen_identities(receipt, seen)
+    _read_seen_identities(receipt, seen)
+    assert seen == {looked_up}

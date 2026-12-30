@@ -384,7 +384,8 @@ starts after a query did can still take the memory away from it.
   that finished. A result names its database and CodeQL release, and one of another database or release isn't used. Results of
   earlier versions of this job name neither and are used.
 - A changed query pack, changed code that builds the store, another database, other declared entry points, other accepted empty
-  tables, another declaration of a clean full build or other binary evidence need a new store. A changed query also runs again. None of them invalidates
+  tables, another declaration of a clean full build or other binary evidence need a new store. So an update of that code builds the store of each
+  database once more, from the kept query results. A changed query also runs again. None of them invalidates
   `job_codeql_analysis` or anything before it.
 - A run that was frozen before this job existed can be restarted with `review-restart`. With `enabled = true`, the plan shows this
   job as `new in this version, runs for the first time` when a job that runs again reads it, or when you name it with

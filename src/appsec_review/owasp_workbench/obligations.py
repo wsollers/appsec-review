@@ -24,6 +24,7 @@ from pathlib import PurePosixPath
 import textwrap
 from typing import Any, Mapping, Sequence
 
+from ..python_source import parse_python
 from . import c_subjects, session_code
 from .c_procedures import C_PROCEDURE_FIELDS
 from .handler_procedures import HANDLER_PROCEDURE_FIELDS, QUESTION_LABELS
@@ -474,7 +475,7 @@ def _sites(rule: Procedure, evidence: Mapping[str, Any]) -> tuple[list[dict[str,
         return _c_sites(rule, evidence, ref, locator, path, span, sha, excerpt, limitations)
     source = textwrap.dedent(excerpt)
     try:
-        tree = ast.parse(source)
+        tree = parse_python(source)
     except (SyntaxError, ValueError, RecursionError):
         return [], [f"{path}: excerpt is not a complete parseable Python source unit"]
     parents = {child: parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)}

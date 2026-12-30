@@ -4,15 +4,17 @@ from __future__ import annotations
 from dataclasses import replace
 import errno
 import json
+import os
 import sys
 
 import pytest
 
 from appsec_review.inference import ModelResult
 from appsec_review.inference.wire_codec import encode_request_for_wire
-from appsec_review.owasp_workbench import assessment
+from appsec_review.owasp_workbench import assessment, evidence
 from appsec_review.owasp_workbench.batching import _slice_package_obligations, assemble, estimate_tokens, trim
 from appsec_review.owasp_workbench.looked_up import DID_NOT_FIT, with_gaps, with_looked_up
+from appsec_review.retrieval.source_resolution import SourceUnreadable, read_source_bytes
 from tests.unit.job_owasp_control_assessment.test_audit_assessment import (
     BATCH, PROFILE, ROOT, SQL, assessment_package, unknown_turn,
 )
@@ -127,6 +129,38 @@ def test_looked_up_source_has_a_share_of_the_input_and_goes_first_when_room_is_s
     assert tiers == ["looked_up_source"] and after < size and len(trimmed["evidence"]) == 1
 
 
+def _link(path, to):
+    path.unlink()
+    path.symlink_to(to)
+
+
+ODD_FILES = {
+    "missing": (lambda path: path.unlink(), "unavailable"),
+    "unreadable": (lambda path: path.chmod(0), "cannot be opened: Permission denied"),
+    "link": (lambda path: _link(path, "app.py"), "symlink"),
+    "link-loop": (lambda path: _link(path, path.name), "symlink"),
+    "too-large": (lambda path: os.truncate(path, 16_777_217), "exceeds"),
+}
+
+
+@pytest.mark.parametrize("kind", ODD_FILES)
+def test_an_odd_file_gets_a_named_answer_and_the_assessment_goes_on(case, tmp_path, monkeypatch, kind):
+    """With the real reader and real files; the case otherwise reads from memory."""
+    if kind == "unreadable" and os.geteuid() == 0:
+        pytest.skip("root reads every file")
+    boundary, target, calls = case[0], tmp_path / "target", []
+    for path, content in boundary.data.items():
+        (target / path).parent.mkdir(parents=True, exist_ok=True)
+        (target / path).write_bytes(content)
+    monkeypatch.setattr(evidence, "read_source_bytes", read_source_bytes)
+    spoil, named = ODD_FILES[kind]
+    spoil(target / "helper.py")
+    result = assess(case, tmp_path / "run", calls)
+    told = json.dumps([request.transcript for request in calls if request.role == "control_assessor"])
+    assert named in told and len(reviews(calls)) == 1
+    assert result["terminal_state"] == "succeeded"
+
+
 @pytest.mark.parametrize("asking, answers", [("_investigate_part", 1), ("with_looked_up", 2)])
 def test_a_fault_of_the_machine_is_not_a_source_that_cannot_be_read(case, tmp_path, monkeypatch, asking, answers):
     """No further answer is paid for after it, and the reviewer isn't asked without the source."""
@@ -144,7 +178,7 @@ def test_a_fault_of_the_machine_is_not_a_source_that_cannot_be_read(case, tmp_pa
         assess(case, tmp_path / "fault", calls)
     assert len(calls) == answers and not reviews(calls)
 
-    errors[:] = [PermissionError(errno.EACCES, "refused")]
+    errors[:] = [SourceUnreadable("indexed source cannot be opened: refused")]
     calls.clear()
     assess(case, tmp_path / "refused", calls)
     assert len(reviews(calls)) == 1

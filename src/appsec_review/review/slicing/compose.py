@@ -24,6 +24,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 
+from appsec_review.inference.errors import shows_machine_fault
 from appsec_review.review.slicing.contract import (
     GAP_FAILED, GAP_LEXICAL_ONLY, GAP_NOT_APPLICABLE, GAP_STEP_UNLOCATED, GAP_TRUNCATED, PATH_BASIS, FunctionSpan,
     LineKey, Precision, Reason, SliceBudget, SliceContribution, SliceLine, SliceRequest, SliceResult, SliceStrategy,
@@ -47,7 +48,7 @@ class _Merged:
 
 def compose(request: SliceRequest, strategies: Sequence[SliceStrategy], budget: SliceBudget, *,
             inherited_gaps: Iterable[str] = (), paths: Iterable[str] = ()) -> SliceResult:
-    """The composed, budgeted slice for ``request``. Never raises for a strategy's failure."""
+    """The composed, budgeted slice for ``request``. A strategy's failure is a gap; only a machine fault raises."""
     gaps: list[str] = list(inherited_gaps)
     merged: dict[LineKey, _Merged] = {}
 
@@ -70,6 +71,8 @@ def compose(request: SliceRequest, strategies: Sequence[SliceStrategy], budget: 
             if not isinstance(contribution, SliceContribution):
                 raise TypeError(f"{name} returned {type(contribution).__name__}, not a SliceContribution")
         except Exception as exc:  # noqa: BLE001 - a strategy failure is a named gap, never a composer failure
+            if shows_machine_fault(exc):
+                raise
             gap = f"{GAP_FAILED}: {name}: {type(exc).__name__}"
             outcomes.append(StrategyOutcome(name, precision, StrategyState.FAILED, 0, (gap,)))
             gaps.append(gap)

@@ -13,6 +13,7 @@ from pathlib import PurePosixPath
 import re
 from typing import Any, Mapping, Sequence
 
+from ..python_source import parse_python
 from . import c_subjects
 from .obligations import _FUNCTIONS, _password_comparison, _route, _sql_call
 from .standards import digest
@@ -118,7 +119,7 @@ def _c_subjects(text: str, functions: Sequence[c_subjects.CFunction], *, late: b
 
 
 def _parse_python(text: str) -> tuple[SourceSubject, ...]:
-    tree = ast.parse(text)
+    tree = parse_python(text)
     parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
     recognized: dict[ast.AST, dict[str, list[int]]] = {}
     in_file: dict[str, list[int]] = {}

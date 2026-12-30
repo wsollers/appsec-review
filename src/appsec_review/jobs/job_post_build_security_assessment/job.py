@@ -18,6 +18,7 @@ import zipfile
 
 from appsec_review.indexing.store import accepted_handoff
 from appsec_review.config.windows_msvc import uses_windows_container
+from appsec_review.jobs.archives import ARCHIVE_ERRORS, blame_archive
 from appsec_review.jobs.artifacts import (
     ANALYSIS_PLAN,
     ANALYSIS_PLAN_DOCUMENTS,
@@ -750,7 +751,8 @@ def _family_provenance(unit: UnitContext, case_id: str, catalog: Mapping[str, An
                                           "case": case_id, "archive": item["sha256"],
                                           "member": info.filename, "sha256": digest})).hexdigest(),
                                       "run_path": target.relative_to(unit.job.run_root).as_posix()})
-        except (OSError, zipfile.BadZipFile) as exc:
+        except ARCHIVE_ERRORS as exc:
+            blame_archive(exc)
             gaps.append(f"{path.name}: package archive could not be inspected ({type(exc).__name__})")
     document = {"schema": PROVENANCE_SCHEMA, "case_id": _display(case_id), "family": catalog["family"],
                 "actions": [], "artifacts": artifacts, "relationships_exact": False,

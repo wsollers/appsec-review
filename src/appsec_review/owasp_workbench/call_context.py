@@ -848,7 +848,7 @@ class CallContext:
             return ""
         try:
             source = self._resolver.source_text(file.identity)
-        except (ValueError, OSError, UnicodeError):
+        except ValueError:
             return ""
         if source.sha256 != call["sha256"] or call["line"] > len(source.lines) or any(
                 item.kind == "function" and item.first <= call["line"] <= item.last for item in source.subjects):
@@ -1077,7 +1077,7 @@ class CallContext:
             return None
         try:
             source = self._resolver.source_text(file.identity)
-        except (ValueError, OSError, UnicodeError):
+        except ValueError:
             return None
         subject = _enclosing(call, source.subjects)
         if source.sha256 != call["sha256"] or subject is None:
@@ -1158,7 +1158,7 @@ class CallContext:
             return None
         try:
             source = resolver.source_text(file.identity)
-        except (ValueError, OSError, UnicodeError):
+        except ValueError:
             return None
         subject = _enclosing(call, source.subjects)
         if source.sha256 != call["sha256"] or subject is None:

@@ -187,12 +187,14 @@ def _gate_again(run_root: Path, gate: dict, review: Any) -> dict:
     """The gate that follows from the accepted ``review``, with everything the gate job adds to it before it classifies."""
     from appsec_review.jobs.accepted_review import merge_promoted_club_into_verified_review
     from appsec_review.jobs.job_final_publication_gate import classify as classifier
+    from appsec_review.jobs.lost_jobs import lost_jobs
     from appsec_review.runtime.artifacts import completed_instances, iter_instance_gaps
 
     verified = {**merge_promoted_club_into_verified_review(run_root, review.document, max_packages=len(gate["packages"])),
                 **{key: gate[key] for key in ("capabilities", "attachments", "bindings")}}
     verified["_decision_audit"] = classifier.decision_audit_summary(
         review.decision_audit, verified["inputs"]["job_handoff"]["sha256"])
+    verified["jobs_lost"] = lost_jobs(run_root)
     verified.update(classifier.recorded_gaps(lambda job_id: (
         gap for _instance, attempt, _status in completed_instances(run_root, job_id) for gap in iter_instance_gaps(attempt))))
     return classifier.gate_document(gate["schema"], verified, classifier.classify(verified))

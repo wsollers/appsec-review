@@ -10,6 +10,7 @@ from typing import Any, Callable, Iterable, Iterator, Mapping
 from appsec_review.config.exclusions import PathExclusions
 from appsec_review.jobs.build_discovery import is_build_descriptor
 from appsec_review.retrieval.source_text import decode_source_text
+from appsec_review.storage.odd_names import storable_path
 from appsec_review.storage.whole_file import read_pieces
 
 
@@ -165,6 +166,9 @@ def inventory(root: Path, bounds: Bounds = Bounds(), exclusions: PathExclusions 
     scm_client_files = 0
     def skip_directory(path: Path) -> bool:
         relative = path.relative_to(root).as_posix()
+        if (shown := storable_path(relative)) != relative:
+            gaps.append({"path": shown, "reason": "path_not_utf8"})
+            return True
         rule = exclusions.match_directory(relative)
         if rule is not None:
             configured.append({"path": relative + "/", **rule.as_dict()})
@@ -179,6 +183,9 @@ def inventory(root: Path, bounds: Bounds = Bounds(), exclusions: PathExclusions 
         relative = path.relative_to(root).as_posix()
         parts = path.relative_to(root).parts
         discovery["file_paths_examined"] += 1
+        if (shown := storable_path(relative)) != relative:
+            gaps.append({"path": shown, "reason": "path_not_utf8"})
+            continue
         rule = exclusions.match(relative)
         if rule is not None:
             configured.append({"path": relative, **rule.as_dict()})
@@ -304,13 +311,13 @@ def raw_snapshot(root: Path) -> dict[str, Any]:
             continue
         relative = relative_path.as_posix()
         if path.is_symlink():
-            digest.update(f"SYMLINK\0{relative}\0{path.readlink()}\n".encode())
+            digest.update(f"SYMLINK\0{relative}\0{path.readlink()}\n".encode("utf-8", "surrogateescape"))
             continue
         if not path.is_file():
             continue
         size = path.stat().st_size
         file_digest = sha256_file(path)
-        digest.update(f"FILE\0{relative}\0{size}\0{file_digest}\n".encode())
+        digest.update(f"FILE\0{relative}\0{size}\0{file_digest}\n".encode("utf-8", "surrogateescape"))
         count += 1
         total += size
     return {"schema": "appsec-review/raw-target-snapshot/1", "sha256": digest.hexdigest(),

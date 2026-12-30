@@ -45,7 +45,7 @@ from appsec_review.retrieval import (
 )
 from appsec_review.runtime import Job, Unit, UnitContext, UnitExecutor
 from appsec_review.runtime.contracts import DispatchClass, TargetAccess
-from appsec_review.retrieval.source_resolution import read_source_bytes
+from appsec_review.retrieval.source_resolution import SourceUnreadable, read_source_bytes
 from appsec_review.retrieval.source_text import (
     WINDOWS_1252, SourceEncodingError, SourceText, decode_source_text,
 )
@@ -720,6 +720,8 @@ def build_job(*, fail_task: str | None = None) -> Job:
                         unit.job.run_root, _target(unit), target_snapshot=unit.job.source_fingerprint,
                         path=item["path"], sha256=item["sha256"],
                     )
+                except SourceUnreadable:
+                    raise
                 except ValueError as error:
                     raise CatalogIntegrityError(str(error)) from error
                 if len(raw) != item["size_bytes"]:

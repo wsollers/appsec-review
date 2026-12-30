@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from functools import lru_cache
 from typing import TYPE_CHECKING, Any
 
+from ..machine_faults import raise_machine_fault
 from . import c_subjects, handler_code, request_code
 from .message_lists import Definition, Handler, MessageLists, partners, value_key
 from .obligations import LATE_READ, MESSAGES
@@ -115,7 +116,8 @@ class _Reader:
         for number, source in enumerate(self.sources):
             try:
                 path, _, text, _, subjects, late, unread = self._open(number)
-            except (ValueError, UnicodeError, RecursionError) as exc:
+            except (ValueError, RecursionError) as exc:
+                raise_machine_fault(exc)  # A lookup that failed through the disk is such an error too.
                 self.found.gaps.append(f"{NOT_CHECKED} for declared message handlers: {source.path} can't be read "
                                        f"({type(exc).__name__})")
                 continue

@@ -14,6 +14,7 @@ library call, off the path) and outer -> q (outer is not on the path; call-depth
 """
 from __future__ import annotations
 
+import errno
 from dataclasses import asdict
 import json
 from typing import Any
@@ -258,6 +259,20 @@ def test_a_failing_source_facade_never_fails_assembly(dataflow) -> None:
     assert found["paths"] == [ids["path"]] and found["functions"] == []
     assert any(gap["state"] == "failed" and gap["reason"].startswith("slice_strategy_failed: compose: RuntimeError")
                for gap in _slice_gaps(package))
+
+
+@pytest.mark.parametrize("fault", [MemoryError(), OSError(errno.EMFILE, "Too many open files")], ids=["memory", "files"])
+@pytest.mark.parametrize("read", ["syntax_rows", "source_lines", "_reader"])
+def test_a_machine_fault_while_reading_a_slice_ends_the_assembly(dataflow, read, fault) -> None:
+    _fixture, _ids, scope, _assembly, _core = dataflow
+    sources = AcceptedSliceSources(scope)
+
+    def failing(*_arguments: object) -> None:
+        raise fault
+
+    setattr(sources, read, failing)
+    with pytest.raises(type(fault)):
+        assemble_packages(scope, ALONE, slice_sources=sources)
 
 
 def test_without_sources_a_slice_keeps_no_text_and_names_the_gap(dataflow) -> None:

@@ -71,6 +71,42 @@ def validate(value: Mapping[str, Any]) -> dict[str, Any]:
     return expected
 
 
+def policy_path(run_root: Path) -> Path:
+    return run_root / "data" / "configuration" / "execution-safety.json"
+
+
+def run_policy(run_root: Path) -> dict[str, Any] | None:
+    """The first-error policy of the last dispatch of this application run, if it has one."""
+    path = policy_path(run_root)
+    return validate(json.loads(path.read_text(encoding="utf-8"))) if path.exists() else None
+
+
+def surviving_processes(metadata_root: Path, value: Mapping[str, Any]) -> list[int]:
+    """Local processes that a policy's controller recorded for unfinished work and that still run."""
+    from appsec_review.runtime.resources import process_identity
+    path = metadata_root / "dagster-safety" / f"{value['dagster_run_id']}.json"
+    if not path.exists():
+        return []
+    active = json.loads(path.read_text(encoding="utf-8")).get("active", {})
+    return sorted({item["pid"] for entry in active.values() for item in entry.get("processes", ())
+                   if item["process_identity"] and process_identity(item["pid"]) == item["process_identity"]})
+
+
+def continue_run(run_root: Path, envelope: Mapping[str, Any]) -> None:
+    """Bind a stopped run to the policy of its admitted restart; the old policy stays on record.
+
+    The caller has verified that every earlier dispatch ended. The old controller is not reopened: the
+    restart has its own Dagster UUID, journal and controller.
+    """
+    path, new, old = policy_path(run_root), validate(envelope), run_policy(run_root)
+    if old is None:
+        raise ValueError("only a run with a first-error policy continues under one")
+    if old["dagster_run_id"] == new["dagster_run_id"]:
+        raise ValueError("a restart needs its own Dagster UUID")
+    atomic_json(path.parent / "execution-safety" / f"{old['dagster_run_id']}.json", old)
+    atomic_json(path, new)
+
+
 def _address(value: Mapping[str, Any]) -> str:
     # Abstract sockets avoid the 108-byte pathname limit for deeply nested run roots.
     # SO_PEERCRED below restricts access to the application uid in this network namespace.

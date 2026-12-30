@@ -16,6 +16,7 @@ from appsec_review.jobs.completion_contracts import (
 from appsec_review.jobs.engineering_contracts import POC_GENERATION_HANDOFF_SCHEMA, POC_GENERATION_SCHEMA
 from appsec_review.jobs.job_inference_security_review.schemas import SchemaSet
 from appsec_review.jobs.job_remediation_planning.inputs import findings_that_go_on
+from appsec_review.jobs.lost_jobs import result_or_none
 from appsec_review.review.models import IntegrityError
 from appsec_review.review.decision_audit.reader import AcceptedAudit
 from appsec_review.reporting.dossiers import POC_STATUSES
@@ -75,7 +76,7 @@ def accepted_producer(root: Path, job: str, review: Mapping[str, str], findings:
                       settings: DossierPublicationSettings, *,
                       promoted: Any = None) -> dict[str, Any] | None:
     try:
-        bound = accepted_handoff_binding(root, job, lookup=accepted_handoff)
+        bound = result_or_none(accepted_handoff_binding(root, job, lookup=accepted_handoff))
     except ValueError as exc:
         raise IntegrityError(f"dossier producer handoff cannot be verified: {job}: {exc}") from exc
     if bound is None:
@@ -257,6 +258,8 @@ def verify_snapshot(root: Path, document: Mapping[str, Any], settings: DossierPu
             bound = accepted_handoff_binding(root, job, lookup=accepted_handoff)
         except ValueError as exc:
             raise IntegrityError("dossier input acceptance changed: " + job) from exc
+        if job != REVIEW_JOB:
+            bound = result_or_none(bound)
         actual = None if bound is None else bound[1]
         if actual != reference:
             raise IntegrityError("dossier accepted upstream changed during publication: " + job)

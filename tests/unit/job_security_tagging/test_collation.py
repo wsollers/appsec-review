@@ -9,7 +9,6 @@ from copy import deepcopy
 import hashlib
 import json
 from pathlib import PurePosixPath
-from types import SimpleNamespace
 
 import pytest
 
@@ -23,7 +22,6 @@ from appsec_review.jobs.job_security_tagging.taxonomy import (
 )
 from appsec_review.retrieval import EntityKind, LogicalIdentity
 from appsec_review.review.dispositions import SourceDispositions
-from appsec_review.runtime.oom_guard import is_fail_closed_exception
 
 from .helpers import ROOT, SNAPSHOT, CannedIndexes, scope, shard, taxonomy, unit_context
 
@@ -645,15 +643,3 @@ def test_an_empty_or_oddly_ended_file_does_not_stop_the_other_files(source: str)
     assert "mechanism:networked-listener" in file_tags(records, "src/net.c")
     assert "mechanism:networked-listener" not in file_tags(records, "src/odd.cpp")
     assert not [gap for gap in gaps if "src/odd.cpp" in gap and "unread" in gap]
-
-
-def test_only_units_the_index_can_do_without_may_fail_without_failing_the_job() -> None:
-    optional = set()
-    for unit in job.build_job().units:
-        if not hasattr(unit.handler, "salvage_degraded"):
-            optional.add(unit.unit_id)
-            continue
-        with pytest.raises(job.SecurityTaggingError, match=f"{unit.unit_id}.*bad file") as raised:
-            unit.handler.salvage_degraded(SimpleNamespace(unit_id=unit.unit_id), reason="bad file")
-        assert is_fail_closed_exception(raised.value)
-    assert optional == {*job.COLLECTORS, job.MODEL_PASS}

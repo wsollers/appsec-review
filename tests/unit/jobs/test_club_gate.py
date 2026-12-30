@@ -466,6 +466,15 @@ def test_a_flaw_deep_in_a_long_function_is_shown(club, tmp_path, settings, place
     assert (record.outcome, record.rating.lines) == ("below_severity", (f"{LONG}:{FLAW}",))
 
 
+def test_a_long_line_of_a_claimed_function_is_shown_to_its_end(club, tmp_path, settings) -> None:  # noqa: F811
+    line = "    int size = " + "part + " * 60 + "rest; copy(buffer, packet, size);"
+    model = Model("low", cite="copy(buffer")
+    record = _gated(tmp_path, settings, model, ClaimPlaces((IssueLocation(WORKER, 2, 2),)),
+                    {WORKER: ["int run(char* packet) {", line, "}"]}, club["prop"])
+
+    assert model.sources[0]["text"][1] == f"2| {line}" and record.outcome == "below_severity"
+
+
 def test_the_function_that_holds_the_evidence_is_shown_too(club, tmp_path, settings) -> None:  # noqa: F811
     model = Model()
     _gated(tmp_path, settings, model, ClaimPlaces(

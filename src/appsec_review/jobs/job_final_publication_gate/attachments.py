@@ -16,6 +16,7 @@ from appsec_review.jobs.accepted_review import (
     read_job_outputs,
 )
 from appsec_review.jobs.bound_artifacts import read_bound_json, resolve_bound
+from appsec_review.jobs.lost_jobs import result_or_none
 from appsec_review.jobs import completion_contracts as contracts
 from appsec_review.jobs.engineering_contracts import POC_GENERATION_HANDOFF_SCHEMA, POC_GENERATION_SCHEMA
 from appsec_review.jobs.job_independent_review_club.manager import CLUB_SCHEMA_DIRECTORY, ClubSchemaSet
@@ -334,7 +335,7 @@ def verify_attachments(run_root: Path, review: Mapping[str, Any], *, repository_
             capabilities[name] = capability(False)
             continue
         try:
-            bound = accepted_handoff_binding(run_root, job, lookup=accepted_handoff)
+            bound = result_or_none(accepted_handoff_binding(run_root, job, lookup=accepted_handoff))
         except ValueError as exc:
             raise IntegrityError(f"accepted {job} handoff cannot be verified: {exc}") from exc
         if bound is None:
@@ -682,6 +683,8 @@ def reverify_snapshot(run_root: Path, verified: Mapping[str, Any]) -> None:
             current = accepted_handoff_binding(run_root, job, lookup=accepted_handoff)
         except ValueError as exc:
             raise IntegrityError(f"accepted {job} changed during gate publication") from exc
+        if job != "job_inference_security_review":
+            current = result_or_none(current)
         actual = None if current is None else current[1]
         require(actual == ref, f"accepted {job} changed during gate publication")
     irc_record = verified.get("independent_review_club")

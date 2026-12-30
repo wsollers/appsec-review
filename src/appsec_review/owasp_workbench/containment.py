@@ -1,14 +1,14 @@
 """Keep one failed OWASP question from stopping the assessment, and stop it when most of them fail."""
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Iterable, Mapping
 import copy
 import threading
 from typing import Any
 
-from appsec_review.machine_faults import shows_machine_fault
-from appsec_review.runtime.oom_guard import _RESOURCE_ERRNOS, is_fail_closed_exception
-from .evidence import redact
+from appsec_review.inference.errors import error_chain, is_system_fault, shows_machine_fault
+from appsec_review.runtime.oom_guard import is_fail_closed_exception
+from .evidence import EvidenceLookupError, EvidenceRecordError, redact
 
 PART_FAILED = "part_failed"
 MAX_ERROR_CHARS = 300
@@ -24,26 +24,13 @@ class ReceiptIntegrityError(ValueError):
     """A saved answer does not belong to the question it is filed under."""
 
 
-def _chain(error: BaseException) -> Iterator[BaseException]:
-    seen: set[int] = set()
-    pending: list[BaseException | None] = [error]
-    while pending:
-        item = pending.pop()
-        if item is None or id(item) in seen:
-            continue
-        seen.add(id(item))
-        yield item
-        pending.extend((item.__cause__, None if item.__suppress_context__ else item.__context__))
-
-
 def containable_failure(error: BaseException) -> bool:
-    """Whether the failure concerns one question only, not custody, a stop request or the machine."""
-    return not shows_machine_fault(error) and all(
-        isinstance(item, Exception)
-        and not is_fail_closed_exception(item)
-        and not (isinstance(item, OSError) and item.errno in _RESOURCE_ERRNOS)
-        for item in _chain(error)
-    )
+    """Whether the failure concerns one question only: not custody, a stop request, the machine or our own code."""
+    if not all(isinstance(item, Exception) and not is_fail_closed_exception(item) for item in error_chain(error)):
+        return False
+    if isinstance(error, (EvidenceLookupError, EvidenceRecordError)):
+        return not shows_machine_fault(error)
+    return not is_system_fault(error)
 
 
 def error_text(error: BaseException) -> str:

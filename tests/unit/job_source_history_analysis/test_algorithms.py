@@ -5,7 +5,7 @@ from fractions import Fraction
 
 import pytest
 
-from appsec_review.jobs.job_source_history_analysis import filters, git, hotspots, lines, signals, symbols, window
+from appsec_review.jobs.job_source_history_analysis import changelog, filters, git, hotspots, lines, signals, symbols, window
 from appsec_review.jobs.job_source_history_analysis.settings import FilterRules
 from .support import HEAD, PARENT, SOURCE, STAMP, change, header, node, nodes
 
@@ -23,6 +23,12 @@ def test_calendar_window(anchor, months, expected):
     assert window.window_start(stamp(anchor), months) == stamp(expected)
     with pytest.raises(ValueError, match="at least one month"):
         window.window_start(stamp(anchor), 0)
+
+
+@pytest.mark.parametrize("anchor,months", [(10 ** 15, 6), (-10 ** 15, 6), (window.EARLIEST, 1), (window.LATEST, 120_000)])
+def test_a_window_stays_inside_the_calendar(anchor, months):
+    assert window.EARLIEST <= window.window_start(anchor, months) <= window.LATEST
+    assert changelog._window_start("0001-01-03", months) == "0001-01-02"
 
 
 def test_normalization_renames_pseudonyms_anomalies_windows_and_bounds():

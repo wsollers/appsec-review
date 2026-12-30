@@ -32,6 +32,7 @@ from tests.test_inference_review_config import _variant
 
 
 def test_later_round_failure_keeps_completed_cells_and_accounts_for_current_reds(prepared, monkeypatch):
+    from appsec_review.inference import ModelOutputError
     from appsec_review.jobs.job_inference_security_review import teams
     from appsec_review.review.models import CellStatus
 
@@ -45,7 +46,7 @@ def test_later_round_failure_keeps_completed_cells_and_accounts_for_current_reds
         if cell.spec.round == 1 and cell.spec.task == "lead_red_stack":
             assert one_completed.wait(30)
             failed.add(cell.cell_id)
-            raise OSError("fixture receipt write failure")
+            raise ModelOutputError("fixture answer that stays invalid")
         original_run(ctx, cell, validate, **kwargs)
         if cell.spec.round == 1:
             (stopped if cell.record.status is CellStatus.NOT_LAUNCHED else completed).add(cell.cell_id)

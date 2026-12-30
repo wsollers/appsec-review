@@ -174,6 +174,7 @@ from appsec_review.review.club_gate import (
 from appsec_review.review.issue_gate import IssueGate
 from appsec_review.review.issue_stream import LaneClaim, lane_claims
 from appsec_review.review.pre_vetting import budget_end, scored_with
+from appsec_review.review.provider_outage import HealthCheck, OutageGate, cell_reply, models_of, record_unanswered
 from appsec_review.review.risk_exceptions import job_policy, keep_propositions, review_tracker_exceptions
 from appsec_review.review.scope import AcceptedScope
 from appsec_review.review.source_reads import source_reads
@@ -3304,20 +3305,9 @@ def preverify_independent_club_propositions(
                         **stand_ins,
                     )
 
-                retry = settings.retry
-                captured_requests: list[bytes] = []
-                active_spec = spec
-                active_cid = cid
-                outcome: CellOutcome = _run_verifier_once(
-                    active_spec,
-                    capability,
-                    captured_requests,
-                    attempts_cap=retry.max_attempts,
-                )
-
                 def _executed_model_from_outcome(cell_out: CellOutcome, default_spec: CellSpec) -> tuple[str, str]:
                     if cell_out.receipt_paths:
-                        with contextlib.suppress(OSError, ValueError):
+                        with suppress_unless_machine_fault():
                             rec_doc = json.loads(cell_out.receipt_paths[-1].read_text(encoding="utf-8"))
                             eff_mod = rec_doc.get("effective_model") or rec_doc.get("model")
                             eff_prov = rec_doc.get("provider") or default_spec.provider
@@ -3325,42 +3315,62 @@ def preverify_independent_club_propositions(
                                 return str(eff_prov), eff_mod
                     return default_spec.provider, default_spec.model
 
-                used_last_resort_non_distinct = False
-                executed_provider, executed_model = _executed_model_from_outcome(outcome, active_spec)
-                if (
-                    # A refused Copilot request has already been to every model of the refusal fallback,
-                    # or the fallback is switched off.
-                    not (outcome.refused and active_spec.provider == FALLBACK_PROVIDER)
-                    and outcome.record.status is not CellStatus.SUCCEEDED
-                    and outcome.record.status is not CellStatus.NOT_LAUNCHED
-                    and not any(
-                        g.gap_class in {GapClass.AUTHORITY_ERROR, GapClass.BUDGET_GAP}
-                        for g in outcome.gaps
+                retry = settings.retry
+
+                def _ask() -> tuple[CellOutcome, CellSpec, str, list[bytes], str, str, bool]:
+                    captured_requests: list[bytes] = []
+                    active_spec = spec
+                    active_cid = cid
+                    outcome: CellOutcome = _run_verifier_once(
+                        active_spec,
+                        capability,
+                        captured_requests,
+                        attempts_cap=retry.max_attempts,
                     )
-                    and effective_fallback is not None
-                    and (executed_provider, executed_model) != (effective_fallback.provider, effective_fallback.model)
-                    and (active_spec.provider, active_spec.model) != (effective_fallback.provider, effective_fallback.model)
-                ):
-                    fb_spec, fb_capability = _for_profile(active_spec, capability, effective_fallback)
-                    fb_requests: list[bytes] = []
-                    fb_attempts_cap = (
-                        1
-                        if last_resort_non_distinct
-                        else max(1, min(2, int(retry.max_attempts)))
-                    )
-                    fb_outcome = _run_verifier_once(
-                        fb_spec,
-                        fb_capability,
-                        fb_requests,
-                        attempts_cap=fb_attempts_cap,
-                    )
-                    outcome = fb_outcome
-                    active_spec = fb_spec
-                    active_cid = fb_outcome.record.cell_id
-                    captured_requests = fb_requests
+
+                    used_last_resort_non_distinct = False
                     executed_provider, executed_model = _executed_model_from_outcome(outcome, active_spec)
-                    if last_resort_non_distinct:
-                        used_last_resort_non_distinct = True
+                    if (
+                        # A refused Copilot request has already been to every model of the refusal fallback,
+                        # or the fallback is switched off.
+                        not (outcome.refused and active_spec.provider == FALLBACK_PROVIDER)
+                        and outcome.record.status is not CellStatus.SUCCEEDED
+                        and outcome.record.status is not CellStatus.NOT_LAUNCHED
+                        and not any(
+                            g.gap_class in {GapClass.AUTHORITY_ERROR, GapClass.BUDGET_GAP}
+                            for g in outcome.gaps
+                        )
+                        and effective_fallback is not None
+                        and (executed_provider, executed_model) != (effective_fallback.provider, effective_fallback.model)
+                        and (active_spec.provider, active_spec.model) != (effective_fallback.provider, effective_fallback.model)
+                    ):
+                        fb_spec, fb_capability = _for_profile(active_spec, capability, effective_fallback)
+                        fb_requests: list[bytes] = []
+                        fb_attempts_cap = (
+                            1
+                            if last_resort_non_distinct
+                            else max(1, min(2, int(retry.max_attempts)))
+                        )
+                        fb_outcome = _run_verifier_once(
+                            fb_spec,
+                            fb_capability,
+                            fb_requests,
+                            attempts_cap=fb_attempts_cap,
+                        )
+                        outcome = fb_outcome
+                        active_spec = fb_spec
+                        active_cid = fb_outcome.record.cell_id
+                        captured_requests = fb_requests
+                        executed_provider, executed_model = _executed_model_from_outcome(outcome, active_spec)
+                        if last_resort_non_distinct:
+                            used_last_resort_non_distinct = True
+                    return (outcome, active_spec, active_cid, captured_requests, executed_provider, executed_model,
+                            used_last_resort_non_distinct)
+
+                (outcome, active_spec, active_cid, captured_requests, executed_provider, executed_model,
+                 used_last_resort_non_distinct) = outages.ask(
+                    cid, _ask, lambda asked: cell_reply(asked[0]), group=prop.proposition_id,
+                    models=models_of(spec, effective_fallback))
 
                 club_origin_actors = [
                     ActorRecord(
@@ -3402,7 +3412,7 @@ def preverify_independent_club_propositions(
                 if outcome.record.status is CellStatus.SUCCEEDED and outcome.result is not None:
                     seen_ids: set[str] = set(granted_entities)
                     if outcome.receipt_paths:
-                        with contextlib.suppress(OSError, ValueError):
+                        with suppress_unless_machine_fault():
                             rec_json = json.loads(outcome.receipt_paths[-1].read_text(encoding="utf-8"))
                             seen_ids.update(str(s) for s in rec_json.get("seen_identities", ()))
                     receipt_sha = outcome.record.receipt_sha256
@@ -3482,7 +3492,7 @@ def preverify_independent_club_propositions(
                         # A reused cell sent no request: its recorded check holds for this cell, attempt
                         # and marker set, or the verdict stays not independent.
                         recorded = None
-                        with contextlib.suppress(OSError, ValueError):
+                        with suppress_unless_machine_fault():
                             recorded = json.loads(sidecar.read_text(encoding="utf-8"))
                         if is_valid_verifier_request_check(
                             recorded,
@@ -4152,6 +4162,9 @@ def preverify_independent_club_propositions(
                 spool=spool,
                 name_prefix="club-verifier",
             )
+            outages = OutageGate(settings.lanes.incomplete_gap_ratio, cancelled=lambda: pipeline.aborted,
+                                 health=HealthCheck(infer, run_root, unit.job.run_id, "job_inference_security_review",
+                                                    unit.job.attempt_id))
             seeds = [_PropositionSeedItem(idx=idx, prop=prop) for idx, prop in vetted]
             pipeline.run(
                 seeds,
@@ -4162,6 +4175,7 @@ def preverify_independent_club_propositions(
                     "claim_id": s.prop.claim_id,
                 },
             )
+            record_unanswered(unit, outages.finish())
             for idx in sorted(settled_by_idx):
                 w = settled_by_idx[idx]
                 missing_meta_ids = [
