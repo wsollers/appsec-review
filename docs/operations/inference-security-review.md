@@ -296,11 +296,12 @@ The list must contain the profile of `roles.independent_verifier`. Two profiles 
 same family, are refused when the configuration loads. Each listed model checks the claims of both lanes, the club's
 claims and the weakest link of an attack chain in its own cell, a new conversation with the same evidence and tools. A
 verifier is not told about the finder's reasoning or another verifier, and no prompt names a model. Code decides
-(`review/verifier_pair.py`, `independent-verifiers/1`), not a model:
+(`review/verifier_pair.py`, `independent-verifiers/2`), not a model:
 
 | Answers | Result | Recorded as |
 | --- | --- | --- |
 | All confirm the same fault, each with its own resolving citations | `confirmed` | a verified issue |
+| All confirm the same fault, but no machine check could judge the missing bound at least one cites | `supported` | "machine check missing: ...", labelled `confirmed_without_machine_check` in the verification backlog |
 | All reject | `refuted` | refuted |
 | They differ, or one cannot tell | `insufficient_evidence` | "verifiers disagree" |
 | All confirm, but another place or mechanism | `insufficient_evidence` | "verifiers confirm different faults" |
@@ -308,6 +309,23 @@ verifier is not told about the finder's reasoning or another verifier, and no pr
 | One gave no valid answer | `insufficient_evidence` | "only one of two verifiers answered" |
 | None gave a valid answer | `insufficient_evidence` | "no verifier answered", whatever the finder and refuter say |
 | All confirm, but every one of them is also a finder of the claim | `insufficient_evidence` | "every confirming verifier also found the claim" |
+
+For a numeric or bounds fault, a cited missing bound counts as shown only when the recorded guard and range facts, or
+the function's control flow, show the cited code unguarded. `evidence.bound_check` says why they did not: the code was
+not analysed, the data does not settle it, or a fact shows a bound. In the first two cases our data is missing, not the
+verifiers' proof: the claim is shown as confirmed by all verifiers with the missing check named, is never called
+machine-proven, never ships as blocking by itself and stays out of the issues. This needs several verifiers; a run
+with one verifier behaves as before.
+
+The sinks that the claim, the citation or the same answer names by identity are judged first, then those at the cited
+lines, then those of the named function. If any of them has a recorded bound, that verifier stays undecided. So it does
+when a recorded fact, whoever cited it, speaks against any other required point, for example a data flow path against
+reachability. The review lanes and the club use the same rule. As for a full confirmation, one of the verifiers may run
+on the model that found the claim as long as another confirming verifier does not.
+
+The ship decision names these claims as `confirmed_by_all_verifiers_without_machine_check`, and the reports count them
+above the rest of the backlog as findings that need a human decision before shipping. The missing machine check alone
+starts no further round of questions; another open point still does.
 
 The same fault means that the citations for the place (`affected_construct`) and for the mechanism (source to sink, guard,
 configuration) meet, at least one of them at the same or neighbouring lines. One verifier's place may be the other's

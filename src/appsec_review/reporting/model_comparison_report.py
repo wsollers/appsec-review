@@ -43,6 +43,7 @@ from appsec_review.review.independent_club import (
     HANDOFF_SCHEMA as INDEPENDENT_CLUB_HANDOFF_SCHEMA,
     JOB_ID as INDEPENDENT_CLUB_JOB,
 )
+from appsec_review.review.verifier_models import UNCHECKED
 from appsec_review.storage import atomic_bytes, canonical_json
 
 LIMITS = Limits(text_chars=1200, value_chars=220, rows=128, ids=32)
@@ -1912,7 +1913,8 @@ def _fmt_int_list(vals: Sequence[Any]) -> str:
     return ", ".join(str(v) for v in vals)
 
 
-_VERIFIER_HEADINGS = ("Run ID", "Verifiers", "All confirmed", "All rejected", "Disagree", "Undecided or no answer")
+_VERIFIER_HEADINGS = ("Run ID", "Verifiers", "All confirmed", "All confirmed, machine check missing",
+                      "All rejected", "Disagree", "Undecided or no answer")
 
 
 def _verifier_rows(runs: Sequence[Mapping[str, Any]]) -> list[tuple[str, ...]]:
@@ -1923,7 +1925,7 @@ def _verifier_rows(runs: Sequence[Mapping[str, Any]]) -> list[tuple[str, ...]]:
         if not isinstance(verifiers, Mapping):
             continue
         counts = verifiers.get("decisions")
-        groups = (("confirmed",), ("refuted", "confirmed_then_ruled_out"), ("verifiers_disagree", "verifiers_confirm_different_faults"),
+        groups = (("confirmed",), (UNCHECKED,), ("refuted", "confirmed_then_ruled_out"), ("verifiers_disagree", "verifiers_confirm_different_faults"),
                   ("verifiers_undecided", "verifier_missing", "no_verifier_answered", "verifiers_are_finders"))
         rows.append((str(run["run_id"]), ", ".join(verifiers["models"]),
                      *("n/a" if counts is None else str(sum(counts.get(name, 0) for name in names)) for names in groups)))

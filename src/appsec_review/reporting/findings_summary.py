@@ -14,6 +14,7 @@ import re
 from typing import Any, Mapping, Sequence
 
 from appsec_review.review.secret_redaction import redact_code_for_people, redact_prose_for_people
+from appsec_review.review.verifier_models import UNCHECKED, unchecked_count
 from .executive_candidates import (
     _ACTIVE_CHAIN_STATUSES,
     _FIX_LABELS,
@@ -625,6 +626,7 @@ def build_findings_summary(
             "missing_predicates": missing_preds,
             "withheld_reasons": withheld_reasons,
             "title": title,
+            **({"label": UNCHECKED} if pkg.get("label") == UNCHECKED else {}),
         }
 
     def _sort_rows(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -819,9 +821,12 @@ def render_findings_summary_markdown(summary: Mapping[str, Any]) -> str:
     else:
         lines.extend(["*No confirmed publishable findings in this run. Missing or partial coverage is not a clean verdict.*", ""])
 
+    unchecked = unchecked_count(summary["verification_backlog"])
     lines.extend([
-        f"## 2. Verification Backlog — Supported, Unconfirmed ({counts['verification_backlog']})",
+        f"## 2. Verification Backlog — Supported, {'Not Fully Confirmed' if unchecked else 'Unconfirmed'} "
+        f"({counts['verification_backlog']})",
         "",
+        *([unchecked, ""] if unchecked else []),
     ])
     if summary["verification_backlog"]:
         lines.extend([

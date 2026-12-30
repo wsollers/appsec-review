@@ -560,8 +560,12 @@ with a question, in this order:
 4. While there is room, up to 3 other called functions, first those that are called for what they do, then those whose
    value is used.
 
-Calls matched by name only are not sent, so an ambiguous one never looks established; if one step on the way is only
-possible, the end is `match: possible`. A long function is sent as an excerpt in `context`. A name that the asked function
+What the asked function calls comes from the [program stores](#callers-from-the-program-stores) first. The compiler resolved
+the class and the overload of a direct call there, so its link is `exact`. The code graph mostly knows a called function by its
+short name and is used where no store has the call. Calls matched by name only are not sent, so an ambiguous one never looks
+established; if one step on the way is only possible, the end is `match: possible`. A call that can run more than 4 functions
+sends none of them: an `open_calls` entry has its line, how it is made, how many functions it can run and some of their names.
+A long function is sent as an excerpt in `context`. A name that the asked function
 calls like a check and that the graph does not know is listed as `unfound`: it can be a macro or a function outside the
 source. The labels and gap causes of the callers apply; the gaps are counted apart as `callee context`.
 V6.3.1, V6.3.4 and V6.8.2 get callers and called functions in the same way, V11.3.2 and V11.5.1 callers only.
@@ -611,7 +615,12 @@ place once, within the same bounds.
 - **Callers without a name.** If every known caller is only possible, those two answers are also refused when their rationale
   speaks of callers at all ("the callers check it", "call site", "upstream", "dispatcher", "called by", "input route"), with a
   gap that has the word found. This also stops an answer that only says "returns the error to its caller". A rationale that rests on
-  such callers in other words can't be recognized. Functions that the asked one calls aren't part of this rule.
+  such callers in other words can't be recognized. For called functions there is no such rule about words, only the next one.
+- **A possible called function in the reason.** What a possible caller can't settle, a called function that is only possible
+  can't settle either: another one can run in its place. `satisfied` and `not_applicable` are refused when their rationale names
+  one, or a function listed in `open_calls`, and no established call from the asked function leads there. `not_satisfied` stands
+  with a limitation. A class name alone doesn't name the constructor. Without a store most called
+  functions are only possible, so more answers stay open.
 - **Citing a possible caller or called function.** `satisfied` and `not_applicable` can't cite one that is reached by an indirect
   call as a prerequisite, also when the source has what looks like a plain call. This also holds for an indirect call that only
   the code graph has. For `not_satisfied` it becomes a limitation, but the answer still has to cite the asked function itself.
@@ -626,14 +635,17 @@ place once, within the same bounds.
 - **Which come first.** Callers on that way, then those that input reaches, then established calls, then the others by number
   of targets, place and line. `not_listed` counts what is left out, a caller once for all builds and instances of a template.
 
+A lookup ends after a fixed number of database steps, not after a time, so the same question gets the same package on every
+machine. A lookup that ends early is a gap.
+
 A missing call shows nothing: the package never says that all callers are there or that there are none. The stores don't
 hold file hashes, so a call is used only if the function at its place in the accepted source is the one that the store names.
 
 The summary of the stores is an optional input. If a database has no store, or the job is off, the job has a gap that starts
 with `caller context:`, and the questions are asked with the callers from the graph alone. The gaps that a store records about
-itself are named in the same way, with a count per kind and build. The rules about possible callers and about lists of calls are part
-of a request that has some, also without a store. A package with no caller marked `possible`, such as one with only macros and
-called functions beside its evidence, has the same bytes as before. A part that is cut from a larger package keeps the rules of the
+itself are named in the same way, with a count per kind and build. The rules about possible callers, possible called functions
+and lists of calls are part of a request that has some, also without a store. A package with none of them, such as one with only macros beside its
+evidence, has none of these words. A part that is cut from a larger package keeps the rules of the
 whole one, so it can have these words although its own questions have no such caller (T-5323). A recorded answer to a request
 that has these words, or a `call_sites` entry, from before these rules isn't used again, and the question is paid for once more.
 
@@ -802,7 +814,7 @@ repeated questions are joined. They are recorded as not assessed and counted by 
 
 Assessment dispatches actual configured `Infer` requests over bounded packages. A separate fresh
 **blinded reviewer** receives the original evidence and the source the worker looked up, never the worker's
-answer or transcript. Looked-up source is read again from the accepted files and sent as ordinary evidence, in the
+answer or transcript (one exception: a failure that one model found and then no longer stated, see below). Looked-up source is read again from the accepted files and sent as ordinary evidence, in the
 order of the lookups, up to a quarter of the reviewer's input limit (`looked_up.py`). The reviewer is not told what
 the worker concluded from it, asked for in vain or cited.
 It answers every obligation the worker judged `satisfied` or `not_satisfied`. Of those without a verdict it
@@ -820,10 +832,40 @@ index, so no later prompt shows it. `max_assessor_rounds` limits the worker's ro
 the last round of either role, and the last stage of the staged flow, accepts only verdicts.
 A `cannot_verify` answer of either role is not taken at once when it names a function, a file or the callers of
 the asked function, and that source is in the files the request may read but was not sent (`missing_source.py`). The
-application then reads it, at most six places, and asks for all verdicts again. This happens once per request and
-only while lookups are left. After the last round it adds one round, which accepts only verdicts. In the staged flow
-the check follows the assess stage: the source is gathered and assessed again before the conclusion. If the second
-request fails, the first answer or assessment stands.
+application then reads it, at most six places, and asks for all verdicts again. Up to two such turns follow in the same
+conversation, only while lookups are left; the second one is for what the new source leads to. They come on top of the
+rounds, and after the last round they accept only verdicts. In the staged flow the check follows the assess stage and
+happens once: the source is gathered and assessed again before the conclusion. If a follow-up fails, the newest valid
+answer or assessment stands.
+A follow-up request asks all questions of the part again, because its prefix, its key and its recorded answer would
+otherwise change. The answer is not taken as a whole, though: `follow_up.py` merges it with the earlier one question by
+question, by the same rule for both roles, every follow-up turn and the assess stage of the staged flow.
+
+| Earlier answer | Later answer | What counts |
+|---|---|---|
+| `cannot_verify` | anything | the later one |
+| anything | `not_satisfied` that passes acceptance | the later one |
+| `not_satisfied` that passes acceptance | anything else, also a failure that doesn't pass | the failure, with a limitation that names the later outcome and its reason |
+| `not_satisfied` that doesn't pass | anything else | the later one, with a limitation that names the failure |
+| `satisfied` or `not_applicable` | `cannot_verify`, or a failure that doesn't pass | the later one, so the question is open: a pass that the model no longer supports never stays |
+| `satisfied` | `not_applicable` | the later one |
+| `not_applicable` | `satisfied` | `not_applicable`, with the limitation: only an open question can become satisfied |
+
+An earlier failure is checked by the same acceptance as a final answer, for its question alone and against the source
+read again from the accepted files. A conversation only adds source, so a citation from an earlier round is checked against what
+that round had. The receipt names the kept answers in `answered_in_turn`, so each counts for the model that gave it.
+A kept failure goes on like any other: to the reviewer, and to the failure check if both fail it. For such a question
+only, their request holds both readings of the first model in a fixed order (`readings`), without saying which one is
+its answer, and the rule that neither is evidence. This gives up some of the blinding, so that the point in
+dispute is decided and not overlooked; every other question and request stays the same. If the reviewer denies the
+failure, the question ends as `dissent`, not as a pass. A receipt that was merged by another rule is not used again; the
+recorded answers of the same run are, so a restart merges them anew without paying for them.
+Functions that established calls lead to from the asked one, up to three calls away and at most 80, are found first
+(`called_functions` in the package; the request itself doesn't list them). Then all files that the request may read are
+searched, the asked function's own file first. The class that the answer gives with a name counts: a function of the
+same name in another class is read only if there is no better match. What was read this way can be cited like other source.
+Named functions that no readable source has are listed in the `limitations` of the answer, so the reason for an open
+question is a fact that is really missing.
 The same extra turn gives definitions of what the answer names as missing even if no listed file has them: a macro, a
 constant, the size of an array, a type or a function, from the headers the asked file includes and the sources beside
 them. At most six and 6,000 characters are sent, small ones first; others are only named. They are plain lines and
@@ -867,8 +909,21 @@ validation reason as a row gap rather than throwing away earlier batches in the 
   answer of the reviewer gives a `disputed` lead with `dispute.reason` `assessor_not_applicable`. It is not a pass, not
   a failure and no evidence of a defect: a row where some questions do not apply and the others are satisfied stays
   `cannot_verify` with a gap that says so. `coverage.not_applicable_rows` and `coverage.questions_that_do_not_apply`
-  count it apart from `assessed_rows`. The index does not project such a row as control evidence. This status is
+  count it apart from `assessed_rows`.
+  Where one model says `satisfied` and the other `not_applicable`, neither saw a fault: the question gets
+  `final_outcome` and `disposition` `no_failure_found`, with both answers kept beside it, and
+  `coverage.questions_without_a_failure_found` counts it. It is no dispute and gives no lead, and it is no pass either: the
+  row stays `cannot_verify` with a gap that says why, and the threat model takes a control as met only where both said
+  `satisfied`. The join decides this from the answers, so it also holds for answers of an earlier attempt that are used
+  again. The index does not project such a row as control evidence. This status is
   about the code; the row's `applicability` is about the component.
+- A failure that both models agreed on in an earlier attempt of the run doesn't disappear without a word
+  (`earlier_failures.py`, for every control). It is looked up in the finished attempts of this job. If the function and the
+  snapshot are the same and this attempt has no agreed answer, or didn't ask the question, the row gets a gap with the
+  earlier attempt, the function and "failed, both models agreed". If both models now agree on another answer, a limitation says
+  so. If the question failed again, or its code changed, nothing is added. The answer of this attempt never changes and
+  no lead is made from the older one. `coverage.earlier_failures` lists both kinds: `without_agreed_answer_now` and
+  `decided_otherwise`. A finished attempt that can't be read is a gap of the job.
 - Unsupported/`not_assessed`, failed work and `cannot_verify` are unresolved coverage, not control
   failures or clean results.
 - Even High/Critical or ship-blocking hypotheses remain provisional or awaiting independent
@@ -1031,7 +1086,7 @@ hand-offs; they do not replace the concrete proof procedure or expand authority.
 | Inference role | Registered runtime skill | Responsibility |
 |---|---|---|
 | `control_assessor` | `effective-control-verification` | Investigate named obligations against accepted evidence and propose scoped outcomes |
-| `independent_reviewer` | `predicate-verification` | Independently assess the same original obligations/evidence in a fresh blinded context, with the source the worker looked up but without its answer or transcript |
+| `independent_reviewer` | `predicate-verification` | Independently assess the same original obligations/evidence in a fresh blinded context, with the source the worker looked up but without its answer or transcript; only a failure that one model found and then dropped comes with both readings |
 
 Both calls retain the batch's domain persona. Skills are shared role-specific procedures, not
 bespoke skills for every catalog entry. They are loaded only through

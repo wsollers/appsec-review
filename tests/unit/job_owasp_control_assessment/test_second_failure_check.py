@@ -13,6 +13,7 @@ from appsec_review.indexing.products import _control_assessment
 from appsec_review.inference import ModelResult
 from appsec_review.owasp_workbench import failure_check
 from appsec_review.owasp_workbench.engine import agreed_failures
+from appsec_review.owasp_workbench.failures import own_record
 from tests.unit.job_owasp_control_assessment.test_audit_assessment import PROFILE, REVIEWER
 from tests.unit.job_owasp_control_assessment.test_disputed_leads import judged
 from tests.unit.job_owasp_control_assessment.support import ScriptedAssessment, execute
@@ -99,6 +100,22 @@ def test_a_failure_that_the_second_verifier_does_not_confirm_is_kept_but_not_ver
         both, = row["disagreements"]
         assert (both["reviewer"], both["second_verifier"]) == ("not_satisfied", verdict)
         assert both["reviewer_rationale"] and both["second_verifier_rationale"]
+
+
+def test_what_limits_the_confirmation_of_the_second_verifier_is_in_the_finding(case, tmp_path):  # noqa: F811
+    confirm = judged(case, {"independent_reviewer": FAILED})
+
+    def limited(request, **options):
+        turn = confirm(request, **options)
+        for row in turn.proposal["results"]:
+            for item in row["obligations"]:
+                item["limitations"] = ["Seen only for the way over the network."]
+        return turn
+
+    row, = checked(case, tmp_path, limited)[0]["results"]
+    assert len(agreed_failures(row)) == 4 and "Seen only for the way over the network." in row["limitations"]
+    finding = own_record({**row, "control_identity": "ASVS:5.0.0:V1.2.4"}, row["obligations"][:1])
+    assert "Seen only for the way over the network." in finding["limitations"]
 
 
 def test_only_agreed_failures_are_asked_again(case, tmp_path):  # noqa: F811

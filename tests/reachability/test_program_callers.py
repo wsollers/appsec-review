@@ -57,6 +57,20 @@ def test_every_instance_of_a_template_counts_but_no_other_function_there(tmp_pat
     assert known(store, name="Loader::store") is None
 
 
+@pytest.mark.parametrize("kinds, expected", [
+    (("direct_call", "direct_call"), ("direct", True)), (("direct_call", "virtual_call_single"), ("virtual", True)),
+    (("pointer_call", "direct_call"), ("pointer", False))])
+def test_a_call_that_the_instances_of_a_template_make_differently_gets_the_weaker_word(tmp_path, kinds, expected):
+    functions = [*FUNCTIONS, function("Server::forward<int>(int)", 11, 19, key="forward2")]
+    edges = [Edge(source, "load", kind, "src/a.cpp", 15) for source, kind in zip(("forward", "forward2"), kinds)]
+    stores = ProgramCallers((build(tmp_path / "s", edges, [INPUT], functions=functions),))
+    try:
+        callee, = stores.callees("src/a.cpp", 11, 19, "Server::forward").callees
+    finally:
+        stores.close()
+    assert (callee.how, callee.certain) == expected
+
+
 def test_input_that_a_function_hands_back_is_no_call(tmp_path):
     store = build(tmp_path / "s", [Edge("serve", "load", "input_returned", "src/a.cpp", 25)], [INPUT], functions=FUNCTIONS)
     found = known(store)

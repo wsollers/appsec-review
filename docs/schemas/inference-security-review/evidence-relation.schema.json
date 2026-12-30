@@ -71,7 +71,7 @@
       ]
     },
     "reason": {
-      "description": "Why the application recorded a weaker relation kind than the cell asked for (evidence-admissibility/3), else null.",
+      "description": "Why the application recorded a weaker relation kind than the cell asked for (evidence-admissibility/3), or what the machine check of a cited missing bound found (machine_check:*), else null.",
       "oneOf": [
         {
           "$ref": "common.schema.json#/$defs/short_text"
