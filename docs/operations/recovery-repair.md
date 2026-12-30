@@ -23,8 +23,10 @@ kept, without reasons. Report the job counts and reasons separately from any top
 runs still require the operator's explicit decision.
 
 When `job_independent_review_club` or `job_inference_security_review` runs again, read `vetting` in the plan first. It shows which severities are vetted and
-whether reachability can be decided. `program_stores_note` says whether the run builds the program stores itself. If
-`reachability_limits` isn't empty, both stop before their first model call until what it names is there. With `[vetting] allow_missing_reachability = true` they go on, vet more and cost more:
+whether reachability can be decided. `program_stores_note` says whether the run builds the program stores itself. If a line of
+`reachability_limits` says that the review stops, both stop before their first model call until what it names is there. With
+`[vetting] allow_missing_reachability = true` they go on, vet more and cost more. A line that says that reachability can't
+decide every C++ finding stops nothing:
 see [filtered issue stream](../architecture/filtered-issue-stream.md#when-reachability-cant-be-decided).
 
 A run that was frozen before the `[vetting]` table existed can't pay for a review with its old configuration, because it would
@@ -224,7 +226,7 @@ fingerprint changes cause whole-job recomputation, never partial or fallback out
   - Each rating of the club says how it came about: the scoring models, a hash of the prompt, `severities` and the other
     settings that decide it. A review job that would have asked in another way asks about that claim again. An older club
     result doesn't say it, so all of its ratings are asked again. `INFERENCE_REVIEW_CLUB_RATINGS_ASKED_AGAIN` in the run log and
-    `ratings_asked_again` in `preverified-propositions.json` count them by reason.
+    `ratings_asked_again` in `report.json` and `preverified-propositions.json` count them by reason.
   - Asking again is cheap when model and prompt are the same: the run's stored answers are used, and only second opinions
     that the new `severities` need are new calls. With another model or prompt it is one new question per claim, up to
     `pre_vetting.batch_size` claims per call, plus the second opinions.

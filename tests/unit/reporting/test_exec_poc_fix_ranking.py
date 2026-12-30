@@ -514,6 +514,13 @@ def test_independent_club_verification_renders_cleanly_when_present_and_omits_wh
         assert (club["evaluated"], club["evaluated_places"], club["confirmed_places"]) == (5, evaluated, confirmed)
         assert ("Places `3`, of them confirmed `1`" in render_findings_summary_markdown(summary)) is shown
 
+    # A place that the lanes have a claim about too isn't a further one:
+    report = _base_report([f1], club_verification={
+        **club_payload, "counts": {"places_evaluated": 3, "places_confirmed": 1, "places_shared_with_lanes": 2}})
+    sentence = "The review lanes have claims about 2 of these places too. Those are the same places, not further ones."
+    assert sentence in render_executive_candidate_markdown(build_executive_candidate_document("c", report))
+    assert sentence in render_executive_html(report)
+
     # Clean omission when independent_club_verification is absent or none_available:
     report_without_club = _base_report([f1])
     report_empty_club = _base_report([f1], club_verification={"status": "none_available", "propositions": [], "counts": {}})

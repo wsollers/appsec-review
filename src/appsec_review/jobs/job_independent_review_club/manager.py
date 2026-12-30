@@ -143,7 +143,7 @@ from appsec_review.review.independent_club import (
     refine_club_proposition_cwe,
     statement_text,
 )
-from appsec_review.review.issue_stream import COPY_ORDER, IssueRecord
+from appsec_review.review.issue_stream import COPY_ORDER, IssueRecord, Rating
 from appsec_review.review.labels import LabelTable
 from appsec_review.review.models import (
     CellStatus,
@@ -5566,8 +5566,6 @@ class _AreaChallengeState:
     # Propositions that the issue gate doesn't let through: published with the reason, never challenged.
     set_aside: list[dict[str, Any]] = field(default_factory=list)
     issue_records: dict[tuple[Any, ...], IssueRecord] = field(default_factory=dict)
-    # The id of a claim that the Lead worded anew after a challenge, by identity and new statement.
-    reworded: dict[tuple[str, str], str] = field(default_factory=dict)
     # What the Lead's answers to a challenge don't claim any more, by proposition id.
     withdrawn: dict[str, dict[str, Any]] = field(default_factory=dict)
 
@@ -5623,9 +5621,11 @@ class ClubManager:
         model_inflight_caps: Mapping[str, int] | None = None,
         response_remediation_attempts: int | None = None,
         issue_gate: Callable[[Sequence[NeutralVerifierProposition], Callable[[], bool]], Sequence[IssueRecord]] | None = None,
+        check_ratings: Callable[[Sequence[tuple[str, Rating]]], str | None] | None = None,
     ) -> None:
         """``issue_gate`` decides all propositions of an area at once, before any is challenged. It gets a function that
-        says whether to stop asking. ``None``: every proposition is challenged."""
+        says whether to stop asking. ``None``: every proposition is challenged. ``check_ratings`` gets the area and the
+        rating of every proposition at the end. It raises when the ratings can't be used, or returns the text of a gap."""
         if not settings.sast_blind:
             raise IntegrityError("Independent Review Club requires sast_blind=True")
         if scope.leaked_sast_fields:
@@ -5646,6 +5646,7 @@ class ClubManager:
         self._retry_backoff_seconds = tuple(retry_backoff_seconds)
         self._response_remediation_attempts = response_remediation_attempts
         self._issue_gate = issue_gate
+        self._check_ratings = check_ratings
 
         self._registry = load_registry(self._repository_root)
         tax_root = self._repository_root / TAXONOMY_DIRECTORY
@@ -6279,7 +6280,7 @@ class ClubManager:
         for claim in map(self._claim, propositions):
             body = {"run_id": self._run_id, "area_id": state.area.area_id, "claim_id": claim[0], "statement": claim[1]}
             copy = 0
-            prop_id = state.reworded.get(claim) or _club_id("prp", {**body, "copy": copy})
+            prop_id = _club_id("prp", {**body, "copy": copy})
             while prop_id in found:
                 copy += 1
                 prop_id = _club_id("prp", {**body, "copy": copy})
@@ -6291,29 +6292,20 @@ class ClubManager:
     ) -> None:
         """Put the Lead's answer to a challenge in place of the challenged one. Blue's records stay with their claims.
 
-        The same identity is the same claim, and also needs the same statement where an answer has several claims with
-        that identity. One that the issue gate had set aside, so that it wasn't challenged, stays that claim if the answer
-        repeats it. A record whose claim isn't there any more is dropped. If the Lead withdrew everything it said so.
-        Otherwise it is open what became of the claim, and a gap has the number. Either way the claim is published as
-        withdrawn.
+        The same claim has the same identity and the same statement. Another statement about the same place is a new claim:
+        the challenge wasn't about it, and Blue's word against the old one mustn't count against it. A record whose claim
+        isn't there any more is dropped. If the Lead withdrew everything it said so. Otherwise it is open what became of
+        the claim, and a gap has the number. Either way the claim is published as withdrawn.
         """
-        before, after, aside = (
-            [self._claim(prop) for prop in rows] for rows in (state.props_list, propositions, state.set_aside))
-        alike = {claim_id for claims in (before, [claim for claim in after if claim not in aside])
-                 for claim_id, number in Counter(claim_id for claim_id, _ in claims).items() if number > 1}
-
-        def about(claim: tuple[str, str]) -> tuple[str, ...]:
-            return claim if claim[0] in alike or claim in aside else claim[:1]
-
-        records: dict[tuple[str, ...], BlueChallengeRecord] = {}
+        before, after = ([self._claim(prop) for prop in rows] for rows in (state.props_list, propositions))
+        records: dict[tuple[str, str], BlueChallengeRecord] = {}
         for idx, record in state.latest_blue_by_idx.items():
-            known = records.setdefault(about(before[idx]), record)
+            known = records.setdefault(before[idx], record)
             if BLUE_DISPOSITION_RANK[record.disposition] > BLUE_DISPOSITION_RANK[known.disposition]:
-                records[about(before[idx])] = record
-        places = [about(claim) for claim in after]
-        self._keep_withdrawn(state, [idx for idx, claim in enumerate(before) if about(claim) not in places], new_rec)
-        lost = sum(about(before[idx]) not in places for idx in state.latest_blue_by_idx)
-        if lost and places:
+                records[before[idx]] = record
+        self._keep_withdrawn(state, [idx for idx, claim in enumerate(before) if claim not in after], new_rec)
+        lost = sum(before[idx] not in after for idx in state.latest_blue_by_idx)
+        if lost and after:
             self._add_gap(producer_gap(
                 GapCode.PRODUCER_REPORTED_GAP,
                 f"club_blue_challenge_without_claim: {lost} of {len(state.latest_blue_by_idx)} challenges on "
@@ -6322,9 +6314,7 @@ class ClubManager:
                 scope_id=state.area.area_id,
                 retryable=False,
             ))
-        ids = {about(claim): prop_id for claim, prop_id in zip(before, self._proposition_ids(state, state.props_list))}
-        state.reworded.update((claim, ids[claim[:1]]) for claim in after if about(claim) == claim[:1] and claim[:1] in ids)
-        state.latest_blue_by_idx = {idx: records[claim] for idx, claim in enumerate(places) if claim in records}
+        state.latest_blue_by_idx = {idx: records[claim] for idx, claim in enumerate(after) if claim in records}
         state.current_rec = new_rec
         state.props_list = propositions
 
@@ -10852,6 +10842,13 @@ class ClubManager:
                 order={found: COPY_ORDER[record.outcome] for found, record in issue_records.items()},
             )
             propositions_deduplicated = max(0, len(sorted_raw_props) - len(ordered_props))
+            unrated = self._check_ratings([
+                (prop.area_id, issue_records[prop.proposition_id].rating) for prop in sorted_raw_props
+            ]) if self._check_ratings is not None else None
+            if unrated is not None:
+                self._add_gap(producer_gap(
+                    GapCode.PRODUCER_REPORTED_GAP, unrated, unit_id=self._unit_id, scope_id=SCORING_STAGE, retryable=False,
+                ))
             scoring = budget_end(
                 SCORING_STAGE,
                 {found: record.rating.missing_because for found, record in issue_records.items()},

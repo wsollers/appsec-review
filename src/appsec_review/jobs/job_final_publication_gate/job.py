@@ -196,6 +196,8 @@ def build_job(*, repository_root: Path | None = None) -> Job:
         lost = {row["job"] for row in document["jobs_lost"]}
         document["reference_feed_gaps"] = classifier.reference_feed_gaps(
             gap for _instance, gap in unit.job.iter_upstream_gaps(PRECOMPUTED_PRODUCTS.job))
+        document["unscored_claim_gaps"] = classifier.unscored_claim_gaps(
+            gap for _instance, gap in unit.job.iter_upstream_gaps(SCORES_AND_FINDINGS.job))
         configuration_ref = {"path": configuration_path.relative_to(unit.job.run_root).as_posix(),
                              "sha256": configuration_sha}
         bound_configuration = [ref for ref in document["bindings"] if ref["path"] == configuration_ref["path"]]
