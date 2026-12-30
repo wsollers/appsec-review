@@ -26,7 +26,7 @@ def publication_fixture(tmp_path, monkeypatch, *, enabled=True, triage_enabled=T
                      poc_candidates=[{"original": "eligibility is unchanged"}])
     f.handoff_bytes = canonical_json(f.handoff)
     f.accounting = SimpleNamespace(review_incomplete=incomplete, claims_total=2, to_json=lambda: {"claims": 2})
-    f.projection = SimpleNamespace(head=HASH, cells={}, sha256=lambda: HASH,
+    f.projection = SimpleNamespace(head=HASH, cells={}, claims={}, sha256=lambda: HASH,
                                    to_json=lambda names=None: {"claims": [], "cells": {}})
     f.chain_cells = {}
     f.triage = {"schema": "appsec-review/lead-triage/1", "enabled": triage_enabled, "leads": [
