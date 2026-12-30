@@ -63,6 +63,7 @@ from appsec_review.runtime.units import (
 from appsec_review.storage import FileLock, LockUnavailable, RunStore, atomic_bytes, atomic_json, file_sha256
 from appsec_review.storage.shard_receipts import may_have_receipt
 from appsec_review.storage.shared import publication_scope
+from appsec_review.storage.whole_file import read_file_bytes, read_file_text
 
 _T = TypeVar("_T")
 INDEX_MANIFEST_SCHEMA = "appsec-review/index-manifest/1"
@@ -104,7 +105,7 @@ class _LazyUnitOutputs(_MappingBase[str, Mapping[str, Any]]):
         result_path, expected_sha256 = self._entries[key]
         if not result_path.is_file():
             raise ValueError(f"completed unit result missing: {key}")
-        raw = result_path.read_bytes()
+        raw = read_file_bytes(result_path)
         if expected_sha256 is not None and hashlib.sha256(raw).hexdigest() != expected_sha256:
             raise ValueError(f"completed unit result hash mismatch: {key}")
         decoded = json.loads(raw.decode("utf-8"))
@@ -1065,7 +1066,7 @@ class JobRunner:
             root = unit_step_dir(context.attempt_root, unit_id)
             result_path = root / "result.json"
             if result_path.is_file():
-                return json.loads(result_path.read_text(encoding="utf-8"))
+                return json.loads(read_file_text(result_path))
             return {"terminal_status": "SUCCEEDED", "reused": True}
         return self.execute_unit(job, claim, unit_id, oom_guard=oom_guard)
 
@@ -1672,7 +1673,7 @@ class JobRunner:
             return None
         result_path = context.attempt_root / "result.json"
         result_doc = (
-            json.loads(result_path.read_text(encoding="utf-8"))
+            json.loads(read_file_text(result_path))
             if result_path.is_file()
             else {}
         )
@@ -1849,7 +1850,7 @@ class JobRunner:
                     raise ValueError(f"unit has no terminal receipt: {unit.unit_id}")
                 receipt = json.loads(status_path.read_text(encoding="utf-8"))
                 expected_sha = receipt.get("result_sha256")
-                raw = result_path.read_bytes()
+                raw = read_file_bytes(result_path)
                 raw_sha, raw_size = hashlib.sha256(raw).hexdigest(), len(raw)
                 if receipt.get("status") != "SUCCEEDED" or (
                     isinstance(expected_sha, str) and raw_sha != expected_sha
@@ -1870,6 +1871,11 @@ class JobRunner:
 
             summarized = UnitExecutor.summarize(job.units, receipts, outputs)
             if degraded_units:
+                if job.stop_on_fault:
+                    # Its steps raise instead of leaving a placeholder, so this one is not theirs. Never seal it.
+                    raise oom_guard_mod.JobStoppedByFaultError(
+                        f"{job.job_id} has placeholder results of failed steps ({', '.join(degraded_units)}), "
+                        "and the review cannot continue without this job")
                 return self._seal_degraded_attempt(
                     job,
                     context,
@@ -1902,7 +1908,7 @@ class JobRunner:
             status_doc = read_instance_status(context.run_root, job.job_id, "default") or {}
             result_path = context.attempt_root / "result.json"
             result_doc = (
-                json.loads(result_path.read_text(encoding="utf-8"))
+                json.loads(read_file_text(result_path))
                 if result_path.is_file()
                 else {}
             )

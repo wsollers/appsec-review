@@ -31,6 +31,7 @@ from appsec_review.retrieval.index import (
 )
 from appsec_review.retrieval.model import canonical_json
 from appsec_review.storage import atomic_bytes, file_sha256
+from appsec_review.storage.whole_file import read_file_bytes
 
 _ORIG_FILE_SHA256 = file_sha256
 _NON_JSON_HANDOFF_EXTENSIONS: frozenset[str] = frozenset({
@@ -301,7 +302,7 @@ def _verified_or_observed_file(
     raw_bytes: bytes | None = None
     if need_bytes or before[4] <= _MAX_INLINE_GUARD_BYTES:
         try:
-            raw_bytes = path.read_bytes()
+            raw_bytes = read_file_bytes(path)
         except OSError:
             raw_bytes = None
     inline_sha = (
@@ -848,7 +849,7 @@ def admit_handoff_outlines(run_root: Path, reference: Mapping[str, Any] | None) 
         return
     root = os.path.realpath(run_root)
     try:
-        payload = (Path(root) / str(reference["file"])).read_bytes()
+        payload = read_file_bytes(Path(root) / str(reference["file"]))
     except FileNotFoundError:
         return
     if hashlib.sha256(payload).hexdigest() != reference["digest"]:

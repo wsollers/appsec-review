@@ -837,4 +837,5 @@ def build_job(
         schema_identity=SCHEMA,
         units=units,
         result_transform=_finalize_result,
+        stop_on_fault=True,
     )

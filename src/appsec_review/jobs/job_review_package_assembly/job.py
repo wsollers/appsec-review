@@ -33,6 +33,7 @@ from appsec_review.runtime.artifacts import resolve_artifact_inputs
 from appsec_review.runtime.contracts import DispatchClass, TargetAccess
 from appsec_review.storage import file_sha256
 from appsec_review.storage.shared import immutable_bytes, publish_named, safe_path
+from appsec_review.storage.whole_file import read_file_text
 
 
 JOB_ID = "job_review_package_assembly"
@@ -127,7 +128,7 @@ def _resolve_source_dispositions(
         try:
             for item in resolve_artifact_inputs(run_root, ACCEPTED_INPUT_SUMMARY):
                 if item.path.is_file():
-                    loaded = json.loads(item.path.read_text(encoding="utf-8"))
+                    loaded = json.loads(read_file_text(item.path))
                     if isinstance(loaded, Mapping):
                         summary_doc = loaded
                         break
@@ -428,7 +429,7 @@ def build_job() -> Job:
             if core.manifest["target_snapshot"] != unit.job.source_fingerprint:
                 raise ValueError("review package target snapshot differs from the graph target")
             handoff = accepted_handoff(run_root, "job_review_data_indexing")
-            input_manifest = json.loads(accepted_path.read_text(encoding="utf-8"))
+            input_manifest = json.loads(read_file_text(accepted_path))
             bound = {
                 ((run_root / str(item["path"])).resolve(), item.get("sha256"))
                 for item in (handoff.handoff.get("artifacts", ()) if handoff is not None else ())
@@ -501,7 +502,8 @@ def build_job() -> Job:
                dispatch=DispatchClass.REVIEW_GRAPH,
                target_access=TargetAccess.CHECKOUT,
                always_execute=False,
-               propagate_handoff=True)
+               propagate_handoff=True,
+               stop_on_fault=True)
 
 
 __all__ = ["CONSUMES", "JOB_ID", "PRODUCES", "SCHEMA", "TOPOLOGY", "build_job", "publish_review_packages"]

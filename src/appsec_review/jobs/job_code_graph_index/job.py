@@ -794,4 +794,5 @@ def build_job(*, catalog_path: Path | None = None) -> Job:
     implementation = None
     return Job(JOB_ID, "code_graph_index", UnitExecutor(units).execute, input_validators=(_validate,),
                schema_identity=SCHEMA, implementation_identity=implementation, units=units,
-               produces=PRODUCES, consumes=CONSUMES, schedule_after=SCHEDULE_AFTER)
+               produces=PRODUCES, consumes=CONSUMES, schedule_after=SCHEDULE_AFTER,
+               stop_on_fault=True)

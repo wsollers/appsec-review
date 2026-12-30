@@ -52,6 +52,7 @@ from appsec_review.review.cells import (
 )
 from appsec_review.review.independence import ActorRecord, model_distinct
 from appsec_review.review.models import CellStatus, GapClass, Lane, Role
+from appsec_review.runtime import execution_safety
 from appsec_review.runtime.runner import _ensure_nofile_soft_limit
 from appsec_review.runtime.units import UnitContext
 from appsec_review.storage import file_sha256
@@ -399,7 +400,7 @@ def test_retrieval_core_lru_shard_cap_and_ephemeral_thread_fd_reclamation(
     core.close()
 
 
-def test_isr_review_lane_closes_core_before_error_logging_on_emfile_and_on_completion(
+def test_isr_review_lane_closes_core_before_it_records_and_raises_emfile_and_on_completion(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     events_order: list[str] = []
@@ -419,22 +420,8 @@ def test_isr_review_lane_closes_core_before_error_logging_on_emfile_and_on_compl
         fake_core_box.append(fc)
         return SimpleNamespace(core=fc, semaphore=kwargs["semaphore"], lookup_gaps=lambda: ())
 
-    def _fake_lane_failure(lane: Lane, works: Any, reason: str, ledger_path: Path, unit_id: str, **kwargs: Any) -> dict[str, Any]:
-        del works, unit_id, kwargs
-        assert fake_core_box[-1].closed_count >= 1, "ctx.core.close() must run BEFORE lane_failure!"
-        events_order.append(f"lane_failure:{reason}")
-        ledger_path.parent.mkdir(parents=True, exist_ok=True)
-        ledger_path.write_text("{}\n", encoding="utf-8")
-        seeds_path = ledger_path.parent / "seeds.json"
-        seeds_path.write_text("{}", encoding="utf-8")
-        return {
-            "status": "FAILED",
-            "ledger_shard": {"path": str(ledger_path)},
-            "chain_seeds": {"path": str(seeds_path)},
-            "counts": {"gaps": 1},
-            "coverage": [],
-            "accounting": {},
-        }
+    def _fake_retain_failure(action: str, exc: BaseException, **_details: Any) -> None:
+        events_order.append(f"retain_failure:{action}:{type(exc).__name__}")
 
     run_root = tmp_path / "run-emfile"
     attempt_root = run_root / "jobs" / "job_inference_security_review" / "default" / "attempt_0001"
@@ -452,8 +439,6 @@ def test_isr_review_lane_closes_core_before_error_logging_on_emfile_and_on_compl
     class _FakeEvents:
         def write(self, event_type: str, **kwargs: Any) -> None:
             del kwargs
-            if event_type == "INFERENCE_REVIEW_LANE_FAILED":
-                assert fake_core_box[-1].closed_count >= 1, "ctx.core.close() must run BEFORE events.write!"
             events_order.append(f"event:{event_type}")
 
     job_ctx = SimpleNamespace(
@@ -485,35 +470,34 @@ def test_isr_review_lane_closes_core_before_error_logging_on_emfile_and_on_compl
     )
 
     monkeypatch.setattr(isr_job_mod, "review_context", _fake_review_context)
-    monkeypatch.setattr(isr_job_mod, "lane_failure", _fake_lane_failure)
+    monkeypatch.setattr(execution_safety, "retain_failure", _fake_retain_failure)
     monkeypatch.setattr(isr_job_mod, "run_lane", lambda *_a, **_kw: (_ for _ in ()).throw(OSError(24, "Too many open files")))
 
     built_job = isr_job_mod.build_job(infer=lambda *_a, **_kw: None, repository_root=REPO_ROOT)
     lead_unit = next(u for u in built_job.units if u.unit_id == "lead_review.teams")
-    out = lead_unit.handler(unit_ctx)
-    assert out["terminal_status"] == "COMPLETED_WITH_GAPS"
-    assert events_order.index("core.close:1") < events_order.index("lane_failure:OSError")
-    assert events_order.index("core.close:1") < events_order.index("event:INFERENCE_REVIEW_LANE_FAILED")
-    assert fake_core_box[-1].closed_count == 2  # once in except before logging + once idempotently in finally!
+    with pytest.raises(OSError, match="Too many open files"):
+        lead_unit.handler(unit_ctx)
+    # Closed once before the failure is recorded, and again, without effect, on the way out.
+    assert events_order == ["core.close:1", "retain_failure:review.lane.lead:OSError", "core.close:2"]
 
     # Normal completion also closes ctx.core in finally
     events_order.clear()
     seeds_ok = unit_root / "seeds-ok.json"
     seeds_ok.write_text("{}", encoding="utf-8")
     ledger_ok = unit_root / "ledger.jsonl"
-    ledger_ok.write_text("{}\n", encoding="utf-8")
-    monkeypatch.setattr(
-        isr_job_mod,
-        "run_lane",
-        lambda *_a, **_kw: {
+
+    def completed(*_args: Any, ledger_path: Path, **_kwargs: Any) -> dict[str, Any]:
+        ledger_path.write_text("{}\n", encoding="utf-8")
+        return {
             "status": "COMPLETED",
             "ledger_shard": {"path": str(ledger_ok)},
             "chain_seeds": {"path": str(seeds_ok)},
             "counts": {"gaps": 0},
             "coverage": [],
             "accounting": {},
-        },
-    )
+        }
+
+    monkeypatch.setattr(isr_job_mod, "run_lane", completed)
     out_ok = lead_unit.handler(unit_ctx)
     assert out_ok["terminal_status"] == "SUCCEEDED"
     assert fake_core_box[-1].closed_count == 1

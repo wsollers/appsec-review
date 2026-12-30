@@ -26,6 +26,7 @@ import threading
 from typing import TYPE_CHECKING, Any
 
 from .atomic import atomic_bytes, canonical_json, file_sha256, timed_fsync
+from .whole_file import read_pieces
 
 if TYPE_CHECKING:
     from appsec_review.indexing.store import AcceptedHandoff
@@ -574,7 +575,7 @@ class ValidationSnapshot:
         digest = hashlib.sha256()
         read_size = 0
         with concrete.open("rb") as stream:
-            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            for chunk in read_pieces(stream):
                 digest.update(chunk)
                 read_size += len(chunk)
         if read_size != rec.size_bytes or digest.hexdigest() != rec.sha256:
@@ -1405,7 +1406,7 @@ def _index_target_source_files(
         total = 0
         try:
             with candidate.open("rb") as stream:
-                for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                for chunk in read_pieces(stream):
                     digest.update(chunk)
                     total += len(chunk)
                 after = os.fstat(stream.fileno())
@@ -1669,7 +1670,7 @@ def load_validation_snapshot_copy(
     digest = hashlib.sha256()
     with concrete.open("rb") as stream:
         opened = _full_stamp(os.fstat(stream.fileno()))
-        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+        for chunk in read_pieces(stream):
             digest.update(chunk)
         actual_sha = digest.hexdigest()
         if expected_sha256 is not None and actual_sha != expected_sha256:

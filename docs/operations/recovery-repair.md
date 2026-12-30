@@ -52,6 +52,20 @@ manufacture a failure. Unlinking `current` across `<job_id>` and its transitive 
 downstream jobs from reading stale outputs and schedules `<job_id>` forward cleanly. The one exception
 is a provider's answer to an identical request, described next.
 
+### A step that fails twice
+
+A step that faults is retried once with fewer workers. What a second fault does depends on the job:
+
+- **The review needs the job** (`Job.stop_on_fault`, for example the paid reviews, the build, the indexes and the final
+  reports). The job fails and the review stops: `current` keeps its old state, jobs that run beside it end or are
+  cancelled, and no later job starts. Fix the cause and restart the same run. The failed job runs again as a whole,
+  finished jobs stay, and with `--recording reuse` the answers it already paid for are used again.
+- **The review can go on without it** (for example change context or test coverage). The job ends as
+  `COMPLETED_WITH_GAPS` with a gap that names the step.
+
+A failure that a job handles itself, such as a refused answer, a used-up budget or one failed package, stays a gap in
+both cases.
+
 ### Reusing paid answers after a restart
 
 A restarted attempt may use answers that were already paid for in the same run when the request is exactly

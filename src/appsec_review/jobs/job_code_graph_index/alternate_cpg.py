@@ -149,6 +149,7 @@ from appsec_review.retrieval.model import (
 )
 from appsec_review.retrieval.source_resolution import read_source_bytes, source_native
 from appsec_review.storage import atomic_json, file_sha256
+from appsec_review.storage.whole_file import read_file_bytes
 
 ALTERNATE_CPG_SCHEMA = "appsec-review/alternate-cpg/1"
 # Calls on a stored path. A server's way from a message to its database can take a dozen.
@@ -5299,7 +5300,7 @@ _EDGE_RELATION_KIND: dict[str, RelationKind] = {
 
 def _cfg_bytes(run_root: Path, identity: Mapping[str, Any]) -> bytes:
     path = safe_path(run_root, identity["path"])
-    data = path.read_bytes()
+    data = read_file_bytes(path)
     if (hashlib.sha256(data).hexdigest() != identity.get("sha256")
             or len(data) != identity.get("size_bytes", len(data))):
         raise IntegrityError("accepted Tree-sitter CFG artifact identity mismatch")

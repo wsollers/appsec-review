@@ -53,6 +53,7 @@ from appsec_review.runtime.artifacts import resolve_artifact_inputs, sanitize_in
 from appsec_review.storage import atomic_json, canonical_json, file_sha256
 from appsec_review.storage.shared import safe_path
 from appsec_review.storage.validation import observed_digest, remember_digest, validation_scope
+from appsec_review.storage.whole_file import read_file_text
 
 JOB_ID = "job_code_graph_index"
 CODEQL_JOB = "job_codeql_analysis"
@@ -428,7 +429,7 @@ def _handoff_index_manifests(run_root: Path, handoff: Mapping[str, Any]) -> list
         if not path.is_file():
             continue
         try:
-            probed = json.loads(path.read_text(encoding="utf-8"))
+            probed = json.loads(read_file_text(path))
         except (OSError, UnicodeDecodeError, json.JSONDecodeError):
             continue
         if not isinstance(probed, Mapping) or probed.get("schema") != MANIFEST_SCHEMA:
@@ -949,7 +950,7 @@ def _load_valid_checkpoint(run_root: Path, path: Path, scope_id: str, identity: 
     if not path.is_file() or path.is_symlink():
         return None
     try:
-        document = json.loads(path.read_text(encoding="utf-8"))
+        document = json.loads(read_file_text(path))
     except (OSError, ValueError):
         document = None
     if not isinstance(document, Mapping) or document.get("schema") != CHECKPOINT_SCHEMA \

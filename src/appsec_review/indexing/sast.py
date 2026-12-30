@@ -23,6 +23,7 @@ from appsec_review.retrieval.observations import (
 
 from appsec_review.indexing.bytecode_origin import UNLOCATED, Origin
 from appsec_review.indexing.products_base import AcceptedShards, Fact, Product
+from appsec_review.storage.whole_file import read_file_bytes
 
 if TYPE_CHECKING:
     from appsec_review.indexing.component_owners import OwnerLookup
@@ -85,7 +86,7 @@ def scanner_handoff_payload(run_root: Path, handoff: Mapping[str, Any]) -> Mappi
     resolved = resolve_artifact_inputs(run_root, STATIC_TOOL_EVIDENCE)
     for item in resolved:
         if item.path.is_file() and item.path.suffix == ".json":
-            document = json.loads(item.path.read_bytes())
+            document = json.loads(read_file_bytes(item.path))
             if isinstance(document, Mapping) and document.get("schema") == "appsec-review/evidence-collection-handoff/1":
                 return document
     outputs = handoff.get("outputs") or {}
