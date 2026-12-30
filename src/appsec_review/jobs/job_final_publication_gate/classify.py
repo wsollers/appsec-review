@@ -17,10 +17,11 @@ from appsec_review.review.accounting import describe_incomplete
 from appsec_review.review.decision_audit import contracts as audit_contracts
 from appsec_review.review.decision_audit.reader import AcceptedAudit
 from appsec_review.review.models import IntegrityError
+from appsec_review.review.provider_outage import NOT_CHECKED as NO_ANSWER
 
 LIMITATION_ORDER = (
     "review_degraded", "review_empty", "review_incomplete", "lane_degraded", "jobs_lost", "gaps_recorded",
-    "coverage_incomplete", "claims_not_scored", "repeated_patterns",
+    "coverage_incomplete", "packages_not_checked", "claims_not_scored", "repeated_patterns",
     "pending_distinct_verification", "technical_severity_unrated", "decision_pending", "findings_without_scores",
     "withheld_packages", "possible_duplicates", "reference_feed_unavailable", "reference_feed_stale",
     "remediation_planning_not_run", "remediation_validation_not_run",
@@ -52,6 +53,25 @@ def reference_feed_gaps(gaps: Iterable[ProducerGap]) -> list[dict[str, str]]:
             state = "unavailable" if match[2] == "feed_unavailable" else "stale"
             rows.setdefault((match[1] or _MAIN_FEED[gap.unit_id], state), match[3])
     return [{"feed": feed, "state": state, "reason": reason} for (feed, state), reason in sorted(rows.items())]
+
+
+# The paid jobs that name each package the model provider gave no answer for, and what a reader calls those packages.
+ASKED_PACKAGES = {"job_inference_security_review": "inference review", "job_independent_review_club": "review club",
+                  "job_owasp_control_assessment": "OWASP control assessment"}
+_MAX_NAMED = 20
+_UNANSWERED = re.compile(rf"(.+?: )?{re.escape(NO_ANSWER)} \((.+)\)", re.DOTALL)
+
+
+def unanswered_packages(gaps: Mapping[str, Iterable[ProducerGap]]) -> dict[str, list[str]]:
+    """By job, the packages with a question that the model provider never answered."""
+    found: dict[str, list[str]] = {}
+    for job, recorded in gaps.items():
+        # An assessed control names itself in the reason, after the role that was not answered.
+        names = {match[2] if match[1] or not gap.scope_id else gap.scope_id
+                 for gap in recorded if (match := _UNANSWERED.fullmatch(gap.reason))}
+        if names:
+            found[job] = sorted(names)
+    return found
 
 
 _UNSCORED_CLAIMS = re.compile(r"(?:club_)?claim_scoring_(?:unrated|unfinished): .+", re.DOTALL)
@@ -226,6 +246,14 @@ def limitations(verified: Mapping[str, Any], packages: Sequence[Mapping[str, Any
         add("coverage_incomplete", "gap", f"{uncovered} of {verified['coverage']['rows']} lane B coverage cells are not "
             "reviewed (" + ", ".join(f"{key} {value}" for key, value in sorted(summary.items())) + "). "
             + verified["coverage"]["statement"] + ".", uncovered)
+    if unanswered := verified.get("unanswered_packages"):
+        count = sum(map(len, unanswered.values()))
+        detail = "; ".join(
+            f"{ASKED_PACKAGES[job]}: {len(names)} ({', '.join(names[:_MAX_NAMED])}"
+            + (f" and {len(names) - _MAX_NAMED} more" if len(names) > _MAX_NAMED else "") + ")"
+            for job, names in unanswered.items())
+        add("packages_not_checked", "gap", f"{count} package(s) were not fully checked because the model provider gave no "
+            f"answer, also when asked again. What is wrong there is unknown, not absent. {detail}.", count)
     if unscored := verified.get("unscored_claim_gaps", ()):
         add("claims_not_scored", "gap", "Claims without a severity rating were held and not vetted, which is not evidence "
             "that the target is free of defects. " + "; ".join(unscored) + ".", len(unscored))

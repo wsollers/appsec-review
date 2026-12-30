@@ -9,7 +9,7 @@ from typing import Any, Mapping
 from appsec_review.guidance.compose import compose_comparison_bundle, pin_bundle, render_prompt
 from appsec_review.inference import ModelOutputError, ReviewModelRequest
 from appsec_review.inference.errors import (
-    CopilotRoutingError, ExecutionLimit, FailureCategory, ProviderError, is_system_fault,
+    CopilotRoutingError, ExecutionLimit, FailureCategory, ModelTimeout, ProviderError, is_provider_outage, is_system_fault,
 )
 from appsec_review.inference.execution import CallContext, Execution
 from appsec_review.inference.recording import MODE_ENVIRONMENT, answer_rejected
@@ -26,6 +26,7 @@ from appsec_review.review.bounded_club import ClubQuestion
 from appsec_review.review.cells import CellBudgetExceeded
 from appsec_review.review.identity import make_id, sha256_hex
 from appsec_review.review.models import IntegrityError, Role
+from appsec_review.review.provider_outage import Reply
 from appsec_review.runtime import execution_safety as safety
 
 from .teams import CellCallAccounting, PackageWork, ReviewContext, _can_afford_cell_turn
@@ -138,6 +139,12 @@ def _answer(ctx: ReviewContext, value: Mapping[str, Any], card: Mapping[str, str
 
 
 @safety.guarded("review.bounded_comparison")
+def comparison_reply(outcome: Mapping[str, Any]) -> Reply:
+    if outcome["no_answer"]:
+        return Reply.MISSING
+    return Reply.STORED if outcome["execution"] == "not_dispatched" else Reply.ANSWERED
+
+
 def compare_question(ctx: ReviewContext, work: PackageWork, question: ClubQuestion,
                      evidence: Mapping[str, Mapping[str, Any]], *,
                      response_remediation_attempts: int | None = None) -> dict:
@@ -145,7 +152,8 @@ def compare_question(ctx: ReviewContext, work: PackageWork, question: ClubQuesti
 
     The evidence hash covers the normalized projection in the request. A call receipt proves
     invocation of the application transport, not provider delivery. A replay may carry a valid
-    answer without a new disclosure. Invalid answers and transport failures propagate to the job.
+    answer without a new disclosure. Invalid answers propagate to the job. ``no_answer`` tells that the provider gave
+    none; it is not part of the published record.
     """
     rows = _disclosure(question, evidence)
     card = {key: getattr(question, key) for key in (
@@ -172,7 +180,7 @@ def compare_question(ctx: ReviewContext, work: PackageWork, question: ClubQuesti
                "guidance_bundle_sha256": pin, "evidence_sha256": sha256_hex(rows), "receipt": None,
                "execution": "not_dispatched", "reason": None, "answer": None, "prepared_evidence_ids": sorted(rows),
                "application_dispatched": False, "dispatched_evidence_ids": [], "cited_evidence_ids": None,
-               "provider_receipt": None, "model_attention": None}
+               "provider_receipt": None, "model_attention": None, "no_answer": False}
     if not profile.enabled or not ctx.allow_new_calls:
         return {**outcome, "reason": "model_profile_disabled" if not profile.enabled else "team_package_not_admitted"}
     settings_obj = getattr(ctx, "settings", None)
@@ -230,9 +238,10 @@ def compare_question(ctx: ReviewContext, work: PackageWork, question: ClubQuesti
                 if execution.receipts and execution.receipts[-1].dispatched:
                     outcome["execution"] = "exhausted"
                 break
-            except ProviderError as exc:
+            except (ProviderError, ModelTimeout) as exc:
                 if safety.active() or is_system_fault(exc):
                     raise
+                outcome["no_answer"] = is_provider_outage(exc)
                 outcome["reason"] = with_refusals(f"provider_error:{type(exc).__name__}", exc)
                 if any(call.dispatched for call in execution.last_call_receipts):
                     outcome["execution"] = "exhausted"

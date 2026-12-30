@@ -472,6 +472,7 @@ source-supplied retryability override.
 | `review_degraded`, `review_empty`, `review_incomplete`, `lane_degraded` | Review/lane completion; emptiness or failed coverage is never clean. |
 | `jobs_lost` | Optional jobs that failed twice, each with what was not checked because of it. The review went on without their results. The [recovery runbook](recovery-repair.md#a-step-that-fails-twice) lists the optional jobs. |
 | `gaps_recorded`, `coverage_incomplete` | Ledger gap classes and nonreviewed hunt-coverage rows. |
+| `packages_not_checked` | Packages of the inference review, the review club or the OWASP assessment that the model provider gave no answer about, also when asked again ([rule](recovery-repair.md#when-the-model-provider-gives-no-answer)). |
 | `claims_not_scored` | Claims were held and not vetted because they have no severity rating (`claim_scoring_unrated`, `claim_scoring_unfinished` and the same for the club). The statement repeats those gap texts of the review, and the count is their number. |
 | `pending_distinct_verification` | Finding cannot receive the stronger shipment disposition without required independent verification. |
 | `technical_severity_unrated`, `decision_pending`, `findings_without_scores` | Missing scoring or decision evidence, not low severity. |

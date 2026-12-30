@@ -32,6 +32,7 @@ from appsec_review.review.adjudication import adjudicate
 from appsec_review.review.budget import JobBudget
 from appsec_review.review.ledger import merge_shards, project
 from appsec_review.review.models import CellStatus, ClaimState, GapClass, Lane, Role
+from appsec_review.review.provider_outage import ProviderOutageError
 from appsec_review.review.request_store import StoredRequests
 from appsec_review.review.scope import SourceFile
 from appsec_review.review.verifier_pair import VerifierPanel
@@ -306,6 +307,8 @@ def prepared(tmp_path: Path, monkeypatch, _prepared_template):
             _attempted_package_ids=set(),
             _populations={},
             _population_lock=threading.Lock(),
+            _outage_gates={},
+            unanswered=set(),
         )
 
     def work(lane: str, lead_key: str):
@@ -352,7 +355,7 @@ def test_lane_dispatch_and_shared_reservations_follow_profile(tmp_path, monkeypa
     budget = JobBudget(tmp_path / "budget", settings.budgets, clock=_mono_clock)
     ctx = SimpleNamespace(settings=settings, budget=budget,
                           semaphore=team_semaphore_for_run(tmp_path, settings.teams.review_teams),
-                          _red_pool=None, _review_pool=None, _judge_pool=None)
+                          _red_pool=None, _review_pool=None, _judge_pool=None, _outage_gates={}, unanswered=set())
     counts = {Lane.LEAD: 485, Lane.HUNT: 114}
 
     def reserve_team(ctx, work, *, launch, not_launched_reason):
@@ -704,11 +707,23 @@ def test_rejected_routing_records_failed_cell_and_completes_lane_with_gaps(prepa
     assert document["counts"]["cells"] == 1
 
 
-def test_a_provider_outage_in_an_entire_lane_never_raises(prepared) -> None:
+def test_a_lane_without_any_answer_stops_the_review(prepared) -> None:
     def outage(request, *, timeout_seconds):
         raise ProviderError("provider down", retryable=True)
 
-    ctx = prepared.context(outage, lane="hunt")
+    with pytest.raises(ProviderOutageError, match="more than the allowed 40%"):
+        run_lane(prepared.context(outage, lane="hunt"), Lane.HUNT,
+                 package_works(prepared.fixture.run_root, prepared.documents("hunt")),
+                 other_lane_count=9, ledger_path=prepared.tmp / "hunt.jsonl", stream="hunt_review.teams",
+                 signal_dir=prepared.tmp / "lanes")
+
+
+def test_an_allowed_provider_outage_leaves_every_cell_of_the_lane_accounted(prepared) -> None:
+    def outage(request, *, timeout_seconds):
+        raise ProviderError("provider down", retryable=True)
+
+    ctx = prepared.context(outage, lane="hunt",
+                           lanes=replace(prepared.settings.lanes, incomplete_gap_ratio=1.0))
     works = package_works(prepared.fixture.run_root, prepared.documents("hunt"))
     document = run_lane(ctx, Lane.HUNT, works,
                         other_lane_count=9, ledger_path=prepared.tmp / "hunt.jsonl", stream="hunt_review.teams",
@@ -736,6 +751,7 @@ def _lane_step(prepared, monkeypatch, name: str, infer):
                                   attempt_id=name, unit_id="lead_review"):
             document = run_lane(ctx, Lane.LEAD, works, other_lane_count=0, ledger_path=folder / "lead.jsonl",
                                 stream="lead_review.teams", signal_dir=folder / "lanes")
+        (folder / "unanswered.json").write_text(json.dumps(sorted(ctx.unanswered)), encoding="utf-8")
         return {"done_count": len(document["launched"])}
     return folder, step
 
@@ -807,6 +823,83 @@ def test_a_refused_answer_stays_a_named_gap_and_the_review_goes_on(prepared, mon
     refused = {cell_id for cell_id, status in cells.items() if status is CellStatus.FAILED}
     assert refused and CellStatus.SUCCEEDED in cells.values() and projection.claims
     assert refused <= {gap.subject_id for gap in projection.gaps if gap.gap_class is GapClass.WORKER_GAP}
+
+
+def _no_answer():
+    return ProviderError("scripted outage", code="upstream_error")
+
+
+def _packages_without_answer(folder: Path) -> list[str]:
+    return json.loads((folder / "unanswered.json").read_text(encoding="utf-8"))
+
+
+def _about(prepared, request, lead: str) -> bool:
+    return prepared.fixture.ids[lead] in json.dumps(request.task_input, default=str)
+
+
+def test_a_short_outage_leaves_no_gap(prepared, monkeypatch) -> None:
+    tries = Calls(prepared.tmp / "tries")
+
+    def infer(request, *, timeout_seconds):
+        if request.role == "independent_verifier" and tries.add(request.cell_id) == 1:
+            raise _no_answer()
+        return prepared.infer(request, timeout_seconds=timeout_seconds)
+
+    folder, step = _lane_step(prepared, monkeypatch, "short", infer)
+    assert run_step(prepared.tmp / "job", monkeypatch, JOB, step) is not None
+    projection, cells = _lane_result(folder)
+    assert tries.all() and set(cells.values()) == {CellStatus.SUCCEEDED} and projection.claims
+    assert not [gap for gap in projection.gaps if gap.gap_class is GapClass.WORKER_GAP]
+    assert _packages_without_answer(folder) == []
+
+
+def test_an_outage_above_the_allowed_share_stops_and_the_restart_asks_only_what_is_missing(prepared, monkeypatch) -> None:
+    healed, tried, answered = prepared.tmp / "healed", Calls(prepared.tmp / "tried"), Calls(prepared.tmp / "answered")
+
+    def infer(request, *, timeout_seconds):
+        if _about(prepared, request, "sast_high") and not healed.exists():
+            tried.add(request.cell_id)
+            raise _no_answer()
+        answered.add(f"{request.cell_id} {len(request.transcript)} {len(request.repair_errors)}")
+        return prepared.infer(request, timeout_seconds=timeout_seconds)
+
+    _folder, step = _lane_step(prepared, monkeypatch, "down", infer)
+    assert run_step(prepared.tmp / "job-down", monkeypatch, JOB, step) is None
+    assert tried.all() and {tried.all().count(cell) for cell in tried.all()} == {2}, "each cell once more"
+    kept = answered.all()
+    assert kept
+
+    healed.touch()
+    folder, step = _lane_step(prepared, monkeypatch, "restarted", infer)
+    assert run_step(prepared.tmp / "job-restarted", monkeypatch, JOB, step) is not None
+    _projection, cells = _lane_result(folder)
+    assert set(cells.values()) == {CellStatus.SUCCEEDED} and _packages_without_answer(folder) == []
+    assert len(answered.all()) > len(kept) and len(answered.all()) == len(set(answered.all())), "paid twice"
+
+
+def test_an_outage_below_the_allowed_share_is_a_named_gap_of_the_package(prepared, monkeypatch) -> None:
+    hit = prepared.work("lead", "sast_high").package_id
+
+    def infer(request, *, timeout_seconds):
+        if request.role == "independent_verifier" and _about(prepared, request, "sast_high"):
+            raise _no_answer()
+        return prepared.infer(request, timeout_seconds=timeout_seconds)
+
+    folder, step = _lane_step(prepared, monkeypatch, "partly", infer)
+    assert run_step(prepared.tmp / "job", monkeypatch, JOB, step) is not None
+    _projection, cells = _lane_result(folder)
+    assert set(cells.values()) == {CellStatus.SUCCEEDED, CellStatus.FAILED}
+    assert _packages_without_answer(folder) == [hit]
+
+
+def test_refusals_never_count_as_an_outage(prepared, monkeypatch) -> None:
+    def infer(request, *, timeout_seconds):
+        raise ProviderError("The model declined", code="content_filter")
+
+    folder, step = _lane_step(prepared, monkeypatch, "refusals", infer)
+    assert run_step(prepared.tmp / "job", monkeypatch, JOB, step) is not None
+    _projection, cells = _lane_result(folder)
+    assert set(cells.values()) == {CellStatus.FAILED} and _packages_without_answer(folder) == []
 
 
 def test_budgets_end_cells_not_launched_or_timed_out_and_are_never_retried(prepared) -> None:

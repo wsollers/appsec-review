@@ -16,6 +16,7 @@ from appsec_review.jobs.engineering_contracts import (
 from appsec_review.jobs.job_final_publication_gate import classify as gate_classify
 from appsec_review.jobs.job_final_publication_gate import verify as gate_verify
 from appsec_review.review.models import IntegrityError
+from appsec_review.review.provider_outage import NOT_CHECKED
 from appsec_review.storage import atomic_json
 from tests.unit.review_decision_audit_wiring.helpers import HASH, package, verified_document
 
@@ -158,6 +159,27 @@ def test_claims_without_a_rating_are_a_named_limitation() -> None:
     assert classified["status"] == "PUBLISHABLE_WITH_LIMITATIONS"
     assert (row["kind"], row["count"]) == ("gap", 3) and all(text in row["statement"] for text in (lane, club, ended))
     assert "claim scope" not in row["statement"]
+
+
+def test_packages_without_an_answer_are_counted_and_named() -> None:
+    def gap(reason: str, scope: str | None = None) -> ProducerGap:
+        return ProducerGap("0" * 64, str(GapCode.PRODUCER_REPORTED_GAP), "step.a", scope, reason, False)
+
+    review, club, owasp = gate_classify.ASKED_PACKAGES
+    unanswered = gate_classify.unanswered_packages({
+        review: [gap(f"{NOT_CHECKED} (hunt.a)", "pkg-2"), gap(f"{NOT_CHECKED} (verify.a)", "pkg-2"),
+                 gap("the model declined", "pkg-3"), *(gap(f"{NOT_CHECKED} (hunt.a)", f"r{n:02}") for n in range(24))],
+        club: [gap("budget spent", "area:a")],
+        # The same control, once for each role without an answer.
+        owasp: [gap(f"{role}: {NOT_CHECKED} (component api, control V1)", "row-1") for role in ("worker", "reviewer")]})
+    assert {job: len(names) for job, names in unanswered.items()} == {review: 25, owasp: 1}
+    doc = verified_document()
+    doc["unanswered_packages"] = unanswered
+    classified = gate_classify.classify(doc)
+    row, = [row for row in classified["limitations"] if row["limitation_id"] == "packages_not_checked"]
+    assert classified["status"] == "PUBLISHABLE_WITH_LIMITATIONS" and (row["kind"], row["count"]) == ("gap", 26)
+    assert "inference review: 25 (pkg-2, r00" in row["statement"] and "r18 and 5 more)" in row["statement"]
+    assert "OWASP control assessment: 1 (component api, control V1)" in row["statement"]
 
 
 def test_load_accepted_gate_rejects_corrupt_missing_wrong_job_and_non_object_documents(

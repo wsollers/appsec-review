@@ -20,6 +20,7 @@ from appsec_review.indexing.store import AcceptedHandoff, accepted_handoff
 from appsec_review.interchange import (
     HANDOFF_SCHEMA as JOB_HANDOFF_SCHEMA,
     OUTCOMES_SCHEMA,
+    ProducerGap,
     decode_handoff,
 )
 from appsec_review.jobs.accepted_review import (
@@ -1228,13 +1229,19 @@ def verify_inputs(
         document["_decision_audit"] = classifier.decision_audit_summary(
             authoritative.decision_audit, document["inputs"]["job_handoff"]["sha256"])
         document["jobs_lost"] = lost_jobs(reader.root)
-        # The gate names a missing or stale reference feed, and claims without a rating, as limitations, so the projection
-        # needs the same gaps.
+        # The gate names a missing or stale reference feed, claims without a rating and packages without an answer as
+        # limitations, so the projection needs the same gaps.
+
+        def gaps_of(producer: str) -> Iterator[ProducerGap]:
+            for _instance, attempt, _status in completed_instances(reader.root, producer):
+                yield from iter_instance_gaps(attempt)
+
         for name, found_in, producer in (
                 ("reference_feed_gaps", classifier.reference_feed_gaps, PRECOMPUTED_PRODUCTS.job),
                 ("unscored_claim_gaps", classifier.unscored_claim_gaps, SCORES_AND_FINDINGS.job)):
-            document[name] = found_in(gap for _instance, attempt, _status in completed_instances(reader.root, producer)
-                                      for gap in iter_instance_gaps(attempt))
+            document[name] = found_in(gaps_of(producer))
+        document["unanswered_packages"] = classifier.unanswered_packages(
+            {job: gaps_of(job) for job in classifier.ASKED_PACKAGES})
         expected = classifier.gate_document(FINAL_PUBLICATION_GATE_SCHEMA, document, classifier.classify(document))
         _require(canonical_bytes(gate) == canonical_bytes(expected),
                  "accepted gate does not exactly equal its authoritative classifier projection", Reason.INPUT_STALE)

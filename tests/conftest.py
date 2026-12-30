@@ -331,6 +331,14 @@ def _no_telemetry_report_container(request: pytest.FixtureRequest, monkeypatch: 
     monkeypatch.setattr(efficacy_finalize, "run_efficacy_finalization", lambda *args, **kwargs: None)
 
 
+@pytest.fixture(autouse=True)
+def _short_provider_quiet_time(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An unanswered cell is asked again after 0.05 seconds in which its step asked nothing, not after two minutes."""
+    from appsec_review.review import provider_outage
+
+    monkeypatch.setattr(provider_outage, "QUIET_SECONDS", 0.05)
+
+
 @pytest.fixture
 def lookups_in_process(monkeypatch: pytest.MonkeyPatch) -> None:
     open_lookups_in_process(monkeypatch)

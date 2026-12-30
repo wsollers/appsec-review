@@ -1,4 +1,6 @@
-"""A fault of the machine or of our own code in one area runs the club's step again; if it lasts, the review stops."""
+"""A fault of the machine or of our own code in one area runs the club's step again; if it lasts, the review stops.
+
+A provider that gives no answer is asked once more. The review stops if too much stays open after that."""
 from __future__ import annotations
 
 import json
@@ -11,6 +13,7 @@ from appsec_review.config.vetting import SEVERITY_LEVELS, VettingSettings
 from appsec_review.inference import recording
 from appsec_review.inference.errors import ProviderError, process_limit_error
 from appsec_review.review import cells
+from appsec_review.review.provider_outage import NOT_CHECKED
 from tests.guarded_step import Calls, run_step
 from tests.unit.job_independent_review_club.test_club_issue_gate import _handler, _unit
 from tests.unit.job_independent_review_club.test_club_replay_after_restart import _answer
@@ -24,7 +27,8 @@ AREAS = 3
 
 @pytest.fixture
 def club(tmp_path, monkeypatch):
-    """Run the club's step on three areas: ``run(attempt, fail)``, where ``fail`` may raise for one area's challenge."""
+    """Run the club's step on three areas: ``run(attempt, fail)``, where ``fail`` may raise for one area's challenge,
+    or with ``whole_area`` for each of its questions."""
     monkeypatch.setattr(cells.time, "sleep", lambda _seconds: None)
     monkeypatch.setattr(recording.os, "fsync", lambda _descriptor: None)
     monkeypatch.setenv(recording.MODE_ENVIRONMENT, "reuse")
@@ -34,7 +38,7 @@ def club(tmp_path, monkeypatch):
         for n in range(AREAS)))
     paid = Calls(tmp_path / "paid")
 
-    def run(number: int, fail) -> dict | None:
+    def run(number: int, fail, *, whole_area: bool = False) -> dict | None:
         attempt_root, published = run_root / "jobs" / JOB / "default" / f"attempt_{number:04d}", tmp_path / f"{number}.json"
         attempt_root.mkdir(parents=True)
         unit = _unit(SimpleNamespace(run_root=run_root, attempt_root=attempt_root, core=core, scope=scope), monkeypatch,
@@ -44,7 +48,7 @@ def club(tmp_path, monkeypatch):
         def infer(request, *, timeout_seconds):
             inner = request.task_input["input"]
             phase = inner.get("phase_name") or request.task_input["task"]
-            if phase == "embedded_blue_challenge" and inner["area"]["area_id"] == "area:part1":
+            if (whole_area or phase == "embedded_blue_challenge") and (inner.get("area") or {}).get("area_id") == "area:part1":
                 fail()
             paid.add(recording.request_key(request)[0])
             return _answer(request)
@@ -91,3 +95,40 @@ def test_a_refused_answer_stays_a_named_gap_and_the_club_goes_on(club) -> None:
 
     result = club.run(1, fail)
     assert club.faults.all() and result["gaps"] and result["state"]["verifier_propositions"]
+    assert not any(NOT_CHECKED in gap["reason"] for gap in result["gaps"])
+
+
+def _no_answer() -> ProviderError:
+    return ProviderError("scripted outage", code="upstream_error")
+
+
+def test_a_short_outage_leaves_no_gap(club) -> None:
+    def fail() -> None:
+        if club.faults.add("outage") == 1:
+            raise _no_answer()
+
+    result = club.run(1, fail)
+    assert len(club.faults.all()) == 2
+    assert result["gaps"] == [] and result["state"]["accounting"]["areas_closed"] == AREAS
+
+
+def test_a_lasting_outage_of_one_question_is_a_named_gap_of_its_area(club) -> None:
+    def fail() -> None:
+        club.faults.add("outage")
+        raise _no_answer()
+
+    result = club.run(1, fail)
+    assert len(club.faults.all()) == 2, "asked once more"
+    assert [gap["scope_id"] for gap in result["gaps"] if NOT_CHECKED in gap["reason"]] == ["area:part1"]
+
+
+def test_an_outage_above_the_allowed_share_stops_and_the_restart_asks_only_what_is_missing(club) -> None:
+    def fail() -> None:
+        club.faults.add("outage")
+        raise _no_answer()
+
+    assert club.run(1, fail, whole_area=True) is None
+    assert club.faults.all() and club.paid.all()
+    result = club.run(2, lambda: None, whole_area=True)
+    assert result["gaps"] == [] and result["state"]["accounting"]["areas_closed"] == AREAS
+    assert len(club.paid.all()) == len(set(club.paid.all())), "a paid answer was asked for again"

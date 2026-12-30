@@ -126,6 +126,7 @@ from appsec_review.review.packages import (
     GraphContext, admission_reasons, admitted_leads, first_check_first, rank_hunt_candidates, reviewable_leads,
     sorted_collection,
 )
+from appsec_review.review.provider_outage import OutageGate, record_unanswered
 from appsec_review.review.reach_judgment_sources import AcceptedFunctionSources
 from appsec_review.review.references import load_cwe_reference
 from appsec_review.review.result_cache import cache_from_settings
@@ -1461,6 +1462,7 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
             finally:
                 if ctx is not None and hasattr(ctx.core, "close"):
                     ctx.core.close()
+            record_unanswered(unit, ctx.unanswered)
             for package_id, reason in ctx.lookup_gaps():
                 unit.job.record_gap(
                     producer_gap(GapCode.INPUT_UNAVAILABLE, reason[:500], unit_id=unit.unit_id,
@@ -1643,6 +1645,7 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
                                       vetting=vetting, gate_decisions=decisions, slots=slots)
         finally:
             ctx.core.close()
+        record_unanswered(unit, ctx.unanswered)
         unit.job.events.write("INFERENCE_REVIEW_ATTACK_CHAIN_COMPOSITION_COMPLETED",
                               **document["accounting"], findings=document["links"]["findings"],
                               pairs=document["links"]["pairs"], expanded=document["exploration"]["expanded"],
@@ -1668,6 +1671,7 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
                                             ledger_path=ledger_path, stream=unit.unit_id, slots=slots)
             finally:
                 ctx.core.close()
+            record_unanswered(unit, ctx.unanswered)
             result = {"artifact": _write(unit, f"{kind}-challenges.json", document, artifact=ATTACK_CHAINS),
                       "ledger_shard": _artifact(unit.job.run_root, ledger_path), "gaps": document.get("gaps", []),
                       "terminal_status": _status(document.get("gaps", []))}
@@ -1785,7 +1789,7 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
         register = settings.bounded_club
         if register is None:
             return {"enabled": False, "gaps": [], "terminal_status": "SKIPPED_POLICY"}
-        from .bounded_comparison import compare_question
+        from .bounded_comparison import compare_question, comparison_reply
         scope = _scope(unit)
         sets = {lane: _read(unit.job.run_root, unit.output(f"packages.assemble_{lane}_packages")["artifact"])
                 for lane in ("lead", "hunt")}
@@ -1802,13 +1806,21 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
             repository_root=repo(unit), settings=settings, infer=infer or _default_infer(),
             manifest_sha256=scope.manifest_sha256, manifest_path=scope.manifest_path,
             packages_doc=sets["lead"], scope_out=unit.output("scope.assemble_scope"))
+        gate = OutageGate(settings.lanes.incomplete_gap_ratio)
+
+        def compare(ctx: ReviewContext, work: PackageWork, question: Any, evidence: Any) -> dict[str, Any]:
+            outcome = gate.ask(question.question_id, lambda: compare_question(ctx, work, question, evidence),
+                               comparison_reply)
+            return {key: value for key, value in outcome.items() if key != "no_answer"}
+
         try:
             report, counts, members = bounded_publication.publish_club(
                 scope=scope, ctx=ctx, works=works, register=register,
                 root=unit.job.output_dir(BOUNDED_CLUB_RECORDS),
                 report_dir=unit.job.output_dir(BOUNDED_CLUB_REPORT),
                 ledger_head=ledger["ledger_head_sha256"],
-                claim_states={row["claim_id"]: row["state"] for row in projection["claims"]}, compare=compare_question)
+                claim_states={row["claim_id"]: row["state"] for row in projection["claims"]}, compare=compare)
+            record_unanswered(unit, gate.finish())
         finally:
             ctx.core.close()
         gaps = (["bounded_club: unsettled questions or unmapped nominations; see the protected report"]

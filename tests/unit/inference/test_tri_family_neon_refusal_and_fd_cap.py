@@ -418,7 +418,7 @@ def test_isr_review_lane_closes_core_before_it_records_and_raises_emfile_and_on_
     def _fake_review_context(**kwargs: Any) -> Any:
         fc = _FakeCoreWithClose()
         fake_core_box.append(fc)
-        return SimpleNamespace(core=fc, semaphore=kwargs["semaphore"], lookup_gaps=lambda: ())
+        return SimpleNamespace(core=fc, semaphore=kwargs["semaphore"], lookup_gaps=lambda: (), unanswered=set())
 
     def _fake_retain_failure(action: str, exc: BaseException, **_details: Any) -> None:
         events_order.append(f"retain_failure:{action}:{type(exc).__name__}")

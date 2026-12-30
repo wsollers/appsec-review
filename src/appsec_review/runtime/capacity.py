@@ -1552,8 +1552,8 @@ def share_calls(folder: Path) -> None:
 
 def _after_fork() -> None:
     # The parent's other threads may have held these locks, and its calls are not this process's.
-    global _DISPATCHER, _SWITCH
-    _SWITCH = threading.Lock()
+    global _DISPATCHER, _SWITCH, _IDLE_LOCK, _idle
+    _SWITCH, _IDLE_LOCK, _idle = threading.Lock(), threading.Lock(), 0
     if _DISPATCHER is not None:
         _DISPATCHER = Dispatcher(_DISPATCHER.settings, **_OPTIONS)
 
@@ -1569,10 +1569,29 @@ def send_model_call(send: Callable[..., Any], request: Any, timeout_seconds: flo
     return current.send(send, request, timeout_seconds)
 
 
+_idle = 0
+_IDLE_LOCK = threading.Lock()
+
+
+@contextmanager
+def idle_worker() -> Iterator[None]:
+    """The calling worker only waits for others to finish, so ``model_slots`` lets another one work in its place."""
+    global _idle
+    with _IDLE_LOCK:
+        _idle += 1
+    try:
+        yield
+    finally:
+        with _IDLE_LOCK:
+            _idle -= 1
+
+
 def model_slots(live: int, waiting: int) -> int:
     """How many threads may work on items that call a model."""
     current = _DISPATCHER
-    return current.slots(live, waiting) if current is not None else CapacitySettings().start_model_calls
+    start = CapacitySettings().start_model_calls if current is None else current.settings.start_model_calls
+    idle = min(_idle, start)       # each one is a thread more, so only so many are replaced
+    return idle + (current.slots(max(0, live - idle), waiting) if current is not None else start)
 
 
 def lookup_slots(live: int, waiting: int) -> int:

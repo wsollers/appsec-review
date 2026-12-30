@@ -66,6 +66,7 @@ from .teams import (
     _not_launched,
     _resolve_ctx_remediation_attempts,
     _run,
+    outage_gate,
     resolve_verifier_profile_for_distinct,
 )
 
@@ -961,7 +962,7 @@ def compose(
     if len(ends) == 1 or not ctx.settings.profile_for(TASKS["composer"][1]).enabled:
         slots = None
     semaphore = getattr(ctx, "semaphore", None)
-    with semaphore.acquire(Lane.HUNT) if semaphore is not None else nullcontext():
+    with (semaphore.acquire(Lane.HUNT) if semaphore is not None else nullcontext()), outage_gate(ctx, Lane.HUNT):
         drain_queue(
             queue, prepare,
             lambda cell: _run_cell(ctx, cell, lambda res: ctx.schemas.errors("chain-composer-result", res),
@@ -1241,7 +1242,7 @@ def challenge(
     if uncapped * len(names) <= 1:
         slots = None
     semaphore = getattr(ctx, "semaphore", None)
-    with semaphore.acquire(Lane.HUNT) if semaphore is not None else nullcontext():
+    with (semaphore.acquire(Lane.HUNT) if semaphore is not None else nullcontext()), outage_gate(ctx, Lane.HUNT):
         drain_queue(deque((place, name) for _risk, place in order for name in names), prepare, run, finish, slots=slots, name=f"chain-{kind}",
                     failed=lambda: _mark_aborted(ctx))
 

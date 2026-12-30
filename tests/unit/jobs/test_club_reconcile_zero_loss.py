@@ -811,9 +811,10 @@ def test_club_manager_skips_duplicate_rescue_when_astra_absent_or_already_primar
         core=core,
         infer=_fail_reconcile_infer,
         retry_backoff_seconds=(),
+        outage_ratio=1.0,
     )
     res = mgr.run()
-    assert reconcile_calls == 1
+    assert reconcile_calls == 2                     # the same model once more, because it gave no answer
     assert res.board_document["areas_closed"] == 0
     assert res.reconciliations == ()
 
@@ -842,8 +843,9 @@ def test_club_manager_skips_duplicate_rescue_when_astra_absent_or_already_primar
         core=core_a,
         infer=_fail_reconcile_infer,
         retry_backoff_seconds=(),
+        outage_ratio=1.0,
     )
     res_a = mgr_a.run()
-    assert reconcile_calls == 1
+    assert reconcile_calls == 2
     assert res_a.board_document["areas_closed"] == 0
     assert res_a.reconciliations == ()

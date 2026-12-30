@@ -1356,11 +1356,13 @@ snapshot, not the review handoff independently. See [remediation](remediation.md
 
 ## Outcomes
 
-- Failures of a model call, such as provider errors, timeouts or invalid output, become typed gaps. The handoff is then published with status `DEGRADED`.
+- Failures of a model call, such as invalid output or a refusal, become typed gaps. The handoff is then published with status `DEGRADED`.
   `review_incomplete = true` is set when the gap ratio of the whole review, or of any
   one lane, exceeds `lanes.incomplete_gap_ratio`.
   This continuation applies only while the runtime permits it: an active first-error controller
   can raise `ReviewStopped` instead. Cancellation/admission refusal is not successful coverage.
+- Questions that the provider leaves open are asked once more. If more than `lanes.incomplete_gap_ratio` of a step's
+  questions stay open, the job stops; otherwise each package gets a gap ([recovery runbook](recovery-repair.md#when-the-model-provider-gives-no-answer)).
 - A failure of the machine or of our own code is never a gap, even when it hits only one package. It faults the
   whole step. A faulted step is retried once. A second fault fails the job,
   no handoff is published, and no job that needs the results starts. Fix the cause and restart the same run

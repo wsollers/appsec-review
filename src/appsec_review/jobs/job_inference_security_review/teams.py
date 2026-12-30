@@ -222,6 +222,7 @@ from appsec_review.review.package_view import (
     build_view,
 )
 from appsec_review.review import red_discovery
+from appsec_review.review.provider_outage import OutageGate, cell_reply
 from appsec_review.review.red_discovery import RED_ROLES, Citation, RedInvocation
 import heapq
 from appsec_review.review.packages import (
@@ -849,6 +850,9 @@ class ReviewContext:
     _on_transition: Callable[[StageTransitionEvent], None] | None = field(
         default=None, repr=False, compare=False
     )
+    _outage_gates: dict[Lane, OutageGate] = field(default_factory=dict, repr=False, compare=False)
+    # The packages with a cell that got no answer from the provider, also when it was asked once more.
+    unanswered: set[str] = field(default_factory=set, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         if self._had_prior_receipts is None:
@@ -2067,6 +2071,19 @@ def _store_requests(ctx: ReviewContext, cell: _Cell) -> None:
             cell.requests = store.put(cell.requests)
 
 
+@contextmanager
+def outage_gate(ctx: ReviewContext, lane: Lane) -> Iterator[None]:
+    """Ask the unanswered cells of ``lane`` once more, and fail the step if too many stay without an answer."""
+    gate = OutageGate(ctx.settings.lanes.incomplete_gap_ratio, cancelled=lambda: _is_aborted(ctx))
+    ctx._outage_gates[lane] = gate
+    try:
+        yield
+        exhausted = getattr(ctx.budget, "usage_exhausted", lambda: None)()
+        ctx.unanswered.update(gate.finish(stalled=exhausted == "stage_stall_seconds"))
+    finally:
+        del ctx._outage_gates[lane]
+
+
 def _run_cell_inner(ctx: ReviewContext, cell: _Cell, validate: Callable[[Mapping[str, Any]], list[str]], *,
                     capture: bool = False,
                     request_check: str | None = None,
@@ -2128,43 +2145,62 @@ def _run_cell_inner(ctx: ReviewContext, cell: _Cell, validate: Callable[[Mapping
             eff_fallback_model = None
         stand_ins["refusal_models"] = stand_ins_for(
             slots, cell.verifier_slot, resolve_refusal_fallback_models(run_root=ctx.run_root))
-    guard = _Guard(ctx, cell, profile, capture=capture)
-    try:
-        outcome = reuse_or_run(cell.spec, infer=guard.dispatch, core=ctx.core, capability=cell.capability,
-                               receipts_root=ctx.receipts_root, validate_final=validate, memo=_memo(ctx, cell),
-                               grant_population=(
-                                   (lambda core, cap: (
-                                       ctx.reported_issue_population(core, cap)
-                                       if cell.spec.uses_reviewer_directory(cap)
-                                       else ctx.cell_population(core, cap)
-                                   ))
-                                   if hasattr(ctx, "cell_population")
-                                   else None
-                               ),
-                               max_attempts=retry.max_attempts, retry_on_timeout=retry.retry_on_timeout,
-                               retry_on_provider_error=retry.retry_on_provider_error,
-                               retry_on_invalid_output=retry.retry_on_invalid_output,
-                               backoff_seconds=retry.backoff_seconds,
-                               fallback_model=eff_fallback_model,
-                               response_remediation_attempts=eff_remediation,
-                               request_check=request_check,
-                               **stand_ins,
-                               min_requests_per_turn=getattr(budgets, "min_requests_per_turn", MIN_REQUESTS_PER_TURN),
-                               max_requests_per_turn=getattr(budgets, "max_requests_per_turn", MAX_REQUESTS_PER_TURN),
-                               max_window_lines=getattr(budgets, "max_window_lines", DEFAULT_MAX_WINDOW_LINES),
-                               accounting=guard,
-                               launch_allowed=lambda: not _is_aborted(ctx)
-                                   and getattr(ctx, "allow_new_calls", True)
-                                   and _can_afford_cell_turn(
-                                       ctx.budget,
-                                       input_tokens=getattr(cell.spec, "max_input_tokens", getattr(profile, "max_input_tokens", 0)),
-                                       output_tokens=getattr(cell.spec, "max_output_tokens", getattr(profile, "max_output_tokens", 0)),
-                                       replay=os.environ.get(MODE_ENVIRONMENT) == "replay",
+    dispatches = 0
+
+    def ask() -> CellOutcome:
+        nonlocal dispatches
+        guard = _Guard(ctx, cell, profile, capture=capture)
+        try:
+            outcome = reuse_or_run(cell.spec, infer=guard.dispatch, core=ctx.core, capability=cell.capability,
+                                   receipts_root=ctx.receipts_root, validate_final=validate, memo=_memo(ctx, cell),
+                                   grant_population=(
+                                       (lambda core, cap: (
+                                           ctx.reported_issue_population(core, cap)
+                                           if cell.spec.uses_reviewer_directory(cap)
+                                           else ctx.cell_population(core, cap)
+                                       ))
+                                       if hasattr(ctx, "cell_population")
+                                       else None
                                    ),
-                               execution_context=CallContext(ctx.run_root, ctx.run_id,
-                                   "job_inference_security_review", ctx.attempt_id,
-                                   eff_step_id, eff_task_id,
-                                   package_id=cell.spec.package_id, lane=cell.spec.lane.value))
+                                   max_attempts=retry.max_attempts, retry_on_timeout=retry.retry_on_timeout,
+                                   retry_on_provider_error=retry.retry_on_provider_error,
+                                   retry_on_invalid_output=retry.retry_on_invalid_output,
+                                   backoff_seconds=retry.backoff_seconds,
+                                   fallback_model=eff_fallback_model,
+                                   response_remediation_attempts=eff_remediation,
+                                   request_check=request_check,
+                                   **stand_ins,
+                                   min_requests_per_turn=getattr(budgets, "min_requests_per_turn", MIN_REQUESTS_PER_TURN),
+                                   max_requests_per_turn=getattr(budgets, "max_requests_per_turn", MAX_REQUESTS_PER_TURN),
+                                   max_window_lines=getattr(budgets, "max_window_lines", DEFAULT_MAX_WINDOW_LINES),
+                                   accounting=guard,
+                                   launch_allowed=lambda: not _is_aborted(ctx)
+                                       and getattr(ctx, "allow_new_calls", True)
+                                       and _can_afford_cell_turn(
+                                           ctx.budget,
+                                           input_tokens=getattr(cell.spec, "max_input_tokens", getattr(profile, "max_input_tokens", 0)),
+                                           output_tokens=getattr(cell.spec, "max_output_tokens", getattr(profile, "max_output_tokens", 0)),
+                                           replay=os.environ.get(MODE_ENVIRONMENT) == "replay",
+                                       ),
+                                   execution_context=CallContext(ctx.run_root, ctx.run_id,
+                                       "job_inference_security_review", ctx.attempt_id,
+                                       eff_step_id, eff_task_id,
+                                       package_id=cell.spec.package_id, lane=cell.spec.lane.value))
+        finally:
+            dispatches += guard.dispatches
+        if outcome.reused:
+            work_finished()
+        elif outcome.counts.get("queries"):
+            ctx.budget.charge(retrieval_queries=int(outcome.counts["queries"]))
+        if guard.active_started:
+            terminal_receipt = outcome.receipt_paths[-1]
+            ctx.budget.pause_execution(guard.owner_id, cessation_evidence=(
+                f"{terminal_receipt.relative_to(ctx.run_root).as_posix()}#sha256={file_sha256(terminal_receipt)}"))
+        return outcome
+
+    gate = getattr(ctx, "_outage_gates", {}).get(cell.spec.lane)
+    try:
+        outcome = ask() if gate is None else gate.ask(cell.cell_id, ask, cell_reply, group=cell.spec.package_id)
     except CellNotLaunched:
         replay = os.environ.get(MODE_ENVIRONMENT) == "replay"
         exhausted = (
@@ -2194,16 +2230,8 @@ def _run_cell_inner(ctx: ReviewContext, cell: _Cell, validate: Callable[[Mapping
         if is_system_fault(exc) and not isinstance(exc, ExecutionContractError):
             raise
         raise IntegrityError(f"review execution contract failed: {type(exc).__name__}") from exc
-    if outcome.reused:
-        work_finished()
-    elif outcome.counts.get("queries"):
-        ctx.budget.charge(retrieval_queries=int(outcome.counts["queries"]))
-    if guard.active_started:
-        terminal_receipt = outcome.receipt_paths[-1]
-        ctx.budget.pause_execution(guard.owner_id, cessation_evidence=(
-            f"{terminal_receipt.relative_to(ctx.run_root).as_posix()}#sha256={file_sha256(terminal_receipt)}"))
     cell.outcome, cell.record = outcome, outcome.record
-    completed(outcome, guard.dispatches)
+    completed(outcome, dispatches)
 
 
 def _memo(ctx: ReviewContext, cell: _Cell) -> Memo | None:
@@ -4752,53 +4780,54 @@ def _run_lane_scoped(ctx: ReviewContext, lane: Lane, packages: Sequence[PackageW
         else base_workers
     )
     try:
-        if _use_streaming_pipeline(ctx):
-            teams = _run_packages_streaming(
-                ctx,
-                lane,
-                ordered,
-                launches=launches,
-                spool_root=Path(ledger_path).parent / f"{lane.value}-handoff-spool",
-            )
-        else:
-            open_teams = isinstance(ctx.semaphore, OpenTeamSemaphore)
-            with _lane_worker_pools(ctx, lane=lane, boosted_teams=None if open_teams else boosted_workers):
-                limiter = _DynamicStageLimiter(
-                    base_limit=base_workers,
-                    boosted_limit=boosted_workers,
-                    is_boosted=(
-                        (lambda: ctx.semaphore.is_sibling_completed(lane))
-                        if isinstance(ctx.semaphore, CrossLaneTeamSemaphore)
-                        else (lambda: False)
-                    ),
+        with outage_gate(ctx, lane):
+            if _use_streaming_pipeline(ctx):
+                teams = _run_packages_streaming(
+                    ctx,
+                    lane,
+                    ordered,
+                    launches=launches,
+                    spool_root=Path(ledger_path).parent / f"{lane.value}-handoff-spool",
                 )
-                if isinstance(ctx.semaphore, CrossLaneTeamSemaphore):
-                    ctx.semaphore.add_listener(limiter.notify)
+            else:
+                open_teams = isinstance(ctx.semaphore, OpenTeamSemaphore)
+                with _lane_worker_pools(ctx, lane=lane, boosted_teams=None if open_teams else boosted_workers):
+                    limiter = _DynamicStageLimiter(
+                        base_limit=base_workers,
+                        boosted_limit=boosted_workers,
+                        is_boosted=(
+                            (lambda: ctx.semaphore.is_sibling_completed(lane))
+                            if isinstance(ctx.semaphore, CrossLaneTeamSemaphore)
+                            else (lambda: False)
+                        ),
+                    )
+                    if isinstance(ctx.semaphore, CrossLaneTeamSemaphore):
+                        ctx.semaphore.add_listener(limiter.notify)
 
-                def _run_team_gated(work_item: PackageWork, *, launch: bool, not_launched_reason: str) -> TeamResult:
-                    try:
-                        if not launch:
-                            return run_team(ctx, work_item, launch=False, not_launched_reason=not_launched_reason)
-                        with nullcontext() if open_teams else limiter.slot(should_abort=lambda: _is_aborted(ctx)):
-                            return run_team(ctx, work_item, launch=True, not_launched_reason=not_launched_reason)
-                    finally:
-                        _close_thread_retrieval_pools(ctx)
+                    def _run_team_gated(work_item: PackageWork, *, launch: bool, not_launched_reason: str) -> TeamResult:
+                        try:
+                            if not launch:
+                                return run_team(ctx, work_item, launch=False, not_launched_reason=not_launched_reason)
+                            with nullcontext() if open_teams else limiter.slot(should_abort=lambda: _is_aborted(ctx)):
+                                return run_team(ctx, work_item, launch=True, not_launched_reason=not_launched_reason)
+                        finally:
+                            _close_thread_retrieval_pools(ctx)
 
-                with (
-                    CapacityExecutor(model_slots, thread_name_prefix=lane.value) if open_teams
-                    else ThreadPoolExecutor(max_workers=boosted_workers, thread_name_prefix=lane.value)
-                ) as pool:
-                    futures = []
-                    for index, work in enumerate(ordered):
-                        futures.append(
-                            pool.submit(
-                                _run_team_gated,
-                                work,
-                                launch=index < launches,
-                                not_launched_reason=_allocation_exhausted(lane, launches),
+                    with (
+                        CapacityExecutor(model_slots, thread_name_prefix=lane.value) if open_teams
+                        else ThreadPoolExecutor(max_workers=boosted_workers, thread_name_prefix=lane.value)
+                    ) as pool:
+                        futures = []
+                        for index, work in enumerate(ordered):
+                            futures.append(
+                                pool.submit(
+                                    _run_team_gated,
+                                    work,
+                                    launch=index < launches,
+                                    not_launched_reason=_allocation_exhausted(lane, launches),
+                                )
                             )
-                        )
-                    teams = _await_ordered(futures, ctx=ctx)
+                        teams = _await_ordered(futures, ctx=ctx)
     except BaseException:
         lane_completed_status = "FAILED"
         raise

@@ -1039,7 +1039,8 @@ and nothing semantic depends on it.
 
 Every ordinary failure becomes a typed, recorded gap, and the job publishes with status
 `DEGRADED`. This covers:
-- a provider outage, timeout, or invalid output after retries;
+- invalid output after retries;
+- few packages without an answer from the provider, also when asked again;
 - a team that lacks an index or the budget it needs;
 - a tool error;
 - a missing upstream shard;
@@ -1048,6 +1049,8 @@ Every ordinary failure becomes a typed, recorded gap, and the job publishes with
 A failure of the machine or of our own code, even in one package, is not one of them: it faults its whole step. The
 step is retried once, and a second
 fault fails the job and the run (`Job.stop_on_fault`), so an empty review is never published as finished.
+If a step has more than `incomplete_gap_ratio` of its questions without an answer from the provider, the job stops
+too (`review/provider_outage.py`, [rule](../operations/recovery-repair.md#when-the-model-provider-gives-no-answer)).
 
 A model *requesting* a forbidden tool, path, or capability is expected adversarial input. It
 produces a security event and feedback to the model (review protocol v2: the denial code, a reason and the corrected
@@ -1453,7 +1456,8 @@ lead_max_claims_per_package = 3
 hunt_max_units = "all"
 hunt_max_claims_per_package = 5
 hunt_panel_rule = "hunt-panel/1"
-incomplete_gap_ratio = 0.25      # above this, the handoff is marked review_incomplete
+incomplete_gap_ratio = 0.25      # above this, the handoff is marked review_incomplete; also the
+                                 # share of a step's questions the provider may leave open
 
 [jobs.job_inference_security_review.settings.red_output]
 max_result_bytes = 65536         # closed red-discovery-result/1 limits (admission rule 1); they

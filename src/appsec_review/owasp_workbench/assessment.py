@@ -29,6 +29,7 @@ from appsec_review.inference.errors import (
     PromptLimitExceeded,
     ProviderError,
     failure_category,
+    is_provider_outage,
     is_system_fault,
     shows_machine_fault,
 )
@@ -55,6 +56,7 @@ from appsec_review.inference.response_remediation import (
 from appsec_review.inference.usage import total_reported
 from appsec_review.observability import PipelineLog
 from appsec_review.retrieval.core import retrieval_caller
+from appsec_review.review.provider_outage import NOT_CHECKED, OutageGate, Reply
 from appsec_review.storage import canonical_json, file_sha256
 from appsec_review.storage.shared import PublicationThreadPoolExecutor, consume_named, publish_named, safe_path
 from .batching import (
@@ -1050,6 +1052,28 @@ def _close_part_resolver_thread_pool(resolver: Any) -> None:
         close_thread()
 
 
+def _part_reply(outcome: Mapping[str, Any]) -> Reply:
+    if outcome.get("no_answer"):
+        return Reply.MISSING
+    if outcome["status"] in {"reused", PART_FAILED}:
+        return Reply.STORED
+    if not any(attempt.get("dispatched") for attempt in outcome["attempts"]):
+        return Reply.NOT_ASKED
+    # Everything else ended by an answer, if only by an unusable one or a refusal.
+    return Reply.SPENT if outcome["status"] in {"input_budget", "execution_deadline"} else Reply.ANSWERED
+
+
+def _of_both_asks(asks: Sequence[dict[str, Any]], kept: dict[str, Any]) -> dict[str, Any]:
+    """``kept`` with the cost of both asks, or the first ask's answers if the second brought none."""
+    if len(asks) < 2:
+        return kept
+    first = asks[0]
+    kept = first if kept["proposal"] is None and first["proposal"] is not None else kept
+    return {**kept, "attempts": [attempt for ask in asks for attempt in ask["attempts"]],
+            "retrieval_requests": sum(ask["retrieval_requests"] for ask in asks),
+            "looked_up": [item for ask in asks for item in ask.get("looked_up", ())]}
+
+
 def investigate(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any],
                 packages: Sequence[Mapping[str, Any]], role: str, profile: Mapping[str, Any],
                 settings: OwaspSettings, resolver: EvidenceResolver, infer: Infer,
@@ -1058,7 +1082,7 @@ def investigate(*, repository_root: Path, run_root: Path, batch: Mapping[str, An
                 max_part_workers: int | None = None,
                 attempt_id: str = "-", unit_id: str = "validation.assessment",
                 response_remediation_attempts: int | None = None,
-                avoid_models: Sequence[str] = ()) -> dict[str, Any]:
+                avoid_models: Sequence[str] = (), outage_gate: OutageGate | None = None) -> dict[str, Any]:
     """Assess a batch in as many request-sized parts as its input budget needs (D-owasp_control_assessment-1).
 
     Each part is assembled once (shared evidence, component context and procedures by id), estimated
@@ -1112,6 +1136,19 @@ def investigate(*, repository_root: Path, run_root: Path, batch: Mapping[str, An
     dispatchable_indices = [idx for idx, part in enumerate(parts) if part.dispatch]
 
     def _contained_part(idx: int, part_resolver: EvidenceResolver) -> dict[str, Any]:
+        """One part's outcome. A part that the provider did not answer is asked once more, see ``OutageGate``."""
+        if outage_gate is None:
+            return _asked_part(idx, part_resolver)
+        asks: list[dict[str, Any]] = []
+
+        def ask() -> dict[str, Any]:
+            asks.append(_asked_part(idx, part_resolver))
+            return asks[-1]
+
+        name = "/".join((batch["batch_id"], role, str(profile["model"]), *parts[idx].row_ids[:1], str(idx)))
+        return _of_both_asks(asks, outage_gate.ask(name, ask, _part_reply))
+
+    def _asked_part(idx: int, part_resolver: EvidenceResolver) -> dict[str, Any]:
         """One part's outcome; a failure of its own leaves its rows unassessed and its siblings running."""
         spent: list[dict[str, Any]] = []
         try:
@@ -1302,6 +1339,7 @@ def investigate(*, repository_root: Path, run_root: Path, batch: Mapping[str, An
                       settings.review_flow is ReviewFlow.STAGED and outcome.get("receipt") else {}),
                    **_calibration(outcome["attempts"]),
                    **({"unread_sources": outcome["unread_sources"]} if outcome.get("unread_sources") else {}),
+                   **({"no_answer": outcome["no_answer"]} if outcome.get("no_answer") else {}),
                    "dispatch": part.dispatch, "trimmed": part.view.get("trimmed"), "status": outcome["status"]}
                   for part, outcome in zip(parts, outcomes, strict=True)],
         "row_status": row_status, "row_gaps": {key: sorted(set(item)) for key, item in row_gaps.items()},
@@ -1541,6 +1579,8 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
             "answered_by": _merge_answered_by(sub_outcomes),
             "looked_up": [item for sub_out in sub_outcomes for item in sub_out.get("looked_up", ())],
             "unread_sources": sum(sub_out.get("unread_sources", 0) for sub_out in sub_outcomes),
+            **({"no_answer": sorted(silent)} if (
+                silent := {row_id for sub_out in sub_outcomes for row_id in sub_out.get("no_answer", ())}) else {}),
             **({"split_gaps": split_gaps} if split_gaps else {}),
             **(
                 {"reuse_basis": [item for sub_out in sub_outcomes for item in sub_out.get("reuse_basis", [])]}
@@ -1692,6 +1732,7 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
     opened: dict[str, Any] = {}
     before_reading: list[Mapping[str, Any]] = []  # The staged flow's transcript with the assessment it held back.
     terminal = "turn_limit"
+    unanswered = False
     policy = RetryPolicy(int(profile["retries"]) + 1, True, True, True)
     from appsec_review.inference import PROVIDERS as _INF_PROVIDERS
     if safety.active():
@@ -2139,6 +2180,7 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
                 attempt["duration_ms"] = max(0, int((time.monotonic() - call_started) * 1000))
             attempts.append(attempt)
             refused = retry_error is not None and is_cyber_refusal_exception(retry_error)
+            unanswered = retry_error is not None and is_provider_outage(retry_error)
             asked_model = (engine.last_request or request).model
             log.write("OWASP_MODEL_ATTEMPT", **correlation, details={
                 **{key: value for key, value in attempt.items() if key != "error"},
@@ -2474,8 +2516,12 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
         terminal = "turn_limit"
     if answered is not None:
         return _accept(answered)
+    # A deadline can end the retries after a call without an answer.
+    silent_rows = list(part.row_ids) if unanswered and terminal in {
+        "timeout", "invalid_or_provider_error", "execution_deadline"} else []
     outcome: dict[str, Any] = {
         "status": terminal,
+        **({"no_answer": silent_rows} if silent_rows else {}),
         "proposal": None,
         "attempts": attempts,
         "retrieval_requests": queries,
@@ -2530,6 +2576,9 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
             "retrieval_requests": queries + rescue_outcome["retrieval_requests"],
             "looked_up": [*looked_up, *rescue_outcome.get("looked_up", ())],
             "rescued": rescue_outcome["proposal"] is not None,
+            # Without a call of its own the rescue says nothing about why there is no answer.
+            **({"no_answer": silent_rows} if silent_rows and rescue_outcome["proposal"] is None and not any(
+                item.get("dispatched") for item in rescue_outcome["attempts"]) else {}),
         }
     if terminal == "input_budget" and (smaller := _halves()) is not None:
         # Fewer obligations carry less evidence, so each half can fit where the whole did not.
@@ -2883,7 +2932,8 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
               part_pool: PublicationThreadPoolExecutor | None = None,
               max_part_workers: int | None = None,
               attempt_id: str = "-", unit_id: str = "validation.assessment",
-              response_remediation_attempts: int | None = None) -> dict[str, Any]:
+              response_remediation_attempts: int | None = None,
+              outage_gate: OutageGate | None = None) -> dict[str, Any]:
     first_pass = worker_result.get("first_pass") if worker_result is not None else None
     if worker_result is None and first_pass_profile is not None and resolver is not None:
         step_id, _, task_id = unit_id.partition(".")
@@ -2915,7 +2965,7 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
         settings=settings, resolver=resolver, infer=infer, part_pool=part_pool,
         max_part_workers=max_part_workers,
         attempt_id=attempt_id, unit_id=unit_id,
-        response_remediation_attempts=response_remediation_attempts)
+        response_remediation_attempts=response_remediation_attempts, outage_gate=outage_gate)
         # The assessor's model takes over what the cheaper one cannot answer.
         for profile, fallback, items in (
             (worker_profile, effective_fallback, [item for item in ready if item["row_id"] not in cheaper_ids]),
@@ -2952,7 +3002,8 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
             repository_root=repository_root, run_root=run_root, batch=asked, packages=items,
             role="independent_reviewer", profile=profile, settings=settings, resolver=resolver, infer=infer,
             part_pool=part_pool, max_part_workers=max_part_workers, attempt_id=attempt_id, unit_id=unit_id,
-            response_remediation_attempts=response_remediation_attempts, avoid_models=sorted(avoid)), items)
+            response_remediation_attempts=response_remediation_attempts, avoid_models=sorted(avoid),
+            outage_gate=outage_gate), items)
 
     if to_review and review_result is None:
         reviewer = _merge_reviews([review(batch, profile, items, worker) for profile, items in
@@ -3084,6 +3135,9 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
                 gaps.append(f"{role}: {role_status}"
                             + _lost_to_budget(package, role, role_status, answered_ids - unreviewed, reviewed_ids))
             gaps.extend(f"{role}: {_readable(gap, packages)}" for gap in result.get("row_gaps", {}).get(package["row_id"], ()))
+        gaps.extend(f"{role}: {NOT_CHECKED} ({_scope_name(package)})" for role, result in (
+            ("worker", worker), ("reviewer", reviewer), ("second verifier", checker))
+            if any(package["row_id"] in part.get("no_answer", ()) for part in result.get("parts", ())))
         results.append({
             "row_id": package["row_id"], "package_id": package["package_id"],
             "status": status, "execution_completion": row_completion,

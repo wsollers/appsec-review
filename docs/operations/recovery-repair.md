@@ -74,12 +74,34 @@ In the paid reviews (inference review, review club, OWASP) the cause decides abo
 in one package, cell, lead or batch:
 
 - **Named gap, the job goes on:** the model refused, the answer stayed invalid after its repairs, a budget or token limit
-  was reached, a call timed out, or the provider and its fallback models gave no answer.
+  was reached. The same holds for few packages without an answer from the provider ([below](#when-the-model-provider-gives-no-answer)).
 - **Fault of the whole step:** the machine or our own code failed. Examples are a thread or process that can't start,
-  full memory or disk, too many open files, a broken worker pool, unreadable run files or a programming error. An error
+  full memory or disk, too many open files, a broken worker pool, unreadable run files or a programming error. So is a
+  local model process that was killed or died: that call is sent up to two more times first. An error
   of an unknown type counts as this too. Integrity and permission errors stop the review at once, without the retry.
 
 The answers that other packages already got are used again, by the retry and by a restart with `--recording reuse`.
+
+#### When the model provider gives no answer
+
+This rule holds for the steps of the paid reviews that ask about packages, cells or controls. It covers questions that
+only the provider left open: a timeout, a network or server error, a rate limit or a failed login, after the configured
+retries and fallback models. Refusals, invalid answers, spent budgets and too large requests never count.
+
+1. A question without an answer waits until the step has asked nothing else for two minutes, then it is asked once more.
+   So a short outage leaves no gap.
+2. If more than `lanes.incomplete_gap_ratio` of the step's questions are still open, the job stops at once. The setting
+   of the inference review holds for all three jobs; without that review in the run it is 0.25. Nothing is
+   sealed. Restart the same run when the provider answers again, and only the open questions are paid for.
+3. Up to that share, each package gets the gap `not checked: no answer from the provider`. The final report counts and
+   names them (`packages_not_checked`). A finished job is reused at a restart, so they aren't asked again.
+4. After 30 failures in a row the step sends nothing new until it is quiet. It then tries at most 30 questions. If none
+   gets an answer, the job stops without sending the rest.
+
+The share is taken per step, as the average over its packages. A step with two or three questions therefore stops when one of them stays open.
+
+Steps whose result everything later depends on have stricter rules of their own: the severity check of leads, the hunt
+plan, the rating of claims and the reachability judgments.
 
 #### Jobs the review can go on without
 

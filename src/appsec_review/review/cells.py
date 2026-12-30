@@ -37,7 +37,7 @@ from appsec_review.inference import ModelOutputError, ModelResult, ReviewModelRe
 from appsec_review.inference.cyber_filter import is_cyber_refusal_exception, is_json_embedded_cyber_refusal
 from appsec_review.inference.errors import (
     CopilotRoutingError, ExecutionLimit, FailureCategory, ModelTokenCapExceeded, ProviderError, failure_category,
-    is_system_fault, shows_machine_fault,
+    is_provider_outage, is_system_fault, shows_machine_fault,
 )
 from appsec_review.inference.execution import CallAccounting, CallContext, Execution, RetryPolicy
 from appsec_review.inference.recording import answer_rejected, conversation_ended, conversation_started
@@ -254,6 +254,8 @@ class CellOutcome:
     refusal_fallback: Mapping[str, Any] | None = None
     # The cell failed because its last request was refused and nothing answered it.
     refused: bool = False
+    # The cell failed because the provider gave no answer to its last request, also after the retries.
+    no_answer: bool = False
 
 
 def cell_fingerprint(spec: CellSpec, capability: CellCapability) -> str:
@@ -321,6 +323,7 @@ class _Attempt:
     failure_code: str | None = None
     seen_coverage_gaps: set[str] = field(default_factory=set)
     remediation_exhausted: bool = False
+    no_answer: bool = False
     first_answer: _FirstAnswer | None = None
     # Places at which an answered list goes on, with the list's name. Reading on from one is free once, so paging is
     # bounded by the list and not by the query and turn caps.
@@ -528,6 +531,7 @@ def _restore_turn_checkpoint(
     attempt.result = None
     attempt.repair_errors = ()
     attempt.failure_code = None
+    attempt.no_answer = False
     attempt.retry_error = FailureCategory.SCHEMA
     return (
         deepcopy(checkpoint.transcript),
@@ -960,6 +964,8 @@ def run_cell(spec: CellSpec, *, infer: Infer, core: Any, capability: CellCapabil
                 raise exc from publication_error
             raise
         attempt.keep_first_answer()
+        if attempt.failure_code == "execution_deadline" and len(attempt.turns) == 1 and attempts:
+            attempt.no_answer = attempt.no_answer or attempts[-1].no_answer
         attempts.append(attempt)
         paths.append(_write_receipt(cell_root, spec, cell_id, capability, attempt))
         if isinstance(attempt.retry_error, CopilotRoutingError):
@@ -980,6 +986,7 @@ def run_cell(spec: CellSpec, *, infer: Infer, core: Any, capability: CellCapabil
                 waiting.previous_receipt = {"attempt": attempt.number, "sha256": file_sha256(paths[-1])}
             if isinstance(exc, ExecutionLimit):
                 waiting.end(CellStatus.TIMED_OUT, GapClass.BUDGET_GAP, "cell_budget_exceeded:cell_deadline")
+                waiting.no_answer = attempt.no_answer        # The time went by while the provider did not answer.
             else:
                 waiting.end(CellStatus.FAILED, GapClass.WORKER_GAP, "run_stopped")
             attempts.append(waiting)
@@ -1016,7 +1023,8 @@ def run_cell(spec: CellSpec, *, infer: Infer, core: Any, capability: CellCapabil
         security_events=tuple(event for attempt in attempts for event in attempt.security_events),
         receipt_paths=tuple(paths), reused=False, counts=counts,
         answered_model=final.effective_model or spec.model, refusal_fallback=final.refusal_fallback,
-        refused=final.status is not CellStatus.SUCCEEDED and _is_turn_cyber_refusal(final.retry_error))
+        refused=final.status is not CellStatus.SUCCEEDED and _is_turn_cyber_refusal(final.retry_error),
+        no_answer=final.status is not CellStatus.SUCCEEDED and final.no_answer)
 
 
 def reuse_or_run(spec: CellSpec, *, infer: Infer, core: Any, capability: CellCapability,
@@ -1520,6 +1528,7 @@ def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, cor
                 if exc.code == "execution_deadline":
                     attempt.failure_code = "execution_deadline"
                     attempt.end(CellStatus.TIMED_OUT, GapClass.BUDGET_GAP, "cell_budget_exceeded:cell_deadline")
+                    attempt.no_answer = bool(turn_failures) and is_provider_outage(turn_failures[-1][0])
                 else:
                     code = str(exc.code or "model_token_cap")
                     attempt.failure_code = code
@@ -1546,6 +1555,7 @@ def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, cor
             except (TimeoutError, subprocess.TimeoutExpired) as exc:
                 if is_system_fault(exc):
                     raise
+                attempt.no_answer = is_provider_outage(exc)
                 attempt.failure_code = str(getattr(exc, "code", None) or "provider_timeout")
                 attempt.end(CellStatus.TIMED_OUT, GapClass.WORKER_GAP, "provider_timeout")
                 attempt.retry_error = exc
@@ -1566,6 +1576,7 @@ def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, cor
             except ProviderError as exc:
                 if is_system_fault(exc):
                     raise
+                attempt.no_answer = is_provider_outage(exc)
                 norm_code = str(exc.code or "").strip().lower()
                 is_content_filter = norm_code in _CYBER_REFUSAL_CODES or unanswered_refusal(exc)
                 if is_content_filter:

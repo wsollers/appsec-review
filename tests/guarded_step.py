@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from appsec_review.config import AppConfig, load_config
+from appsec_review.review.provider_outage import ProviderOutageError
 from appsec_review.runtime import Job, JobRunner, TargetAccess, Unit, UnitExecutor, launch, oom_guard
 from appsec_review.runtime.artifacts import read_instance_status
 from appsec_review.runtime.registry import builtin_registry
@@ -87,7 +88,7 @@ def run_step(folder: Path, monkeypatch, job_id: str, step: Callable[[], Mapping[
     try:
         launch.complete(runner, job, claim)
     except RuntimeError as exc:
-        if not isinstance(exc.__cause__, oom_guard.JobStoppedByFaultError):
+        if not isinstance(exc.__cause__, (oom_guard.JobStoppedByFaultError, ProviderOutageError)):
             raise
         stopped = exc
     status = read_instance_status(runner.runs.resolve(str(claim["run_id"])), "job_paid")

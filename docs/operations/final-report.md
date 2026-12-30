@@ -186,6 +186,7 @@ disabled-by-policy capability and never change either. `compile_only_nonexecutio
 | `jobs_lost` | gap | An optional job failed twice and the review went on without its result. The statement names each such job and what was not checked because of it. |
 | `gaps_recorded` | gap | The claim ledger holds any gap, with counts by class. |
 | `coverage_incomplete` | gap | Any lane B coverage cell is not `reviewed` (`gap`, `not_launched`). |
+| `packages_not_checked` | gap | The model provider gave no answer about these packages, also when asked again. The statement counts and names them for the inference review, the review club and the OWASP assessment. |
 | `claims_not_scored` | gap | Claims were held and not vetted because they have no severity rating: every model refused all claims of a lane or of the club, or the budget ended first. The statement repeats the review's gap texts, and the count is the number of those texts. |
 | `pending_distinct_verification` | gap | A finding is `ship_blocking_pending_distinct_verification`; the handoff's verifier warning is repeated. |
 | `technical_severity_unrated` | gap | A package has no `application_risk_matrix/3` rating (`technical_severity_unrated`). |

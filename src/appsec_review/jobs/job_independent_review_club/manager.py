@@ -155,6 +155,7 @@ from appsec_review.review.models import (
     SecurityPredicate,
 )
 from appsec_review.review.pre_vetting import IssueLocation, budget_end
+from appsec_review.review.provider_outage import NOT_CHECKED, OutageGate, cell_reply
 from appsec_review.review.references import load_cwe_reference
 from appsec_review.review.streaming_pipeline import (
     AtomicMaildirSpool,
@@ -5622,10 +5623,12 @@ class ClubManager:
         response_remediation_attempts: int | None = None,
         issue_gate: Callable[[Sequence[NeutralVerifierProposition], Callable[[], bool]], Sequence[IssueRecord]] | None = None,
         check_ratings: Callable[[Sequence[tuple[str, Rating]]], str | None] | None = None,
+        outage_ratio: float = 0.25,
     ) -> None:
         """``issue_gate`` decides all propositions of an area at once, before any is challenged. It gets a function that
         says whether to stop asking. ``None``: every proposition is challenged. ``check_ratings`` gets the area and the
-        rating of every proposition at the end. It raises when the ratings can't be used, or returns the text of a gap."""
+        rating of every proposition at the end. It raises when the ratings can't be used, or returns the text of a gap.
+        ``outage_ratio``: the largest share of the areas' questions that may stay without an answer from the provider."""
         if not settings.sast_blind:
             raise IntegrityError("Independent Review Club requires sast_blind=True")
         if scope.leaked_sast_fields:
@@ -5647,6 +5650,8 @@ class ClubManager:
         self._response_remediation_attempts = response_remediation_attempts
         self._issue_gate = issue_gate
         self._check_ratings = check_ratings
+        self._pipeline: CooperatingStagePipeline | None = None
+        self._outages = OutageGate(outage_ratio, cancelled=lambda: self._pipeline is not None and self._pipeline.aborted)
 
         self._registry = load_registry(self._repository_root)
         tax_root = self._repository_root / TAXONOMY_DIRECTORY
@@ -6631,6 +6636,7 @@ class ClubManager:
         reasoning_override: str | None = None,
         on_lease_acquired: Callable[[], None] | None = None,
         record_failure_gap: bool = True,
+        rescue_follows: bool = False,
         preclaimed_lease: AssignmentLease | None = None,
     ) -> _AssignmentOutcome:
         model_cfg = (
@@ -7147,8 +7153,10 @@ class ClubManager:
             )
             outcome: CellOutcome | None = None
             caught_exc: BaseException | None = None
-            try:
-                outcome = run_cell(
+
+            def _ask() -> CellOutcome:
+                last_exc.clear()
+                return run_cell(
                     spec,
                     infer=_club_infer,
                     core=cell_core,
@@ -7175,6 +7183,11 @@ class ClubManager:
                         package_id=capability.package_id,
                     ),
                 )
+
+            try:
+                # Without an answer to the selection the board's order decides, so nothing stays unchecked.
+                outcome = _ask() if task == TASK_SELECT_AREA else self._outages.ask(
+                    cid, _ask, cell_reply, group=area.area_id, fallback_follows=rescue_follows)
             except (IntegrityError, ReviewStopped, KeyboardInterrupt, SystemExit):
                 raise
             except Exception as exc:
@@ -8573,6 +8586,7 @@ class ClubManager:
             tool_free=True,
         )
         primary_cfg = self._model_for_assignment(role=Role.CLUB_TEAM_LEAD, task=TASK_RECONCILE)
+        rescue_target = self._resolve_reconcile_rescue_target(primary_cfg)
         primary_outcome = self._execute_assignment(
             token=team.lead,
             team_id=team.team_id,
@@ -8593,6 +8607,7 @@ class ClubManager:
             max_queries_override=0,
             tools_override=(),
             record_failure_gap=False,
+            rescue_follows=rescue_target is not None,
         )
         lead_outcomes.append(primary_outcome)
         primary_refused = (
@@ -8609,11 +8624,9 @@ class ClubManager:
             return primary_outcome
         # A refused Copilot request has already been to every model of the refusal fallback, or the
         # fallback is switched off. The rescue is for timeouts and other errors.
-        rescue_target = (
-            None
-            if primary_outcome.refused or (primary_refused and primary_cfg.provider == FALLBACK_PROVIDER)
-            else self._resolve_reconcile_rescue_target(primary_cfg)
-        )
+        if (primary_outcome.refused or (primary_refused and primary_cfg.provider == FALLBACK_PROVIDER)
+                or self._resolve_reconcile_rescue_target(primary_cfg) is None):
+            rescue_target = None
         if rescue_target is None:
             if primary_outcome.failure_gap is not None:
                 self._add_gap(primary_outcome.failure_gap)
@@ -10574,6 +10587,14 @@ class ClubManager:
                     precomputed_area_constructs=self._cached_area_constructs(target_area),
                     tool_free=True,
                 )
+                answer_rescue = (
+                    preferred_profile == "astra"
+                    and "default" in self._settings.models
+                    and (
+                        self._settings.models["default"].provider,
+                        self._settings.models["default"].model,
+                    ) != (answer_model_cfg.provider, answer_model_cfg.model)
+                )
                 primary_ans_outcome = self._execute_assignment(
                     token=responder_team.lead,
                     team_id=responder_team.team_id,
@@ -10597,6 +10618,7 @@ class ClubManager:
                     model_profile_override=preferred_profile,
                     reasoning_override="medium",
                     record_failure_gap=False,
+                    rescue_follows=answer_rescue,
                 )
                 ans_outcome = primary_ans_outcome
                 if (
@@ -10605,7 +10627,7 @@ class ClubManager:
                         or primary_ans_outcome.payload is None
                         or _is_reconcile_cyber_refusal(primary_ans_outcome.payload)
                     )
-                    and preferred_profile == "astra"
+                    and answer_rescue
                     and not (
                         answer_model_cfg.provider == FALLBACK_PROVIDER
                         and (
@@ -10613,11 +10635,6 @@ class ClubManager:
                             or _is_reconcile_cyber_refusal(primary_ans_outcome.payload)
                         )
                     )
-                    and "default" in self._settings.models
-                    and (
-                        self._settings.models["default"].provider,
-                        self._settings.models["default"].model,
-                    ) != (answer_model_cfg.provider, answer_model_cfg.model)
                     and not self._store.is_expired()
                     and self._budget.can_reserve_turn()[0]
                 ):
@@ -10771,6 +10788,7 @@ class ClubManager:
                     spool=self._spool,
                     name_prefix="irc-coop",
                 )
+                self._pipeline = pipeline
                 initial_turns = [
                     _TeamDiscoveryTurn(team=team, iteration=0)
                     for team in self._teams
@@ -10789,6 +10807,13 @@ class ClubManager:
                         self._settle_pending_cross_team_inbox()
                     finally:
                         self._helper_pool = None
+            for area_id in self._outages.finish(stalled=bool(
+                    self._settings.stage_stall_seconds and self._store.is_expired()
+                    and not self._store.total_limit_reached())):
+                self._add_gap(producer_gap(
+                    GapCode.OUTPUT_MISSING, f"{NOT_CHECKED} ({self._unit_id})", unit_id=self._unit_id, scope_id=area_id,
+                    retryable=True,
+                ))
 
             summary = self._store.close_session()
             for uncov_area_id in summary.get("uncovered_area_ids", ()):

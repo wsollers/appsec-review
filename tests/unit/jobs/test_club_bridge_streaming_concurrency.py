@@ -522,7 +522,10 @@ def _build_two_hop_club_fixture(
             attempt_root=isr_attempt,
             events=EventLog(isr_attempt / "events.jsonl"),
             output_dir=lambda art: isr_attempt / "out" / art.name,
-        )
+            record_gap=lambda gap, **_named: recorded_gaps.append(gap),
+        ),
+        unit_id="club.verify",
+        recorded_gaps=(recorded_gaps := []),
     )
     scope = AcceptedScope(
         run_id=run_root.name,
@@ -1057,6 +1060,10 @@ def test_club_proposition_needs_both_verifiers(tmp_path: Path, answers, state, o
     if outcome == "verifier_missing":
         assert any("only one of two verifiers answered" in str(gap) for gap in record["gaps"])
         assert any(":verifier:failed" in str(gap) for gap in res.gaps)
+        assert [req.model for req in seen if req.task_input["round"] == 1].count(OPUS) == 2      # asked once more
+    assert [(gap["reason"], gap["scope_id"]) for gap in fx["unit"].recorded_gaps] == (
+        [("not checked: no answer from the provider (club.verify)", record["proposition_id"])]
+        if outcome == "verifier_missing" else [])
     if outcome == "confirmed":
         assert {row["producing_cell_id"] for row in record["resolved_relations"]} == {
             row["verifier_cell_id"] for row in rows.values()}
