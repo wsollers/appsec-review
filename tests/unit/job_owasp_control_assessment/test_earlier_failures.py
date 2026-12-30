@@ -7,6 +7,7 @@ import shutil
 
 import pytest
 
+from appsec_review.inference.errors import ModelOutputError
 from appsec_review.owasp_workbench import earlier_failures, first_pass
 from appsec_review.owasp_workbench.engine import agreed_failures
 from tests.unit.job_owasp_control_assessment.support import ScriptedAssessment, accepted_fixture, execute
@@ -320,7 +321,8 @@ class NoAssessor(ScriptedAssessment):
     def __call__(self, request, **options):
         if request.role == "control_assessor":
             self.calls.append(request)
-            raise TimeoutError("the model did not answer")
+            # Not a timeout: a provider that answers no assessor at all stops the job.
+            raise ModelOutputError("the answer is not JSON")
         return super().__call__(request, **options)
 
 
