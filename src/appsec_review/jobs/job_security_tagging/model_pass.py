@@ -24,6 +24,7 @@ from typing import Any, Callable
 
 from appsec_review.config.collation import CollationSettings
 from appsec_review.graph.declared_definitions import source_lines
+from appsec_review.machine_faults import raise_machine_fault
 from appsec_review.retrieval import EntityKind
 from appsec_review.review.dispositions import FIRST_PARTY
 from appsec_review.storage import canonical_json
@@ -89,6 +90,7 @@ def _excerpts(paths: Iterable[str], cited: Mapping[str, set[int]], sources: Mapp
         try:
             data = indexes.source_bytes(row.location)
         except (OSError, ValueError, TypeError, KeyError) as exc:
+            raise_machine_fault(exc)
             gaps.append(f"collation:model_pass_source_unread:{component_id}:{path}: {exc}")
             continue
         if len(data) > settings.max_source_bytes_per_file:

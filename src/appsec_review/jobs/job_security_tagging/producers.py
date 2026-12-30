@@ -27,6 +27,7 @@ from appsec_review.jobs.project_sources import (
 from appsec_review.graph.catalog import LANGUAGE_ALIASES
 from appsec_review.graph.contract import fact_identity, validate_payload
 from appsec_review.graph.crosscheck import SourceFile
+from appsec_review.machine_faults import raise_machine_fault
 from appsec_review.retrieval import EntityKind, LogicalIdentity, SourceLocation
 from appsec_review.retrieval.core import resolve_accepted_manifest
 from appsec_review.retrieval.index import load_verified_manifest
@@ -334,6 +335,7 @@ def read_project_sources(indexes: AcceptedIndexes, scope: Scope, limit: int) -> 
         try:
             return indexes.source_bytes({"path": path, "file_sha256": digest or digests[path]})
         except (OSError, ValueError) as exc:
+            raise_machine_fault(exc)
             raise ProjectUnreadable(str(exc)) from exc
 
     listing = project_listing(sorted(set(manifests)), digests, read)
@@ -709,7 +711,8 @@ def collect_graph_facts(indexes: AcceptedIndexes, scope: Scope, vocabulary: Voca
                 cached_key, cached_source, cached_error = pre_key, None, None
                 try:
                     cached_source = SourceFile(file_sha, indexes.source_bytes({**loc_map, "path": norm_path}))
-                except (OSError, ValueError, TypeError, KeyError):
+                except (OSError, ValueError, TypeError, KeyError) as exc:
+                    raise_machine_fault(exc)
                     cached_error = "source bytes could not be verified"
             if cached_error is not None or cached_source is None:
                 gap("source_unresolved", cached_error or "source bytes could not be verified")
@@ -780,7 +783,8 @@ def collect_graph_facts(indexes: AcceptedIndexes, scope: Scope, vocabulary: Voca
             cached_key, cached_source, cached_error = key, None, None
             try:
                 cached_source = SourceFile(location.file_sha256, indexes.source_bytes(row.location))
-            except (OSError, ValueError, TypeError, KeyError):
+            except (OSError, ValueError, TypeError, KeyError) as exc:
+                raise_machine_fault(exc)
                 cached_error = "source bytes could not be verified"
         if cached_error is not None:
             gap("source_unresolved", cached_error)

@@ -23,6 +23,7 @@ from typing import Any
 from appsec_review.config.collation import CollationSettings
 from appsec_review.config.declared_entry_points import MAX_FAMILY, DeclaredEntryPoint
 from appsec_review.graph.declared_definitions import MAX_DECLARED_SOURCE_BYTES, definition_lines, source_lines
+from appsec_review.machine_faults import raise_machine_fault
 from appsec_review.retrieval import EntityKind
 from appsec_review.review.dispositions import FIRST_PARTY
 from appsec_review.storage import canonical_json
@@ -222,6 +223,7 @@ class _Collector:
             try:
                 data = self.indexes.source_bytes(file.row.location)
             except (OSError, ValueError, TypeError, KeyError) as exc:
+                raise_machine_fault(exc)
                 self.gaps.append(f"collation:source_unread:{path}: {exc}")
                 continue
             if len(data) > self.settings.max_source_bytes_per_file:
@@ -274,6 +276,7 @@ class _Collector:
                 lines = source_lines(data)
                 line = next(definition_lines(lines, "\n".join(line[3] for line in lines), entry), None)
             except (OSError, ValueError, TypeError, KeyError) as exc:
+                raise_machine_fault(exc)
                 self.gaps.append(f"{label}: the source could not be read: {exc}")
                 continue
             if line is None:
@@ -303,6 +306,7 @@ class _Collector:
                     raise ValueError(f"{len(data)} bytes exceeds {MAX_DECLARED_SOURCE_BYTES}")
                 lines = source_lines(data)
             except (OSError, ValueError, TypeError, KeyError) as exc:
+                raise_machine_fault(exc)
                 self.gaps.append(f"collation:declared_entry_point_source_unread:{path}: {exc}")
                 continue
             text = "\n".join(line[3] for line in lines)
