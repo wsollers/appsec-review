@@ -67,13 +67,13 @@ from .batching import (
     reading_order,
     trim,
 )
-from . import relied_on
+from . import c_subjects, relied_on
 from .call_context import REACHED, exact_link, is_indirect, known_link, possible_links, reached_link
 from .containment import MAX_ERROR_CHARS, PART_FAILED, ReceiptIntegrityError, containable_failure, error_text
 from .control_groups import for_cheaper_model
 from . import failure_check, follow_up
 from .engine import AGREED_ONLY, REACH_NOT_SHOWN, untrusted_input_reach
-from .evidence import EvidenceResolver, prerequisite_binding, redact
+from .evidence import EvidenceResolver, QualifiedSubject, prerequisite_binding, redact
 from .first_pass import mark_set_aside, run_first_pass
 from .gap_counts import asked_places, with_condensed_gaps
 from .guidance import compose, pin_bundle
@@ -2627,6 +2627,16 @@ def _callers_given_before(cached: Mapping[str, Any], part: Part, resolver: Evide
                      for identity, places in items.items()} for row_id, items in after.items()}
 
 
+def _may_call(context: Mapping[str, Any], asked: Mapping[str, Any]) -> bool:
+    """If the text of a source record can have a call by the name of the asked function. ``void parse(int size) const;``,
+    as in the function's own class, is none."""
+    name = re.escape(re.split(r"::|\.", asked["source_subject"]["name"])[-1])
+    text = c_subjects.blank_excerpt(context["excerpt"])
+    declared = {found.start(1) for found in re.finditer(
+        rf"(?<![\w.>:])(?!(?:return|else|do|throw|not|and|or|co_\w+)\b)[A-Za-z_]\w*\s+({name})\s*\([^;{{}}()]*\)[^;{{}}()]*;", text)}
+    return any(found.start() not in declared for found in re.finditer(rf"(?<!\w){name}\s*\(", text))
+
+
 @retrieval_caller(job_id="job_owasp_control_assessment", caller_kind="owasp_assessment")
 def accept_obligations(package: Mapping[str, Any], proposal: Mapping[str, Any] | None,
                        resolver: EvidenceResolver | None, *,
@@ -2708,6 +2718,7 @@ def accept_obligations(package: Mapping[str, Any], proposal: Mapping[str, Any] |
                         raise ValueError("prerequisite citation is outside this package's admitted context")
                     bindings = []
                     reasons = []
+                    untold = item["outcome"] == "not_satisfied"
                     for subject in primary:
                         if linked := (exact_link(package.get("call_context"), subject, resolved)
                                       or reached_link(package, subject, resolved)):
@@ -2727,6 +2738,7 @@ def accept_obligations(package: Mapping[str, Any], proposal: Mapping[str, Any] |
                             # A defect stands on the asked function's own citation, so a possible call only limits it.
                             if item["outcome"] != "not_satisfied" or not unsure:
                                 reasons.append(str(exc))
+                                untold = untold and isinstance(exc, QualifiedSubject) and not _may_call(resolved, subject)
                                 continue
                             link = unsure[0]
                             binding = {"kind": f"possible_{link['relation']}", "basis": "possible call; not established",
@@ -2740,6 +2752,15 @@ def accept_obligations(package: Mapping[str, Any], proposal: Mapping[str, Any] |
                             if item["outcome"] == "not_satisfied" and reason not in value["limitations"]:
                                 value["limitations"].append(reason)
                         bindings.append(binding)
+                    if not bindings and primary and untold:
+                        # The defect needs the asked function's own citation. Code that doesn't even name a call of that
+                        # function is no way into it that the finding could wrongly rest on.
+                        cited = resolved["reference"]["locator"]
+                        value["limitations"].append(
+                            f"the finding also cites {cited.get('path')} lines {'-'.join(map(str, cited.get('lines') or ()))}, but "
+                            "no call between it and the asked function is known")
+                        bindings.append({"kind": "unlinked", "basis": "no call between the two is known",
+                                         "primary": dict(primary[0]["reference"]), "context": dict(resolved["reference"])})
                     if not bindings:
                         raise ValueError("authentic evidence does not concern the obligation's named subject "
                                          "or a source-bound caller/callee prerequisite"

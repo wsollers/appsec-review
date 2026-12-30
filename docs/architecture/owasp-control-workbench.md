@@ -628,6 +628,11 @@ place once, within the same bounds.
 - **Citing a possible caller or called function.** `satisfied` and `not_applicable` can't cite one that is reached by an indirect
   call as a prerequisite, also when the source has what looks like a plain call. This also holds for an indirect call that only
   the code graph has. For `not_satisfied` it becomes a limitation, but the answer still has to cite the asked function itself.
+- **A defect that also cites unrelated code.** If `not_satisfied` cites the asked function, and the only thing wrong with another
+  citation is that no call between it and the asked function is known, the answer stands with a limitation that names that place.
+  Otherwise one comparison with a sibling function would lose the defect. If the cited text has a call with the short name of the
+  asked function, the answer stays `cannot_verify`, because that call may mean another function; a declaration is no call. The
+  second model and the failure check still judge the answer. `satisfied` and `not_applicable` have no such exception.
 - **Behind library code.** Often the direct caller is code whose source can't be shown, such as the library function that runs a
   stored lambda. The reader then goes up to the nearest functions with readable source, for example the dispatcher that picks
   a handler from a table. Such a caller has `toward` with the functions between and is always `possible`. It goes up at most 8 calls, stops where a
