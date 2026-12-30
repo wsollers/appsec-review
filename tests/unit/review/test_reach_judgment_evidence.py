@@ -161,6 +161,16 @@ def test_a_hand_back_question_shows_the_variables_that_the_function_uses_and_wha
     assert lines["src/sink.cpp"][6] == " \tshared_sink = sink;" and {1, 2, 4, 11} <= set(lines["src/sink.cpp"])
 
 
+def test_a_variable_is_named_as_shown_whole_when_the_source_for_another_one_has_its_lines(tmp_path):
+    source = SINK.replace("\tshared_sink = sink;", "\tshared_sink = sink;\n\town_sink = shared_sink;")
+    functions = {**FUNCTIONS, "set_shared_sink": ("src/sink.cpp", 4, 8), "current_sink": ("src/sink.cpp", 10, 13)}
+    model = Model(lambda *_: "yes")
+    judge(tmp_path, store(tmp_path / "a.sqlite", HANDED_BACK, "current_sink", functions), model, "parse",
+          files={**FILES, "src/sink.cpp": source})
+    finding, lines = model.shown[0]
+    assert also_shown(finding) == ["own_sink", "shared_sink"] and {1, 2, 6, 7, 12} <= set(lines["src/sink.cpp"])
+
+
 def test_a_call_question_shows_the_function_that_gets_the_pointer_and_where_it_calls_it(tmp_path):
     model = Model(lambda *_: "yes")
     judge(tmp_path, store(tmp_path / "a.sqlite", THREAD_START, "listen"), model, "worker")

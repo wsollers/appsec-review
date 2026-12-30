@@ -1158,7 +1158,8 @@ class _Step:
                          self._variables(shown.variables_of, blocks[0]) if shown.variables_of else (),
                          self._on_lines(shown, left)):
             new = self._new(one, blocks, left)
-            if new and not isinstance(new, str):
+            # That these are all lines with a variable helps also if other source already shows them.
+            if not isinstance(new, str) and (new or one.told["what"] == WHAT_LINES):
                 blocks += new
                 left -= told_tokens(one.told) + sum(tokens({}, [block]) for block in new)
                 yield one
