@@ -295,7 +295,7 @@ class _Graph:
         try:
             return self.core.run_read(f"{__name__}:recorded_calls", direction, *function)
         except RetrievalGap as gap:
-            if getattr(gap, "outcome", "overrun") != "overrun":    # lost or stopped: that says nothing about the code
+            if getattr(gap, "outcome", "overrun") != "overrun":    # stopped: that says nothing about the code
                 raise
             return [], False
 

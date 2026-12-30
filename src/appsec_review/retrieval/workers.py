@@ -28,6 +28,7 @@ import time
 from typing import Any
 import weakref
 
+from appsec_review.machine_faults import MachineFault
 from appsec_review.observability import PipelineLog
 from appsec_review.observability.spans import _ACTIVE
 from appsec_review.retrieval._query_work import _QUERY
@@ -46,12 +47,24 @@ ASSUMED_WORKER_BYTES = 256 << 20  # Private memory of a worker until the first o
 
 
 class LookupUnanswered(RetrievalGap):
-    """No worker answered the lookup. ``outcome`` is ``lost``, ``overrun`` or ``stopped``."""
+    """No worker answered the lookup: it was over its time limit (``overrun``) or the stage is stopping (``stopped``)."""
 
     def __init__(self, outcome: str, reason: str):
         super().__init__(f"lookup unanswered: {reason}")
         self.outcome = outcome
         self.response: dict[str, Any] = {}  # What a lookup returns in place of results.
+
+
+class LookupLost(ChildProcessError, MachineFault):
+    """The machine lost the processes for the lookup, also at the second try.
+
+    Not a ``RetrievalGap``: a gap may be read as "nothing recorded", and this says nothing about the index.
+    """
+
+    outcome = "lost"
+
+    def __init__(self, reason: str):
+        super().__init__(f"lookup lost: {reason}")
 
 
 class _HelperLost(RuntimeError):
@@ -181,7 +194,7 @@ class LookupWorkers:
             except _HelperLost as error:
                 ours.close()
                 if last_attempt:
-                    raise LookupUnanswered("lost", f"the lookup helper process ended: {error}") from error
+                    raise LookupLost(f"the lookup helper process ended: {error}") from error
                 # Its workers ended with it. The same opening gives the same view, or it fails.
                 with self._helper_lock:
                     if self._closed:
@@ -193,8 +206,8 @@ class LookupWorkers:
                         except RetrievalIntegrityError:
                             raise
                         except Exception as failure:  # noqa: BLE001 - whatever failed, there is no answer
-                            raise LookupUnanswered("lost", f"the lookup helper process ended ({error}) and a new "
-                                                           f"one did not open: {failure}") from failure
+                            raise LookupLost(f"the lookup helper process ended ({error}) and a new one did not "
+                                             f"open: {failure}") from failure
                         if facts["read_view_sha256"] != self.facts["read_view_sha256"]:
                             raise RetrievalIntegrityError("the retrieval view changed during the stage")
                 continue
@@ -266,7 +279,7 @@ class LookupWorkers:
                         self._live -= 1
                         self._waiting.appendleft(me)
                         if not self._live:
-                            raise LookupUnanswered("lost", "the system has no room for a lookup process")
+                            raise LookupLost("the system has no room for a lookup process")
                 with self._changed:
                     if not (self._idle and self._waiting[0] is me) and not self._closed:
                         self._changed.wait(RECHECK_S)
@@ -354,7 +367,7 @@ class LookupWorkers:
                 raise LookupUnanswered(outcome, f"its worker ran {OVERRUN_GRACE_S:.0f} s over the time limit "
                                                 "and was ended")
             if attempt == 2:
-                raise LookupUnanswered(outcome, f"its worker process ended twice (last exit status {status})")
+                raise LookupLost(f"its worker process ended twice (last exit status {status})")
             attempt += 1
 
     def close(self) -> int:
@@ -543,6 +556,9 @@ class WorkerRetrievalCore(RetrievalCore):
         except LookupUnanswered as gap:
             gap.response = self._unanswered(name.rpartition(":")[2], args, kwargs, gap)
             raise
+        except LookupLost as fault:
+            self._unanswered(name.rpartition(":")[2], args, kwargs, fault)  # For the record of the lookup.
+            raise
         if parent is not None:
             parent.include(reply["work"])
         if span is not None:
@@ -555,7 +571,7 @@ class WorkerRetrievalCore(RetrievalCore):
         return value
 
     def _unanswered(self, name: str, args: tuple[Any, ...], kwargs: Mapping[str, Any],
-                    gap: LookupUnanswered) -> dict[str, Any]:
+                    gap: LookupUnanswered | LookupLost) -> dict[str, Any]:
         """The answer for a lookup no worker answered: never ``ok``, never empty without a named gap."""
         request_sha256 = hashlib.sha256(repr((args, sorted(kwargs.items()))).encode()).hexdigest()
         with self._query_scope(name, {}, query_sha256=request_sha256) as work:

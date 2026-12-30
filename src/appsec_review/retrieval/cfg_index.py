@@ -16,6 +16,8 @@ import json
 import sqlite3
 from typing import TYPE_CHECKING, Any, Mapping, Sequence
 
+from appsec_review.machine_faults import raise_machine_fault
+
 from ._query_work import read_packed
 from .cpg_index import (
     GraphLookupUnavailable, LookupKind, _batches, _insert, _open_shard, open_lookup, prepare_lookup,
@@ -109,5 +111,6 @@ def find_functions(core: "RetrievalCore", shard: Mapping[str, Any], deadline: fl
         except sqlite3.DatabaseError as exc:
             if "interrupted" in str(exc).lower():
                 raise
+            raise_machine_fault(exc)
             raise GraphLookupUnavailable(f"{CFG_LOOKUP.name} is unreadable: {type(exc).__name__}") from exc
     return [(tuple(key), identity) for identity, *key in rows]
