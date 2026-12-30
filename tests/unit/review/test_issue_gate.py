@@ -557,7 +557,8 @@ class Attempts:
             for finding in request.task_input["findings"]:
                 asked.append(json.dumps({key: value for key, value in finding.items() if key not in ("lead_id", "sources")}))
                 source = finding["sources"][0]
-                items.append({"lead_id": finding["lead_id"], "answer": "yes" if '"right"' in asked[-1] else "no", "through": None,
+                items.append({"lead_id": finding["lead_id"], "answer": "yes" if '"right"' in asked[-1] else "no",
+                              "through": "fixed_values" if "through_of_a_no" in request.task_input["answer"] else None,
                               "reason": "The line shows it.",
                               "evidence": [{"source": source, "line": request.task_input["sources"][source]["first_line"]}]})
             return ModelResult({"schema": "appsec-review/reach-judgment-result/1", "items": items}, input_tokens=100, output_tokens=10)

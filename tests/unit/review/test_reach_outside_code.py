@@ -499,7 +499,8 @@ def test_what_a_library_check_says_is_noted_and_decides_nothing(tmp_path):
         decisions, _ = decide(tmp_path, model, PACKAGE, SCRIPT_READ, folder=folder, library=[found, {**found, "cve_id": "CVE-2025-2"}])
         assert states(decisions) == {"package": KEPT, "script": KEPT}
         assert decisions["package"]["outside"]["library_check"] == [{name: found[name] for name in found if name != "secret"}]
-        assert "library_check" not in decisions["script"]["outside"] and status not in json.dumps(model.requests[0].task_input)
+        assert "library_check" not in decisions["script"]["outside"] and f'"{status}"' not in json.dumps(
+            model.requests[0].task_input)
 
 
 def test_an_outage_keeps_every_issue_and_a_restart_pays_only_for_what_is_missing(tmp_path, monkeypatch):

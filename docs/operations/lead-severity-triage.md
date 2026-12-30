@@ -167,9 +167,9 @@ ends in `...[line cut]`, and the block lists it in `cut_lines`. An answer sets a
 code: the enclosing function from end to end, without one the whole file, in a manifest the whole section, and for an advisory every
 entry of its package. The first look may show only a window, if the function is longer than `max_function_lines` or the file longer than
 `max_excerpt_lines`. If its answer would then set the lead aside ("true but harmless", "does not look real" or a rating below the
-setting), a second look shows the code whole, however long it is, and that answer decides. If it doesn't fit into one request, there is
-no second look and the lead goes on: "true but harmless" and "does not look real" count as `undecided`, and the low rating doesn't
-keep it out.
+setting), a second look shows the code whole, however long it is, and that answer decides. If it doesn't fit into one request, or
+the second look gets no answer, the lead goes on: "true but harmless" and "does not look real" count as `undecided`, and the low rating
+doesn't keep it out. Looks without an answer count towards the stop for a lost model.
 
 The model answers per lead, with a short reason, the evidence labels it used, a severity and, only if the evidence
 leaves it open, a range:

@@ -1028,12 +1028,17 @@ def run_first_check(leads: Sequence[Lead], admitted: Mapping[str, Sequence[str]]
             if not entry.whole and first[lead_id].answer["answer"] != ANSWER_CONTEXT:
                 continue        # no second look can settle it either, so the lead goes on by the first one
             second[lead_id] = entry
-            if entry.cause is None and not without_repeats(first[lead_id].look.blocks, entry.look.blocks):
+            if (entry.cause is None and entry.whole == first[lead_id].whole
+                    and not without_repeats(first[lead_id].look.blocks, entry.look.blocks)):
                 entry.detail = "the accepted evidence holds no further source for this lead"
                 continue
             asked.append(entry)
         if asked:
             check.ask(asked, SECOND_LOOK, size=check.batch_size(SECOND_LOOK))
+        failed_looks = {lead_id: entry for lead_id, entry in second.items()
+                        if entry.answer is None and first[lead_id].answer["answer"] != ANSWER_CONTEXT}
+        for lead_id in failed_looks:        # the first look has an answer, only none that can leave the lead out
+            del second[lead_id]
         doubted = []
         by_rating = set()                   # the leads whose own rating asked for a second opinion
         for lead_id, entry in {**first, **second}.items():
@@ -1074,7 +1079,7 @@ def run_first_check(leads: Sequence[Lead], admitted: Mapping[str, Sequence[str]]
                 scores[lead_id] = higher(scores[lead_id], other)
         if not entry.whole and below(scores[lead_id]):      # nothing sets a lead aside for code that was not shown
             scores[lead_id] = replace(scores[lead_id], goes_on=True, reason=(
-                f"{scores[lead_id].reason} (goes on: a request can't hold all of the lead's own code)"))
+                f"{scores[lead_id].reason} (goes on: no answer to a look at all of the lead's own code)"))
             continue
         scores[lead_id] = settled(scores[lead_id], vetting, reported=reported[lead_id] if used else None,
                                   usual_impact=entry.usual_impact if used else None,
@@ -1094,7 +1099,7 @@ def run_first_check(leads: Sequence[Lead], admitted: Mapping[str, Sequence[str]]
             row, score = _unasked_row(lead), library[lead_id]
         else:
             row = _row(lead, first[asked_id], second.get(asked_id), settings, admitted=bool(reasons),
-                       opinion=not_real.get(asked_id), unshown=asked_id in unshown)
+                       opinion=not_real.get(asked_id), unshown=asked_id in unshown, failed_look=failed_looks.get(asked_id))
             score = replace(scores[asked_id], issue_id=lead_id)
             score = library.get(lead_id) or (lead_score(lead, score) if rates else score)
         if lead_id in would_admit:
@@ -1161,11 +1166,13 @@ def run_first_check(leads: Sequence[Lead], admitted: Mapping[str, Sequence[str]]
         "batches": check.batches, "leads": rows}
     check_accounting(document, in_scope)
     sent = [row for row in rows if row.get("looks")]
-    check_reachable(Counter(row["gap"]["code"].removeprefix(f"{GAP_FAILED}:") for row in sent
-                            if row["gap"] and row["gap"]["code"].startswith(f"{GAP_FAILED}:")),
+    failed_causes = Counter(entry.cause for entry in failed_looks.values() if entry.cause)
+    check_reachable(failed_causes + Counter(row["gap"]["code"].removeprefix(f"{GAP_FAILED}:") for row in sent
+                                            if row["gap"] and row["gap"]["code"].startswith(f"{GAP_FAILED}:")),
                     checked=len(sent), stopped=check.stopped, profiles=profiles)
     if rates:
-        check_usable((row["score"].get("cause") for row in sent if row["score"]["status"] == UNSCORED),
+        check_usable(failed_causes + Counter(row["score"].get("cause") for row in sent
+                                             if row["score"]["status"] == UNSCORED),
                      checked=len(sent), stopped=check.stopped, limit=settings.max_unusable_share, profiles=profiles)
     return FirstCheckOutcome(document, first_check_gaps(document), check.calls)
 
@@ -1213,10 +1220,11 @@ def _unasked_row(lead: Lead) -> dict[str, Any]:
 
 
 def _row(lead: Lead, first: _Entry, second: _Entry | None, settings: FirstCheckSettings, *, admitted: bool,
-         opinion: _Entry | None = None, unshown: bool = False) -> dict[str, Any]:
+         opinion: _Entry | None = None, unshown: bool = False, failed_look: _Entry | None = None) -> dict[str, Any]:
     """The lead's row by the answer to the first question; the entries may be those of a lead that says the same.
 
-    ``unshown``: the answer would leave the lead out, but not all of the lead's own code was shown.
+    ``unshown``: the answer would leave the lead out, but not all of the lead's own code was shown. ``failed_look`` is
+    the look at all of it, if there was one and it has no answer.
     ``opinion`` is the second conversation about a lead that the first one called unreal. When it says something else,
     the row goes by its answer.
     """
@@ -1248,7 +1256,8 @@ def _row(lead: Lead, first: _Entry, second: _Entry | None, settings: FirstCheckS
     if last.answer is not None:
         row.update({key: last.answer[key] for key in ("answer", "answered_by", "reason", "evidence")})
         if unshown and last.answer["answer"] in {ANSWER_HARMLESS, ANSWER_NOT_REAL}:
-            undecided(f"{GAP_UNDECIDED}:own_code_not_whole", last.answer["reason"])
+            undecided(f"{GAP_UNDECIDED}:own_code_not_whole", last.answer["reason"] + (
+                f" (the look at all of the code has no answer: {failed_look.detail or failed_look.cause})" if failed_look else ""))
         elif last.answer["answer"] in DECIDED:
             row["state"] = DECIDED[last.answer["answer"]]
             if row["state"] == FIRST_CHECK_HARMLESS and not settings.admit_true_but_harmless:
