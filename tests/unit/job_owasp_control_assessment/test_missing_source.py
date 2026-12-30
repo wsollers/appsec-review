@@ -44,7 +44,8 @@ def assess(case, tmp_path, reason, *, fail_after=None, **limits):
             raise ModelOutputError("no usable answer")
         turn = unknown_turn(request)
         for item in turn["results"][0]["obligations"]:
-            item["rationale"] = f"{reason} (answer {len(calls)})"
+            text = reason if isinstance(reason, str) else reason[min(len(calls), len(reason)) - 1]
+            item["rationale"] = f"{text} (answer {len(calls)})"
         return ModelResult(turn)
 
     result = assessment.run_batch(
@@ -99,6 +100,114 @@ def test_the_first_answer_stands_when_the_turn_after_it_fails(case, tmp_path):
     calls, result, rationale = assess(case, tmp_path, "The body of clean_name is not in the evidence", fail_after=1)
     assert len(calls) > 1 and rationale.endswith("(answer 1)")
     assert result["worker"]["status"] == "succeeded"
+
+
+IN_TURN = ("The body of clean_name is not in the evidence", "The callers were not supplied",
+           "The body of `unrelated` is not in the evidence")
+
+
+@pytest.mark.parametrize("fail_after, taken", [(None, 3), (2, 2)], ids=["at-most-twice", "newest-answer-stands"])
+def test_an_answer_that_then_misses_something_else_gets_that_too(case, tmp_path, fail_after, taken):
+    calls, result, rationale = assess(case, tmp_path, IN_TURN, fail_after=fail_after)
+    second, third = calls[1:3]
+    assert not any("def show_user" in text for text in read(second))
+    assert any("def clean_name" in text for text in read(second)) and any("def show_user" in text for text in read(third))
+    assert rationale.endswith(f"(answer {taken})") and result["worker"]["status"] == "succeeded"
+    if fail_after is None:
+        assert len(calls) == 3 and "def unrelated" not in str([read(call) for call in calls])
+
+
+def test_what_is_in_no_readable_source_is_named_in_the_answer(case, tmp_path):
+    _, result, _ = assess(case, tmp_path, "The bodies of clean_name() and lost_check() are not in the evidence")
+    said, = {text for item in result["results"][0]["obligations"] for text in item["limitations"]
+             if text.startswith(missing_source.NOT_FOUND)}
+    assert said == missing_source.NOT_FOUND + "lost_check"
+
+
+CLASSES = {
+    "app/a.cpp": "bool First::Validate() {\n    return true;\n}\nbool Second::Validate() {\n    return true;\n}\n",
+    "app/b.cpp": "void Own::run() {\n    Validate();\n}\nbool Third::Validate() {\n    return a;\n}\n"
+                 "bool Own::Validate() {\n    return b;\n}\n",
+}
+
+
+def undecided(rationale, reached=(), **answer):
+    record = {"evidence_id": "e", "source_subject": {"language": missing_source.C_CPP, "name": "Own::run"},
+              "reference": {"source_identity": "app/b.cpp", "locator": {"path": "app/b.cpp", "file_sha256": "s", "lines": [1, 3]}}}
+    package = {"row_id": "r", "component": {"component_id": "c"}, "evidence_references": [record],
+               "proof_obligations": [{"obligation_id": "o", "evidence_ids": ["e"], "supported": True,
+                                      "subject": {"name": "Own::run"}}], "called_functions": {"e": list(reached)}}
+    item = {"obligation_id": "o", "outcome": "cannot_verify", "evidence_requests": [], "limitations": [], "assumptions": [],
+            "rationale": rationale, **answer}
+
+    class Source(Read):
+        sha256 = "s"
+
+        def __init__(self, path):
+            self.path, self.lines = path, CLASSES[path].splitlines()
+            self.subjects = subject_selection.parse_subjects(CLASSES[path], language=self.language)
+
+    return {"results": [{"row_id": "r", "obligations": [item]}]}, [package], Source
+
+
+def looked_up(*args, **answer):
+    proposal, packages, source = undecided(*args, **answer)
+    found = missing_source.missing_source(proposal, packages, (), (), CLASSES, open_source=source, most=2, max_lines=100)
+    return [(request["source_identity"], request["locator"]["lines"]) for request in found]
+
+
+OWN, THIRD = ("app/b.cpp", [7, 9]), ("app/b.cpp", [4, 6])
+
+
+def test_a_function_of_another_class_does_not_take_the_place_of_the_missing_one():
+    assert looked_up("The body of Third::Validate is missing.") == [THIRD]
+    assert looked_up("Something is missing.", assumptions=["Third::Validate in b.cpp checks the owner."]) == [THIRD]
+    assert looked_up("The body of `Validate` is missing.")[0] == OWN  # the class of the asked function
+    assert looked_up("The body of Gone::Validate is missing.")[0] == THIRD  # nothing better
+
+
+def test_every_readable_file_is_searched_and_the_own_one_comes_first():
+    listed = [f"app/other{number}.cpp" for number in range(60)]
+    proposal, packages, source = undecided("The body of `Validate` and of Gone::check() is missing.")
+    opened = []
+
+    def read(identity):
+        opened.append(identity)
+        return source("app/a.cpp" if identity in listed else identity)
+
+    given = missing_source.missing_source(proposal, packages, (), (), [*listed, "app/b.cpp"], open_source=read, most=2,
+                                          max_lines=100)
+    assert (given[0]["source_identity"], given[0]["locator"]["lines"]) == OWN and len(set(opened)) == 61
+    told = missing_source.with_not_found(proposal, packages, [*listed, "app/b.cpp"], (), None, open_source=read,
+                                         max_items=9, max_chars=900)
+    assert told["results"][0]["obligations"][0]["limitations"] == [missing_source.NOT_FOUND + "Gone::check"]
+
+
+def test_the_function_that_an_established_call_leads_to_comes_first():
+    reached = {"name": "Second::Validate", "identity": "app/a.cpp", "path": "app/a.cpp", "file_sha256": "s", "lines": [4, 6],
+               "readable": True}
+    assert looked_up("The body of `Validate` is missing.", [reached])[0] == ("app/a.cpp", [4, 6])
+
+
+def test_an_established_callee_of_another_component_is_given_as_plain_code():
+    reached = {"name": "Second::Validate", "identity": "app/a.cpp", "path": "app/a.cpp", "file_sha256": "s", "lines": [4, 6],
+               "readable": False, "through": ["Check"]}
+    proposal, packages, source = undecided("The body of Second::Validate is missing.", [reached])
+    entry, = missing_source.missing_definitions(proposal, packages, None, open_source=source, listed=["app/b.cpp"])
+    assert (entry["kind"], entry["match"], entry["through"], entry["asked"]) == (
+        side_context.CALL, "exact", ["Check"], ["Own::run"])
+    assert "bool Second::Validate()" in entry["text"] and "First" not in entry["text"]
+    again = [{"definitions": [entry]}]
+    assert missing_source.missing_definitions(proposal, packages, None, open_source=source, listed=["app/b.cpp"],
+                                              transcript=again) == []
+
+
+def test_a_namesake_of_another_class_is_not_what_was_missing():
+    proposal, packages, source = undecided("The bodies of Gone::Validate and Third::Validate are missing. " + " ".join(
+        f"Lost::part{number} is missing." for number in range(9)))
+    item, = missing_source.with_not_found(proposal, packages, CLASSES, (), None, open_source=source, max_items=5,
+                                          max_chars=400)["results"][0]["obligations"]
+    assert item["limitations"] == [missing_source.NOT_FOUND + "Gone::Validate, Lost::part0, Lost::part1, Lost::part2"]
 
 
 def test_a_refusal_reads_nothing_and_the_next_model_may_read_once(case, tmp_path, fallbacks):  # noqa: F811

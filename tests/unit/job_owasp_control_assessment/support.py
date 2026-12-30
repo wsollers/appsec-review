@@ -425,9 +425,11 @@ def execute(
     asvs_level: int | None = None,
     max_batch_size: int | None = None,
     changes: Mapping[str, Any] | None = None,
+    attempt: int = 1,
 ) -> dict[str, Any]:
     """Run the job; ``changes`` are laid over its settings, with ``models`` added to the configured ones."""
-    ctx = context_for(fixture, asvs_level=asvs_level, max_batch_size=max_batch_size, changes=changes)
+    ctx = context_for(fixture, asvs_level=asvs_level, max_batch_size=max_batch_size, changes=changes,
+                      attempt=attempt)
     built = build_job(infer=transport)
     with publication_scope(ctx):
         for validator in built.input_validators:
