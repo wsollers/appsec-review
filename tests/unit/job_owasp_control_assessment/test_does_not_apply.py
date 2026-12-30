@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections import Counter
+from dataclasses import replace
 
 import pytest
 
@@ -65,6 +66,16 @@ def test_satisfied_against_does_not_apply_is_no_failure_and_no_pass(answerable, 
     assert [gap for gap in row["gaps"] if SOME_WITHOUT_FAILURE in gap] and CONTROL_UNRESOLVED not in row["gaps"]
     published = {**row, "control_status": row["status"], "applicability": "applicable"}
     assert not row["lead_eligible"] and not verified_control_gap_candidate(published)
+
+
+@pytest.mark.parametrize(("assessor", "reviewer"), [(NA, "satisfied"), ("satisfied", NA)])
+def test_two_such_answers_of_one_model_are_not_a_second_opinion(answerable, tmp_path, assessor, reviewer):
+    infer = judged(answerable, {"control_assessor": [assessor] * 4, "independent_reviewer": [reviewer] * 4})
+    row, = run(answerable, tmp_path, lambda request, **options: replace(
+        infer(request, **options), served_model="one"))["results"]
+    assert NO_FAILURE_FOUND not in {value for item in row["obligations"] for value in (
+        item["disposition"], item["final_outcome"])}
+    assert row["status"] == "cannot_verify" and not [gap for gap in row["gaps"] if SOME_WITHOUT_FAILURE in gap]
 
 
 def test_a_failure_next_to_such_a_question_still_fails_the_row(answerable, tmp_path):

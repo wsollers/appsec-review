@@ -515,6 +515,23 @@ def test_a_call_seen_in_one_build_says_so_and_two_different_words_give_the_weake
     assert links["Rule::check_access", 4, 6]["match"] == "possible"
 
 
+@pytest.mark.parametrize("kind, how", [("virtual_call_single", "virtual"), ("pointer_call", "pointer")])
+def test_the_graph_does_not_establish_a_call_that_the_store_knows_to_be_indirect(world, stores, kind, how):  # noqa: F811
+    item = world(ORDERS)
+    item.merged.symbol("DeleteOrderMsg::Execute", "src/order.cpp", 7, 12)
+    item.merged.symbol("Rule::check_access", "src/other.cpp", 4, 6)
+    item.merged.call("DeleteOrderMsg::Execute", "Rule::check_access", "src/order.cpp", 10, dispatch="direct")
+
+    def link(**options):
+        package, _ = item.package("V8.2.2", **options)
+        names = {record["evidence_id"]: record["source_subject"]["name"] for record in package["evidence_references"]}
+        found, = (link for link in package["call_context"]["links"]
+                  if link["relation"] == "callee" and names[link["evidence_id"]] == "Rule::check_access")
+        return found["match"], found.get("call")
+    assert link() == ("exact", None)
+    assert link(stores=stores(RULE._replace(kind=kind), functions=ORDER_FUNCTIONS, roots=())) == ("possible", how)
+
+
 def test_a_call_that_can_run_many_functions_is_named_and_counted_and_none_is_sent(world, stores):  # noqa: F811
     many = tuple(Function(f"rule{at}", f"Rule{at}::check_access(int)", "src/other.cpp", 4, 6) for at in range(12))
     links, package = _callees(world, stores, OWN_CHECK, *(
@@ -625,6 +642,35 @@ def test_functions_behind_established_calls_are_known_without_being_sent(world, 
     assert call_context.REACHED not in canonical_json(request).decode()
     other = [item for item in package["proof_obligations"] if item is not question]
     assert question["evidence_ids"][0] not in batching._slice_package_obligations(package, other).get(call_context.REACHED, {})
+
+
+def test_only_calls_that_one_build_has_all_of_lead_to_a_function_behind(world, stores):  # noqa: F811
+    first, second = DEEP_CALLS[0], DEEP_CALLS[2]
+    names = {}
+    for case, own, others in (("both", (first, second), (first, second)), ("apart", (first,), (second,)),
+                              ("one", (first, second), (first,))):
+        package, _ = world(DEEP).package("V8.2.2", stores=stores(
+            *own, others=others, builds=("server", "client"), functions=DEEP_FUNCTIONS, roots=()))
+        question = next(value for name, value in _questions(package).items() if name.endswith("Execute"))
+        names[case] = [(entry["name"], entry.get("builds"))
+                       for entry in package[call_context.REACHED][question["evidence_ids"][0]]]
+    assert names == {"both": [("DeleteOrderMsg::DeleteItems", None), ("Store::Erase", None)],
+                     "apart": [("DeleteOrderMsg::DeleteItems", ["server"])],
+                     "one": [("DeleteOrderMsg::DeleteItems", None), ("Store::Erase", ["server"])]}
+
+
+@pytest.mark.parametrize("change", [{"file_sha256": "0" * 64}, {"name": "Store::Other"}], ids=["bytes", "name"])
+def test_a_looked_up_function_is_linked_only_with_the_same_bytes_and_name(world, stores, change):  # noqa: F811
+    item, package, question = _deep(world, stores)
+    primary = next(record for record in package["evidence_references"]
+                   if record["evidence_id"] == question["evidence_ids"][0])
+    known = package[call_context.REACHED][primary["evidence_id"]]
+    entry = next(entry for entry in known if entry["name"] == "Store::Erase")
+    whole = item.resolver.materialize(entry["identity"], component_id="api")["reference"]["locator"]
+    record = item.resolver.materialize(entry["identity"], component_id="api", locator={**whole, "lines": entry["lines"]})
+    assert call_context.reached_link(package, primary, record)["through"] == ["DeleteItems"]
+    changed = {**package, call_context.REACHED: {primary["evidence_id"]: [{**entry, **change}]}}
+    assert call_context.reached_link(changed, primary, record) is None
 
 
 @pytest.mark.parametrize("lines, outcome, taken", [
