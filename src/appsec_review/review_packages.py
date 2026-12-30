@@ -26,9 +26,10 @@ from appsec_review.jobs.artifacts import ASSEMBLED_REVIEW_PACKAGES
 from appsec_review.jobs.component_ownership import resolve_root_ownership
 from appsec_review.observability.spans import count_work
 from appsec_review.retrieval import RetrievalCore
-from appsec_review.retrieval.boundary_members import boundary_members
 from appsec_review.retrieval.model import LogicalIdentity, canonical_json
 from appsec_review.retrieval.source_text import SourceEncodingError, decode_source_text
+from appsec_review.retrieval.boundary_members import boundary_members
+from appsec_review.review.threat_links import UNASSIGNED as _UNASSIGNED, boundary_files as _boundary_files, place_files
 from appsec_review.storage.shared import consume_named, immutable_bytes, publish_named, safe_path
 
 
@@ -53,10 +54,8 @@ _MAX_CODEQL_FUNCTIONS_PER_PACKAGE = 64
 _MAX_CODEQL_FUNCTIONS_PER_LEAD = 8
 _MAX_CODEQL_NAME = 400
 _MAX_CODEQL_UNITS = 8
-_MAX_BOUNDARIES_PER_PACKAGE = 8
 _MAX_ORIGIN_ARCHIVES = 3
 _MAX_COMPILED_REASONS = 3
-_UNASSIGNED = "unassigned"
 _CODEQL_FUNCTIONS_NOTE = ("; the functions listed instead come from the accepted CodeQL database of the build, which "
                           "exports only functions near a recorded call, so a missing function proves nothing")
 _UNMAPPED_DOC_REASON = "route or boundary has not been mapped to a unique implementation component"
@@ -979,78 +978,6 @@ def _package_counts(leads: Mapping[str, Any], menus: Sequence[Any], documents: S
             "high_critical": len(expected["high_critical"]), "unknown": len(expected["unknown"])}
 
 
-@dataclass(frozen=True, slots=True)
-class _CutBoundary:
-    """A boundary whose file list the index cut, and the components that the dropped files can belong to."""
-    boundary_id: str
-    omitted: int
-    total: int
-    components: frozenset[str] | None
-
-    def may_hold(self, path: str, components: Iterable[str],
-                 boundary_files: Mapping[str, Mapping[str, bool]]) -> bool:
-        if self.boundary_id in boundary_files.get(path, {}):
-            return False
-        owners = {item for item in components if item != _UNASSIGNED and not item.startswith("disposition:")}
-        return self.components is None or not owners or not owners.isdisjoint(self.components)
-
-
-def _boundary_files(view: AcceptedShards) -> tuple[dict[str, dict[str, bool]], list[_CutBoundary]]:
-    """For each file, the trust boundaries that hold it and whether evidence about the boundary itself names it.
-
-    The second value lists the boundaries whose own file list is not whole.
-    """
-    found: dict[str, dict[str, bool]] = {}
-    cut: list[_CutBoundary] = []
-    for payload, _row in _facts(view, "threat_boundaries"):
-        result = payload.get("result")
-        if payload.get("fact_type") != "threat_boundary" or not isinstance(result, Mapping):
-            continue
-        cited = set(boundary_members(result, "evidence_paths"))
-        listed = boundary_members(result, "source_paths")
-        for path in listed:
-            held = found.setdefault(path, {})
-            held[result["boundary_id"]] = held.get(result["boundary_id"], False) or path in cited
-        total = result.get("source_path_count")
-        if type(total) is int and total > len(listed):
-            # The components were counted over every file, if the index knew the owners at all.
-            owned = any(link.get("files") for link in result.get("component_links") or () if isinstance(link, Mapping))
-            cut.append(_CutBoundary(str(result["boundary_id"]), total - len(listed), total,
-                                    frozenset(boundary_members(result, "component_ids")) if owned else None))
-    return found, sorted(cut, key=lambda item: item.boundary_id)
-
-
-def _trust_boundaries(selected: Sequence[Mapping[str, Any]], boundary_files: Mapping[str, Mapping[str, bool]],
-                      cut: Sequence[_CutBoundary] = ()) -> tuple[str | None, dict[str, Any]]:
-    """The boundary of a package if all its files are in one and in no other, and every candidate otherwise.
-
-    ``cut`` holds the boundaries that may have lost a file of the package.
-    """
-    located = [item["location"].get("source_path") for item in selected]
-    paths = sorted({path for path in located if path})
-    files: Counter[str] = Counter()
-    cited: Counter[str] = Counter()
-    for path in paths:
-        for boundary_id, is_cited in boundary_files.get(path, {}).items():
-            files[boundary_id] += 1
-            cited[boundary_id] += is_cited
-    if not paths:
-        state = "unknown"
-    elif not files:
-        state = "none"
-    elif len(files) > 1:
-        state = "ambiguous"
-    else:
-        state = "unique" if files.total() == len(paths) and all(located) else "partial"
-    if cut and state != "ambiguous":
-        state = "unknown"
-    ordered = sorted(files, key=lambda item: (-files[item], -cited[item], item))
-    return (ordered[0] if state == "unique" else None), {
-        "state": state, "package_files": len(paths), "total": len(ordered),
-        "candidates": [{"boundary_id": item, "files": files[item], "evidence_files": cited[item]}
-                       for item in ordered[:_MAX_BOUNDARIES_PER_PACKAGE]]}
-
-
 def _document_hunt(
     core: RetrievalCore,
     row: Any,
@@ -1893,7 +1820,7 @@ def assemble_review_packages(
     run_gaps.extend(check_gaps)
     lead_paths.update(str(payload["result"]["path"]) for _component, _number, checks, _more in check_groups
                       for payload, _row in checks)
-    boundary_files, cut_boundaries = _boundary_files(view)
+    boundary_files, cut_boundaries = _boundary_files(payload for payload, _row in _facts(view, "threat_boundaries"))
     # A component that only the scanner names is not the owner that the boundary's components were counted from.
     unowned_leads = {payload["result"]["observation_id"] for payload, _row in _facts(view, "scanner_correlation")
                      if payload.get("fact_type") == "lead" and payload["result"].get("component_basis") == "producer"
@@ -1938,10 +1865,8 @@ def assemble_review_packages(
             item.may_hold(lead["location"]["source_path"], () if lead["observation_id"] in unowned_leads else (
                 lead.get("component_ids") or (lead.get("component_id") or _UNASSIGNED,)), boundary_files)
             for lead in selected if lead["location"].get("source_path"))]
-        gaps.extend(_gap("threat_boundaries", item.boundary_id, "truncated",
-                         f"{item.omitted} of {item.total} files are missing from the file list of this trust boundary, "
-                         "so a file that is not listed there can still belong to it") for item in cut)
-        return _trust_boundaries(selected, boundary_files, cut)
+        gaps.extend(_gap("threat_boundaries", item.boundary_id, "truncated", item.reason) for item in cut)
+        return place_files([item["location"].get("source_path") for item in selected], boundary_files, cut)
 
     build_by_path: dict[str, list[tuple[Mapping[str, Any], Any]]] = {}
     for payload, row in _facts(view, "build_provenance"):

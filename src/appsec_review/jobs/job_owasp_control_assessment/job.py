@@ -11,7 +11,7 @@ import hashlib
 import json
 import math
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import threading
 import time
 from typing import Any
@@ -82,6 +82,7 @@ from appsec_review.jobs.artifacts import (
     OWASP_WORKBENCH,
     PRIORITY_ITEMS,
     PROFILE_DATA,
+    PROGRAM_REACHABILITY_SUMMARY,
     SOURCE_FILES,
     STATIC_TOOL_OBSERVATIONS,
     SVF_ALIAS_SCOPE_COVERAGE,
@@ -129,6 +130,10 @@ from appsec_review.owasp_workbench.compiled_branches import load as load_branche
 from appsec_review.owasp_workbench.recorded_expansions import load as load_macro_facts
 from appsec_review.owasp_workbench.repeats import ask_once, is_repeat, record_repeats
 from appsec_review.owasp_workbench.versions import implemented_parser_versions
+from appsec_review.reachability.callers import ProgramCallers
+from appsec_review.reachability.published import published_stores
+from appsec_review.review.issue_gate import stores_of_target
+from appsec_review.review.line_owners import C_FAMILY
 from appsec_review.review.scope import accept_manifest
 
 
@@ -184,6 +189,7 @@ CONSUMES = (
     TREE_SITTER_COVERAGE,
     GENERATED_SOURCE_BACKING,
     BINARY_PSEUDO_C,
+    PROGRAM_REACHABILITY_SUMMARY,
 )
 SCHEDULE_AFTER = (
     "job_post_build_security_assessment",
@@ -673,6 +679,15 @@ def _resolver(unit: UnitContext) -> EvidenceResolver:
                                 max_source_lines=typed.max_source_lines)
     resolver.definitions = (unit.outputs.get("batching.build_packages") or {}).get("definitions")
     return resolver
+
+
+def _program_callers(unit: UnitContext, evidence: Iterable[Mapping[str, Any]]) -> ProgramCallers:
+    """The callers that the program stores know. What is missing is a gap; the questions are asked all the same."""
+    paths = {str(item["reference"]["locator"].get("path") or "") for item in evidence}
+    if not any(PurePosixPath(path).suffix.casefold() in C_FAMILY for path in paths):
+        return ProgramCallers(())
+    stores = stores_of_target(published_stores(unit.job.run_root, unit.job.metadata_root), paths)
+    return ProgramCallers(stores.paths, stores.gaps)
 
 
 def _characterization_gaps(unit: UnitContext) -> list[str]:
@@ -1567,7 +1582,7 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
         # Callers from the code graph have a bound of their own, per question.
         callers = (CallContext(lambda: _resolver(unit), loaded["evidence"],
                                not_in_builds=loaded.get("not_in_builds", ()), macros=loaded.get("macros"),
-                               left_out=loaded.get("left_out_lines"))
+                               left_out=loaded.get("left_out_lines"), stores=_program_callers(unit, loaded["evidence"]))
                    if loaded["assessment_mode"] == "assessment" else None)
         built = {}
         try:

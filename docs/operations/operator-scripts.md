@@ -570,6 +570,13 @@ again with the reason, and the finished jobs among them.
 - **Placeholder output.** A job whose worker was killed twice (for example, out of memory) can
   end as `COMPLETED_WITH_GAPS` with only generated placeholders. Such a job runs again unless you pass `--keep-degraded`. A job with
   some real output is kept and listed as degraded; add `--rerun-job` to run it again.
+- **Gaps from an unexpected internal error.** A job in which our own code failed twice still finishes, with a
+  gap, and is kept: a fix alone does not repeat it. The plan lists each such kept job with the gap and the
+  `--rerun-job` option that repeats it. The fault type in `data/logs/pipeline.jsonl` decides (`unit_exception`, or a
+  review lane that failed), so memory faults, killed workers and ordinary tool gaps are not listed. A degraded job
+  whose cause the log does not hold is named separately. Errors that a job catches itself (for example
+  `SOURCE_LANE_FAILED` or `OWASP_BATCH_FAILED`) are not listed, because their records do not tell an internal error
+  from an external one. At most the last 1 GiB of the log is read; the plan says when that was not all of it.
 - **Jobs that are new since the run started.** A new job runs when a job that runs again reads its
   output (required or optional), when you name it with `--rerun-job`, or when only the last step of the
   graph waits for it. The plan shows it as `new in this version, runs for the first time`. Every job

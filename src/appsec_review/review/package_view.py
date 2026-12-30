@@ -1,4 +1,4 @@
-"""The model-facing view of a review package (``package-view/8``, review-protocol-v2.md section 4).
+"""The model-facing view of a review package (``package-view/9``, review-protocol-v2.md section 4).
 
 The stored package is hash-pinned and keeps every identity and every gap. A review cell is shown a *view* of
 it, built at cell time and never stored as an identity: labelled sections (``L`` lead, ``S`` source, ``K`` sink,
@@ -73,10 +73,11 @@ from appsec_review.review.slicing.spans import function_extents, macro_extent
 from appsec_review.review.source_windows import (
     EVALUATOR_ROOTS, TARGET_GUIDANCE_RE, SourceWindow, merge_ranges, shown_bytes, shown_line, windows_of,
 )
+from appsec_review.review.threat_links import BOUNDARY_ROLE, MODEL_CHECK_ROLE, ThreatLinks
 from appsec_review.review.tool_paths import GAP_PREFIX as TOOL_PATH_GAP_PREFIX, MAX_PATHS, MAX_STEPS, reduce_tool_path
 
 VIEW_SCHEMA = "appsec-review/review-package-view/1"
-VIEW_RULE = "appsec-review/package-view/8"
+VIEW_RULE = "appsec-review/package-view/9"
 GAP_VIEW_RULE = "appsec-review/package-gap-view/1"
 PROTOCOL = "review-protocol/2"
 MAX_INLINE_GAPS = 12
@@ -345,6 +346,8 @@ class _Builder:
                    "duplicate_of": lead.get("duplicate_of"),
                    "weaknesses": [{"cwe": item.get("cwe_id"), "name": item.get("name")}
                                   for item in lead.get("weaknesses", ())]}
+            if lead.get("unlocated_disposition"):
+                row.update({key: lead[key] for key in ("unlocated_disposition", "unlocated_detail") if key in lead})
             if "admission_reasons" in lead:
                 row["admission"] = list(lead["admission_reasons"])
                 row["advisory"] = lead.get("advisory_context")
@@ -400,7 +403,9 @@ class _Builder:
             rows.append({"section": "leads", "ref": lead["observation_id"], "family": lead["lead_family"],
                          "scanner": lead.get("scanner"), "rule": lead.get("rule_id"),
                          "severity": lead.get("reported_severity"), "message": lead.get("message"),
-                         "cwe": list(lead.get("rule_cwe", ())), "where": {"path": path, "line": lead.get("line")}})
+                         "cwe": list(lead.get("rule_cwe", ())), "where": {"path": path, "line": lead.get("line")},
+                         **({"unlocated_disposition": lead["unlocated_disposition"]}
+                            if "unlocated_disposition" in lead else {})})
         return rows
 
     def source_rows(self, leads: Sequence[Mapping[str, Any]]) -> tuple[list[dict[str, Any]], list[str]]:
@@ -2209,11 +2214,17 @@ def build_view(
             if len(found) != 1 or found[0]["kind"] != "review_signal":
                 raise IntegrityError("CBMC package context no longer resolves to its accepted result")
             bounded = {"bounded_analysis": bounded_summary(found[0]["payload"])}
+        linked = {}
+        if role in {BOUNDARY_ROLE, MODEL_CHECK_ROLE}:
+            found = core.find(identity=ref, indexes=("precomputed",), limit=1)["results"]
+            if not found:
+                raise IntegrityError("a threat model fact of the package context is no longer in the accepted index")
+            linked = ThreatLinks.shown(role, found[0]["payload"]["result"])
         if unit_reference is not None:
             tag = entry.get("tag") or tag_names.get(ref)
             unit_rows.append({"ref": ref, "role": role, "kind": entry["kind"], **({"tag": tag} if tag else {}),
                               **{key: entry[key] for key in ("name", "path", "line", "end_line") if key in entry},
-                              **navigation, **bounded,
+                              **navigation, **bounded, **linked,
                               **({"control_assessment": entry["control_assessment"]}
                                  if entry.get("control_assessment") is not None else {})})
             if embedded is None or (role, ref) not in embedded:
@@ -2224,7 +2235,7 @@ def build_view(
             memory.append({"ref": ref, "role": role, "kind": entry["kind"]})
         else:
             other.append({"ref": ref, "role": role, "kind": entry["kind"],
-                          **navigation, **bounded,
+                          **navigation, **bounded, **linked,
                           **({"control_assessment": entry["control_assessment"]}
                              if entry.get("control_assessment") is not None else {})})
 
@@ -2523,7 +2534,9 @@ def build_view(
             "lane": package.get("lane"), "lead_family": package.get("lead_family"),
             "persona": None, "stack_profile": None,
             "scope": {"component_id": scope.get("component_id"), "build_unit_id": scope.get("build_unit_id"),
-                      "partition_key": partition_key},
+                      "partition_key": partition_key,
+                      **({"trust_boundary_id": scope.get("trust_boundary_id"),
+                          "trust_boundaries": dict(scope["trust_boundaries"])} if "trust_boundaries" in scope else {})},
             "partition": package.get("partition"), "rank": package.get("rank"),
             "leads": view_leads, "source": view_source, "neighborhood": neighborhood, "build": build,
             "corroboration": corroboration, "tags": tags, "other_context": other_rows,

@@ -31,6 +31,8 @@ from appsec_review.runtime.registry import JobRegistry
 from appsec_review.storage import shared
 from tests.capture_fakes import build_capture_toml
 
+RUN_ID = "2026-10-08-0001"
+
 
 def _config(root: Path, *, configured_job: str = "job_fixture") -> Path:
     path = root / "appsec-review.toml"
@@ -59,7 +61,7 @@ workers = 1
     return path
 
 
-def _registry() -> JobRegistry:
+def _registry(*, stop_on_fault: bool = False) -> JobRegistry:
     registry = JobRegistry()
 
     def build():
@@ -70,10 +72,25 @@ def _registry() -> JobRegistry:
             UnitExecutor(units).execute,
             units=units,
             target_access=TargetAccess.NONE,
+            stop_on_fault=stop_on_fault,
         )
 
     registry.register("job_fixture", build)
     return registry
+
+
+class _Recorder:
+    """Lines written to a file: units run in a forked child, whose memory the test never sees."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+
+    def append(self, value: object) -> None:
+        with self.path.open("a", encoding="utf-8") as stream:
+            stream.write(json.dumps(value) + "\n")
+
+    def values(self) -> list:
+        return [json.loads(line) for line in self.path.read_text(encoding="utf-8").splitlines()]
 
 
 @pytest.mark.parametrize("commit", ["0123456789" * 4, None], ids=["git", "no-git"])
@@ -104,7 +121,7 @@ def test_real_dagster_lifecycle_publishes_and_reuses_shared_artifacts(tmp_path: 
     config_path = _config(tmp_path)
     with config_path.open("a", encoding="utf-8") as stream:
         stream.write("\n[jobs.job_fixture.steps.work.tasks.verify]\nworkers = 1\n")
-    seen_nodes: list[str] = []
+    seen_nodes = _Recorder(tmp_path / "seen-nodes.jsonl")
     fingerprint = "a" * 64
 
     def compute(context):
@@ -152,7 +169,7 @@ def test_real_dagster_lifecycle_publishes_and_reuses_shared_artifacts(tmp_path: 
 
     second = job.execute_in_process(tags={"appsec/application_run_id": run_root.name})
     assert second.success
-    assert seen_nodes == [
+    assert seen_nodes.values() == [
         "standalone__fixture__work__execute",
         "standalone__fixture__work__verify",
     ] * 2
@@ -196,7 +213,7 @@ def test_dagster_reuses_accepted_target_attempt_with_original_policy(
             f"target_root = {json.dumps(str(target))}\n"
             '\n[review_policy.releases]\nplatform = "fixture/1"\nvalidation = "fixture/1"\n'
         )
-    calls: list[str] = []
+    calls = _Recorder(tmp_path / "calls.jsonl")
 
     def produce(unit):
         calls.append(unit.job.attempt_id)
@@ -222,7 +239,7 @@ def test_dagster_reuses_accepted_target_attempt_with_original_policy(
     original_configuration = frozen_path.read_bytes()
 
     assert job.execute_in_process(tags={"appsec/application_run_id": run_root.name}).success
-    assert calls == ["attempt_0001"]
+    assert calls.values() == ["attempt_0001"]
     attempt_dirs = [p.name for p in attempts.iterdir() if not p.is_symlink() and p.name.startswith("attempt_")]
     assert attempt_dirs == ["attempt_0001"]
     assert claim_path.read_bytes() == original_claim
@@ -239,7 +256,7 @@ def test_definitions_discover_registry_and_configure_schedule(tmp_path: Path) ->
         def begin_attempt(self, job, *, trigger, orchestration, **kwargs):
             calls.append((trigger, orchestration))
             return {
-                "run_id": "test-run",
+                "run_id": RUN_ID,
                 "attempt_id": "attempt_0001",
                 "trigger": trigger,
                 "orchestration": orchestration,
@@ -254,7 +271,7 @@ def test_definitions_discover_registry_and_configure_schedule(tmp_path: Path) ->
         def finalize_attempt(self, job, claim):
             return {
                 "status": {
-                    "run_id": "test-run",
+                    "run_id": RUN_ID,
                     "attempt_id": "attempt_0001",
                     "trigger": claim["trigger"],
                     "status": "SUCCEEDED",
@@ -326,7 +343,7 @@ def test_target_bound_jobs_receive_target_snapshot(
         def begin_attempt(self, job, **kwargs):
             begun.append(kwargs)
             return {
-                "run_id": "test-run",
+                "run_id": RUN_ID,
                 "attempt_id": "attempt_0001",
                 "trigger": "manual",
                 "orchestration": kwargs["orchestration"],
@@ -341,7 +358,7 @@ def test_target_bound_jobs_receive_target_snapshot(
         def finalize_attempt(self, job, claim):
             return {
                 "status": {
-                    "run_id": "test-run",
+                    "run_id": RUN_ID,
                     "attempt_id": "attempt_0001",
                     "trigger": "manual",
                     "status": "SUCCEEDED",
@@ -374,7 +391,7 @@ def test_application_failure_fails_dagster_run(tmp_path: Path) -> None:
 
         def begin_attempt(self, job, **kwargs):
             return {
-                "run_id": "test-run",
+                "run_id": RUN_ID,
                 "attempt_id": "attempt_0001",
                 "trigger": "manual",
                 "orchestration": {},
@@ -390,7 +407,7 @@ def test_application_failure_fails_dagster_run(tmp_path: Path) -> None:
             raise AssertionError
 
     definitions = build_definitions(
-        _config(tmp_path), registry=_registry(), runner_factory=Runner
+        _config(tmp_path), registry=_registry(stop_on_fault=True), runner_factory=Runner
     )
     result = definitions.get_job_def("fixture").execute_in_process(raise_on_error=False)
     assert not result.success
@@ -464,6 +481,7 @@ def test_unit_output_metadata_serializes_producer_status(
     from dagster._core.execution.plan.outputs import StepOutputData, StepOutputHandle
     from dagster._serdes import deserialize_value, serialize_value
 
+    (tmp_path / "runs" / RUN_ID).mkdir(parents=True)
     output = {} if status is None else {"terminal_status": status}
     runner = SimpleNamespace(execute_or_reuse_unit=lambda job, claim, unit_id: output)
     job = build_definitions(
@@ -478,7 +496,8 @@ def test_unit_output_metadata_serializes_producer_status(
         add_output_metadata=metadata.update,
     )
     operation.compute_fn.decorated_fn(
-        context, {"run_id": "test-run", "attempt_id": "attempt_0001"}
+        context, {"run_id": RUN_ID, "attempt_id": "attempt_0001",
+                  "attempt_path": "jobs/job_fixture/default/attempt_0001"}
     )
     event = EventLogEntry(
         error_info=None,
@@ -749,7 +768,10 @@ def test_wave1_exposes_real_producer_shard_topology(tmp_path: Path) -> None:
         "evidence_collection__vulnerability_matching__grype_scan"
     )
     assert "target_catalog__finalize" in ancestors("ci_configuration_analysis__begin")
-    assert "ci_configuration_analysis__finalize" in upstream("target_analysis_plan__begin")
+    assert upstream("target_analysis_plan__begin") == {
+        "build_environment_analysis__finalize",
+        "source_history_analysis__finalize",
+    }
     assert "target_analysis_plan__finalize" in upstream("project_build__begin")
     assert "project_build__finalize" in upstream("language_build__begin")
     assert upstream("language_build__execute__rust") == {
@@ -1003,7 +1025,7 @@ def test_standalone_launch_records_completed_upstream_attempts(tmp_path: Path) -
     )
     flip_current_symlink(inst_dir, attempt_id)
 
-    seen_scope: list[dict[str, int]] = []
+    seen_scope = _Recorder(tmp_path / "seen-scope.jsonl")
 
     def read_upstream(unit):
         scope_art = Artifact("job_review_intake", "scope", "scope.json")
@@ -1028,12 +1050,19 @@ def test_standalone_launch_records_completed_upstream_attempts(tmp_path: Path) -
     job = definitions.get_job_def("fixture")
     tags = {"appsec/application_run_id": "2026-10-16-0004"}
     assert job.execute_in_process(tags=tags).success
-    assert seen_scope == [{"files": 1}]
+    assert seen_scope.values() == [{"files": 1}]
     claim = json.loads(
         (run_root / "jobs/job_fixture/default/attempt_0001/claim.json").read_text(encoding="utf-8")
     )
     assert claim["upstream_attempts"] == {"job_review_intake": {"default": "attempt_0001"}}
 
-    # Without current/ symlink, consumer artifact resolution fails cleanly
+    # Without current/ the input is missing: the unit's error is a recorded gap, never a clean result.
     (inst_dir / "current").unlink()
-    assert not job.execute_in_process(tags=tags, raise_on_error=False).success
+    assert job.execute_in_process(tags=tags, raise_on_error=False).success
+    attempt = run_root / "jobs/job_fixture/default/attempt_0002"
+    status = json.loads((attempt / "status.json").read_text(encoding="utf-8"))
+    assert status["terminal_status"] == "COMPLETED_WITH_GAPS"
+    result = json.loads((attempt / "result.json").read_text(encoding="utf-8"))
+    assert result["degraded_after_retry_fault"] is True and result["degraded_units"] == ["work.execute"]
+    assert "FileNotFoundError" in json.dumps(result["gaps"])
+    assert seen_scope.values() == [{"files": 1}]

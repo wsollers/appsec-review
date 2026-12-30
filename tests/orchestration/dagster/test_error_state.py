@@ -123,7 +123,9 @@ def test_step_failure_sensor_tracks_active_run_incrementally(instance, tmp_path:
         visible = 1
 
         def get_runs(self, filters, limit):
-            assert filters.job_name == "wave1_review" and limit
+            assert filters.job_name in ("wave1_review", "wave1_collection") and limit
+            if filters.job_name == "wave1_collection":
+                return []
             return [terminal.with_status(dagster.DagsterRunStatus.STARTED)]
 
         def get_run_by_id(self, wanted):  # pragma: no cover - active runs are listed

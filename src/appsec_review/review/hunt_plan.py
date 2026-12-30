@@ -66,6 +66,7 @@ from appsec_review.review.identity import sha256_hex
 from appsec_review.review.models import SecurityPredicate
 from appsec_review.review.scope import ScopeGap
 from appsec_review.review.team_contracts import HuntCohort, HuntScopeAccounting
+from appsec_review.review.threat_links import ThreatLinks
 from appsec_review.review.units import (
     CONFIGURED_SKIP_REASON,
     CUTOFF_REASON,
@@ -90,6 +91,7 @@ AREA_REACHED, AREA_NOT_REACHED = "reached", "not_reached"
 UNPLANNED_AREA = "_unplanned"      # never a planner's area id: those start with a letter
 MAX_MISSION_CHARS = 2000
 MAX_TEXT_CHARS = 2400
+MAX_FILE_CHECKS = 4       # checks of one file, and interactions of one check, that a brief shows
 MISSION_CHARS = MAX_MISSION_CHARS
 TEXT_CHARS = MAX_TEXT_CHARS
 _AREA_ID = re.compile(r"[a-z][a-z0-9_-]{0,47}")
@@ -167,6 +169,7 @@ class FileFact:
     facets: tuple[str, ...] = ()        # closed collation tag ids (exposure:*, trust:*, ...)
     threat_tags: tuple[str, ...] = ()   # closed threat tag ids (capec:*)
     history_gap: str | None = None      # reason word when no source with history owns the file
+    model_checks: tuple[Mapping[str, Any], ...] = ()  # authentication and key steps the threat model names here
 
 
 @dataclass(frozen=True, slots=True)
@@ -283,6 +286,7 @@ def gather_inputs(scope: Any, collection: Any, ranked: Sequence[RankedUnit], gra
             if item.lead.path:
                 counts[item.lead.path]["excluded"] += 1
     history = history_coverage(scope.store, scope.producer("source_history").shards)
+    links = ThreatLinks.load(scope)
     files = []
     for source in scope.source_files:
         if source.disposition != FIRST_PARTY:
@@ -293,7 +297,7 @@ def gather_inputs(scope: Any, collection: Any, ranked: Sequence[RankedUnit], gra
             lps.get(source.path), hotspot.get(source.path), counts[source.path]["admitted"],
             counts[source.path]["excluded"], counts[source.path]["other"],
             tuple(sorted(facets.get(source.path, ()))), tuple(sorted(threat.get(source.path, ()))),
-            history.gap_for(source.path)))
+            history.gap_for(source.path), tuple(fact.result for fact in links.checks.get(source.path, ()))))
     first_party = {item.path for item in files}
     by_function: dict[str, Counter] = defaultdict(Counter)
     for fact in graph.facts.values():
@@ -343,6 +347,11 @@ def gather_inputs(scope: Any, collection: Any, ranked: Sequence[RankedUnit], gra
     for name in ("review_prioritization", "security_tagging"):
         if not scope.producer(name).shards:
             gaps.append(f"{name}: producer unavailable; its signal is unknown, not zero")
+    if not links.available:
+        gaps.append("threat_boundaries: producer unavailable; its signal is unknown, not zero")
+    elsewhere = sum(len(checks) for path, checks in links.checks.items() if path not in first_party)
+    if elsewhere:
+        gaps.append(f"threat_boundaries: {elsewhere} checks of the threat model are in files this brief does not list")
     languages: Counter = Counter(source.language or "unknown" for source in scope.source_files
                                  if source.disposition == FIRST_PARTY)
     return BriefInputs(
@@ -388,7 +397,7 @@ def _file_priority(
     item: FileFact, functions_in: Mapping[str, int], entries_in: Mapping[str, int], *, scanner_blind: bool = False
 ) -> tuple:
     lead_boost = 0 if scanner_blind else (item.admitted_leads + item.excluded_leads)
-    return (-min(1, entries_in.get(item.path, 0)), -(item.lps or 0), -lead_boost,
+    return (-min(1, entries_in.get(item.path, 0)), -min(1, len(item.model_checks)), -(item.lps or 0), -lead_boost,
             -functions_in.get(item.path, 0), item.path)
 
 
@@ -408,14 +417,14 @@ def _files_with_signal(inputs: BriefInputs, functions_in: Mapping[str, int],
                        entries_in: Mapping[str, int]) -> list[FileFact]:
     """The files a brief lists, in planning order.
 
-    A file with no signal at all (no complexity or hotspot points, no lead, no function, no entry point, no facet
-    or threat tag) is routing noise for the planner: counted, never listed.
+    A file with no signal at all (no complexity or hotspot points, no lead, no function, no entry point, no facet,
+    threat tag or check the threat model names) is routing noise for the planner: counted, never listed.
     """
     blind = bool(inputs.scanner_blind)
     with_signal = [item for item in inputs.files
                    if item.lps is not None or item.hotspot is not None or functions_in.get(item.path) or entries_in.get(item.path)
                    or (not blind and (item.admitted_leads or item.excluded_leads or item.other_leads))
-                   or item.facets or item.threat_tags]
+                   or item.facets or item.threat_tags or item.model_checks]
     return sorted(with_signal, key=lambda item: _file_priority(item, functions_in, entries_in, scanner_blind=blind))
 
 
@@ -497,6 +506,19 @@ def build_briefs(inputs: BriefInputs, bounds: BriefBounds, *, agents: int, max_a
     return briefs
 
 
+def _check_rows(checks: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """The checks of one file for the brief; the most cited first, and how much each shortened list leaves out."""
+    def row(item: Mapping[str, Any]) -> dict[str, Any]:
+        lists = {key: list(item.get(key) or ()) for key in ("interactions", "proves")}
+        omitted = {key: len(values) - MAX_FILE_CHECKS for key, values in lists.items() if len(values) > MAX_FILE_CHECKS}
+        return {"lines": [item.get("start_line"), item.get("end_line")],
+                **{key: [_short(str(value), 120) for value in values[:MAX_FILE_CHECKS]] for key, values in lists.items()},
+                **({"omitted": omitted} if omitted else {})}
+
+    first = sorted(checks, key=lambda item: -len(item.get("interactions") or ()))[:MAX_FILE_CHECKS]
+    return {"total": len(checks), "omitted": len(checks) - len(first), "checks": [row(item) for item in first]}
+
+
 def build_brief(inputs: BriefInputs, bounds: BriefBounds, *, agents: int, max_areas: CountLimit,
                 hunt_max_units: CountLimit, max_mission_chars: int = MAX_MISSION_CHARS,
                 part: BriefPart | None = None) -> Brief:
@@ -559,7 +581,8 @@ def build_brief(inputs: BriefInputs, bounds: BriefBounds, *, agents: int, max_ar
                              "other": item.other_leads},
                    "functions": functions_in.get(item.path, 0), "entry_points": entries_in.get(item.path, 0),
                    "facets": list(item.facets), "threat_tags": list(item.threat_tags),
-                   **({"history_gap": item.history_gap} if history_partial and item.history_gap else {})}
+                   **({"history_gap": item.history_gap} if history_partial and item.history_gap else {}),
+                   **({"model_checks": _check_rows(item.model_checks)} if item.model_checks else {})}
                   for item in sorted(listed_files, key=lambda item: int(file_label[item.path][1:]))],
         "functions": [{"id": function_label[item.identity], "name": _short(item.name, 160),
                        "file": file_label[item.path], "line": item.line, "sinks": item.sinks,
@@ -591,6 +614,9 @@ def build_brief(inputs: BriefInputs, bounds: BriefBounds, *, agents: int, max_ar
                 + "; priority 1 is hunted first.",
                 *(["This brief is one part of the surface: plan only what it lists; the other parts are planned separately."]
                   if part is not None else []),
+                *(["model_checks name code the threat model reads as an authentication or key step: plan an area that asks "
+                   "whether it proves who the caller is. They are places to look, not evidence of a weakness."]
+                  if any(item.model_checks for item in listed_files) else []),
                 f"weakness_classes use the closed security_predicate vocabulary; mission is at most {max_mission_chars} characters.",
             ],
             "weakness_classes": [item.value for item in SecurityPredicate],

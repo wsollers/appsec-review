@@ -14,6 +14,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
+from itertools import islice
 import json
 import os
 from pathlib import Path
@@ -40,6 +41,14 @@ FAILED_STEP = "one of its steps failed in the parent run"
 NEW_JOB = "new in this version, runs for the first time"
 # What reading a version's review graph and configuration needs from the repository.
 GRAPH_SOURCES = ("src", "profiles", "deploy/dagster", "appsec-review.toml")
+# The event log's records of an error that became a gap of a finished job.
+RETRY_EVENT, LANE_EVENT = "EXECUTION_RETRY_OUTCOME", "INFERENCE_REVIEW_LANE_FAILED"
+UNHANDLED_ERROR = "unit_exception"  # the other fault types are memory faults and killed workers
+# A lane rebuilt after a fault, which has its own retry event, and a memory fault: no error in the code.
+NOT_AN_ERROR = ("RetryFaultSalvaged", "MemoryError")
+LOG_BYTES = 1 << 30  # the newest part of the event log that is read
+LINE_BYTES = 1 << 20
+GAPS_READ = 10_000
 
 
 # -- which jobs run again -------------------------------------------------------------------------
@@ -111,6 +120,14 @@ def plan_job_ids(step_keys: Iterable[str]) -> set[str]:
             if key.endswith("__begin") and key.removesuffix("__begin") + "__finalize" in keys}
 
 
+def attempt_result(attempt: Path) -> dict | None:
+    try:
+        result = json.loads((attempt / "result.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return result if isinstance(result, dict) else None
+
+
 def degraded_state(instances: Iterable[tuple[str, Path, dict]]) -> str | None:
     """``placeholder`` when a job published only synthesized artifacts, ``partial`` when some are real."""
     degraded = real = False
@@ -118,11 +135,8 @@ def degraded_state(instances: Iterable[tuple[str, Path, dict]]) -> str | None:
         if status.get("terminal_status") != "COMPLETED_WITH_GAPS":
             real = True
             continue
-        try:
-            result = json.loads((attempt / "result.json").read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            result = None
-        if isinstance(result, dict):
+        result = attempt_result(attempt)
+        if result is not None:
             synthesized = set(result.get("synthesized_artifacts") or ())
             if result.get("degraded_after_retry_fault") is not True or not synthesized:
                 real = True
@@ -139,6 +153,75 @@ def degraded_state(instances: Iterable[tuple[str, Path, dict]]) -> str | None:
     if not degraded:
         return None
     return "partial" if real else "placeholder"
+
+
+def fault_events(run_root: Path) -> tuple[list[dict], bool]:
+    """The event log's records of faults that became gaps, and whether the whole log was read."""
+    found: list[dict] = []
+    try:
+        stream = (run_root / "data" / "logs" / "pipeline.jsonl").open("rb")
+    except OSError:
+        return found, False
+    names = (RETRY_EVENT.encode(), LANE_EVENT.encode())
+    with stream:
+        size = os.fstat(stream.fileno()).st_size
+        left = min(size, LOG_BYTES)
+        stream.seek(size - left)
+        while left > 0 and (line := stream.readline(min(left, LINE_BYTES))):
+            left -= len(line)
+            if any(name in line for name in names):
+                try:
+                    record = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(record, dict) and isinstance(record.get("details"), dict):
+                    found.append(record)
+    return found, size <= LOG_BYTES
+
+
+def recorded_gap(attempts: Iterable[Path], unit_id: str) -> str | None:
+    """The gap that the fault guard recorded for this unit."""
+    from appsec_review.runtime.artifacts import iter_instance_gaps
+
+    for attempt in attempts:
+        try:
+            for gap in islice(iter_instance_gaps(attempt), GAPS_READ):
+                if gap.unit_id == unit_id and "after retry fault: attempt_1(" in gap.reason:
+                    return gap.reason
+        except (OSError, ValueError, LookupError):
+            continue
+    return None
+
+
+def error_gaps(run_root: Path, kept: Mapping[str, Iterable[tuple[str, Path, dict]]]
+               ) -> tuple[list[tuple[str, str]], list[str], bool]:
+    """Gaps of kept jobs that an unexpected error caused, degraded jobs whose cause the log does not hold, and
+    whether the whole log was read. The fault type in the log decides, not the wording of a gap."""
+    attempts: dict[tuple[str, str], list[Path]] = {}
+    for job, instances in kept.items():
+        for _name, attempt, status in instances:
+            if status.get("terminal_status") == "COMPLETED_WITH_GAPS":
+                attempts.setdefault((job, attempt.name), []).append(attempt)
+    if not attempts:
+        return [], [], True
+    events, complete = fault_events(run_root)
+    explained, rows = set(), {}
+    for event in events:
+        key, details = (event.get("job_id"), event.get("attempt_id")), event["details"]
+        if key not in attempts:
+            continue
+        if event.get("event_type") == LANE_EVENT:
+            lane, error = details.get("lane"), details.get("error_type")
+            if error not in NOT_AN_ERROR:
+                rows[key, f"lane {lane}"] = f"the review lane {lane} failed: {error}"
+        elif event.get("event_type") == RETRY_EVENT and details.get("outcome") == "FAULTED_AGAIN":
+            explained.add(key)
+            if details.get("fault_type") == UNHANDLED_ERROR:
+                unit = str(details.get("unit_id"))
+                rows[key, unit] = recorded_gap(attempts[key], unit) or f"{unit}: {details.get('error_summary')}"
+    unknown = [job for (job, name), paths in attempts.items() if (job, name) not in explained
+               and any((attempt_result(path) or {}).get("degraded_after_retry_fault") is True for path in paths)]
+    return [(key[0], " ".join(text.split())) for (key, _unit), text in rows.items()], unknown, complete
 
 
 # -- one restart ----------------------------------------------------------------------------------
@@ -249,6 +332,16 @@ class Restart:
         weak = [job for job in plan.kept if degraded.get(job)]
         if weak:
             say(f"  kept although degraded ({len(weak)}): {names(weak)} (add --rerun-job <job> to run one again)")
+        errors, unknown, complete = error_gaps(self.run_root, {job: instances[job] for job in plan.kept})
+        if errors:
+            say(f"  kept with a gap from an unexpected internal error ({len(errors)}); if the fix concerns it, run the job again:")
+            for job, text in errors:
+                say(f"    --rerun-job {job}  {text}")
+        if unknown:
+            say(f"  kept although degraded, and the event log does not hold the cause ({len(unknown)}): {names(unknown)}")
+        if not complete:
+            say(f"  the event log is missing or longer than {LOG_BYTES >> 20} MiB (only its end was read): a gap from an "
+                "unexpected internal error may not be listed")
         if plan.left_out:
             say(f"  new in this version, but nothing that runs here needs them, so left out ({len(plan.left_out)}): "
                 f"{names(plan.left_out)} (add --rerun-job <job> to run one)")

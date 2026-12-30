@@ -968,8 +968,8 @@ def test_95_line_nginx_site_conf_with_zero_symbols_is_included_in_full_without_l
     )
     core = RetrievalCore(tmp_path / "runs", run_id, manifest_path=manifest_path)
 
-    raw_one_line = core.read_excerpt(identity=nginx_id.value, context_lines=0)["results"][0]["excerpt"]
-    assert raw_one_line.splitlines() == [nginx_lines[0]]
+    raw = core.read_excerpt(identity=nginx_id.value, context_lines=0)["results"][0]["excerpt"]
+    assert raw.splitlines() == nginx_lines
 
     labelled: list[dict[str, Any]] = []
     lbl_num = 1

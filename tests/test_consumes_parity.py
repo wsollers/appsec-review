@@ -58,11 +58,15 @@ def test_security_tagging_declares_the_manifest_publishers_it_follows() -> None:
     assert set(job.upstream_jobs) <= set(upstream_closure(job.job_id, dependencies, set(dependencies)))
 
 
+OWASP_CONTEXT_JOBS = {"job_program_reachability"}  # shows callers as context; none of its records can be cited
+
+
 def test_owasp_declares_exact_selected_owners_and_source_custody() -> None:
     from appsec_review.owasp_workbench.evidence import UPSTREAM_JOBS
     registry, _, _ = _graph()
     owasp = registry.build("job_owasp_control_assessment")
-    assert set(owasp.upstream_jobs) == set(UPSTREAM_JOBS)
+    assert not OWASP_CONTEXT_JOBS & set(UPSTREAM_JOBS)
+    assert set(owasp.upstream_jobs) == set(UPSTREAM_JOBS) | OWASP_CONTEXT_JOBS
     assert any(item.job == "job_target_catalog" and item.name == "source_files" for item in owasp.consumes)
 
 
@@ -71,7 +75,7 @@ def test_owasp_evidence_import_does_not_depend_on_registry_preload() -> None:
         sys.executable, "-c",
         "from appsec_review.owasp_workbench.evidence import EvidenceResolver, UPSTREAM_JOBS; "
         "from appsec_review.jobs.job_owasp_control_assessment import build_job; "
-        "assert set(UPSTREAM_JOBS) == set(build_job().upstream_jobs)",
+        f"assert set(UPSTREAM_JOBS) | {OWASP_CONTEXT_JOBS!r} == set(build_job().upstream_jobs)",
     ], cwd=Path(__file__).resolve().parents[1], text=True, capture_output=True, check=False)
     assert result.returncode == 0, result.stderr
 

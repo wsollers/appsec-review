@@ -303,7 +303,7 @@ def test_copilot_prod_hybrid_bounds_astra_to_360s_one_retry_and_carbon_to_420s()
             assert node["timeout_seconds"] in {300, 360}, entry
 
     assert astra_count == 9
-    assert neon_count == 7
+    assert neon_count == 9
 
     for job_id in (
         "job_target_analysis_plan",
