@@ -313,6 +313,72 @@ The `MASVS-NETWORK-1` obligation records what runtime evidence would require, bu
 runtime adapter**. It remains unsupported even with `dynamic_authorized = true`. Static TLS/HTTPS
 strings and MASTG mappings are not runtime transport proof.
 
+### Code that the first reading can't read
+
+The scanner reads a C or C++ block by its head, the text between the last statement and the `{`. A head with something
+unexpected in it, for example a macro without a semicolon before a `namespace`, used to lose the whole block and every
+function in it without a word. With `handler_questions`, such a block is read a second time (`c_heads.py`): known kinds
+of heads are searched from the end of the text back, and a `namespace`, `class` or `extern "C"` is entered. Functions
+that only this reading finds are asked about as the question set `late-read`, in rows and batches of their own, with
+the same procedures. The questions and batch ids that existed before don't change.
+
+A block that still can't be read is a gap `not checked: <file> lines <first>-<last>`, and `coverage.source_not_read`
+counts files, blocks and lines. Tables, enumerations and the bodies of macros are no such blocks.
+
+### Handlers of remote messages
+
+A server's most exposed functions are the handlers of messages that another machine sends. With `handler_questions`,
+the job takes them from the program's own declaration instead of from names in the function (`message_lists.py`):
+
+- a list of macro uses with one message class each, in which the macro's name says that the messages go to the server or
+  can come from either side. A list counts only when at least three of its classes have a handler method;
+- registrations that pass a message name or value and a function, when the function takes a sender or the call names a
+  network.
+
+Every declared handler gets the questions that fit what its code does (`handler_code.py`, `handler_procedures.py`), as
+the question set `messages`:
+
+| ASVS control | Asked about a handler that |
+|---|---|
+| `V2.2.1` | uses an amount, count, price or similar value: negative, zero, too large, a total that wraps, more than is there |
+| `V2.2.3` | uses several related values: do they fit each other and what the server knows |
+| `V2.3.1` | begins, continues or ends something, or whose message has a partner: a message without, before or twice after its partner |
+| `V2.3.2` | uses a limit, budget, quota or waiting time |
+| `V2.3.3` | takes in one place and gives in another: what stays when a step fails |
+| `V2.3.4` | claims, reserves, buys or collects something that exists once |
+| `V8.2.3` | takes several fields of an object from the sender |
+| `V8.2.1`, `V8.2.2` | carries out an operation, or names an object, and is not asked by the older rules |
+| `V16.5.3` | finds a broken rule, only logs it and goes on |
+
+`V16.5.3` is also asked about the functions that a handler calls directly and about the function that takes the
+handler's work out of a queue. That one is found by the named value that the handler puts in and a `case` or comparison
+takes out. The record names the lines to look at first, the messages, their partners and the place of the declaration.
+The questions say that another way to break the control counts as well.
+
+What is not covered is said:
+
+- A handler without a question is a gap `not checked: <function> (<file>:<lines>)` with the reason, for example that it
+  changes nothing, that it is too long, or that its control was not chosen. `coverage.message_handlers` has the number of
+  declared handlers, the number with a question, and the others by name.
+- Declared messages without a known handler, and messages that go to a client, are counted in the limitations.
+- Only direct calls are searched for ignored rule breaks, one step deep; a name that several functions have is skipped.
+- A check whose refusal depends on what the log function returns is no ignored rule break. The other handler questions
+  show that code.
+
+### Places that the network reaches come first
+
+With `network_first`, the stores of `job_program_reachability` decide which batches are launched, and under a limit kept,
+first (`network_order.py`): places with a shown way from the network, then with a possible way, then with a way from
+other input, then unknown ones, and last the functions that no store has although every build has a usable store. A
+declared handler counts as possible at least. Within a group the order is the one described in the
+[validation step](../operations/job_owasp_control_assessment.md#validation). A batch counts by its nearest place.
+
+A way that no store knows proves nothing. Such a place keeps its question, is asked later, and is never called
+unreachable or safe. Without any store all places are unknown and the order stays as it was. The order changes no
+request. `max_questions` limits the number of questions: the nearest ones stay, and every other one is recorded as
+`not assessed: … this place is not checked`. `coverage.questions_beyond_limit` counts those per control and
+`coverage.questions_by_reach` the asked and the unchecked ones per group.
+
 ### Reads must fit the next request
 
 One turn may ask for many long excerpts. `owasp_workbench/read_budget.py` measures each turn's answers with the
@@ -837,12 +903,18 @@ with the same version of the application stays usable. The limitations of the jo
 
 A file can belong to several components, so the same function can meet the same control several times.
 `owasp_workbench/repeats.py` asks such a question once and records the answer with every component. Two questions
-are the same only when all of these are equal: the control and its profile, the component roles, the obligation
-(function, procedure, scope), the source records it is sent with, and its callers. Only identifiers that name the
-component itself are left out of the comparison. Routing and graph context, which the request labels as not
-evidence, and the package's limitations are not compared.
+are the same only when these are equal: the control and its profile, the obligation (function, procedure, scope), the
+function's own source records, the linked callers and callees with what is said about them, and the component roles.
+Identifiers that name the component itself are left out of the comparison. Routing and graph context, which the request
+labels as not evidence, and the package's limitations are not compared.
 
-- The component with the most readable sources asks. The other obligations carry `not_asked` with the row they
+With `wider_repeats`, the roles don't count either, and the question that is asked may show more linked source than its
+copy, never less; only more source may answer what the copy calls unknown. The [handlers](#handlers-of-remote-messages)
+and the functions that are found late always use this rule. For the other questions it takes copies out of requests, so
+answers that an earlier attempt of the run paid for don't fit them anymore. Set it to `false` to keep those.
+
+- The component that is shown the most source asks, then the one that may read the most files. A component that is only
+  for tests asks only when no other one does. The other obligations carry `not_asked` with the row they
   repeat, and leave the requests together with source that only they needed.
 - At the join each copy gets the assessor's and the reviewer's answer. Its citations are read again for its own
   component and pass the same acceptance checks. One that this component cannot read is rejected, so the copy is

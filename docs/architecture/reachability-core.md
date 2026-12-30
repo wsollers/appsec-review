@@ -17,7 +17,7 @@ link between two findings.
 
 The package uses the Python standard library only and imports nothing else from this repository.
 [`job_program_reachability`](../operations/job_program_reachability.md) makes the stores and `job_inference_security_review` asks them.
-`callers.py` reads the callers of one function from them for `job_owasp_control_assessment`, which decides nothing by reachability.
+`callers.py` reads the callers of one function from them for `job_owasp_control_assessment`, which decides nothing by reachability; it only asks first about places that network input reaches.
 The binary call graph is a separate change that builds on this page.
 
 ## The three answers
