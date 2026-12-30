@@ -25,7 +25,7 @@ from typing import Any
 
 from appsec_review.reachability.export import OPTIONAL
 from appsec_review.reachability.identity import difference, manifest_name
-from appsec_review.reachability.store import Program, StoreError, publish
+from appsec_review.reachability.store import Program, StoreError, file_state, publish
 from appsec_review.storage import atomic_json, file_sha256
 from appsec_review.storage.lock import FileLock, LockUnavailable
 
@@ -38,6 +38,8 @@ NO_CODEQL_RESULT = "reachability: the run has no CodeQL result, so no C++ databa
 #: ``cpp_databases`` can't name this one: only the target's files say that a C++ database is missing.
 NO_CPP_DATABASE = "reachability: the run's CodeQL result has no C++ database for the target's C and C++ files"
 _IDENTITY = re.compile(r"[0-9a-f]{64}")
+#: The files that this process has hashed, with the state that they had and their hash. A review asks for its stores several times.
+_HASHED: dict[Path, tuple[tuple[int, ...], str]] = {}
 
 
 @dataclass(frozen=True, slots=True)
@@ -118,6 +120,7 @@ def publish_stores(stores: Iterable[Path], *, database_identity: str, metadata_r
     rows: list[dict[str, Any]] = []
     for path in map(Path, stores):
         with Program(path) as program:
+            checked = file_sha256(path)
             program.verify()
             origin, build, content = program.meta["origin"], program.build, program.sha256
         if origin != database_identity:
@@ -130,7 +133,12 @@ def publish_stores(stores: Iterable[Path], *, database_identity: str, metadata_r
             partial = folder / f".{name}.partial"
             shutil.copyfile(path, partial)
             publish(partial, folder / name)
-        rows.append({"build": build, "file": name, "sha256": file_sha256(folder / name), "program_sha256": content})
+            # Whoever finds this hash again doesn't verify the content, so it has to be the hash of what was verified.
+            if file_sha256(folder / name) != checked:
+                raise StoreError(f"{path} was changed while it was published")
+        else:
+            checked = file_sha256(folder / name)
+        rows.append({"build": build, "file": name, "sha256": checked, "program_sha256": content})
     if not rows:
         raise StoreError("no store to publish")
     document = {"schema": SCHEMA, "database_identity": database_identity,
@@ -264,11 +272,17 @@ def _files(folder: Path, identity: str, rows: Iterable[Mapping[str, Any]]) -> li
     found = []
     for row in rows:
         path = folder / Path(row["file"]).name
-        if file_sha256(path) != row["sha256"]:
-            raise ValueError(f"{path.name} was changed")
+        state = file_state(path)
+        if state is None or _HASHED.get(path) != (state, row["sha256"]):
+            if file_sha256(path) != row["sha256"]:
+                raise ValueError(f"{path.name} was changed")
+            if state is not None:
+                _HASHED[path] = state, row["sha256"]
         with Program(path) as program:
             if program.sha256 != row["program_sha256"] or program.meta["origin"] != identity:
                 raise ValueError(f"{path.name} belongs to another database")
+            if program.file == state:
+                program.verified()      # ``publish_stores`` had verified it before it recorded the hash.
         found.append((path, {key: str(row[key]) for key in ("build", "sha256", "program_sha256")}))
     if not found:
         raise ValueError("no store is listed")

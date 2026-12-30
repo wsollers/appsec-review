@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import sqlite3
 import subprocess
@@ -11,7 +12,7 @@ import pytest
 
 from appsec_review.config.vetting import VettingSettings, parse_vetting
 from appsec_review.jobs.artifacts import CODEQL_PLAN_AND_SUMMARY, TREE_SITTER_AST
-from appsec_review.reachability import Builder, Function, Root, StoreError
+from appsec_review.reachability import Builder, Function, Root, StoreError, published, query, store as core
 from appsec_review.reachability.published import (
     FOLDER, MANIFEST, NO_CODEQL_RESULT, NO_CPP_DATABASE, PublishedStores, publish_stores, published_stores,
 )
@@ -21,8 +22,6 @@ from appsec_review.runtime.artifacts import Artifact, INSTANCE_STATUS_SCHEMA
 from appsec_review.storage.atomic import file_sha256
 
 SERVER, CLIENT = "a" * 64, "b" * 64
-
-
 LISTENS = Root("main", "untrusted_input", source="network", detail="recv")
 
 
@@ -107,6 +106,61 @@ def test_a_store_with_the_same_content_doesnt_replace_the_file_that_a_run_names(
     stored.write_bytes(b"damaged")
     again = publish_stores([same], database_identity=SERVER, metadata_root=metadata)
     assert file_sha256(stored) == again["stores"][0]["sha256"] == file_sha256(same)
+
+
+def _change(path: Path) -> None:
+    """Another content of the same size, at another time."""
+    before = path.stat()
+    path.chmod(0o600)
+    with sqlite3.connect(path) as database:
+        database.execute("UPDATE functions SET start_line = 2")
+    os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns + 1))
+    assert path.stat().st_size == before.st_size
+
+
+def test_a_process_reads_a_store_once_to_check_it_and_again_after_a_change(tmp_path: Path, monkeypatch) -> None:
+    metadata, run, read = tmp_path / "metadata", _run(tmp_path / "run", _cpp("unit-1", SERVER)), []
+    # Another process publishes: this one knows nothing about the file.
+    subprocess.run([sys.executable, "-m", "appsec_review.reachability", "publish", "--database-identity", SERVER,
+                    "--metadata-root", str(metadata), "--store", str(_store(tmp_path / "s"))], check=True, capture_output=True)
+    for module, name in ((published, "file_sha256"), (core, "content_hash")):
+        monkeypatch.setattr(module, name, lambda *found, _name=name, _real=getattr(module, name): (read.append(_name), _real(*found))[1])
+
+    def answer() -> str:
+        found = published_stores(run, metadata)
+        query(found.paths, [{"item": 1, "function": "main"}], tmp_path / "answers")
+        return json.loads((tmp_path / "answers").read_text())["result"]
+
+    assert (answer(), answer(), read) == ("reachable", "reachable", ["file_sha256"])
+    paths = published_stores(run, metadata).paths
+    _change(*paths)
+    (gap,) = published_stores(run, metadata).gaps
+    assert "was changed" in gap and read == ["file_sha256"] * 2
+    with pytest.raises(StoreError, match="doesn't match its hash"):
+        query(paths, [{"item": 1, "function": "main"}], tmp_path / "answers")
+
+
+def test_a_verified_store_that_changes_is_refused(tmp_path: Path) -> None:
+    store = _store(tmp_path / "s")
+    for _ in range(2):
+        query([store], [{"item": 1, "function": "main"}], tmp_path / "answers")
+    _change(store)
+    for _ in range(2):
+        with pytest.raises(StoreError, match="doesn't match its hash"):
+            query([store], [{"item": 1, "function": "main"}], tmp_path / "answers")
+
+
+def test_a_copy_that_differs_from_the_verified_store_is_not_published(tmp_path: Path, monkeypatch) -> None:
+    def copy(source: Path, target: Path) -> None:
+        target.write_bytes(source.read_bytes())
+        with sqlite3.connect(target) as database:
+            database.execute("PRAGMA user_version = 7")
+
+    with monkeypatch.context() as broken:
+        broken.setattr(published.shutil, "copyfile", copy)
+        with pytest.raises(StoreError, match="was changed while it was published"):
+            publish_stores([_store(tmp_path / "s")], database_identity=SERVER, metadata_root=tmp_path / "metadata")
+    assert not list((tmp_path / "metadata" / FOLDER / SERVER).glob("manifest*"))
 
 
 def test_stores_that_cannot_be_published(tmp_path: Path) -> None:

@@ -1201,6 +1201,10 @@ graph built once, before the first use, also when a finished pass is in the cach
 file is no longer the one that was verified (another inode, size or time), it is verified and read again first. A store that
 fails isn't kept, so the next pass checks it again.
 
+A process reads a published store once to check it. The review finds a store by the hash that publishing recorded for its file,
+and publishing records it only for a file whose content it has verified. If the file has this hash, its content isn't verified
+again. If the file changes (another inode, size or time), the next use reads it all again.
+
 ## Cost
 
 There is no limit on functions, edges, depth or items. Measured once on a made-up program with 1 million functions and
