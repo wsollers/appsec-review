@@ -6,7 +6,7 @@ import zipfile
 
 import pytest
 
-from appsec_review.jobs.job_owasp_control_assessment.recorded_builds import NotRecorded, recorded_build
+from appsec_review.jobs.job_owasp_control_assessment.recorded_builds import NotRecorded, command_macros, recorded_build
 from appsec_review.owasp_workbench.preprocessor import SwitchedOff, is_unclear, pack, unpack, without_lines
 
 WINDOWS = {"root": "D:\\work\\src", "archive": "D_/work/src/", "end": "\r\n",
@@ -194,3 +194,21 @@ def test_a_packed_file_keeps_its_includes_in_order_and_says_when_its_lines_are_n
     assert not is_unclear(packed)
     for text in ("#define A 1\r#define B 2\n", "#de\\\nfine A 1\n", "#define A ??/\n 1\n", "#\0d\0e\0f\0"):
         assert is_unclear(pack(text)[0])
+
+
+@pytest.mark.parametrize("host", [WINDOWS, LINUX])
+def test_the_macros_of_all_command_lines_are_one_text(tmp_path, host):
+    build(tmp_path, host, {"app/main.cpp": "", "app/b.cpp": ""}, options="-DLEVEL=3",
+          sources=("app/main.cpp", ("app/b.cpp", "-DRUN=start")))
+    accepted = {**COMPLETE, "logs_read": 2}
+    text = command_macros(tmp_path, source_prefix=host["root"], extraction=accepted).decode().splitlines()
+    assert {"#define LEVEL 3", "#define RUN start"} < set(text) and len(text) == len(set(text))
+    for wrong in ({**accepted, "logs_read": 3}, {**accepted, "status": "partial"}, None):
+        with pytest.raises(NotRecorded):
+            command_macros(tmp_path, source_prefix=host["root"], extraction=wrong)
+
+
+def test_a_command_line_macro_with_parameters_is_no_text(tmp_path):
+    build(tmp_path, LINUX, {"app/main.cpp": ""}, options="'-DRUN(x)=start(x)'")
+    with pytest.raises(NotRecorded, match="with parameters"):
+        command_macros(tmp_path, source_prefix=LINUX["root"], extraction=COMPLETE)

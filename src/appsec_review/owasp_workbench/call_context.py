@@ -57,6 +57,7 @@ from appsec_review.storage import canonical_json
 from . import c_subjects, macros as macro_code, request_code, side_context
 from .evidence import redact
 from .build_files import HEADER_SUFFIXES, NOT_COMPILED
+from .known_callers import KNOWN_CALLERS, of_calls
 from .obligations import CALLERS
 
 # Controls whose reviewed procedure asks for the callers of the asked function.
@@ -116,6 +117,7 @@ side_context.register(OPEN, (
     "functions are known that it can run, and some of their names. None of them is sent, and which one runs is not known."))
 MAX_REACHED, _MAX_LEVELS = 80, 3  # functions behind established calls that a question can name, and calls to them
 REACHED = "called_functions"
+MAX_KNOWN, MAX_ABOVE = 40, 4  # calls kept unsent per function, and callers whose own callers are kept too
 _IN_PART = "in_part"  # a function sent as plain lines; its file can still be read
 RULE = ("The linked functions call the function a question asks about. They are context for its prerequisites and "
         "never the assessed subject: an answer needs evidence of the asked function itself. A link marked `possible` "
@@ -312,6 +314,7 @@ class CallContext:
         added: dict[str, dict[str, Any]] = {}
         near_files: dict[str, list[str]] = {}
         reached: dict[str, list[dict[str, Any]]] = {}
+        known: dict[str, list[dict[str, Any]]] = {}
         paths: dict[str, str] = {}
         beside: list[dict[str, Any]] = []
         for item in package["proof_obligations"]:
@@ -358,6 +361,8 @@ class CallContext:
                     unknown[primary["evidence_id"]] = ". ".join(reasons)
             if primary["evidence_id"] not in reached and (behind := self._reached(primary, component_id)):
                 reached[primary["evidence_id"]] = behind
+            if primary["evidence_id"] not in known and (around := self._known_callers(primary, component_id)):
+                known[primary["evidence_id"]] = around
             if files := self._near_files(primary, component_id, [*missing, *absent]):
                 near_files[primary["evidence_id"]] = list(files)
                 paths.update(files)
@@ -374,6 +379,8 @@ class CallContext:
                     added[record["evidence_id"]] = record
         if reached:
             package[REACHED] = reached
+        if known:
+            package[KNOWN_CALLERS] = known
         if near_files:
             package["near_files"] = near_files
             package["expansion_paths"] = {**package.get("expansion_paths", {}), **paths}
@@ -449,6 +456,62 @@ class CallContext:
             if "interrupted" not in str(exc):
                 raise
         return found
+
+    def _known_callers(self, primary: Mapping[str, Any], component_id: str) -> list[dict[str, Any]]:
+        """Who calls the asked function, then who calls each of its established callers, and if these are all.
+
+        They are not sent. An answer that names callers as missing gets them, and a citation of one is linked by them.
+        """
+        self._start()
+        self._work = 0
+        found: list[dict[str, Any]] = []
+        try:
+            asked, bodies = self._callers_of(primary, component_id)
+            found.append(asked)
+            for body in bodies[:MAX_ABOVE]:
+                above, _ = self._callers_of(body, component_id)
+                if above["callers"]:
+                    found.append({**above, "above": True})
+        except sqlite3.OperationalError as exc:
+            if "interrupted" not in str(exc):
+                raise
+        return found or [of_calls(primary["source_subject"]["name"], [], because=["the lookup ended early"], limits=(), builds=())]
+
+    def _callers_of(self, function: Mapping[str, Any], component_id: str) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+        """The known calls of a function, and the functions around those that are established."""
+        locator, name = function["reference"]["locator"], function["source_subject"]["name"]
+        _, calls, whole = self._recorded(function)
+        place = locator["path"], *locator["lines"], _short(name)
+        lacks = self._stores.unrecorded(*place) if self._stores is not None else None
+        because = [*([] if whole else ["the records don't hold all calls"]),
+                   *(["no program store has this function"] if lacks is None else lacks.here)]
+
+        def of_more_lines(call: Mapping[str, Any]) -> bool:
+            body = self._body(call)
+            return body is not None and body["reference"]["locator"]["lines"][0] < body["reference"]["locator"]["lines"][1]
+
+        # A lambda of one line that only hands on says nothing: what is behind it runs the function.
+        if self._stores is not None and any(self._body(call) is not None and not of_more_lines(call) for call in calls):
+            places = {(call["path"], call["line"]) for call in calls}
+            calls = [*calls, *(call for call in map(self._from_store, self._stores.beyond(
+                *place, lambda call: of_more_lines(self._from_store(call)))[0])
+                if call.get("toward") and (call["path"], call["line"]) not in places)]
+        callers, bodies = [], {}
+        for call in calls[:MAX_KNOWN]:
+            caller = {"name": call["caller"], "path": call["path"], "line": call["line"],
+                      "match": "possible" if call["reason"] or call["rank"] else "exact", **_call_kind(call),
+                      **{key: call[key] for key in ("reason", "toward") if call.get(key)}}
+            if (body := self._body(call)) is not None:
+                file = self._files[_spelling(call["path"])]
+                caller |= {"name": body["source_subject"]["name"], **body["reference"]["locator"], "identity": file.identity,
+                           "readable": self._readable(file, component_id)}
+                if caller["match"] == "exact" and "toward" not in caller:
+                    bodies.setdefault((caller["path"], *caller["lines"]), body)
+            callers.append(caller)
+        if len(calls) > MAX_KNOWN:
+            because.append(f"{len(calls) - MAX_KNOWN} more calls are recorded")
+        return (of_calls(name, callers, because=because, limits=lacks.anywhere if lacks else (),
+                         builds=lacks.builds if lacks else ()), list(bodies.values()))
 
     def _near_files(self, primary: Mapping[str, Any], component_id: str, missing: Iterable[Any]) -> dict[str, str]:
         """Readable files around the asked function whose source is not sent: the header or source file that goes with
@@ -1387,6 +1450,25 @@ def reached_link(package: Mapping[str, Any], primary: Mapping[str, Any],
                     "primary": dict(primary["reference"]), "context": dict(resolved["reference"]),
                     **({"through": entry["through"]} if "through" in entry else {})}
     return None
+
+
+def known_link(package: Mapping[str, Any], primary: Mapping[str, Any],
+               resolved: Mapping[str, Any]) -> tuple[Mapping[str, Any], dict[str, Any]] | None:
+    """The known caller that a cited function is, and the prerequisite binding of its citation."""
+    locator, subject = resolved["reference"]["locator"], resolved.get("source_subject") or {}
+    if subject.get("kind") != "function" or not subject.get("complete") or not locator.get("lines"):
+        return None
+    found = [(caller, known) for known in package.get(KNOWN_CALLERS, {}).get(primary.get("evidence_id"), ())
+             for caller in known["callers"] if "lines" in caller
+             and (caller["path"], caller["file_sha256"]) == (locator.get("path"), locator.get("file_sha256"))
+             and locator["lines"][0] <= caller["lines"][0] and caller["lines"][1] <= locator["lines"][1]
+             and _short(caller["name"]) == _short(str(subject.get("name") or ""))]
+    if not found:
+        return None
+    caller, known = min(found, key=lambda item: item[0]["match"] != "exact")
+    return caller, {"kind": "caller", "basis": "code_graph_call; the prerequisite remains analyst_assessed",
+                    "primary": dict(primary["reference"]), "context": dict(resolved["reference"]),
+                    "call_line": caller["line"], **({"toward": [known["name"]]} if known.get("above") else {})}
 
 
 def possible_links(context: Mapping[str, Any] | None, primary: Mapping[str, Any],
