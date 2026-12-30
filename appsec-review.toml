@@ -3095,6 +3095,16 @@ macro_facts_sha256 = ""
 # The same for the lines that the preprocessor left out of each build.
 compiled_branches = ""
 compiled_branches_sha256 = ""
+# Also ask about every handler of a remote message that the program declares (amounts, order, ignored rule breaks), and
+# about functions that the first reading of a C/C++ file doesn't see. They have batches of their own.
+handler_questions = true
+# Ask first about the functions that network input reaches, by the stores of job_program_reachability.
+network_first = true
+# At most this many questions; 0 = no limit. The others are recorded as not checked.
+max_questions = 0
+# Ask a question once also for components that differ in their roles or in how much linked source is shown. Set this to
+# false for a restart that has to reuse as many paid answers as possible: it changes the requests that held a copy.
+wider_repeats = true
 max_turns = 4
 # Direct flow only: the assessor's rounds (requests answered with a read or a verdict). The last one must give verdicts.
 max_assessor_rounds = 2

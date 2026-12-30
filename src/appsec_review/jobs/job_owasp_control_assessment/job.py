@@ -128,7 +128,10 @@ from appsec_review.owasp_workbench.observations import (
 from appsec_review.owasp_workbench.control_groups import (
     asked_beyond_sample, leave_out, leave_out_controls, refuse_unknown_controls,
 )
+from appsec_review.owasp_workbench.network_order import (
+    NAMES, batches_by_reach, count_by_reach, keep_first, places_by_reach)
 from appsec_review.owasp_workbench.not_asked import set_aside
+from appsec_review.owasp_workbench.question_sets import handler_gap, uncovered_handlers
 from appsec_review.owasp_workbench.compiled_branches import load as load_branches
 from appsec_review.owasp_workbench.recorded_expansions import load as load_macro_facts
 from appsec_review.owasp_workbench.repeats import ask_once, is_repeat, record_repeats
@@ -542,11 +545,11 @@ def _is_ready(batch: Mapping[str, Any], packages: Mapping[str, Sequence[Mapping[
 
 
 def _batches_not_run(batches: Sequence[Mapping[str, Any]], packages: Mapping[str, Sequence[Mapping[str, Any]]],
-                     settings: OwaspSettings) -> set[str]:
+                     settings: OwaspSettings, reach: Mapping[str, int] | None = None) -> set[str]:
     """The batches with questions that ``only_batches`` or ``max_batches`` keeps back."""
     ready = [batch for batch in batches if _is_ready(batch, packages, settings)]
     return {batch["batch_id"] for batch in ready} - set(
-        settings.only_batches or admit_batches(ready, packages, settings.max_batches))
+        settings.only_batches or admit_batches(ready, packages, settings.max_batches, reach))
 
 
 def _limited_run(ready: Iterable[str], not_run: Collection[str], settings: OwaspSettings) -> dict[str, Any] | None:
@@ -1065,13 +1068,15 @@ def _lpt_ascending_key(
     packages: Sequence[Mapping[str, Any]] | None = None,
     *,
     batch_index: int = 0,
-) -> tuple[int, int, int, str]:
+    reach: Mapping[str, int] | None = None,
+) -> tuple[int, int, int, int, str]:
     supported_obligations, total_rows, neg_batch_index = batch_lpt_priority(
         batch,
         packages,
         batch_index=batch_index,
     )
     return (
+        (reach or {}).get(str(batch.get("batch_id")), len(NAMES)),
         -supported_obligations,
         -total_rows,
         -neg_batch_index,
@@ -1083,14 +1088,19 @@ def lpt_sort_positions(
     positions: Sequence[int] | range,
     batches: Sequence[Mapping[str, Any]],
     packages_by_batch: Mapping[str, Sequence[Mapping[str, Any]]],
+    reach: Mapping[str, int] | None = None,
 ) -> list[int]:
-    """Order batch positions Longest-Processing-Time-First (LPT) descending with deterministic tie-breaking."""
+    """Order batch positions Longest-Processing-Time-First (LPT) descending with deterministic tie-breaking.
+
+    With ``reach`` the batches that ask about the nearest places come first, and this order holds among equals.
+    """
     return sorted(
         positions,
         key=lambda pos: _lpt_ascending_key(
             batches[pos],
             packages_by_batch.get(str(batches[pos]["batch_id"])),
             batch_index=pos,
+            reach=reach,
         ),
     )
 
@@ -1545,7 +1555,9 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
             unit.output("characterization.classify_components")["classifications"],
             unit.output("standards_selection.select_profiles")["selection"],
             dynamic_authorized=bool(unit.job.config.settings["dynamic_authorized"]),
-            assessment_mode=parse_settings(unit.job.config.settings).mode.value)
+            assessment_mode=parse_settings(unit.job.config.settings).mode.value,
+            set_evidence=[item for item in unit.output("characterization.load_inputs")["evidence"]
+                          if item.get("question_set")])
         artifact = _artifact(unit, "applicability.json", {
             "schema": "appsec-review/control-applicability-set/1", "rows": rows})
         counts = {outcome: sum(row["outcome"] == outcome for row in rows)
@@ -1590,7 +1602,8 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
                                not_in_builds=loaded.get("not_in_builds", ()), macros=loaded.get("macros"),
                                left_out=loaded.get("left_out_lines"), stores=_program_callers(unit, loaded["evidence"]))
                    if loaded["assessment_mode"] == "assessment" else None)
-        built = {}
+        built, reach = {}, {}
+        declared = loaded.get("handlers", ())
         try:
             for batch in unit.output("batching.partition_work")["work"]["batches"]:
                 built[batch["batch_id"]] = [
@@ -1605,6 +1618,9 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
                         call_context=callers,
                     )
                 ]
+            if settings.network_first and callers is not None:
+                reach = places_by_reach([package for values in built.values() for package in values], callers.stores,
+                                        {(item["path"], *item["lines"]) for item in declared})
         finally:
             if callers is not None:
                 callers.close()
@@ -1619,7 +1635,11 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
         left_out = leave_out(every, settings.control_groups) if assessing else {}
         # Before the repeats are taken out: the share is drawn from every question, asked or shared.
         beyond_sample = asked_beyond_sample(every, settings.control_groups) if assessing else []
-        repeated = ask_once(built) if assessing else 0
+        repeated = ask_once(built, wider=settings.wider_repeats) if assessing else 0
+        beyond_limit = keep_first([package for batch_id, values in built.items() for package in values
+                                   if not settings.only_batches or batch_id in settings.only_batches],
+                                  reach, settings.max_questions) if assessing else {}
+        near = batches_by_reach(built, reach) if reach else None
         for batch in unit.output("batching.partition_work")["work"]["batches"]:
             values = built[batch["batch_id"]]
             guidance = prepare_guidance(unit.job.repository_root, unit.job.run_root, batch, settings.review_flow)
@@ -1638,7 +1658,9 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
         value = {"schema": "appsec-review/finding-package-set/1", "batches": output}
         batches = unit.output("batching.partition_work")["work"]["batches"]
         ready = {batch["batch_id"] for batch in batches if _is_ready(batch, output, settings)}
-        not_run = _batches_not_run(batches, output, settings)
+        not_run = _batches_not_run(batches, output, settings, near)
+        unasked = uncovered_handlers(declared, (package for batch_id, values in output.items()
+                                                if batch_id not in not_run for package in values))
         waiting = sum(_questions(output[batch_id]) for batch_id in not_run)
         artifact = _artifact(unit, "finding-packages.json", value)
         _refuse_batches(set(settings.only_batches) - ready, "nothing to ask in")
@@ -1647,7 +1669,15 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
                 "earlier_failures": {"found": [asdict(item) for item in earlier], "unread": unread},
                 "non_dispatch_dispositions": sorted(nondispatch, key=lambda item: item["row_id"]),
                 **({"definitions": loaded["macros"]} if loaded.get("macros") else {}),
-                "gaps": _gap_records(unit, callers.gaps() if callers is not None else {}),
+                "gaps": _gap_records(unit, {
+                    **(callers.gaps() if callers is not None else {}),
+                    **{handler_gap(item): set() for item in unasked},
+                    **({f"not checked: max_questions = {settings.max_questions} left out {sum(beyond_limit.values())} "
+                        f"questions of {', '.join(beyond_limit)}; the result of each control names their places": set()}
+                       if beyond_limit else {})}),
+                **({"reach_by_batch": near, "questions_by_reach": count_by_reach(every, reach)} if near else {}),
+                **({"questions_beyond_limit": beyond_limit} if beyond_limit else {}),
+                **({"handlers_not_checked": unasked} if unasked else {}),
                 "question_count": total, "questions_not_run": waiting,
                 "questions_asked": sum(map(_questions, output.values())) - waiting,
                 "repeated_question_count": repeated,
@@ -1672,7 +1702,8 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
                 return {"cell": cell_id, "batch_results": [], "assigned_batch_count": 0,
                         "gaps": [], "failed_batch_count": 0, "terminal_status": _status(False)}
             ready_positions = {pos for pos, batch in enumerate(batches) if _is_ready(batch, packages_by_batch, typed)}
-            not_run = _batches_not_run(batches, packages_by_batch, typed)
+            reach = unit.output("batching.build_packages").get("reach_by_batch")
+            not_run = _batches_not_run(batches, packages_by_batch, typed, reach)
             kept_back = "not in only_batches" if typed.only_batches else "max_batches cap"
 
             def _is_launched(pos: int) -> bool:
@@ -1901,7 +1932,7 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
 
             attempt_root = getattr(unit.job, "attempt_root", None)
             if attempt_root is None:
-                lpt_assigned = lpt_sort_positions(assigned_positions, batches, packages_by_batch)
+                lpt_assigned = lpt_sort_positions(assigned_positions, batches, packages_by_batch, reach)
                 local_outcomes = _execute_work_stealing(lpt_assigned)
                 cell_records = [local_outcomes[pos] for pos in assigned_positions]
             else:
@@ -1918,7 +1949,7 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
                 claims_dir = spool_dir / "claims"
                 stamp_path = spool_dir / "stamp.json"
                 ordered_positions = lpt_sort_positions(
-                    range(len(batches)), batches, packages_by_batch
+                    range(len(batches)), batches, packages_by_batch, reach
                 )
                 if is_multiprocess:
                     reviews = None if is_memory_retry() or typed.mode is not AssessmentMode.ASSESSMENT else (
@@ -2172,7 +2203,8 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
         ver_spool_key = str(ver_spool_dir.resolve())
         verify_workers = _tightest(worker_cap, max_workers)
         ordered_positions = lpt_sort_positions(
-            range(len(all_work_batches)), all_work_batches, packages_by_batch
+            range(len(all_work_batches)), all_work_batches, packages_by_batch,
+            unit.output("batching.build_packages").get("reach_by_batch"),
         )
 
         def _load_val_batch(pos: int) -> Mapping[str, Any] | None:
@@ -2704,9 +2736,13 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
         not_chosen = unit.output("batching.build_packages").get("questions_of_controls_not_chosen", {})
         assessed_batches = unit.output("verification.independent_review").get("batch_results", [])
         limited_run = unit.output("batching.build_packages").get("limited_run")
+        beyond_limit = unit.output("batching.build_packages").get("questions_beyond_limit", {})
+        loaded = unit.output("characterization.load_inputs")
+        unread, handlers = loaded.get("unread_blocks", ()), loaded.get("handlers", ())
+        not_checked = unit.output("batching.build_packages").get("handlers_not_checked", ())
         value["coverage"] = {
             "limited_run": limited_run,
-            # total = asked + the questions of batches that were kept back + repeated + left out + not asked.
+            # total = asked + the questions of batches that were kept back + repeated + left out + not asked + beyond the limit.
             "questions": unit.output("batching.build_packages").get("question_count", 0),
             "questions_asked": unit.output("batching.build_packages").get("questions_asked", 0),
             "questions_in_batches_not_run": unit.output("batching.build_packages").get("questions_not_run", 0),
@@ -2749,6 +2785,12 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
             "questions_asked_beyond_sample": unit.output("batching.build_packages").get(
                 "questions_asked_beyond_sample", []),
             "questions_not_asked_by_reason": set_aside_questions,
+            "questions_beyond_limit": beyond_limit,
+            "questions_by_reach": unit.output("batching.build_packages").get("questions_by_reach", {}),
+            "source_not_read": {"files": len(unread), "blocks": sum(len(item["lines"]) for item in unread),
+                                "lines": sum(last - first + 1 for item in unread for first, last in item["lines"])},
+            "message_handlers": {"declared": len(handlers), "with_a_question": len(handlers) - len(not_checked),
+                                 "not_checked": not_checked},
             "unreviewed_cannot_verify_obligations": _unreviewed_cannot_verify(
                 unit.output("verification.independent_review").get("batch_results", [])),
         }
@@ -2759,6 +2801,8 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
             *([f"Limited run: only_controls or skip_controls left out {len(not_chosen)} controls with "
                f"{sum(not_chosen.values())} questions, which are not assessed: {', '.join(not_chosen)}."]
               if not_chosen else []),
+            *([f"Limited run: max_questions left out {sum(beyond_limit.values())} questions, which are not assessed."]
+              if beyond_limit else []),
             *unit.output("standards_selection.ingest_catalogs")["manifest"]["gaps"],
             *unit.output("characterization.load_inputs").get("limitations", []),
             "Source procedures establish only their named subjects, not complete control or component safety.",

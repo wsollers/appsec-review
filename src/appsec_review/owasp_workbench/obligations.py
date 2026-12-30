@@ -26,6 +26,7 @@ from typing import Any, Mapping, Sequence
 
 from . import c_subjects, session_code
 from .c_procedures import C_PROCEDURE_FIELDS
+from .handler_procedures import HANDLER_PROCEDURE_FIELDS, QUESTION_LABELS
 from .preprocessor import compiled_definitions, without_lines
 from .standards import digest
 
@@ -277,6 +278,39 @@ PROCEDURES = (
 if len({(rule.family, rule.version, rule.control, rule.language) for rule in PROCEDURES}) != len(PROCEDURES):
     raise AssertionError("one reviewed procedure per control and language")
 
+# Question sets beside the normal questions of a component. A record of one carries ``question_set``.
+MESSAGES, LATE_READ = "messages", "late-read"
+HANDLER_PROCEDURES = {fields["control"]: Procedure(**fields) for fields in HANDLER_PROCEDURE_FIELDS}
+
+
+def set_procedures(control: Mapping[str, Any], question_set: str) -> tuple[Procedure, ...]:
+    """The procedure that a question set uses for a control: the one for handlers, else the C/C++ one."""
+    family = control.get("family", control.get("standard"))
+    rule = HANDLER_PROCEDURES.get(str(control.get("id", control.get("control_id")))) if question_set == MESSAGES else None
+    if (rule is not None and (rule.family, rule.version) == (family, control.get("version"))
+            and control.get("text", rule.control_text) == rule.control_text):
+        return (rule,)
+    return tuple(item for item in procedures_for(control, languages=(c_subjects.LANGUAGE,))
+                 if item.evidence_mode == "static_source")
+
+
+def rule_asked(control: Mapping[str, Any], obligation: Mapping[str, Any], *,
+               languages: Sequence[str] | None = None) -> Procedure | None:
+    """The procedure a question was asked with."""
+    procedure = obligation.get("procedure")
+    if isinstance(procedure, Mapping) and procedure.get("recognizer") in QUESTION_LABELS:
+        return next(iter(set_procedures(control, MESSAGES)), None)
+    return procedure_for(control, languages=languages)
+
+
+def as_asked(package: Mapping[str, Any], record: Mapping[str, Any]) -> Mapping[str, Any]:
+    """A freshly read record with the question set of the package's record of the same source."""
+    if package.get("question_set"):
+        for item in package.get("evidence_references", ()):
+            if item.get("question_set") and item.get("reference") == record.get("reference"):
+                return {**record, "question_set": item["question_set"]}
+    return record
+
 
 def procedures_for(control: Mapping[str, Any], *, languages: Sequence[str] | None = None) -> tuple[Procedure, ...]:
     """The reviewed procedures for a control; ``languages`` restricts static procedures to those recognisers.
@@ -503,12 +537,19 @@ def _c_sites(rule: Procedure, evidence: Mapping[str, Any], ref: Mapping[str, Any
     lines inside it, in absolute file coordinates. Identity binds the procedure, the run/component scope,
     the definition's span and the exact bytes of the definition.
     """
+    asked = evidence.get("question_set") or {}
+    if asked.get("name") == MESSAGES:
+        return _message_sites(rule, evidence, asked, ref, locator, path, span, sha, excerpt), limitations
     scan = c_subjects.scan_excerpt(excerpt)
     original_lines = excerpt.splitlines()
     functions = list(scan.functions)
+    scan_gaps = scan.gaps
+    if asked.get("name") == LATE_READ:
+        functions, scan_gaps = [*functions, *scan.late], ()
     if off := evidence.get("switched_off_lines"):
         # What is recognised only on lines no reviewed build compiled is no question.
-        compiled = c_subjects.scan_excerpt(without_lines(excerpt, off, span[0])).functions
+        compiled_scan = c_subjects.scan_excerpt(without_lines(excerpt, off, span[0]))
+        compiled = [*compiled_scan.functions, *(compiled_scan.late if asked else ())]
         functions = compiled_definitions(functions, compiled, off, span[0])
     result = []
     for item in functions:
@@ -547,7 +588,34 @@ def _c_sites(rule: Procedure, evidence: Mapping[str, Any], ref: Mapping[str, Any
                                  "recogniser": rule.recognizer},
                        **({"source_subject": evidence["source_subject"]}
                           if evidence.get("source_subject") else {})})
-    return result, [*limitations, *(f"{path}: {gap}" for gap in scan.gaps)]
+    return result, [*limitations, *(f"{path}: {gap}" for gap in scan_gaps)]
+
+
+def _message_sites(rule: Procedure, evidence: Mapping[str, Any], asked: Mapping[str, Any], ref: Mapping[str, Any],
+                   locator: Mapping[str, Any], path: str, span: list[int], sha: str, excerpt: str) -> list[dict[str, Any]]:
+    """The one site of a function that handles a declared message: the whole function, if this control asks about it."""
+    lines = (asked.get("asks") or {}).get(rule.control)
+    if lines is None:
+        return []
+    pieces = excerpt.splitlines()
+    site_locator = {"kind": "source", "path": path, "file_sha256": sha,
+                    "source_custody": locator.get("source_custody"), "lines": list(span),
+                    "columns": [0, len(pieces[-1].encode())],
+                    "column_unit": "zero-based UTF-8 bytes; end exclusive"}
+    identity = {"rule_version": VERSION, "procedure": asdict(rule),
+                "scope": {key: ref.get(key) for key in (
+                    "run_id", "target_snapshot", "component_id", "build_unit_id", "environment")},
+                "locator": site_locator, "content_sha256": digest({"source": "\n".join(pieces)})}
+    label = QUESTION_LABELS.get(rule.recognizer) or c_subjects.FAMILY_LABELS[rule.recognizer]
+    return [{"subject_id": digest(identity), "name": f"{label} in {asked['function']}",
+             "source_identity": ref["source_identity"],
+             **{key: identity[key] for key in ("scope", "locator", "content_sha256")},
+             "language": c_subjects.LANGUAGE,
+             "sites": {"recognised_lines": list(lines), "entry_lines": [],
+                       **{key: list(asked[key]) for key in ("messages", "partner_messages", "queued_values")
+                          if asked.get(key)},
+                       "recogniser": rule.recognizer},
+             **({"source_subject": evidence["source_subject"]} if evidence.get("source_subject") else {})}]
 
 
 def subjects(rule: Procedure, evidence: Mapping[str, Any]) -> list[str]:
@@ -564,7 +632,8 @@ def subjects(rule: Procedure, evidence: Mapping[str, Any]) -> list[str]:
     return [site["subject_id"] for site in _sites(rule, evidence)[0]]
 
 
-_SITE_FIELDS = ("category", "reference", "limitations", "truncated", "redaction", "switched_off_lines")
+_SITE_FIELDS = ("category", "reference", "limitations", "truncated", "redaction", "switched_off_lines",
+                "question_set")
 
 
 @lru_cache(maxsize=8192)
@@ -585,7 +654,8 @@ def instantiate(control: Mapping[str, Any], row: Mapping[str, Any],
     """
     if type(max_subjects) is not int or max_subjects < 1:
         raise ValueError("max_subjects must be a positive integer")
-    rules = procedures_for(control)
+    question_set = row.get("question_set")
+    rules = set_procedures(control, question_set) if question_set else procedures_for(control)
     by_language = {item.language: item for item in rules}
 
     def rule_of(item: Mapping[str, Any]) -> Procedure | None:
@@ -666,7 +736,7 @@ def instantiate(control: Mapping[str, Any], row: Mapping[str, Any],
         file, taken = turns.get(site["locator"]["path"], (len(turns), 0))
         turns[site["locator"]["path"]] = (file, taken + 1)
         ranked.append((taken, file, identity))
-    if any(item.recognizer == c_subjects.REMOTE_REQUEST for item in rules):
+    if question_set == MESSAGES or any(item.recognizer == c_subjects.REMOTE_REQUEST for item in rules):
         max_subjects *= _REQUEST_SUBJECT_FACTOR
     kept = {identity for _, _, identity in sorted(ranked)[:max_subjects]}
     obligations = []

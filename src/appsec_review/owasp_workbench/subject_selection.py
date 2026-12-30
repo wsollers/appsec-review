@@ -90,13 +90,27 @@ def parse_gaps(text: str, *, language: str) -> tuple[str, ...]:
     return c_subjects.scan(text).gaps if language == C_CPP else ()
 
 
+def parse_late(text: str) -> tuple[SourceSubject, ...]:
+    """The C/C++ definitions that only the second reading of the file finds (``c_heads``)."""
+    return _c_subjects(text, c_subjects.scan(text).late, late=True)
+
+
+def unread_blocks(text: str) -> tuple[tuple[int, int], ...]:
+    """First and last line of each C/C++ block with statements that neither reading could name."""
+    return c_subjects.scan(text).unread
+
+
 def _parse_c(text: str) -> tuple[SourceSubject, ...]:
-    scan = c_subjects.scan(text)
+    return _c_subjects(text, c_subjects.scan(text).functions)
+
+
+def _c_subjects(text: str, functions: Sequence[c_subjects.CFunction], *, late: bool = False
+                ) -> tuple[SourceSubject, ...]:
     result = []
-    for item in scan.functions:
+    for item in functions:
         families = {family: lines for family, lines in item.families.items() if family not in c_subjects.APART}
         result.append(SourceSubject(item.kind, item.name, item.first, item.last,
-                                    digest({"c": c_subjects.normalized(text, item)}), bool(families),
+                                    digest({"c": c_subjects.normalized(text, item, late=late)}), bool(families),
                                     C_CPP, families, item.entries, dict(item.mentions),
                                     {family: lines for family, lines in item.families.items()
                                      if family in c_subjects.APART}))

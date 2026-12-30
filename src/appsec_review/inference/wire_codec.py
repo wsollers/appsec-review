@@ -523,7 +523,7 @@ def _resolve_owasp_rule_info(
     row: Mapping[str, Any],
     ob: Mapping[str, Any],
 ) -> tuple[Any, str, str, str]:
-    from appsec_review.owasp_workbench.obligations import PROCEDURES, procedure_for
+    from appsec_review.owasp_workbench.obligations import PROCEDURES, rule_asked
 
     rule = None
     ctrl = row.get("control")
@@ -541,7 +541,7 @@ def _resolve_owasp_rule_info(
     ).strip()
     if isinstance(ctrl, Mapping):
         try:
-            rule = procedure_for(ctrl, languages=(hint_lang,) if hint_lang in {"python", "c-cpp"} else None)
+            rule = rule_asked(ctrl, ob, languages=(hint_lang,) if hint_lang in {"python", "c-cpp"} else None)
         except ValueError:
             rule = None
         if rule is None:
@@ -782,7 +782,8 @@ def _encode_owasp_packages(
                 sites_map = ob_subj_map["sites"]
                 ob_entry["sites"] = {
                     sk: sites_map[sk]
-                    for sk in ("recognised_lines", "entry_lines", "query_lines")
+                    for sk in ("recognised_lines", "entry_lines", "query_lines", "messages", "partner_messages",
+                               "queued_values")
                     if sk in sites_map
                 }
 
