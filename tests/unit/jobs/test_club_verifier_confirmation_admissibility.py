@@ -22,6 +22,7 @@ from appsec_review.jobs.job_inference_security_review.independent_club_bridge im
     verify_independent_club_propositions,
 )
 from appsec_review.jobs.job_inference_security_review.schemas import SCHEMA_DIRECTORY, SchemaSet
+from appsec_review.jobs.job_inference_security_review.teams import _qualify_blind_construct_relation
 from appsec_review.retrieval import (
     EntityKind,
     EntityRecord,
@@ -620,7 +621,8 @@ def test_cwe843_memory_corruption_type_confusion_upgrades_construct_to_r5_confir
     assert all(r["admissibility"] == "direct_for_mapped_predicate" for r in guard_rels)
 
 
-@pytest.mark.parametrize("facts", ["no-guard", "unrelated-guard", "nonzero-check", "opaque-check", "not-analysed"])
+@pytest.mark.parametrize("facts", ["no-guard", "unrelated-guard", "nonzero-check", "opaque-check", "bounding-check",
+                                   "not-analysed"])
 def test_numeric_cwe120_confirms_only_an_analysed_unguarded_sink(tmp_path: Path, facts: str) -> None:
     unguarded = facts in ("no-guard", "unrelated-guard", "nonzero-check")
     copy_rel = "app/src/copy_handler.cpp"
@@ -730,6 +732,12 @@ def test_numeric_cwe120_confirms_only_an_analysed_unguarded_sink(tmp_path: Path,
              "comparison": None, "constrains_sink_operand": True},
             {"applicability": "not_applicable", "interval": None},
         ),
+        "bounding-check": (
+            {"guard_state": "dominating", "condition": {"text": "n < 16"}, "polarity": "true_branch",
+             "comparison": {"operator": "<", "operands": [{"role": "lhs"}, {"role": "rhs", "kind": "constant", "value": 16}]},
+             "constrains_sink_operand": True, "destination": {"object_bytes": 16}},
+            {"applicability": "not_applicable", "interval": None},
+        ),
         "not-analysed": (None, None),
     }[facts]
     if guard_result is not None and range_result is not None:
@@ -818,6 +826,20 @@ def test_numeric_cwe120_confirms_only_an_analysed_unguarded_sink(tmp_path: Path,
         )
         assert isinstance(rel_copy, EvidenceRelation)
         assert _tool_confirms_zero_bounds_guard(core, rel_copy, claim_copy) is unguarded
+        alone, beside_another = (_qualify_sast_blind_verifier_relation(
+            rel_copy, claim_copy, RelationKind.SUPPORTS, blind_raw_core=core, name_bound_check=named)
+            for named in (False, True))
+        lane_alone, lane_beside_another = (_qualify_blind_construct_relation(
+            core, rel_copy, claim_copy, RelationKind.SUPPORTS, role=Role.INDEPENDENT_VERIFIER, name_bound_check=named)
+            for named in (False, True))
+        if unguarded:
+            assert alone == beside_another and alone.admissibility is Admissibility.DIRECT_FOR_MAPPED_PREDICATE
+        else:
+            assert alone == lane_alone == rel_copy
+            named = {"opaque-check": "machine_check:inconclusive", "bounding-check": "machine_check:bound_recorded",
+                     "not-analysed": "machine_check:not_analysed"}[facts]
+            for tagged in (beside_another, lane_beside_another):
+                assert tagged == replace(rel_copy, relation_id=tagged.relation_id, reason=named)
 
         claim_frame = Claim(
             claim_id=prop_guarded.claim_id,
@@ -890,6 +912,27 @@ def test_numeric_cwe120_confirms_only_an_analysed_unguarded_sink(tmp_path: Path,
     ]
     assert len(guarded_mig) == 1
     assert guarded_mig[0]["admissibility"] == "analyst_assessed"
+
+    verifier = fx["settings"].profile_for(Role.INDEPENDENT_VERIFIER)
+    pair = verify_independent_club_propositions(
+        unit=fx["unit"],
+        scope=fx["scope"],
+        settings=replace(
+            fx["settings"],
+            models={**fx["settings"].models, "verifier": replace(verifier, model="claude-opus-5.6"),
+                    "verifier_second": replace(verifier, model="gemini-4-neon")},
+            verification=replace(fx["settings"].verification, independent_verifiers=("verifier", "verifier_second"))),
+        repository_root=REPO_ROOT,
+        infer=fake_infer,
+        schemas=fx["schemas"],
+        projection=fx["projection"],
+    )
+    row = {r["proposition_id"]: r for r in read_bound_json(fx["run_root"], pair.report_ref)["propositions"]}[
+        "prop-copy-unguarded"]
+    unchecked = ("supported", "confirmed_without_machine_check")
+    assert (row["state"], row["verifier_panel"]["outcome"]) == {
+        "opaque-check": unchecked, "not-analysed": unchecked,
+        "bounding-check": ("insufficient_evidence", "verifiers_undecided")}.get(facts, ("confirmed", "confirmed"))
 
 
 def test_numeric_cwe120_without_graph_or_cfg_coverage_fails_closed(tmp_path: Path) -> None:

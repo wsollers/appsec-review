@@ -40,6 +40,8 @@ import sqlite3
 import sys
 from typing import Any
 
+from appsec_review.review.verifier_models import UNCHECKED
+
 from .answer_key import Defect, _relative, load_answer_key
 
 STAGES = ("available", "observed", "selected", "reviewed", "retrieved", "proposed", "challenged", "judged",
@@ -103,6 +105,8 @@ STOPPED_CODES = {
     "not_in_final_report": "the claim survived adjudication but is in no final-report bucket",
     "claim_supported_not_confirmed": "published in the verification backlog: supported, not independently confirmed",
     "published_confirmed": "published as a confirmed finding",
+    "published_without_machine_check": "published in the verification backlog: every independent verifier confirmed it, but no "
+                                       "machine check could judge the missing bound",
     "published_withheld": "present in the final report but withheld",
 }
 
@@ -549,8 +553,8 @@ class _Run:
         return None
 
     # -- report
-    def _report(self) -> dict[str, tuple[str, str | None]] | None:
-        """claim id -> (bucket, ship status) from the final report; None when the run has no report."""
+    def _report(self) -> dict[str, tuple[str, str | None, str | None]] | None:
+        """claim id -> (bucket, ship status, label) from the final report; None when the run has no report."""
         from appsec_review.runtime.artifacts import completed_instances
 
         names: list[str] = []
@@ -569,14 +573,14 @@ class _Run:
         document = _mapping(_json(Path(names[-1]))) if names else {}
         if not document:
             return None
-        placed: dict[str, tuple[str, str | None]] = {}
+        placed: dict[str, tuple[str, str | None, str | None]] = {}
         for key, bucket in (("findings", "finding"), ("verification_backlog", "verification_backlog"),
                             ("withheld", "withheld")):
             for item in _sequence(document.get(key)):
                 entry = _mapping(item)
                 if isinstance(entry.get("claim_id"), str):
                     ship = _mapping(entry.get("ship_block")).get("status")
-                    placed[entry["claim_id"]] = (bucket, ship if isinstance(ship, str) else None)
+                    placed[entry["claim_id"]] = (bucket, ship if isinstance(ship, str) else None, entry.get("label"))
         return placed
 
     # -- recordings
@@ -678,11 +682,13 @@ def _claim_chain(run: _Run, claim: Mapping[str, Any]) -> tuple[list[StageResult]
     if stop is None:
         placed = (run.report or {}).get(claim_id)
         if placed is not None:
-            bucket, ship = placed
+            bucket, ship, label = placed
             verdicts["ship_decision"] = ship
             results.append(StageResult("published", REACHED, f"{bucket}; ship_block={ship}"))
             code = {"finding": "published_confirmed", "verification_backlog": "claim_supported_not_confirmed",
                     "withheld": "published_withheld"}[bucket]
+            if bucket == "verification_backlog" and label == UNCHECKED:
+                code = "published_without_machine_check"
             stop = (code, STOPPED_CODES[code])
         elif run.report is None and state in ("supported", "confirmed"):
             not_reached("published", "final_report_absent", STOPPED_CODES["final_report_absent"])
@@ -840,7 +846,8 @@ def _evaluate_defect(run: _Run, defect: Defect) -> DefectFunnel:
                      for _rank, claim, *_rest in chains]
     funnel.verdicts = {key: verdicts[key] for key in ("blue", "judge", "verifier")}
     funnel.ship_decision = verdicts.get("ship_decision")
-    if "blue_correct" in (verdicts.get("judge") or []) and code in ("published_confirmed", "claim_supported_not_confirmed"):
+    if "blue_correct" in (verdicts.get("judge") or []) and code in (
+            "published_confirmed", "published_without_machine_check", "claim_supported_not_confirmed"):
         funnel.notes.append("the judge sided with blue on a published claim")
     reached = [item.stage for item in stages if item.status == REACHED]
     funnel.stage = reached[-1]

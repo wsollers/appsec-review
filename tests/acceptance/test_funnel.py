@@ -260,6 +260,17 @@ def test_a_claim_the_verifiers_disagree_on_stops_there_and_not_at_the_judge(tmp_
     assert report["judge_blue"].stopped_because == "judge_sided_with_blue"
 
 
+def test_a_claim_all_verifiers_confirmed_without_a_machine_check_is_named_as_that(tmp_path: Path) -> None:
+    root, keys = synthetic(tmp_path)
+    path = next(root.rglob("final-report.json"))
+    report = json.loads(path.read_text(encoding="utf-8"))
+    for row in report["verification_backlog"]:
+        row["label"] = "confirmed_without_machine_check"
+    path.write_text(json.dumps(report), encoding="utf-8")
+    item = by_id(funnel.evaluate_funnel(root, keys))["backlog"]
+    assert (item.stage, item.stopped_because) == ("published", "published_without_machine_check")
+
+
 def test_the_reasons_carry_the_evidence_they_rest_on(tmp_path: Path) -> None:
     root, keys = synthetic(tmp_path)
     report = by_id(funnel.evaluate_funnel(root, keys))

@@ -19,9 +19,12 @@ from appsec_review.reporting.executive_posture import (
     build_named_coverage_gaps,
     build_remediation_roadmap,
 )
+from appsec_review.review.verifier_models import UNCHECKED
 
 RENDERER = "final-report-markdown/2"
 HTML_RENDERER = "appsec-review/executive-report/1"
+UNCHECKED_NOTICE = ("A backlog finding labelled confirmed_without_machine_check was confirmed by every independent "
+                    "verifier. No machine check could judge the missing bound, so it is not machine-proven.")
 PDF_REASON = ("The executive PDF (final-report.pdf) is rendered after this document is assembled, by "
               "report.render_pdf, from this JSON and the gate-bound dossier JSON; its outcome, file and receipt "
               "are reported in the publish handoff's pdf field. Protected finding and PoC dossier PDFs are "
@@ -184,7 +187,8 @@ def build_report(gate: Mapping[str, Any], *, gate_handoff: Mapping[str, str],
                       "sarif": {"file": "findings.sarif", "receipt": "sarif-export-result.json",
                                 "version": "2.1.0"},
                       "pdf": {"state": "not_rendered", "reason": PDF_REASON}},
-        "notices": list(NOTICES),
+        "notices": [*NOTICES, *([UNCHECKED_NOTICE] if any(
+            item.get("label") == UNCHECKED for item in bucket("verification_backlog")) else [])],
     }
     radar = build_radar_tracker(report)
     report["radar_tracker"] = radar

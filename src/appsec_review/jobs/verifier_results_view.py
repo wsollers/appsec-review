@@ -13,7 +13,7 @@ from typing import Any
 
 from appsec_review.jobs.bound_artifacts import read_bound_json
 from appsec_review.review.models import IntegrityError
-from appsec_review.review.verifier_models import RESULT_WORDS, VerifierSlot
+from appsec_review.review.verifier_models import RESULT_WORDS, UNCHECKED, UNCHECKED_WORDS, VerifierSlot
 from appsec_review.review.verifier_pair import JOINT_OUTCOMES, panel_counts, panel_of
 from appsec_review.runtime.artifacts import completed_instances
 
@@ -22,9 +22,10 @@ REVIEW_JOB = "job_inference_security_review"
 SCHEMA = "appsec-review/verifier-results/1"
 TITLE = "Not confirmed by all verifiers"
 NOTE = ("Every claim is checked by all verifiers, and only a claim that all of them confirmed for the same fault is an "
-        "issue. The claims here are neither confirmed nor refuted.")
+        "issue. The claims here are neither confirmed nor refuted. A claim they all confirmed where no machine check "
+        "could judge the missing bound is in the verification backlog.")
 OUTCOME_WORDS = {
-    "confirmed": "confirmed by all verifiers", "refuted": "rejected by all verifiers",
+    "confirmed": "confirmed by all verifiers", UNCHECKED: UNCHECKED_WORDS, "refuted": "rejected by all verifiers",
     "verifiers_disagree": "verifiers disagree", "verifiers_confirm_different_faults": "verifiers confirm different faults",
     "verifiers_undecided": "no verifier could decide", "verifier_missing": "not all verifiers answered",
     "no_verifier_answered": "no verifier answered",

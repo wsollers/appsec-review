@@ -187,6 +187,28 @@ def test_two_confirmations_pass_the_gate_and_a_split_is_reported_apart(gate_case
     assert verifier_results_view.TITLE in html and "Verifiers disagree" in html
 
 
+@pytest.mark.parametrize("gate_case", [{"two_verifiers": True, "machine_check": "machine_check:not_analysed"}],
+                         indirect=True, ids=["unchecked"])
+def test_a_joint_confirmation_without_a_machine_check_is_reported_as_that(gate_case):
+    f = gate_case
+    gate = _publish(f)
+    row, = gate["packages"]
+    assert (row["state"], row["label"], row["bucket"]) == (
+        "supported", "confirmed_without_machine_check", "verification_backlog")
+    assert row["missing_predicates"] == ["missing_or_ineffective_guard"]
+    assert row["ship_block"]["status"] != "ship_blocking"
+
+    published = f.outputs["acceptance.publish_handoff"]["artifact"]
+    report = build_report(gate, gate_handoff=published, gate_document=published)
+    assert f.schemas.errors(report_schema_name(report), report) == []
+    assert report["findings"] == [] and "not machine-proven" in report["notices"][-1]
+    results = verifier_results_view.certified(f.root, gate)
+    assert results["counts"]["review"] == {"confirmed_without_machine_check": 1, "verifiers_disagree": 1}
+    shown = with_attached_records(report, verifier_results=results)
+    markdown, html = render_markdown(shown, evidence_ids=8, gap_ids=8), render_executive_html(shown, ())
+    assert "not machine-proven" in markdown and "Confirmed by all verifiers, machine check missing" in html
+
+
 def test_a_review_with_one_verifier_says_so_and_has_no_split_section(gate_case):
     f = gate_case
     gate = _publish(f)

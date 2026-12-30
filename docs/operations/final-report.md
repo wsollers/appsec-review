@@ -234,7 +234,8 @@ fails the job. No optional producer's latest pointer is read during report assem
 - `poc_outcomes`: certified compile-only statuses, function names and protected file refs;
 - `remediation_planning`, `remediation_validation`, `dossiers`: certified statuses/bindings/refs,
   never patches, source or PDF bytes; `capabilities` preserves exact disposition/counts;
-- `verification_backlog`: the supported packages, labelled `not_independently_confirmed`;
+- `verification_backlog`: the supported packages, labelled `not_independently_confirmed`, or `confirmed_without_machine_check`
+  when every verifier confirmed the claim but no machine check could judge the missing bound;
 - `withheld`: withheld packages with their reasons;
 - `effectiveness_funnel.costs`: the rate-card estimate (not billing) of every model call the run had
   logged when `load.accepted_gate` ran. The figures are read from `data/logs/pipeline.jsonl` once and

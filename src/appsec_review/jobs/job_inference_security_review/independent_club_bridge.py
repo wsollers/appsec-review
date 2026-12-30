@@ -82,7 +82,10 @@ from appsec_review.review.cell_retrieval import bind_cell_core
 from appsec_review.review.cells import CellOutcome, CellSpec, cell_fingerprint, run_cell
 from appsec_review.review.compact import expand_verifier
 from appsec_review.review.evidence import (
+    BoundCheck,
+    bound_check,
     read_all_pages,
+    read_sinks,
     resolve_relation,
     resolve_warranted_relation,
     sinks_shown_unguarded,
@@ -157,7 +160,7 @@ from appsec_review.review.issue_gate import IssueGate
 from appsec_review.review.pre_vetting import IssueLocation, budget_end
 from appsec_review.review.risk_exceptions import job_policy, keep_propositions, review_tracker_exceptions
 from appsec_review.review.scope import AcceptedScope
-from appsec_review.review.verifier_models import panel_slots, stand_ins_for
+from appsec_review.review.verifier_models import package_label, panel_slots, stand_ins_for
 from appsec_review.review.verifier_pair import VerifierPanel, cell_answer, record_answer, verifier_summary
 from appsec_review.review.warrants import PredicateWarrant, WarrantScope, warrant_from_json, warrant_json
 from appsec_review.runtime.artifacts import resolve_artifact_inputs
@@ -284,6 +287,19 @@ def _tool_confirms_zero_bounds_guard(
     with (validation_scope(run_root) if run_root else contextlib.nullcontext(),
           retrieval_caller(job_id="job_inference_security_review", caller_kind="club_verifier_zero_guard", if_unset=True)):
         return _zero_guard_shown(blind_raw_core, rel, claim)
+
+
+def _recorded_bound_check(blind_raw_core: Any, rel: EvidenceRelation, claim: Claim) -> BoundCheck | None:
+    """Why no scanner-blind tool artifact confirmed the missing bound ``rel`` cites."""
+    if blind_raw_core is None:
+        return BoundCheck.NOT_ANALYSED
+    run_root = getattr(blind_raw_core, "run_root", None)
+    reads = file_reads(blind_raw_core)
+    with (validation_scope(run_root) if run_root else contextlib.nullcontext(),
+          retrieval_caller(job_id="job_inference_security_review", caller_kind="club_verifier_zero_guard", if_unset=True)):
+        return bound_check(
+            bind_cell_core(blind_raw_core, scanner_blind=True), rel, claim,
+            sinks_of=lambda core, path: reads.get("sinks", path, lambda: read_sinks(core, path)))
 
 
 def _zero_guard_shown(blind_raw_core: Any, rel: EvidenceRelation, claim: Claim) -> bool:
@@ -765,8 +781,13 @@ def _qualify_sast_blind_verifier_relation(
     requested_kind: RelationKind,
     *,
     blind_raw_core: Any = None,
+    name_bound_check: bool = False,
 ) -> EvidenceRelation:
-    """Apply SAST-blind independent_verifier construct admissibility while preserving numeric-reasoning-guardrail/1."""
+    """Apply SAST-blind independent_verifier construct admissibility while preserving numeric-reasoning-guardrail/1.
+
+    ``name_bound_check`` records why no machine check backs a cited missing bound, for the decision over several
+    verifiers. The citation stays unqualified.
+    """
     from dataclasses import replace as _dc_replace
     from appsec_review.review.models import Admissibility
     from appsec_review.review.numeric_reasoning import is_numeric_weakness, normalize_cwe
@@ -803,7 +824,8 @@ def _qualify_sast_blind_verifier_relation(
                 and _tool_confirms_zero_bounds_guard(blind_raw_core, rel, claim)
             ):
                 return _dc_replace(rel, admissibility=Admissibility.DIRECT_FOR_MAPPED_PREDICATE)
-            return rel
+            check = _recorded_bound_check(blind_raw_core, rel, claim) if name_bound_check else None
+            return rel if check is None else _dc_replace(rel, reason=check.value)
         return _dc_replace(rel, admissibility=Admissibility.DIRECT_FOR_MAPPED_PREDICATE)
 
     return rel
@@ -1712,7 +1734,7 @@ def synthesize_promoted_club_finding(
         "claim_id": claim.claim_id,
         "lane": Lane.HUNT.value,
         "state": state_val,
-        "label": "confirmed" if state_val == ClaimState.CONFIRMED.value else "not_independently_confirmed",
+        "label": package_label(state_val, verifier_panel),
         "title": title_text,
         "adjudication_id": adjudication_id,
         "direct_evidence": direct_evidence,
@@ -3296,6 +3318,7 @@ def preverify_independent_club_propositions(
                                         claim,
                                         r_kind,
                                         blind_raw_core=blind_raw_core,
+                                        name_bound_check=bool(slots),
                                     )
                                 )
 

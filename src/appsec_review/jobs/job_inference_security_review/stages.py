@@ -50,7 +50,7 @@ from appsec_review.review.scoring.factors import (
 from appsec_review.review.scoring.interface import ScoreProviderResult, ScoreRequest, SeverityAssessment
 from appsec_review.review import ship_block
 from appsec_review.review.ship_block import ShipBlockInputs, ShipBlockSettings
-from appsec_review.review.verifier_models import VerifierSlot
+from appsec_review.review.verifier_models import VerifierSlot, package_label
 from appsec_review.review.verifier_pair import PanelOutcome, VerifierPanel, panel_counts, panel_of, verifier_summary
 from appsec_review.review.warrants import PredicateWarrant
 from appsec_review.storage import atomic_bytes, atomic_json, canonical_json, file_sha256
@@ -1229,7 +1229,7 @@ def finding_packages(projection: Projection, adjudications: Sequence[Mapping[str
                      ship_block_settings: ShipBlockSettings = ShipBlockSettings(),
                      require_distinct_model: bool = True,
                      chain_records: Sequence[Mapping[str, Any]] | None = None) -> list[dict[str, Any]]:
-    """Confirmed and supported claims only; supported is labelled not independently confirmed.
+    """Confirmed and supported claims only; the label says why a supported one is not confirmed.
 
     Each package carries its ``ship-block-policy/1`` decision with the inputs and citations that
     decided it. ``references`` and ``lead_families`` are :func:`claim_references` and
@@ -1321,7 +1321,7 @@ def finding_packages(projection: Projection, adjudications: Sequence[Mapping[str
         })
         body = {
             "schema": FINDING_SCHEMA, "claim_id": claim.claim_id, "lane": claim.lane.value, "state": state.value,
-            "label": "confirmed" if state is ClaimState.CONFIRMED else "not_independently_confirmed",
+            "label": package_label(state.value, panel),
             "title": bounded_title,
             "adjudication_id": record["adjudication_id"], "direct_evidence": supporting,
             "analyst_assessed_evidence": analyst,
