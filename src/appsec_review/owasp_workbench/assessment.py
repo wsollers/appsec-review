@@ -68,7 +68,7 @@ from .batching import (
     trim,
 )
 from . import relied_on
-from .call_context import exact_link, is_indirect, possible_links
+from .call_context import REACHED, exact_link, is_indirect, possible_links, reached_link
 from .containment import MAX_ERROR_CHARS, PART_FAILED, ReceiptIntegrityError, containable_failure, error_text
 from .control_groups import for_cheaper_model
 from . import failure_check
@@ -78,7 +78,7 @@ from .first_pass import mark_set_aside, run_first_pass
 from .gap_counts import asked_places, with_condensed_gaps
 from .guidance import compose, pin_bundle
 from .looked_up import definitions_of, lookups_of, with_gaps, with_looked_up
-from .missing_source import Missing, missing_definitions, missing_source
+from .missing_source import MAX_FOLLOW_UPS, Missing, missing_definitions, missing_source, with_not_found
 from .obligations import CALLER_RULES, VERSION, procedure_for, subjects
 from .read_budget import (
     COMPLETE, NOT_RETURNED, SHORTENED, TurnReads, UnreadSource, add_limitations, fit_turn, tokens_of,
@@ -1668,12 +1668,18 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
     for package in packages:
         for identity in reading_order(package):
             allowed.setdefault(identity, package["component"]["component_id"])
+        for entries in package.get(REACHED, {}).values():
+            for entry in entries:
+                if entry["readable"]:
+                    allowed.setdefault(entry["identity"], package["component"]["component_id"])
     queries = 0
     refunded = 0  # Reads that were not returned for lack of room; they may be asked again.
     unread = UnreadSource()
     looked_up: list[dict[str, Any]] = []
-    # An answer that named readable source as missing: kept while that source is read, once per part.
+    # An answer that named readable source as missing: kept while that source is read.
     answered: Mapping[str, Any] | None = None
+    follow_ups = 0
+    opened: dict[str, Any] = {}
     before_reading: list[Mapping[str, Any]] = []  # The staged flow's transcript with the assessment it held back.
     terminal = "turn_limit"
     policy = RetryPolicy(int(profile["retries"]) + 1, True, True, True)
@@ -1785,13 +1791,18 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
             requests, answers, cut_only=cut_only, can_read_again=can_read_again,
             max_lines=settings.max_source_lines, open_source=resolver.source_text, read=read)
 
+    def _open(identity: str) -> Any:
+        if identity not in opened:
+            opened[identity] = resolver.source_text(identity)
+        return opened[identity]
+
     def _named_as_missing(final: Mapping[str, Any]) -> Missing:
         return Missing(missing_source(
             final, packages, current_view["evidence"].values(), transcript, allowed,
-            open_source=lambda identity: resolver.source_text(identity), max_lines=settings.max_source_lines,
+            open_source=_open, max_lines=settings.max_source_lines,
             most=min(max_requests, settings.max_queries - queries + refunded)),
             _clean(missing_definitions(final, packages, getattr(resolver, "definitions", None), listed=allowed,
-                                       open_source=lambda identity: resolver.source_text(identity))))
+                                       transcript=transcript, open_source=_open)))
 
     def _one_more_turn(needed: int) -> None:
         """Room to answer again after the reading, also when the settings leave no turn for it."""
@@ -1811,7 +1822,9 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
         return True
 
     def _accept(final: Mapping[str, Any]) -> dict[str, Any]:
-        safe = _clean(final)
+        safe = _clean(with_not_found(final, packages, allowed, transcript, getattr(resolver, "definitions", None),
+                                     open_source=_open, max_items=settings.max_list_items,
+                                     max_chars=settings.max_text_chars))
         if unread:
             safe = add_limitations(safe, packages, unread, max_items=settings.max_list_items,
                                    max_chars=settings.max_text_chars)
@@ -2279,10 +2292,11 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
             break
         named: Missing | None = None
         if proposal["action"] == "final":
-            named = None if staged or answered is not None else _named_as_missing(proposal)
+            named = None if staged or follow_ups >= MAX_FOLLOW_UPS else _named_as_missing(proposal)
             if not named:
                 return _accept(proposal)
             answered = proposal
+            follow_ups += 1
             _one_more_turn(turn + 2)
         if staged:
             staged.advance(_clean(proposal))
@@ -2504,6 +2518,8 @@ def accept_obligations(package: Mapping[str, Any], proposal: Mapping[str, Any] |
         admitted = {
             *(record["reference"]["source_identity"] for record in package.get("evidence_references", ())),
             *package.get("expansion_identities", ()),
+            *(entry["identity"] for identity in obligation["evidence_ids"]
+              for entry in package.get(REACHED, {}).get(identity, ()) if entry["readable"]),
         }
         resolved_citations = []
         first_pass_failures: list[tuple[str, str, str | None, bool]] = []
@@ -2554,7 +2570,8 @@ def accept_obligations(package: Mapping[str, Any], proposal: Mapping[str, Any] |
                     bindings = []
                     reasons = []
                     for subject in primary:
-                        if linked := exact_link(package.get("call_context"), subject, resolved):
+                        if linked := (exact_link(package.get("call_context"), subject, resolved)
+                                      or reached_link(package, subject, resolved)):
                             bindings.append(linked)
                             continue
                         unsure = possible_links(package.get("call_context"), subject, resolved)

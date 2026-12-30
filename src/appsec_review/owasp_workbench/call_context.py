@@ -114,6 +114,8 @@ _MAX_OPEN = 4  # per question
 side_context.register(OPEN, (
     " An `open_calls` entry lists calls in the function `name` that can run many functions: line, how it is made, how many "
     "functions are known that it can run, and some of their names. None of them is sent, and which one runs is not known."))
+MAX_REACHED, _MAX_LEVELS = 80, 3  # functions behind established calls that a question can name, and calls to them
+REACHED = "called_functions"
 _IN_PART = "in_part"  # a function sent as plain lines; its file can still be read
 RULE = ("The linked functions call the function a question asks about. They are context for its prerequisites and "
         "never the assessed subject: an answer needs evidence of the asked function itself. A link marked `possible` "
@@ -305,6 +307,7 @@ class CallContext:
         unknown: dict[str, str] = {}
         added: dict[str, dict[str, Any]] = {}
         near_files: dict[str, list[str]] = {}
+        reached: dict[str, list[dict[str, Any]]] = {}
         paths: dict[str, str] = {}
         beside: list[dict[str, Any]] = []
         for item in package["proof_obligations"]:
@@ -349,6 +352,8 @@ class CallContext:
                     reasons.append("called functions: " + "; ".join(said))
                 if reasons:
                     unknown[primary["evidence_id"]] = ". ".join(reasons)
+            if primary["evidence_id"] not in reached and (behind := self._reached(primary, component_id)):
+                reached[primary["evidence_id"]] = behind
             if files := self._near_files(primary, component_id, [*missing, *absent]):
                 near_files[primary["evidence_id"]] = list(files)
                 paths.update(files)
@@ -363,6 +368,8 @@ class CallContext:
                 links.setdefault(canonical_json(link).decode(), link)
                 if record["evidence_id"] not in records:
                     added[record["evidence_id"]] = record
+        if reached:
+            package[REACHED] = reached
         if near_files:
             package["near_files"] = near_files
             package["expansion_paths"] = {**package.get("expansion_paths", {}), **paths}
@@ -394,6 +401,46 @@ class CallContext:
     def _log_macros(self, primary: Mapping[str, Any], logs: bool) -> list[dict[str, Any]]:
         """What the log macros of the asked function stand for, when the question is about log entries."""
         return macro_code.of_log_lines(self._macros, primary, most=MACRO_BYTES) if self._macros and logs else []
+
+    def _reached(self, primary: Mapping[str, Any], component_id: str) -> list[dict[str, Any]]:
+        """The written functions that established calls lead to from the asked one, the nearest first.
+
+        They are not sent. An answer that names one as missing gets it, and a citation of one is linked by it.
+        ``readable`` says that it can be read as evidence of this component.
+        """
+        self._start()
+        self._work = 0
+        locator = primary["reference"]["locator"]
+        seen = {(locator["path"], *locator["lines"])}
+        found: list[dict[str, Any]] = []
+        level: list[tuple[Mapping[str, Any], Mapping[str, Any], tuple[str, ...]]] = [(primary, {}, ())]
+        try:
+            for _ in range(_MAX_LEVELS):
+                behind = []
+                for function, way, through in level:
+                    for call in self._called(function)[0] or ():
+                        if call["rank"] or call["reason"]:
+                            continue
+                        builds = _in_both(way, call)
+                        if builds is None or (body := self._body(call)) is None:
+                            continue
+                        place = body["reference"]["locator"]
+                        if (key := (place["path"], *place["lines"])) in seen:
+                            continue
+                        seen.add(key)
+                        file = self._files[_spelling(place["path"])]
+                        found.append({"name": body["source_subject"]["name"], "identity": file.identity, **place,
+                                      "readable": self._readable(file, component_id),
+                                      **({"through": list(through)} if through else {}),
+                                      **({"builds": list(builds)} if builds else {})})
+                        if len(found) >= MAX_REACHED:
+                            return found
+                        behind.append((body, {"builds": builds}, (*through, call["caller"])))
+                level = behind
+        except sqlite3.OperationalError as exc:
+            if "interrupted" not in str(exc):
+                raise
+        return found
 
     def _near_files(self, primary: Mapping[str, Any], component_id: str, missing: Iterable[Any]) -> dict[str, str]:
         """Readable files around the asked function whose source is not sent: the header or source file that goes with
@@ -1315,6 +1362,22 @@ def exact_link(context: Mapping[str, Any] | None, primary: Mapping[str, Any],
                     "primary": dict(primary["reference"]), "context": dict(resolved["reference"]),
                     **({"through": link["through"]} if "through" in link else {}),
                     **({"call_line": link["call_line"]} if "call_line" in link else {})}
+    return None
+
+
+def reached_link(package: Mapping[str, Any], primary: Mapping[str, Any],
+                 resolved: Mapping[str, Any]) -> dict[str, Any] | None:
+    """The prerequisite binding of a cited function that was looked up and that established calls lead to."""
+    locator, subject = resolved["reference"]["locator"], resolved.get("source_subject") or {}
+    if subject.get("kind") != "function" or not subject.get("complete") or not locator.get("lines"):
+        return None
+    for entry in package.get(REACHED, {}).get(primary.get("evidence_id"), ()):
+        if (entry["path"], entry["file_sha256"]) == (locator.get("path"), locator.get("file_sha256")) \
+                and locator["lines"][0] <= entry["lines"][0] and entry["lines"][1] <= locator["lines"][1] \
+                and _short(entry["name"]) == _short(str(subject.get("name") or "")):
+            return {"kind": "callee", "basis": "code_graph_call; the prerequisite remains analyst_assessed",
+                    "primary": dict(primary["reference"]), "context": dict(resolved["reference"]),
+                    **({"through": entry["through"]} if "through" in entry else {})}
     return None
 
 

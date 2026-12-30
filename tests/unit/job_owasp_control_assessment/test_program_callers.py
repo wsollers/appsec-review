@@ -5,11 +5,12 @@ from functools import partial
 
 import pytest
 
-from appsec_review.owasp_workbench import call_context, relied_on, side_context
+from appsec_review.owasp_workbench import batching, call_context, relied_on, side_context
 from appsec_review.owasp_workbench.assessment import accept_obligations
 from appsec_review.owasp_workbench.call_context import exact_link
 from appsec_review.reachability import Edge, Function, Root
 from appsec_review.reachability.callers import ProgramCallers
+from appsec_review.storage import canonical_json
 from tests.reachability.test_reachability_core import build
 
 from .test_call_context import ASKED, _asked, _links, _questions, world  # noqa: F401
@@ -538,3 +539,74 @@ def test_the_same_question_ends_its_lookup_after_the_same_work(world, stores, mo
     package, provider = item.package("V8.2.2", stores=stores(OWN_CHECK, functions=ORDER_FUNCTIONS, roots=()))
     assert any("did not finish" in gap for gap in provider.gaps())
     assert not package["call_context"]["links"]
+
+
+DEEP = {
+    "src/order.cpp": ("void DeleteOrderMsg::Execute(const PeerConnection& connection) const {\n  Player* player = connection.GetPlayer();\n"
+                      "  DeleteItems(orderId, player);\n  rule->check_access(player);\n}\n"
+                      "void DeleteOrderMsg::DeleteItems(int id, Player* player) {\n  Store::Erase(id);\n}\n"),
+    "src/store.cpp": ("void Store::Erase(int id) {\n  if (!Owns(id)) return;\n  rows.erase(id);\n}\n"
+                      "bool Store::Owns(int id) {\n  return Deepest(id);\n}\n"
+                      "bool Deepest(int id) {\n  return id > 0;\n}\n"
+                      "bool Rule::check_access(int id) {\n  return Hidden(id);\n}\n"
+                      "bool Rule::Hidden(int id) {\n  return id > 1;\n}\n"),
+}
+DEEP_FUNCTIONS = (Function("execute", "DeleteOrderMsg::Execute(const PeerConnection &)", "src/order.cpp", 1, 5),
+                  Function("remove", "DeleteOrderMsg::DeleteItems(int, Player *)", "src/order.cpp", 6, 8),
+                  Function("erase", "Store::Erase(int)", "src/store.cpp", 1, 4),
+                  Function("owns", "Store::Owns(int)", "src/store.cpp", 5, 7),
+                  Function("deepest", "Deepest(int)", "src/store.cpp", 8, 10),
+                  Function("rule", "Rule::check_access(int)", "src/store.cpp", 11, 13),
+                  Function("hidden", "Rule::Hidden(int)", "src/store.cpp", 14, 16))
+DEEP_CALLS = (Edge("execute", "remove", "direct_call", "src/order.cpp", 3),
+              Edge("execute", "rule", "virtual_call_single", "src/order.cpp", 4),
+              Edge("remove", "erase", "direct_call", "src/order.cpp", 7),
+              Edge("erase", "owns", "direct_call", "src/store.cpp", 2),
+              Edge("owns", "deepest", "direct_call", "src/store.cpp", 6),
+              Edge("rule", "hidden", "direct_call", "src/store.cpp", 12))
+
+
+def _deep(world, stores):  # noqa: F811
+    item = world(DEEP)
+    package, _ = item.package("V8.2.2", stores=stores(*DEEP_CALLS, functions=DEEP_FUNCTIONS, roots=()))
+    question = next(value for name, value in _questions(package).items() if name.endswith("Execute"))
+    return item, package, question
+
+
+def test_functions_behind_established_calls_are_known_without_being_sent(world, stores):  # noqa: F811
+    _, package, question = _deep(world, stores)
+    behind = package[call_context.REACHED][question["evidence_ids"][0]]
+    assert [(entry["name"], entry["lines"], entry.get("through"), entry["readable"]) for entry in behind] == [
+        ("DeleteOrderMsg::DeleteItems", [6, 8], None, True), ("Store::Erase", [1, 4], ["DeleteItems"], True),
+        ("Store::Owns", [5, 7], ["DeleteItems", "Erase"], True)]
+    request = batching.assemble([package])
+    assert call_context.REACHED not in canonical_json(request).decode()
+    other = [item for item in package["proof_obligations"] if item is not question]
+    assert question["evidence_ids"][0] not in batching._slice_package_obligations(package, other).get(call_context.REACHED, {})
+
+
+@pytest.mark.parametrize("lines, outcome, taken", [
+    ([1, 4], "satisfied", "satisfied"), ([1, 4], "not_satisfied", "not_satisfied"),
+    ([14, 16], "satisfied", "cannot_verify"), ([14, 16], "not_satisfied", "not_satisfied")],
+    ids=["reached-pass", "reached-defect", "behind-a-virtual-call-pass", "behind-a-virtual-call-defect"])
+def test_a_function_that_was_looked_up_counts_when_established_calls_lead_to_it(  # noqa: F811
+        world, stores, lines, outcome, taken):
+    item, package, question = _deep(world, stores)
+    identity = next(entry["identity"] for entry in package[call_context.REACHED][question["evidence_ids"][0]]
+                    if entry["path"] == "src/store.cpp")
+    whole = item.resolver.materialize(identity, component_id="api")["reference"]["locator"]
+    looked_up = item.resolver.materialize(identity, component_id="api", locator={**whole, "lines": lines})
+    own = next(record["reference"] for record in package["evidence_references"]
+               if record["evidence_id"] == question["evidence_ids"][0])
+    cited, adverse = [own, looked_up["reference"]], outcome == "not_satisfied"
+    proposals = [{"obligation_id": value["obligation_id"], "subject_id": value["subject_id"],
+                  "outcome": outcome if value is question else "cannot_verify",
+                  "supporting": cited if value is question and not adverse else [],
+                  "contradictory": cited if value is question and adverse else [], "hypotheses": [], "assumptions": [],
+                  "evidence_requests": [], "limitations": [], "rationale": "The functions it calls decide it."}
+                 for value in package["proof_obligations"] if value["supported"]]
+    result = next(result for result in accept_obligations(package, {"obligations": proposals}, item.resolver)
+                  if result["obligation"]["obligation_id"] == question["obligation_id"])
+    assert (result["outcome"], bool(result["gaps"])) == (taken, taken != outcome)
+    only_limited = outcome == "not_satisfied" and lines == [14, 16]
+    assert any("only possible" in text for text in result["limitations"]) == only_limited

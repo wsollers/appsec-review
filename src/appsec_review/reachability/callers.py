@@ -270,7 +270,7 @@ class _Build:
             name, file, start, end, body, generated = store.execute(
                 "SELECT name,file,start_line,end_line,has_body,generated FROM functions WHERE id=?", (target,)).fetchone()
             callee = Callee(how, at < certain, name, text("files", "path", file), (start, end), written,
-                            (self.program.build,), count, bool(body and not generated))
+                            (self.program.build,), count, bool(body and generated != 1))
             key = callee.path.casefold(), start, short_name(name)
             found[key] = max(callee, found.get(key, callee), key=_established)
         return found, {(how, file, line): Open(how, line if file == own and first <= line <= last else None, len(several), tuple(
