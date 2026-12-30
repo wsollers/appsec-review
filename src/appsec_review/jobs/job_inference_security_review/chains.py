@@ -18,6 +18,7 @@ from appsec_review.config.limits import ALL, limit_count
 from appsec_review.config.vetting import VettingSettings
 from appsec_review.graph.contract import MAX_TOOL_DEPTH
 from appsec_review.jobs.completion_contracts import ATTACK_CHAIN_MANIFEST_SCHEMA
+from appsec_review.machine_faults import raise_machine_fault
 from appsec_review.retrieval.core import retrieval_caller
 from appsec_review.retrieval.index import INDEX_NAMES
 from appsec_review.retrieval.model import LogicalIdentity
@@ -519,7 +520,8 @@ def _load_component_severities(ctx: Any, explicit: Mapping[str, str] | None
         return {}
     try:
         doc = json.loads(scores_file.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except (OSError, ValueError) as exc:
+        raise_machine_fault(exc)
         return {}
     return {cid: (rating.floor, None) if rating.floor == rating.ceiling else (None, rating.upper)
             for cid, rating in final_ratings(doc.get("scores", ())).items()}

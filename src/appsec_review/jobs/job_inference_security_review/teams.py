@@ -24,8 +24,8 @@ fair-share allocation, and the attempt's :class:`JobBudget`. A team runs:
 
 Every cell runs through ``review.cells.reuse_or_run``; every cited relation is re-resolved through
 ``review.evidence.resolve_relation``; every failure is a typed gap with exactly one terminal cell
-record. Only :class:`IntegrityError` and a stop before vetting is paid for (:class:`VettingStoppedError`)
-propagate. The lane's events are sealed into one ledger shard.
+record. Only :class:`IntegrityError`, a fault of this machine and a stop before vetting is paid for
+(:class:`VettingStoppedError`) propagate; the step then runs once more, unless the error forbids it. The lane's events are sealed into one ledger shard.
 """
 from __future__ import annotations
 
@@ -62,6 +62,7 @@ from appsec_review.inference.execution import CallContext
 from appsec_review.inference.refusal_fallback import resolve_refusal_fallback_models
 from appsec_review.inference.recording import MODE_ENVIRONMENT
 from appsec_review.inference.usage import Usage
+from appsec_review.machine_faults import raise_machine_fault, shows_machine_fault
 from appsec_review.retrieval.core import RetrievalGap, RetrievalIntegrityError, retrieval_caller
 from appsec_review.retrieval.index import INDEX_NAMES
 from appsec_review.retrieval.model import EntityKind
@@ -674,7 +675,8 @@ def has_peelf_dissection_evidence(core: Any) -> bool:
                 response = core.find(kind=EntityKind.BINARY_FUNCTION.value, limit=1)
             except RetrievalIntegrityError as exc:
                 raise IntegrityError("accepted shard failed verification during dissection lookup") from exc
-            except Exception:
+            except Exception as exc:
+                raise_machine_fault(exc)
                 return False
             results = response.get("results") if isinstance(response, Mapping) else ()
             return any(
@@ -683,7 +685,8 @@ def has_peelf_dissection_evidence(core: Any) -> bool:
                 and item.get("kind") in (None, EntityKind.BINARY_FUNCTION.value)
                 for item in (results or ())
             )
-        except Exception:
+        except Exception as exc:
+            raise_machine_fault(exc)
             return False
     results = response.get("results") if isinstance(response, Mapping) else ()
     return bool(results)
@@ -2248,6 +2251,8 @@ def _run_cell_inner(ctx: ReviewContext, cell: _Cell, validate: Callable[[Mapping
         raise
     except Exception as exc:
         _mark_aborted(ctx)
+        if shows_machine_fault(exc):
+            raise  # As an IntegrityError the step would not run again.
         raise IntegrityError(f"review execution contract failed: {type(exc).__name__}") from exc
     if outcome.reused:
         work_finished()
@@ -2351,7 +2356,8 @@ def _is_direct_eligible_graph_construct(core: Any, entity_id: str, entity_kind: 
         return False
     try:
         rows = core.find(identity=entity_id, limit=1).get("results", ())
-    except Exception:
+    except Exception as exc:
+        raise_machine_fault(exc)
         return False
     if not rows:
         return False
@@ -2953,7 +2959,8 @@ def _package_has_crypto_signal(
                 for src_id in src_ids:
                     try:
                         located, _ = core.read_source_lines(identity=src_id)
-                    except Exception:
+                    except Exception as exc:
+                        raise_machine_fault(exc)
                         located = None
                     if isinstance(located, Mapping):
                         loc = located.get("location")
@@ -3495,7 +3502,7 @@ def _record_budget_drained_team(result: TeamResult, work: PackageWork, reds: lis
 
 
 def run_team(ctx: ReviewContext, work: PackageWork, *, launch: bool, not_launched_reason: str = "") -> TeamResult:
-    """Run one package's team to terminal records. Only an :class:`IntegrityError` escapes."""
+    """Run one package's team to terminal records. Only an :class:`IntegrityError` or a fault of this machine escapes."""
     from contextlib import nullcontext
     from appsec_review.storage.validation import current_validation, validation_scope
 
@@ -3570,6 +3577,9 @@ def _run_team_scoped(ctx: ReviewContext, work: PackageWork, *, launch: bool,
         _mark_aborted(ctx)
         raise
     except Exception as exc:  # Preserve completed rounds and their accounting when later work fails.
+        if shows_machine_fault(exc):
+            _mark_aborted(ctx)
+            raise
         from appsec_review.runtime import execution_safety as safety
         safety.retain_failure("review.team", exc, package_id=work.package_id)
         safety.fail(f"review team failed: {type(exc).__name__}", action="review.team")
@@ -6486,8 +6496,12 @@ def _fast_resolve_unlaunched_package(pkg_state: _StreamingPackageState) -> bool:
 
 
 def _record_streaming_team_failure(pkg_state: _StreamingPackageState, exc: BaseException) -> None:
+    """Record the package's failure as a gap. A fault of this machine stops the lane instead, so that it runs again."""
     from appsec_review.runtime import execution_safety as safety
 
+    if shows_machine_fault(exc):
+        _mark_aborted(pkg_state.ctx)
+        raise exc
     work = pkg_state.work
     safety.retain_failure("review.team", exc, package_id=work.package_id)
     safety.fail(f"review team failed: {type(exc).__name__}", action="review.team")

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from concurrent.futures import BrokenExecutor
+from contextlib import contextmanager
 import errno
 import sqlite3
 
@@ -65,3 +66,12 @@ def raise_machine_fault(error: BaseException) -> None:
         raise error
     if fault is not None:
         raise MachineFault(f"{type(fault).__name__}: {fault}") from error
+
+
+@contextmanager
+def suppress_unless_machine_fault() -> Iterator[None]:
+    """``contextlib.suppress(Exception)`` for a read that may fail on odd content, but not on this machine."""
+    try:
+        yield
+    except Exception as exc:
+        raise_machine_fault(exc)

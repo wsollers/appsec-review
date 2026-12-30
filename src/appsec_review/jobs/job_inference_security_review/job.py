@@ -87,6 +87,7 @@ from appsec_review.retrieval.core import (
 
 _REVIEW_RETRIEVAL_LIMITS = retrieval_limits(None)
 from appsec_review.retrieval.observations import SEVERITY_ORDER
+from appsec_review.machine_faults import raise_machine_fault
 from appsec_review.reachability.published import published_stores
 from appsec_review.retrieval.workers import open_worker_core
 from appsec_review.review import hunt_plan, obligations, ship_block, tool_rules
@@ -1261,6 +1262,7 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
                         pkg_record["review_lens"] = sca_lens
                     records.append(pkg_record)
                 except Exception as exc:  # noqa: BLE001
+                    raise_machine_fault(exc)
                     malformed[package.package_id] = f"{type(exc).__name__}: {str(exc)[:140]}"
                     per_pkg_gaps.append(
                         f"{lane.value}: skipped malformed package {package.package_id}: "
