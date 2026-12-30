@@ -5,8 +5,10 @@ from dataclasses import replace
 import hashlib
 import importlib
 import json
+import os
 from pathlib import Path
 import runpy
+import signal
 from types import SimpleNamespace
 from typing import Any, Mapping
 
@@ -19,7 +21,6 @@ from appsec_review.guidance import load_persona_covers, load_registry
 from appsec_review.inference.errors import ProviderError
 from appsec_review.inference.request import ModelResult, ReviewModelRequest
 from appsec_review.interchange import ProducerStatus
-from appsec_review.runtime.artifacts import iter_instance_gaps
 from appsec_review.jobs import (
     job_dossier_publication,
     job_final_publication_gate,
@@ -69,7 +70,6 @@ from appsec_review.retrieval.core import RetrievalCore
 from appsec_review.retrieval.index import IndexBuilder, IndexIdentity, index_fingerprint, write_manifest
 from appsec_review.retrieval.model import EntityKind, EntityRecord, LogicalIdentity, SourceLocation
 from appsec_review.review.budget import JobBudget
-from appsec_review.review.capability import CellCapability, with_entities
 from appsec_review.review.cells import TURN_SCHEMA
 from appsec_review.review.evidence_obligations import (
     BudgetDisposition,
@@ -107,7 +107,7 @@ from appsec_review.review.package_view import PackageView
 from appsec_review.review.scope import accept_manifest
 from appsec_review.review.streaming_pipeline import AtomicMaildirSpool
 from appsec_review.runtime import Job, JobRunner, TargetAccess, Unit, oom_guard
-from appsec_review.runtime.oom_guard import FaultRecord, GuardedExecutionOutcome, sample_memory_telemetry
+from appsec_review.runtime.oom_guard import FaultRecord, sample_memory_telemetry
 from appsec_review.storage import atomic_json, canonical_json, file_sha256
 from appsec_review.storage.validation_snapshot import SNAPSHOT_SCHEMA
 from tests.config_support import toml_document
@@ -820,7 +820,7 @@ def test_reduced_concurrency_hunt_locks_own_upper_partition_without_lead_collisi
 # ---------------------------------------------------------------------------
 
 
-def test_isr_lane_retry_exhaustion_salvages_settled_spool_claims_and_runs_downstream_stages(
+def test_a_review_lane_whose_worker_is_killed_twice_stops_the_review_and_keeps_no_partial_result(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     import re as _re
@@ -898,7 +898,7 @@ def test_isr_lane_retry_exhaustion_salvages_settled_spool_claims_and_runs_downst
                                 },
                             }
                             for local_id, cwe, predicate, statement in (
-                                ("cmdi-1", "CWE-78", "command_injection", "Salvaged spooled command injection claim"),
+                                ("cmdi-1", "CWE-78", "command_injection", "Spooled command injection claim"),
                                 ("path-1", "CWE-22", "path_traversal", "Path traversal claim of the same hunter"),
                             )
                         ],
@@ -1003,99 +1003,28 @@ def test_isr_lane_retry_exhaustion_salvages_settled_spool_claims_and_runs_downst
     ):
         runner.execute_unit(isr_job, claim, uid, oom_guard=False)
 
-    # Simulate abrupt SIGKILL (bypasses Python `except Exception:` in handler, just like OOM SIGKILL in 0002!)
-    # right after the streaming pipeline writes settled_done/*.json to hunt-handoff-spool!
-    class _SimulatedSigkill(BaseException):
-        pass
-
-    def _crash_after_spool_settle(pkg_state: Any, transitions: Any) -> None:
-        if pkg_state.work.lane is Lane.HUNT:
-            raise _SimulatedSigkill("abrupt worker SIGKILL after settled_done written")
-        teams_mod._canonicalize_team_result(pkg_state)
+    # The kernel kills the hunt lane's worker after some of its packages are settled, both times.
+    def _killed_after_settling(pkg_state: Any, transitions: Any) -> None:
         del transitions
+        if pkg_state.work.lane is Lane.HUNT:
+            assert oom_guard.in_isolated_worker()
+            os.kill(os.getpid(), signal.SIGKILL)
+        teams_mod._canonicalize_team_result(pkg_state)
 
-    monkeypatch.setattr(teams_mod, "_finalize_streaming_package", _crash_after_spool_settle)
+    monkeypatch.setattr(teams_mod, "_finalize_streaming_package", _killed_after_settling)
+    monkeypatch.setenv(oom_guard.OOM_QUIESCE_MAX_SECONDS_ENV, "0.05")
+    monkeypatch.setenv(oom_guard.OOM_QUIESCE_POLL_SECONDS_ENV, "0.01")
+    monkeypatch.setenv(oom_guard.OOM_WORKER_START_METHOD_ENV, "fork")
 
-    fault = FaultRecord(
-        fault_type="oom_sigkill",
-        exit_code=-9,
-        signal_name="SIGKILL",
-        error_summary="isolated worker terminated with SIGKILL",
-        cgroup_oom_kill_delta=1,
-        cgroup_memory_current=1024,
-        cgroup_memory_max=2048,
-    )
+    with pytest.raises(oom_guard.JobStoppedByFaultError, match="hunt_review.teams failed twice"):
+        runner.execute_unit(isr_job, claim, "hunt_review.teams", oom_guard=True)
 
-    lost: list[dict[str, Any]] = []
-
-    def _fake_oom_guard(fn: Any, **_kw: Any) -> GuardedExecutionOutcome:
-        for _attempt in range(2):
-            try:
-                val = fn()
-                return GuardedExecutionOutcome(degraded=False, value=val, attempt_count=1)
-            except _SimulatedSigkill:
-                continue
-        # One claim of a package was still waiting for its judge when the worker died.
-        spool = attempt_root / "teams/hunt_review/hunt-handoff-spool/settled_done"
-        settled = {path: json.loads(path.read_text(encoding="utf-8"))["payload"] for path in sorted(spool.glob("*.json"))}
-        lost.append(next(iter(settled.values())))
-        for path, payload in settled.items():
-            if payload["claim_id"] == lost[0]["claim_id"]:
-                path.unlink()
-        return GuardedExecutionOutcome(
-            degraded=True, value=None, attempt_count=2, first_fault=fault, second_fault=fault
-        )
-
-    monkeypatch.setattr(oom_guard, "execute_with_oom_guard", _fake_oom_guard)
-
-    guarded_runner = JobRunner(cfg, oom_guard=True)
-    hunt_out = guarded_runner.execute_unit(isr_job, claim, "hunt_review.teams", oom_guard=True)
-    assert hunt_out["terminal_status"] == "COMPLETED_WITH_GAPS"
-    assert "degraded_after_retry_fault" not in hunt_out
-    assert hunt_out["salvaged_claims"] >= 1
-    lane = json.loads((run_root / hunt_out["artifact"]["path"]).read_text(encoding="utf-8"))
-    [unsettled] = lost
-    unsettled_id, package_id = unsettled["claim_id"], unsettled["package_id"]
-    named = [row for row in lane["proposal_audit"]["items"] if unsettled_id in str(row["reason"])]
-    assert named and {(row["claim_id"], row["decision"]) for row in named} == {(None, "set_aside")}
-    assert any(row["package_id"] == package_id and row["claim_id"] for row in lane["proposal_audit"]["items"])
-    assert unsettled_id not in lane["proposals"]
-    granted = [with_entities(row, lane["entity_sets"]) for row in lane["capabilities"] if "schema" in row]
-    assert granted and all(CellCapability.from_json(row).entities for row in granted)
-    assert lane_completed_marker_path(attempt_root, Lane.HUNT).is_file()
-
-    # Run all remaining fan-in & publication units WITHOUT oom_guard short-circuiting!
-    for uid in (
-        "merge.claims",
-        "adjudicate.apply_policy",
-        "scoring.score_claims",
-        "attack_chains.compose_candidates",
-        "attack_chains.refute_edges",
-        "attack_chains.verify_weakest_links",
-        "completeness.audit",
-        "publication.publish_claim_ledger",
-        "publication.compare_approved_questions",
-        "publication.publish_handoff",
-    ):
-        u_out = runner.execute_unit(isr_job, claim, uid, oom_guard=False)
-        assert not u_out.get("degraded_after_retry_fault"), uid
-
-    final_outcome = runner.finalize_attempt(isr_job, claim, oom_guard=False)
-    assert final_outcome["status"]["terminal_status"] == ProducerStatus.COMPLETED_WITH_GAPS.value
-    assert not final_outcome["result"].get("degraded_after_retry_fault")
-
-    verified = load_accepted_review(
-        run_root,
-        SchemaSet(REPO_ROOT / SCHEMA_DIRECTORY),
-        max_packages=100,
-        include_decision_audit=True,
-    )
-    assert verified.degraded_after_retry_fault is False
-    assert verified.document["accounting"]["claims_total"] >= 1
-    recorded_gaps = list(iter_instance_gaps(attempt_root))
-    assert any("hunt_review.teams" in g.reason for g in recorded_gaps)
-    ledger_gaps = project(merge_shards([run_root / lane["ledger_shard"]["path"]]).events).gaps
-    assert any(gap.subject_id == package_id and unsettled_id in gap.reason for gap in ledger_gaps)
+    # The claims it had settled stay on disk, but no result is made from them.
+    assert list((attempt_root / "teams/hunt_review/hunt-handoff-spool/settled_done").glob("*.json"))
+    assert (attempt_root / "teams/lead_review/result.json").is_file()
+    assert not (attempt_root / "teams/hunt_review/result.json").exists()
+    with pytest.raises(Exception, match="hunt_review.teams"):
+        runner.execute_unit(isr_job, claim, "merge.claims", oom_guard=False)
 
 
 # ---------------------------------------------------------------------------

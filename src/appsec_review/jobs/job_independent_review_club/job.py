@@ -734,6 +734,7 @@ def build_job(
         target_access=TargetAccess.ACCEPTED_EVIDENCE,
         propagate_handoff=True,
         strict_gaps=True,
+        stop_on_fault=True,
     )
 
 

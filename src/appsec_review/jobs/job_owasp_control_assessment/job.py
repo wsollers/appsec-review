@@ -2869,4 +2869,5 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
         units=units,
         strict_gaps=True,
         internal_units=INTERNAL_UNITS,
+        stop_on_fault=True,
     )

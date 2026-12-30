@@ -667,4 +667,5 @@ def build_job(*, executor_factory: ExecutorFactory | None = None) -> Job:
     return Job("job_tree_sitter_ast", "tree_sitter_ast", UnitExecutor(units).execute,
                input_validators=(_validate,), schema_identity=SCHEMA,
                implementation_identity=implementation, units=units,
-               produces=PRODUCES, consumes=CONSUMES)
+               produces=PRODUCES, consumes=CONSUMES,
+               stop_on_fault=True)

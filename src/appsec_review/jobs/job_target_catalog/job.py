@@ -1146,4 +1146,5 @@ def build_job(*, fail_task: str | None = None) -> Job:
         produces=PRODUCES, consumes=CONSUMES, schedule_after=(),
         dispatch=DispatchClass.REVIEW_GRAPH, target_access=TargetAccess.CHECKOUT,
         strict_gaps=True,
+        stop_on_fault=True,
     )

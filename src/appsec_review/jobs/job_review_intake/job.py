@@ -599,4 +599,5 @@ def build_job(*, check_models: ModelCheck | None = None) -> Job:
         produces=PRODUCES, consumes=CONSUMES, schedule_after=("job_target_acquisition",),
         dispatch=DispatchClass.REVIEW_GRAPH, target_access=TargetAccess.CHECKOUT,
         external_input_identity=external_input_identity, strict_gaps=True,
+        stop_on_fault=True,
     )

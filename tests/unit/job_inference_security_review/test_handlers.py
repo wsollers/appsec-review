@@ -487,7 +487,9 @@ def test_merge_adjudicate_and_score_units_and_tamper_guards(_early_units_templat
         _run_unit(job, job_ctx, "merge.claims", outputs)
 
 
-def test_triage_enabled_and_lane_exception_records_lane_failure(_index_template, tmp_path, monkeypatch) -> None:
+def test_a_fault_of_a_whole_lane_fails_its_step_and_the_second_try_starts_clean(_index_template, tmp_path, monkeypatch) -> None:
+    # In this process a core costs no helper start-up.
+    monkeypatch.setattr("appsec_review.jobs.job_inference_security_review.job.open_worker_core", open_retrieval_core)
     config_path, run_root = _clone_workspace(_index_template.base, _index_template.run_id, tmp_path)
     base_settings = load_config(config_path).job(JOB_ID).typed_settings
     fast_settings = _fast_settings(base_settings, triage_enabled=True)
@@ -508,16 +510,20 @@ def test_triage_enabled_and_lane_exception_records_lane_failure(_index_template,
     pkg_count = len(_read(job_ctx.run_root, outputs["packages.assemble_lead_packages"]["artifact"])["packages"])
     assert pkg_count >= 1
 
-    monkeypatch.setattr(
-        "appsec_review.jobs.job_inference_security_review.job.run_lane",
-        lambda *_a, **_kw: (_ for _ in ()).throw(OSError("simulated disk hiccup")),
-    )
+    def full_disk(*_args, ledger_path, **_kwargs):
+        ledger_path.write_text('{"half": "written"}\n', encoding="utf-8")
+        raise OSError("simulated disk hiccup")
+
+    with monkeypatch.context() as patched:
+        patched.setattr("appsec_review.jobs.job_inference_security_review.job.run_lane", full_disk)
+        with pytest.raises(OSError, match="disk hiccup"):
+            _run_unit(job, job_ctx, "lead_review.teams", outputs)
+
     lead_out = _run_unit(job, job_ctx, "lead_review.teams", outputs)
-    assert lead_out["terminal_status"] == "COMPLETED_WITH_GAPS"
-    assert lead_out["gaps"] == [f"lead: {pkg_count} gaps",
-                                f"lead_packages_unfinished: {pkg_count} failed and 0 waiting of {pkg_count}: "
-                                f"lane failure: OSError ({pkg_count})"]
-    assert _read(job_ctx.run_root, lead_out["artifact"])["counts"]["gaps"] == pkg_count
+    document = _read(job_ctx.run_root, lead_out["artifact"])
+    assert len(document["packages"]) == pkg_count and document["launched"]
+    ledger = job_ctx.run_root / document["ledger_shard"]["path"]
+    assert file_sha256(ledger) == document["ledger_shard"]["sha256"] and b"half" not in ledger.read_bytes()
 
 
 def test_first_check_admits_what_looks_real_and_records_the_rest(_index_template, tmp_path, monkeypatch) -> None:
