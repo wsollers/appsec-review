@@ -25,6 +25,10 @@ The calls of the asked function that no linked caller shows are listed with thei
 they pass and what they do with the result often settles the question without the whole caller. A calling function that
 hands on its own parameter, or returns the result, decides nothing itself, so its calls are listed too.
 
+What a function calls comes from the program stores as well. The compiler says there which overload and which class a
+direct call means, so that call is established where the code graph can only guess by name. A call that can run many
+functions names some of them and their number (``open_calls``) and sends none.
+
 Calls through a base class or a pointer, and those only the linked program shows, come from the program stores of
 ``job_program_reachability``. Which function such a call runs is only a possibility, also when a single one is known, so
 its link is never an established one, and neither is that of a function further up which reaches the asked one through it.
@@ -69,6 +73,7 @@ MAX_PARTS = 2  # per question and direction: functions sent as plain lines, with
 MAX_NEAR_FILES = 8  # per question, listed as readable without their source
 _NAME_ONLY = 3  # rank of a link that rests on the name alone
 MAX_BYTES = 16_000  # of their evidence records, per question
+_WORK_STEP, _MAX_WORK = 10_000, 6_000  # SQLite steps per count, and counts per lookup: the same end on every machine
 _MAX_CALLS = 400  # calls of one function read from one index part
 _MAX_READ = 12  # callers opened for one question before the rest is only counted
 _MAX_FOLLOWED = 8  # called functions of one question whose own calls are looked up
@@ -104,6 +109,11 @@ side_context.register(ROUTE, (
     "named first, which calls the next, and the last of them calls the asked function. It is `possible` if any of these "
     "calls is."), possible=lambda entry: listed_possible(entry["text"]))
 HIDDEN_POSSIBLE = "[{count} function(s) not shown, with a possible step]"
+OPEN = "open_calls"
+_MAX_OPEN = 4  # per question
+side_context.register(OPEN, (
+    " An `open_calls` entry lists calls in the function `name` that can run many functions: line, how it is made, how many "
+    "functions are known that it can run, and some of their names. None of them is sent, and which one runs is not known."))
 _IN_PART = "in_part"  # a function sent as plain lines; its file can still be read
 RULE = ("The linked functions call the function a question asks about. They are context for its prerequisites and "
         "never the assessed subject: an answer needs evidence of the asked function itself. A link marked `possible` "
@@ -137,14 +147,14 @@ _WEAKER_BELOW = "a later call on the way to the asked function is only possible:
 _BY_WAY = "the call goes through functions whose source can't be shown, such as library code that runs a stored function; {known}"
 # Why a call from the program stores is only possible.
 _NOT_BY_NAME = {
-    program.DIRECT: "the program store does not establish this call",
+    program.DIRECT: "the program store does not establish this call for every instance of a template",
     program.VIRTUAL: "a call through a base class or interface; {known}, and the class of the object decides which one runs",
     program.POINTER: "a call through a function pointer; {known}, and there can be others",
     program.BINARY_ONLY: "that this call can run it is seen only in the linked program; {known}",
     program.THREAD: "the function is handed to a new thread here",
     program.REFERENCE: "the address of the function is taken or registered here; the call itself is somewhere else",
 }
-_FEW_TARGETS = 4  # as in ``cpg_callers``
+_FEW_TARGETS = program.FEW_TARGETS  # as in ``cpg_callers``
 # A listed call or a step of a way that is only possible: ``_marks``, ``HIDDEN_POSSIBLE``.
 POSSIBLE_LINE = re.compile(r"(?: \[|, )possible(?:, (?:by way of|in|there can be) [^\n]*)?\]"
                            rf"(?: {re.escape(_NO_SOURCE)}| {re.escape(_ONE_LINE)})?$|, with a possible step\]$", re.MULTILINE)
@@ -205,6 +215,8 @@ _CALLEE_CAUSES = {
                  "sent without the functions they call",
     "no_callee": "the accepted code graph records no checking or changing function that {functions} asked function(s) "
                  "call and that is matched by more than its name; such calls are not excluded",
+    "no_known_callee": "neither the accepted code graph nor the program stores have a call of {functions} asked function(s) "
+                       "to a checking or changing function; both leave out calls that they can't resolve",
     "unfinished": "the lookup of what {functions} asked function(s) call did not finish; they were sent without it",
     "bound": "{callers} checking or changing function(s) that {functions} asked function(s) call are over the bound of "
              f"{MAX_CALLEES} functions and {CALLEE_BYTES} bytes per question and were not sent",
@@ -238,6 +250,8 @@ _UNKNOWN_CALLEE = {
     "no_symbol": "the code graph has no function at this place",
     "no_callee": "the code graph has no call from this function to a checking or changing function that is matched by "
                  "more than its name",
+    "no_known_callee": "neither the code graph nor the program stores have a call from this function to a checking or "
+                       "changing function; both leave out calls that they can't resolve",
     "unfinished": "the lookup did not finish",
     "calls": "the code graph has more calls in this function than were looked at",
     "component": "one is known but belongs to another component",
@@ -270,7 +284,8 @@ class CallContext:
         self._not_in_builds, self._macros = tuple(not_in_builds), macros
         self._databases: list[sqlite3.Connection] = []  # call-site facts of the builds
         self._graphs: list[sqlite3.Connection] = []  # the merged graph
-        self._deadline = 0.0
+        self._work = 0
+        self._calling: dict[Any, tuple[list[dict[str, Any]] | None, bool, tuple[program.Open, ...]]] = {}
         # Per question and direction: the linked records, what is left out by cause, and what is sent as plain lines.
         self._found: dict[tuple[Any, ...], tuple[list[tuple[dict[str, Any], dict[str, Any]]], list[Any], list[Any]]] = {}
         self._bodies: dict[Any, dict[str, Any] | None] = {}
@@ -326,7 +341,7 @@ class CallContext:
                 self._count(self._callee_causes, absent, primary, (component_id, control))
                 reasons = [f"callers: {unknown[primary['evidence_id']]}"] if not found and not parts else []
                 causes = [name for name, _ in absent if name not in {_IN_PART, "unfound"}]
-                said = [_UNKNOWN_CALLEE[name] for name in causes] if "no_callee" in causes or not called and not more else []
+                said = [_UNKNOWN_CALLEE[name] for name in causes] if {"no_callee", "no_known_callee"} & {*causes} or not called and not more else []
                 said += [_UNFOUND.format(names=", ".join(f"`{name}`" for _, (_, name) in functions[:_MAX_UNFOUND]) + (
                     f" and {len(functions) - _MAX_UNFOUND} more" if len(functions) > _MAX_UNFOUND else ""))
                          for cause, functions in absent if cause == "unfound"]
@@ -342,7 +357,7 @@ class CallContext:
             sent += [(entry["path"], entry["lines"]) for entry in (*more, *parts)]
             beside += [{**entry, "primary_evidence_ids": [primary["evidence_id"]]} for entry in (
                 *([self._left_out[primary["evidence_id"]]] if primary["evidence_id"] in self._left_out else ()),
-                *more, *parts, *sites, *routes, *(entry for entry in self._log_macros(primary, logs)
+                *more, *parts, *sites, *routes, *self._open_calls(primary, checks), *(entry for entry in self._log_macros(primary, logs)
                                  if (entry.get("path"), entry.get("lines")) not in sent))]
             for record, link in [*called, *found]:
                 links.setdefault(canonical_json(link).decode(), link)
@@ -450,8 +465,8 @@ class CallContext:
         for shards, opened in ((facts, self._databases), (alternate_cpg_shards(core), self._graphs)):
             for shard in shards:
                 database = core._database(shard, core.clock() + core.limits.timeout_ms / 1000)
-                # One connection serves every question; each lookup gets its own deadline.
-                database.set_progress_handler(lambda: int(core.clock() > self._deadline), 10_000)
+                # One connection serves every question; the work of each lookup is counted on its own.
+                database.set_progress_handler(self._too_much, _WORK_STEP)
                 opened.append(database)
         self._files = {_spelling(item.path): item for item in self._resolver.scope.source_files}
         self._stems: dict[str, list[PurePosixPath]] = {}
@@ -466,15 +481,16 @@ class CallContext:
                                for item in self._records.values() if item.get("build_membership")
                                and "path" in item["reference"]["locator"]}}
 
+    def _too_much(self) -> int:
+        self._work += 1
+        return int(self._work > _MAX_WORK)
+
     def _linked(self, relation: str, primary: Mapping[str, Any], component_id: str, *, near: bool = False,
                 logs: bool = False):
         key = (relation, component_id, primary["evidence_id"], near, logs)
         if key not in self._found:
             self._start()
-            core = self._resolver.core
-            if relation == "caller":
-                self._known_to_stores(primary)  # Opening the stores takes longer than a lookup may.
-            self._deadline = core.clock() + core.limits.timeout_ms / 1000
+            self._work = 0
             try:
                 look_up = self._look_up if relation == "caller" else self._look_up_callees
                 self._found[key] = look_up(primary, component_id, near=near, logs=logs)
@@ -633,8 +649,7 @@ class CallContext:
         """The calls of the asked function that the linked callers do not show, and those of callers that hand a value
         on, each with its statement or, without readable source, its place. A call that is matched by the name alone is
         only counted."""
-        core = self._resolver.core
-        self._deadline = core.clock() + core.limits.timeout_ms / 1000
+        self._work = 0
         # A linked function is there as a whole; of one sent in part only the lines around one call are sure.
         shown = {(place["path"], line) for record, _ in found for place in (record["reference"]["locator"],)
                  for line in range(place["lines"][0], place["lines"][1] + 1)}
@@ -740,9 +755,10 @@ class CallContext:
         ``logs`` the logging functions come before all others: what they add to an entry decides every question about it.
         Otherwise see ``_toward_checks``.
         """
-        if not self._graphs:
+        if not self._graphs and self._stores is None:
             return [], [("no_graph", ())], []
-        found, complete = self._called(primary)
+        found, complete, _ = self._called(primary)
+        nothing = "no_callee" if self._stored_callees(primary) is None else "no_known_callee"
         if found is None:
             return [], [("no_symbol", ())], []
         if near:
@@ -761,17 +777,98 @@ class CallContext:
             if unfound:
                 gaps.append(("unfound", tuple((component_id, ("", name)) for name in unfound)))
             if all(call["passed_over"] for call in calls):
-                gaps.append(("no_callee", ()))
+                gaps.append((nothing, ()))
         if not complete:
             gaps.append(("calls", ()))
         if not links and not gaps:
-            gaps.append(("no_callee", ()))
+            gaps.append((nothing, ()))
         return links, gaps, parts
 
-    def _called(self, primary: Mapping[str, Any]) -> tuple[list[dict[str, Any]] | None, bool]:
-        """The functions this one calls that are matched by more than their name, and if that is all of them; None if
-        the merged graph does not have the function."""
-        known, complete, found = False, True, []
+    def _called(self, primary: Mapping[str, Any]
+                ) -> tuple[list[dict[str, Any]] | None, bool, tuple[program.Open, ...]]:
+        """The functions this one calls that are matched by more than their name, if that is all of them, and the calls
+        that can run too many to name one; None if neither the merged graph nor a store has the function."""
+        locator = primary["reference"]["locator"]
+        key = locator["path"], *locator["lines"], primary["source_subject"]["name"]
+        if key not in self._calling:
+            found, complete, wide = self._graph_callees(primary)
+            stored = self._stored_callees(primary)
+            if stored is not None:
+                found, wide = self._with_stored_callees(primary, found or [], stored), stored.open
+            self._calling[key] = None if found is None else sorted(found, key=lambda item: (
+                item["rank"], item.get("unwritten", False), item.get("called_at", 0), item["path"] or "", item["line"] or 0,
+                item["caller"])), complete, wide
+        return self._calling[key]
+
+    def _stored_callees(self, function: Mapping[str, Any]) -> program.Called | None:
+        locator = function["reference"]["locator"]
+        key = "callees", locator["path"], *locator["lines"], _short(function["source_subject"]["name"])
+        if self._stores is not None and key not in self._stored:
+            self._stored[key] = self._stores.callees(*key[1:])
+        return self._stored.get(key)
+
+    def _with_stored_callees(self, function: Mapping[str, Any], calls: Iterable[dict[str, Any]],
+                             stored: program.Called) -> list[dict[str, Any]]:
+        """The called functions of the code graph and of the program stores, each once, with the better established word,
+        except that a call through a base class or a pointer stays a possible one. A guess of the graph for a name whose
+        calls the stores all resolve to other functions is wrong."""
+        text = function.get("text") or c_subjects.blank_excerpt(str(function.get("excerpt") or ""))
+        written = {*_CALLED.findall(text[text.find("{") + 1:])}
+        found = [item for callee in stored.callees if (item := self._callee(callee, written)) is not None]
+        resolved = {_short(callee.name) for callee in stored.callees
+                    if callee.certain and callee.how == program.DIRECT} - stored.unresolved
+        merged, taken = [], set()
+        for call in calls:
+            same = [at for at, item in enumerate(found) if item["caller"] == call["caller"]
+                    and _spelling(item["path"]) == _spelling(call["path"] or "") and call["line"]
+                    and item["extent"][0] - 3 <= call["line"] <= max(item["extent"])]
+            at = min(same, key=lambda at: abs(found[at]["line"] - call["line"]), default=None)
+            if at is None:
+                if not call["rank"] or call["caller"] not in resolved:
+                    merged.append(call)
+            elif at not in taken:
+                taken.add(at)
+                item = found[at]
+                if call["rank"] or item["rank"] and item["call"] in {program.VIRTUAL, program.POINTER}:
+                    merged.append(item)
+                else:
+                    merged.append({**item, "reason": None, "rank": 0, "call": program.DIRECT})
+        return [*merged, *(item for at, item in enumerate(found) if at not in taken)]
+
+    def _callee(self, callee: program.Callee, written: set[str]) -> dict[str, Any] | None:
+        """A called function as the program stores know it, in the form of those from the code graph; None if it isn't
+        written in the reviewed source, unless it is a check that the asked function names."""
+        file, short = self._files.get(_spelling(callee.path)), _short(callee.name)
+        if (file is None or not callee.body or not self._resolver._is_first_party(file.path)) and not (
+                short in written and request_code.called_function(short) == 0):
+            return None
+        direct = callee.certain and callee.how in {program.DIRECT, program.BINARY_ONLY}
+        known = ("one function is known that it can run" if callee.targets == 1 else
+                 f"{callee.targets} functions are known that it can run")
+        return {"reason": None if direct else _NOT_BY_NAME[callee.how].format(known=known),
+                "rank": 0 if direct else 1 if callee.how != program.REFERENCE else 2,
+                "path": file.path if file else callee.path, "sha256": self._sha256(file), "line": callee.extent[0],
+                "caller": short, "sited": False, "approximate": False, "extent": callee.extent, "call": callee.how,
+                "builds": () if set(callee.builds) == set(self._stores.builds) else callee.builds,
+                "unwritten": short not in written, "called_at": callee.line or 0}
+
+    def _open_calls(self, primary: Mapping[str, Any], all_of_them: bool) -> list[dict[str, Any]]:
+        """The calls of the asked function that can run too many functions to send one, by name and number."""
+        try:
+            calls = self._called(primary)[2]
+        except sqlite3.OperationalError:
+            return []  # Said to be unfinished where the called functions are looked up.
+        if not calls:
+            return []
+        lines = [f"line {call.line}: " if call.line else "" for call in calls[:_MAX_OPEN]]
+        lines = [f"{line}[{call.how}] {call.targets} functions, such as {', '.join(call.names)}"
+                 for line, call in zip(lines, calls)]
+        return [{"kind": OPEN, "name": _short(primary["source_subject"]["name"]), "recorded": len(calls),
+                 "text": "\n".join(lines)}]
+
+    def _graph_callees(self, primary: Mapping[str, Any]
+                       ) -> tuple[list[dict[str, Any]] | None, bool, tuple[program.Open, ...]]:
+        known, complete, found, wide = False, True, [], {}
         for database, asked, unnamed in self._asked(primary):
             known = True
             called, whole = outgoing_calls(database, asked, _MAX_CALLS)
@@ -779,8 +876,13 @@ class CallContext:
             found += [{"reason": item.reason or unnamed, "rank": max(item.rank, 2 if unnamed else 0),
                        "path": item.path, "sha256": item.sha256, "line": item.line, "caller": _short(item.name),
                        "sited": False, "approximate": False} for item in called if item.rank < _NAME_ONLY]
-        return (sorted(_merged(found), key=lambda item: (item["rank"], item["path"] or "", item["line"] or 0,
-                                                         item["caller"])) if known else None), complete
+            for item in called:
+                if item.rank >= _NAME_ONLY and says_indirect(item.reason):
+                    wide.setdefault(item.reason, set()).add(item.name)
+        # The graph doesn't say which of these functions belong to one call.
+        opened = tuple(program.Open("virtual or pointer", None, len(names), tuple(sorted(names)[:program.MAX_NAMED]))
+                       for _, names in sorted(wide.items()))
+        return _merged(found) if known else None, complete, opened
 
     def _toward_checks(self, found: Iterable[dict[str, Any]], tested: frozenset[str],
                        acted: frozenset[str]) -> list[dict[str, Any]]:
@@ -809,8 +911,12 @@ class CallContext:
                 return []
             followed += 1
             return [{**item, "through": [*call.get("through", ()), call["caller"]], "rank": max(item["rank"], call["rank"]),
-                     "reason": call["reason"] or item["reason"]} for item in self._called(body)[0] or ()
-                    if (item["path"], item["line"]) != (call["path"], call["line"])]
+                     "reason": call["reason"] or item["reason"], **({"builds": builds} if builds else {}),
+                     # How the weaker of the two calls is made: the later one is only reached by way of the first.
+                     **({"call": call["call"]} if call.get("call", program.DIRECT) != program.DIRECT else {})}
+                    for item in self._called(body)[0] or ()
+                    if (item["path"], item["line"]) != (call["path"], call["line"])
+                    and (builds := _in_both(call, item)) is not None]
 
         def take(call: dict[str, Any], passed_over: bool) -> None:
             ordered.append({**call, "passed_over": passed_over})
@@ -1126,6 +1232,14 @@ def _enclosing(call: Mapping[str, Any], subjects: Iterable[Any]) -> Any | None:
         return found
     first, last = call["extent"]
     return found if found.first <= first <= last <= found.last and last - first < found.last - found.first else None
+
+
+def _in_both(one: Mapping[str, Any], other: Mapping[str, Any]) -> tuple[str, ...] | None:
+    """The builds that have two calls, empty for all of them; None if no build has both."""
+    first, second = one.get("builds") or (), other.get("builds") or ()
+    if not first or not second:
+        return tuple(first or second)
+    return tuple(sorted({*first} & {*second})) or None
 
 
 def _strength(call: Mapping[str, Any]) -> tuple[bool, int]:

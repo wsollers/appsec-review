@@ -466,3 +466,75 @@ def test_too_many_places_behind_library_code_are_said_and_not_chosen_from(world,
     assert not _links(package)
     sites, = _of_kind(package, "call_sites")
     assert "[there can be more functions behind it than are named]" in sites["text"]
+
+
+# Access control: what a method calls. By their names alone the graph can't tell the overloads and classes apart.
+ORDERS = {
+    "src/order.cpp": ("bool DeleteOrderMsg::check_owner(int user) {\n  return owner == user;\n}\n"
+                      "bool DeleteOrderMsg::check_owner(const Item &item) {\n  return item.owner == owner;\n}\n"
+                      "void DeleteOrderMsg::Execute(const PeerConnection& connection) const {\n  Player* player = connection.GetPlayer();\n"
+                      "  if (!check_owner(player)) return;\n  rule->check_access(player);\n  DeleteItems(orderId, player);\n}\n"),
+    "src/other.cpp": ("bool Other::check_owner(int user) {\n  return true;\n}\n"
+                      "bool Rule::check_access(int user) {\n  return user > 0;\n}\n"),
+}
+ORDER_FUNCTIONS = (Function("delete", "DeleteOrderMsg::Execute(const PeerConnection &)", "src/order.cpp", 7, 12),
+                   Function("by_user", "DeleteOrderMsg::check_owner(int)", "src/order.cpp", 1, 3),
+                   Function("by_item", "DeleteOrderMsg::check_owner(const Item &)", "src/order.cpp", 4, 6),
+                   Function("other", "Other::check_owner(int)", "src/other.cpp", 1, 3),
+                   Function("rule", "Rule::check_access(int)", "src/other.cpp", 4, 6))
+OWN_CHECK = Edge("delete", "by_user", "direct_call", "src/order.cpp", 9)
+RULE = Edge("delete", "rule", "virtual_call_single", "src/order.cpp", 10)
+
+
+def _callees(world, stores, *edges, functions=ORDER_FUNCTIONS, sources=ORDERS, **options):  # noqa: F811
+    package, _ = world(sources).package("V8.2.2", stores=stores(*edges, functions=functions, roots=(), **options))
+    primary = next(item["evidence_id"] for item in package["evidence_references"]
+                   if item["source_subject"]["name"].endswith("Execute"))
+    records = {item["evidence_id"]: item for item in package["evidence_references"]}
+    links = {(records[link["evidence_id"]]["source_subject"]["name"], *records[link["evidence_id"]]["reference"]["locator"]["lines"]): link
+             for link in package["call_context"]["links"]
+             if link["primary_evidence_id"] == primary and link["relation"] == "callee"}
+    return links, package
+
+
+def test_a_direct_call_is_established_with_the_overload_and_class_that_the_compiler_chose(world, stores):  # noqa: F811
+    links, _ = _callees(world, stores, OWN_CHECK, RULE)
+    assert {place: link["match"] for place, link in links.items()} == {
+        ("DeleteOrderMsg::check_owner", 1, 3): "exact", ("Rule::check_access", 4, 6): "possible"}
+    rule = links["Rule::check_access", 4, 6]
+    assert rule["call"] == "virtual" and "the class of the object decides" in rule["reason"]
+    assert not {"call", "reason", "builds"} & links["DeleteOrderMsg::check_owner", 1, 3].keys()
+
+
+def test_a_call_seen_in_one_build_says_so_and_two_different_words_give_the_weaker(world, stores):  # noqa: F811
+    links, _ = _callees(world, stores, OWN_CHECK, RULE, builds=("server", "client"),
+                        others=(RULE._replace(kind="direct_call"),))
+    assert links["DeleteOrderMsg::check_owner", 1, 3]["builds"] == ["server"]
+    assert links["Rule::check_access", 4, 6]["match"] == "possible"
+
+
+def test_a_call_that_can_run_many_functions_is_named_and_counted_and_none_is_sent(world, stores):  # noqa: F811
+    many = tuple(Function(f"rule{at}", f"Rule{at}::check_access(int)", "src/other.cpp", 4, 6) for at in range(12))
+    links, package = _callees(world, stores, OWN_CHECK, *(
+        RULE._replace(target=item.key, kind="virtual_call") for item in many), functions=(*ORDER_FUNCTIONS, *many))
+    assert set(links) == {("DeleteOrderMsg::check_owner", 1, 3)}
+    entry, = (item for item in package["call_context"]["context"] if item["kind"] == "open_calls")
+    assert entry["text"].startswith("line 10: [virtual] 12 functions, such as Rule0::check_access(int), ")
+    assert entry["text"].count("check_access") == 8 and "which one runs is not known" in package["call_context"]["context_rule"]
+
+
+def test_a_call_that_only_some_instances_of_a_template_make_is_possible(world, stores):  # noqa: F811
+    links, _ = _callees(world, stores, OWN_CHECK, functions=(
+        *ORDER_FUNCTIONS, Function("delete2", "DeleteOrderMsg::Execute(const PeerConnection &)", "src/order.cpp", 7, 12)))
+    assert links["DeleteOrderMsg::check_owner", 1, 3]["match"] == "possible"
+    assert "every instance of a template" in links["DeleteOrderMsg::check_owner", 1, 3]["reason"]
+
+
+def test_the_same_question_ends_its_lookup_after_the_same_work(world, stores, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(call_context, "_WORK_STEP", 1)
+    monkeypatch.setattr(call_context, "_MAX_WORK", 3)
+    item = world(ORDERS)
+    item.merged.symbol("DeleteOrderMsg::Execute", "src/order.cpp", 7, 12)
+    package, provider = item.package("V8.2.2", stores=stores(OWN_CHECK, functions=ORDER_FUNCTIONS, roots=()))
+    assert any("did not finish" in gap for gap in provider.gaps())
+    assert not package["call_context"]["links"]
