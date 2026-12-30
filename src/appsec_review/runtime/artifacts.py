@@ -18,6 +18,7 @@ import uuid
 from appsec_review.fault_context import activity
 from appsec_review.interchange import GAP_SCHEMA, GapCode, ProducerGap
 from appsec_review.storage.atomic import atomic_bytes, atomic_json
+from appsec_review.storage.whole_file import read_file_bytes, read_file_text
 
 ArtifactKind = Literal["file", "json", "jsonl", "sqlite", "dir"]
 
@@ -91,11 +92,11 @@ class ResolvedInput:
 
     def read_bytes(self) -> bytes:
         with activity("file.read_bytes", path=self.path):
-            return self.path.read_bytes()
+            return read_file_bytes(self.path)
 
     def read_text(self, encoding: str = "utf-8") -> str:
         with activity("file.read_text", path=self.path):
-            return self.path.read_text(encoding=encoding)
+            return read_file_text(self.path, encoding)
 
     def read_json(self) -> Any:
         return json.loads(self.read_text())

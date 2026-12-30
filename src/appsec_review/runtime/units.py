@@ -125,8 +125,9 @@ def stored_result_is_degraded(path: Path, sha256: str | None) -> bool:
     key = DEGRADED_KEY.encode()
     digest = hashlib.sha256()
     tail = b""
-    with path.open("rb") as stream:
-        while chunk := stream.read(_SCAN_CHUNK_BYTES):
+    with path.open("rb") as stream, memoryview(bytearray(_SCAN_CHUNK_BYTES)) as buffer:
+        while size := stream.readinto(buffer):
+            chunk = buffer[:size]
             digest.update(chunk)
             window = tail + chunk
             if key in window:

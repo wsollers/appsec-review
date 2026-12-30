@@ -7,6 +7,8 @@ import json
 from pathlib import Path
 from typing import Any
 
+from appsec_review.storage.whole_file import read_file_bytes, read_file_text
+
 
 def read_artifact(run_root: Path, identity: Mapping[str, Any], *,
                   byte_limit: int = 512 * 1024 * 1024,
@@ -31,7 +33,7 @@ def read_bounded(path: Path, identity: Mapping[str, Any], *, byte_limit: int = 5
         raise ValueError("accepted upstream artifact exceeds its byte bound")
     if before_read is not None:
         before_read()
-    data = path.read_bytes()
+    data = read_file_bytes(path)
     if (len(data) != size or len(data) > byte_limit or identity.get("size_bytes", size) != size
             or ("sha256" in identity and hashlib.sha256(data).hexdigest() != identity.get("sha256"))):
         raise ValueError("accepted upstream artifact identity changed")
@@ -104,13 +106,13 @@ def load_accepted_catalog(run_root: Path) -> dict[str, Any]:
         if catalog_entry is None:
             for item in resolved_docs:
                 if item.path.suffix == ".json":
-                    candidate = json.loads(item.path.read_text(encoding="utf-8"))
+                    candidate = json.loads(read_file_text(item.path))
                     if isinstance(candidate, Mapping) and candidate.get("schema") == "appsec-review/target-catalog/1":
                         catalog_entry = item
                         break
         if catalog_entry is None:
             raise ValueError("accepted target catalog document is unavailable")
-        catalog = json.loads(catalog_entry.path.read_text(encoding="utf-8"))
+        catalog = json.loads(read_file_text(catalog_entry.path))
 
     if catalog.get("schema") != "appsec-review/target-catalog/1":
         raise ValueError("target catalog schema is unsupported")

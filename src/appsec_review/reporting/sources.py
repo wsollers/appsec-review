@@ -13,6 +13,8 @@ from pathlib import Path
 import re
 from typing import Any, Iterator, Mapping
 
+from appsec_review.storage.whole_file import read_file_text, read_pieces
+
 MAX_JSON_BYTES = 64 * 1024 * 1024
 JOB = "job_inference_security_review"
 PACKAGE_ASSEMBLY_JOB = "job_review_package_assembly"
@@ -23,7 +25,7 @@ _SAFE_SEGMENT = re.compile(r"^[A-Za-z0-9._-]{1,200}$")
 def file_sha256(path: Path) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as stream:
-        while chunk := stream.read(1 << 20):
+        for chunk in read_pieces(stream):
             digest.update(chunk)
     return digest.hexdigest()
 
@@ -54,7 +56,7 @@ class Ledger:
 
 def ledger_lines(path: Path) -> list[str]:
     """One event per line. A model's text may hold U+2028, which ``str.splitlines`` would cut at."""
-    return path.read_text(encoding="utf-8").split("\n")
+    return read_file_text(path).split("\n")
 
 
 class RunReader:
@@ -80,7 +82,7 @@ class RunReader:
             if path.stat().st_size > MAX_JSON_BYTES:
                 self.gap(f"{name}: {self.rel(path)} exceeds the {MAX_JSON_BYTES} byte read bound")
                 return None
-            return json.loads(path.read_text(encoding="utf-8"))
+            return json.loads(read_file_text(path))
         except FileNotFoundError:
             self.gap(f"{name}: {self.rel(path)} is missing")
         except (OSError, ValueError) as exc:

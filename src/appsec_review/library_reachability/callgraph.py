@@ -27,6 +27,8 @@ try:
 except ImportError:  # Windows
     resource = None
 
+from appsec_review.storage.whole_file import read_pieces
+
 from . import x64
 from .images import Function, Image, ImageError, Starts, debug_text, open_image
 from .names import qualified, same_function, short
@@ -60,7 +62,7 @@ CREATE TABLE mention(kind TEXT NOT NULL, text TEXT NOT NULL, PRIMARY KEY(kind, t
 def sha256_file(path: Path) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as stream:
-        while block := stream.read(1 << 20):
+        for block in read_pieces(stream):
             digest.update(block)
     return digest.hexdigest()
 

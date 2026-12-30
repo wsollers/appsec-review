@@ -46,6 +46,7 @@ from appsec_review.retrieval.index import load_verified_manifest
 from appsec_review.runtime import Job, Unit, UnitContext, UnitExecutor
 from appsec_review.runtime.artifacts import resolve_artifact_inputs
 from appsec_review.storage import atomic_json, file_sha256
+from appsec_review.storage.whole_file import read_file_text
 from appsec_review.swift_policy import SWIFT_KNOWN_GAP, is_swift_language
 
 from .cfg import (
@@ -171,7 +172,7 @@ def _read_verified(run_root: Path, identity: Mapping[str, Any]) -> Mapping[str, 
             raise ValueError("accepted upstream artifact hash changed")
     except ValueError as exc:
         raise ValueError("accepted upstream artifact hash changed") from exc
-    value = json.loads(path.read_text(encoding="utf-8"))
+    value = json.loads(read_file_text(path))
     if not isinstance(value, Mapping):
         raise ValueError("accepted upstream artifact must be an object")
     return value
@@ -187,7 +188,7 @@ def _load_intake(run_root: Path) -> tuple[Mapping[str, Any], str]:
     resolved = resolve_artifact_inputs(run_root, REVIEW_INTAKE)
     if not resolved:
         raise ValueError("accepted review intake document is unavailable")
-    value = json.loads(resolved[0].path.read_text(encoding="utf-8"))
+    value = json.loads(read_file_text(resolved[0].path))
     if not isinstance(value, Mapping):
         raise ValueError("accepted upstream artifact must be an object")
     return value, accepted.sha256
@@ -402,7 +403,7 @@ def build_job(*, executor_factory: ExecutorFactory | None = None) -> Job:
         dynamic = [dynamic_root / f"{scope['scope_id']}.json" for scope in planned["scopes"]]
         if dynamic and all(path.is_file() for path in dynamic):
             results = [result for path in dynamic
-                       for result in json.loads(path.read_text(encoding="utf-8"))["results"]]
+                       for result in json.loads(read_file_text(path))["results"]]
         else:
             settings = unit.job.config.settings
             cfg_fns = int(settings.get("max_cfg_functions_per_file", MAX_CFG_FUNCTIONS_PER_FILE))

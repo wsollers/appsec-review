@@ -32,6 +32,7 @@ from appsec_review.runtime import UnitContext
 from appsec_review.runtime.artifacts import Artifact, resolve_artifact_inputs
 from appsec_review.storage import atomic_bytes, atomic_json, canonical_json, file_sha256, protected_json
 from appsec_review.storage.shared import put_bytes, reference, safe_path, verify_reference
+from appsec_review.storage.whole_file import read_file_text, read_stream
 
 from .archives import is_archive
 from .discovery import _locality
@@ -324,7 +325,7 @@ def _resolve_handoff_json_ref(
             continue
         if allowed_schemas:
             try:
-                doc = json.loads(item.path.read_text(encoding="utf-8"))
+                doc = json.loads(read_file_text(item.path))
             except (OSError, ValueError):
                 continue
             if not isinstance(doc, Mapping) or doc.get("schema") not in allowed_schemas:
@@ -338,7 +339,7 @@ def read_json(run_root: Path, identity: Mapping[str, Any], limit: int) -> dict[s
     if path.stat().st_size > limit:
         raise ValueError("native input JSON exceeds its configured byte bound")
     with path.open("rb") as stream:
-        payload = stream.read(limit + 1)
+        payload = read_stream(stream, limit + 1)
     if len(payload) > limit or hashlib.sha256(payload).hexdigest() != identity["sha256"]:
         raise NativeInputIntegrityError("native JSON changed while reading")
     value = json.loads(payload)
@@ -730,7 +731,7 @@ def collect_inputs(unit: UnitContext, receipts: list[Mapping[str, Any]]) -> dict
                     continue
                 if resolved_item.path.name == "syft-evidence.json" or "syft" in resolved_item.path.name.lower():
                     try:
-                        cand_doc = json.loads(resolved_item.path.read_text(encoding="utf-8"))
+                        cand_doc = json.loads(read_file_text(resolved_item.path))
                     except (OSError, ValueError):
                         continue
                     if isinstance(cand_doc, Mapping) and (

@@ -65,6 +65,7 @@ from appsec_review.retrieval.source_text import SourceEncodingError, decode_sour
 from appsec_review.review.context_rows import OwnLines, distance
 from appsec_review.stall import work_finished
 from appsec_review.storage import RunStore, file_sha256
+from appsec_review.storage.whole_file import read_file_text
 
 if TYPE_CHECKING:  # pragma: no cover - graph.contract imports retrieval.model, so it is loaded lazily
     from appsec_review.graph.contract import GraphSettings
@@ -386,7 +387,7 @@ def _instance_manifest_roots(
                 if not json_file.is_file():
                     continue
                 try:
-                    doc = json.loads(json_file.read_text(encoding="utf-8"))
+                    doc = json.loads(read_file_text(json_file))
                 except (OSError, ValueError):
                     continue
                 if isinstance(doc, Mapping) and doc.get("schema") == MANIFEST_SCHEMA:
@@ -482,7 +483,7 @@ def _accepted_handoff(run_root: Path, job_id: str, expected_sha256: str) -> tupl
     path = matches[0]
     count_work("handoff_validations")
     try:
-        handoff = decode_handoff(json.loads(path.read_text(encoding="utf-8")),
+        handoff = decode_handoff(json.loads(read_file_text(path)),
                                  run_id=run_root.name, job_id=job_id)
     except ValueError as exc:
         raise RetrievalIntegrityError(f"invalid accepted handoff for {job_id}") from exc
@@ -522,7 +523,7 @@ def _handoff_manifest_roots(
             manifest_id = (relative, sha256)
             is_index_manifest = manifest_schemas.get(manifest_id)
             if is_index_manifest is None:
-                document = json.loads(path.read_text(encoding="utf-8"))
+                document = json.loads(read_file_text(path))
                 is_index_manifest = document.get("schema") == MANIFEST_SCHEMA
                 manifest_schemas[manifest_id] = is_index_manifest
             if not is_index_manifest:
