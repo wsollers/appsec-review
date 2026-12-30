@@ -19,14 +19,23 @@ NOT_APPLICABLE_RULE = (
     "Use not_applicable only if the question does not fit the code it names: the complete named code has none of the "
     "operation, data or interface that the question is about. Example: a question about building a file path, asked "
     "about a function that only removes an item from a list. State in rationale what the code does instead and cite "
-    "it in supporting. Code that is protected, unused, incomplete or not shown is not a reason for not_applicable."
+    "it in supporting. Code that is protected, unused, incomplete or not shown is not a reason for not_applicable. "
+    "An operation that a shown macro expansion turns into nothing in every reviewed build is absent: the label is then "
+    "not_applicable, not satisfied."
 )
+# One answer says satisfied, the other not_applicable: neither saw a fault, but they do not agree on why.
+NO_FAILURE_FOUND = "no_failure_found"
 _LABELS = {
     DISPUTED: "Disputed, the assessor passed this and the independent reviewer failed it: ",
     REVIEWER_ONLY: "Found by the independent reviewer only, the assessor could not verify it: ",
     ASSESSOR_NOT_APPLICABLE: "Disputed, the assessor said the question does not apply and the independent reviewer "
                              "failed it: ",
 }
+
+
+def no_failure_found(outcome: Any, review: Any) -> bool:
+    """Whether two answers differ only in whether the question applies. Neither a pass nor a dispute."""
+    return {outcome, review} == {"satisfied", NOT_APPLICABLE}
 
 
 def dispute_of(obligation: Mapping[str, Any]) -> dict[str, str] | None:

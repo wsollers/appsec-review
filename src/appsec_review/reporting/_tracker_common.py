@@ -543,6 +543,10 @@ class DownstreamDecisionSnapshot:
     club_by_prop: dict[str, ClubPreverifiedInfo] = field(default_factory=dict)
     club_blue_by_prop: dict[str, dict[str, Any]] = field(default_factory=dict)
     club_set_aside: dict[str, str] = field(default_factory=dict)    # the stage of a proposition that no verifier saw
+    #: The claim ID that the review gave a proposition. The club's own can belong to another claim, of a review lane.
+    club_claim_ids: dict[str, str] = field(default_factory=dict)
+    #: The lanes' claims about the place of a proposition: rows with ``claim_id`` and ``lanes``.
+    club_lane_claims: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
     obs_status: dict[str, ObservationReviewStatus] = field(default_factory=dict)
     source_digests: dict[str, str] = field(default_factory=dict)
     claim_aliases: dict[str, set[str]] = field(default_factory=lambda: defaultdict(set))
@@ -816,17 +820,37 @@ def _normalize_judge_verdict(raw_jv: Any) -> tuple[str | None, str | None]:
     return None, None
 
 
-def _verifiers_required(run_root: Path) -> int:
-    """How many independent verifiers the run asks for each claim, also if a restart changed that.
+_VERIFIER_COUNT_UNKNOWN = "number of required verifiers unknown: the attempt's configuration can't be verified"
 
-    A report has no active attempt, so the last admitted repair decides. If its records can't be verified, the original
-    configuration is used.
+
+def _verifiers_required(run_root: Path, attempt_dir: Path) -> int | None:
+    """How many independent verifiers the shown review attempt asks for each claim; ``None`` when that is unknown.
+
+    The attempt's claim names its configuration, also one that a restart adopted. A run without stored revisions uses
+    the original one, unless the claim names another.
     """
-    from appsec_review.observability.monitor_inputs import admitted_run_configuration
+    from appsec_review.runtime.configuration import configuration_snapshot
+    from appsec_review.storage.validation import validation_scope
+
+    configuration = run_root / "data" / "configuration"
+    document: Any
     try:
-        document, _sha256, _manifest = admitted_run_configuration(run_root, require_base_schema=False)
+        if not (configuration / "revisions").exists():
+            claim = safe_read_json(attempt_dir / "claim.json")
+            named = claim.get("resolved_config_sha256") if isinstance(claim, Mapping) else None
+            if named and named != sha256_file_safe(configuration / "resolved.json"):
+                return None
+            document = safe_read_json(configuration / "resolved.json")
+        else:
+            claim = json.loads((attempt_dir / "claim.json").read_text(encoding="utf-8"))
+            sha256 = claim["resolved_config_sha256"]
+            if not isinstance(sha256, str) or not sha256:       # the lookup reads no hash as the original
+                return None
+            # Loading the run's whole validation snapshot for one lookup is slow; the hashes are checked without it.
+            with validation_scope(run_root, use_run_snapshot=False):
+                document = configuration_snapshot(run_root, sha256).document
     except (OSError, ValueError, TypeError, KeyError, AttributeError):
-        document = safe_read_json(run_root / "data" / "configuration" / "resolved.json")
+        return None
     for key in ("jobs", "job_inference_security_review", "settings", "verification", "independent_verifiers"):
         document = document.get(key) if isinstance(document, Mapping) else None
     return max(1, len(document)) if isinstance(document, list) else 1
@@ -1610,6 +1634,16 @@ def collect_downstream_decisions(
         club_rep = safe_read_json(club_rep_path)
         if isinstance(club_rep, Mapping) and isinstance(club_rep.get("propositions"), list):
             _record_digest(club_rep_path)
+            given = [row for row in (*club_rep["propositions"], *(club_rep.get("not_vetted") or ())) if isinstance(row, Mapping)]
+            snap.club_claim_ids = {str(row["proposition_id"]): str(row["claim_id"])
+                                   for row in given if row.get("proposition_id") and row.get("claim_id")}
+            snap.club_lane_claims = {str(row["proposition_id"]): list(row["same_place_lane_claims"])
+                                     for row in given if row.get("same_place_lane_claims")}
+            # The report can give a statement another claim ID, because its first one belongs to a claim of a review lane.
+            for row in club_rep["propositions"]:
+                before = snap.club_by_prop.get(str(row.get("proposition_id") or "")) if isinstance(row, Mapping) else None
+                if before is not None and before.claim_id != row.get("claim_id"):
+                    snap.claims.pop(before.claim_id, None)
             for row in club_rep["propositions"]:
                 if not isinstance(row, Mapping):
                     continue
@@ -2123,7 +2157,7 @@ def _collect_inflight_isr_cells(run_root: Path, isr_att: JobAttemptRef, snap: Do
     cells_dir = isr_att.attempt_dir / "cells"
     # Several configured verifiers answer a claim each: the last answer of each one counts.
     verifier_by_claim: dict[str, dict[str, tuple[str, str | None]]] = defaultdict(dict)
-    verifiers_required = _verifiers_required(run_root)
+    verifiers_required = _verifiers_required(run_root, isr_att.attempt_dir)
     blue_by_claim: dict[str, list[tuple[str, str | None]]] = defaultdict(list)
     judge_by_claim: dict[str, list[tuple[str, str | None]]] = defaultdict(list)
     red_cells: list[tuple[str | None, Mapping[str, Any]]] = []
@@ -2146,7 +2180,10 @@ def _collect_inflight_isr_cells(run_root: Path, isr_att: JobAttemptRef, snap: Do
             elif rschema == "appsec-review/verifier-result/1" and res.get("claim_id"):
                 cid = str(res["claim_id"])
                 disp, rat = _extract_verifier_rationale(cdoc)
-                verifier_by_claim[cid][str(cdoc.get("model")) if verifiers_required > 1 else ""] = (
+                answered_by = str(cdoc.get("model") or cf.parent.name)
+                if verifiers_required is None:
+                    answered_by = f"{answered_by} {cf.parent.name}"
+                verifier_by_claim[cid]["" if verifiers_required == 1 else answered_by] = (
                     str(disp or res.get("proposed_disposition") or ""), rat)
             elif rschema == "appsec-review/blue-result/1" and res.get("claim_id"):
                 cid = str(res["claim_id"])
@@ -2159,6 +2196,14 @@ def _collect_inflight_isr_cells(run_root: Path, isr_att: JobAttemptRef, snap: Do
                 j_rat = normalize_redacted_text(str(res.get("reason") or "").strip()) or None
                 judge_by_claim[cid].append((j_verd, j_rat))
 
+    adjudicated: set[str] = set()       # the caller takes their status from the same file afterwards
+    if verifiers_required is None:
+        adj_doc = safe_read_json(isr_att.out_dir / "review_decisions" / "adjudications.json")
+        if isinstance(adj_doc, Mapping):
+            adjudicated = {str(row.get("claim_id")) for row in adj_doc.get("adjudications") or adj_doc.get("items") or ()
+                           if isinstance(row, Mapping)
+                           and _status_from_claim_state(str(row.get("state") or "")) != STATUS_UNDETERMINED}
+
     all_cell_claims = set(verifier_by_claim) | set(blue_by_claim) | set(judge_by_claim)
     for cid in sorted(all_cell_claims):
         existing = snap.claims.get(cid)
@@ -2166,12 +2211,15 @@ def _collect_inflight_isr_cells(run_root: Path, isr_att: JobAttemptRef, snap: Do
         b_list = blue_by_claim.get(cid, [])
         j_list = judge_by_claim.get(cid, [])
         v_stance = (_joint_stance([item[0] for item in v_list]
-                                  + [None] * (verifiers_required - len(v_list))) if v_list else None)
+                                  + [None] * ((verifiers_required or 0) - len(v_list))) if v_list else None)
         v_rat = v_list[-1][1] if v_list else None
         b_stance = b_list[-1][0] if b_list else None
         b_rat = b_list[-1][1] if b_list else None
         j_verd = j_list[-1][0] if j_list else None
         j_rat = j_list[-1][1] if j_list else None
+        is_open = cid not in adjudicated and (existing is None or existing.status == STATUS_UNDETERMINED)
+        if verifiers_required is None and is_open and (v_list or j_list):
+            v_stance = "; ".join(part for part in (v_stance, _VERIFIER_COUNT_UNKNOWN) if part)
 
         b_rat_trim = (b_rat[:417].rstrip() + "...") if b_rat and len(b_rat) > 420 else b_rat
         j_rat_trim = (j_rat[:417].rstrip() + "...") if j_rat and len(j_rat) > 420 else j_rat
@@ -2198,7 +2246,9 @@ def _collect_inflight_isr_cells(run_root: Path, isr_att: JobAttemptRef, snap: Do
         b_norm = (b_stance or "").lower()
         j_norm = (j_verd or "").lower()
 
-        if v_norm in {"contradicted", "refuted", "falsified"} or (
+        if verifiers_required is None:
+            c_status = STATUS_UNDETERMINED
+        elif v_norm in {"contradicted", "refuted", "falsified"} or (
             verifiers_required == 1 and b_norm == "contradicts" and j_norm == "blue_correct"
         ):
             c_status = STATUS_NOT_AN_ISSUE

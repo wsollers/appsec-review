@@ -811,7 +811,7 @@ def test_forked_findings_sound_epistemic_verdicts_and_excluded_fast_skip(tmp_pat
 
 
 def test_sorryax_and_native_decide_safety_proofs_rejected_to_inconclusive(tmp_path: Path) -> None:
-    runner = make_job_runner(tmp_path, {"workers": 1})
+    runner = make_job_runner(tmp_path, {"workers": 1, "formulation_workers": 1})
     run_id, run_root = runner.runs.create(datetime(2026, 12, 21, tzinfo=timezone.utc))
     seed_upstream_attempt(
         run_root,

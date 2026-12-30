@@ -280,6 +280,7 @@ OPERATIONAL_SETTINGS = (
     OperationalSetting('job_inference_security_review', ('settings', 'first_check', 'max_context_lines'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_inference_security_review', ('settings', 'first_check', 'max_excerpt_lines'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_inference_security_review', ('settings', 'first_check', 'max_function_lines'), category='coverage', value_type='positive_integer'),
+    OperationalSetting('job_inference_security_review', ('settings', 'first_check', 'max_questions'), category='coverage', value_type='positive_integer_or_all'),
     OperationalSetting('job_inference_security_review', ('settings', 'first_check', 'max_unusable_share'), category='coverage', value_type='share'),
     OperationalSetting('job_inference_security_review', ('settings', 'first_check', 'model_profile'), category='coverage', value_type='identifier'),
     OperationalSetting('job_inference_security_review', ('settings', 'first_check', 'outage_fallback_model'), category='coverage', value_type='identifier_or_empty'),
@@ -1005,6 +1006,7 @@ _IMPLICIT_OPERATIONAL_DEFAULTS: dict[tuple[str, ...], int | float | str | list[s
     ('jobs', 'job_inference_security_review', 'settings', 'first_check', 'outage_fallback_model'): "",
     ('jobs', 'job_inference_security_review', 'settings', 'first_check', 'check_admitted'): "none",
     ('jobs', 'job_inference_security_review', 'settings', 'first_check', 'max_unusable_share'): 1.0,
+    ('jobs', 'job_inference_security_review', 'settings', 'first_check', 'max_questions'): "all",
     # Empty: a run frozen before the setting asked one verifier.
     ('jobs', 'job_inference_security_review', 'settings', 'verification', 'independent_verifiers'): [],
 }
@@ -1080,6 +1082,7 @@ def _implicit_section_defaults() -> dict[tuple[str, ...], Mapping[str, Any]]:
             "outage_fallback_model": "",
             "check_admitted": "none",
             "max_unusable_share": 1.0,
+            "max_questions": "all",
             "batch_size": 10,
             "model_profile": "first_check",
             "max_function_lines": 160,

@@ -113,6 +113,7 @@ from appsec_review.review.independent_club import (
     BlueChallengeDisposition,
     NeutralVerifierProposition,
     count_places,
+    ids_beside_lanes,
     source_ranges_from,
 )
 from appsec_review.review import ship_block
@@ -167,9 +168,10 @@ from appsec_review.review.asked_source import (
 )
 from appsec_review.review.budget import JobBudget
 from appsec_review.review.club_gate import (
-    SCORING_STAGE, RatingContext, gate_propositions, not_vetted, ratings_to_keep,
+    SCORING_STAGE, RatingContext, check_ratings, gate_propositions, not_vetted, ratings_to_keep,
 )
 from appsec_review.review.issue_gate import IssueGate
+from appsec_review.review.issue_stream import LaneClaim, lane_claims
 from appsec_review.review.pre_vetting import budget_end, scored_with
 from appsec_review.review.risk_exceptions import job_policy, keep_propositions, review_tracker_exceptions
 from appsec_review.review.scope import AcceptedScope
@@ -177,7 +179,9 @@ from appsec_review.review.source_reads import source_reads
 from appsec_review.review.verifier_context import VerifierContext, claim_context, handed_source_room
 from appsec_review.review.verifier_models import machine_check_missing, package_label, panel_slots, stand_ins_for
 from appsec_review.review.verifier_pair import VerifierPanel, cell_answer, record_answer, verifier_summary
-from appsec_review.review.warrants import PredicateWarrant, WarrantScope, warrant_from_json, warrant_json
+from appsec_review.review.warrants import (
+    PredicateWarrant, WarrantScope, bind_warrant_claim_id, warrant_from_json, warrant_json,
+)
 from appsec_review.runtime.artifacts import resolve_artifact_inputs
 from appsec_review.runtime.capacity import model_slots
 from appsec_review.runtime.units import UnitContext
@@ -2241,6 +2245,8 @@ def load_promoted_club_findings(run_root: Path) -> PromotedClubFindings:
             "security_predicate": str(item.get("security_predicate") or ""),
             "statement": str(item.get("statement") or ""),
             "affected_entities": [str(e) for e in item.get("affected_entities", ())],
+            **({"same_place_lane_claims": [dict(row) for row in item["same_place_lane_claims"]]}
+               if item.get("same_place_lane_claims") else {}),
             "verifier_independent": bool((f_doc.get("independence") or {}).get("independent", False)),
             "origin_lanes": [str(x) for x in f_doc.get("origin_lanes", (Lane.HUNT.value,))],
             "proposal_packages": [str(x) for x in f_doc.get("proposal_packages", (pkg_id,))],
@@ -2699,6 +2705,7 @@ def preverify_independent_club_propositions(
         vetted = list(enumerate(propositions))
         set_aside: list[dict[str, Any]] = []
         scoring = None
+        unrated: str | None = None
         asked_again: dict[str, int] = {}
         reached: dict[int, Any] = {}
         if issue_gate is not None and propositions:
@@ -2719,6 +2726,9 @@ def preverify_independent_club_propositions(
                     budget=JobBudget(attempt_root / "budget", settings.budgets, _new_timing_mode="active_v2"),
                     infer=infer, schemas=schemas),
                 settings=settings, open_sources=open_sources, slots=model_slots, ratings=ratings)
+            if issue_gate.vetting.rates:
+                unrated = check_ratings(
+                    ((prop.area_id, record.rating) for prop, record in zip(propositions, records, strict=True)), settings)
             decided = list(zip(vetted, records, strict=True))
             reached = {idx: record.reachability for (idx, _prop), record in decided}
             vetted = [item for item, record in decided if record.goes_on]
@@ -4167,6 +4177,8 @@ def preverify_independent_club_propositions(
 
     verified_work = [settled_by_idx[idx] for idx in sorted(settled_by_idx)]
     preverify_gaps: list[str] = [unfinished_gap(scoring)] if scoring is not None else []
+    if unrated is not None:
+        preverify_gaps.append(unrated)
     for work in verified_work:
         for run in work.verifiers:
             if run.outcome.record.status is not CellStatus.SUCCEEDED:
@@ -4251,6 +4263,46 @@ def preverify_independent_club_propositions(
 
 def _places(rows: Iterable[Mapping[str, Any]]) -> int:
     return count_places((str(row["proposition_id"]), row.get("same_place_as") or ()) for row in rows)
+
+
+def _lane_claims_at_place(
+    row: Mapping[str, Any], claim_ids: Mapping[str, str], lanes_claims: Mapping[str, LaneClaim],
+) -> dict[str, Any]:
+    """The lanes' claims about the place of this statement that say something else about it.
+
+    The statement stays a finding of its own. Its readers have to see that both are about one place. ``claim_ids`` has the
+    claim id that the club gave each proposition: one place has one, which only one of its statements keeps.
+    """
+    at_place = {claim_ids.get(str(name)) for name in (row["proposition_id"], *(row.get("same_place_as") or ()))}
+    found = [
+        {"claim_id": claim_id, "lanes": list(lanes_claims[claim_id].lanes)}
+        for claim_id in sorted(filter(None, at_place - {row["claim_id"]})) if claim_id in lanes_claims
+    ]
+    return {"same_place_lane_claims": found} if found else {}
+
+
+def _under_claim_id(item: Mapping[str, Any], claim_id: str) -> Mapping[str, Any]:
+    """A verified proposition, the same but for its claim id. No verifier saw that id, so what they said still holds."""
+    old = item["claim"]["claim_id"]
+    if claim_id == old:
+        return item
+
+    def renamed(name: str, key: str) -> list[dict[str, Any]]:
+        return [{**row, key: claim_id} if row[key] == old else dict(row) for row in item.get(name, ())]
+
+    gap = item.get("verifier_worker_gap")
+    return {
+        **item,
+        "proposition": {**item["proposition"], "claim_id": claim_id},
+        "claim": {**item["claim"], "claim_id": claim_id},
+        "relations": renamed("relations", "claim_id"),
+        **{name: renamed(name, "subject_id") for name in ("rel_gaps", "outcome_gaps", "ind_gaps")},
+        "verifier_worker_gap": None if gap is None else {**gap, **({"subject_id": claim_id} if gap["subject_id"] == old else {})},
+        "claim_warrants": {
+            name: warrant_json(bind_warrant_claim_id(warrant_from_json(row), claim_id))
+            for name, row in dict(item.get("claim_warrants") or {}).items()
+        },
+    }
 
 
 def finalize_independent_club_verification(
@@ -4385,6 +4437,22 @@ def finalize_independent_club_verification(
             )
             club_evidence_source = AcceptedEvidenceSource(club_score_core, scope)
 
+    not_vetted_rows = [dict(row) for row in preverified_doc.get("set_aside", ())]
+    claim_ids_by_proposition = {
+        str(row["proposition_id"]): str(row["claim_id"])
+        for row in (*(item["proposition"] for item in ordered_items), *not_vetted_rows)
+    }
+    # The club can't know what the lanes say about the same place, so its statements get their final claim ids here.
+    lanes_claims = lane_claims(unit.job.attempt_root, projection.claims)
+    own_id = ids_beside_lanes({claim_id: item.statement for claim_id, item in lanes_claims.items()})
+    ordered_items = [
+        _under_claim_id(item, own_id(str(item["claim"]["claim_id"]), str(item["proposition"]["neutral_predicate"])))
+        for item in ordered_items
+    ]
+    for row in not_vetted_rows:
+        if row.get("statement"):
+            row["claim_id"] = own_id(str(row["claim_id"]), str(row["statement"]))
+        row.update(_lane_claims_at_place(row, claim_ids_by_proposition, lanes_claims))
     verifier_slots = panel_slots(settings)
     seen_club_claim_ids: set[str] = set()
     promoted_claim_ids: set[str] = set()
@@ -4467,6 +4535,7 @@ def finalize_independent_club_verification(
               if existing_view is not None
               else []
           )
+          lane_claims_at_place = _lane_claims_at_place(raw_item["proposition"], claim_ids_by_proposition, lanes_claims)
 
           prop_gaps = [gap_json(g) for g in (*outcome_gaps, *rel_gaps, *ind_gaps, *adj.gaps)]
           predicates_json = [
@@ -4544,6 +4613,7 @@ def finalize_independent_club_verification(
                       "finding_package": synthesized.finding_ref,
                       "relations": synthesized.relations_ref,
                       "score_packages": list(synthesized.score_refs),
+                      **lane_claims_at_place,
                   })
                   promoted_poc_entries.append(synthesized.poc_candidate_entry)
 
@@ -4559,6 +4629,7 @@ def finalize_independent_club_verification(
               "affected_entities": list(prop.affected_entities),
               "statement": prop.neutral_predicate,
               "same_place_as": list(prop.same_place_as),
+              **lane_claims_at_place,
               "disputed_by_embedded_blue": prop.disputed_by_embedded_blue,
               "blue_disposition": None if prop.blue_disposition is None else prop.blue_disposition.value,
               "embedded_blue_challenges": list(blue_challenges_by_prop.get(prop.proposition_id, ())),
@@ -4617,7 +4688,6 @@ def finalize_independent_club_verification(
             club_score_core.close()
 
     claims_by_state = {st.value: int(state_counts.get(st.value, 0)) for st in ClaimState}
-    not_vetted_rows = [dict(row) for row in preverified_doc.get("set_aside", ())]
     counts = {
         "propositions_total": len(proposition_records) + len(not_vetted_rows),
         "not_vetted": len(not_vetted_rows),
@@ -4653,6 +4723,8 @@ def finalize_independent_club_verification(
             rec for rec in proposition_records if rec["state"] == ClaimState.CONFIRMED.value),
         "places_supported": _places(
             rec for rec in proposition_records if rec["state"] == ClaimState.SUPPORTED.value),
+        "places_shared_with_lanes": _places(
+            rec for rec in proposition_records if rec["already_in_claim_ledger"] or rec.get("same_place_lane_claims")),
     }
 
     ordered_promoted_items = sorted(promoted_items, key=lambda item: str(item["claim_id"]))
@@ -4711,6 +4783,7 @@ def finalize_independent_club_verification(
         ],
         "promoted_poc_candidates": ordered_poc_entries,
         "gaps": bridge_gaps,
+        **{name: preverified_doc[name] for name in ("ratings_asked_again",) if name in preverified_doc},
     }
     report_path = out_dir / "report.json"
     atomic_json(report_path, report_doc)

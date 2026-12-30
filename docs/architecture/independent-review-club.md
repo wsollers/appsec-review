@@ -119,17 +119,18 @@ non-empty `unresolved` critiques) push priority-0 SAST-blind `ReanalysisTicket`s
 caller expansion and targeted Lead refinement, short-circuiting on unchanged proposition digests or
 withdrawn claims while recording all bounce actors and critiques in `origin_actor_records` and
 `forbidden_markers`. In the Lead's answer to a challenge, with or without bounces, Blue's record stays with the claim that it
-is about: the same claim identity (entities, refined CWE and predicate), and the same statement where an answer has several
-claims with that identity. The order of the answer has no part in that or in a `proposition_id`. A claim that the issue gate
-had set aside, and that nobody challenged, keeps its own statement even if the answer adds another one with the same identity.
+is about: the same claim identity (entities, refined CWE and predicate) and the same statement, apart from spacing. The order
+of the answer has no part in that or in a `proposition_id`.
 Statements about one place that differ [stay apart](filtered-issue-stream.md#the-clubs-propositions). A record whose claim isn't in
 the answer any more is dropped and counted in the gap `club_blue_challenge_without_claim`, except when the Lead withdrew every
 claim, which the reconciliation says.
 
 An answer has no field for a claim that the Lead gives up. It just doesn't have it any more, or has another one (other entities,
-CWE or predicate) in its place. The club keeps each such claim in `withdrawn_propositions` of the area's reconciliation, with
-Blue's word and the summary of the answer as the reason, unless a later answer makes the same claim in the same words again. A
-claim that only changes its wording isn't withdrawn. The number is in the accounting and the claims are in the leads tracker.
+CWE or predicate, or another statement) in its place. The club keeps each such claim in `withdrawn_propositions` of the area's reconciliation, with
+Blue's word and the summary of the answer as the reason, unless a later answer makes the same claim in the same words again. Whether
+other words mean the same fault can't be told, so they are always a new claim, published without a challenge unless Blue is
+asked again: that takes another bounce and an answer that changes more than the words of the area's claims (entities, CWE,
+predicate or citations). The number is in the accounting and the claims are in the leads tracker.
 A withdrawal is a decision and not a gap, so it doesn't make the job incomplete.
 
 A file that is too large for one turn is cut, between functions where possible, and each part is a

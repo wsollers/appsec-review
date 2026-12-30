@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 import shutil
 import threading
+from types import SimpleNamespace
 
 import jsonschema
 import pytest
@@ -14,6 +15,7 @@ import pytest
 from appsec_review.inference import ProviderError
 from appsec_review.inference.request import review_user_text
 from appsec_review.jobs.artifacts import SOURCE_ONLY_JUDGMENT_SUMMARY, SOURCE_ONLY_JUDGMENTS
+from appsec_review.jobs.job_source_only_judgment.findings import _Draft, _read_club
 from appsec_review.jobs.job_source_only_judgment.job import compare
 from appsec_review.runtime.artifacts import iter_instance_gaps, resolve_artifact_inputs, unseal_tree
 from appsec_review.storage import atomic_json
@@ -312,6 +314,22 @@ def test_claims_that_are_no_findings_are_counted_and_not_asked_about(tmp_path: P
 
     assert outcome["status"]["terminal_status"] == "NOT_APPLICABLE"
     assert summary["not_judged_states"] == {"coverage_gap": 1, "duplicate": 1}
+
+
+def test_a_club_statement_beside_a_lane_claim_is_judged_by_itself(tmp_path: Path) -> None:
+    said = "It frees the parcel twice."
+    club = {"propositions": [{"proposition_id": "prop-1", "claim_id": "claim-own", "state": "supported", "cwe_id": "CWE-415"},
+                             {"claim_id": "claim-old", "state": "supported", "statement": "An old row without its proposition."}],
+            "items": [{"proposition": {"proposition_id": "prop-1"},       # with the id that the club gave it, which is the lane's
+                       "claim": {"claim_id": "claim-parcel", "statement": said}}]}
+    root = Runs(tmp_path).review(club=club).root
+    drafts = {"claim-parcel": _Draft({"statement": "It writes too far."})}
+
+    _read_club(SimpleNamespace(inputs=lambda artifact: resolve_artifact_inputs(root, artifact)), drafts, pytest.fail)
+
+    assert {claim_id: (draft.text["statement"], draft.club_state) for claim_id, draft in drafts.items()} == {
+        "claim-parcel": ("It writes too far.", None), "claim-own": (said, "supported"),
+        "claim-old": ("An old row without its proposition.", "supported")}
 
 
 @pytest.mark.parametrize(("verdict", "ledger", "club", "expected"), [

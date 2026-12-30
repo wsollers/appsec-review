@@ -205,7 +205,9 @@ def test_a_review_that_needs_no_program_store_goes_on(tmp_path, stores, parsed, 
     (PublishedStores(STORE.paths, STORE.rows, (OLD_FORMAT,)), False, [
         f"can't set any C++ finding aside: {OLD_FORMAT[14:]}",
         "can't set any C++ finding aside: the run has no tree-sitter output to check the lines with"]),
-], ids=["complete", "no-database", "old-format", "no-cpp", "one-store-missing-and-not-parsed"])
+    (PublishedStores(STORE.paths, STORE.rows, warnings=("reachability: the program store server is incomplete",)), True,
+     ["can't decide every C++ finding: the program store server is incomplete"]),
+], ids=["complete", "no-database", "old-format", "no-cpp", "one-store-missing-and-not-parsed", "incomplete-store"])
 def test_the_summary_says_why_reachability_filters_nothing(tmp_path, stores, parsed, limits) -> None:
     for name, vetting, expected in (("on", WITHOUT_REACHABILITY, limits), ("off", VettingSettings(reachable_only=False), [])):
         root = tmp_path / name

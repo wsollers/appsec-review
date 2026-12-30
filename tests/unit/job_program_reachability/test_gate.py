@@ -222,7 +222,8 @@ def test_empty_tables_are_right_if_no_input_is_of_a_kind_that_is_followed(tmp_pa
         stops(run, " input_parameters: ", " input_returned: ")
         assert notices == []
     else:
-        assert vet(run)[2] == () and document["producer"]["missing"] == []
+        _found, limits, gaps = vet(run)
+        assert gaps == () and document["producer"]["missing"] == [] and limits == []    # the declared function gets outside data
         assert len(notices) == 1 and "only input of the kinds command_line, local, which" in notices[0]
 
 

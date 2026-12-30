@@ -5,11 +5,12 @@ from functools import partial
 
 import pytest
 
-from appsec_review.owasp_workbench import call_context, relied_on, side_context
+from appsec_review.owasp_workbench import batching, call_context, relied_on, side_context
 from appsec_review.owasp_workbench.assessment import accept_obligations
 from appsec_review.owasp_workbench.call_context import exact_link
 from appsec_review.reachability import Edge, Function, Root
 from appsec_review.reachability.callers import ProgramCallers
+from appsec_review.storage import canonical_json
 from tests.reachability.test_reachability_core import build
 
 from .test_call_context import ASKED, _asked, _links, _questions, world  # noqa: F401
@@ -80,13 +81,14 @@ def test_an_established_way_stays_established_all_along(world, stores):  # noqa:
 
 
 def _answer(world, stores, rationale, *edges, outcome="satisfied", sources=SOURCES, functions=FUNCTIONS,  # noqa: F811
-            cite=None, graph=None, own=True):
+            cite=None, graph=None, own=True, control="V16.5.1"):
     """What is accepted of an answer that cites only the asked function, or also the linked one called ``cite``, which
     without ``own`` is the only one. With ``graph`` the calls that it adds are the only known ones."""
     item = world(sources)
     if graph:
         graph(item)
-    package, _ = item.package(stores=None if graph else stores(*edges, functions=functions))
+    package, _ = item.package(control, stores=None if graph else stores(*edges, functions=functions, **(
+        {} if control == "V16.5.1" else {"roots": ()})))
     question = next(value for name, value in _questions(package).items() if name.endswith(functions[0].name.partition("(")[0]))
     cited = [record["reference"] for record in package["evidence_references"]
              if own and record["evidence_id"] == question["evidence_ids"][0]]
@@ -466,3 +468,233 @@ def test_too_many_places_behind_library_code_are_said_and_not_chosen_from(world,
     assert not _links(package)
     sites, = _of_kind(package, "call_sites")
     assert "[there can be more functions behind it than are named]" in sites["text"]
+
+
+# Access control: what a method calls. By their names alone the graph can't tell the overloads and classes apart.
+ORDERS = {
+    "src/order.cpp": ("bool DeleteOrderMsg::check_owner(int user) {\n  return owner == user;\n}\n"
+                      "bool DeleteOrderMsg::check_owner(const Item &item) {\n  return item.owner == owner;\n}\n"
+                      "void DeleteOrderMsg::Execute(const PeerConnection& connection) const {\n  Player* player = connection.GetPlayer();\n"
+                      "  if (!check_owner(player)) return;\n  rule->check_access(player);\n  DeleteItems(orderId, player);\n}\n"),
+    "src/other.cpp": ("bool Other::check_owner(int user) {\n  return true;\n}\n"
+                      "bool Rule::check_access(int user) {\n  return user > 0;\n}\n"),
+}
+ORDER_FUNCTIONS = (Function("delete", "DeleteOrderMsg::Execute(const PeerConnection &)", "src/order.cpp", 7, 12),
+                   Function("by_user", "DeleteOrderMsg::check_owner(int)", "src/order.cpp", 1, 3),
+                   Function("by_item", "DeleteOrderMsg::check_owner(const Item &)", "src/order.cpp", 4, 6),
+                   Function("other", "Other::check_owner(int)", "src/other.cpp", 1, 3),
+                   Function("rule", "Rule::check_access(int)", "src/other.cpp", 4, 6))
+OWN_CHECK = Edge("delete", "by_user", "direct_call", "src/order.cpp", 9)
+RULE = Edge("delete", "rule", "virtual_call_single", "src/order.cpp", 10)
+
+
+def _callees(world, stores, *edges, functions=ORDER_FUNCTIONS, sources=ORDERS, **options):  # noqa: F811
+    package, _ = world(sources).package("V8.2.2", stores=stores(*edges, functions=functions, roots=(), **options))
+    primary = next(item["evidence_id"] for item in package["evidence_references"]
+                   if item["source_subject"]["name"].endswith("Execute"))
+    records = {item["evidence_id"]: item for item in package["evidence_references"]}
+    links = {(records[link["evidence_id"]]["source_subject"]["name"], *records[link["evidence_id"]]["reference"]["locator"]["lines"]): link
+             for link in package["call_context"]["links"]
+             if link["primary_evidence_id"] == primary and link["relation"] == "callee"}
+    return links, package
+
+
+def test_a_direct_call_is_established_with_the_overload_and_class_that_the_compiler_chose(world, stores):  # noqa: F811
+    links, _ = _callees(world, stores, OWN_CHECK, RULE)
+    assert {place: link["match"] for place, link in links.items()} == {
+        ("DeleteOrderMsg::check_owner", 1, 3): "exact", ("Rule::check_access", 4, 6): "possible"}
+    rule = links["Rule::check_access", 4, 6]
+    assert rule["call"] == "virtual" and "the class of the object decides" in rule["reason"]
+    assert not {"call", "reason", "builds"} & links["DeleteOrderMsg::check_owner", 1, 3].keys()
+
+
+def test_a_call_seen_in_one_build_says_so_and_two_different_words_give_the_weaker(world, stores):  # noqa: F811
+    links, _ = _callees(world, stores, OWN_CHECK, RULE, builds=("server", "client"),
+                        others=(RULE._replace(kind="direct_call"),))
+    assert links["DeleteOrderMsg::check_owner", 1, 3]["builds"] == ["server"]
+    assert links["Rule::check_access", 4, 6]["match"] == "possible"
+
+
+@pytest.mark.parametrize("kind, how", [("virtual_call_single", "virtual"), ("pointer_call", "pointer")])
+def test_the_graph_does_not_establish_a_call_that_the_store_knows_to_be_indirect(world, stores, kind, how):  # noqa: F811
+    item = world(ORDERS)
+    item.merged.symbol("DeleteOrderMsg::Execute", "src/order.cpp", 7, 12)
+    item.merged.symbol("Rule::check_access", "src/other.cpp", 4, 6)
+    item.merged.call("DeleteOrderMsg::Execute", "Rule::check_access", "src/order.cpp", 10, dispatch="direct")
+
+    def link(**options):
+        package, _ = item.package("V8.2.2", **options)
+        names = {record["evidence_id"]: record["source_subject"]["name"] for record in package["evidence_references"]}
+        found, = (link for link in package["call_context"]["links"]
+                  if link["relation"] == "callee" and names[link["evidence_id"]] == "Rule::check_access")
+        return found["match"], found.get("call")
+    assert link() == ("exact", None)
+    assert link(stores=stores(RULE._replace(kind=kind), functions=ORDER_FUNCTIONS, roots=())) == ("possible", how)
+
+
+def test_a_call_that_can_run_many_functions_is_named_and_counted_and_none_is_sent(world, stores):  # noqa: F811
+    many = tuple(Function(f"rule{at}", f"Rule{at}::check_access(int)", "src/other.cpp", 4, 6) for at in range(12))
+    links, package = _callees(world, stores, OWN_CHECK, *(
+        RULE._replace(target=item.key, kind="virtual_call") for item in many), functions=(*ORDER_FUNCTIONS, *many))
+    assert set(links) == {("DeleteOrderMsg::check_owner", 1, 3)}
+    entry, = (item for item in package["call_context"]["context"] if item["kind"] == "open_calls")
+    assert entry["text"].startswith("line 10: [virtual] 12 functions, such as Rule0::check_access(int), ")
+    assert entry["text"].count("check_access") == 8 and "which one runs is not known" in package["call_context"]["context_rule"]
+
+
+def test_a_call_that_only_some_instances_of_a_template_make_is_possible(world, stores):  # noqa: F811
+    links, _ = _callees(world, stores, OWN_CHECK, functions=(
+        *ORDER_FUNCTIONS, Function("delete2", "DeleteOrderMsg::Execute(const PeerConnection &)", "src/order.cpp", 7, 12)))
+    assert links["DeleteOrderMsg::check_owner", 1, 3]["match"] == "possible"
+    assert "every instance of a template" in links["DeleteOrderMsg::check_owner", 1, 3]["reason"]
+
+
+def test_the_same_question_ends_its_lookup_after_the_same_work(world, stores, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(call_context, "_WORK_STEP", 1)
+    monkeypatch.setattr(call_context, "_MAX_WORK", 3)
+    item = world(ORDERS)
+    item.merged.symbol("DeleteOrderMsg::Execute", "src/order.cpp", 7, 12)
+    package, provider = item.package("V8.2.2", stores=stores(OWN_CHECK, functions=ORDER_FUNCTIONS, roots=()))
+    assert any("did not finish" in gap for gap in provider.gaps())
+    assert not package["call_context"]["links"]
+
+
+CHECKS = (OWN_CHECK, RULE)
+MANY = tuple(Function(f"rule{at}", f"Rule{at}::check_access(int)", "src/other.cpp", 4, 6) for at in range(12))
+OPEN_CHECK = (OWN_CHECK, *(RULE._replace(target=item.key, kind="virtual_call") for item in MANY))
+
+
+@pytest.mark.parametrize("rationale, edges, stands", [
+    ("`rule->check_access` refuses a foreign order.", CHECKS, False),
+    ("Line 10 calls Rule::check_access, which refuses it.", CHECKS, False),
+    ("The access is checked in src/other.cpp lines 4-6.", CHECKS, False),
+    ("check_access refuses it, whichever class it is of.", OPEN_CHECK, False),
+    ("DeleteOrderMsg::check_owner refuses a foreign order.", CHECKS, True),
+    ("Line 9 returns when check_owner (src/order.cpp:1-3) is false.", CHECKS, True),
+    ("Rule is only read and the order is checked in line 9.", CHECKS, True)],
+    ids=["short", "class", "lines", "one-of-many", "established", "established-lines", "class-alone"])
+@pytest.mark.parametrize("outcome", ["satisfied", "not_applicable", "not_satisfied"])
+def test_a_control_does_not_pass_on_a_named_function_that_is_only_possibly_called(  # noqa: F811
+        world, stores, rationale, edges, stands, outcome):
+    result = _answer(world, stores, rationale, *edges, outcome=outcome, sources=ORDERS,
+                     functions=(*ORDER_FUNCTIONS, *(MANY if edges is OPEN_CHECK else ())), control="V8.2.2")
+    kept = stands or outcome == "not_satisfied"
+    assert (result["outcome"], bool(result["gaps"])) == (outcome if kept else "cannot_verify", not kept)
+    assert any("rests on a called function that is only possible" in gap for gap in result["gaps"]) is not kept
+    assert any("a call that is only possible is not established" in text for text in result["limitations"]) is (
+        kept and not stands)
+
+
+def test_only_a_request_with_a_possible_called_function_says_what_that_means(world, stores):  # noqa: F811
+    for edges, said in ((CHECKS, True), (OPEN_CHECK, True), ((OWN_CHECK,), False)):
+        _, package = _callees(world, stores, *edges, functions=(*ORDER_FUNCTIONS, *(MANY if edges is OPEN_CHECK else ())))
+        assert (call_context.POSSIBLE_CALLED in package["call_context"]["rule"]) is said
+
+
+@pytest.mark.parametrize("rationale, named", [
+    ("The array holds Item pointers and its length is a byte.", False), ("Item::Item sets the length to zero.", True),
+    ("The `Item` constructor sets the length to zero.", True), ("The constructor of Item sets it.", True)])
+def test_the_name_of_a_class_does_not_name_its_constructor(rationale, named):
+    known = relied_on.Callers([relied_on.Caller(("Store::Copy",), "src/a.cpp", (1, 9), True)], [], [], [],
+                              [relied_on.Caller(("Item::Item(int)",), "src/item.cpp", (4, 6), False)])
+    assert bool(relied_on.only_possibly_called(known, rationale)) is named
+
+
+DEEP = {
+    "src/order.cpp": ("void DeleteOrderMsg::Execute(const PeerConnection& connection) const {\n  Player* player = connection.GetPlayer();\n"
+                      "  DeleteItems(orderId, player);\n  rule->check_access(player);\n}\n"
+                      "void DeleteOrderMsg::DeleteItems(int id, Player* player) {\n  Store::Erase(id);\n}\n"),
+    "src/store.cpp": ("void Store::Erase(int id) {\n  if (!Owns(id)) return;\n  rows.erase(id);\n}\n"
+                      "bool Store::Owns(int id) {\n  return Deepest(id);\n}\n"
+                      "bool Deepest(int id) {\n  return id > 0;\n}\n"
+                      "bool Rule::check_access(int id) {\n  return Hidden(id);\n}\n"
+                      "bool Rule::Hidden(int id) {\n  return id > 1;\n}\n"),
+}
+DEEP_FUNCTIONS = (Function("execute", "DeleteOrderMsg::Execute(const PeerConnection &)", "src/order.cpp", 1, 5),
+                  Function("remove", "DeleteOrderMsg::DeleteItems(int, Player *)", "src/order.cpp", 6, 8),
+                  Function("erase", "Store::Erase(int)", "src/store.cpp", 1, 4),
+                  Function("owns", "Store::Owns(int)", "src/store.cpp", 5, 7),
+                  Function("deepest", "Deepest(int)", "src/store.cpp", 8, 10),
+                  Function("rule", "Rule::check_access(int)", "src/store.cpp", 11, 13),
+                  Function("hidden", "Rule::Hidden(int)", "src/store.cpp", 14, 16))
+DEEP_CALLS = (Edge("execute", "remove", "direct_call", "src/order.cpp", 3),
+              Edge("execute", "rule", "virtual_call_single", "src/order.cpp", 4),
+              Edge("remove", "erase", "direct_call", "src/order.cpp", 7),
+              Edge("erase", "owns", "direct_call", "src/store.cpp", 2),
+              Edge("owns", "deepest", "direct_call", "src/store.cpp", 6),
+              Edge("rule", "hidden", "direct_call", "src/store.cpp", 12))
+
+
+def _deep(world, stores):  # noqa: F811
+    item = world(DEEP)
+    package, _ = item.package("V8.2.2", stores=stores(*DEEP_CALLS, functions=DEEP_FUNCTIONS, roots=()))
+    question = next(value for name, value in _questions(package).items() if name.endswith("Execute"))
+    return item, package, question
+
+
+def test_functions_behind_established_calls_are_known_without_being_sent(world, stores):  # noqa: F811
+    _, package, question = _deep(world, stores)
+    behind = package[call_context.REACHED][question["evidence_ids"][0]]
+    assert [(entry["name"], entry["lines"], entry.get("through"), entry["readable"]) for entry in behind] == [
+        ("DeleteOrderMsg::DeleteItems", [6, 8], None, True), ("Store::Erase", [1, 4], ["DeleteItems"], True),
+        ("Store::Owns", [5, 7], ["DeleteItems", "Erase"], True)]
+    request = batching.assemble([package])
+    assert call_context.REACHED not in canonical_json(request).decode()
+    other = [item for item in package["proof_obligations"] if item is not question]
+    assert question["evidence_ids"][0] not in batching._slice_package_obligations(package, other).get(call_context.REACHED, {})
+
+
+def test_only_calls_that_one_build_has_all_of_lead_to_a_function_behind(world, stores):  # noqa: F811
+    first, second = DEEP_CALLS[0], DEEP_CALLS[2]
+    names = {}
+    for case, own, others in (("both", (first, second), (first, second)), ("apart", (first,), (second,)),
+                              ("one", (first, second), (first,))):
+        package, _ = world(DEEP).package("V8.2.2", stores=stores(
+            *own, others=others, builds=("server", "client"), functions=DEEP_FUNCTIONS, roots=()))
+        question = next(value for name, value in _questions(package).items() if name.endswith("Execute"))
+        names[case] = [(entry["name"], entry.get("builds"))
+                       for entry in package[call_context.REACHED][question["evidence_ids"][0]]]
+    assert names == {"both": [("DeleteOrderMsg::DeleteItems", None), ("Store::Erase", None)],
+                     "apart": [("DeleteOrderMsg::DeleteItems", ["server"])],
+                     "one": [("DeleteOrderMsg::DeleteItems", None), ("Store::Erase", ["server"])]}
+
+
+@pytest.mark.parametrize("change", [{"file_sha256": "0" * 64}, {"name": "Store::Other"}], ids=["bytes", "name"])
+def test_a_looked_up_function_is_linked_only_with_the_same_bytes_and_name(world, stores, change):  # noqa: F811
+    item, package, question = _deep(world, stores)
+    primary = next(record for record in package["evidence_references"]
+                   if record["evidence_id"] == question["evidence_ids"][0])
+    known = package[call_context.REACHED][primary["evidence_id"]]
+    entry = next(entry for entry in known if entry["name"] == "Store::Erase")
+    whole = item.resolver.materialize(entry["identity"], component_id="api")["reference"]["locator"]
+    record = item.resolver.materialize(entry["identity"], component_id="api", locator={**whole, "lines": entry["lines"]})
+    assert call_context.reached_link(package, primary, record)["through"] == ["DeleteItems"]
+    changed = {**package, call_context.REACHED: {primary["evidence_id"]: [{**entry, **change}]}}
+    assert call_context.reached_link(changed, primary, record) is None
+
+
+@pytest.mark.parametrize("lines, outcome, taken", [
+    ([1, 4], "satisfied", "satisfied"), ([1, 4], "not_satisfied", "not_satisfied"),
+    ([14, 16], "satisfied", "cannot_verify"), ([14, 16], "not_satisfied", "not_satisfied")],
+    ids=["reached-pass", "reached-defect", "behind-a-virtual-call-pass", "behind-a-virtual-call-defect"])
+def test_a_function_that_was_looked_up_counts_when_established_calls_lead_to_it(  # noqa: F811
+        world, stores, lines, outcome, taken):
+    item, package, question = _deep(world, stores)
+    identity = next(entry["identity"] for entry in package[call_context.REACHED][question["evidence_ids"][0]]
+                    if entry["path"] == "src/store.cpp")
+    whole = item.resolver.materialize(identity, component_id="api")["reference"]["locator"]
+    looked_up = item.resolver.materialize(identity, component_id="api", locator={**whole, "lines": lines})
+    own = next(record["reference"] for record in package["evidence_references"]
+               if record["evidence_id"] == question["evidence_ids"][0])
+    cited, adverse = [own, looked_up["reference"]], outcome == "not_satisfied"
+    proposals = [{"obligation_id": value["obligation_id"], "subject_id": value["subject_id"],
+                  "outcome": outcome if value is question else "cannot_verify",
+                  "supporting": cited if value is question and not adverse else [],
+                  "contradictory": cited if value is question and adverse else [], "hypotheses": [], "assumptions": [],
+                  "evidence_requests": [], "limitations": [], "rationale": "The functions it calls decide it."}
+                 for value in package["proof_obligations"] if value["supported"]]
+    result = next(result for result in accept_obligations(package, {"obligations": proposals}, item.resolver)
+                  if result["obligation"]["obligation_id"] == question["obligation_id"])
+    assert (result["outcome"], bool(result["gaps"])) == (taken, taken != outcome)
+    only_limited = outcome == "not_satisfied" and lines == [14, 16]
+    assert any("only possible" in text for text in result["limitations"]) == only_limited
