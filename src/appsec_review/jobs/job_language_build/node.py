@@ -11,6 +11,7 @@ import tarfile
 from typing import Any
 
 from appsec_review.config.assurance import ScopeRole
+from appsec_review.jobs.archives import ARCHIVE_ERRORS, blame_archive
 from appsec_review.jobs.build_output_scope import BuildOutputDispositions, summarized_content_gap
 from appsec_review.jobs.delivery_scope import apply_scope
 from appsec_review.jobs.job_language_build import node_installed, node_scripts
@@ -240,7 +241,8 @@ def _package_delivery(artifacts: list[dict[str, Any]], run_root: Path,
                         scope_role=(ScopeRole.SHIPPED_DEPENDENCY.value if "node_modules" in logical.parts
                                     else ScopeRole.DELIVERABLE.value),
                         delivery_evidence={**evidence, "kind": "accepted-package-member", "member": member.name})
-        except (OSError, tarfile.TarError, EOFError):
+        except ARCHIVE_ERRORS as exc:
+            blame_archive(exc)
             gaps.append(f"{package['workspace_path']}: package delivery members could not be inspected")
         if file_sha256(package_path) != package["sha256"]:
             raise ValueError("npm package changed during delivery reconciliation")
@@ -377,7 +379,8 @@ def _pack_members(workspace: Path, package_facts: Sequence[Mapping[str, Any]]) -
                     if (member.isfile() and not name.is_absolute() and ".." not in name.parts and
                             len(name.parts) > 1 and name.parts[0] == "package"):
                         members.add((source_dir / PurePosixPath(*name.parts[1:])).as_posix())
-        except (OSError, tarfile.TarError, EOFError):
+        except ARCHIVE_ERRORS as exc:
+            blame_archive(exc)
             continue
     return members
 

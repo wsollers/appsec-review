@@ -18,7 +18,9 @@ from collections.abc import Iterable, Iterator, Mapping, Sequence
 import re
 from typing import Any, BinaryIO
 
-from .git import CHUNK_BYTES, HistoryFormatError, decode_path, iter_tokens
+from appsec_review.storage.odd_names import decode_path
+
+from .git import CHUNK_BYTES, HistoryFormatError, iter_tokens
 
 
 LINE_HISTORY_IDENTITY = "appsec-review/history-line-regions/1"

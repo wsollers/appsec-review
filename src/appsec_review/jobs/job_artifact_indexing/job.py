@@ -47,6 +47,7 @@ from appsec_review.retrieval.model import canonical_json, normalize_relative_pat
 from appsec_review.runtime import Artifact, Job, TargetAccess, Unit, UnitContext, UnitExecutor
 from appsec_review.runtime.artifacts import resolve_artifact_inputs
 from appsec_review.storage import FileLock, LockUnavailable, file_sha256
+from appsec_review.storage.odd_names import storable_path
 from appsec_review.storage.shared import OBJECTS, safe_path, verify_reference
 
 
@@ -292,6 +293,33 @@ def _member_path(value: str) -> str:
     if any(piece in {"", ".", ".."} for piece in pieces):
         raise ArtifactIndexIntegrityError("archive member path is non-canonical")
     return PurePosixPath(*pieces).as_posix()
+
+
+def _usable_members(rows: Iterable[Mapping[str, Any]]) -> tuple[list[dict[str, Any]], list[str]]:
+    """The member rows with their paths normalized, and what had to be left out.
+
+    An archive may name its members freely. Nothing is ever opened under these names; they only identify a row.
+    """
+    usable, outside, repeated = [], [], []
+    seen: set[tuple[str, Any, Any]] = set()
+    for row in rows:
+        name = str(row.get("member", ""))
+        raw = name.replace("\\", "/")
+        pieces = [piece for piece in raw.split("/") if piece not in {"", "."}]
+        if not pieces or ".." in pieces or "\x00" in raw or raw.startswith("/") or re.match(r"^[A-Za-z]:", raw):
+            outside.append(name)
+            continue
+        path = "/".join(pieces)
+        key = (path, row.get("size_bytes"), row.get("sha256"))
+        if key in seen:
+            repeated.append(name)
+            continue
+        seen.add(key)
+        usable.append({**row, "member": path})
+    gaps = [f"{len(names)} archive member(s) {reason}, first {names[0][:256]!a}" for names, reason in (
+        (outside, "not indexed: the path is empty or leads outside the archive"),
+        (repeated, "listed more than once were indexed once")) if names]
+    return usable, gaps
 
 
 def canonical_archive_member_identity(
@@ -677,6 +705,9 @@ def _validate_receipts(
                 raise ArtifactIndexIntegrityError("produced artifact identity is invalid")
             artifact = dict(raw_artifact)
             workspace_path, digest, artifact_kind = _artifact_fields(artifact)
+            if (shown := storable_path(workspace_path)) != workspace_path:
+                gaps.append(f"{unit_id}: {shown}: produced artifact is not indexed: its path is not UTF-8")
+                continue
             if str(receipt.get("family", receipt.get("source_family", ""))) == "node":
                 if artifact.get("build_unit_id") != unit_id:
                     raise ArtifactIndexIntegrityError("Node artifact build-unit identity changed")
@@ -1139,7 +1170,8 @@ def _member_rows(
     entities: list[EntityRecord] = []
     relations: list[RelationRecord] = []
     seen: set[str] = set()
-    ordered_rows = sorted(rows, key=lambda item: str(item.get("member", "")))
+    ordered_rows, unusable = _usable_members(sorted(rows, key=lambda item: str(item.get("member", ""))))
+    gaps.extend(f"{artifact['workspace_path']}: {gap}" for gap in unusable)
     for row in ordered_rows:
         member = canonical_archive_member_identity(resolved_snapshot, parent, row)
         if member.value in seen:

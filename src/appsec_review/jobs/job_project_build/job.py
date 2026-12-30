@@ -36,6 +36,7 @@ from appsec_review.container_runtime.project_images import (
     project_recipe_identity,
 )
 from appsec_review.indexing.store import accepted_handoff
+from appsec_review.jobs.archives import ARCHIVE_ERRORS, blame_archive
 from appsec_review.jobs.artifact_kinds import binary_role, require_artifact_kind
 from appsec_review.jobs.artifacts import (
     ANALYSIS_PLAN,
@@ -378,7 +379,8 @@ def _validate_expected_outputs(workspace: Path, recipe: Mapping[str, Any],
             with zipfile.ZipFile(path) as archive:
                 names = set(archive.namelist())
                 corrupt = archive.testzip()
-        except (OSError, zipfile.BadZipFile):
+        except ARCHIVE_ERRORS as exc:
+            blame_archive(exc)
             gaps.append(f"required APK is not a valid ZIP archive: {relative}")
             continue
         if path.stat().st_size <= 0 or corrupt is not None or not {

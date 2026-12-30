@@ -28,6 +28,7 @@ from appsec_review.container_runtime import ContainerExecutor, ExecutionRequest,
 from appsec_review.container_runtime.executor import FILE_SIZE_SIGNAL_EXIT, _default_runner
 from appsec_review.runtime import host_sizing
 from appsec_review.runtime.resources import reserve_execution
+from appsec_review.storage.odd_names import decode_path
 from appsec_review.storage.shared import PublicationThreadPoolExecutor
 
 from .sources import GitSource
@@ -66,18 +67,6 @@ class HistoryBoundError(ValueError):
 
 class HistoryFormatError(ValueError):
     """Git output that these parsers cannot read; that part of the history is unavailable."""
-
-
-#: Starts a path that is not UTF-8. No path in Git begins with a slash, so it never equals a real path.
-ESCAPED_PATH = "//bytes/"
-
-
-def decode_path(raw: bytes) -> str:
-    """A path as text that can be stored; one that is not UTF-8 becomes ``ESCAPED_PATH`` and its escaped bytes."""
-    try:
-        return raw.decode("utf-8")
-    except UnicodeDecodeError:
-        return ESCAPED_PATH + raw.replace(b"\\", b"\\\\").decode("utf-8", "backslashreplace")
 
 
 def _seconds(raw: bytes) -> int:

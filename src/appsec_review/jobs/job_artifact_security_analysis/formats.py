@@ -16,7 +16,9 @@ from typing import Any
 import zipfile
 import zlib
 
+from appsec_review.jobs.archives import ARCHIVE_ERRORS, blame_archive
 from appsec_review.media_assets import MEDIA_ASSET_FAMILY, recognize as recognize_asset
+from appsec_review.storage.odd_names import storable_path
 
 
 @dataclass(frozen=True, slots=True)
@@ -417,7 +419,8 @@ def classify(path: Path, producer: Mapping[str, Any], *, name: str = "",
                 result.update(format="node-package", family="node")
             elif "AndroidManifest.xml" in names:
                 result.update(format="android-package", family="archive")
-        except (OSError, zipfile.BadZipFile):
+        except ARCHIVE_ERRORS as exc:
+            blame_archive(exc)
             result["corrupt"] = True
     elif (compressed := _compression_kind(head)) is not None:
         result.update(
@@ -603,14 +606,16 @@ def inspect_archive(path: Path, limits: ArchiveLimits = ArchiveLimits(), *, dept
                     if index >= limits.members:
                         gaps.append("archive member count exceeded")
                         break
-                    if not _safe_member(info.name) or info.issym() or info.islnk() or not (info.isfile() or info.isdir()):
-                        gaps.append(f"archive member rejected: {info.name[:256]}")
+                    name = storable_path(info.name)
+                    if not _safe_member(name) or info.issym() or info.islnk() or not (info.isfile() or info.isdir()):
+                        gaps.append(f"archive member rejected: {name[:256]}")
                         continue
                     total += info.size
                     if info.size > limits.member_bytes:
-                        gaps.append(f"archive member byte limit exceeded: {info.name[:256]}")
-                    members.append({"path": info.name, "size_bytes": info.size, "type": "directory" if info.isdir() else "file"})
-    except (*_DECOMPRESSION_ERRORS, tarfile.TarError, zipfile.BadZipFile) as exc:
+                        gaps.append(f"archive member byte limit exceeded: {name[:256]}")
+                    members.append({"path": name, "size_bytes": info.size, "type": "directory" if info.isdir() else "file"})
+    except ARCHIVE_ERRORS as exc:
+        blame_archive(exc)
         gaps.append(f"corrupt or unsupported archive: {type(exc).__name__}")
     if total > limits.expanded_bytes:
         gaps.append("archive expanded byte limit exceeded")
@@ -1022,8 +1027,9 @@ def _packaged_archive_risks(path: Path, limits: ArchiveLimits) -> tuple[list[dic
                         raise ValueError("packaged member count exceeded")
                     if info.isfile():
                         with archive.extractfile(info) as member:
-                            inspect(info.name, info.size, member.read)
-    except (*_DECOMPRESSION_ERRORS, ValueError, RuntimeError, tarfile.TarError, zipfile.BadZipFile) as exc:
+                            inspect(storable_path(info.name), info.size, member.read)
+    except ARCHIVE_ERRORS as exc:
+        blame_archive(exc)
         # Do not publish an ambiguous first/last member when a name occurs twice.
         return [], [*gaps, f"packaged configuration inspection incomplete: {exc}"]
     return risks, gaps
