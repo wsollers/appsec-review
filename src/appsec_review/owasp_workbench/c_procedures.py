@@ -102,6 +102,14 @@ _SILENT_LOG = (
     "reviewed build, the answer is not_applicable and not satisfied, whatever its arguments are. If a line does write in one "
     "of the builds, judge the lines that do: the question applies.",
 )
+_SILENT_ERROR = (
+    "Internal detail can reach a consumer only if the function hands some out. If no error exit gives out text, an error "
+    "object or other data about the error, not by return value, output parameter, message, stored state or exception, but "
+    "only a fixed status such as false, a null pointer or a constant code, there is nothing to expose: the answer is "
+    "not_applicable and not satisfied, and what callers do with the status does not matter. A log line or assert that only "
+    "the operator of the process reads does not change this. If an error exit gives out such data, or passes on what a called "
+    "function gives it and that is not shown, judge where it goes: the question applies.",
+)
 _LOGGED_DATA_PREREQUISITES = (
     "Resolve every value that each log line writes, including what a logged object or context holds. Its name, type and "
     "source are enough where they show what kind of data it is.",
@@ -630,6 +638,7 @@ C_PROCEDURE_FIELDS: tuple[Mapping[str, Any], ...] = (
                    "Material callers that translate the error for the consumer are resolved."),
         not_satisfied=("Cited source shows internal detail sent to the consumer on a resolved error path.",
                        "The error exit and the send are both cited."),
+        static_limits=_SILENT_ERROR,
     ),
     _procedure(
         "V16.5.3",
