@@ -6,7 +6,7 @@ from concurrent.futures import FIRST_EXCEPTION, wait
 from contextlib import suppress
 from contextvars import copy_context
 import copy
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 import hashlib
 import json
 import math
@@ -121,7 +121,7 @@ from appsec_review.owasp_workbench.engine import (
     review_batches,
 )
 from appsec_review.owasp_workbench.evidence import EvidenceResolver, accepted_inputs
-from appsec_review.owasp_workbench.earlier_failures import note_earlier, read_earlier
+from appsec_review.owasp_workbench.earlier_failures import Earlier, note_earlier, read_earlier, with_findings
 from appsec_review.owasp_workbench.observations import (
     ASSESSOR_ONLY, DISPUTED, NO_FAILURE_FOUND, NOT_APPLICABLE, REVIEWER_ONLY, dispute_of,
 )
@@ -1633,6 +1633,8 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
                         "reason": "; ".join(sorted({obligation.get("reason", "no supported subject")
                             for obligation in value["proof_obligations"]})) or "no supported subject"})
             output[batch["batch_id"]] = values
+        earlier, unread = read_earlier(Path(unit.job.attempt_root).parent, unit.job.attempt_id)
+        with_findings((package for values in output.values() for package in values), rows, earlier)
         value = {"schema": "appsec-review/finding-package-set/1", "batches": output}
         batches = unit.output("batching.partition_work")["work"]["batches"]
         ready = {batch["batch_id"] for batch in batches if _is_ready(batch, output, settings)}
@@ -1642,6 +1644,7 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
         _refuse_batches(set(settings.only_batches) - ready, "nothing to ask in")
         return {"packages": output, "artifact": artifact,
                 "limited_run": _limited_run(ready, not_run, settings),
+                "earlier_failures": {"found": [asdict(item) for item in earlier], "unread": unread},
                 "non_dispatch_dispositions": sorted(nondispatch, key=lambda item: item["row_id"]),
                 **({"definitions": loaded["macros"]} if loaded.get("macros") else {}),
                 "gaps": _gap_records(unit, callers.gaps() if callers is not None else {}),
@@ -2586,7 +2589,8 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
         rows = unit.output("applicability.build_matrix")["rows"]
         results = name_uncompiled_citations(results,
                                             unit.output("characterization.load_inputs").get("evidence", ()))
-        earlier, unread = read_earlier(Path(unit.job.attempt_root).parent, unit.job.attempt_id)
+        found = unit.output("batching.build_packages")["earlier_failures"]
+        earlier, unread = [Earlier(**item) for item in found["found"]], found["unread"]
         notes, without_row = note_earlier(rows, results, earlier)
         joined = deterministic_join(rows, results, notes)
         earlier_gaps = _gap_records(unit, {reason: set() for reason in (*unread, *without_row)})

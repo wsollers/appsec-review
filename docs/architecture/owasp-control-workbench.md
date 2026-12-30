@@ -872,7 +872,7 @@ repeated questions are joined. They are recorded as not assessed and counted by 
 
 Assessment dispatches actual configured `Infer` requests over bounded packages. A separate fresh
 **blinded reviewer** receives the original evidence and the source the worker looked up, never the worker's
-answer or transcript (one exception: a failure that one model found and then no longer stated, see below). Looked-up source is read again from the accepted files and sent as ordinary evidence, in the
+answer or transcript (two exceptions, both below: a failure that one model found and then no longer stated, and one that two models found in an earlier attempt). Looked-up source is read again from the accepted files and sent as ordinary evidence, in the
 order of the lookups, up to a quarter of the reviewer's input limit (`looked_up.py`). The reviewer is not told what
 the worker concluded from it, asked for in vain or cited.
 It answers every obligation the worker judged `satisfied` or `not_satisfied`. Of those without a verdict it
@@ -994,9 +994,15 @@ validation reason as a row gap rather than throwing away earlier batches in the 
   (`earlier_failures.py`, for every control). It is looked up in the finished attempts of this job. If the function and the
   snapshot are the same and this attempt has no agreed answer, or didn't ask the question, the row gets a gap with the
   earlier attempt, the function and "failed, both models agreed". If both models now agree on another answer, a limitation says
-  so. If the question failed again, or its code changed, nothing is added. The answer of this attempt never changes and
-  no lead is made from the older one. `coverage.earlier_failures` lists both kinds: `without_agreed_answer_now` and
+  so. If the question failed again, or its code changed, nothing is added. No lead is made from the older one. `coverage.earlier_failures` lists both kinds: `without_agreed_answer_now` and
   `decided_otherwise`. A finished attempt that can't be read is a gap of the job.
+  With `failure_verifier_profile` set, such a question goes to the reviewer and to the second verifier even if the
+  assessor now passes it or leaves it open. Their request holds the earlier reason and the places that it cited as
+  `earlier_finding`, with the rule that it is no evidence and may be wrong, and the cited source is looked up for them.
+  The assessor's request never holds it, and if the assessor fails the question again, the others are asked without it.
+  The earlier failure is gone only if both decide against it with accepted citations and are models of different makers;
+  a limitation says so, and later attempts don't ask about it again. Otherwise the question ends `cannot_verify` with the
+  gap "failed earlier, not settled now" and all three answers. `earlier_failure` on the obligation records this.
 - Unsupported/`not_assessed`, failed work and `cannot_verify` are unresolved coverage, not control
   failures or clean results.
 - Even High/Critical or ship-blocking hypotheses remain provisional or awaiting independent

@@ -71,7 +71,7 @@ from . import c_subjects, relied_on
 from .call_context import REACHED, exact_link, is_indirect, known_link, possible_links, reached_link
 from .containment import MAX_ERROR_CHARS, PART_FAILED, ReceiptIntegrityError, containable_failure, error_text
 from .control_groups import for_cheaper_model
-from . import failure_check, follow_up
+from . import earlier_failures, failure_check, follow_up
 from .engine import AGREED_ONLY, REACH_NOT_SHOWN, untrusted_input_reach
 from .evidence import EvidenceResolver, QualifiedSubject, prerequisite_binding, redact
 from .first_pass import mark_set_aside, run_first_pass
@@ -2873,16 +2873,16 @@ def _review_plan(packages: Sequence[Mapping[str, Any]], worker: Mapping[str, Any
 
 
 def _selected_for_review(packages: Sequence[Mapping[str, Any]], worker: Mapping[str, Any],
-                         share: float) -> tuple[list[Mapping[str, Any]], dict[str, set[str]]]:
+                         share: float, always: Iterable[tuple[str, str]] = ()) -> tuple[list[Mapping[str, Any]], dict[str, set[str]]]:
     """What the reviewer answers too, and per row the supported obligations it does not.
 
     Every verdict of the assessor is reviewed, also one whose citations fail later, and every question that it once
-    failed before it read more. Another obligation without a verdict is reviewed when the digest of its identity
+    failed before it read more; so is each question of ``always``. Another obligation without a verdict is reviewed when the digest of its identity
     falls within the share, whatever the order or batch.
     """
     verdicts = {(row["row_id"], item["obligation_id"]) for row in worker["proposal"]["results"]
                 for item in row["obligations"] if item["outcome"] != "cannot_verify"}
-    verdicts |= set(follow_up.disputed_failures(worker["proposal"]))
+    verdicts |= {*follow_up.disputed_failures(worker["proposal"]), *always}
     selected: list[Mapping[str, Any]] = []
     left_out: dict[str, set[str]] = {}
     for package in packages:
@@ -3020,6 +3020,7 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
                 "run_id": resolver.scope.run_id, "job_id": "job_owasp_control_assessment",
                 "attempt_id": attempt_id, "step_id": step_id, "task_id": task_id or "-"})
     packages = mark_set_aside(packages, first_pass)
+    packages, earlier = earlier_failures.taken_from(packages)
     ready = [asked_package(package) for package in packages
              if any(item.get("supported") for item in package["proof_obligations"])]
     if ready and resolver is None:
@@ -3054,8 +3055,18 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
         worker = {"guidance": first_pass.get("guidance"), **worker,
                   "first_pass": {key: value for key, value in first_pass.items() if key != "attempts"},
                   "attempts": [*first_pass["attempts"], *worker["attempts"]]}
+    worker_rows = {row["row_id"]: row for row in worker["proposal"]["results"]} if worker["proposal"] else {}
+    accepted = {package["row_id"]: accept_obligations(
+        package, worker_rows.get(package["row_id"]), resolver,
+        refused=_refused_in(result, package["row_id"]), answered_by=result.get("answered_by", {}).get(package["row_id"]))
+        for package in packages for result in (worker if package["row_id"] in ready_ids else empty,)}
+    # A failure of an earlier attempt that this assessor does not find; one that it finds is checked without a hint.
+    unfailed = {(row_id, item["obligation"]["obligation_id"]) for row_id in ready_ids for item in accepted[row_id]
+                if item["outcome"] != failure_check.FAILED and item["obligation"].get("supported")}
+    earlier = {key: item for key, item in earlier.items() if failure_profile is not None and key in unfailed}
     # A new request context with the original evidence and the source the assessor looked up, but no worker
-    # answer or transcript. Only a failure that its own model later read otherwise comes with both readings.
+    # answer or transcript. Only a failure that its own model later read otherwise comes with both readings, and one
+    # that two models found in an earlier attempt, and this assessor does not find, with its reason.
     reviewer = empty
     left_out: Mapping[str, set[str]] = {}
     to_review: Sequence[Mapping[str, Any]] = []
@@ -3063,18 +3074,19 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
         reviewer, left_out = review_result
         to_review = ready if reviewer["status"] != "not_dispatched" else []
     elif ready and independent and worker.get("proposal") is not None:
-        to_review, left_out = _selected_for_review(ready, worker, settings.cannot_verify_review_share)
+        to_review, left_out = _selected_for_review(ready, worker, settings.cannot_verify_review_share, earlier)
 
     def review(asked: Mapping[str, Any], profile: Mapping[str, Any], items: Sequence[Mapping[str, Any]],
                *answers: Mapping[str, Any]) -> dict[str, Any]:
         avoid = {name for package in items for item in package["proof_obligations"] for outcome in answers
                  for name in (outcome.get("answered_by", {}).get(package["row_id"], {}).get(item["obligation_id"])
                               or {}).get("asked", ())}
-        items = with_looked_up(items, worker.get("looked_up", ()), resolver=resolver,
+        items = with_looked_up(items, [*earlier_failures.cited_places(items, earlier), *worker.get("looked_up", ())],
+                               resolver=resolver,
                                max_lines=settings.max_source_lines,
                                max_input_tokens=int(profile["max_input_tokens"]),
                                wire=str(profile.get("provider") or "").strip() == "copilot-sdk")
-        items = follow_up.with_readings(items, answers)
+        items = earlier_failures.shown(follow_up.with_readings(items, answers), earlier)
         return with_gaps(investigate(
             repository_root=repository_root, run_root=run_root, batch=asked, packages=items,
             role="independent_reviewer", profile=profile, settings=settings, resolver=resolver, infer=infer,
@@ -3084,15 +3096,11 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
     if to_review and review_result is None:
         reviewer = _merge_reviews([review(batch, profile, items, worker) for profile, items in
                                    _review_plan(to_review, worker, worker_profile, reviewer_profile)])
-    worker_rows = {row["row_id"]: row for row in worker["proposal"]["results"]} if worker["proposal"] else {}
-    accepted = {package["row_id"]: accept_obligations(
-        package, worker_rows.get(package["row_id"]), resolver,
-        refused=_refused_in(result, package["row_id"]), answered_by=result.get("answered_by", {}).get(package["row_id"]))
-        for package in packages for result in (worker if package["row_id"] in ready_ids else empty,)}
     # What the assessor fails is asked once more, of a second verifier on another model, whatever the reviewer said.
     checker = empty if failure_result is None else failure_result
     if failure_profile is not None and failure_result is None and review_result is None:
-        if failed := failure_check.claimed_failures(to_review, accepted):
+        wanted = {*failure_check.claimed_failures(accepted), *earlier}
+        if failed := failure_check.questions_of(to_review, wanted):
             checker = review(failure_check.batch_of(batch), failure_profile, failed, worker, reviewer)
     review_rows = {row["row_id"]: row for row in reviewer["proposal"]["results"]} if reviewer["proposal"] else {}
     checker_rows = {row["row_id"]: row for row in checker["proposal"]["results"]} if checker["proposal"] else {}
@@ -3148,6 +3156,12 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
                     written=[written.get(obligation_id), checked.get(obligation_id), checker.get(
                         "answered_by", {}).get(package["row_id"], {}).get(obligation_id)],
                     agrees=disposition == "independently_assessed")
+            if ((finding := earlier.get((package["row_id"], obligation_id))) is not None
+                    and package["row_id"] in to_review_ids and obligation_id not in unreviewed
+                    and not earlier_failures.settle(first, second, rechecked[obligation_id], finding, written=[
+                        checked.get(obligation_id), checker.get("answered_by", {}).get(package["row_id"], {}).get(
+                            obligation_id)]) and disposition in {"independently_assessed", NO_FAILURE_FOUND}):
+                disposition = "unresolved"
             # A failure that the second verifier confirms against the reviewer is settled, but the dispute stays visible.
             settled = disposition == "independently_assessed" and status != review_status
             if disposition == "dissent" or settled and review_status != "cannot_verify":
@@ -3169,7 +3183,7 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
                           "final_outcome": status})
             states.append(status)
             refs.extend((*first["supporting"], *first["contradictory"], *second["supporting"], *second["contradictory"]))
-            again = first.get(failure_check.NAME) or {}
+            again = first.get(failure_check.NAME) or (first.get(earlier_failures.RECORD) or {}).get("second_verifier") or {}
             refs.extend((*again.get("supporting", ()), *again.get("contradictory", ())))
             gaps.extend(first["gaps"])
             # A reviewer that was never asked did not leave an obligation out.

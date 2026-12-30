@@ -10,6 +10,12 @@ import pytest
 from appsec_review.owasp_workbench import earlier_failures
 from appsec_review.owasp_workbench.engine import agreed_failures
 from tests.unit.job_owasp_control_assessment.support import ScriptedAssessment, accepted_fixture, execute
+from tests.unit.job_owasp_control_assessment.test_disputed_leads import judged
+from tests.unit.job_owasp_control_assessment.test_repeats import one_store_in_two_components
+from tests.unit.job_owasp_control_assessment.test_reviewer_independence import case, run  # noqa: F401
+from tests.unit.job_owasp_control_assessment.test_second_failure_check import (  # noqa: F401
+    CHECKER, asked, checked, raw, supported,
+)
 
 FAILED = "earlier attempt failed, both models agreed (attempt_0001)"
 
@@ -128,3 +134,134 @@ def test_one_answer_for_two_components_is_one_note_in_both_rows():
     assert set(notes) == {row["row_id"] for row in rows}
     rows[1]["obligations"][0].update(final_outcome="not_satisfied", disposition="independently_assessed")
     assert earlier_failures.note_earlier(rows, rows, found) == ({}, [])
+
+
+REASON = "The name is joined into the query text."
+
+
+@pytest.fixture
+def failed_before(case):  # noqa: F811
+    """The first question was failed by two models in an earlier attempt."""
+    package = case[1]
+    reference = package["evidence_references"][0]["reference"]
+    package[earlier_failures.FINDINGS] = {supported(case)[0]: {
+        "attempt": "attempt_0001", "text": f"load: {FAILED}", "reason": REASON,
+        "cited": [{key: reference[key] for key in ("source_identity", "locator")}]}}
+    return case
+
+
+def told(request):
+    return {item["obligation_id"]: item["earlier_finding"] for package in request.task_input["packages"]
+            for item in package["proof_obligations"] if "earlier_finding" in item}
+
+
+@pytest.mark.parametrize("assessor", ["satisfied", "cannot_verify", "not_applicable"])
+def test_an_earlier_failure_that_both_verifiers_reject_is_gone_and_says_so(failed_before, tmp_path, assessor):
+    others = ["satisfied"] * 3
+    result, calls = checked(failed_before, tmp_path, [assessor.replace("cannot_verify", "satisfied")] * 4,
+                            assessor=[assessor, *others], reviewer=[assessor.replace("cannot_verify", "satisfied"), *others])
+    row, = result["results"]
+    first = row["obligations"][0]
+    assert {name for request in calls for name in asked(request)} == {supported(failed_before)[0]}
+    assert all(told(request)[supported(failed_before)[0]]["reason"] == REASON for request in calls)
+    assert first[earlier_failures.RECORD]["settled"]
+    assert any(FAILED in text for text in row["limitations"]) and not any(FAILED in text for text in row["gaps"])
+    # Two models agree only where the assessor decided it too.
+    assert first["final_outcome"] == assessor
+
+
+@pytest.mark.parametrize(("reviewer", "third"), [
+    ("satisfied", "cannot_verify"), ("cannot_verify", "satisfied"), ("satisfied", "not_satisfied"),
+    ("not_satisfied", "not_satisfied")])
+def test_an_earlier_failure_that_a_verifier_does_not_reject_is_open_and_named(failed_before, tmp_path, reviewer, third):
+    result, _ = checked(failed_before, tmp_path, [third] * 4, assessor=["satisfied"] * 4,
+                        reviewer=[reviewer] + ["satisfied"] * 3)
+    row, = result["results"]
+    first, *others = row["obligations"]
+    assert first["final_outcome"] == "cannot_verify" and not agreed_failures(row)
+    assert first["disposition"] in {"unresolved", "dissent"}
+    assert {item["final_outcome"] for item in others if item["obligation"]["supported"]} == {"satisfied"}
+    gap, = [text for text in row["gaps"] if text.startswith(earlier_failures.NOT_SETTLED)]
+    assert gap.endswith(f"now the assessor says satisfied, the reviewer {reviewer}, the second verifier {third}")
+
+
+def test_an_earlier_failure_without_an_answer_of_the_second_verifier_is_open(failed_before, tmp_path):
+    def unavailable(request, **_):
+        raise TimeoutError("the model did not answer")
+
+    row, = checked(failed_before, tmp_path, unavailable, assessor=["satisfied"] * 4, reviewer=["satisfied"] * 4)[0]["results"]
+    assert row["obligations"][0]["final_outcome"] == "cannot_verify"
+    assert any(text.endswith("the second verifier no answer") for text in row["gaps"])
+
+
+def test_only_the_verifiers_of_that_question_see_the_earlier_failure(failed_before, tmp_path):
+    def requests(name, assessor):
+        seen = []
+        script = judged(failed_before, {"control_assessor": assessor, "independent_reviewer": ["satisfied"] * 4})
+
+        def infer(request, **options):
+            seen.append(request)
+            return script(request, **options)
+
+        run(failed_before, tmp_path / name, infer, failure_profile=CHECKER)
+        return seen
+
+    first = supported(failed_before)[0]
+    passed = requests("passed", ["satisfied"] * 4)
+    for request in passed:
+        assert set(told(request)) == ({first} if request.role == "independent_reviewer" and first in asked(request) else set())
+        assert earlier_failures.FINDINGS not in json.dumps(request.task_input, default=str)
+    # Who finds the failure again is checked without a hint.
+    assert not any(told(request) for request in requests("failed", ["not_satisfied"] + ["satisfied"] * 3))
+
+
+def test_without_a_second_verifier_an_earlier_failure_changes_no_request(failed_before, tmp_path):
+    result, _ = checked(failed_before, tmp_path, failure_profile=None, assessor=["satisfied"] * 4, reviewer=["satisfied"] * 4)
+    assert all(earlier_failures.RECORD not in item for item in result["results"][0]["obligations"])
+
+
+def test_two_answers_of_one_maker_do_not_reject_an_earlier_failure():
+    first = {"outcome": "satisfied", "gaps": []}
+    second = {"outcome": "satisfied", "rationale": "The text is bound."}
+    finding = {"attempt": "attempt_0001", "text": "load: failed", "reason": REASON, "cited": []}
+    for other, settled in (("claude-checker", True), ("gpt-other", False)):
+        assert earlier_failures.settle(deepcopy(first), second, second, finding, written=[
+            {"asked": ["gpt-reviewer"]}, {"asked": [other]}]) is settled
+
+
+def test_a_changed_function_or_snapshot_has_no_earlier_finding():
+    found = [earlier(answered("not_satisfied"))]
+
+    def package(**changes):
+        record = answered("satisfied", **changes)
+        return {"row_id": record["row_id"], "control": {"identity": record["control_identity"]},
+                "component": {"component_id": record["component_id"]},
+                "proof_obligations": [item["obligation"] for item in record["obligations"]]}
+
+    row = answered("satisfied")
+    same, changed = package(), package(content="other")
+    assert earlier_failures.with_findings([same, changed], [row], found) == 1
+    assert earlier_failures.FINDINGS in same and earlier_failures.FINDINGS not in changed
+    assert earlier_failures.with_findings([package()], [{**row, "target_id": "t2"}], found) == 0
+
+
+def test_the_job_checks_an_earlier_failure_for_every_component_and_asks_a_settled_one_once(tmp_path, raw):  # noqa: F811
+    fixture = one_store_in_two_components(tmp_path)
+    folder = fixture.run_root / "jobs" / "job_owasp_control_assessment" / "default"
+    changes = {"failure_verifier_profile": "checker", "models": {
+        "checker": {**raw["models"]["reviewer"], "model": "gpt-checker"}}}
+    asked_third = []
+    for number, outcome in enumerate(("not_satisfied", "satisfied", "satisfied"), 1):
+        shutil.rmtree(fixture.run_root / "data" / "indexes" / "owasp", ignore_errors=True)
+        transport = ScriptedAssessment(outcome)
+        outputs = execute(fixture, transport, attempt=number, changes=changes)
+        (folder / f"attempt_{number:04d}" / "status.json").write_text(json.dumps({"terminal_status": "COMPLETED_WITH_GAPS"}))
+        asked_third.append(sum(call.model == "gpt-checker" for call in transport.calls))
+        rows = [row for row in outputs["join.deterministic_join"]["joined"]["results"]
+                if row["control_identity"] == "ASVS:5.0.0:V1.2.4"]
+        checked_rows = [row for row in rows if any(earlier_failures.RECORD in item for item in row["obligations"])]
+        assert (len({row["component_id"] for row in checked_rows}) >= 2) is (number == 2) is bool(checked_rows)
+        if number == 2:
+            assert all(any(FAILED in text for text in row["limitations"]) for row in checked_rows)
+            assert not any(FAILED in text for row in rows for text in row["gaps"])
+    assert asked_third[0] and asked_third[1] and not asked_third[2]

@@ -38,7 +38,8 @@ def publish(tmp_path, *, classes, rows, results, configured, loaded_gaps=()):
         "characterization.classify_components": {"classifications": classes},
         "applicability.build_matrix": {"rows": rows, "ledger": target_class_ledger(classes, rows)},
         "verification.independent_review": {"verified_results": results, "batch_results": []},
-        "batching.build_packages": {"non_dispatch_dispositions": []},
+        "batching.build_packages": {"non_dispatch_dispositions": [],
+                                    "earlier_failures": {"found": [], "unread": []}},
         "publication.publish_indexes": {"manifest": {}},
         **{f"validation.{cell}": {"failed_batch_count": 0} for cell in job.CELLS},
     }

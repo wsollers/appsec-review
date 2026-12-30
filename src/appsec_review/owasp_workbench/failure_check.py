@@ -5,7 +5,7 @@ that it cites itself, whatever the reviewer said. Nothing else is asked again.
 """
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
 from appsec_review.review.verifier_models import model_family, same_model, stand_in_allowed
@@ -21,14 +21,18 @@ FAILED = "not_satisfied"
 MAX_REASON_CHARS = 400
 
 
-def claimed_failures(packages: Sequence[Mapping[str, Any]],
-                     accepted: Mapping[str, Sequence[Mapping[str, Any]]]) -> list[Mapping[str, Any]]:
-    """The packages cut down to the questions that the assessor's accepted answers fail."""
+def claimed_failures(accepted: Mapping[str, Sequence[Mapping[str, Any]]]) -> set[tuple[str, str]]:
+    """The questions that the assessor's accepted answers fail."""
+    return {(row_id, item["obligation"]["obligation_id"]) for row_id, items in accepted.items() for item in items
+            if item["outcome"] == FAILED}
+
+
+def questions_of(packages: Iterable[Mapping[str, Any]], wanted: Iterable[tuple[str, str]]) -> list[Mapping[str, Any]]:
+    """The packages cut down to these questions."""
+    wanted = set(wanted)
     chosen = []
     for package in packages:
-        failed = {item["obligation"]["obligation_id"] for item in accepted[package["row_id"]]
-                  if item["outcome"] == FAILED}
-        kept = [item for item in package["proof_obligations"] if item["obligation_id"] in failed]
+        kept = [item for item in package["proof_obligations"] if (package["row_id"], item["obligation_id"]) in wanted]
         if kept:
             chosen.append(_slice_package_obligations(package, kept))
     return chosen
@@ -52,6 +56,12 @@ def stands(answer: Mapping[str, Any]) -> bool:
 
 def _models(written: Mapping[str, Sequence[str]] | None) -> list[str]:
     return list((written or {}).get("served") or (written or {}).get("asked") or ())
+
+
+def independent_models(*written: Mapping[str, Sequence[str]] | None) -> bool:
+    """Whether these answers are known to come from the models of different makers."""
+    makers = [{model_family(model) for model in _models(item)} for item in written]
+    return all(makers) and sum(map(len, makers)) == len(set().union(*makers))
 
 
 def settle(first: dict[str, Any], second: Mapping[str, Any], third: Mapping[str, Any], *, configured: str,
