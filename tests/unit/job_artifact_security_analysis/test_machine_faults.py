@@ -2,10 +2,14 @@
 from collections.abc import Callable
 import errno
 import gzip
+import io
+import tarfile
 from typing import Any
+import zipfile
 
 import pytest
 
+from appsec_review.jobs import archives
 from appsec_review.jobs.job_artifact_security_analysis import formats, job
 from appsec_review.jobs.job_artifact_security_analysis import scanners as scanners_module
 from appsec_review.jobs.job_artifact_security_analysis.scanners import ContainerScannerRunner
@@ -78,3 +82,53 @@ def test_a_scan_that_the_machine_ended_is_not_a_finished_scan(tmp_path):
             job._scan_one(unit, artifact, "syft", raising(FULL))
         scan = job._scan_one(unit, artifact, "syft", raising(ValueError("odd report")))
     assert any("scanner parse or execution failure: ValueError" in gap for gap in scan["gaps"])
+
+
+def packed(folder, kind):
+    place = folder / f"package.{kind}"
+    if kind == "zip":
+        with zipfile.ZipFile(place, "w") as archive:
+            archive.writestr("app/readme.txt", "text")
+    else:
+        with tarfile.open(place, "w:gz") as archive:
+            member = tarfile.TarInfo("app/readme.txt")
+            member.size = 4
+            archive.addfile(member, io.BytesIO(b"text"))
+    return place
+
+
+def risks(place):
+    return formats._packaged_archive_risks(place, formats.ArchiveLimits())
+
+
+@pytest.mark.parametrize("read", [formats.inspect_archive, risks], ids=["members", "risks"])
+@pytest.mark.parametrize("kind", ["zip", "tgz"])
+@pytest.mark.parametrize("fault", [FULL, OSError(errno.EIO, "disk")], ids=["open", "read"])
+def test_one_fault_while_the_format_is_looked_up_is_no_corrupt_archive(tmp_path, monkeypatch, read, kind, fault):
+    place = packed(tmp_path, kind)
+    expected = read(place)
+    faults, file = [fault], io.FileIO
+
+    class Fails(file):
+        def __init__(self, path):
+            if faults and fault is FULL:
+                raise faults.pop()
+            super().__init__(path)
+
+        def readinto(self, buffer):
+            if faults:
+                raise faults.pop()
+            return super().readinto(buffer)
+
+        def readall(self):
+            if faults:
+                raise faults.pop()
+            return super().readall()
+
+    monkeypatch.setattr(archives.io, "FileIO", Fails)
+    with pytest.raises(OSError) as raised:
+        read(place)
+    assert raised.value is fault and not faults
+    assert read(place) == expected
+    place.write_bytes(b"no archive" * 100)
+    assert "corrupt" in repr(read(place)) or "inspection incomplete" in repr(read(place))

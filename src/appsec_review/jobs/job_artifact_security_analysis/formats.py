@@ -16,7 +16,7 @@ from typing import Any
 import zipfile
 import zlib
 
-from appsec_review.jobs.archives import ARCHIVE_ERRORS, blame_archive
+from appsec_review.jobs.archives import ARCHIVE_ERRORS, blame_archive, is_zip, open_tar
 from appsec_review.machine_faults import raise_machine_fault
 from appsec_review.media_assets import MEDIA_ASSET_FAMILY, recognize as recognize_asset
 from appsec_review.storage.odd_names import storable_path
@@ -584,7 +584,7 @@ def inspect_archive(path: Path, limits: ArchiveLimits = ArchiveLimits(), *, dept
         if magic in {b"!<arch>\n", b"!<thin>\n"}:
             members, total, ar_gaps = _ar_members(path, limits, thin=magic == b"!<thin>\n")
             gaps.extend(ar_gaps)
-        elif zipfile.is_zipfile(path):
+        elif is_zip(path):
             with zipfile.ZipFile(path) as archive:
                 infos = archive.infolist()
                 if len(infos) > limits.members:
@@ -603,7 +603,7 @@ def inspect_archive(path: Path, limits: ArchiveLimits = ArchiveLimits(), *, dept
                     members.append({"path": info.filename, "size_bytes": info.file_size,
                                     "compressed_bytes": info.compress_size, "crc32": f"{info.CRC:08x}"})
         else:
-            with tarfile.open(path, mode="r:*") as archive:
+            with open_tar(path) as archive:
                 for index, info in enumerate(archive):
                     if index >= limits.members:
                         gaps.append("archive member count exceeded")
@@ -1015,7 +1015,7 @@ def _packaged_archive_risks(path: Path, limits: ArchiveLimits) -> tuple[list[dic
                     thin=magic == b"!<thin>\n", inspect=inspect, gaps=gaps, seen=seen,
                 )
                 return risks, gaps
-        if zipfile.is_zipfile(path):
+        if is_zip(path):
             with zipfile.ZipFile(path) as archive:
                 for index, info in enumerate(archive.infolist()):
                     if index >= limits.members:
@@ -1024,7 +1024,7 @@ def _packaged_archive_risks(path: Path, limits: ArchiveLimits) -> tuple[list[dic
                         with archive.open(info) as member:
                             inspect(info.filename, info.file_size, member.read)
         else:
-            with tarfile.open(path, mode="r:*") as archive:
+            with open_tar(path) as archive:
                 for index, info in enumerate(archive):
                     if index >= limits.members:
                         raise ValueError("packaged member count exceeded")
