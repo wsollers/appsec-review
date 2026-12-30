@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 import json
 from pathlib import Path
 import os
@@ -331,12 +332,17 @@ def _no_telemetry_report_container(request: pytest.FixtureRequest, monkeypatch: 
     monkeypatch.setattr(efficacy_finalize, "run_efficacy_finalization", lambda *args, **kwargs: None)
 
 
-@pytest.fixture(autouse=True)
-def _short_provider_quiet_time(monkeypatch: pytest.MonkeyPatch) -> None:
-    """An unanswered cell is asked again after 0.05 seconds in which its step asked nothing, not after two minutes."""
+@pytest.fixture(autouse=True, scope="session")
+def _short_provider_quiet_time() -> Iterator[None]:
+    """An unanswered cell is asked again after 0.05 seconds in which its step asked nothing, not after two minutes.
+
+    For the whole session, since fixtures of a module run reviews before the first test's own fixtures.
+    """
     from appsec_review.review import provider_outage
 
-    monkeypatch.setattr(provider_outage, "QUIET_SECONDS", 0.05)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        monkeypatch.setattr(provider_outage, "QUIET_SECONDS", 0.05)
+        yield
 
 
 @pytest.fixture
