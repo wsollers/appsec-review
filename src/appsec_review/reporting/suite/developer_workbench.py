@@ -17,6 +17,7 @@ import re
 from typing import Any
 
 from appsec_review.reporting.revision_display import revision_from_fields
+from appsec_review.review.secret_redaction import holds_hidden_part
 
 from ._common import PALETTE, esc, esc_json_script, fmt_int
 from ._run_extractor import (
@@ -606,6 +607,9 @@ def _prepare_enriched_findings(
                 "judge_rationale": jrat,
                 "judge_disagrees": jdis,
                 "has_patch": has_patch,
+                "patch_altered": has_patch and holds_hidden_part("\n".join(
+                    str(line) for file in diff_obj["files"] for hunk in file.get("hunks") or ()
+                    for line in hunk.get("diff_lines") or ())),
                 "diff": diff_obj,
                 "remediation_status": _safe_str(raw.get("remediation_status"), "none"),
                 "remediation_reason": _safe_str(raw.get("remediation_reason"), ""),
@@ -644,6 +648,9 @@ def _prepare_enriched_findings(
                 "poc_description": _safe_str(raw.get("poc_description"), ""),
                 "poc_readme": _safe_str(raw.get("poc_readme"), ""),
                 "has_poc_code": has_poc_code,
+                "poc_altered": holds_hidden_part(poc_code),
+                "poc_standalone_altered": holds_hidden_part(poc_standalone),
+                "poc_command_altered": holds_hidden_part(_safe_str(raw.get("poc_one_line_command"), "")),
                 "poc_code": poc_code,
                 "poc_code_filename": poc_code_fn,
                 "poc_code_snippet": poc_snippet,
@@ -3054,8 +3061,30 @@ _WORKBENCH_JS = r"""
     window.setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
   }
 
+  const PATCH_ALTERED = "Not usable as a patch: this report hides a secret in it or cuts a long line. Take the patch from the run's own files.";
+  const POC_ALTERED = "This report hides a secret or cuts a long line in this code. Put your own value in its place before you use it.";
+
+  function alteredNote(text) {
+    return '<div class="poc-warn-banner altered-note">' + escHtml(text) + '</div>';
+  }
+
+  /* PoC code as it is shown and copied: altered code says so itself, because it is read outside this page. */
+  function pocText(code, filename, altered) {
+    if (!altered || !code) return code || "";
+    const mark = /\.(py|sh|rb|ps1|pl|ya?ml)$/i.test(filename || "") || /^#!/.test(code) ? "# " : "// ";
+    return mark + "NOTE: " + POC_ALTERED + "\n" + code;
+  }
+
+  function pocCommandText(f) {
+    return (f.poc_command_altered ? "# NOTE: " + POC_ALTERED + "\n" : "") + (f.poc_one_line_command || "");
+  }
+
+  function primaryPocText(f) {
+    return pocText(f.poc_code || f.poc_code_snippet || "", f.poc_code_filename, f.poc_altered);
+  }
+
   function buildFullPatchText(f) {
-    if (!f || !f.diff || !f.diff.files || !f.diff.files.length) return "";
+    if (!f || f.patch_altered || !f.diff || !f.diff.files || !f.diff.files.length) return "";
     const out = [];
     out.push("# Ticket: " + f.ticket_id + " (" + f.claim_id + ") | Tier: " + f.tier);
     out.push("# Finding: " + f.title);
@@ -3085,20 +3114,23 @@ _WORKBENCH_JS = r"""
   }
 
   function exportPatchBundle() {
-    const patched = currentList.filter(function (f) { return f.has_patch && f.diff && f.diff.files && f.diff.files.length; });
+    const withPatch = currentList.filter(function (f) { return f.has_patch && f.diff && f.diff.files && f.diff.files.length; });
+    const patched = withPatch.filter(function (f) { return !f.patch_altered; });
+    const left = withPatch.length - patched.length;
+    const leftOut = left ? left + " left out: the report hides a secret in them or cuts a long line" : "";
     if (!patched.length) {
-      showToast("No findings with patches in current filter");
+      showToast(left ? "No patch exported, " + leftOut : "No findings with patches in current filter");
       return;
     }
     const header = [
       "# AppSec Review Patch Bundle \u2014 Developer Action & Remediation Workbench",
       "# Run: " + (SUMMARY.run_id || "unknown") + " | Target: " + (SUMMARY.target_repo || "unknown") + " | " + (SUMMARY.target_revision || "Revision not recorded"),
       "# Included patches: " + patched.length + " (from " + currentList.length + " filtered findings)",
-      "",
+      leftOut ? "# Not included: " + leftOut + "\n" : "",
     ].join("\n");
     const body = patched.map(buildFullPatchText).join("\n");
     downloadFile("developer-workbench-bundle-" + RUN_SLUG + ".patch", header + body, "text/x-diff;charset=utf-8");
-    showToast("Downloaded .patch bundle (" + patched.length + " patches)");
+    showToast("Downloaded .patch bundle (" + patched.length + " patches" + (leftOut ? ", " + leftOut : "") + ")");
   }
 
   function getFilteredFindings() {
@@ -3420,7 +3452,8 @@ _WORKBENCH_JS = r"""
     }
 
     let pocHtml = "";
-    const primaryPocCode = f.poc_code || f.poc_code_snippet || "";
+    const primaryPocCode = primaryPocText(f);
+    const standalonePocCode = pocText(f.poc_standalone_code, f.poc_standalone_filename, f.poc_standalone_altered);
     if (f.has_poc_code || f.poc_omitted_by_budget || (f.poc_status && f.poc_status !== "none")) {
       const policyBadge = '<span class="poc-policy-tag">execution: ' + escHtml(f.poc_execution || POC_POLICY) + '</span>';
       const fnHtml = f.poc_code_filename ? '<span class="poc-fn">' + escHtml(f.poc_code_filename) + '</span>' : '';
@@ -3428,7 +3461,7 @@ _WORKBENCH_JS = r"""
       if (f.poc_entrypoint) epBadges.push('<span class="badge badge-sky badge-xs">entry: ' + escHtml(f.poc_entrypoint) + '</span>');
       if (f.poc_control_entrypoint) epBadges.push('<span class="badge badge-teal badge-xs">control: ' + escHtml(f.poc_control_entrypoint) + '</span>');
       const copyPocBtn = f.has_poc_code
-        ? '<button type="button" class="copy-btn" data-act="copy-poc">Copy PoC</button>'
+        ? '<button type="button" class="copy-btn" data-act="copy-poc">Copy PoC' + (f.poc_altered ? ' (altered)' : '') + '</button>'
         : '';
 
       let warnBanner = "";
@@ -3449,8 +3482,8 @@ _WORKBENCH_JS = r"""
       const cmdBarHtml = f.poc_one_line_command
         ? '<div class="poc-cmd-bar">' +
             '<code class="poc-cmd-code" title="' + escHtml(f.poc_one_line_command) + '">' + escHtml(f.poc_one_line_command) + '</code>' +
-            '<button type="button" class="copy-btn" data-act="copy-poc-cmd">Copy 1-Line Repro</button>' +
-          '</div>'
+            '<button type="button" class="copy-btn" data-act="copy-poc-cmd">Copy 1-Line Repro' + (f.poc_command_altered ? ' (altered)' : '') + '</button>' +
+          '</div>' + (f.poc_command_altered ? alteredNote(POC_ALTERED) : '')
         : '';
 
       let codeBody = "";
@@ -3463,12 +3496,13 @@ _WORKBENCH_JS = r"""
       }
 
       let standaloneHtml = "";
-      if (f.poc_standalone_code && f.poc_standalone_code.trim() && f.poc_standalone_code.trim() !== primaryPocCode.trim()) {
+      if (f.poc_standalone_code && f.poc_standalone_code.trim() && f.poc_standalone_code.trim() !== (f.poc_code || f.poc_code_snippet || "").trim()) {
         standaloneHtml =
           '<details class="poc-standalone-details">' +
             '<summary><span>Standalone Reproducer (' + escHtml(f.poc_standalone_filename || "repro_standalone") + ')</span>' +
-              '<button type="button" class="copy-btn" data-act="copy-poc-standalone">Copy Standalone</button></summary>' +
-            '<div class="code-pre-wrap"><pre class="code-pre"><code>' + renderCodeWithLineNumbers(f.poc_standalone_code) + '</code></pre></div>' +
+              '<button type="button" class="copy-btn" data-act="copy-poc-standalone">Copy Standalone' + (f.poc_standalone_altered ? ' (altered)' : '') + '</button></summary>' +
+            (f.poc_standalone_altered ? alteredNote(POC_ALTERED) : '') +
+            '<div class="code-pre-wrap"><pre class="code-pre"><code>' + renderCodeWithLineNumbers(standalonePocCode) + '</code></pre></div>' +
           '</details>';
       }
 
@@ -3486,6 +3520,7 @@ _WORKBENCH_JS = r"""
           '</div>' +
           warnBanner +
           cmdBarHtml +
+          (f.poc_altered ? alteredNote(POC_ALTERED) : '') +
           codeBody +
           standaloneHtml +
           (pocFootTxt ? '<div class="poc-foot">' + escHtml(pocFootTxt) + '</div>' : '') +
@@ -3526,11 +3561,12 @@ _WORKBENCH_JS = r"""
               '<span class="diff-stat-add">+' + linesAdded + '</span>' +
               '<span class="diff-stat-del">-' + linesRemoved + '</span>' +
             '</div>' +
-            '<div class="diff-hd-btns">' +
+            (f.patch_altered ? '' : '<div class="diff-hd-btns">' +
               '<button type="button" class="copy-btn" data-act="copy-patch">Copy Patch</button>' +
               '<button type="button" class="copy-btn" data-act="dl-patch">.patch</button>' +
-            '</div>' +
+            '</div>') +
           '</div>' +
+          (f.patch_altered ? alteredNote(PATCH_ALTERED) : '') +
           '<div class="diff-pre">' + renderCompactDiffLines(f.diff) + '</div>' +
         '</div>';
     } else {
@@ -3658,10 +3694,11 @@ _WORKBENCH_JS = r"""
               '<button type="button" class="dm-btn' + (state.diffMode === "unified" ? " active" : "") + '" data-diff-mode="unified">Unified Diff</button>' +
             '</div>' +
             '<button type="button" class="dt-btn" data-act="diff-theme">' + (state.diffTheme === "dark" ? "Light IDE" : "Dark IDE") + '</button>' +
-            '<button type="button" class="dt-btn" data-act="copy-patch">Copy Patch</button>' +
-            '<button type="button" class="dt-btn dt-btn-primary" data-act="dl-patch">Download .patch</button>' +
+            (f.patch_altered ? '' : '<button type="button" class="dt-btn" data-act="copy-patch">Copy Patch</button>' +
+            '<button type="button" class="dt-btn dt-btn-primary" data-act="dl-patch">Download .patch</button>') +
           '</div>' +
         '</div>' +
+        (f.patch_altered ? alteredNote(PATCH_ALTERED) : '') +
         filesHtml +
         '</div>';
     }
@@ -3866,7 +3903,8 @@ _WORKBENCH_JS = r"""
       if (f.poc_one_line_command) {
         pocTab3Html += '<div style="margin-bottom:6px;display:flex;align-items:center;gap:8px;flex-wrap:wrap;">' +
           '<strong>1-Line Repro:</strong> <code>' + escHtml(f.poc_one_line_command) + '</code> ' +
-          '<button type="button" class="btn-copy-inline" data-act="copy-poc-cmd">Copy 1-Line Repro</button></div>';
+          '<button type="button" class="btn-copy-inline" data-act="copy-poc-cmd">Copy 1-Line Repro' + (f.poc_command_altered ? ' (altered)' : '') + '</button></div>' +
+          (f.poc_command_altered ? alteredNote(POC_ALTERED) : '');
       }
       if (!f.has_poc_code && f.poc_omitted_by_budget) {
         pocTab3Html += '<div style="margin-bottom:6px;"><strong>PoC Budget Custody:</strong> Omitted by PoC budget cap.</div>';
@@ -3971,9 +4009,9 @@ _WORKBENCH_JS = r"""
           '</div>' +
           '<div class="dsh-meta-right">' +
             '<span class="dsh-effort">' + escHtml(f.component) + ' &middot; ' + escHtml(f.language) + ' &middot; ' + escHtml(f.effort_label) + ' (' + storyPts + ' pts)</span>' +
-            '<button type="button" class="hdr-btn" data-act="copy-patch"' + (f.has_patch ? '' : ' disabled') + '>Copy Patch</button>' +
-            '<button type="button" class="hdr-btn hdr-btn-primary" data-act="dl-patch"' + (f.has_patch ? '' : ' disabled') + '>Download .patch</button>' +
-            '<button type="button" class="hdr-btn" data-act="copy-poc"' + (f.has_poc_code ? '' : ' disabled') + '>Copy PoC</button>' +
+            '<button type="button" class="hdr-btn" data-act="copy-patch"' + (f.has_patch && !f.patch_altered ? '' : ' disabled') + (f.patch_altered ? ' title="' + escHtml(PATCH_ALTERED) + '"' : '') + '>Copy Patch</button>' +
+            '<button type="button" class="hdr-btn hdr-btn-primary" data-act="dl-patch"' + (f.has_patch && !f.patch_altered ? '' : ' disabled') + (f.patch_altered ? ' title="' + escHtml(PATCH_ALTERED) + '"' : '') + '>Download .patch</button>' +
+            '<button type="button" class="hdr-btn" data-act="copy-poc"' + (f.has_poc_code ? '' : ' disabled') + '>Copy PoC' + (f.poc_altered ? ' (altered)' : '') + '</button>' +
             '<button type="button" class="btn-mark-fixed' + (isFixed ? ' fixed' : '') + '" data-act="toggle-fixed">' + (isFixed ? 'Fixed ✓' : 'Mark Fixed ✓') + '</button>' +
           '</div>' +
         '</div>' +
@@ -4241,20 +4279,22 @@ _WORKBENCH_JS = r"""
       const actBtn = ev.target.closest("[data-act]");
       if (!actBtn) return;
       const act = actBtn.getAttribute("data-act");
-      if (act === "copy-patch") {
+      if (f.patch_altered && (act === "copy-patch" || act === "dl-patch")) {
+        showToast(PATCH_ALTERED);
+      } else if (act === "copy-patch") {
         copyText(buildFullPatchText(f), f.ticket_id + " unified patch");
       } else if (act === "dl-patch") {
         const safeBase = f.ticket_id.toLowerCase() + "-" + (f.file_path || "fix").replace(/[^a-zA-Z0-9._-]+/g, "_");
         downloadFile(safeBase + ".patch", buildFullPatchText(f), "text/x-diff;charset=utf-8");
         showToast("Downloaded " + safeBase + ".patch");
       } else if (act === "copy-poc") {
-        copyText(f.poc_code || f.poc_code_snippet || "", f.poc_code_filename || "PoC code");
+        copyText(primaryPocText(f), (f.poc_code_filename || "PoC code") + (f.poc_altered ? ", altered: see its first line" : ""));
       } else if (act === "copy-poc-cmd") {
-        copyText(f.poc_one_line_command || "", "1-Line Repro command");
+        copyText(pocCommandText(f), "1-Line Repro command" + (f.poc_command_altered ? ", altered: see its first line" : ""));
       } else if (act === "copy-poc-standalone") {
         ev.preventDefault();
         ev.stopPropagation();
-        copyText(f.poc_standalone_code || "", f.poc_standalone_filename || "Standalone reproducer");
+        copyText(pocText(f.poc_standalone_code, f.poc_standalone_filename, f.poc_standalone_altered), (f.poc_standalone_filename || "Standalone reproducer") + (f.poc_standalone_altered ? ", altered: see its first line" : ""));
       } else if (act === "copy-loc") {
         copyText(f.primary_location, f.primary_location);
       } else if (act === "toggle-fixed") {
