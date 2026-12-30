@@ -8,7 +8,7 @@ import pytest
 
 from appsec_review.jobs.job_source_history_analysis import git
 from appsec_review.jobs.job_source_history_analysis.sources import GitSource
-from .support import HEAD, PARENT, header
+from .support import HEAD, PARENT, STAMP, header
 
 
 def test_log_parser_preserves_paths_binary_renames_and_authors():
@@ -33,6 +33,13 @@ def test_log_parser_preserves_paths_binary_renames_and_authors():
 def test_log_parser_refuses_malformed_records(data, message):
     with pytest.raises(ValueError, match=message):
         git.parse_log(data)
+
+
+@pytest.mark.parametrize("when", ["", "soon"])
+def test_a_commit_without_a_readable_date_does_not_lose_the_others(when):
+    parsed = git.parse_log(header(when=when) + b"1\t1\tx\0" + header(PARENT) + b"1\t1\ty\0")
+    assert [(row["commit"], row["commit_time"], len(row["files"])) for row in parsed] == [
+        (HEAD, None, 1), (PARENT, STAMP, 1)]
 
 
 @pytest.mark.parametrize("bound", ["record", "paths"])

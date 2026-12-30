@@ -54,7 +54,7 @@ _PROTECTED_CONFIG = (
     "-c", "core.pager=cat", "-c", "log.showSignature=false", "-c", "safe.directory=*",
     "-c", "diff.renames=true", "-c", "core.quotePath=false",
 )
-_HEADER = re.compile(rb"\x01([0-9a-f]{40}|[0-9a-f]{64})\x1f([0-9a-f ]*)\x1f(-?[0-9]+)\x1f(-?[0-9]+)\x1f(.*)", re.S)
+_HEADER = re.compile(rb"\x01([0-9a-f]{40}|[0-9a-f]{64})\x1f([0-9a-f ]*)\x1f([^\x1f]*)\x1f([^\x1f]*)\x1f(.*)", re.S)
 
 
 class HistoryBoundError(ValueError):
@@ -69,9 +69,9 @@ class HistoryFormatError(ValueError):
     """Git output that these parsers cannot read; that part of the history is unavailable."""
 
 
-def _seconds(raw: bytes) -> int:
-    """A claimed time; the digits are bounded because the target writes them."""
-    return int(raw[:20])
+def _seconds(raw: bytes) -> int | None:
+    """A claimed time; the digits are bounded because the target writes them. None: Git prints none for a damaged date."""
+    return int(raw[:20]) if re.fullmatch(rb"-?[0-9]+", raw) else None
 
 
 @dataclass(frozen=True, slots=True)
@@ -359,7 +359,8 @@ def parse_log_stream(stream: BinaryIO, *, max_record_bytes: int, max_changed_pat
     """Parse ``\\x01`` headers and ``-z --numstat`` records incrementally; paths may contain any byte.
 
     Raises :class:`HistoryBoundError` when a record or the retained changed-path count exceeds its
-    bound; the caller must then treat the whole history as unavailable.
+    bound; the caller must then treat the whole history as unavailable. A commit whose date Git can't read stays in the
+    list, with None for that time.
     """
     tokens = iter_tokens(stream, max_record_bytes)
     commits: list[dict[str, Any]] = []

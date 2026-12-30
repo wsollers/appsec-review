@@ -1534,7 +1534,7 @@ class _Step:
         """What each definition of the macro uses. None: it makes names from others."""
         for path, first, last in places:
             code = self.named.code(path)
-            for number in range(first, last + 1) if code is not None else ():
+            for number in range(first, min(last, len(code)) + 1) if code is not None else ():
                 if code.directives[number - 1] == "define" and tokens_of(code.lines[number - 1])[2:3] == [name]:
                     end = number
                     while end < len(code) and code.lines[end - 1].rstrip().endswith("\\"):
@@ -1566,7 +1566,9 @@ class _Step:
         lines: dict[str, list[tuple[int, tuple[int, int] | None]]] = defaultdict(list)
         for path, first, last in places.places:
             text = self.sources.text(path) or ()
-            lines[path].extend((number, self._around(path, number)) for number in range(first, last + 1) if named.search(text[number - 1]))
+            # A store of another version of the file can end a function after the last line. ``_at`` doesn't show such a place.
+            lines[path].extend((number, self._around(path, number)) for number in range(first, min(last, len(text)) + 1)
+                               if named.search(text[number - 1]))
         types: list[Type] = []
         declared_at: list[tuple[str, int]] = []
         files: set[str] = set()

@@ -235,7 +235,8 @@ flowchart LR
    `HISTORY_TOOL_IO` (`out/history_tool_io/`) with image, command, and source identities. Verify
    their hashes while parsing. Normalize renames/current paths, shallow history, bulk changes, and
    a calendar window anchored at the selected snapshot commit's committer time, not the current
-   date.
+   date. A commit whose date Git can't read is left out and named in a `commit_date_unreadable` gap; the
+   other commits stay.
 3. Enrich only eligible repository identities at the configured GitHub endpoint, subject to
    credentials and request/page/record limits. Preserve unavailable/indeterminate review facts.
 4. Independently parse cataloged change-log files in shallowest-path order within configured

@@ -55,6 +55,23 @@ def test_normalization_renames_pseudonyms_anomalies_windows_and_bounds():
         "author_count": 0, "walked_change_count": 0}
 
 
+def test_a_commit_without_a_date_is_named_and_left_out_but_its_rename_counts():
+    def commit(identity, when, path, old=None):
+        return {"commit": identity, "parents": [], "author_time": when, "commit_time": when, "author_key": "a",
+                "files": [{"path": path, "renamed_from": old, "added": 1, "deleted": 0, "binary": False}]}
+
+    def normalized(*commits):
+        return signals.normalize(list(commits), current_paths=["new"], shallow=[], window_months=6, max_changes=99, bulk_threshold=5)
+
+    result = normalized(commit(HEAD, None, "new", "old"), commit(PARENT, STAMP, "old"))
+    assert [item["change_id"] for item in result["changes"]] == [PARENT] and result["anchor_time"] == STAMP
+    assert result["changes"][0]["files"][0]["current_path"] == "new"
+    assert result["gaps"] == [f"commit_date_unreadable:{HEAD}"]
+    many = [commit(f"{at:040x}", None, "new") for at in range(25)]
+    result = normalized(*many)
+    assert result["changes"] == [] and "commit_date_unreadable:5_more_commits" in result["gaps"] and len(result["gaps"]) == 21
+
+
 def test_classification_bases_exact_reverts_and_incomplete_messages():
     changes = [change(), change(PARENT), change("c" * 40), change("d" * 40)]
     labels = signals.classify(changes, {
