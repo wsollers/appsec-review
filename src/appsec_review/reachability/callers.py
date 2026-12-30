@@ -1,4 +1,5 @@
-"""Who calls a function, as the program stores of a run's builds know it, and one way that outside input takes to it.
+"""Who calls a function and what it calls, as the program stores of a run's builds know it, and one way that outside input
+takes to it.
 
 The stores hold calls that no text search finds: through a base class, through a pointer, and those that only the linked
 program shows. They never hold all calls. What is returned here is what is known, and a function without a known caller
@@ -9,6 +10,7 @@ For each build the call graph is read once, turned round and dropped, so only a 
 """
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -30,6 +32,7 @@ HOW = {
     "binary_call": BINARY_ONLY, "callback": REFERENCE, "address_taken": REFERENCE, "data_table": REFERENCE,
 }
 MAX_CALLS = 200  # of one function in one build; the rest is counted
+FEW_TARGETS, MAX_NAMED = 4, 8  # a call that can run more functions than the first is ``Open``, with this many names
 MAX_BEYOND, _MAX_HOPS = 4, 8  # callers behind functions without source, and the calls from them to the asked function
 _MAX_FAN_IN, _MAX_BETWEEN = 32, 200  # callers of a function in between, and such functions, that are followed
 _REACHED = (DATA, CERTAIN, JUDGED, POSSIBLE, HANDED_BACK)  # with outside input, the best first
@@ -52,6 +55,38 @@ class Call:
     from_input: bool = False  # outside input is known to reach the caller
     within: str = ""  # the function that a calling lambda is in
     toward: tuple[str, ...] = ()  # functions between: the caller calls the first, the last calls the asked function
+
+
+@dataclass(frozen=True, slots=True)
+class Callee:
+    """A function that the asked one is known to call."""
+
+    how: str
+    certain: bool  # also False if only some instances of the asked template call it
+    name: str
+    path: str
+    extent: tuple[int, int]
+    line: int | None  # of the call, if it is written in the asked function
+    builds: tuple[str, ...]
+    targets: int = 1  # as in ``Call``
+    body: bool = True  # written in the source, not only declared or made by the compiler
+
+
+@dataclass(frozen=True, slots=True)
+class Open:
+    """A call that can run too many functions to say which one is meant."""
+
+    how: str
+    line: int | None
+    targets: int
+    names: tuple[str, ...]  # the first ones by name
+
+
+@dataclass(frozen=True, slots=True)
+class Called:
+    callees: tuple[Callee, ...]
+    open: tuple[Open, ...]
+    unresolved: frozenset[str]  # short names of calls in the function whose target no build knows
 
 
 @dataclass(frozen=True, slots=True)
@@ -192,6 +227,56 @@ class _Build:
             for other in range(certain, len(targets)))
         return self._made(source, HOW[KINDS[kinds[at]]], at < certain, path, line or None, beside, on_route)
 
+    def callees(self, numbers_: list[int]) -> tuple[dict[Any, Callee], dict[Any, Open], set[str]]:
+        """What the instances of one function call, by name and place."""
+        found: dict[Any, Callee] = {}
+        instances: Counter[Any] = Counter()
+        wide: dict[Any, Open] = {}
+        unresolved: set[str] = set()
+        for number in numbers_:
+            here, more = self._called(number)
+            for key, callee in here.items():
+                instances[key] += 1
+                found[key] = min(found.get(key, callee), callee, key=_established)
+            for key, call in more.items():
+                wide[key] = max(wide.get(key, call), call, key=lambda item: item.targets)
+            unresolved.update(short for short, in self.program.store.execute(
+                "SELECT DISTINCT short FROM unresolved WHERE function=?", (number,)))
+        return ({key: callee if instances[key] == len(numbers_) else replace(callee, certain=False)
+                 for key, callee in found.items()}, wide, unresolved)
+
+    def _called(self, source: int) -> tuple[dict[Any, Callee], dict[Any, Open]]:
+        store, text = self.program.store, self.program.text
+        row = store.execute("SELECT certain,targets,kinds,sites FROM calls WHERE source=?", (source,)).fetchone()
+        if row is None:
+            return {}, {}
+        certain, targets, kinds, sites = row
+        targets = numbers(targets)
+        own, first, last = store.execute("SELECT file,start_line,end_line FROM functions WHERE id=?", (source,)).fetchone()
+        places = [struct.unpack_from("<II", sites, 12 * at) for at in range(len(targets))]
+        beside = Counter((kinds[at], places[at]) for at in range(certain, len(targets)) if places[at][1])
+        found: dict[Any, Callee] = {}
+        wide: dict[Any, set[int]] = {}
+        for at, target in enumerate(targets):
+            how = HOW.get(KINDS[kinds[at]])
+            if how is None or target == source:
+                continue
+            file, line = places[at]
+            written = line if file == own and first <= line <= last else None
+            count = 1 if at < certain or how in {REFERENCE, THREAD} else beside[kinds[at], places[at]] or 1
+            if count > FEW_TARGETS:
+                wide.setdefault((how, places[at]), set()).add(target)
+                continue
+            name, file, start, end, body, generated = store.execute(
+                "SELECT name,file,start_line,end_line,has_body,generated FROM functions WHERE id=?", (target,)).fetchone()
+            callee = Callee(how, at < certain, name, text("files", "path", file), (start, end), written,
+                            (self.program.build,), count, bool(body and generated != 1))
+            key = callee.path.casefold(), start, short_name(name)
+            found[key] = max(callee, found.get(key, callee), key=_established)
+        return found, {(how, file, line): Open(how, line if file == own and first <= line <= last else None, len(several), tuple(
+            sorted({text("functions", "name", item) for item in several})[:MAX_NAMED]))
+            for (how, (file, line)), several in wide.items()}
+
     def _made(self, source: int, how: str, certain: bool, path: str, line: int | None, targets: int,
               on_route: bool) -> Call:
         caller = self.view.function(source)
@@ -269,6 +354,29 @@ class ProgramCallers:
         return Known(tuple(calls[key] for key in sorted(calls, key=lambda key: (key[0], key[1] or 0, key[2]))),
                      len(left_out - shown), best if best is not None and len(best.steps) > 1 else None)
 
+    def callees(self, path: str, first: int, last: int, name: str) -> Called | None:
+        """What a function calls, or None if no store has it. The weaker word of two builds about a call counts."""
+        found: dict[Any, Callee] = {}
+        wide: dict[Any, Open] = {}
+        unresolved: set[str] = set()
+        present = False
+        for build in self._opened():
+            if not (ids := build.find(path, first, last, short_name(name))):
+                continue
+            present = True
+            here, more, unknown = build.callees(ids)
+            unresolved |= unknown
+            for key, callee in here.items():
+                known = found.get(key, callee)
+                found[key] = replace(min(known, callee, key=_established), body=known.body or callee.body,
+                                     builds=tuple(sorted({*known.builds, *callee.builds})))
+            for (how, _, _), call in more.items():
+                key = how, call.line, call.names if call.line is None else ()
+                wide[key] = max(wide.get(key, call), call, key=lambda item: (item.targets, item.names))
+        return Called(tuple(found[key] for key in sorted(found)),
+                      tuple(sorted(wide.values(), key=lambda item: (item.line or 0, item.how, item.names))),
+                      frozenset(unresolved)) if present else None
+
     def beyond(self, path: str, first: int, last: int, name: str, readable: Callable[[Call], bool]
                ) -> tuple[tuple[Call, ...], bool]:
         """The callers behind functions without readable source, and if there are more than can be named."""
@@ -289,6 +397,10 @@ class ProgramCallers:
         self._builds = []
 
 
+def _established(callee: Callee) -> tuple[bool, bool, int]:
+    return callee.certain and callee.how == DIRECT, callee.certain, -callee.targets
+
+
 def _within(name: str) -> str:
     """The short name of the function that a lambda is in."""
     outer, _, last = name.rpartition("::")
@@ -302,5 +414,5 @@ def _both(one: Call, other: Call) -> Call:
                    from_input=one.from_input or other.from_input)
 
 
-__all__ = ["BINARY_ONLY", "DIRECT", "POINTER", "REFERENCE", "THREAD", "VIRTUAL", "Call", "Known", "ProgramCallers",
-           "Route", "Step"]
+__all__ = ["BINARY_ONLY", "DIRECT", "FEW_TARGETS", "POINTER", "REFERENCE", "THREAD", "VIRTUAL", "Call", "Called", "Callee",
+           "Known", "Open", "ProgramCallers", "Route", "Step"]

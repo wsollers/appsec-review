@@ -97,6 +97,7 @@ def test_an_answer_is_recorded_for_every_component_with_its_own_citations(shared
 
 @pytest.mark.parametrize(("own", "reviewer", "status"), [
     (None, "not_applicable", "not_applicable"), (None, "satisfied", "cannot_verify"),
+    (None, "cannot_verify", "cannot_verify"),
     ("satisfied", "not_applicable", "cannot_verify"), ("not_satisfied", "not_applicable", "not_satisfied")])
 def test_a_shared_question_that_does_not_apply_is_never_a_pass(shared, tmp_path, own, reviewer, status):
     _, packages, _ = shared
@@ -115,7 +116,7 @@ def test_a_shared_question_that_does_not_apply_is_never_a_pass(shared, tmp_path,
         request.task_input["packages"][0]["row_id"]](request, **options))["tool"]
     assert row["status"] == status and row["shared_answer_count"] == (3 if own else 4)
     assert [item["final_outcome"] for item in row["obligations"]] == (
-        [own] if own else []) + [reviewer if reviewer == "not_applicable" else "cannot_verify"] * (3 if own else 4)
+        [own] if own else []) + [{"satisfied": "no_failure_found"}.get(reviewer, reviewer)] * (3 if own else 4)
     assert any(assessment.SOME_NOT_APPLICABLE in gap for gap in row["gaps"]) is (own == "satisfied")
     assert row["lead_eligible"] is (own == "not_satisfied")
     published = {**row, "applicability": "applicable", "control_status": row["status"]}
