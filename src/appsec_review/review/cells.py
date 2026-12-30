@@ -3008,9 +3008,10 @@ def _is_one_line_list(core: Any, view: Any, request: Any) -> bool:
     parameters = norm.get("parameters") if isinstance(norm, Mapping) else None
     if not isinstance(parameters, Mapping):
         return False
-    if norm.get("tool") == EXPAND_TOOL:
+    tool = _request_tool_name(request)
+    if tool == EXPAND_TOOL:
         return context_lines_of(view, parameters.get("files")) is not None
-    return _fills_pages(core, norm.get("tool"), parameters)
+    return _fills_pages(core, tool, parameters)
 
 
 def _list_bytes(capability: CellCapability, max_response_bytes: int | None) -> int:

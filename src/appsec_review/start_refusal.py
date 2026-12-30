@@ -60,6 +60,13 @@ def start_thread(thread: threading.Thread) -> bool:
     return True
 
 
+def _run_task(fn: Callable, args: tuple, kwargs: dict):
+    from appsec_review.inference.recording import answers_handled
+
+    with answers_handled():
+        return fn(*args, **kwargs)
+
+
 class SteadyThreadPoolExecutor(ThreadPoolExecutor):
     """A thread pool that goes on with the threads it has when the machine refuses another one.
 
@@ -74,7 +81,7 @@ class SteadyThreadPoolExecutor(ThreadPoolExecutor):
                 raise
 
     def submit(self, fn: Callable, /, *args, **kwargs) -> Future:
-        future = super().submit(fn, *args, **kwargs)
+        future = super().submit(_run_task, fn, args, kwargs)
         # Outside the pool's own lock: that one also blocks every other pool of the process.
         deadline = time.monotonic() + _FIRST_THREAD_SECONDS
         while not self._threads and not future.done():

@@ -181,8 +181,8 @@ def compare_question(ctx: ReviewContext, work: PackageWork, question: ClubQuesti
 
     The evidence hash covers the normalized projection in the request. A call receipt proves
     invocation of the application transport, not provider delivery. A replay may carry a valid
-    answer without a new disclosure. Invalid answers propagate to the job. ``no_answer`` tells that the provider gave
-    none; it is not part of the published record.
+    answer without a new disclosure. A question whose answer stays invalid ends ``exhausted``. ``no_answer`` tells that the
+    provider gave none; it is not part of the published record.
     """
     rows = _disclosure(question, evidence)
     card = {key: getattr(question, key) for key in (
@@ -406,6 +406,10 @@ def compare_question(ctx: ReviewContext, work: PackageWork, question: ClubQuesti
                 rejected_output=diag.previous_response,
                 remediation_attempt=rem_used,
             )
+    except ModelOutputError as exc:
+        if safety.active():
+            raise
+        outcome.update(execution="exhausted", reason=with_refusals("invalid_answer", exc))
     finally:
         # The shared engine writes this immutable receipt even for a denied reservation or a failed call.
         if execution.receipt_refs:

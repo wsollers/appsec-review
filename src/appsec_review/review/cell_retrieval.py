@@ -606,6 +606,7 @@ def corrected_shape(
         ]
     normalized = normalize_request(request)
     tool = normalized.get("tool") if isinstance(normalized, Mapping) else None
+    tool = tool if isinstance(tool, str) else None
     parameters = normalized.get("parameters") if isinstance(normalized, Mapping) else None
     parameters = parameters if isinstance(parameters, Mapping) else {}
     if (

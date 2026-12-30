@@ -4655,6 +4655,11 @@ def _make_selection_expander(
         if errs:
             exp.errors.extend(errs)
             return exp
+        blank = [name for name in ("area_id", "selection_reason", "outside_in_question", "inside_out_question")
+                 if not raw[name].strip()]
+        if blank:
+            exp.errors.extend(f"{name} must not be blank" for name in blank)
+            return exp
         chosen_id = str(raw["area_id"]).strip()
         if allowed_set and chosen_id not in allowed_set:
             exp.errors.append(
@@ -5331,9 +5336,12 @@ def _make_reconciliation_expander(
                 area_source_paths=area_source_paths,
                 area_graph_scopes=area_graph_scopes,
             )
+            question = str(q["boundary_question"]).strip()
+            if not question:
+                exp.errors.append(f"cross_team_questions[{idx}].boundary_question must not be blank")
             clean_questions.append({
                 "target_area_id": str(q["target_area_id"]).strip(),
-                "boundary_question": str(q["boundary_question"]).strip(),
+                "boundary_question": question,
                 "citations": qcites,
             })
 

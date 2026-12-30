@@ -128,7 +128,7 @@ def test_final_is_scoped_pinned_and_separate_from_dispatch(cell, disposition):
 
 @pytest.mark.parametrize("mutation", ["retrieve", "extra", "line", "quote", "ref", "narrative", "binding",
                                        "counter", "missing", "uncovered", "omitted_span", "supplier"])
-def test_invalid_final_is_job_failure_without_a_second_call(cell, mutation):
+def test_an_answer_that_stays_invalid_ends_only_its_question(cell, mutation):
     if mutation == "retrieve":
         cell.answer = {"action": "retrieve", "requests": []}
     elif mutation == "extra":
@@ -150,9 +150,16 @@ def test_invalid_final_is_job_failure_without_a_second_call(cell, mutation):
     else:
         cell.answer.update(disposition="blocked",
             missing={"deciding_fact": cell.card.deciding_fact, "supplier": "a peer"} if mutation == "supplier" else None)
+    out = cell.compare()
+    assert (out["execution"], out["reason"], out["answer"], out["no_answer"]) == ("exhausted", "invalid_answer", None, False)
+    assert out["receipt"] is not None and len(cell.calls) == 4 and cell.ctx.budget.snapshot().active_owners == ()
+
+
+def test_an_answer_that_stays_invalid_stops_a_run_that_stops_at_its_first_error(cell, monkeypatch):
+    cell.answer = {**cell.answer, "extra": True}
+    monkeypatch.setattr("appsec_review.jobs.job_inference_security_review.bounded_comparison.safety.active", lambda: True)
     with pytest.raises(ModelOutputError):
         cell.compare()
-    assert len(cell.calls) == 4 and cell.ctx.budget.snapshot().active_owners == ()
 
 
 @pytest.mark.parametrize("mutation", ["unapproved", "missing", "extra_id", "scanner", "elided"])

@@ -425,7 +425,8 @@ The comparison gets at most one model turn and **zero worker retrieval requests*
 apparent support with the approved countercase. A property supported for this scope, a
 supported mismatch, no supported conclusion, and a blocked question are different answers.
 The unit uses remaining team-package and shared inference budgets, not a second allowance;
-capacity exhaustion, missing source, an unapproved card or a failed provider are not answers.
+capacity exhaustion, missing source, an unapproved card, a failed provider or an answer that stays
+invalid after its repairs are not answers: that question stays unsettled, and the job goes on.
 
 Use the read-only operator command on an **already accepted** run:
 

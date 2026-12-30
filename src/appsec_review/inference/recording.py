@@ -19,8 +19,8 @@ answer says how the conversation ended: `valid`, or `failed` when no valid answe
 provider is asked again from that answer on. A missing or damaged mark means it was still open; its
 recorded steps are reused and the next one is asked live, as it would have been without the stop.
 
-A refusal, a timeout, a provider failure, an answer over a limit (`answer_rejected`), one that secret
-redaction changed, a damaged file, another run ID and a request whose rendered text differs always go
+A refusal, a timeout, a provider failure, an answer over a limit (`answer_rejected`), one at which the
+code that used it failed (`answers_handled`), one that secret redaction changed, a damaged file, another run ID and a request whose rendered text differs always go
 to the provider.
 
 The key covers the whole request; only its `cell_id` may be replaced by the caller, with
@@ -65,7 +65,8 @@ from appsec_review.observability.events import redact_secret_text, redact_secret
 
 from .errors import (
     SCHEMA_FAILURE_CLASSES, CopilotRoutingError, ExecutionContractError, ExecutionLimit, FailureCategory, ModelCancelled,
-    ModelOutputError, ModelTimeout, PromptLimitExceeded, ProviderError, failure_category,
+    ModelOutputError, ModelTimeout, PromptLimitExceeded, ProviderError, failure_category, is_system_fault,
+    shows_machine_fault,
 )
 from .cyber_filter import _ACTIVE_DISPATCH, is_json_embedded_cyber_refusal, render_wire_prompts
 from .request import Infer, ModelRequest, ModelResult, ReviewModelRequest
@@ -205,7 +206,8 @@ def unit_scope(*, run_root: Path, job_id: str, repository_root: Path | None,
         _active.append(scope)
     stopped = False
     try:
-        yield
+        with answers_handled():
+            yield
     except BaseException as error:
         stopped = not isinstance(error, Exception) or failure_category(error) is FailureCategory.CANCELLED
         raise
@@ -244,8 +246,9 @@ def share_answers_with(unit_ids: Iterable[str]) -> None:
 def answer_rejected(reason: str = "invalid") -> None:
     """The caller of the last answer in this thread found it unusable.
 
-    `invalid` failed validation and stays a step of its conversation. `refused` is a refusal and
-    `limit` broke a cap or deadline: no later attempt may use those.
+    `invalid` failed validation and stays a step of its conversation. `refused` is a refusal, `limit`
+    broke a cap or deadline and at `unusable` the code failed that used the answer: no later attempt may
+    use those.
     """
     last = getattr(_answer, "last", None)
     if last is None:
@@ -264,6 +267,33 @@ def answer_rejected(reason: str = "invalid") -> None:
         except Exception as error:
             if not isinstance(error.__cause__, FileExistsError):
                 scope.fault("not_marked", error)
+
+
+_MISTAKES = (TypeError, ValueError, LookupError, AttributeError, ArithmeticError, RecursionError, AssertionError)
+
+
+@contextmanager
+def answers_handled() -> Iterator[None]:
+    """The caller uses answers of this thread here. If a mistake of the code ends that, the last answer is not used again.
+
+    Otherwise every restart would meet the same error with the same answer. A fault of the machine says nothing about
+    the answer.
+    """
+    _answer.last = None
+    try:
+        yield
+    except Exception as error:
+        if not getattr(error, "answer_was_rejected", False) and _is_mistake(error):
+            answer_rejected("unusable")
+            error.answer_was_rejected = True  # type: ignore[attr-defined]  # callers above keep their own answers
+        raise
+
+
+def _is_mistake(error: Exception) -> bool:
+    from appsec_review.review.models import IntegrityError
+
+    return (isinstance(error, _MISTAKES + (IntegrityError,)) and is_system_fault(error)
+            and not shows_machine_fault(error))
 
 
 def conversation_started() -> None:

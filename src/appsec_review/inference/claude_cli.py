@@ -48,16 +48,62 @@ _NATIVE_RESOLUTION_SCHEMA = "appsec-review/native-dependency-resolution-proposal
 _NATIVE_RESOLUTION_FIELDS = frozenset({"candidate_id", "repository", "confidence", "evidence_refs", "rationale"})
 _RESPONSE_BYTES = 2 * 1024 * 1024
 _REJECTED_BYTES = 131072
+_ANSWER_DEPTH = 100
 
 
 def parse_model_payload(raw: str, schema: str) -> Mapping[str, Any]:
     """Accept a CLI envelope or prose/fence wrapper, but exactly one schema-bearing JSON object.
 
-    A rejection carries a closed ``failure_class`` so the recording and the job's gap can say why.
+    A rejection carries a closed ``failure_class`` so the recording and the job's gap can say why. An answer that
+    JSON can carry but this program can't store or compare is a rejected answer too, never a fault of the program.
     """
     if not isinstance(raw, str) or not raw.strip():
         raise ModelOutputError("model response is empty or exceeds the response bound",
                                failure_class="empty_reply")
+    try:
+        answer = _one_schema_object(raw, schema)
+        if (fault := _unusable_value(answer)) is None:
+            return answer
+    except ModelOutputError:
+        raise
+    except UnicodeEncodeError:
+        fault = "text with an unpaired surrogate"
+    except RecursionError:
+        fault = "values nested too deeply"
+    except ValueError:
+        fault = "a number that is too long"
+    raise ModelOutputError(f"the model answer contains {fault}", failure_class="schema_mismatch",
+                           rejected_output=storable_text(raw)[:_REJECTED_BYTES])
+
+
+def storable_text(text: str) -> str:
+    """The text with a ``?`` for every unpaired surrogate, which UTF-8 can't encode."""
+    return text.encode("utf-8", "replace").decode("utf-8")
+
+
+def _unusable_value(answer: Any) -> str | None:
+    """What makes a parsed answer impossible to store or compare, if anything does."""
+    pending = [(answer, 1)]
+    while pending:
+        value, depth = pending.pop()
+        if isinstance(value, (Mapping, list)):
+            if depth > _ANSWER_DEPTH:
+                return "values nested too deeply"
+            members = [*value, *value.values()] if isinstance(value, Mapping) else value
+            pending.extend((member, depth + 1) for member in members)
+        elif isinstance(value, str):
+            try:
+                value.encode("utf-8")
+            except UnicodeEncodeError:
+                return "text with an unpaired surrogate"
+        elif isinstance(value, float) and not math.isfinite(value):
+            return "a number that is not finite"
+        elif isinstance(value, int) and value.bit_length() > 63:
+            return "a number that is too long"
+    return None
+
+
+def _one_schema_object(raw: str, schema: str) -> Mapping[str, Any]:
     if len(raw.encode("utf-8")) > _RESPONSE_BYTES:
         raise ModelOutputError("model response is empty or exceeds the response bound")
     text = raw.strip()
@@ -114,7 +160,7 @@ def parse_model_payload(raw: str, schema: str) -> Mapping[str, Any]:
             # invalid and the ordinary proposal validators still authorize every value.
             matched = {"schema": schema, **value}
         elif (schema in {_WORKER_TURN_SCHEMA, _OWASP_TURN_SCHEMA} and isinstance(value, Mapping) and
-              "schema" not in value and value.get("action") in {"retrieve", "final"}):
+              "schema" not in value and value.get("action") in ("retrieve", "final")):
             # Same rule for a review cell's or OWASP worker's turn: the authenticated request fixes the schema,
             # the model often leaves the field out of an otherwise valid turn, and the turn validators still check
             # every other field.
@@ -135,7 +181,7 @@ def parse_model_payload(raw: str, schema: str) -> Mapping[str, Any]:
                          else "schema_mismatch" if objects else "no_json_object")
         err = ModelOutputError(
             f"expected exactly one {schema} JSON object, found {len(unique)}",
-            rejected_output=text.encode("utf-8")[:_REJECTED_BYTES].decode("utf-8", "ignore"),
+            rejected_output=text.encode("utf-8", "replace")[:_REJECTED_BYTES].decode("utf-8", "ignore"),
             failure_class=failure_class,
         )
         if best_decode_error is not None and not objects:
@@ -157,7 +203,7 @@ def parse_model_payload(raw: str, schema: str) -> Mapping[str, Any]:
 def _envelope(raw: str) -> Mapping[str, Any] | None:
     try:
         envelope = json.loads(raw)
-    except (json.JSONDecodeError, RecursionError):
+    except (ValueError, RecursionError):
         return None
     return envelope if isinstance(envelope, Mapping) else None
 
@@ -192,7 +238,7 @@ def contract_failure(exc: ModelOutputError, raw: str, *, retained_bytes: int) ->
     ``retained_bytes`` is derived from the request's typed output budget, the same derivation the
     execution engine applies to an accepted reply; the truncation is recorded, never silent.
     """
-    encoded = raw.encode("utf-8")
+    encoded = raw.encode("utf-8", "replace")
     truncated = len(encoded) > retained_bytes
     retained = encoded[:retained_bytes].decode("utf-8", "ignore")
     envelope = _envelope(raw)
@@ -204,7 +250,7 @@ def contract_failure(exc: ModelOutputError, raw: str, *, retained_bytes: int) ->
     failure_class = ("truncated_output" if stop_reason == "max_tokens" else
                      "refusal" if _refused(envelope) else exc.failure_class)
     wrapped = ModelOutputError(str(exc), raw_response=retained,
-                               rejected_output=rejected.encode("utf-8")[:_REJECTED_BYTES].decode("utf-8", "ignore"),
+                               rejected_output=rejected.encode("utf-8", "replace")[:_REJECTED_BYTES].decode("utf-8", "ignore"),
                                failure_class=failure_class, stop_reason=stop_reason, usage=_usage(envelope),
                                raw_response_truncated=truncated)
     for note in getattr(exc, "__notes__", ()) or ():
@@ -293,7 +339,7 @@ def _run(executable: str, prompt: str, schema: str, *, model: str, reasoning: st
             model_usage = envelope.get("modelUsage")
             if served_model is None and isinstance(model_usage, Mapping) and len(model_usage) == 1:
                 served_model = next(iter(model_usage))
-    except json.JSONDecodeError:
+    except (ValueError, RecursionError):
         pass
     invalid_usage = not isinstance(usage, Mapping)
     if invalid_usage:
@@ -400,7 +446,7 @@ def models(names: Sequence[str], *, timeout_seconds: int, binary: str = "claude"
             continue
         try:
             envelope = json.loads(completed.stdout)
-        except json.JSONDecodeError:
+        except (ValueError, RecursionError):
             envelope = None
         if not isinstance(envelope, Mapping):
             detail = completed.stderr.strip()[:512] or "the CLI returned no result envelope"

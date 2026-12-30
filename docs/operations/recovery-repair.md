@@ -199,6 +199,8 @@ again.
   hash of the retrieval copy, though not where the copy is stored. In `job_owasp_control_assessment` the number of the
   request in its batch and the number of the try don't count, so a batch whose other questions changed keeps the rest.
 - A call that failed, timed out or was refused, and an answer that broke a limit.
+- An answer at which our own code failed, for example because it holds something the code didn't expect. Otherwise every
+  restart would meet the same error.
 - A conversation that ended without a valid answer because its repairs were used up: from its first invalid answer on.
 - An answer that secret redaction changed on disk, and a damaged, truncated or edited file.
 - Every call, if the recordings belong to another run ID. The event log then shows `MODEL_RECORDING_REUSE_REFUSED`.

@@ -3,8 +3,10 @@
 A provider that gives no answer is asked once more. The review stops if too much stays open after that."""
 from __future__ import annotations
 
+from dataclasses import replace
 import json
 from pathlib import Path
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -96,6 +98,32 @@ def test_a_refused_answer_stays_a_named_gap_and_the_club_goes_on(club) -> None:
     result = club.run(1, fail)
     assert club.faults.all() and result["gaps"] and result["state"]["verifier_propositions"]
     assert not any(NOT_CHECKED in gap["reason"] for gap in result["gaps"])
+
+
+@pytest.mark.parametrize("schema, changes", [
+    ("lead-selection", {"selection_reason": " "}),
+    ("lead-reconciliation", {"cross_team_questions": [
+        {"target_area_id": "area:part0", "boundary_question": " ", "citations": []}]}),
+], ids=["selection", "question to another team"])
+@pytest.mark.parametrize("lasting", [False, True])
+def test_a_blank_text_is_an_invalid_answer_that_the_model_may_repair(club, monkeypatch, schema, changes, lasting) -> None:
+    repairs, real_answer = Calls(club.paid.path.with_name("repairs")), _answer
+
+    def answer(request):
+        result = real_answer(request)
+        if schema not in result.proposal["result"]["schema"]:
+            return result
+        if request.repair_errors:
+            repairs.add(" ".join(request.repair_errors))
+        if request.repair_errors and not lasting:
+            return result
+        proposal = {**result.proposal, "result": {**result.proposal["result"], **changes}}
+        return replace(result, proposal=proposal, raw_response=json.dumps(proposal))
+
+    monkeypatch.setattr(sys.modules[__name__], "_answer", answer)
+    result = club.run(1, lambda: None)
+    assert "must not be blank" in repairs.all()[0]
+    assert lasting or result["gaps"] == [] and result["state"]["accounting"]["areas_closed"] == AREAS
 
 
 def _no_answer() -> ProviderError:

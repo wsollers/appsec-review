@@ -70,7 +70,7 @@ def _post(body: Mapping[str, Any], schema: str, *, key: str, endpoint: str,
     raw_text = raw.decode("utf-8", "replace").encode("utf-8")[:2 * 1024 * 1024].decode("utf-8", "ignore")
     try:
         envelope = json.loads(raw)
-    except (ValueError, UnicodeError):
+    except (ValueError, RecursionError):
         raise ModelOutputError("Anthropic API returned invalid JSON",
                                raw_response=raw_text) from None
     if not isinstance(envelope, Mapping):
@@ -93,7 +93,7 @@ def _post(body: Mapping[str, Any], schema: str, *, key: str, endpoint: str,
         wrapped = ModelOutputError(
             "Anthropic response was not a complete schema object",
             raw_response=raw_text,
-            rejected_output=text.encode("utf-8")[:131072].decode("utf-8", "ignore"),
+            rejected_output=text.encode("utf-8", "replace")[:131072].decode("utf-8", "ignore"),
             failure_class=failure_class,
             stop_reason=stop_reason_str,
         )
