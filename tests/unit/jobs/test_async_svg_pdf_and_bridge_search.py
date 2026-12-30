@@ -42,7 +42,7 @@ from appsec_review.retrieval import (
 )
 from appsec_review.retrieval.index import IndexSelection
 from appsec_review.review.capability import (
-    EXPAND_TOOL,
+    NAVIGATION_TOOLS,
     AuthorityDenied,
     CellCapability,
     tool_has_granted_index,
@@ -705,7 +705,7 @@ def test_independent_club_bridge_grants_scanner_blind_search_and_pins_read_view_
     receipt_sec = next(sec["capability"] for sec in pinned_bundle["sections"] if "capability" in sec)
     assert receipt_sec["read_view_sha256"] == read_view_sha
     assert "search" in receipt_sec["granted_tools"]
-    assert receipt_sec["granted_tools"] == sorted(name for name in cap.tools if name != EXPAND_TOOL)
+    assert receipt_sec["granted_tools"] == sorted(set(cap.tools) - NAVIGATION_TOOLS)
 
     first_input = turn_requests[0].task_input["input"]
     assert first_input["run_wide_blind_read_view"] is True

@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import threading
 from types import SimpleNamespace
 from typing import Any, Mapping
@@ -40,6 +41,7 @@ from appsec_review.retrieval import (
 )
 from appsec_review.retrieval.core import resolve_accepted_manifest
 from appsec_review.retrieval.index import IndexSelection
+from appsec_review.review.asked_source import lines_shown
 from appsec_review.review.capability import TOOL_OBSERVATION_PREFIX
 from appsec_review.review.claims import claim_identity
 from appsec_review.review.identity import sha256_hex
@@ -260,6 +262,7 @@ def _build_two_hop_club_fixture(
     *,
     include_second_hop: bool,
     max_reanalysis_bounces: int,
+    other_files: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     run_root = tmp_path / "2026-12-15-0001"
     target_root = tmp_path / "target_src"
@@ -280,7 +283,7 @@ def _build_two_hop_club_fixture(
         "}\n"
     )
 
-    files = {worker_rel: worker_text}
+    files = {worker_rel: worker_text, **(other_files or {})}
     if include_second_hop:
         files[ingress_rel] = ingress_text
 
@@ -1042,8 +1045,10 @@ def test_club_proposition_needs_both_verifiers(tmp_path: Path, answers, state, o
     assert record["verifier_panel"]["outcome"] == outcome
     assert res.counts["verifier_decisions"] == {outcome: 1}
     assert res.counts["promoted_findings"] == (1 if outcome == "confirmed" else 0)
-    rows = {row["verifier"]["model"]: row for row in record["verifiers"]}
-    assert set(rows) == {NEON, OPUS}
+    assert [(row["verifier"]["model"], row["verifier"]["position"]) for row in record["verifiers"]] == [
+        (OPUS, 0), (NEON, 0), (OPUS, 1), (NEON, 1)]
+    rows = {row["verifier"]["model"]: row for row in record["verifiers"]}       # the last round of each
+    assert all([look["look"] for look in item["looks"]] == [1, 2] for item in record["verifier_panel"]["verifiers"])
     assert {row["verifier_cell_id"] for row in rows.values()} == {
         req.cell_id for req in seen if req.task_input["round"] == 1}
     for model, row in rows.items():
@@ -1065,8 +1070,7 @@ def test_club_proposition_needs_both_verifiers(tmp_path: Path, answers, state, o
         [("not checked: no answer from the provider (club.verify)", record["proposition_id"])]
         if outcome == "verifier_missing" else [])
     if outcome == "confirmed":
-        assert {row["producing_cell_id"] for row in record["resolved_relations"]} == {
-            row["verifier_cell_id"] for row in rows.values()}
+        assert {row["producing_cell_id"] for row in record["resolved_relations"]} == {req.cell_id for req in seen}
         _publish_completed_instance(fx["run_root"], JOB_ID)
         (finding,) = load_promoted_club_findings(fx["run_root"]).findings.values()
         independence = finding["independence"]
@@ -1102,3 +1106,91 @@ def test_club_verifier_request_must_not_name_the_other_verifiers_cell(tmp_path: 
     )
     first, second = others
     assert second in others[first] and first in others[second]
+
+
+@pytest.mark.parametrize(("second", "state", "changed"), [
+    ("cannot tell", "insufficient_evidence", True), ("fail", "confirmed", False)])
+def test_a_verifiers_answer_of_an_earlier_round_is_never_lost(tmp_path: Path, second, state, changed) -> None:
+    """The first verifier confirms before the round that the other one asked for."""
+    fx = _build_two_hop_club_fixture(tmp_path, include_second_hop=True, max_reanalysis_bounces=2)
+    base = fx["settings"]
+    verifier = base.profile_for(Role.INDEPENDENT_VERIFIER)
+    settings = replace(
+        base,
+        models={**base.models, "verifier": replace(verifier, model=OPUS, max_turns=verifier.max_turns + 1),
+                "verifier_second": replace(verifier, model=NEON)},
+        verification=replace(base.verification, independent_verifiers=("verifier", "verifier_second")),
+        retry=replace(base.retry, max_attempts=1),
+    )
+
+    def infer(req: ReviewModelRequest, *, timeout_seconds: int) -> ModelResult:
+        by_kind, last = _labels_by_kind(req), req.task_input["round"] == 1
+        assert "PRIVATE-WHY" not in json.dumps([req.guidance_text, req.task_input], default=str)
+        if last and req.model == OPUS and second == "fail":
+            raise ProviderError("scripted verifier outage", retryable=False)
+        sure = req.model == OPUS and not last or req.model == NEON and last
+        cites = {name.value: [by_kind["sink_site"], by_kind["call_site"]] for name in fx["prop"].required_predicates}
+        return ModelResult(proposal={"action": "final", "result": {
+            "schema": "appsec-review/verifier-compact/1", "disposition": "confirmed" if sure else "insufficient_evidence",
+            "why": f"PRIVATE-WHY {req.model} {int(last)}",
+            "per_predicate": {name: {"stance": "supports" if sure else "unresolved", "cites": labels if sure else [],
+                                     "why": "Read."} for name, labels in cites.items()},
+            **({} if sure else {"evidence_requests": [{
+                "predicate": "source_to_sink_reachability", "requested_kind": "dataflow", "anchors": [by_kind["sink_site"]],
+                "question": "Which caller passes the value?"}]}),
+        }}, input_tokens=1, output_tokens=1)
+
+    res = verify_independent_club_propositions(
+        unit=fx["unit"], scope=fx["scope"], settings=settings, repository_root=REPO_ROOT, infer=infer,
+        schemas=fx["schemas"], projection=fx["projection"],
+    )
+    record = read_bound_json(fx["run_root"], res.report_ref)["propositions"][0]
+    assert record["state"] == state
+    opus = next(item for item in record["verifier_panel"]["verifiers"] if item["configured"]["model"] == OPUS)
+    assert [look["result"] for look in opus["looks"]] == ["confirm", "undecided" if changed else "missing"]
+    assert opus["looks"][0]["rationale"].startswith(f"PRIVATE-WHY {OPUS} 0") and opus["looks"][0]["supports"]
+    assert opus["changed"] is changed
+    assert ("it confirmed the claim at look 1 and could not tell at look 2" if changed else
+            "its answer at look 1 stands") in opus["reason"]
+    assert ("it said that this was missing: Which caller passes the value?" in opus["reason"]) is changed
+
+
+@pytest.mark.parametrize(("asked", "rounds"), [
+    ("Lines 1-3 of src/service/limits.cpp are not shown.", [0, 1]),
+    ("Lines 1-3 of src/generated/protocol.cpp are not shown.", [0]),
+    ("Whether the operator exposes the port is not known.", [0]),
+    ("Lines 1-2000 of src/service/limits.cpp and lines 2001-4000 of src/service/limits.cpp are not shown.", [0, 1, 2]),
+], ids=["in-the-snapshot", "not-in-the-snapshot", "names-no-place", "more-than-a-request-holds"])
+def test_a_place_named_as_missing_starts_a_round_only_when_its_source_can_be_given(tmp_path: Path, asked, rounds) -> None:
+    fx = _build_two_hop_club_fixture(tmp_path, include_second_hop=False, max_reanalysis_bounces=2, other_files={
+        "src/service/limits.cpp": "int command_allowed(const char* cmd) {\n    return cmd != nullptr;\n}\n"
+                                  + "extern int limit_of_one_more_kind_of_command;\n" * 4000})
+    seen: list[ReviewModelRequest] = []
+
+    def infer(req: ReviewModelRequest, *, timeout_seconds: int) -> ModelResult:
+        seen.append(req)
+        assert "PRIVATE-WHY" not in json.dumps([req.guidance_text, req.task_input], default=str)
+        by_kind = _labels_by_kind(req)
+        cites = {name.value: [by_kind["sink_site"], by_kind["symbol"]] for name in fx["prop"].required_predicates}
+        open_point = "missing_or_ineffective_guard"
+        return ModelResult(proposal={"action": "final", "result": {
+            "schema": "appsec-review/verifier-compact/1", "disposition": "insufficient_evidence", "why": "PRIVATE-WHY",
+            "per_predicate": {name: {"stance": "supports", "cites": labels, "why": "Read."} if name != open_point else
+                              {"stance": "unresolved", "cites": [], "why": "PRIVATE-WHY", "missing": [asked]}
+                              for name, labels in cites.items()},
+        }}, input_tokens=1, output_tokens=1)
+
+    verify_independent_club_propositions(
+        unit=fx["unit"], scope=fx["scope"], settings=fx["settings"], repository_root=REPO_ROOT, infer=infer,
+        schemas=fx["schemas"], projection=fx["projection"],
+    )
+    assert [req.task_input["round"] for req in seen] == rounds
+    first, *later = (req.task_input["input"] for req in seen)
+    assert "command_allowed" not in json.dumps(first) and first["calls_around_the_claim"]
+    for given in later:
+        rows = given["source_lines"]
+        window = fx["settings"].profile_for(Role.INDEPENDENT_VERIFIER).max_input_tokens
+        assert len(json.dumps(rows)) < window * 0.45    # about two fifths, so the verifier can still read more
+        assert {row["path"] for row in rows} == {"src/service/limits.cpp"}
+        assert {1, 2, 3} <= lines_shown([*given["module_source_excerpts"], *rows])["src/service/limits.cpp"]
+        assert all(re.match(r"\d+\| ", line) for row in rows for line in row["excerpt"].split("\n"))

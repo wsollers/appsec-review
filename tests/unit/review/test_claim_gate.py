@@ -424,7 +424,7 @@ def test_an_outage_stops_the_lane_instead_of_vetting_everything(review) -> None:
 
 def test_a_lookup_without_an_answer_in_the_gate_fails_its_package_and_accounts_for_the_claims(review) -> None:
     class Broken:
-        vetting = EVERY_SEVERITY
+        vetting, known_callers, known_callees = EVERY_SEVERITY, None, None
 
         def settle(self, _lane, package_id, issues, **_options):
             if package_id == "hunt_pkg-sql":
