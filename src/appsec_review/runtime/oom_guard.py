@@ -27,6 +27,7 @@ from appsec_review.runtime import execution_safety as safety
 from appsec_review.runtime.resources import process_identity
 from appsec_review.signing.core import SignatureVerificationError
 from appsec_review.signing.sitecustomize_shim import EXIT_VERIFICATION_FAILED
+from appsec_review.start_refusal import start_process
 from appsec_review.storage import FileLock, atomic_bytes, atomic_json, file_sha256
 
 if TYPE_CHECKING:
@@ -1025,7 +1026,7 @@ def run_in_isolated_worker(
             daemon=False,
         )
         try:
-            proc.start()
+            start_process(proc)
         except OSError as exc:
             if is_fail_closed_exception(exc):
                 raise

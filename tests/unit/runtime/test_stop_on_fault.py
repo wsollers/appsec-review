@@ -5,7 +5,6 @@ from dataclasses import replace
 from datetime import datetime, timezone
 import os
 from pathlib import Path
-import threading
 
 import pytest
 
@@ -65,7 +64,6 @@ def test_the_review_stops_at_the_fault_and_its_restart_runs_only_what_is_missing
     broken = tmp_path / "broken"
     broken.touch()
     ran = tmp_path / "ran.log"
-    beside = threading.Event()
 
     def note(step: str) -> None:
         with ran.open("a", encoding="utf-8") as log:

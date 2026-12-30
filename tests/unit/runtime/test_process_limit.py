@@ -2,13 +2,16 @@
 from __future__ import annotations
 
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 import errno
 import fcntl
 import os
 import random
 import heapq
+from multiprocessing.context import ForkProcess
 import subprocess
 import threading
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -19,6 +22,7 @@ from appsec_review.inference.errors import (
     WORKER_DIED, ExecutionContractError, ProviderError, is_start_refusal, is_system_fault, process_limit_error,
     worker_died_error,
 )
+from appsec_review.jobs.job_cpp_compiled_analysis.reader_process import read_within_limit
 from appsec_review.runtime import capacity, oom_guard
 from appsec_review.runtime.capacity import MIB, CapacityExecutor, Dispatcher, Room
 from appsec_review.start_refusal import SteadyThreadPoolExecutor
@@ -368,3 +372,32 @@ def test_a_provider_that_keeps_up_is_never_held_back():
     answered, _, reasons = _limits(serves=10**9, later=10**9, hours=1, wanted=150)
     assert set(reasons) == {"healthy_and_full"}
     assert answered[0] > 0.9 * 150 * 120
+
+
+def _guarded_step(folder, step):
+    done, value, fault = oom_guard.run_in_isolated_worker(step, scratch_root=folder)
+    assert done, fault
+    return value
+
+
+@pytest.mark.parametrize("start", (_guarded_step, lambda _folder, step: read_within_limit(step)), ids=("step", "reader"))
+def test_two_threads_never_start_a_process_at_the_same_moment(monkeypatch, tmp_path, start):
+    """filelock, which Dagster loads, refuses a fork while another thread is forking; that is no fault of the step."""
+    launch, forking = ForkProcess._Popen, threading.Lock()
+
+    def refusing(process):
+        if not forking.acquire(blocking=False):
+            raise RuntimeError("os.fork is unsafe while filelock is changing descriptor ownership")
+        try:
+            time.sleep(0.02)
+            return launch(process)
+        finally:
+            forking.release()
+
+    monkeypatch.setattr(ForkProcess, "_Popen", staticmethod(refusing))
+    with ThreadPoolExecutor(4) as pool:
+        assert list(pool.map(lambda number: start(tmp_path, lambda: number), range(4))) == [0, 1, 2, 3]
+
+
+def test_a_step_in_its_own_process_can_start_a_process(tmp_path):
+    assert _guarded_step(tmp_path, lambda: read_within_limit(lambda: "read", wall_seconds=5)) == "read"

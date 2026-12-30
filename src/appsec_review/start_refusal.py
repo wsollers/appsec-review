@@ -8,6 +8,8 @@ from __future__ import annotations
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 import errno
+from multiprocessing.process import BaseProcess
+import os
 from queue import Empty
 import threading
 import time
@@ -26,6 +28,16 @@ _STARTING_MODULES = frozenset({
 })
 _FIRST_THREAD_SECONDS = 300.0
 _RETRY_SECONDS = 0.5
+_ONE_START = threading.Lock()
+
+
+def _after_fork() -> None:
+    global _ONE_START
+    _ONE_START = threading.Lock()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_after_fork)
 
 
 def names_start_refusal(text: str) -> bool:
@@ -58,6 +70,15 @@ def start_thread(thread: threading.Thread) -> bool:
             raise
         return False
     return True
+
+
+def start_process(process: BaseProcess) -> None:
+    """Start ``process`` while no other thread starts one through here.
+
+    ``filelock``, which Dagster loads, refuses every fork with a RuntimeError while another thread is forking.
+    """
+    with _ONE_START:
+        process.start()
 
 
 def _run_task(fn: Callable, args: tuple, kwargs: dict):
