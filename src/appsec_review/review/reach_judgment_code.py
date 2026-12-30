@@ -174,6 +174,43 @@ def _outside(code: Code) -> list[bool]:
     return found
 
 
+def end_is_sure(code: Code) -> bool:
+    """Whether a function that ends where as many braces were closed as opened doesn't end later in some build: one brace in each branch
+    of an ``#if`` counts as two, but only one is compiled."""
+    branches: list[tuple[str, list[int], bool]] = []                    # the condition, the braces of each branch, has ``#else``
+    only: dict[str, int] = defaultdict(int)                             # opened under a condition that has no other branch
+    ahead = 0                                                           # how many braces fewer are open in a build than were counted
+    for text, directive in zip(code.lines, code.directives, strict=True):
+        if directive:
+            if _DIRECTIVE.match(text) is None:
+                continue
+            if directive.startswith("if"):
+                branches.append((" ".join(tokens(text)), [0], False))
+            elif directive in ("else", "elif", "elifdef", "elifndef"):
+                if not branches:
+                    return False
+                condition, counts, _ = branches.pop()
+                branches.append((condition, [*counts, 0], directive == "else"))
+            elif directive == "endif":
+                if not branches:
+                    return False
+                condition, counts, every = branches.pop()
+                if not branches and len(counts) == 1 and only[condition] + counts[0] >= 0:
+                    only[condition] += counts[0]
+                else:
+                    more = sum(counts) - max(counts if every else (*counts, 0))
+                    ahead += min(more, 0) if branches else more
+                if ahead < 0:
+                    return False
+                if branches:
+                    branches[-1][1][-1] += sum(counts)
+            continue
+        if branches:
+            own = tokens(text)
+            branches[-1][1][-1] += own.count("{") - own.count("}")
+    return not branches
+
+
 def _opens_namespace(head: Sequence[str]) -> bool:
     last = max((at for at, token in enumerate(head) if token in (";", "{", "}")), default=-1)
     head = [token for token in head[last + 1:] if token != "inline"]
@@ -316,7 +353,7 @@ def type_of(found: Sequence[str]) -> Type | None:
     return Type(tuple(names), of, constant, fixed, stars, reference, 0, frozenset(words))
 
 
-_COMMA, _STATEMENT = frozenset((",",)), frozenset((";", "{", "}", ":"))
+_COMMA, _STATEMENT, _END = frozenset((",",)), frozenset((";", "{", "}", ":")), frozenset((";",))
 _FIRST = frozenset((",", "=", ";", "("))
 AFTER_NAME = frozenset(("=", ";", ",", ":", "{"))
 CONTROL = frozenset(("for", "if", "while", "switch", "catch", "constexpr"))
@@ -471,6 +508,29 @@ def used_names(code: Code, first: int, last: int, lines: tuple[int, int] | None 
                  [at for at, number in enumerate(numbers) if lines is None or lines[0] <= number <= lines[1]])
 
 
+def static_types(code: Code, first: int, last: int) -> dict[str, list[Type | None]]:
+    """How the ``static`` variables of the function in these lines are declared, None if that isn't clear."""
+    text = Tokens([token for number in range(first, min(last, len(code)) + 1) if not code.directives[number - 1]
+                   for token in tokens(code.lines[number - 1])])
+    found: dict[str, list[Type | None]] = defaultdict(list)
+    for at in range(len(text)):
+        if text[at] not in ("static", "thread_local"):
+            continue
+        name, end = at + 1, text.end(at, _END)
+        while name < end:
+            after = text[name + 1]
+            closed = text.partner.get(name + 1, -1)
+            if is_name(text[name]) and text[name] not in _KNOWN and after in ("(", "{", "=", ";", "[", ",") and (
+                    after != "(" or text[closed + 1] in (";", ",")):    # not the beginning of the function itself
+                one = _declaration(text, name)
+                found[text[name]].append(one[0] if one is not None else type_of(text.all[text.begin(name, _STATEMENT):name]))
+                name = text.end(name, _COMMA)
+            elif text[name] == "<" and (template := text.template_end(name)) is not None:
+                name = template
+            name = text.partner.get(name, name) + 1 if text[name] in _OPEN else name + 1
+    return dict(found)
+
+
 def names_of_macro(code: Code, first: int, last: int) -> dict[str, Use] | None:
     """The names that a macro stands for. None if it makes names from others."""
     text = Tokens(tokens(" ".join(line.rstrip().removesuffix("\\") for line in code.lines[first - 1:last])))
@@ -612,5 +672,5 @@ def is_enumerator(name: str, code: Code, number: int, most: int = 4_000) -> bool
     return False
 
 
-__all__ = ["CONTROL", "Code", "NAME", "NUMBERS", "OTHER_WORDS", "STATEMENT_WORDS", "Tokens", "Type", "Use", "declared", "declares_function", "declares_type",
-           "is_enumerator", "is_name", "names_of_macro", "tokens", "type_of", "used_names"]
+__all__ = ["CONTROL", "Code", "NAME", "NUMBERS", "OTHER_WORDS", "STATEMENT_WORDS", "Tokens", "Type", "Use", "declared", "declares_function",
+           "declares_type", "end_is_sure", "is_enumerator", "is_name", "names_of_macro", "static_types", "tokens", "type_of", "used_names"]

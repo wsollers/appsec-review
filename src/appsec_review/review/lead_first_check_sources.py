@@ -23,6 +23,7 @@ from collections import OrderedDict
 from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from itertools import count
+from pathlib import PurePosixPath
 import re
 import sys
 import threading
@@ -37,7 +38,9 @@ from appsec_review.review.lead_triage import (
 )
 from appsec_review.review.lead_triage_settings import FirstCheckSettings
 from appsec_review.review.models import IntegrityError
+from appsec_review.review.line_owners import C_FAMILY
 from appsec_review.review.neighborhood import function_extent, type_names
+from appsec_review.review.reach_judgment_code import Code, end_is_sure
 from appsec_review.review.secret_redaction import redact_source_line
 from appsec_review.review.slicing import spans
 from appsec_review.retrieval.core import RetrievalIntegrityError, retrieval_caller
@@ -53,6 +56,7 @@ NO_TEXT = frozenset({"the lead has no source line", "entity has no resolving sou
                      "identifiable-data routing records expose metadata, not source text"})
 ENTRY_BEFORE, ENTRY_AFTER = 3, 6    # lines around a manifest line that names the package, up to a blank line
 FIRST_ENTRIES = 3                   # manifest entries of the first look
+PREPROCESSED = C_FAMILY | {".cs"}
 RELATED_KINDS = ("callee", "caller", "type")
 MAX_CALLEES = 6
 MAX_CALLERS = 4
@@ -248,6 +252,12 @@ def _side(call: Mapping[str, Any], side: str) -> Mapping[str, Any]:
     result = (call.get("payload") or {}).get("result")
     value = result.get(side) if isinstance(result, Mapping) else None
     return value if isinstance(value, Mapping) else {}
+
+
+def _end_is_sure(file: _File, extent: spans.Extent) -> bool:
+    lines = file.lines[extent.first - 1:extent.last]
+    return PurePosixPath(file.path).suffix.casefold() not in PREPROCESSED or not any(
+        line.lstrip().startswith("#") for line in lines) or end_is_sure(Code(lines))
 
 
 def _window(line: int, count: int, first: int, last: int) -> tuple[int, int]:
@@ -470,8 +480,9 @@ class AcceptedLookSources:
         if extent.truncated and whole is None:
             extent = self._to_its_end(file, line, extent)
         if not extent.truncated and (whole is None or extent.last - extent.first < whole):
-            return self._block("enclosing_function", file, extent.first, extent.last, name=extent.name,
-                               redact=redact, whole=True), extent
+            sure = _end_is_sure(file, extent)
+            return self._block("enclosing_function", file, extent.first, extent.last, name=extent.name, redact=redact, whole=sure,
+                               partial=None if sure else "may end too early: its braces differ between preprocessor branches"), extent
         first, last = _window(line, window, extent.begins, len(file.lines) if extent.truncated else extent.last)
         size = (f"starts at line {extent.begins} and is longer than {self.settings.max_context_lines} lines"
                 if extent.truncated else f"spans lines {extent.first}-{extent.last}")

@@ -165,7 +165,8 @@ Source lines are shown whole, however long they are. If a lead's evidence doesn'
 left out first, then the ends of the longest lines, the lead's own line last, and then the lines farthest from it. A cut line
 ends in `...[line cut]`, and the block lists it in `cut_lines`. An answer sets a lead aside only when its request showed all of the lead's own
 code: the enclosing function from end to end, without one the whole file, in a manifest the whole section, and for an advisory every
-entry of its package. The first look may show only a window, if the function is longer than `max_function_lines` or the file longer than
+entry of its package. If the braces of a C, C++ or C# function differ between `#if` branches, so that it isn't sure where the
+function ends, it doesn't count as shown whole. The first look may show only a window, if the function is longer than `max_function_lines` or the file longer than
 `max_excerpt_lines`. If its answer would then set the lead aside ("true but harmless", "does not look real" or a rating below the
 setting), a second look shows the code whole, however long it is, and that answer decides. If it doesn't fit into one request, or
 the second look gets no answer, the lead goes on: "true but harmless" and "does not look real" count as `undecided`, and the low rating
@@ -370,7 +371,8 @@ The number is what the run asks at most for the leads and claims it knows at tha
 
 - A lead or claim counts once. A restart, a second attempt and the switch to the second model don't count it again. A
   changed lead or claim, and another model in `models.first_check`, are new questions. So is a lead whose evidence has a line of
-  more than 200 characters if its answer is from a version that cut such lines. All other stored answers stay valid.
+  more than 200 characters if its answer is from a version that cut such lines, and one whose function has braces that
+  differ between `#if` branches. All other stored answers stay valid.
 - A second opinion counts from the start wherever it is possible, and is taken off again when the first rating needs none.
   When not both critical and high are vetted, one is possible for every issue ([why](#first-check-of-every-lead)).
 - A second look at a lead counts once the first one asked for more source.

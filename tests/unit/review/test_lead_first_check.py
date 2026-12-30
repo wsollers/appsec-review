@@ -405,6 +405,26 @@ def test_a_function_without_an_end_is_never_shown_whole() -> None:
     assert not sources.second_look(lead).whole and row["state"] == "undecided" and _goes_on(row)
 
 
+@pytest.mark.parametrize("path, text, whole", [
+    ("src/a.c", "void take(char *to)\n{\n#if A\n    if (a) {\n        one(to); }\n    }\n#else\n    }\n#endif\n    more(to);\n}\n", False),
+    ("src/a.c", "void take(char *to)\n{\n    if (a) {\n#if A\n    one(to); }\n#else\n    two(to); }\n#endif\n    more(to);\n}\n", False),
+    ("src/a.c", "void take(char *to)\n{\n    {\n#ifdef A\n    one(to); }\n#endif\n}\n    more(to);\n}\n", False),
+    ("src/a.c", "void take(char *to)\n{\n#if A\n    if (a) {\n#else\n    if (b) {\n#endif\n    one(to);\n#if A\n    }\n#else\n    }\n#endif\n}\n}\n", True),
+    ("src/a.c", "void take(char *to)\n{\n#ifdef A\n    if (a) {\n#endif\n    one(to);\n#ifdef A\n    }\n#endif\n}\n", True),
+    ("src/a.c", "void take(char *to)\n{\n#if A\n    one(to);\n#else\n    two(to);\n#endif\n}\n", True),
+    ("src/a.c", "void take(char *to)\n{\n    one(to);\n#endif\n}\n", False),
+    ("src/a.c", "void take(char *to)\n{\n#define END }\n    one(to);\n}\n", True)])
+def test_a_function_whose_end_depends_on_the_preprocessor_is_not_shown_whole(path, text, whole) -> None:
+    lead = replace(_lead(f"{path}#lead", path=path, line=3), reported_severity="medium")
+    sources = AcceptedLookSources(_Core({path: text.splitlines()}, [("take", path, 1)]), settings=FirstCheckSettings(True), job_id="test")
+    model = _Model(lambda *_args: "does_not_look_real", lambda *_args: {"severity": "low", "lines": ["S1:3"]})
+
+    row = _run([lead], model, sources=sources, vetting=VETTED).document["leads"][0]
+
+    assert sources.second_look(lead).whole == whole and _goes_on(row) != whole
+    assert row["state"] == ("does_not_look_real" if whole else "undecided")
+
+
 @pytest.mark.parametrize("answer, admitted, rating", [
     ("looks_real", False, "high"), ("true_but_harmless", False, "high"), ("does_not_look_real", True, "high")])
 def test_an_answer_that_leaves_no_lead_out_needs_no_second_look(answer, admitted, rating) -> None:
