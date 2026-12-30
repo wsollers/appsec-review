@@ -1040,7 +1040,7 @@ Every ordinary failure becomes a typed, recorded gap, and the job publishes with
 
 A failure of the machine or of our own code, even in one package, is not one of them: it faults its whole step. The
 step is retried once, and a second
-fault fails the job and stops the review (`Job.stop_on_fault`), so an empty review is never published as finished.
+fault fails the job and the run (`Job.stop_on_fault`), so an empty review is never published as finished.
 
 A model *requesting* a forbidden tool, path, or capability is expected adversarial input. It
 produces a security event and feedback to the model (review protocol v2: the denial code, a reason and the corrected
@@ -2099,7 +2099,7 @@ or timeout setting is embedded in a prompt.
 - With a number, the review-team semaphore admits at most `review_teams` concurrent teams across processes. The
   scheduler is fair-share and work-conserving. Changing `review_teams` changes no cell
   fingerprint.
-- A lane that fails as a whole is retried once and then stops the review. `review_incomplete` is set above
+- A lane that fails as a whole is retried once and then fails the job and the run. `review_incomplete` is set above
   `incomplete_gap_ratio`. A model requesting a forbidden capability yields a cell gap, while the
   application granting one blocks publication.
 - Package and MCP capability builders reject arbitrary path, shell, SQL, regex, network, and

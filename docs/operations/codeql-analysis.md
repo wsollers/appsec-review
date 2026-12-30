@@ -34,7 +34,7 @@ three steps, and its execution step schedules internal actions rather than separ
 3. `acceptance.publish_handoff` composes the retrieval manifest and publishes scope, query and
    export dispositions inside the immutable instance directory (`current/out/`).
 
-If one of these steps faults, it is retried once. A second fault fails the job and stops the review
+If one of these steps faults, it is retried once. A second fault fails the job and the run
 (`Job.stop_on_fault`), so a planning or publication defect is fixed and restarted rather than sealed
 as an empty analysis. A scope whose database, query set or export fails is still a named gap.
 

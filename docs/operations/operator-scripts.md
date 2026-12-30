@@ -574,7 +574,7 @@ again with the reason, and the finished jobs among them.
 
 - **Placeholder output.** An optional job whose worker was killed twice (for example, out of memory) can
   end as `COMPLETED_WITH_GAPS` with only generated placeholders. In a run from an older version, any job can. (Now a
-  job that the review needs [stops the review](recovery-repair.md#a-step-that-fails-twice) instead.) A job that
+  job that the review needs [fails](recovery-repair.md#a-step-that-fails-twice) instead.) A job that
   holds only placeholders runs again unless you pass `--keep-degraded`. A job with
   some real output is kept and listed as degraded; add `--rerun-job` to run it again.
 - **Gaps from an unexpected internal error.** An optional job in which our own code failed twice still finishes,

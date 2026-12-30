@@ -54,6 +54,14 @@ def test_every_optional_job_that_ends_before_the_gate_says_what_was_not_checked(
     assert set(NOT_CHECKED) == {job_id for job_id in before_gate if not jobs[job_id].stop_on_fault}
 
 
+def test_the_recovery_runbook_gives_a_reason_for_every_job_that_does_not_stop_the_review() -> None:
+    registry = builtin_registry()
+    runbook = (ROOT / "docs/operations/recovery-repair.md").read_text(encoding="utf-8")
+    section = runbook.split("#### Jobs the review can go on without\n", 1)[1].split("\n### ", 1)[0]
+    listed = [line.split("`")[1] for line in section.splitlines() if line.startswith("| `job_")]
+    assert listed == sorted(job_id for job_id in registry.job_ids() if not registry.build(job_id).stop_on_fault)
+
+
 def test_the_report_names_each_lost_job_and_what_was_not_checked(lose) -> None:
     root = lose("job_dependency_intelligence", "job_document_issue_analysis")
     document = {**verified_document(), "jobs_lost": lost_jobs(root)}

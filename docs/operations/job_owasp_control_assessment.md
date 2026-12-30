@@ -821,8 +821,8 @@ list before accepting any coverage cost. [T-001](../TODO.md) names the remaining
 environment-bound runtime/manual and live-model efficacy acceptance work; catalog completeness
 does not close it.
 
-A step that faults is retried once. A second fault of the same step fails the job and stops the review
-(`Job.stop_on_fault`): nothing is sealed as `current`, and no later job starts. A batch without a
+A step that faults is retried once. A second fault of the same step fails the job (`Job.stop_on_fault`):
+nothing is sealed as `current`, and no job that needs its results starts. Independent jobs, also paid ones, go on. A batch without a
 usable answer stays a gap; a batch that failed through the machine or our own code faults its step. Fix
 the cause and restart the same run ([recovery runbook](recovery-repair.md#a-step-that-fails-twice)).
 

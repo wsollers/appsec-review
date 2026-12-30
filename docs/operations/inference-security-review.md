@@ -1362,8 +1362,8 @@ snapshot, not the review handoff independently. See [remediation](remediation.md
   This continuation applies only while the runtime permits it: an active first-error controller
   can raise `ReviewStopped` instead. Cancellation/admission refusal is not successful coverage.
 - A failure of the machine or of our own code is never a gap, even when it hits only one package. It faults the
-  whole step. A faulted step is retried once. A second fault fails the job
-  and stops the review; no handoff is published. Fix the cause and restart the same run
+  whole step. A faulted step is retried once. A second fault fails the job,
+  no handoff is published, and no job that needs the results starts. Fix the cause and restart the same run
   ([recovery runbook](recovery-repair.md#a-step-that-fails-twice)).
 - Integrity failures block publication and leave the accepted pointer unchanged. These include a
   tampered manifest or shard, a broken ledger chain, a non-deterministic merge, or the application
