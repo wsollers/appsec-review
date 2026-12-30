@@ -32,6 +32,16 @@ Place = tuple[str, int, int]
 
 HANDED_SOURCE = 64 * 1024       # bytes of source in a request, for a verifier without a budget of its own
 
+
+def handed_source_room(max_input_tokens: int) -> int:
+    """Bytes of source a request may bring, so that a verifier still has room to read more.
+
+    Code takes about two bytes per token: this is a fifth of the window. The rest of a request takes about
+    two fifths of a 200,000-token window, and the last 15 percent is never filled.
+    """
+    return int(max_input_tokens) * 2 // 5
+
+
 _CALLS_ROOM = 16 * 1024         # of all lists of callers and callees
 _MAX_CALLS = 200                # read from the code graph for one function
 _MAX_NAMES = 200                # called names of one function that are looked up
@@ -326,4 +336,4 @@ def _bytes(value: Any) -> int:
     return len(json.dumps(value, sort_keys=True, default=str))
 
 
-__all__ = ["CALLS", "HANDED_SOURCE", "ROUTE", "SOURCE_NOTES", "VerifierContext", "claim_context"]
+__all__ = ["CALLS", "HANDED_SOURCE", "ROUTE", "SOURCE_NOTES", "VerifierContext", "claim_context", "handed_source_room"]

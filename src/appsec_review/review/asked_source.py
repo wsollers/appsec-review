@@ -277,8 +277,11 @@ def next_source(reader: SourceReads, asked: Sequence[Sequence[str]], shown: Sequ
     for path, lines in given.items():
         held[path] |= lines
     left, new = room, False
-    rarest = {want: len(reader.named_in(want.name)) for want in askers if want.kind == "uses"}
-    for want in sorted(askers, key=lambda item: (item.kind in rarest, rarest.get(item, 0), item.order)):
+    places = {want: place for want in askers if (place := _place(reader, want)) is not None}
+    # The shortest places first, so that one long function does not take the room of several short ones.
+    size = {want: last - first for want, (_file, first, last) in places.items()}
+    size |= {want: len(reader.named_in(want.name)) for want in askers if want.kind == "uses"}
+    for want in sorted(askers, key=lambda item: (item.kind == "uses", size.get(item, 0), item.order)):
         if want.kind == "absent":
             notes.append(want.name)
             continue
@@ -291,14 +294,9 @@ def next_source(reader: SourceReads, asked: Sequence[Sequence[str]], shown: Sequ
                 notes.append(f"{want.name} is also used in {files_left} files that are not shown here; read_source with "
                              "this name gives them")
         else:
-            file, _problem = reader.file(want.path)
-            if file is None:
+            if want not in places:
                 continue
-            around = reader.enclosing(file, want.first) if want.last is None else None
-            first, last = (around[0], around[1]) if around is not None else (want.first, want.last)
-            if last is None:
-                first, last = max(1, want.first - _AROUND), min(len(file.lines), want.first + _AROUND)
-            last = min(last, len(file.lines))
+            file, first, last = places[want]
             needed = {line for line in range(first, last + 1) if file.lines[line - 1].strip()}
             missing = {number: needed - shown[number].get(want.path, set()) for number in askers[want]}
             if needed <= held[want.path]:
@@ -334,6 +332,20 @@ def next_source(reader: SourceReads, asked: Sequence[Sequence[str]], shown: Sequ
         rows.append(row)
         left -= len(json.dumps(row, sort_keys=True, default=str))
     return NextSource(tuple(rows), tuple(dict.fromkeys(notes)), True, tuple(answered))
+
+
+def _place(reader: SourceReads, want: Want) -> tuple[Any, int, int] | None:
+    """The file and the lines that a named place stands for; a single line stands for the function around it."""
+    if want.kind in ("absent", "uses"):
+        return None
+    file, _problem = reader.file(want.path)
+    if file is None:
+        return None
+    around = reader.enclosing(file, want.first) if want.last is None else None
+    first, last = (around[0], around[1]) if around is not None else (want.first, want.last)
+    if last is None:
+        first, last = max(1, want.first - _AROUND), want.first + _AROUND
+    return file, first, min(last, len(file.lines))
 
 
 def _read_before(read: Sequence[Lines], held: Lines) -> list[tuple[str, int, int]]:

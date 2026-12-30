@@ -359,7 +359,8 @@ Its first request already holds, as far as the run has them (`review/verifier_co
 
 What a verifier names as missing at the end of a round (a file with lines, a function, the uses of a name) is given to all
 verifiers of the claim in the next round, together with what they had read before (`review/asked_source.py`). They see
-only the source, never who asked or what the other one answered. In the club, such a request starts another round if it
+only the source, never who asked or what the other one answered. The shortest named places come first; all handed source
+together takes at most a fifth of the model's window (`handed_source_room`), so that there is room left to read more. In the club, such a request starts another round if it
 brings source that nobody has seen; if it brings none, there is no further round
 (`reanalysis_short_circuited_unchanged_scope`). In the review lanes the source comes with the next challenge of the claim, but
 a request alone starts none. The weakest link check of a chain has the tool, not the prepared parts.

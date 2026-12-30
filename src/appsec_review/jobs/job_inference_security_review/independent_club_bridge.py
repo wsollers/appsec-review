@@ -174,7 +174,7 @@ from appsec_review.review.pre_vetting import budget_end, scored_with
 from appsec_review.review.risk_exceptions import job_policy, keep_propositions, review_tracker_exceptions
 from appsec_review.review.scope import AcceptedScope
 from appsec_review.review.source_reads import source_reads
-from appsec_review.review.verifier_context import HANDED_SOURCE, VerifierContext, claim_context
+from appsec_review.review.verifier_context import VerifierContext, claim_context, handed_source_room
 from appsec_review.review.verifier_models import machine_check_missing, package_label, panel_slots, stand_ins_for
 from appsec_review.review.verifier_pair import VerifierPanel, cell_answer, record_answer, verifier_summary
 from appsec_review.review.warrants import PredicateWarrant, WarrantScope, warrant_from_json, warrant_json
@@ -2775,7 +2775,7 @@ def preverify_independent_club_propositions(
         reader = source_reads(blind_raw_core, job_id="job_inference_security_review")
         # Every verifier of a claim gets the same request, so the smallest window of them decides.
         source_room = min(
-            (club_verifier_transcript_budget(profile.max_input_tokens) or 2 * HANDED_SOURCE) // 2
+            handed_source_room(profile.max_input_tokens)
             for profile in ([settings.models[slot.name] for slot in slots] or [verifier_profile])
         )
 

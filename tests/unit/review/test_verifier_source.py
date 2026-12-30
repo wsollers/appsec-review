@@ -170,6 +170,12 @@ def test_the_lines_that_were_named_are_in_the_next_request_once():
     assert len([row for row in found.rows if "uses_of" not in row]) == 1
 
 
+def test_a_long_function_that_was_named_first_does_not_take_the_room_of_a_short_place():
+    found = following([["The body of Parser::Read is not shown.", "Show src/net.cpp:7-10."]], room=2600)
+    assert held(found.rows)["src/net.cpp"] == (7, 10, 4)
+    assert [bool(row.get("read_on")) for row in found.rows if "uses_of" not in row] == [False, True]
+
+
 def test_only_what_the_asker_has_not_seen_is_new_and_only_missing_lines_are_added():
     whole = {"src/net.cpp": set(range(1, 11))}
     again = following([["Show src/net.cpp:7-10."]], (whole,), whole)
