@@ -349,8 +349,9 @@ verifier that cannot tell also names what it said was missing, up to three thing
 
 Every verifier, also a single one, can read the code it asks for. Its tool `read_source` takes a path with a line or line
 range, a path alone, or a function's name, and returns the numbered lines of the accepted snapshot with the item to cite.
-It needs no syntax data, withholds secrets as every other read does, and says when a file is not in the snapshot or
-how to read on. A request for lines or a file with another tool is answered in the same way.
+It needs no syntax data and says when a file is not in the snapshot or how to read on. What looks like a credential is
+hidden with the shared redaction, also in comments, strings and macros, and a private key wherever the lines that are read
+begin (`review/shown_lines.py`). Of what that hides only names of the program are shown again, and only in code. A request for lines or a file with another tool is answered in the same way.
 
 Its first request already holds, as far as the run has them (`review/verifier_context.py`):
 

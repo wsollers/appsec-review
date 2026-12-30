@@ -19,7 +19,7 @@ from appsec_review.reachability.store import short_name
 from appsec_review.review.lead_first_check_sources import FUNCTION_KINDS, TYPE_KINDS, _File
 from appsec_review.review.neighborhood import function_extent
 from appsec_review.review.reach_judgment_sources import AcceptedFunctionSources
-from appsec_review.review.secret_redaction import redact_code_secrets
+from appsec_review.review.shown_lines import ShownLines
 from appsec_review.review.slicing.spans import function_extents, language_of
 from appsec_review.review.source_windows import clip_line, never_shown
 
@@ -30,7 +30,6 @@ _NAMED_PLACES = 12                  # places or files an answer names when it ca
 _FEW_FILES = 12                     # a name in more files is common: its uses are read in the named files only
 _KEPT_EXTENTS = 256
 _KEPT_WORDS = 4096
-_LITERAL = re.compile(r'"((?:[^"\\]|\\.)*)"|' + r"'((?:[^'\\]|\\.)*)'")
 
 Function = tuple[int, int, str | None]
 
@@ -41,6 +40,7 @@ class SourceReads(AcceptedFunctionSources):
     def __init__(self, core: Any, *, job_id: str) -> None:
         super().__init__(core, job_id=job_id)
         self._extents: OrderedDict[tuple[str, str], list[Function]] = OrderedDict()
+        self._shown: OrderedDict[tuple[str, str], ShownLines] = OrderedDict()
         self._named_in: dict[str, tuple[str, ...]] = {}
         self._extents_lock = threading.Lock()
 
@@ -130,6 +130,16 @@ class SourceReads(AcceptedFunctionSources):
                 self._extents.popitem(last=False)
         return found
 
+    def shown(self, file: _File, first: int, last: int) -> list[str]:
+        """The lines without credentials, each at most as long as a package shows it."""
+        key = (file.path, file.sha256)
+        with self._extents_lock:
+            kept = self._shown.pop(key, None) or ShownLines(file.path, file.lines)
+            self._shown[key] = kept
+            while len(self._shown) > _KEPT_EXTENTS:
+                self._shown.popitem(last=False)
+        return [clip_line(text) for text in kept.lines(first, last)]
+
     def enclosing(self, file: _File, line: int) -> Function | None:
         """The innermost function with the line."""
         found = [item for item in self.functions(file) if item[0] <= line <= item[1]]
@@ -215,7 +225,7 @@ class SourceReads(AcceptedFunctionSources):
 
     def line_text(self, file: _File, line: int) -> str:
         """One line as a package shows it."""
-        return _clean(file, line, line)[0].strip()
+        return self.shown(file, line, line)[0].strip()
 
     def named_in(self, name: str) -> tuple[str, ...]:
         """The files that have the last part of the name as a word, code first."""
@@ -297,7 +307,7 @@ class SourceReads(AcceptedFunctionSources):
     # -- rows -------------------------------------------------------------------------------------------
     def _lines_row(self, file: _File, first: int, last: int, function: Function | None, *, indexes: Sequence[str],
                    room: int, focus: int | None = None) -> dict[str, Any]:
-        shown = [f"{first + offset}| {text}" for offset, text in enumerate(_clean(file, first, last))]
+        shown = [f"{first + offset}| {text}" for offset, text in enumerate(self.shown(file, first, last))]
         start, stop = _window(shown, room - _ROW_BYTES, None if focus is None else focus - first)
         row = self._identity_row(file, function, indexes)
         row["location"] = {"path": file.path, "start_line": first + start, "end_line": first + stop - 1,
@@ -320,7 +330,7 @@ class SourceReads(AcceptedFunctionSources):
         for number in lines:
             around = self.enclosing(file, number)
             texts.append(f"{number}{f' in {around[2]}' if around is not None and around[2] else ''}| "
-                         f"{_clean(file, number, number)[0].strip()}")
+                         f"{self.shown(file, number, number)[0].strip()}")
         _start, stop = _window(texts, room - _ROW_BYTES, None)
         row = self._identity_row(file, None, ())
         row.update(uses_of=word, uses=len(lines), excerpt="\n".join(texts[:stop]), location={
@@ -370,24 +380,6 @@ def _initializes(lines: Sequence[str], line: int, word: str) -> bool:
     before = next((text.strip() for text in reversed(lines[max(0, line - 6):line - 1]) if text.strip()), "")
     return lines[line - 1].lstrip()[:1] in ":," or before.endswith(",") or (
         before.endswith(":") and re.search(r"\b(?:public|private|protected|slots|signals)\s*:$", before) is None)
-
-
-def _clean(file: _File, first: int, last: int) -> list[str]:
-    """The lines as a package shows them, without credentials: in code only literals can be one, never a name."""
-    lines = [clip_line(text.rstrip()) for text in file.lines[first - 1:last]]
-    safe = redact_code_secrets("\n".join(lines)).split("\n")
-    if len(safe) != len(lines):
-        safe = [redact_code_secrets(text) for text in lines]
-    if language_of(file.path) is None:
-        return safe
-
-    def literal(match: re.Match[str], redacted: str) -> str:
-        text = match.group(1) if match.group(1) is not None else match.group(2)
-        quote = match.group(0)[0]
-        return match.group(0) if len(text) < 6 or text in redacted else f"{quote}<redacted:{len(text)} chars>{quote}"
-
-    return [text if text == other else _LITERAL.sub(lambda match, other=other: literal(match, other), text)
-            for text, other in zip(lines, safe, strict=True)]
 
 
 def _window(texts: Sequence[str], room: int, focus: int | None) -> tuple[int, int]:
