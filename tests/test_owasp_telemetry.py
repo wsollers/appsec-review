@@ -414,7 +414,8 @@ def test_publication_unit_emits_the_actual_resolving_metrics_receipt(tmp_path, m
         "applicability.build_matrix": {"ledger": {"schema": "appsec-review/target-class-ledger/1", "entries": []}},
         "characterization.load_inputs": {"retrieval_metrics": {"attempts": 2}},
         "characterization.classify_components": {"classifications": []},
-        "batching.build_packages": {"non_dispatch_dispositions": []},
+        "batching.build_packages": {"non_dispatch_dispositions": [],
+                                    "earlier_failures": {"found": [], "unread": []}},
         "publication.publish_indexes": {"manifest": {"sha256": "f" * 64}},
         "verification.independent_review": {"batch_results": [{
             "metrics": {"model_calls": 0, "reused_model_results": 2, "retrieval": {"attempts": 3}}}]},

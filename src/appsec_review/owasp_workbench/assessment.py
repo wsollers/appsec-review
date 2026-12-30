@@ -67,11 +67,11 @@ from .batching import (
     reading_order,
     trim,
 )
-from . import c_subjects, relied_on
+from . import c_subjects, relied_on, unmet_condition
 from .call_context import REACHED, exact_link, is_indirect, known_link, possible_links, reached_link
 from .containment import MAX_ERROR_CHARS, PART_FAILED, ReceiptIntegrityError, containable_failure, error_text
 from .control_groups import for_cheaper_model
-from . import failure_check, follow_up
+from . import earlier_failures, failure_check, follow_up
 from .engine import AGREED_ONLY, REACH_NOT_SHOWN, untrusted_input_reach
 from .evidence import EvidenceResolver, QualifiedSubject, prerequisite_binding, redact
 from .first_pass import mark_set_aside, run_first_pass
@@ -90,7 +90,8 @@ from .stages import (
     question_view, reference_identity, stage_contract,
 )
 from .observations import (
-    NO_FAILURE_FOUND, NOT_APPLICABLE, NOT_APPLICABLE_RULE, disputed_observations, missing_reviewer_only,
+    ALSO_CITES, ASSESSOR_ONLY, NO_FAILURE_FOUND, NOT_APPLICABLE, NOT_APPLICABLE_RULE, dispute_of, disputed_observations,
+    missing_reviewer_only,
     no_failure_found, obligation_observations,
 )
 from .standards import digest
@@ -101,7 +102,7 @@ OUTCOMES = {"satisfied", "not_satisfied", NOT_APPLICABLE, "cannot_verify"}
 RESULT_RULE = "owasp-assessment-acceptance/5"
 # What the model is told and may answer. Not a declared parser version: a restart of the same run may change it, and
 # the saved answers to the earlier text are then not used again.
-ANSWER_RULE = "owasp-answer-contract/2"
+ANSWER_RULE = "owasp-answer-contract/3"
 DEFAULT_MIN_REQUESTS_PER_TURN = 1
 DEFAULT_MAX_REQUESTS_PER_TURN = 24
 DEFAULT_MAX_TEXT_CHARS = 8000
@@ -558,6 +559,7 @@ _CONTRACT = {
         }]}],
     },
     "not_applicable": NOT_APPLICABLE_RULE,
+    "unshown_condition": unmet_condition.RULE.format(field="assumptions"),
     "citation": "Copy a complete typed reference from accepted evidence or expansion.",
     "hypothesis": {"mechanism": "concrete potential failure mechanism",
                    "severity": "unknown|info|low|medium|high|critical", "ship_blocking": False},
@@ -2627,14 +2629,34 @@ def _callers_given_before(cached: Mapping[str, Any], part: Part, resolver: Evide
                      for identity, places in items.items()} for row_id, items in after.items()}
 
 
-def _may_call(context: Mapping[str, Any], asked: Mapping[str, Any]) -> bool:
-    """If the text of a source record can have a call by the name of the asked function. ``void parse(int size) const;``,
-    as in the function's own class, is none."""
-    name = re.escape(re.split(r"::|\.", asked["source_subject"]["name"])[-1])
-    text = c_subjects.blank_excerpt(context["excerpt"])
-    declared = {found.start(1) for found in re.finditer(
-        rf"(?<![\w.>:])(?!(?:return|else|do|throw|not|and|or|co_\w+)\b)[A-Za-z_]\w*\s+({name})\s*\([^;{{}}()]*\)[^;{{}}()]*;", text)}
-    return any(found.start() not in declared for found in re.finditer(rf"(?<!\w){name}\s*\(", text))
+def _may_call(cited: Mapping[str, Any], asked: Mapping[str, Any]) -> bool:
+    """If one of two functions without a known link can call the other, as far as their text tells.
+
+    The cited one then can be a way into the asked one, or what it runs, and the finding can wrongly rest on it.
+    """
+    if _names(cited, asked):
+        return True
+    called = cited.get("source_subject") or {}
+    # What the asked function calls is written behind its name: in its body or in the initialisers of a constructor.
+    return called.get("kind") == "function" and _names(
+        {"excerpt": c_subjects.blank_excerpt(asked["excerpt"]).partition("(")[2]}, cited)
+
+
+def _names(text: Mapping[str, Any], function: Mapping[str, Any]) -> bool:
+    """If this text names the function anywhere but in a declaration such as ``void parse(int size) const;``.
+
+    Every other use counts: its address can be called later, and a macro can call it. An operator has no name in a call.
+    """
+    owner, _, short = function["source_subject"]["name"].replace(".", "::").rpartition("::")
+    if re.match(r"operator(?!\w)", short) or short.startswith("operator "):
+        return True
+    maker = short.startswith("~") or short == owner.partition("<")[0].rpartition("::")[2]  # A constructor or destructor
+    name, code = re.escape(short.lstrip("~")), c_subjects.blank_excerpt(text["excerpt"])
+    declared = set() if maker or (text.get("source_subject") or {}).get("kind") == "function" else {
+        found.start(1) for found in re.finditer(
+            rf"(?<![\w.>:])(?!(?:return|else|do|throw|not|and|or|new|delete|case|goto|emit|Q_EMIT|co_\w+)\b)[A-Za-z_]\w*\s+({name})"
+            r"\s*\([^;{}()]*\)[^;{}()]*;", code)}
+    return any(found.start() not in declared for found in re.finditer(rf"(?<!\w){name}(?!\w)", code))
 
 
 @retrieval_caller(job_id="job_owasp_control_assessment", caller_kind="owasp_assessment")
@@ -2753,11 +2775,11 @@ def accept_obligations(package: Mapping[str, Any], proposal: Mapping[str, Any] |
                                 value["limitations"].append(reason)
                         bindings.append(binding)
                     if not bindings and primary and untold:
-                        # The defect needs the asked function's own citation. Code that doesn't even name a call of that
-                        # function is no way into it that the finding could wrongly rest on.
+                        # The defect needs the asked function's own citation. If neither function names the other, the cited
+                        # one is no part of a way through the asked one that the finding could wrongly rest on.
                         cited = resolved["reference"]["locator"]
                         value["limitations"].append(
-                            f"the finding also cites {cited.get('path')} lines {'-'.join(map(str, cited.get('lines') or ()))}, but "
+                            f"{ALSO_CITES} {cited.get('path')} lines {'-'.join(map(str, cited.get('lines') or ()))}, but "
                             "no call between it and the asked function is known")
                         bindings.append({"kind": "unlinked", "basis": "no call between the two is known",
                                          "primary": dict(primary[0]["reference"]), "context": dict(resolved["reference"])})
@@ -2797,6 +2819,8 @@ def accept_obligations(package: Mapping[str, Any], proposal: Mapping[str, Any] |
             value["gaps"].append("material prerequisites remain assumed or requested, not established")
         if outcome == "satisfied" and (not value["supporting"] or value["contradictory"]):
             value["gaps"].append("satisfied proposal has unresolved material proof requirements")
+        if outcome == "satisfied" and (unmet := unmet_condition.gap(item["limitations"])):
+            value["gaps"].append(unmet)
         if outcome == NOT_APPLICABLE and (not value["supporting"] or value["contradictory"]):
             value["gaps"].append("not_applicable proposal lacks uncontested evidence of what the named code does")
         if outcome == "not_satisfied" and not value["contradictory"]:
@@ -2872,16 +2896,16 @@ def _review_plan(packages: Sequence[Mapping[str, Any]], worker: Mapping[str, Any
 
 
 def _selected_for_review(packages: Sequence[Mapping[str, Any]], worker: Mapping[str, Any],
-                         share: float) -> tuple[list[Mapping[str, Any]], dict[str, set[str]]]:
+                         share: float, always: Iterable[tuple[str, str]] = ()) -> tuple[list[Mapping[str, Any]], dict[str, set[str]]]:
     """What the reviewer answers too, and per row the supported obligations it does not.
 
     Every verdict of the assessor is reviewed, also one whose citations fail later, and every question that it once
-    failed before it read more. Another obligation without a verdict is reviewed when the digest of its identity
+    failed before it read more; so is each question of ``always``. Another obligation without a verdict is reviewed when the digest of its identity
     falls within the share, whatever the order or batch.
     """
     verdicts = {(row["row_id"], item["obligation_id"]) for row in worker["proposal"]["results"]
                 for item in row["obligations"] if item["outcome"] != "cannot_verify"}
-    verdicts |= set(follow_up.disputed_failures(worker["proposal"]))
+    verdicts |= {*follow_up.disputed_failures(worker["proposal"]), *always}
     selected: list[Mapping[str, Any]] = []
     left_out: dict[str, set[str]] = {}
     for package in packages:
@@ -3019,6 +3043,7 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
                 "run_id": resolver.scope.run_id, "job_id": "job_owasp_control_assessment",
                 "attempt_id": attempt_id, "step_id": step_id, "task_id": task_id or "-"})
     packages = mark_set_aside(packages, first_pass)
+    packages, earlier = earlier_failures.taken_from(packages)
     ready = [asked_package(package) for package in packages
              if any(item.get("supported") for item in package["proof_obligations"])]
     if ready and resolver is None:
@@ -3053,8 +3078,18 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
         worker = {"guidance": first_pass.get("guidance"), **worker,
                   "first_pass": {key: value for key, value in first_pass.items() if key != "attempts"},
                   "attempts": [*first_pass["attempts"], *worker["attempts"]]}
+    worker_rows = {row["row_id"]: row for row in worker["proposal"]["results"]} if worker["proposal"] else {}
+    accepted = {package["row_id"]: accept_obligations(
+        package, worker_rows.get(package["row_id"]), resolver,
+        refused=_refused_in(result, package["row_id"]), answered_by=result.get("answered_by", {}).get(package["row_id"]))
+        for package in packages for result in (worker if package["row_id"] in ready_ids else empty,)}
+    # A failure of an earlier attempt that this assessor does not find; one that it finds is checked without a hint.
+    unfailed = {(row_id, item["obligation"]["obligation_id"]) for row_id in ready_ids for item in accepted[row_id]
+                if item["outcome"] != failure_check.FAILED and item["obligation"].get("supported")}
+    earlier = {key: item for key, item in earlier.items() if failure_profile is not None and key in unfailed}
     # A new request context with the original evidence and the source the assessor looked up, but no worker
-    # answer or transcript. Only a failure that its own model later read otherwise comes with both readings.
+    # answer or transcript. Only a failure that its own model later read otherwise comes with both readings, and one
+    # that two models found in an earlier attempt, and this assessor does not find, with its reason.
     reviewer = empty
     left_out: Mapping[str, set[str]] = {}
     to_review: Sequence[Mapping[str, Any]] = []
@@ -3062,18 +3097,19 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
         reviewer, left_out = review_result
         to_review = ready if reviewer["status"] != "not_dispatched" else []
     elif ready and independent and worker.get("proposal") is not None:
-        to_review, left_out = _selected_for_review(ready, worker, settings.cannot_verify_review_share)
+        to_review, left_out = _selected_for_review(ready, worker, settings.cannot_verify_review_share, earlier)
 
     def review(asked: Mapping[str, Any], profile: Mapping[str, Any], items: Sequence[Mapping[str, Any]],
                *answers: Mapping[str, Any]) -> dict[str, Any]:
         avoid = {name for package in items for item in package["proof_obligations"] for outcome in answers
                  for name in (outcome.get("answered_by", {}).get(package["row_id"], {}).get(item["obligation_id"])
                               or {}).get("asked", ())}
-        items = with_looked_up(items, worker.get("looked_up", ()), resolver=resolver,
+        items = with_looked_up(items, [*earlier_failures.cited_places(items, earlier), *worker.get("looked_up", ())],
+                               resolver=resolver,
                                max_lines=settings.max_source_lines,
                                max_input_tokens=int(profile["max_input_tokens"]),
                                wire=str(profile.get("provider") or "").strip() == "copilot-sdk")
-        items = follow_up.with_readings(items, answers)
+        items = earlier_failures.shown(follow_up.with_readings(items, answers), earlier)
         return with_gaps(investigate(
             repository_root=repository_root, run_root=run_root, batch=asked, packages=items,
             role="independent_reviewer", profile=profile, settings=settings, resolver=resolver, infer=infer,
@@ -3083,12 +3119,12 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
     if to_review and review_result is None:
         reviewer = _merge_reviews([review(batch, profile, items, worker) for profile, items in
                                    _review_plan(to_review, worker, worker_profile, reviewer_profile)])
-    # Only what assessor and reviewer both fail is asked once more, of a second verifier on another model.
+    # What the assessor fails is asked once more, of a second verifier on another model, whatever the reviewer said.
     checker = empty if failure_result is None else failure_result
     if failure_profile is not None and failure_result is None and review_result is None:
-        if failed := failure_check.agreed_failures(to_review, worker, reviewer):
+        wanted = {*failure_check.claimed_failures(accepted), *earlier}
+        if failed := failure_check.questions_of(to_review, wanted):
             checker = review(failure_check.batch_of(batch), failure_profile, failed, worker, reviewer)
-    worker_rows = {row["row_id"]: row for row in worker["proposal"]["results"]} if worker["proposal"] else {}
     review_rows = {row["row_id"]: row for row in reviewer["proposal"]["results"]} if reviewer["proposal"] else {}
     checker_rows = {row["row_id"]: row for row in checker["proposal"]["results"]} if checker["proposal"] else {}
     to_review_ids = {package["row_id"] for package in to_review}
@@ -3097,11 +3133,11 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
         row_worker = worker if package["row_id"] in ready_ids else empty
         row_reviewer = reviewer if package["row_id"] in to_review_ids else empty
         unreviewed = left_out.get(package["row_id"], set())
-        assessed, reviewed_obligations = (
-            accept_obligations(package, rows.get(package["row_id"]), resolver,
-                               refused=_refused_in(role_result, package["row_id"]),
-                               answered_by=role_result.get("answered_by", {}).get(package["row_id"]))
-            for rows, role_result in ((worker_rows, row_worker), (review_rows, row_reviewer)))
+        assessed = accepted[package["row_id"]]
+        reviewed_obligations = accept_obligations(
+            package, review_rows.get(package["row_id"]), resolver,
+            refused=_refused_in(row_reviewer, package["row_id"]),
+            answered_by=row_reviewer.get("answered_by", {}).get(package["row_id"]))
         answered_ids = {item["obligation_id"]
                         for item in (worker_rows.get(package["row_id"]) or {}).get("obligations", ())}
         reviewed_ids = {item["obligation_id"]
@@ -3135,37 +3171,51 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
                 if reviewed
                 else "pending"
             )
-            if (failure_profile is not None and disposition == "independently_assessed"
-                    and status == failure_check.FAILED):
+            if (failure_profile is not None and status == failure_check.FAILED
+                    and package["row_id"] in to_review_ids and obligation_id not in unreviewed):
                 disposition = failure_check.settle(
                     first, second, rechecked[obligation_id], configured=str(failure_profile["model"]),
                     completion=_row_completion(checker, package["row_id"]),
                     written=[written.get(obligation_id), checked.get(obligation_id), checker.get(
-                        "answered_by", {}).get(package["row_id"], {}).get(obligation_id)])
-            if disposition == "dissent":
+                        "answered_by", {}).get(package["row_id"], {}).get(obligation_id)],
+                    agrees=disposition == "independently_assessed")
+            if ((finding := earlier.get((package["row_id"], obligation_id))) is not None
+                    and package["row_id"] in to_review_ids and obligation_id not in unreviewed
+                    and not earlier_failures.settle(first, second, rechecked[obligation_id], finding, written=[
+                        checked.get(obligation_id), checker.get("answered_by", {}).get(package["row_id"], {}).get(
+                            obligation_id)]) and disposition in {"independently_assessed", NO_FAILURE_FOUND}):
+                disposition = "unresolved"
+            # A failure that the second verifier confirms against the reviewer is settled, but the dispute stays visible.
+            settled = disposition == "independently_assessed" and status != review_status
+            if disposition == "dissent" or settled and review_status != "cannot_verify":
                 disagreements.append({"obligation_id": first["obligation"]["obligation_id"],
                                       "worker": status, "reviewer": review_status,
                                       "worker_rationale": first.get("rationale"),
                                       "reviewer_rationale": second.get("rationale"),
                                       **({"second_verifier": again["outcome"],
                                           "second_verifier_rationale": again.get("rationale")}
-                                         if (again := first.get(failure_check.NAME)) else {})})
+                                         if (again := first.get(failure_check.NAME)) else {}),
+                                      **({"settled": True} if settled else {})})
             if disposition == NO_FAILURE_FOUND:
                 status = NO_FAILURE_FOUND
+            elif status == failure_check.FAILED and not failure_check.stands(first):
+                status = "cannot_verify"
             elif status in {"satisfied", NOT_APPLICABLE} and disposition != "independently_assessed":
                 status = "cannot_verify"
             first.update({"disposition": disposition, "independent_assessment": second,
                           "final_outcome": status})
             states.append(status)
             refs.extend((*first["supporting"], *first["contradictory"], *second["supporting"], *second["contradictory"]))
-            again = first.get(failure_check.NAME) or {}
+            again = first.get(failure_check.NAME) or (first.get(earlier_failures.RECORD) or {}).get("second_verifier") or {}
             refs.extend((*again.get("supporting", ()), *again.get("contradictory", ())))
             gaps.extend(first["gaps"])
             # A reviewer that was never asked did not leave an obligation out.
             if row_reviewer["status"] != "not_dispatched" and obligation_id not in unreviewed:
                 gaps.extend(second["gaps"])
-            observations.extend(obligation_observations(package["row_id"], first, disposition))
-            if disposition == "dissent":
+            claimed = (dispute_of(first) or {}).get("reason") == ASSESSOR_ONLY
+            if not claimed:
+                observations.extend(obligation_observations(package["row_id"], first, disposition))
+            if claimed or disposition == "dissent":
                 observations.extend(disputed_observations(package["row_id"], first))
         observations.extend(missing_reviewer_only(package["row_id"], assessed, observations))
         # A row with some questions that do not fit is neither satisfied nor not_applicable as a whole.
@@ -3178,12 +3228,13 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
                     for item in supported_items)
         )
         verification = (
-            "dissent" if disagreements else
+            "dissent" if any(not item.get("settled") for item in disagreements) else
             "independently_assessed" if (
                 (supported_items and all(item["disposition"] == "independently_assessed" for item in supported_items))
                 or has_verified_violation
             ) else
-            "pending" if not reviewed_ids else "unresolved"
+            "pending" if not reviewed_ids and not any(failure_check.NAME in item for item in supported_items)
+            else "unresolved"
         )
         gaps.extend(
             f"review not independent ({_scope_name(package)}): {model} both answered and reviewed {count} obligation(s)"
