@@ -444,7 +444,14 @@ def build_applicability(catalogs: Mapping[str, StandardCatalog],
                         classifications: Sequence[Mapping[str, Any]],
                         selection: Mapping[str, Any], *,
                         dynamic_authorized: bool = False,
-                        assessment_mode: str = "qualification") -> tuple[dict[str, Any], ...]:
+                        assessment_mode: str = "qualification",
+                        set_evidence: Sequence[Mapping[str, Any]] = ()) -> tuple[dict[str, Any], ...]:
+    """One row for each control and component, plus one for each question set that asks this control about it.
+
+    ``set_evidence`` are the records with a ``question_set``. Their rows stand apart, so every other row, and the
+    batch it is in, is the same with and without them.
+    """
+    asked_by_set = _asked_by_set(set_evidence)
     policy = selection.get("policy", {})
     controls = control_records(catalogs, asvs_level=int(policy.get("asvs_level", 0)),
                                masvs_profile=str(policy.get("masvs_profile", "")))
@@ -589,7 +596,46 @@ def build_applicability(catalogs: Mapping[str, StandardCatalog],
             else:
                 row["applicability_fingerprint"] = _hash(row)
             rows.append(row)
-    return tuple(sorted(rows, key=lambda item: (item["component_id"], item["control_identity"])))
+            if assessment_mode == "assessment":
+                rows.extend(_set_rows(row, control, asked_by_set.get(str(component["component_id"]), {}),
+                                      admitted=not gated, known_roles=bool(roles)))
+    return tuple(sorted(rows, key=lambda item: (item["component_id"], item["control_identity"],
+                                                item.get("question_set", ""))))
+
+
+def _asked_by_set(evidence: Sequence[Mapping[str, Any]]) -> dict[str, dict[str, set[str]]]:
+    """For each component the controls its declared handlers are asked about, and what its late functions show."""
+    found: dict[str, dict[str, set[str]]] = {}
+    for item in evidence:
+        asked = item["question_set"]
+        values = asked.get("asks") or (item.get("source_subject") or {}).get("recognisers") or ()
+        found.setdefault(str(item["component_id"]), {}).setdefault(asked["name"], set()).update(values)
+    return found
+
+
+_SET_REASONS = {
+    "messages": "the program declares handlers of remote messages in this component, and this control has a question "
+                "about them",
+    "late-read": "functions that only the second reading of the source finds, asked apart from the others",
+}
+
+
+def _set_rows(row: Mapping[str, Any], control: Mapping[str, Any], sets: Mapping[str, set[str]], *,
+              admitted: bool, known_roles: bool) -> Iterable[dict[str, Any]]:
+    from .assessment import _semantic
+    from .obligations import MESSAGES, set_procedures
+    for name, values in sorted(sets.items()):
+        rule = next(iter(set_procedures(control, name)), None)
+        # A declared handler shows by itself that the component receives messages, whatever class it was given.
+        if rule is None or (str(control["id"]) not in values if name == MESSAGES
+                            else not admitted or rule.recognizer not in values):
+            continue
+        value = {**{key: item for key, item in row.items() if key != "applicability_fingerprint"},
+                 "row_id": _hash({"control": row["control_identity"], "component": row["component_id"],
+                                  "question_set": name}),
+                 "outcome": "applicable" if known_roles else "conditional", "reason": _SET_REASONS[name], "gaps": [],
+                 "question_set": name}
+        yield {**value, "applicability_fingerprint": _hash(_semantic(value))}
 
 
 def _chunks(values: list[Mapping[str, Any]], size: int) -> Iterable[list[Mapping[str, Any]]]:
@@ -620,7 +666,8 @@ def partition_work(rows: Sequence[Mapping[str, Any]], repository_root, *, max_ba
                row["domain"], row["evidence_mode"], tuple(sorted(row["required_tools"])),
                assignment["role"], assignment["persona"],
                # Chapters with evidence of their own share no source with the others, and would only move them.
-               tuple(sorted(row.get("admitted_chapters") or ())))
+               tuple(sorted(row.get("admitted_chapters") or ())),
+               *((row["question_set"],) if row.get("question_set") else ()))
         grouped[key].append(row)
     batches = []
     for key in sorted(grouped, key=lambda value: tuple(str(item) for item in value)):
@@ -637,6 +684,7 @@ def partition_work(rows: Sequence[Mapping[str, Any]], repository_root, *, max_ba
                 "domain": key[5], "evidence_mode": key[6], "required_tools": list(key[7]),
                 "assignment": {"role": key[8], "persona": key[9]},
                 "limits": {"max_batch_size": max_batch_size, "max_components": max_components},
+                **({"question_set": key[11]} if len(key) > 11 else {}),
             }
             fingerprint = _hash({"rows": [item["applicability_fingerprint"] for item in part],
                                  "routing": batch_base})
@@ -649,7 +697,8 @@ def partition_work(rows: Sequence[Mapping[str, Any]], repository_root, *, max_ba
         raise ValueError("batch partitioning failed exactly-once dispatch accounting")
     return {
         "schema": WORK_SCHEMA,
-        "batches": sorted(batches, key=lambda item: (not late.isdisjoint(item["component_ids"]), item["batch_id"])),
+        "batches": sorted(batches, key=lambda item: ("question_set" in item, not late.isdisjoint(item["component_ids"]),
+                                                     item["batch_id"])),
         "non_dispatch_dispositions": [
             {"row_id": row["row_id"], "outcome": row["outcome"], "reason": row["reason"]}
             for row in sorted(nondispatch, key=lambda item: item["row_id"])
@@ -680,12 +729,14 @@ def question_ranks(package: Mapping[str, Any]) -> list[int]:
     records = {record["evidence_id"]: record for record in package.get("evidence_references") or ()}
     tags = {parsed[0] for parsed in map(_routing_tag, package.get("routing_context") or ()) if parsed}
     receives = _receives_requests(tags, package.get("graph_context") or ())
+    of_messages = package.get("question_set") == "messages"
     ranks = []
     for item in package["proof_obligations"]:
         if not item.get("supported"):
             continue
         reached = receives or _takes_input((item.get("subject") or {}).get("source_subject") or {})
-        ranks.append(1 if logs_secret(control, item, records)
+        ranks.append((0 if chapter == _ACCESS_CONTROL else 2) if of_messages
+                     else 1 if logs_secret(control, item, records)
                      else (_LOGGING_RANK if reached else _LOGGING_RANK + 1) if chapter == _LOGGING
                      else 0 if chapter == _ACCESS_CONTROL and reached
                      else 2 if chapter in _INPUT_HANDLING and reached else 3)
@@ -693,12 +744,13 @@ def question_ranks(package: Mapping[str, Any]) -> list[int]:
 
 
 def admit_batches(batches: Sequence[Mapping[str, Any]], packages_by_batch: Mapping[str, Sequence[Mapping[str, Any]]],
-                  limit: int) -> set[str]:
+                  limit: int, reach: Mapping[str, int] | None = None) -> set[str]:
     """The ids of at most ``limit`` batches: the most valuable questions first, then spread over the catalogue.
 
-    Next comes the batch with the best question (``question_ranks``), one that is not mostly about logging
-    before one that is. Among equals it is the batch of the least-sampled chapter, then of the least-sampled
-    component, then the one with the most controls not asked about yet, then the first in the given order.
+    With ``reach`` (``network_order.batches_by_reach``) the nearest places come before all else. Next comes the batch
+    with the best question (``question_ranks``), one that is not mostly about logging before one that is. Among equals
+    it is the batch of the least-sampled chapter, then of the least-sampled component, then the one with the most
+    controls not asked about yet, then the first in the given order.
     Only the choice changes: what a batch holds, and so what its requests say, does not depend on this order.
     """
     if limit >= len(batches):
@@ -710,7 +762,8 @@ def admit_batches(batches: Sequence[Mapping[str, Any]], packages_by_batch: Mappi
             item.get("supported") for item in package["proof_obligations"])] or packages
         controls = {(package["standard"], str(package["control"]["id"])) for package in asked}
         ranks = [rank for package in asked for rank in question_ranks(package)]
-        value = (min(ranks, default=_LOGGING_RANK + 1), sum(rank >= _LOGGING_RANK for rank in ranks) * 2 > len(ranks))
+        value = ((reach or {}).get(batch["batch_id"], len(batches) if reach else 0),
+                 min(ranks, default=_LOGGING_RANK + 1), sum(rank >= _LOGGING_RANK for rank in ranks) * 2 > len(ranks))
         waiting.append((batch["batch_id"], {(standard, re.sub(r"-\d+$", "", chapter_of(control)))
                                             for standard, control in controls},
                         {package["component"]["component_id"] for package in asked}, controls, value))
@@ -778,8 +831,11 @@ def build_finding_packages(batch: Mapping[str, Any], rows: Sequence[Mapping[str,
         row = row_by_id[row_id]
         control = control_by_id[row["control_identity"]]
         component = component_by_id[row["component_id"]]
+        question_set = row.get("question_set")
         observations = [dict(item) for item in by_component[row["component_id"]]
-                        if item.get("control_id") in {None, row["control_id"]}]
+                        if item.get("control_id") in {None, row["control_id"]} and not item.get("question_set")]
+        of_set = [dict(item) for item in by_component[row["component_id"]]
+                  if question_set and _in_set(item, question_set, control)]
         apart = [item for item in observations if only_apart(item)]
         if apart:
             observations = [item for item in observations if not only_apart(item)]
@@ -798,6 +854,7 @@ def build_finding_packages(batch: Mapping[str, Any], rows: Sequence[Mapping[str,
                           "component_id": row["component_id"], "roles": component["roles"],
                           "evidence": component["evidence"]},
             "evidence_references": observations,
+            **({"question_set": question_set} if question_set else {}),
             "allowed_retrieval_tools": sorted(set(batch["required_tools"]) |
                                               {"find", "read_excerpt", "resolve_evidence"}),
             "retrieval_manifest": dict(retrieval_manifest),
@@ -813,12 +870,13 @@ def build_finding_packages(batch: Mapping[str, Any], rows: Sequence[Mapping[str,
         if assessment_mode == "assessment":
             from .evidence import prerequisite_binding
             from .obligations import instantiate
-            package["proof_obligations"] = instantiate(control, row, observations, max_subjects=max_subjects,
-                                                       languages=_procedure_languages(component),
-                                                       omitted_by_kind=(component.get("source_support") or {}).get(
-                                                           "omitted_subjects"))
+            package["proof_obligations"] = instantiate(
+                control, row, of_set if question_set else observations, max_subjects=max_subjects,
+                languages=_procedure_languages(component),
+                omitted_by_kind=None if question_set else (component.get("source_support") or {}).get("omitted_subjects"))
             cited = {identity for item in package["proof_obligations"] for identity in item["evidence_ids"]}
-            primary_records = sorted((record for record in observations if record.get("evidence_id") in cited),
+            primary_records = sorted((record for record in (of_set if question_set else observations)
+                                      if record.get("evidence_id") in cited),
                                      key=lambda record: str(record["evidence_id"]))
             prereqs: list[tuple[int, dict[str, Any]]] = []
             if any(
@@ -875,6 +933,18 @@ def build_finding_packages(batch: Mapping[str, Any], rows: Sequence[Mapping[str,
         package["package_id"] = package_identity(package)
         packages.append(package)
     return tuple(packages)
+
+
+def _in_set(record: Mapping[str, Any], question_set: str, control: Mapping[str, Any]) -> bool:
+    """Whether a record belongs to the question set and this control asks about it."""
+    from .obligations import MESSAGES, set_procedures
+    asked = record.get("question_set") or {}
+    if asked.get("name") != question_set:
+        return False
+    if question_set == MESSAGES:
+        return str(control["id"]) in asked["asks"]
+    return any(rule.recognizer in ((record.get("source_subject") or {}).get("recognisers") or ())
+               for rule in set_procedures(control, question_set))
 
 
 def assess_batch(batch: Mapping[str, Any], packages: Sequence[Mapping[str, Any]], *,

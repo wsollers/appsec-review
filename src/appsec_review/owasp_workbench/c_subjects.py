@@ -17,6 +17,7 @@ with a named gap, and recognition is lexical (a call is a name followed by a par
 """
 from __future__ import annotations
 
+from bisect import bisect_left
 from dataclasses import dataclass, field
 from functools import lru_cache
 import re
@@ -25,7 +26,7 @@ from typing import Any, Mapping, Sequence
 from appsec_review.process_launch import PROCESS_LAUNCHES
 from appsec_review.sql_execution import SQL_CALL_NAMES, SQL_TEXT, is_sql_execution, query_position
 
-from . import crypto_code, login_code, request_code, session_code
+from . import c_heads, crypto_code, login_code, request_code, session_code
 
 
 LANGUAGE = "c-cpp"
@@ -177,6 +178,11 @@ class CFunction:
 class CScan:
     functions: tuple[CFunction, ...]
     gaps: tuple[str, ...]
+    # Definitions only the second reading of the block heads (``c_heads``) found. They stand apart, so that what the
+    # first reading gives, and every question asked from it, stays the same.
+    late: tuple[CFunction, ...] = ()
+    # First and last line of each block with statements that neither reading understands.
+    unread: tuple[tuple[int, int], ...] = ()
 
 
 def is_c_source(path: str, language: str | None) -> bool:
@@ -184,7 +190,13 @@ def is_c_source(path: str, language: str | None) -> bool:
     return suffix in SUFFIXES and (not language or language.lower() in LANGUAGE_NAMES)
 
 
-def blank(text: str) -> str:
+# Not the end of a longer name: FOLDER"x" is a macro before an ordinary literal.
+_RAW_PREFIX = re.compile(r"(?<!\w)(?:u8|[uUL])?R\Z")
+_ANY_R = re.compile(r"R\Z")
+_MACRO_BEFORE_LITERAL = re.compile(r'\wR"')
+
+
+def blank(text: str, raw_prefix: re.Pattern[str] = _RAW_PREFIX) -> str:
     """Replace comment, literal and preprocessor contents with spaces; keep every newline and offset."""
     out = list(text)
     i, n = 0, len(text)
@@ -221,7 +233,7 @@ def blank(text: str) -> str:
             continue
         if ch in "\"'" and not (ch == "'" and _digit_separator(text, i)):
             quote = ch
-            raw = text.startswith("R\"", i - 1) if i else False
+            raw = ch == '"' and raw_prefix.search(text, max(0, i - 4), i) is not None
             if raw:
                 close_delim = text.find("(", i)
                 delim = text[i + 1:close_delim] if 0 < close_delim - i < 20 else None
@@ -250,8 +262,17 @@ def blank(text: str) -> str:
 
 @lru_cache(maxsize=1)
 def _blanked(text: str) -> str:
-    """The latest file's blanked text: every definition in one file is normalised from the same copy."""
-    return blank(text)
+    """The latest file's blanked text: every definition in one file is normalised from the same copy.
+
+    It takes every ``R"`` for a raw literal, also the end of a macro before an ordinary one, and so can hide the rest
+    of a file. The first reading keeps that; ``_blanked_exactly`` is what the second reading works on.
+    """
+    return blank(text, _ANY_R)
+
+
+@lru_cache(maxsize=1)
+def _blanked_exactly(text: str) -> str:
+    return blank(text) if _MACRO_BEFORE_LITERAL.search(text) else _blanked(text)
 
 
 def _digit_separator(text: str, i: int) -> bool:
@@ -361,7 +382,51 @@ def scan(text: str) -> CScan:
         functions, gaps = [], []
         _scan_region(text, blanked, 0, len(blanked), functions, gaps, own, nested=False)
     functions.sort(key=lambda item: (item.first, item.last, item.kind, item.name))
-    return CScan(tuple(functions), tuple(dict.fromkeys(gaps)))
+    late, unread = _second_reading(text, functions)
+    return CScan(tuple(functions), tuple(dict.fromkeys(gaps)), late, unread)
+
+
+_LONG_DIRECTIVE = re.compile(r"^[ \t]*#(?:[^\r\n]*\\\r\n)+[^\r\n]*", re.MULTILINE)
+
+
+def _without_macro_bodies(text: str, blanked: str) -> str:
+    """``blanked`` without the later lines of a directive in a file whose lines end in a carriage return.
+
+    ``blank`` leaves them, and the subjects of the first reading depend on that.
+    """
+    parts, at = [], 0
+    for match in _LONG_DIRECTIVE.finditer(text) if "\\\r\n" in text else ():
+        parts += (blanked[at:match.start()], re.sub(r"[^\r\n]", " ", match.group()))
+        at = match.end()
+    return "".join((*parts, blanked[at:])) if parts else blanked
+
+
+def _second_reading(text: str, functions: Sequence[CFunction]
+                    ) -> tuple[tuple[CFunction, ...], tuple[tuple[int, int], ...]]:
+    blanked = _without_macro_bodies(text, _blanked_exactly(text))
+    blocks, unread = c_heads.read_blocks(text, blanked, {item.end: item.kind for item in functions})
+    if not blocks and not unread:
+        return (), ()
+    lines = _LineNumbers(text)
+    found = [CFunction(item.kind, item.name, lines.at(item.start), lines.at(item.end - 1), item.start, item.end)
+             for item in blocks]
+    own = _own_functions(blanked, [*functions, *found]) if found else {}
+    late = [_type(text, blanked, item.name, item.first, item.last, item.start, item.end)
+            if item.kind == "type" else
+            _function(text, blanked, item.name, item.first, item.last, item.start, item.end, block.written, own)
+            for item, block in zip(found, blocks)]
+    return (tuple(sorted(late, key=lambda item: (item.first, item.last, item.kind, item.name))),
+            tuple((lines.at(start), lines.at(end - 1)) for start, end in unread))
+
+
+class _LineNumbers:
+    """Offsets to line numbers for many places of one text."""
+
+    def __init__(self, text: str) -> None:
+        self._ends = [match.start() for match in re.finditer("\n", text)]
+
+    def at(self, offset: int) -> int:
+        return bisect_left(self._ends, offset) + 1
 
 
 @lru_cache(maxsize=1024)
@@ -854,9 +919,9 @@ def of_family(record: Mapping[str, Any], family: str) -> dict[str, Any] | None:
     return {**record, "source_subject": {**subject, "recognisers": {family: lines}}} if lines else None
 
 
-def normalized(text: str, item: CFunction) -> str:
+def normalized(text: str, item: CFunction, *, late: bool = False) -> str:
     """Whitespace- and comment-insensitive text of one definition, for a position-independent identity."""
-    return re.sub(r"\s+", " ", _blanked(text)[item.start:item.end]).strip()
+    return re.sub(r"\s+", " ", (_blanked_exactly if late else _blanked)(text)[item.start:item.end]).strip()
 
 
 def families_of(functions: Sequence[CFunction]) -> dict[str, int]:

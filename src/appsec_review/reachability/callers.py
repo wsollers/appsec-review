@@ -399,6 +399,18 @@ class ProgramCallers:
         return Known(tuple(calls[key] for key in sorted(calls, key=lambda key: (key[0], key[1] or 0, key[2]))),
                      len(left_out - shown), best if best is not None and len(best.steps) > 1 else None)
 
+    def reached(self, path: str, first: int, last: int, name: str) -> tuple[tuple[bool, str], ...] | None:
+        """From where outside input gets to a function by the best way of each store, and if that way is shown or only
+        possible. Empty if no store knows a way, which rules none out; None if no store has the function."""
+        found, present = set(), False
+        for build in self._opened():
+            for number in build.find(path, first, last, short_name(name)):
+                present = True
+                if (order := build.view.order[number]) in _REACHED:
+                    root = build.view.root(build.view.chain(number)[0], order)
+                    found.add((order in _FROM_INPUT, str(root["source"] or root["kind"])))
+        return tuple(sorted(found)) if present else None
+
     def unrecorded(self, path: str, first: int, last: int, name: str) -> Unrecorded | None:
         """What the stores say about calls of this function that they can lack, or None if no store has it.
 
