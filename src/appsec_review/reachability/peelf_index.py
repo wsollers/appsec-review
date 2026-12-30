@@ -364,7 +364,7 @@ class PeelfIndex:
         types = self._beside("SELECT c.site,c.evidence_id FROM call_signature c LEFT JOIN debug_signature s USING(evidence_id) "
                              "WHERE s.member IS NOT 0 ORDER BY c.image_id,c.site")
 
-        @lru_cache(4096)
+        @lru_cache(None)
         def options(number: int) -> tuple[frozenset[int], bool]:
             """The targets of a set, and whether some are missing."""
             targets, whole = set(), True
