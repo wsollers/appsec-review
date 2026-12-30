@@ -159,7 +159,6 @@ from .teams import (
     team_semaphore_for_run,
     PackageWork,
     ReviewContext,
-    lane_failure,
     run_lane,
     validated_lead_severity,
 )
@@ -1357,7 +1356,6 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
         works: Sequence[PackageWork],
         ledger_path: Path,
         document: dict[str, Any],
-        salvage_reason: str | None = None,
     ) -> dict[str, Any]:
         run_root = unit.job.run_root
         document["ledger_shard"]["path"] = _artifact(run_root, ledger_path)["path"]
@@ -1370,23 +1368,7 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
             )["path"]
         if document.get("warrants"):
             document["warrants"]["path"] = _artifact(run_root, Path(document["warrants"]["path"]))["path"]
-        if salvage_reason is not None:
-            for unrev_pkg in document.get("unreviewed_packages", ()):
-                unit.job.record_gap(
-                    producer_gap(
-                        GapCode.PRODUCER_REPORTED_GAP,
-                        f"unreviewed {lane.value} package {unrev_pkg} after lane fault: {salvage_reason}"[:500],
-                        unit_id=unit.unit_id,
-                        scope_id=str(unrev_pkg),
-                        retryable=False,
-                    ),
-                    unit_id=unit.unit_id,
-                    code=GapCode.PRODUCER_REPORTED_GAP.value,
-                    retryable=False,
-                )
         gaps = [f"{lane.value}: {document['counts'].get('gaps', 0)} gaps"] if document["counts"].get("gaps") else []
-        if salvage_reason is not None and not gaps:
-            gaps = [f"{lane.value}: degraded lane salvage ({salvage_reason[:160]})"]
         gaps.extend(text for text in map(unfinished_gap, document["accounting"].values()) if text)
         unit.job.events.write("INFERENCE_REVIEW_LANE_COMPLETED", lane=lane.value, **{
             key: value for key, value in document["counts"].items()})
@@ -1397,9 +1379,6 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
             "gaps": gaps,
             "terminal_status": _status(gaps),
         }
-        if salvage_reason is not None:
-            lane_out["salvaged_claims"] = int(document.get("salvaged_claims", 0))
-            lane_out["unreviewed_packages"] = list(document.get("unreviewed_packages", ()))
         if lane is Lane.HUNT:
             assigned_keys = tuple(dict.fromkeys(work.unit_key for work in works))
             incomplete_pairs: list[tuple[str, str]] = []
@@ -1451,78 +1430,6 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
         return lane_out
 
     def review(lane: Lane) -> Callable[[UnitContext], Mapping[str, Any]]:
-        def salvage_degraded(
-            unit: UnitContext,
-            *,
-            reason: str = "retry_fault_exhausted",
-            gap_record: Mapping[str, Any] | None = None,
-        ) -> Mapping[str, Any]:
-            del gap_record
-            run_root = unit.job.run_root
-            settings = _settings(unit)
-            packages_doc = _read(run_root, unit.output(f"packages.assemble_{lane.value}_packages")["artifact"])
-            scope_out = unit.output("scope.assemble_scope")
-            works = package_works(run_root, packages_doc)
-            ledger_path = unit.unit_root / "ledger.jsonl"
-            if ledger_path.exists():
-                ledger_path.unlink(missing_ok=True)
-            shared_sem = _attempt_cross_lane_semaphore(
-                run_root, unit.job.attempt_root, settings.teams.review_teams
-            )
-            shared_sem.mark_lane_completed(lane, status="DEGRADED")
-            salvage_ctx: ReviewContext | None = None
-            try:
-                try:
-                    salvage_ctx = review_context(
-                        limits=retrieval_limits(unit.job),
-                        run_root=run_root,
-                        run_id=unit.job.run_id,
-                        attempt_root=unit.job.attempt_root,
-                        repository_root=repo(unit),
-                        settings=settings,
-                        infer=infer or _default_infer(),
-                        manifest_sha256=unit.output("scope.accept_manifest")["manifest_sha256"],
-                        manifest_path=(run_root / unit.output("scope.accept_manifest")["manifest_path"]),
-                        packages_doc=packages_doc,
-                        scope_out=scope_out,
-                        semaphore=shared_sem,
-                    )
-                except IntegrityError:
-                    raise
-                except Exception:  # noqa: BLE001
-                    salvage_ctx = None
-                document = lane_failure(
-                    lane,
-                    works,
-                    reason[:240],
-                    ledger_path,
-                    unit.unit_id,
-                    warrants_enabled=settings.warrant_policy.enabled,
-                    spool_root=unit.unit_root / f"{lane.value}-handoff-spool",
-                    receipts_root=job_data(unit) / "cells",
-                    ctx=salvage_ctx,
-                )
-            finally:
-                if salvage_ctx is not None and hasattr(salvage_ctx.core, "close"):
-                    salvage_ctx.core.close()
-            unit.job.events.write(
-                "INFERENCE_REVIEW_LANE_FAILED",
-                lane=lane.value,
-                error_type="RetryFaultSalvaged",
-                salvaged_claims=document.get("salvaged_claims", 0),
-                unreviewed_packages=len(document.get("unreviewed_packages", ())),
-            )
-            return _publish_lane_document(
-                unit,
-                lane=lane,
-                settings=settings,
-                packages_doc=packages_doc,
-                works=works,
-                ledger_path=ledger_path,
-                document=document,
-                salvage_reason=reason,
-            )
-
         def handler(unit: UnitContext) -> Mapping[str, Any]:
             if in_isolated_worker():
                 # A lane runs dozens of threads that each spend most of their time waiting for an answer.
@@ -1538,7 +1445,6 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
                 run_root, unit.job.attempt_root, settings.teams.review_teams
             )
             ctx: ReviewContext | None = None
-            salvage_reason: str | None = None
             try:
                 ctx = review_context(
                     limits=retrieval_limits(unit.job),
@@ -1551,48 +1457,31 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
                 # The lanes run in parallel (review protocol v3; run 0006 paid lead plus hunt serially), so lane A's
                 # sealed claims are not supplied to lane B here: same-defect proposals fold at merge through claim/3.
                 # ``teams.lead_seeds`` stays for a consumer that runs after both lanes.
+                #
+                # A first try that failed after sealing leaves a ledger, and a sealed ledger refuses other content.
+                ledger_path.unlink(missing_ok=True)
                 document = run_lane(ctx, lane, works, other_lane_count=int(packages_doc["lane_counts"][other.value]),
                                     ledger_path=ledger_path, stream=unit.unit_id,
                                     signal_dir=unit.job.attempt_root / "lanes")
-            except (IntegrityError, WorkAccountingError, VettingStoppedError):
+            except Exception as exc:
+                # Packages turn their own failures into gaps. What arrives here is a fault of the whole step, so it
+                # is raised: the step runs a second time, and the review stops if that fails too.
+                # The core closes first, or a step that ran out of open files has none left to record its failure.
                 if ctx is not None and hasattr(ctx.core, "close"):
                     ctx.core.close()
                 shared_sem.mark_lane_completed(lane, status="FAILED")
+                if not isinstance(exc, (IntegrityError, WorkAccountingError, VettingStoppedError)):
+                    from appsec_review.runtime import execution_safety as safety
+                    safety.retain_failure(f"review.lane.{lane.value}", exc, ledger_path=str(ledger_path))
+                    safety.fail(f"review lane failed: {type(exc).__name__}", action=f"review.lane.{lane.value}")
                 raise
-            except Exception as exc:  # an entire lane failing is an ordinary, accounted gap
-                # First, or a lane that ran out of open files has none left to read its spool and write its record.
-                if ctx is not None and hasattr(ctx.core, "close"):
-                    ctx.core.close()
-                shared_sem.mark_lane_completed(lane, status="FAILED")
-                from appsec_review.runtime import execution_safety as safety
-                safety.retain_failure(f"review.lane.{lane.value}", exc, ledger_path=str(ledger_path))
-                safety.fail(f"review lane failed: {type(exc).__name__}", action=f"review.lane.{lane.value}")
-                if ledger_path.exists():
-                    ledger_path.unlink()
-                salvage_reason = f"{type(exc).__name__}"
-                document = lane_failure(
-                    lane,
-                    works,
-                    salvage_reason,
-                    ledger_path,
-                    unit.unit_id,
-                    warrants_enabled=settings.warrant_policy.enabled,
-                    spool_root=unit.unit_root / f"{lane.value}-handoff-spool",
-                    receipts_root=job_data(unit) / "cells",
-                    ctx=ctx,
-                    reopen_core=lambda: open_worker_core(
-                        run_root, manifest_sha256=unit.output("scope.accept_manifest")["manifest_sha256"],
-                        manifest_path=run_root / unit.output("scope.accept_manifest")["manifest_path"],
-                        limits=retrieval_limits(unit.job) or _REVIEW_RETRIEVAL_LIMITS),
-                )
-                unit.job.events.write("INFERENCE_REVIEW_LANE_FAILED", lane=lane.value, error_type=type(exc).__name__)
             else:
                 if not shared_sem.is_lane_completed(lane):
                     shared_sem.mark_lane_completed(lane, status="COMPLETED")
             finally:
                 if ctx is not None and hasattr(ctx.core, "close"):
                     ctx.core.close()
-            for package_id, reason in ctx.lookup_gaps() if ctx is not None else ():
+            for package_id, reason in ctx.lookup_gaps():
                 unit.job.record_gap(
                     producer_gap(GapCode.INPUT_UNAVAILABLE, reason[:500], unit_id=unit.unit_id,
                                  scope_id=package_id, retryable=False),
@@ -1606,10 +1495,8 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
                 works=works,
                 ledger_path=ledger_path,
                 document=document,
-                salvage_reason=salvage_reason,
             )
 
-        handler.salvage_degraded = salvage_degraded  # type: ignore[attr-defined]
         return handler
 
     def lane_documents(unit: UnitContext) -> list[Mapping[str, Any]]:
@@ -2320,4 +2207,5 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
         target_access=TargetAccess.ACCEPTED_EVIDENCE,
         always_execute=False,
         propagate_handoff=True,
+        stop_on_fault=True,
     )

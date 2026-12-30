@@ -2725,4 +2725,5 @@ def build_job(*, executor_factory=None, image_resolver_factory=None, unity_execu
     return Job("job_project_build", "project_build", UnitExecutor(tuple(units)).execute,
                input_validators=(_validate_config,), schema_identity=SCHEMA, implementation_identity=implementation,
                validation_identity=None, units=tuple(units),
-               produces=PRODUCES, consumes=CONSUMES, strict_gaps=True)
+               produces=PRODUCES, consumes=CONSUMES, strict_gaps=True,
+               stop_on_fault=True)

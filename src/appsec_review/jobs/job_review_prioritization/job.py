@@ -2077,6 +2077,7 @@ def build_job() -> Job:
         input_validators=(_validate,),
         schema_identity=SCHEMA,
         units=units,
+        stop_on_fault=True,
     )
 
 
