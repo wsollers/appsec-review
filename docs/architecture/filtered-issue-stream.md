@@ -95,6 +95,8 @@ If too many issues of a review have no usable answer,
 [the job stops](../operations/lead-severity-triage.md#when-too-many-answers-cant-be-used) instead of holding them all.
 If the call budget ends before every claim has a score, the review isn't complete: the job ends `COMPLETED_WITH_GAPS`, and
 the gap `claim_scoring_unfinished` (for the club's claims `club_claim_scoring_unfinished`) says how many claims are open.
+The club rates its claims in its own job with a second budget of the same size, so with the club the limit is up to
+[twice the setting](../operations/job_independent_review_club.md#model-usage).
 
 ### Reachability
 

@@ -804,7 +804,10 @@ runtime skill:
 The ratings of the propositions are model calls as well, but not of a club role: the
 [review's scorer](../architecture/inference-security-review.md#score-before-vetting) makes them with the review's `models`,
 `pre_vetting`, `first_check`, `reach_judgments` and `budgets` settings. They count against a budget of their own in this attempt
-and carry this job's id in the run log and in the usage figures.
+and carry this job's id in the run log and in the usage figures. That budget is as large as the review's own (`budgets` of
+`job_inference_security_review`), and the review job starts with a full one again. So the ratings of the club and all calls that
+the review counts can together use up to twice the configured amount. The questions about reachability count toward none of
+these budgets, in either job.
 
 Python `ClubManager` owns scheduling, phase gates, answer-schema validation (`ClubSchemaSet`), concurrency
 (`max_concurrent_inflight_calls = 4`), whole-job budgets (`budgets.max_model_turns = 20000`,
