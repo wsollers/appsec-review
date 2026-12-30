@@ -550,11 +550,11 @@ launch code with their guards, and never uses `--force`.
 
 | Step | What happens |
 | --- | --- |
-| before | Prints the plan and makes every check that can be made in advance. A refusal here changes nothing, and an active run keeps running. |
+| before | Prints the plan and makes every check that can be made in advance, including whether the steps and configuration of the version to run fit the parent run. With `--update`, this is checked on a scratch copy of the fetched `origin/main`. A refusal here changes nothing, and an active run keeps running. |
 | 1 | Stops the run at once (as `review-stop-id --now`) and waits until Dagster reports it ended. Skipped when it has ended. |
 | 2 | Waits for the `wave1_error_state` run that Dagster starts about a minute after a stop or failure, and for its end. A reload during that run would orphan it, and the orphan would block the launch. |
-| 3 | With `--update`: `git fetch origin` and `git merge --ff-only origin/main`. Without it, the checkout is used as it is. When the checkout moved, the command continues in a new process so that it uses the updated code. |
-| 4 | Works out the plan again, because jobs may have finished before the stop. |
+| 3 | With `--update`: `git merge --ff-only` of the `origin/main` commit that was checked. Without it, the checkout is used as it is. When the checkout moved, the command continues in a new process so that it uses the updated code. |
+| 4 | Works out the plan and checks it again, because jobs may have finished before the stop. A refusal here comes before the reload; the run is already stopped. |
 | 5 | Reloads the stack (as `stack-restart --code-location-only`), which signs the current sources. |
 | 6 | Reconciles the old run's submission record, if there is one. |
 | 7 | Runs the launch as a dry run. |
@@ -577,14 +577,29 @@ again with the reason, and the finished jobs among them.
   whose cause the log does not hold is named separately. Errors that a job catches itself (for example
   `SOURCE_LANE_FAILED` or `OWASP_BATCH_FAILED`) are not listed, because their records do not tell an internal error
   from an external one. At most the last 1 GiB of the log is read; the plan says when that was not all of it.
-- **Jobs outside the run's graph.** A job that was disabled when the run started has no steps in the
-  parent's Dagster plan and cannot be restarted. These jobs are listed and left out.
+- **Jobs that are new since the run started.** A new job runs when a job that runs again reads its
+  output (required or optional), when you name it with `--rerun-job`, or when only the last step of the
+  graph waits for it. The plan shows it as `new in this version, runs for the first time`. Every job
+  that depends on it runs again too, including finished ones. The run gets the new job's settings as a
+  configuration revision; finished jobs stay valid under the frozen configuration. Other new jobs are
+  listed as `left out` and do not run.
+- **Disabled jobs.** A job that the configuration turns off cannot be restarted. These jobs are listed.
 
 **What it refuses, before it stops anything:** repeating a finished `job_project_build` or
 `job_language_build` (accept the cost with `--allow-rebuild`); uncommitted changes to tracked files;
 another active run on the same stack; an option that differs from what the parent run recorded; a
-stack set up for another target or model provider; a submission record that is not this run's; and a
-stepwise walk.
+stack set up for another target or model provider; a submission record that is not this run's; a
+stepwise walk; a step of a kept job that the version to run changed; a configuration that this run
+cannot adopt; a finished job that is not valid under it; a kept job whose result Dagster does not
+have; and a Dagster web server that does not answer or does not know the parent run's steps.
+
+**A fix that is already in the checkout.** From the moment the mounted sources change until the next
+reload, no new Python process starts in the containers: each start compares the sources with the signed
+ones and ends with exit code 78. The checks therefore start nothing there. They read the parent run's
+steps from Dagster's stored records through its web server, which was started before the change and keeps
+answering, and they read the version to run with the host's Python. So the preview and the restart work
+with `--update` and also after a `git pull`. Docker's health checks do start Python, so the containers show
+as `unhealthy` until the reload; this alone stops nothing.
 
 **Defaults.** The parent is the run's latest Dagster dispatch. Profile, overlay, compiler target and
 target come from its Dagster tags, the run folder and the submission record. The application run id
@@ -598,7 +613,8 @@ the new run is started, running the command again is a new restart and stops it.
 
 The receipt is `runs/metadata/review-restart/<run-id>/<time>-<id>.json`
 (`appsec-review/review-restart/1`): old and new Dagster ids, checkout commit, kept jobs, restart
-jobs, the reason for each repeated job, and the launch state.
+jobs, the reason for each repeated job, the new jobs that run (`new`) or are left out (`left_out`), and
+the launch state.
 
 ## clean-temp
 
@@ -866,7 +882,7 @@ check that an unanswered probe leaves no submission intent and no launch; for `r
 script the container's stop-verification and recovery-step answers and check the
 order of the container and Dagster calls, each refusal stopping the sequence, the confirmation and
 the dry run; for `review-restart` they check the choice of restart jobs, the order (the error-state run
-ends before the reload), the refusals before the stop, continuing after a failed step, and that the dry
-run changes nothing. The tests never touch the real stack, and they do not exercise the real
+ends before the reload), the refusals before the stop, continuing after a failed step, jobs that are new
+since the run started, and that the dry run changes nothing. The tests never touch the real stack, and they do not exercise the real
 recovery planner or stop verifier. The planner has its own unit tests
 (`tests/test_repair_admission.py`).

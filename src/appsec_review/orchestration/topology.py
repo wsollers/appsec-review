@@ -47,32 +47,38 @@ def gate_dependencies(registered: Set[str]) -> dict[str, tuple[str, ...]]:
     }
 
 
-def wave1_dependencies(registered: Set[str]) -> dict[str, tuple[str, ...]] | None:
-    """Project enabled graph jobs from their ``Artifact`` ``consumes`` and ``schedule_after`` edges."""
+def graph_edges() -> dict[str, tuple[str, ...]]:
+    """Every review-graph job with its declared ``schedule_after`` and ``consumes`` producers."""
     from appsec_review.runtime.contracts import DispatchClass
     from appsec_review.runtime.registry import builtin_jobs
 
-    if not WAVE1_REQUIRED <= registered:
-        return None
-    jobs = builtin_jobs()
-    graph = {
-        name: job
-        for name, job in jobs.items()
+    edges = {
+        name: tuple(dict.fromkeys((*job.schedule_after, *job.consumed_jobs)))
+        for name, job in builtin_jobs().items()
         if job.dispatch is DispatchClass.REVIEW_GRAPH
     }
+    for name, parents in edges.items():
+        if set(parents) - edges.keys():
+            raise ValueError(f"graph contract names a non-graph producer: {name}")
+    return edges
+
+
+def wave1_dependencies(registered: Set[str]) -> dict[str, tuple[str, ...]] | None:
+    """Project enabled graph jobs from their ``Artifact`` ``consumes`` and ``schedule_after`` edges."""
+    if not WAVE1_REQUIRED <= registered:
+        return None
     if "job_remediation_validation" in registered and "job_remediation_planning" not in registered:
         raise ValueError("job_remediation_validation requires enabled job_remediation_planning")
     if "job_threat_model_report" in registered and "job_threat_model_generation" not in registered:
         raise ValueError("job_threat_model_report requires enabled job_threat_model_generation")
+    return project_dependencies(graph_edges(), registered)
 
-    edges = {
-        name: tuple(dict.fromkeys((*job.schedule_after, *job.consumed_jobs)))
-        for name, job in graph.items()
-    }
-    for name, parents in edges.items():
-        if set(parents) - graph.keys():
-            raise ValueError(f"graph contract names a non-graph producer: {name}")
 
+def project_dependencies(
+    edges: Mapping[str, Iterable[str]],
+    registered: Set[str],
+) -> dict[str, tuple[str, ...]]:
+    """Keep the registered jobs: an absent job passes its producers on, and implied edges are dropped."""
     result: dict[str, tuple[str, ...]] = {}
     memo: dict[str, tuple[str, ...]] = {}
     visiting: set[str] = set()
@@ -93,7 +99,7 @@ def wave1_dependencies(registered: Set[str]) -> dict[str, tuple[str, ...]] | Non
         memo[name] = out
         return out
 
-    for name in graph:
+    for name in edges:
         visit(name)
 
     return {

@@ -994,6 +994,9 @@ def _implicit_section_defaults() -> dict[tuple[str, ...], Mapping[str, Any]]:
     # Keep historical d26ca274 section defaults frozen so persisted configuration revisions
     # predating these tables verify base_resolved_sha256 without drift, while widened shipped
     # appsec-review.toml values classify cleanly as coverage operational deltas.
+    # A job added to the review graph needs its entry here too: the settings that mean it did not run
+    # ("enabled": False). Without it the job's settings count as a change that is not allowed, and every
+    # restart of a run frozen before the job existed is refused.
     return {
         ("reporting", "efficacy_report"): EfficacyReportSettings().view(),
         ("inference",): InferenceSettings().view(),

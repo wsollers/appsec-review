@@ -70,13 +70,31 @@ def snapshot_shape(snapshot) -> dict:
     }
 
 
-def changed_steps(parent: dict, current: dict, selected: set[str]) -> list[str]:
+def changed_steps(parent: dict, current: dict, selected: set[str], *, left_out: tuple[str, ...] | list[str] = (),
+                  without_left_out: dict[str, list[str]] | None = None) -> list[str]:
     """Steps that differ between the parent's plan and the current one, all of which must run again.
 
     A kept step must be the same in both plans. A step missing from the current plan is accepted only
-    when its whole job runs again, because nothing of that job is kept.
+    when its whole job runs again, because nothing of that job is kept. ``left_out`` names new jobs that
+    this restart doesn't run: their own steps are not compared, and a kept job's first step may differ
+    only if the parent's read exactly the steps ``without_left_out`` lists, the graph without those jobs.
     """
-    changed = sorted(key for key in parent.keys() | current.keys() if parent.get(key) != current.get(key))
+    absent = {job.removeprefix("job_") for job in left_out}
+    before = without_left_out or {}
+
+    def sources(step: dict) -> list:
+        return sorted(handle[0] for _name, _type, handles in step["inputs"] for handle in handles)
+
+    def only_left_out(key: str) -> bool:
+        if not absent or key not in before or key not in parent or key not in current:
+            return False
+        old, new = parent[key], current[key]
+        return (sources(old) == sorted(before[key]) and old["outputs"] == new["outputs"]
+                and len({kind for step in (old, new) for _name, kind, _handles in step["inputs"]}) <= 1)
+
+    changed = sorted(key for key in parent.keys() | current.keys()
+                     if parent.get(key) != current.get(key)
+                     and (key in selected or (key.split("__", 1)[0] not in absent and not only_left_out(key))))
     kept = [key for key in changed
             if key not in selected and (key in current or key.split("__", 1)[0] + "__begin" not in selected)]
     if kept:
@@ -205,7 +223,8 @@ def current_run_binding(run_root: Path, retained_handoffs: dict[str, str]) -> di
 
 
 def scoped_source_repair(config, root, roots: list[str], selected: list[str], all_steps: set[str],
-                         release: dict, binding: dict, retained_handoffs: dict[str, str]):
+                         release: dict, binding: dict, retained_handoffs: dict[str, str],
+                         left_out: list[str] | tuple[str, ...] = ()):
     from appsec_review.jobs.cataloging import source_fingerprint
     from appsec_review.orchestration.topology import enabled_wave1_dependencies
     from appsec_review.runtime.artifacts import completed_instances
@@ -246,7 +265,7 @@ def scoped_source_repair(config, root, roots: list[str], selected: list[str], al
         if not desc <= selected_job_set:
             raise ValueError("parent step selection omits topological descendants of restart boundary")
     for job_id in active_jobs:
-        if job_id in selected_job_set:
+        if job_id in selected_job_set or job_id in left_out:
             continue
         if job_id not in retained_handoffs or not completed_instances(root, job_id):
             raise ValueError(f"upstream job outside restart selection is incomplete: {job_id}")
@@ -279,6 +298,28 @@ def scoped_source_repair(config, root, roots: list[str], selected: list[str], al
 def container_command(container_id: str, request: dict) -> list[str]:
     return ["exec", container_id, "python", "-c", Path(__file__).read_text(encoding="utf-8"),
             json.dumps(request, sort_keys=True)]
+
+
+def left_out_graph(config, root: Path, left_out: list[str], roots: list[str],
+                   dispatched: set[str]) -> dict[str, list[str]]:
+    """Step sources of the graph without the new jobs a restart leaves out; refuses any other job.
+
+    ``dispatched`` are the steps that the parent and the runs it continues were started with.
+    """
+    if not left_out:
+        return {}
+    from appsec_review.orchestration.restart_graph import frozen_job_ids, never_part_of, without
+    from appsec_review.orchestration.topology import graph_edges
+    from appsec_review.runtime import job_is_enabled
+
+    edges = graph_edges()
+    enabled = [job_id for job_id in edges if job_is_enabled(config, job_id)]
+    new = {job_id for job_id in never_part_of(enabled, frozen_job_ids(root))
+           if job_id.removeprefix("job_") + "__begin" not in dispatched}
+    refused = set(left_out) - new | set(left_out) & set(roots)
+    if refused or len(set(left_out)) != len(left_out):
+        raise ValueError("only a job that is new to this run can be left out: " + ", ".join(sorted(refused or left_out)))
+    return without(edges, enabled, left_out)
 
 
 def execute_request(request: dict) -> dict:
@@ -322,11 +363,13 @@ def execute_request(request: dict) -> dict:
         raise ValueError("re-execution requires verified stopped workers: " + "; ".join(reasons))
 
     roots = [request["from_job"], *request.get("additional_jobs", ())]
+    left_out = list(request.get("left_out_jobs") or ())
     from appsec_review.storage.validation import validation_scope
     with validation_scope(root), DagsterInstance.get() as instance, WorkspaceProcessContext(
             instance, WorkspaceFileTarget(paths=["/opt/dagster/home/workspace.yaml"])) as workspace:
         verified_dispatches = []
-        for prior in instance.get_runs(filters=RunsFilter(tags={"appsec/application_run_id": root.name})):
+        dispatches = instance.get_runs(filters=RunsFilter(tags={"appsec/application_run_id": root.name}))
+        for prior in dispatches:
             if not prior.is_finished:
                 raise ValueError(f"application dispatch is still active: {prior.run_id}")
             launcher = instance.run_launcher
@@ -348,6 +391,13 @@ def execute_request(request: dict) -> dict:
                 raise ValueError(f"parent re-execution cannot change {name}")
         if parent.run_config.get("resources", {}).get("io_manager"):
             raise ValueError("custom parent I/O configuration is not supported by this recovery path")
+        first = parent.tags.get(ROOT_RUN_ID_TAG) or parent.run_id
+        dispatched: set[str] = set()
+        for prior in dispatches if left_out else ():
+            if first in (prior.run_id, prior.tags.get(ROOT_RUN_ID_TAG)) and prior.execution_plan_snapshot_id:
+                dispatched.update(prior.step_keys_to_execute or instance.get_execution_plan_snapshot(
+                    prior.execution_plan_snapshot_id).step_keys_to_execute)
+        without_left_out = left_out_graph(config, root, left_out, roots, dispatched)
         request_context = workspace.create_request_context()
         origin = parent.remote_job_origin.repository_origin
         location = request_context.get_code_location(origin.code_location_origin.location_name)
@@ -365,7 +415,8 @@ def execute_request(request: dict) -> dict:
         selected = selected_steps(dependencies, request["from_job"],
                                   additional_jobs=request.get("additional_jobs", ()),
                                   from_steps=from_steps)
-        changed = changed_steps(snapshot_shape(old), shape, set(selected))
+        changed = changed_steps(snapshot_shape(old), shape, set(selected), left_out=left_out,
+                                without_left_out=without_left_out)
         stats = instance.get_run_step_stats(parent.run_id)
         outside_failures = [step.step_key for step in stats
                             if step.status.value == "FAILURE" and step.step_key in dependencies
@@ -420,7 +471,7 @@ def execute_request(request: dict) -> dict:
         pins = retained_handoff_pins(instance, outputs, root)
         binding = current_run_binding(root, pins)
         source_repair, active_deps, _target = scoped_source_repair(
-            config, root, roots, selected, set(dependencies), release, binding, pins)
+            config, root, roots, selected, set(dependencies), release, binding, pins, left_out)
         plan = {
             "schema": SCHEMA, "application_run_id": root.name, "parent_run_id": parent.run_id,
             "root_run_id": parent.root_run_id or parent.run_id, "from_job": request["from_job"],
@@ -434,6 +485,8 @@ def execute_request(request: dict) -> dict:
         }
         if request.get("additional_jobs"):
             plan["additional_jobs"] = request["additional_jobs"]
+        if left_out:
+            plan["left_out_jobs"] = left_out
         if from_steps:
             plan["from_steps"] = from_steps
         if changed:

@@ -276,7 +276,20 @@ upstream `current` instances. It refuses missing upstream outputs, failed steps 
 boundary, or mismatched configuration, and never silently falls back to an unguarded whole-graph
 launch. The execution graph may differ from the parent's only in steps that run again: a repair can add,
 remove or reconnect steps inside the restarted jobs, and the plan lists them as `changed_steps`. A
-change to any kept step is refused and the message names the step.
+change to any kept step is refused and the message names the step. `review-restart` makes this check
+before it stops the run or reloads the stack, from the parent's steps as Dagster stored them. The launch
+makes it again in the reloaded stack.
+
+A job that the version to run has and this run never had is such an added step. `review-restart`
+[runs it for the first time or leaves it out](operator-scripts.md#restarting-the-same-run-after-a-fix)
+and says which. With `review-start --parent-run-id`, name each new job that must not run with
+`--left-out-job JOB`; this is accepted only for an enabled job that is new to the run and that no
+repeated job needs, and it excuses no other change.
+
+A change that adds a job to the review graph must also add its "switched off" settings to
+`_implicit_section_defaults` in `src/appsec_review/config/operational.py`. Without that entry the new
+settings count as a change that is not allowed, and every restart of an older run is refused.
+
 Choose an upstream producer as `--restart-from-job` whenever its computed artifacts need
 repair; do not retain known-bad upstream outputs merely to save time.
 
