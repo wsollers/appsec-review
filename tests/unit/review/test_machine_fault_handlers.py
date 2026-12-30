@@ -13,6 +13,8 @@ from appsec_review.retrieval import EntityKind
 from appsec_review.retrieval.core import RetrievalGap
 from appsec_review.review import cell_retrieval, evidence
 from appsec_review.review.asked_source import reads_of
+from appsec_review.review.lead_first_check_sources import AcceptedLookSources
+from appsec_review.review.lead_triage_settings import FirstCheckSettings
 from appsec_review.review.package_view import ViewLimits, _Builder
 
 LIMITS = SimpleNamespace(max_results=100)
@@ -34,6 +36,10 @@ def core(**methods: Any) -> SimpleNamespace:
 def view(package: Mapping[str, Any], **methods: Any) -> _Builder:
     return _Builder({"kind": "finding_lead", "lead_menu": [], "neighborhood": {"function": None}, **package}, core(**methods),
                     ViewLimits(48 * 1024, 160, 6))
+
+
+def lead_sources(**methods: Any) -> AcceptedLookSources:
+    return AcceptedLookSources(core(**methods), settings=FirstCheckSettings(True), job_id="test")
 
 
 def file_lines(error: Exception) -> Any:
@@ -88,6 +94,7 @@ ANSWERS: dict[str, tuple[Callable[[Exception], Any], Any]] = {
         core(find=raising(error)), CALL, callee_capacity=4, files={"a.c": ("f(x);",)}), False),
     "evidence handoff targets": (lambda error: evidence.resolve_handoff_target_entities(
         core(find=raising(error)), evidence_set={"asr:symbol:x"}), (frozenset({"asr:symbol:x"}), frozenset())),
+    "lead source": (lambda error: lead_sources(read_source_lines=raising(error))._read("asr:x")[0], None),
     "view source": (lambda error: view({}, read_source_lines=raising(error)).source(SINK)[0], None),
     "view binary functions": (dissection, []),
     "view binary functions without indexes": (lambda error: dissection(error, first=TypeError("indexes")), []),
@@ -108,6 +115,7 @@ ANSWERS: dict[str, tuple[Callable[[Exception], Any], Any]] = {
 # These places read no file themselves: they see the error of the lookup that did.
 LOOKUPS: dict[str, tuple[Callable[[Exception], Any], Any]] = {
     "evidence destination": (lambda error: evidence._sink_destination(core(trace=raising(error)), SINK), None),
+    "lead lookups": (lambda error: lead_sources()._rows(raising(error)), ([], "the lookup is unavailable")),
     "view location": (lambda error: view({}, find=raising(error)).location(SINK), None),
     "view name": (lambda error: view({}, find=raising(error)).name(SINK), None),
     "neighbours": (lambda error: evidence_fulfillment._trace_neighbor_ids(core(trace=raising(error)), "asr:x", limit=5), []),
@@ -135,8 +143,8 @@ def test_a_fault_of_the_machine_is_raised_where_odd_content_gets_an_answer(place
 def test_a_lookup_that_failed_through_the_machine_is_raised(place):
     look, answer = LOOKUPS[place]
     for error, raised in ((OSError(errno.EMFILE, "too many open files"), True), (CONTENT[0], False)):
-        # The view answers a refused identity only. An unanswered lookup already went on to its caller.
-        gap = (ValueError if place.startswith("view") else RetrievalGap)("the lookup failed")
+        # The view and a lead's lookups answer a refused identity only. An unanswered lookup already went on to its caller.
+        gap = (ValueError if place.startswith(("view", "lead")) else RetrievalGap)("the lookup failed")
         gap.__cause__ = error
         if raised:
             with pytest.raises(MachineFault, match="too many open files"):
