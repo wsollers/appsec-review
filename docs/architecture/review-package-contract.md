@@ -448,10 +448,23 @@ The three view bounds live next to the package bounds:
    Narrative text has one entry point per reader over the same core: `redact_prose_for_request` (and
    `redact_message_for_request`) for text that can reach a model request, whose output stays byte-identical because a
    paid answer is found again by its request, and `redact_prose_for_people` (with `redact_message_for_people`,
-   `redact_code_for_people`, `redact_source_for_people` for target source and patches and, for log records,
-   `redact_assignments_for_people`) for logs, reports, dossiers and exported results. The second also hides a short or
-   plain password after its name (`password=x`) and keeps code that only names one (`password = get_password()`).
-   T-180 brings the same rule to requests.
+   `redact_code_for_people`, `redact_source_for_people` for target source and patches, `redact_diff_for_people` for a
+   unified diff and, for log records, `redact_assignments_for_people`) for logs, reports, dossiers and exported results.
+   The second also hides a short or plain password after its name (`password=x`) and keeps code that only names one
+   (`password = get_password()`). Text for people hides, too, a literal that code passes on as a credential
+   (`review/argument_credentials.py`): `login(user, "x")`, `connect(password="x")`, `{"token": "x"}`, a list of
+   characters or a macro, in C, C++, C#, Java, Python, JavaScript and similar languages, also over several lines. The
+   called function, the keyword or key, the parameter comment or the argument before it has to name a credential.
+   Formats, paths, names of fields and messages stay readable. In a sentence only code between backticks is read this
+   way, and a location, weakness or tag there (`src/a.c:42`, `CWE-798`, `asset:x`) is not a value. Not recognised: a
+   password shorter than three characters or equal to a field name, a list of byte numbers, and a patch edit that holds
+   only a piece of the call. This rule and the older ones both read the original text (`redact_with_arguments`), and
+   what either hides stays hidden.
+   A patch with a hidden or cut part (`holds_hidden_part`) is never offered as a SARIF fix, a GitHub suggestion or a
+   patch to copy or download in the workbench. A proof of concept with one carries a notice there. Source excerpts on
+   a page go through `redact_source_for_display`: a line over 2,000 characters is cut before its secrets are searched,
+   says so, and leaves out the string or word that the cut goes through.
+   T-180 brings the same rules to requests.
    Outside a flagged line, in messages, reports and agent text, a source path or a code symbol is not a credential
    just because it is long and holds digits. A path with a known file suffix keeps its readable segments (either
    separator, with or without a line number), and only a segment that reads as random characters or matches a known
