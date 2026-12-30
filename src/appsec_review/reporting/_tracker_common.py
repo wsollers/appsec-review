@@ -816,18 +816,33 @@ def _normalize_judge_verdict(raw_jv: Any) -> tuple[str | None, str | None]:
     return None, None
 
 
-def _verifiers_required(run_root: Path, attempt_dir: Path) -> int:
-    """How many independent verifiers the shown review attempt asks for each claim.
+_VERIFIER_COUNT_UNKNOWN = "number of required verifiers unknown: the attempt's configuration can't be verified"
 
-    The attempt's claim names its configuration, also one that a restart adopted. If that can't be verified, the
-    original configuration is used.
+
+def _verifiers_required(run_root: Path, attempt_dir: Path) -> int | None:
+    """How many independent verifiers the shown review attempt asks for each claim; ``None`` when that is unknown.
+
+    The attempt's claim names its configuration, also one that a restart adopted. A run without stored revisions has
+    only the original one.
     """
     from appsec_review.runtime.configuration import configuration_snapshot
+    from appsec_review.storage.validation import validation_scope
+
+    configuration = run_root / "data" / "configuration"
+    document: Any
     try:
-        claim = json.loads((attempt_dir / "claim.json").read_text(encoding="utf-8"))
-        document: Any = configuration_snapshot(run_root, claim["resolved_config_sha256"]).document
+        if not (configuration / "revisions").exists():
+            document = safe_read_json(configuration / "resolved.json")
+        else:
+            claim = json.loads((attempt_dir / "claim.json").read_text(encoding="utf-8"))
+            sha256 = claim["resolved_config_sha256"]
+            if not isinstance(sha256, str) or not sha256:       # the lookup reads no hash as the original
+                return None
+            # Loading the run's whole validation snapshot for one lookup is slow; the hashes are checked without it.
+            with validation_scope(run_root, use_run_snapshot=False):
+                document = configuration_snapshot(run_root, sha256).document
     except (OSError, ValueError, TypeError, KeyError, AttributeError):
-        document = safe_read_json(run_root / "data" / "configuration" / "resolved.json")
+        return None
     for key in ("jobs", "job_inference_security_review", "settings", "verification", "independent_verifiers"):
         document = document.get(key) if isinstance(document, Mapping) else None
     return max(1, len(document)) if isinstance(document, list) else 1
@@ -2141,7 +2156,8 @@ def _collect_inflight_isr_cells(run_root: Path, isr_att: JobAttemptRef, snap: Do
             elif rschema == "appsec-review/verifier-result/1" and res.get("claim_id"):
                 cid = str(res["claim_id"])
                 disp, rat = _extract_verifier_rationale(cdoc)
-                verifier_by_claim[cid][str(cdoc.get("model")) if verifiers_required > 1 else ""] = (
+                answered_by = str(cdoc.get("model") or cf.parent.name)
+                verifier_by_claim[cid]["" if verifiers_required == 1 else answered_by] = (
                     str(disp or res.get("proposed_disposition") or ""), rat)
             elif rschema == "appsec-review/blue-result/1" and res.get("claim_id"):
                 cid = str(res["claim_id"])
@@ -2161,12 +2177,14 @@ def _collect_inflight_isr_cells(run_root: Path, isr_att: JobAttemptRef, snap: Do
         b_list = blue_by_claim.get(cid, [])
         j_list = judge_by_claim.get(cid, [])
         v_stance = (_joint_stance([item[0] for item in v_list]
-                                  + [None] * (verifiers_required - len(v_list))) if v_list else None)
+                                  + [None] * ((verifiers_required or 0) - len(v_list))) if v_list else None)
         v_rat = v_list[-1][1] if v_list else None
         b_stance = b_list[-1][0] if b_list else None
         b_rat = b_list[-1][1] if b_list else None
         j_verd = j_list[-1][0] if j_list else None
         j_rat = j_list[-1][1] if j_list else None
+        if verifiers_required is None and (v_list or j_list):
+            v_stance = "; ".join(part for part in (v_stance, _VERIFIER_COUNT_UNKNOWN) if part)
 
         b_rat_trim = (b_rat[:417].rstrip() + "...") if b_rat and len(b_rat) > 420 else b_rat
         j_rat_trim = (j_rat[:417].rstrip() + "...") if j_rat and len(j_rat) > 420 else j_rat
@@ -2193,7 +2211,9 @@ def _collect_inflight_isr_cells(run_root: Path, isr_att: JobAttemptRef, snap: Do
         b_norm = (b_stance or "").lower()
         j_norm = (j_verd or "").lower()
 
-        if v_norm in {"contradicted", "refuted", "falsified"} or (
+        if verifiers_required is None:
+            c_status = STATUS_UNDETERMINED
+        elif v_norm in {"contradicted", "refuted", "falsified"} or (
             verifiers_required == 1 and b_norm == "contradicts" and j_norm == "blue_correct"
         ):
             c_status = STATUS_NOT_AN_ISSUE
