@@ -172,23 +172,26 @@ def reviewer_only_record(fixture, *, recorded):
     return record, failing
 
 
-def test_a_failure_that_only_the_assessor_claims_is_a_lead_on_its_own_evidence(tmp_path):
+@pytest.mark.parametrize(("reviewer", "label"), [
+    ("cannot_verify", "Claimed by the assessor only, neither other model confirmed it: "),
+    ("not_satisfied", "Claimed by one maker's models only, no other maker's model confirmed it: ")])
+def test_a_failure_without_a_second_maker_is_a_lead_on_the_assessors_evidence(tmp_path, reviewer, label):
     fixture = _fixture(tmp_path)
     failing, safe = _references(fixture)
     record = _record(failing, safe)
     [item] = record["obligations"]
     item.update(outcome="not_satisfied", final_outcome="cannot_verify", disposition="unresolved",
                 supporting=[], contradictory=[failing], rationale="Request input is joined into the query")
-    item["independent_assessment"].update(outcome="cannot_verify", supporting=[], contradictory=[],
-                                          rationale="The caller is not shown")
+    item["independent_assessment"].update(
+        outcome=reviewer, supporting=[], contradictory=[failing] if reviewer == "not_satisfied" else [],
+        rationale="The caller is not shown")
     record["observations"] = disputed_observations(record["row_id"], item)
     record.update(control_status="cannot_verify", verification_status="unresolved", disagreements=[],
                   lead_eligible=True)
     result, [lead] = control_leads(fixture, record)
-    assert lead.message == ("Claimed by the assessor only, neither other model confirmed it: "
-                            "Request input is joined into the query")
+    assert lead.message == label + "Request input is joined into the query"
     assert lead.control_assessment["dispute"] == {
-        "assessor": "not_satisfied", "independent_reviewer": "cannot_verify", "reason": "assessor_only"}
+        "assessor": "not_satisfied", "independent_reviewer": reviewer, "reason": "assessor_only"}
     assert (failing["source_identity"], "source") in lead.related
     assert not verified_control_gap_candidate(record)
 

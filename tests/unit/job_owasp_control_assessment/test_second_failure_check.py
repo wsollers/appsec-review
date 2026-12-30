@@ -254,6 +254,19 @@ def test_a_failure_of_an_unknown_assessor_is_confirmed_by_nobody(assessor, agree
         written=[assessor, {"asked": ["gpt-reviewer"]}, {"asked": ["claude-checker"]}])
     known = bool((assessor or {}).get("asked"))
     assert ((disposition == "independently_assessed"), failure_check.stands(first)) == (known, known)
+    if agrees and not known:
+        assert first["gaps"][0].startswith(
+            f"{failure_check.CLAIMED}: the reviewer failed it too, but the maker of the assessor's model is not known, ")
+
+
+@pytest.mark.parametrize("reviewer", [None, {"asked": [], "served": []}])
+def test_a_reviewer_of_an_unknown_maker_is_not_called_one_of_the_same_maker(reviewer):
+    first = {"gaps": []}
+    failed = {"outcome": "not_satisfied", "rationale": "The input reaches the query.", "gaps": []}
+    assert failure_check.settle(
+        first, failed, failed, configured="claude-checker", completion="succeeded",
+        written=[{"asked": ["gemini-assessor"]}, reviewer, {"asked": ["claude-checker"]}]) == "independently_assessed"
+    assert "failed it too, but the maker of the reviewer's model is not known" in first["limitations"][0]
 
 
 def test_a_failure_of_one_maker_is_an_open_answer_and_a_named_lead(case, tmp_path):  # noqa: F811
