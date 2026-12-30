@@ -540,7 +540,8 @@ class Attempts:
         source_folder(tmp_path, {
             f"src/{name}.cpp": f"int {name}(char *arg)\n{{\n\treturn use(arg);\n}}\n" for name in names})
         self.store = build(tmp_path / "calls.sqlite", [("main", "reader"), ("main", "left"), ("main", "right")],
-                           functions=[Function(name, name, f"src/{name}.cpp", 1, 4) for name in names])
+                           functions=[*(Function(name, name, f"src/{name}.cpp", 1, 4) for name in names),
+                                      Function("use", "use", has_body=False)])
         self.issues = [*(ScoredIssue(name, (), name, ({"path": f"src/{name}.cpp", "start_line": 3},), HIGH)
                          for name in names[2:]), scored(SCRIPT_READ)]
         self.requests: list[int] = []           # per attempt
