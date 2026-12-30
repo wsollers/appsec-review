@@ -165,7 +165,7 @@ def test_evidence_that_may_leave_out_open_calls_rules_nothing_out(program, heade
 
 
 def test_only_evidence_can_lack_the_list_of_open_calls(program):
-    program.load(export=program.export(gaps=(), base=KNOWN))
+    program.load(binaries=(), gaps=(), base=KNOWN)
     assert program.tables()["gaps"] == [] and program.results("lonely", "recv") == ["not_reachable", "reachable"]
 
 

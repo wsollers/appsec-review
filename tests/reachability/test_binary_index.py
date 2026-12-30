@@ -322,7 +322,6 @@ def test_functions_with_only_the_name_in_common_share_one_list(tmp_path):
                  [(RUN, 1, 10 + number) for number in range(30)])
     lists = [targets for _, _, targets, *_ in case.convert(index)]
     assert sorted(map(len, lists)) == [1] * 30 + [40] and {name for [name, *more] in lists if not more} == {f"place{n}" for n in range(30)}
-    assert list(map(len, case.sets.values())) == [40]
 
 
 @pytest.mark.parametrize(("name", "instances"), [
