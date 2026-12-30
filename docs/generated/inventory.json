@@ -51062,7 +51062,7 @@
     "src/appsec_review/review/scoring/factors.py": "16b80a10b450ea377d063d81796ae5d652a7ef7b96da9ceac14deb8db10c8bee",
     "src/appsec_review/review/scoring/interface.py": "f0e7acfab97fc8b853f6898900cefcbf0592337374b757e40f0232c3285c5968",
     "src/appsec_review/review/scoring/risk_model.py": "e085d1575a80e68e548dab751c7eb8146911343f9859e32ff24113e1f2799cee",
-    "src/appsec_review/review/secret_redaction.py": "df08766b47a5849ad7b94bcf6d4fc7da0b39f05de81f71cbd63cc8d6ecccc199",
+    "src/appsec_review/review/secret_redaction.py": "8bb6c7f541ae5ba8f137b0a79902c551fdabf2ce89b6cc01b2fec03a0b85a3bb",
     "src/appsec_review/review/ship_block.py": "8b51a64c8bcaf60a42a45f373a3df7d6d5fd90f92c06bb7570b4fb6ae03243ca",
     "src/appsec_review/review/slicing/__init__.py": "ba6ae25dae15b0167a88deb3b7119255488a1a5a6b6723fb1bacc9a25dedbf98",
     "src/appsec_review/review/slicing/anchors.py": "4ba342cf1c6a353f7a93265cab62e528f5b48c41d70348e787a57165d81db9d1",

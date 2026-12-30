@@ -153,6 +153,7 @@ _PATH_SEPARATORS = re.compile(r"([/\\]+)")
 _PATH_OPTION = re.compile(r"(?P<key>-{0,2}[A-Za-z_][A-Za-z0-9_.-]{0,63})=(?P<path>[^=]+)")
 _PATH_SEGMENT = re.compile(r"@?[A-Za-z0-9._~-]+(?:\+\+[A-Za-z0-9._-]*)?")
 _LINE_SUFFIX = re.compile(r"(?::[0-9]+){0,2}(?:-[0-9]+(?::[0-9]+)?)?$")
+_LINES = re.compile(r"L?[0-9]+(?::[0-9]+)?(?:-L?[0-9]+(?::[0-9]+)?)?")
 _NUMBERED_STANDARD = re.compile(r"(?i)(?:rfc|cwe|cve|iso|iec|fips)[-_]?[0-9]+(?:[-_][0-9]+)?")
 _CANONICAL_ID_TOKEN = re.compile(
     r"^(?:(?:gap|claim|finding|finding_package|finding_lead|hunt|dossier|score|evrel|adjudication|decision|"
@@ -1064,8 +1065,19 @@ def _is_reference(match: re.Match[str], core: str) -> bool:
     )
 
 
+def _is_line_reference(match: re.Match[str], core: str) -> bool:
+    """Whether the value is the line or line range written directly after a file name, as in ``auth.c:120-134``."""
+    lhs = match.group("lhs")
+    if match.group("head") != lhs + ":" or _LINES.fullmatch(core) is None:
+        return False
+    suffix = split_known_suffix(lhs)[1]
+    return bool(suffix) and _CREDENTIAL_NAME.search(suffix) is None  # ``secret.key:`` is a setting
+
+
 def _person_keeps_value(match: re.Match[str], core: str) -> bool:
     lhs, op = match.group("lhs"), match.group("op")
+    if _is_line_reference(match, core):
+        return True
     if _DIAGNOSTIC_NAME.search(lhs):
         return _request_keeps_value(match, core)
     if _is_reference(match, core):
@@ -1108,6 +1120,7 @@ def _hide_literals_in_code(line: str) -> str:
             or _already(core)
             or _is_non_secret_protocol_or_alg(core)
             or _is_reference(match, core)
+            or _is_line_reference(match, core)
             or _is_plain_source_path(core)
             or _SHOWN_NUMBER.fullmatch(core)
         ):
