@@ -31,10 +31,12 @@ Narrative text has two readers and one entry point for each, over the same core:
 * :func:`redact_prose_for_request` and :func:`redact_message_for_request` write text that can reach a model request. A
   paid answer is found again by the exact bytes of its request, so their output must not change while a run can resume.
 * :func:`redact_prose_for_people`, :func:`redact_message_for_people` and :func:`redact_code_for_people` write logs,
-  reports, dossiers and exported results. They also hide a short or plain password after its name (``password=x``) and
-  keep code that only names one (``password = get_password()``).
+  reports, dossiers and exported results. They also hide a short or plain password after its name (``password=x``) or
+  passed as an argument (``login(user, "x")``, :mod:`.argument_credentials`), and keep code that only names one
+  (``password = get_password()``).
 
-They differ in one rule, :class:`_ProseRules`: which unquoted value after a credential name stays readable.
+They differ in :class:`_ProseRules`, which unquoted value after a credential name stays readable, and in
+:func:`redact_arguments_for_people`, which only text for people goes through.
 """
 from __future__ import annotations
 
@@ -43,6 +45,7 @@ from dataclasses import dataclass
 import math
 import re
 
+from appsec_review.review.argument_credentials import credential_arguments, is_shown_literal
 from appsec_review.review.command_secrets import command_secret_spans
 from appsec_review.review.credential_context import (
     follows_credential_word,
@@ -1332,25 +1335,71 @@ def redact_prose_for_request(text: str, *, secret_context: bool = False) -> str:
     return _redact_prose(text, secret_context=secret_context, rules=_REQUEST_RULES)
 
 
+def redact_arguments_for_people(text: str) -> str:
+    """``text`` without the literal passwords, keys and tokens that code in it passes to a call or gives to a macro.
+
+    Give it the whole excerpt: a call can go over several lines. The number of lines stays the same. Not for text that
+    can reach a model request. It comes before the other rules, which can hide the name that tells what the literal is.
+    """
+    pieces: list[str] = []
+    cursor = 0
+    for start, end in credential_arguments(text):
+        value = text[start:end]
+        pieces += (text[cursor:start], placeholder(len(value)), "\n" * value.count("\n"))
+        cursor = end
+    shown = "".join((*pieces, text[cursor:])) if pieces else text
+    if "efine" not in shown and "-D" not in shown:
+        return shown
+    return "".join(_hide_defined(line) for line in shown.splitlines(keepends=True))
+
+
+def _hide_defined(line: str) -> str:
+    for found in reversed(list(defined_credential_values(line))):
+        if not is_shown_literal(line[found.start:found.end], found.name):
+            line = line[:found.start] + placeholder(found.end - found.start) + line[found.end:]
+    return line
+
+
+def redact_diff_for_people(diff: str) -> str:
+    """A unified diff in a report, as :func:`redact_source_for_people`, with the old and the new side read on their own.
+
+    Between the lines of one side stand the lines of the other, so a call over several lines is only whole per side.
+    """
+    lines = diff.split("\n")
+    headers = {index + side for index in range(len(lines) - 1) for side in (0, 1)
+               if lines[index].startswith("--- ") and lines[index + 1].startswith("+++ ")}
+    starts = [index for index, line in enumerate(lines) if line.startswith("@@")]
+    for first, last in zip([0, *starts], [*starts, len(lines)]):
+        for other in "+-":
+            side = [index for index in range(first, last)
+                    if index not in headers and not lines[index].startswith((other, "@@", "\\"))]
+            shown = redact_source_for_people("\n".join(lines[index][1:] for index in side)).split("\n")
+            for index, line in zip(side, shown):
+                lines[index] = lines[index][:1] + line
+    return "\n".join(lines)
+
+
 def redact_prose_for_people(text: str, *, secret_context: bool = False) -> str:
-    """Narrative text for a log, report, dossier or export: also without short or plain passwords after their name."""
-    return _redact_prose(text, secret_context=secret_context, rules=_PEOPLE_RULES)
+    """Narrative text for a log, report, dossier or export: also without short or plain passwords in code or prose."""
+    return _redact_prose(redact_arguments_for_people(text), secret_context=secret_context, rules=_PEOPLE_RULES)
 
 
 def redact_code_for_people(text: str) -> str:
     """Code or a configuration line in a report: literals are hidden, expressions and plain identifiers stay."""
-    shown = _redact_prose(redact_code_secrets(text), secret_context=False, rules=_REQUEST_RULES)
+    shown = redact_code_secrets(redact_arguments_for_people(text))
+    shown = _redact_prose(shown, secret_context=False, rules=_REQUEST_RULES)
     return "".join(_hide_literals_in_code(line) for line in shown.splitlines(keepends=True))
 
 
 def redact_source_for_people(text: str, *, secret_context: bool = False) -> str:
-    """Target source or a patch in a report: only literals after a credential name go on top of the shared code rule."""
-    shown = redact_code_secrets(text, secret_context=secret_context)
+    """Target source or a patch in a report: the shared code rule, and literals that are a credential by name."""
+    shown = redact_code_secrets(redact_arguments_for_people(text), secret_context=secret_context)
     return "".join(_hide_literals_in_code(line) for line in shown.splitlines(keepends=True))
 
 
 def redact_assignments_for_people(text: str) -> str:
-    """A log text with only the values after credential names hidden, so hashes and identities in it stay whole."""
+    """A log text with only the values that are a credential by name hidden, so hashes and identities stay whole."""
+    text = redact_arguments_for_people(text)
     if ("=" not in text and ":" not in text) or not _CREDENTIAL_NAME.search(text):
         return text
     return "".join(_redact_assigned(line, _PEOPLE_RULES) for line in text.splitlines(keepends=True))
@@ -1438,9 +1487,11 @@ __all__ = [
     "REDACTION_RULE",
     "assignments_safe_prose_token",
     "placeholder",
+    "redact_arguments_for_people",
     "redact_assignments_for_people",
     "redact_code_for_people",
     "redact_code_secrets",
+    "redact_diff_for_people",
     "redact_keeping_technology_names",
     "redact_message_for_people",
     "redact_message_for_request",

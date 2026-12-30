@@ -24,6 +24,11 @@ from appsec_review.reporting.suite._common import (
     iter_jsonl_ro,
     read_json_ro,
 )
+from appsec_review.review.secret_redaction import (
+    redact_arguments_for_people,
+    redact_diff_for_people,
+    redact_source_for_people,
+)
 from appsec_review.storage import repository_root_of_run
 
 _MAX_INMEMORY_LOG_BYTES = 32 * 1024 * 1024
@@ -2909,6 +2914,9 @@ def _build_unified_diff(patch_files: Sequence[Mapping[str, Any]]) -> dict[str, A
 
         if hunks:
             rendered_files.append({"path": path, "hunks": hunks})
+    for rendered in rendered_files:
+        for hunk in rendered["hunks"]:
+            hunk["diff_lines"] = redact_diff_for_people("\n".join(hunk["diff_lines"])).split("\n")
     return {
         "files": rendered_files,
         "file_count": len(rendered_files),
@@ -4103,9 +4111,14 @@ def _read_poc_reproducers_bundle(
                         entry["code_filename"] = str(doc.get("code_filename") or child.stem)
 
     for entry in by_claim.values():
+        for key in ("code", "standalone_code"):
+            if entry.get(key):
+                entry[key] = redact_source_for_people(str(entry[key]))
+        if entry.get("code"):
+            entry["code_snippet"] = entry["code"][:8000]
         raw_rd = entry.pop("_raw_readme", None)
         if isinstance(raw_rd, str) and raw_rd:
-            entry["readme_snippet"] = _clean_poc_readme(raw_rd, bool(entry.get("code")))
+            entry["readme_snippet"] = _clean_poc_readme(redact_arguments_for_people(raw_rd), bool(entry.get("code")))
 
     return by_claim, omitted_claims
 
@@ -5433,8 +5446,9 @@ def _build_cpp_excerpt_record(
             }
             lines_out: list[dict[str, Any]] = []
             rendered_lines: list[str] = []
-            for ln in range(win_start, win_end + 1):
-                code_line = _sanitize_redacted(raw_lines[ln - 1])
+            shown_lines = redact_source_for_people("\n".join(raw_lines[win_start - 1:win_end])).split("\n")
+            for ln, shown_line in zip(range(win_start, win_end + 1), shown_lines, strict=True):
+                code_line = _sanitize_redacted(shown_line)
                 is_foc = ln in focus_line_set
                 is_mod = _is_modeled_line(ln)
                 tag = "M*" if (is_mod and is_foc) else ("M " if is_mod else ("* " if is_foc else "  "))

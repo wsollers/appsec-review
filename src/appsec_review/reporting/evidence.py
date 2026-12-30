@@ -4,6 +4,7 @@ from __future__ import annotations
 from collections import Counter
 from typing import Any, Mapping, Sequence
 
+from appsec_review.review.secret_redaction import redact_arguments_for_people, redact_source_for_people
 from .digest import (abbrev, bullets, code, counts_text, field, id_list, scalar, table, val)
 from .model import Box, Field, Fields, Item, Para
 from .text import bound, clean, sha256_value
@@ -71,11 +72,11 @@ def lead_boxes(package: Mapping[str, Any], limits: Limits) -> list[Box]:
         items: list[Item] = [Fields(tuple(rows))]
         message = lead.get("message") or lead.get("advisory_summary")
         if message:
-            text, cut = bound(message, limits.text_chars)
+            text, cut = bound(redact_arguments_for_people(str(message)), limits.text_chars)
             items.append(Para(text, cut))
         excerpt = _excerpt(lead) or _excerpt(package)
         if excerpt:
-            items.append(code(excerpt, limits, caption=location_text(lead.get("location"))))
+            items.append(code(redact_source_for_people(excerpt), limits, caption=location_text(lead.get("location"))))
         else:
             items.append(Para("No source excerpt is carried in this package; the model reads source by identity with read_excerpt.", muted=True))
         boxes.append(Box(BoxKind.EVIDENCE, "Lead and location", meta="finding lead", items=tuple(items)))
@@ -88,7 +89,7 @@ def lead_boxes(package: Mapping[str, Any], limits: Limits) -> list[Box]:
                        widths=(0.24, 0.16, 0.26, 0.10, 0.20), mono=(True, False, True, False, True))]
         excerpt = _excerpt(package)
         if excerpt:
-            items.append(code(excerpt, limits, caption="source excerpt"))
+            items.append(code(redact_source_for_people(excerpt), limits, caption="source excerpt"))
         boxes.append(Box(BoxKind.EVIDENCE, "Leads offered", meta=f"{len(leads)} leads", items=tuple(items)))
     return boxes
 

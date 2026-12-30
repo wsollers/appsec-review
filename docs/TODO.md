@@ -3184,10 +3184,10 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 
 - **State:** open
 - **Area:** review
-- **Why:** In narrative text that goes into a model request, a value after a credential name stays readable when it looks like a short word or a snake-case name (`password=x`, `password = super_secret_fixture_pw`). Text for people hides it since the two uses have separate entry points. The request side was left as it is, because a changed byte in a request means that its paid answer is asked again.
-- **Scope:** for the next run that starts fresh, give `redact_prose_for_request` and `redact_message_for_request` the rules of text for people. Not in a run that is to be resumed. `_control_assessment` in `indexing/products.py` and the club's `_looks_unsafe_text`, which rejects a text instead of changing it, use the request side too; check the second for texts that it would newly refuse.
+- **Why:** In narrative text that goes into a model request, a value after a credential name stays readable when it looks like a short word or a snake-case name (`password=x`, `password = super_secret_fixture_pw`). In code, so does a password passed to a call (`login(user, "x")`). Text for people hides both since the two uses have separate entry points. The request side was left as it is, because a changed byte in a request means that its paid answer is asked again.
+- **Scope:** for the next run that starts fresh, give `redact_prose_for_request` and `redact_message_for_request` the rules of text for people, and `redact_source_text` and `redact_code_secrets` the rule for arguments (`redact_arguments_for_people`). Not in a run that is to be resumed. `_control_assessment` in `indexing/products.py` and the club's `_looks_unsafe_text`, which rejects a text instead of changing it, use the request side too; check the second for texts that it would newly refuse.
 - **Done when:** `test_products_preserves_diagnostic_token_cap_codes_and_openvex_declares_consumes`, which fails for exactly this until then, passes, and both entry points give the same text for the cases in `tests/unit/review/test_prose_for_people.py`.
-- **Refs:** `src/appsec_review/review/secret_redaction.py` (`_REQUEST_RULES`, `_PEOPLE_RULES`), `src/appsec_review/indexing/products.py`, `src/appsec_review/retrieval/package_view.py`, T-179.
+- **Refs:** `src/appsec_review/review/secret_redaction.py` (`_REQUEST_RULES`, `_PEOPLE_RULES`), `src/appsec_review/review/argument_credentials.py`, `src/appsec_review/indexing/products.py`, `src/appsec_review/retrieval/package_view.py`, T-179.
 
 ### T-182 — Read adopted settings in the remaining jobs and reports
 

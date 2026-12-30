@@ -18,6 +18,7 @@ SARIF_VERSION = "2.1.0"
 
 _CWE_NUM_RE = re.compile(r"\bCWE-([1-9]\d*)\b", re.IGNORECASE)
 _HUNK_RE = re.compile(r"^@@\s+-(\d+)(?:,(\d+))?\s+\+(\d+)(?:,(\d+))?\s+@@")
+_REDACTED = re.compile(r"(?i)\[redacted\]|<redacted(?::\d+ chars?)?>")
 _VALIDATED_TIERS = frozenset({
     "validated",
     "build_checked",
@@ -348,12 +349,15 @@ def build_sarif_fixes(
         return []
 
     diff_text = _clean_str(merged.get("unified_diff") or merged.get("proposed_patch") or merged.get("patch"))
+    replacement = _clean_str(merged.get("replacement_text") or merged.get("patched_code"))
+    if _REDACTED.search(diff_text) or _REDACTED.search(replacement):
+        return []  # applied, it would write the placeholder into the code
     target_uri = _normalize_uri(merged.get("target_path") or primary_uri)
     artifact_changes: list[dict[str, Any]] = []
     if "@@" in diff_text:
         artifact_changes = parse_unified_diff_to_artifact_changes(diff_text, fallback_uri=target_uri)
     else:
-        snippet = _clean_str(merged.get("replacement_text") or merged.get("patched_code"))
+        snippet = replacement
         if not snippet and diff_text and not diff_text.startswith(("diff ", "--- ")):
             snippet = diff_text
         if snippet and target_uri != "unknown":
