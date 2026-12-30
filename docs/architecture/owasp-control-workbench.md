@@ -1111,6 +1111,9 @@ a lead with its own file, line, rationale, evidence, score and `untrusted_input`
   dispute makes it `dissent`, so it does not say whether the row holds a verified failure. `verified_gap` does.
 - A verified failure needs evidence that resolves. If the evidence of one does not, the gap list names it under
   `coverage_gaps` and keeps the other verified failures of the row. Citations of other answers have no say.
+- An entry of the gap list and each of its failures carry the `limitations` of the failing answer. The review club's short list
+  repeats those that weaken it, for example that no call to a cited place is known. A cited place without a known call is
+  named after the others.
 - The lead's identity comes from the snapshot, control, place, function and question. The place includes the columns
   of the site, or its text where it has no columns, so two calls on one line are two leads. The identity does not
   change with the attempt, batch, component or wording.

@@ -855,6 +855,19 @@ def test_club_names_each_failing_function_of_a_control_and_puts_the_areas_own_fi
     assert left_out == ["owasp-asvs:V8.2.2 refund src/billing/refund.cpp:20"]
 
 
+def test_club_is_told_on_how_little_a_control_failure_rests() -> None:
+    """Only what weakens the failure itself: the other limitations would change the questions of older runs."""
+    weak = "the finding also cites src/api/audit.cpp lines 3-9, but no call between it and the asked function is known"
+    core = SimpleNamespace(limits=SimpleNamespace(max_results=20), query_owasp_gaps=lambda **_: {"results": [{
+        "identity": _eid("precomputed_fact", "a"), "kind": "precomputed_fact", "index": "precomputed",
+        "payload": {"subject_path": "src/api/orders.cpp", "result": {
+            "control_identity": "owasp-asvs:V8.2.2", "component_id": "comp:orders", "control_status": "not_satisfied",
+            "message": "It trusts the order number of the client.", "limitations": ["Only one build was read", weak],
+            "evidence": [{"resolved": True, "source_identity": _eid("source_file", "src/api/orders.cpp")}]}}}]})
+    [record], _ = build_inline_owasp_gaps_context(core, ("src/api/orders.cpp",), component_id="comp:orders")
+    assert record["limitations"] == [weak]
+
+
 def test_club_reads_every_page_of_the_control_gaps_and_says_when_it_could_not() -> None:
     def row(number: int) -> dict[str, Any]:
         return {"identity": _eid("precomputed_fact", f"gap {number}"), "kind": "precomputed_fact", "index": "precomputed",

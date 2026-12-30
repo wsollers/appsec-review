@@ -90,7 +90,7 @@ from .stages import (
     question_view, reference_identity, stage_contract,
 )
 from .observations import (
-    ASSESSOR_ONLY, NO_FAILURE_FOUND, NOT_APPLICABLE, NOT_APPLICABLE_RULE, dispute_of, disputed_observations,
+    ALSO_CITES, ASSESSOR_ONLY, NO_FAILURE_FOUND, NOT_APPLICABLE, NOT_APPLICABLE_RULE, dispute_of, disputed_observations,
     missing_reviewer_only,
     no_failure_found, obligation_observations,
 )
@@ -2628,14 +2628,34 @@ def _callers_given_before(cached: Mapping[str, Any], part: Part, resolver: Evide
                      for identity, places in items.items()} for row_id, items in after.items()}
 
 
-def _may_call(context: Mapping[str, Any], asked: Mapping[str, Any]) -> bool:
-    """If the text of a source record can have a call by the name of the asked function. ``void parse(int size) const;``,
-    as in the function's own class, is none."""
-    name = re.escape(re.split(r"::|\.", asked["source_subject"]["name"])[-1])
-    text = c_subjects.blank_excerpt(context["excerpt"])
-    declared = {found.start(1) for found in re.finditer(
-        rf"(?<![\w.>:])(?!(?:return|else|do|throw|not|and|or|co_\w+)\b)[A-Za-z_]\w*\s+({name})\s*\([^;{{}}()]*\)[^;{{}}()]*;", text)}
-    return any(found.start() not in declared for found in re.finditer(rf"(?<!\w){name}\s*\(", text))
+def _may_call(cited: Mapping[str, Any], asked: Mapping[str, Any]) -> bool:
+    """If one of two functions without a known link can call the other, as far as their text tells.
+
+    The cited one then can be a way into the asked one, or what it runs, and the finding can wrongly rest on it.
+    """
+    if _names(cited, asked):
+        return True
+    called = cited.get("source_subject") or {}
+    # What the asked function calls is written behind its name: in its body or in the initialisers of a constructor.
+    return called.get("kind") == "function" and _names(
+        {"excerpt": c_subjects.blank_excerpt(asked["excerpt"]).partition("(")[2]}, cited)
+
+
+def _names(text: Mapping[str, Any], function: Mapping[str, Any]) -> bool:
+    """If this text names the function anywhere but in a declaration such as ``void parse(int size) const;``.
+
+    Every other use counts: its address can be called later, and a macro can call it. An operator has no name in a call.
+    """
+    owner, _, short = function["source_subject"]["name"].replace(".", "::").rpartition("::")
+    if re.match(r"operator(?!\w)", short) or short.startswith("operator "):
+        return True
+    maker = short.startswith("~") or short == owner.partition("<")[0].rpartition("::")[2]  # A constructor or destructor
+    name, code = re.escape(short.lstrip("~")), c_subjects.blank_excerpt(text["excerpt"])
+    declared = set() if maker or (text.get("source_subject") or {}).get("kind") == "function" else {
+        found.start(1) for found in re.finditer(
+            rf"(?<![\w.>:])(?!(?:return|else|do|throw|not|and|or|new|delete|case|goto|emit|Q_EMIT|co_\w+)\b)[A-Za-z_]\w*\s+({name})"
+            r"\s*\([^;{}()]*\)[^;{}()]*;", code)}
+    return any(found.start() not in declared for found in re.finditer(rf"(?<!\w){name}(?!\w)", code))
 
 
 @retrieval_caller(job_id="job_owasp_control_assessment", caller_kind="owasp_assessment")
@@ -2754,11 +2774,11 @@ def accept_obligations(package: Mapping[str, Any], proposal: Mapping[str, Any] |
                                 value["limitations"].append(reason)
                         bindings.append(binding)
                     if not bindings and primary and untold:
-                        # The defect needs the asked function's own citation. Code that doesn't even name a call of that
-                        # function is no way into it that the finding could wrongly rest on.
+                        # The defect needs the asked function's own citation. If neither function names the other, the cited
+                        # one is no part of a way through the asked one that the finding could wrongly rest on.
                         cited = resolved["reference"]["locator"]
                         value["limitations"].append(
-                            f"the finding also cites {cited.get('path')} lines {'-'.join(map(str, cited.get('lines') or ()))}, but "
+                            f"{ALSO_CITES} {cited.get('path')} lines {'-'.join(map(str, cited.get('lines') or ()))}, but "
                             "no call between it and the asked function is known")
                         bindings.append({"kind": "unlinked", "basis": "no call between the two is known",
                                          "primary": dict(primary[0]["reference"]), "context": dict(resolved["reference"])})

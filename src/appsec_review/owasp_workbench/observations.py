@@ -15,6 +15,9 @@ REVIEWER_ONLY = "reviewer_only"
 ASSESSOR_NOT_APPLICABLE = "assessor_not_applicable"
 # The assessor failed it with a valid citation, and neither the reviewer nor the second verifier confirmed that.
 ASSESSOR_ONLY = "assessor_only"
+# How the limitations begin that say on how little a confirmed failure rests.
+ALSO_CITES = "the finding also cites"
+NOT_BY_REVIEWER = "The independent reviewer did not confirm this failure"
 # The question does not fit the code it names. This is neither a pass nor a failure.
 NOT_APPLICABLE = "not_applicable"
 NOT_APPLICABLE_RULE = (
@@ -34,6 +37,11 @@ _LABELS = {
                              "failed it: ",
     ASSESSOR_ONLY: "Claimed by the assessor only, neither other model confirmed it: ",
 }
+
+
+def weakening(limitations: Iterable[Any]) -> list[str]:
+    """The limitations of a confirmed failure that whoever builds on it has to know."""
+    return [text for text in map(str, limitations) if text.startswith((ALSO_CITES, NOT_BY_REVIEWER))]
 
 
 def no_failure_found(outcome: Any, review: Any) -> bool:

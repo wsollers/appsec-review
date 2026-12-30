@@ -53,14 +53,20 @@ def _question(answer: Mapping[str, Any]) -> str:
     return recogniser.rpartition("/")[0] or recogniser or str(obligation.get("invariant") or "")
 
 
+def limitations_of(answers: Iterable[Mapping[str, Any]]) -> set[str]:
+    """The limitations that the models and the checks gave for these answers."""
+    return {text for answer in answers for item in (
+        answer, answer.get("independent_assessment") or {}, answer.get("failure_check") or {})
+        for text in item.get("limitations") or ()}
+
+
 def own_record(record: Mapping[str, Any], answers: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     """The row as if only these failed answers had been given."""
     wanted = {obligation_id(answer) for answer in answers}
     failed = [answer for answer in answers if answer.get("final_outcome") == "not_satisfied"]
     dispositions = {answer.get("disposition") for answer in failed or answers}
     reviews = [answer.get("independent_assessment") or {} for answer in answers]
-    checks = [answer.get("failure_check") or {} for answer in answers]
-    own_limits = {text for item in (*answers, *reviews, *checks) for text in item.get("limitations") or ()}
+    own_limits = limitations_of(answers)
     of_row = len({*(record.get("limitations") or ())} - own_limits - {AGREED_ONLY})
     unconfirmed = "independently_assessed" in dispositions and untrusted_input_reach(
         {"control_identity": record.get("control_identity"), "obligations": answers}) == REACH_NOT_SHOWN

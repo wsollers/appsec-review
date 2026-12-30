@@ -11,7 +11,7 @@ from typing import Any
 from appsec_review.review.verifier_models import model_family, same_model, stand_in_allowed
 
 from .batching import _slice_package_obligations
-from .observations import NOT_APPLICABLE
+from .observations import NOT_APPLICABLE, NOT_BY_REVIEWER
 
 NAME = "failure_check"
 MISSING = "only one of two verifiers answered"
@@ -102,7 +102,7 @@ def settle(first: dict[str, Any], second: Mapping[str, Any], third: Mapping[str,
             disposition = "dissent" if rejected else "unresolved"
         else:
             first["limitations"] = [*first.get("limitations", ()), (
-                f"The independent reviewer did not confirm this failure, a second verifier did. The reviewer "
+                f"{NOT_BY_REVIEWER}, a second verifier did. The reviewer "
                 f"{reviewer}: {_clip(second)}")]
     first[NAME] = {**{key: value for key, value in third.items() if key != "obligation"},
                    "configured_model": configured, "answered_by": checkers, "disposition": disposition,
