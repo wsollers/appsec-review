@@ -117,17 +117,16 @@ def test_a_run_whose_job_has_finished_with_another_store_is_told_to_run_the_job_
     unseal_tree(tmp_path)
 
 
-def test_a_store_with_an_accepted_empty_table_is_taken_only_by_a_run_that_accepts_it_too(tmp_path, monkeypatch, capsys):
-    entry = f"{SERVER}:input_parameters"
-    source = Run(tmp_path / "other", monkeypatch, accepted_empty_tables=[entry])
+@pytest.mark.parametrize("scope, taken", [(CLIENT, False), (SERVER, True)], ids=["without", "with"])
+def test_a_store_with_an_accepted_empty_table_is_taken_only_by_a_run_that_accepts_it_too(tmp_path, monkeypatch, capsys, scope, taken):
+    source = Run(tmp_path / "other", monkeypatch, accepted_empty_tables=[f"{SERVER}:input_parameters"])
     source.go()
-    for name, accepted, taken in (("without", [f"{CLIENT}:input_parameters"], False), ("with", [entry], True)):
-        run = Run(tmp_path / name, monkeypatch, accepted_empty_tables=accepted)
-        run.go()
-        shutil.move(run.store(), tmp_path / f"{name}-store")
-        capsys.readouterr()
-        assert (_import(run, source.store()) == 0) is taken
-        assert ("accepted empty tables" in capsys.readouterr().err) is not taken
+    run = Run(tmp_path / "run", monkeypatch, accepted_empty_tables=[f"{scope}:input_parameters"])
+    run.go()
+    shutil.move(run.store(), tmp_path / "store")
+    capsys.readouterr()
+    assert (_import(run, source.store()) == 0) is taken
+    assert ("accepted empty tables" in capsys.readouterr().err) is not taken
     unseal_tree(tmp_path)
 
 

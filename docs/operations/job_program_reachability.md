@@ -31,8 +31,8 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `acceptance` | `acceptance.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_program_reachability/job.py#L315) |
-| `analyse` | `analyse.databases` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_program_reachability/job.py#L284) |
+| `acceptance` | `acceptance.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_program_reachability/job.py#L319) |
+| `analyse` | `analyse.databases` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_program_reachability/job.py#L288) |
 
 ### Accepted input declarations
 
@@ -267,8 +267,9 @@ missing queries: they are gaps of the program, make functions `unknown`, and don
 
 A program with 1000 or more functions of its own with a body nearly always has rows in `pointer_calls`, `input_parameters` and
 `input_returned`. If one of them is empty, the review stops, because the result may be wrong. There is one exception: the last two
-follow only input of the kinds `network`, `remote`, `ipc` and `file`. If `inputs` has rows, but none of these kinds, both are rightly
-empty and nothing stops.
+follow only input of the kinds `network`, `remote`, `ipc` and `file`. If `inputs` has rows and all are of the kinds `user_interface`,
+`environment`, `command_line`, `registry`, `database` or `local`, both are rightly empty. Then nothing stops, and a gap of the job
+names the tables and the kinds. An input of any other kind keeps the stop.
 
 An empty table can also be right if `inputs` is empty, for example if only declared functions get input. The result is kept, so a
 restart changes nothing and runs no query again. To go on:
@@ -294,7 +295,9 @@ database, the job writes the event `PROGRAM_ACCEPTED_TABLES_UNUSED`.
 | Gap or error | What to do |
 |---|---|
 | `no binary evidence` | Nothing, if there is none. Otherwise see [below](#binary-evidence). |
-| `no compile list` | The build recorded no list of the files it compiled, so a file that the database lacks can hide a caller. |
+| `may be empty although the query finished` | Nothing, if the program really gets no input of another kind than the gap names. See [empty tables](#empty-tables-in-a-large-program). |
+| `no compile list` | The build recorded no list of the files it compiled, or an imported database lacks some of its extractor's logs (`log/extractor`). So a file that the database lacks can hide a caller, and no finding is held back because its file isn't built. |
+| `the list of the build's N compiled files comes from the extractor's logs` | Nothing, if the imported database is from a complete build. After an incremental build, make the database again from a clean one: findings in files that it didn't compile are held back as not built. |
 | `the query NAME has no result` | The reason is behind it. Give it more memory or time and restart the run. |
 | `the Windows container host has N MB of free memory` | Restart the run when the host is less busy, or raise `memory_wait_seconds`. |
 | `the free memory of the Windows container host isn't known` | The queries got only 4096 MB. That is no problem if they finished. A query that needs more isn't tried again as a whole. For a large program, make sure that `docker info` on that host reports its memory. |

@@ -477,8 +477,8 @@ def _without_function(item: Mapping[str, Any], programs: Sequence[Program], foun
     """What the builds know about a C or C++ place for which none of them has a function, by what ``locate`` found.
 
     ``file_not_built`` if each records the file as not compiled, ``NO_FUNCTION_THERE`` if one has the file. ``NO_TRACE`` if one
-    has neither a function nor a gap for the path, and none says more: that is all a store keeps of a compiled file without a
-    function, and of a path that is spelled in another way. Empty for other languages, which these builds never have, and for a
+    has neither a function nor a gap for the path, and none says more: the path is spelled in another way, or the store lacks the
+    list of its build's files and the file has no function. Empty for other languages, which these builds never have, and for a
     place about which a gap says something else.
     """
     path = item.get("path") or ""
@@ -488,7 +488,7 @@ def _without_function(item: Mapping[str, Any], programs: Sequence[Program], foun
     if said and all(reasons == NOT_COMPILED for reasons in said):
         return UNBUILT
     silent = [program for program, reasons in zip(programs, said, strict=True) if "file_not_in_program" in reasons]
-    if any(OUTSIDE_FUNCTIONS in reasons for reasons in said) or any(program.files(path) for program in silent):
+    if any(OUTSIDE_FUNCTIONS & reasons for reasons in said) or any(program.files(path) for program in silent):
         return NO_FUNCTION_THERE
     return NO_TRACE if silent else ""
 
