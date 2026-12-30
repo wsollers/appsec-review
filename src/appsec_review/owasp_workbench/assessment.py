@@ -58,6 +58,7 @@ from appsec_review.retrieval.core import retrieval_caller
 from appsec_review.storage import canonical_json, file_sha256
 from appsec_review.storage.shared import PublicationThreadPoolExecutor, consume_named, publish_named, safe_path
 from .batching import (
+    LOOKED_UP_TIER,
     REQUEST_RULE,
     Part,
     _slice_package_obligations,
@@ -1019,7 +1020,7 @@ def _plan_packed_parts(
             )
             if "trimmed" in sub_trimmed:
                 sub_trimmed["trimmed"]["max_input_tokens"] = budget
-            if sub_after <= headroom_budget and "excerpts" not in sub_tiers:
+            if sub_after <= headroom_budget and not {"excerpts", LOOKED_UP_TIER} & {*sub_tiers}:
                 names = ", ".join(sub_tiers) if sub_tiers else "nothing trimmable"
                 gap = (
                     f"input_budget: request estimate {sub_size} tokens exceeded max_input_tokens {budget}; trimmed "
