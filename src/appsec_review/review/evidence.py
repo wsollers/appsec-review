@@ -45,6 +45,7 @@ from appsec_review.graph.bounds import (
     sink_destination_bytes,
 )
 from appsec_review.graph.normalize import RANGE_ANALYSIS_METHODS
+from appsec_review.machine_faults import raise_machine_fault
 from appsec_review.retrieval.core import RetrievalCore, RetrievalGap, RetrievalIntegrityError
 from appsec_review.retrieval.model import EntityKind, LogicalIdentity
 from appsec_review.review.identity import make_id, sha256_hex
@@ -314,9 +315,7 @@ def read_all_pages(query: Callable[..., Mapping[str, Any]], /, *, max_pages: int
 
 
 _MAX_LOOKUP_PAGES = 200
-# What concerns the data that was asked for. A fault of the machine (memory, open files, disk) is raised: it says
-# nothing about the code under review.
-_NOT_READABLE = (RetrievalGap, LookupError, ValueError, TypeError, FileNotFoundError, PermissionError)
+_NOT_READABLE = (RetrievalGap, LookupError, ValueError, TypeError, OSError)  # unless ``raise_machine_fault`` raises
 
 
 def _read_rows(core: RetrievalCore, query: Callable[..., Mapping[str, Any]], /,
@@ -326,7 +325,8 @@ def _read_rows(core: RetrievalCore, query: Callable[..., Mapping[str, Any]], /,
         return read_all_pages(query, max_pages=_MAX_LOOKUP_PAGES, limit=min(100, core.limits.max_results), **parameters)
     except RetrievalIntegrityError:
         raise
-    except _NOT_READABLE:
+    except _NOT_READABLE as exc:
+        raise_machine_fault(exc)
         return None
 
 
@@ -337,7 +337,8 @@ def read_sinks(core: RetrievalCore, path: str) -> list[Mapping[str, Any]] | None
                                limit=min(100, core.limits.max_results))
     except RetrievalIntegrityError:
         raise
-    except _NOT_READABLE:
+    except _NOT_READABLE as exc:
+        raise_machine_fault(exc)
         return None
 
 
@@ -452,7 +453,8 @@ def sinks_shown_unguarded(core: RetrievalCore, sinks: Collection[Mapping[str, An
         )
     except RetrievalIntegrityError:
         raise
-    except _NOT_READABLE:
+    except _NOT_READABLE as exc:
+        raise_machine_fault(exc)
         return False
 
 
@@ -541,7 +543,8 @@ def bound_check(core: RetrievalCore, relation: EvidenceRelation, claim: Claim, *
         return BoundCheck.INCONCLUSIVE if analysed else BoundCheck.NOT_ANALYSED
     except RetrievalIntegrityError:
         raise
-    except _NOT_READABLE:
+    except _NOT_READABLE as exc:
+        raise_machine_fault(exc)
         return BoundCheck.NOT_ANALYSED
 
 
@@ -554,14 +557,16 @@ def _read_accepted_file_lines(core: RetrievalCore, path: str) -> tuple[str, ...]
             found = core.find(kind=EntityKind.SOURCE_FILE.value, path=qpath, indexes=("source",), limit=1).get("results", ())
         except RetrievalIntegrityError:
             raise
-        except (RetrievalGap, LookupError, ValueError, PermissionError, TypeError, OSError):
+        except (RetrievalGap, LookupError, ValueError, PermissionError, TypeError, OSError) as exc:
+            raise_machine_fault(exc)
             found = ()
         if found and isinstance(found[0], Mapping):
             sid = str(found[0].get("identity") or "")
             if sid.startswith("asr:source_file:"):
                 try:
                     src_rec, _ = core.read_source_lines(identity=sid)
-                except (RetrievalGap, LookupError, ValueError, PermissionError, OSError):
+                except (RetrievalGap, LookupError, ValueError, PermissionError, OSError) as exc:
+                    raise_machine_fault(exc)
                     src_rec = None
                 if isinstance(src_rec, Mapping) and isinstance(src_rec.get("lines"), (list, tuple)):
                     return tuple(str(x) for x in src_rec["lines"])
@@ -630,7 +635,8 @@ def _single_call_site_masks_or_bounds_arg(
                     caller_start = c_sl
         except RetrievalIntegrityError:
             raise
-        except (RetrievalGap, LookupError, ValueError, PermissionError, OSError):
+        except (RetrievalGap, LookupError, ValueError, PermissionError, OSError) as exc:
+            raise_machine_fault(exc)
             pass
     if caller_start is None:
         return False
@@ -816,7 +822,8 @@ def _caller_edge_bounds_callee_sink(
                 affected_paths.add(str(a_rows[0]["location"]["path"]))
         except RetrievalIntegrityError:
             raise
-        except (RetrievalGap, LookupError, ValueError, PermissionError, OSError):
+        except (RetrievalGap, LookupError, ValueError, PermissionError, OSError) as exc:
+            raise_machine_fault(exc)
             continue
 
     files: dict[str, tuple[str, ...] | None] = {}
@@ -878,7 +885,8 @@ def resolve_handoff_target_entities(
             rows = core.find(identity=eid, limit=1).get("results", ())
         except RetrievalIntegrityError:
             raise
-        except (RetrievalGap, LookupError, ValueError, PermissionError, OSError):
+        except (RetrievalGap, LookupError, ValueError, PermissionError, OSError) as exc:
+            raise_machine_fault(exc)
             rows = ()
         if not rows or not isinstance(rows[0], Mapping):
             continue
@@ -1122,7 +1130,8 @@ def _sink_destination(core: RetrievalCore, sink: Any) -> int | None:
                 results.append(payload["result"])
     except RetrievalIntegrityError:
         raise
-    except (RetrievalGap, LookupError, ValueError):  # unavailable means "not shown", never a contradiction
+    except (RetrievalGap, LookupError, ValueError) as exc:  # unavailable means "not shown", never a contradiction
+        raise_machine_fault(exc)
         return None
     return sink_destination_bytes(results)
 

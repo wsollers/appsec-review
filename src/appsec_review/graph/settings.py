@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from appsec_review.graph.contract import GraphSettings
+from appsec_review.machine_faults import raise_machine_fault
 from appsec_review.storage import file_sha256
 
 GRAPH_JOB = "job_code_graph_index"
@@ -58,6 +59,7 @@ def run_configuration(run_root: Path, expected_sha256: str | None = None) -> Map
     except (OSError, ValueError) as error:
         if isinstance(error, RunConfigurationError):
             raise
+        raise_machine_fault(error)
         raise RunConfigurationError(f"run-bound resolved configuration is unreadable: {error}") from error
     if not isinstance(document, Mapping):
         raise RunConfigurationError("run-bound resolved configuration is not an object")

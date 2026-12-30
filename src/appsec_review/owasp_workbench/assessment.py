@@ -51,6 +51,7 @@ from appsec_review.inference.response_remediation import (
     resolve_response_remediation_attempts,
 )
 from appsec_review.inference.usage import total_reported
+from appsec_review.machine_faults import raise_machine_fault
 from appsec_review.observability import PipelineLog
 from appsec_review.retrieval.core import retrieval_caller
 from appsec_review.storage import canonical_json, file_sha256
@@ -2418,6 +2419,7 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
                         component_id=allowed[query["source_identity"]], locator=locator,
                         max_lines=settings.max_source_lines))
             except (ValueError, OSError, UnicodeError) as exc:
+                raise_machine_fault(exc)
                 resolver.metrics["denials"] += 1
                 responses.append({"gap": f"{type(exc).__name__}: {exc}"})
                 retrieval.update(terminal_status="FAILED", error_class=type(exc).__name__,

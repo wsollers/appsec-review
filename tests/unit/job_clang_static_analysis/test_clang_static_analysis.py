@@ -1,17 +1,20 @@
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 from pathlib import Path
 import sqlite3
 from types import MappingProxyType, SimpleNamespace
 
+import pytest
+
 from appsec_review.container_runtime.executor import ExecutionResult
 from appsec_review.jobs.cpp_index_scopes import IndexScope
 from appsec_review.jobs.engineering_contracts import CLANG_STATIC_HANDOFF_SCHEMA
 from appsec_review.jobs.job_clang_static_analysis import JOB_ID, TOOL_ID, build_job
 from appsec_review.jobs.job_clang_static_analysis.job import (
-    ENGINES, OUTPUT_SCHEMA, _analyze_scope, _read_output,
+    ENGINES, OUTPUT_SCHEMA, _analyze_scope, _read_output, _read_units,
 )
 from appsec_review.runtime import UnitContext
 from appsec_review.storage import file_sha256
@@ -498,3 +501,31 @@ def test_staged_wrapper_hashes_platform_file_inside_customer_review_scope(
     assert executor.calls == list(ENGINES)
     assert result["terminal_status"] == "SUCCEEDED"
     assert result["observation_count"] == 2
+
+
+def test_a_fault_of_the_machine_is_neither_malformed_output_nor_a_missing_tool(monkeypatch, tmp_path: Path) -> None:
+    fault = OSError(errno.EMFILE, "too many open files")
+
+    class Failing:
+        def execute(self, _request):
+            raise fault
+
+    with pytest.raises(OSError) as raised:
+        _analyze_scope(_unit(tmp_path / "unit"), _scope(tmp_path / "scope"), lambda _unit: Failing())
+    assert raised.value is fault
+
+    output = tmp_path / "output.json"
+    output.write_text("{}", encoding="utf-8")
+
+    def read(error):
+        def fails(*_args, **_options):
+            raise error
+        monkeypatch.setattr(Path, "read_text", fails)
+        return (lambda: _read_output(output, engine="clang-tidy", max_bytes=1024, max_diagnostics=5)[1],
+                lambda: _read_units(output, max_bytes=1024))
+
+    for look in read(fault):
+        with pytest.raises(OSError, match="too many open files"):
+            look()
+    diagnostics, units = read(PermissionError(errno.EACCES, "refused"))
+    assert diagnostics() == ["clang-tidy result was malformed JSON"] and units() is None

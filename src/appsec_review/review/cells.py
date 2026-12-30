@@ -50,6 +50,7 @@ from appsec_review.inference.response_remediation import (
     resolve_response_remediation_attempts,
 )
 from appsec_review.inference.usage import Usage
+from appsec_review.machine_faults import raise_machine_fault, shows_machine_fault
 from appsec_review.runtime import execution_safety as safety
 from appsec_review.retrieval._query_work import CursorError, RequestError
 from appsec_review.retrieval.core import _CALLER, RetrievalGap, RetrievalIntegrityError, retrieval_caller
@@ -940,8 +941,8 @@ def run_cell(spec: CellSpec, *, infer: Infer, core: Any, capability: CellCapabil
                                    max_transcript_bytes=max_transcript_bytes)
         except BaseException as exc:
             routing = CopilotRoutingError.observed(exc)
-            if failure_category(exc) is FailureCategory.CANCELLED:
-                conversation_ended(None, cell_id)
+            if failure_category(exc) is FailureCategory.CANCELLED or shows_machine_fault(exc):
+                conversation_ended(None, cell_id)  # The answers so far are good: a restart goes on from them.
             else:
                 answer_rejected()  # A restart must not meet this error with the same answer again.
                 conversation_ended(False, cell_id)
@@ -2923,6 +2924,7 @@ def _retrieve(spec: CellSpec, cell_id: str, attempt: _Attempt, capability: CellC
             "leave the cursor out to start the list again" if wrong_cursor else str(exc)[:200],
             decision.filter_sha256), counted=not free)
     except (RetrievalGap, ValueError, LookupError, OSError, RuntimeError, sqlite3.Error) as exc:
+        raise_machine_fault(exc)
         # The ledger retains the failure site; the hunter projection never echoes raw parameters or exceptions.
         site, frames = _failure_site(exc)
         call.update(status="tool_error", error_class=type(exc).__name__)
@@ -3104,7 +3106,8 @@ def _cursor_after(core: Any, tool: str, parameters: Mapping[str, Any], rows: Seq
         again = getattr(core, tool)(**{**dict(parameters), **size})
     except RetrievalIntegrityError as exc:
         raise IntegrityError(f"retrieval core integrity failure: {type(exc).__name__}") from exc
-    except (RetrievalGap, ValueError, LookupError, OSError, RuntimeError, sqlite3.Error):
+    except (RetrievalGap, ValueError, LookupError, OSError, RuntimeError, sqlite3.Error) as exc:
+        raise_machine_fault(exc)
         return None
     if [_plain(row) for row in again.get("results", ()) or ()] != [_plain(row) for row in rows[:count]]:
         return None
@@ -3363,6 +3366,7 @@ def _expand(spec: CellSpec, attempt: _Attempt, capability: CellCapability, core:
         except (RetrievalGap, ValueError, LookupError, OSError, RuntimeError, sqlite3.Error) as exc:
             if isinstance(exc, RetrievalIntegrityError):
                 raise
+            raise_machine_fault(exc)
             if not isinstance(exc, (RetrievalGap, RequestError)):
                 safety.retain_failure("review.expand", exc)
                 safety.fail(f"retrieval expansion failed: {type(exc).__name__}", action="review.expand")

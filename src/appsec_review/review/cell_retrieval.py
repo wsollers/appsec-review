@@ -30,6 +30,7 @@ from appsec_review.graph.contract import (
     SOURCE_CLASS_MODES,
     Mode,
 )
+from appsec_review.machine_faults import raise_machine_fault
 from appsec_review.retrieval.core import RetrievalGap, RetrievalIntegrityError
 from appsec_review.retrieval.model import EntityKind, LogicalIdentity
 from appsec_review.review.models import IntegrityError
@@ -789,6 +790,7 @@ def _find_or_raise(
     except (LookupError, PermissionError):  # Not there, or not for this cell to read.
         return {"results": []}
     except (RetrievalGap, ValueError) as exc:
+        raise_machine_fault(exc)
         raise _Unanswered(type(exc).__name__) from exc
     if resp.get("status", "ok") != "ok":
         raise _Unanswered(str(resp["status"]))

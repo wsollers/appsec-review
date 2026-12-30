@@ -123,8 +123,8 @@ def lane_run(tmp_path: Path, multi_hop_fixture: Mapping[str, Any], shared_review
 
 
 def _lane_run(tmp_path: Path, fixture: Mapping[str, Any], assets: Mapping[str, Any], name: str, *,
-              recording: bool = False) -> tuple[Callable[[], dict[str, Any]], CountedInfer, Path, Path]:
-    """The production lane over one package with one claim, in a run folder of its own."""
+              recording: bool = False, packages: int = 1) -> tuple[Callable[[], dict[str, Any]], CountedInfer, Path, Path]:
+    """The production lane over packages with one claim each, in a run folder of its own."""
     root = tmp_path / name
     run_root = root / fixture["run_id"]
     shutil.copytree(fixture["run_root"], run_root)
@@ -139,7 +139,7 @@ def _lane_run(tmp_path: Path, fixture: Mapping[str, Any], assets: Mapping[str, A
             review = Review(root, fixture, {**assets, **caches}, model=recorded(infer) if recording else infer)
             review.context = replace(review.context, receipts_root=unit_root / "cells")
             review.ledger = unit_root / "hunt.jsonl"
-            del review.packages[1:]
+            del review.packages[packages:]
             document = review.run()
         projection = project(merge_shards([review.ledger]).events)
         assert verify_receipts(projection, review.context.receipts_root) == len(projection.cells)
@@ -230,8 +230,8 @@ def _club_answer(request: Any, *, timeout_seconds: int) -> ModelResult:
                           for name, kinds in cites.items()}}}, input_tokens=80, output_tokens=40)
 
 
-def _club_run(tmp_path: Path, name: str, infer: Callable[..., ModelResult] = _club_answer,
-              ) -> tuple[Callable[[], dict[str, Any]], CountedInfer, Mapping[str, Any]]:
+def _club_run(tmp_path: Path, name: str, infer: Callable[..., ModelResult] = _club_answer, *,
+              recording: bool = False) -> tuple[Callable[[], dict[str, Any]], CountedInfer, Mapping[str, Any]]:
     """The production verification of two club propositions, one after the other, in a run folder of its own."""
     fixture = _build_fixture_in_dir(
         tmp_path / name, shared_target_root=tmp_path / "source", verifier_workers=1, propositions=[
@@ -243,9 +243,13 @@ def _club_run(tmp_path: Path, name: str, infer: Callable[..., ModelResult] = _cl
                            lambda request: request.task_input["input"]["claim"]["proposition_id"])
 
     def step() -> dict[str, Any]:
-        done = club.verify_independent_club_propositions(
-            unit=fixture["unit"], scope=fixture["scope"], settings=fixture["settings"], repository_root=REPO_ROOT,
-            infer=counted, schemas=fixture["schemas"], projection=fixture["projection"])
+        scope = unit_scope(run_root=fixture["run_root"], job_id=JOB, repository_root=None, target_root=None,
+                           attempt_id="attempt_0001", unit_id=UNIT) if recording else nullcontext()
+        with scope:
+            done = club.verify_independent_club_propositions(
+                unit=fixture["unit"], scope=fixture["scope"], settings=fixture["settings"], repository_root=REPO_ROOT,
+                infer=recorded(counted) if recording else counted, schemas=fixture["schemas"],
+                projection=fixture["projection"])
         assert done is not None
         return {row["proposition_id"]: row
                 for row in read_bound_json(fixture["run_root"], done.report_ref)["propositions"]}

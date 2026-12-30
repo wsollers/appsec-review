@@ -10,7 +10,7 @@ import pytest
 from appsec_review.jobs.job_inference_security_review import teams
 from appsec_review.reachability.callers import Call, Called, Callee, Known, Open
 from appsec_review.retrieval.core import RetrievalGap
-from appsec_review.retrieval.workers import LookupUnanswered
+from appsec_review.retrieval.workers import LookupLost, LookupUnanswered
 from appsec_review.review import verifier_context
 from appsec_review.review.asked_source import lines_shown, next_source, places_read, reads_of, wants_in
 from appsec_review.review.cells import _bound
@@ -302,7 +302,7 @@ def test_calls_of_the_code_graph_are_read_in_a_lookup_worker_and_a_lost_lookup_i
 
 
 @pytest.mark.parametrize("fault", [
-    LookupUnanswered("lost", "the system has no room for a lookup process"), LookupUnanswered("stopped", "stopping"),
+    LookupLost("the system has no room for a lookup process"), LookupUnanswered("stopped", "stopping"),
     OSError(errno.EMFILE, "too many open files"), MemoryError(), RuntimeError("can't start new thread")], ids=repr)
 def test_a_fault_of_the_machine_is_not_a_list_of_calls_that_may_be_incomplete(monkeypatch, fault):
     monkeypatch.setattr(verifier_context, "alternate_cpg_shards", lambda _core: ("shard",))
