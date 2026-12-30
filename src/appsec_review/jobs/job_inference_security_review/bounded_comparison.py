@@ -4,7 +4,7 @@ from __future__ import annotations
 from dataclasses import replace
 import os
 import re
-from typing import Any, Mapping
+from typing import Any, Callable, Mapping
 
 from appsec_review.guidance.compose import compose_comparison_bundle, pin_bundle, render_prompt
 from appsec_review.inference import ModelOutputError, ReviewModelRequest
@@ -26,7 +26,7 @@ from appsec_review.review.bounded_club import ClubQuestion
 from appsec_review.review.cells import CellBudgetExceeded
 from appsec_review.review.identity import make_id, sha256_hex
 from appsec_review.review.models import IntegrityError, Role
-from appsec_review.review.provider_outage import Reply
+from appsec_review.review.provider_outage import OutageGate, Reply
 from appsec_review.runtime import execution_safety as safety
 
 from .teams import CellCallAccounting, PackageWork, ReviewContext, _can_afford_cell_turn
@@ -138,13 +138,42 @@ def _answer(ctx: ReviewContext, value: Mapping[str, Any], card: Mapping[str, str
     return validated
 
 
-@safety.guarded("review.bounded_comparison")
 def comparison_reply(outcome: Mapping[str, Any]) -> Reply:
     if outcome["no_answer"]:
         return Reply.MISSING
-    return Reply.STORED if outcome["execution"] == "not_dispatched" else Reply.ANSWERED
+    return Reply.NO_CALL if outcome["execution"] == "not_dispatched" else Reply.ANSWERED
 
 
+def asked_together(gate: OutageGate, provider: str) -> tuple[
+        Callable[[ReviewContext, PackageWork, ClubQuestion, Mapping[str, Mapping[str, Any]]], dict[str, Any]],
+        Callable[[], dict[str, dict[str, Any]]]]:
+    """``compare`` and ``ask_again`` for ``publish_club``: the questions without an answer are asked again together."""
+    waiting: dict[str, tuple[Callable[[], dict[str, Any]], dict[str, Any]]] = {}
+
+    def published(outcome: Mapping[str, Any]) -> dict[str, Any]:
+        return {key: value for key, value in outcome.items() if key != "no_answer"}
+
+    def compare(ctx: ReviewContext, work: PackageWork, question: ClubQuestion,
+                evidence: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:
+        def ask() -> dict[str, Any]:
+            return compare_question(ctx, work, question, evidence)
+
+        def ask_later() -> dict[str, Any]:
+            with ctx.semaphore.acquire(work.lane):
+                return ask()
+
+        outcome = gate.ask_once(question.question_id, ask, comparison_reply, providers=(provider,))
+        if comparison_reply(outcome) is Reply.MISSING:
+            waiting[question.question_id] = (ask_later, outcome)
+        return published(outcome)
+
+    def ask_again() -> dict[str, dict[str, Any]]:
+        asked = gate.ask_again(waiting, comparison_reply, providers=(provider,))
+        return {question_id: published(outcome) for question_id, outcome in asked.items()}
+    return compare, ask_again
+
+
+@safety.guarded("review.bounded_comparison")
 def compare_question(ctx: ReviewContext, work: PackageWork, question: ClubQuestion,
                      evidence: Mapping[str, Mapping[str, Any]], *,
                      response_remediation_attempts: int | None = None) -> dict:

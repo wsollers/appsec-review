@@ -162,9 +162,13 @@ def _packet(ctx: ReviewContext, scope: AcceptedScope, work: PackageWork, questio
 
 def publish_club(*, scope: AcceptedScope, ctx: ReviewContext, works: Sequence[PackageWork],
                  register: ClubRegister, root: Path, ledger_head: str, claim_states: Mapping[str, str],
-                 compare: Compare,
+                 compare: Compare, ask_again: Callable[[], Mapping[str, Mapping[str, Any]]] | None = None,
                  report_dir: Path | None = None) -> tuple[dict[str, Any], dict[str, Any], list[dict[str, Any]]]:
-    """A write-once intake and pre-dispatch card survive job failure; neither authorizes a retry."""
+    """A write-once intake and pre-dispatch card survive job failure; neither authorizes a retry.
+
+    ``ask_again`` gives new results of ``compare`` by question, for those that got no answer. It is called once, after
+    all questions.
+    """
     if register.target_snapshot != scope.target_snapshot or ctx.core.manifest_sha256 != scope.manifest_sha256:
         raise IntegrityError("bounded club approval does not match the accepted snapshot or manifest")
     if any(q.claim_id is not None and q.claim_id not in claim_states for q in register.questions):
@@ -190,6 +194,7 @@ def publish_club(*, scope: AcceptedScope, ctx: ReviewContext, works: Sequence[Pa
     reasons: Counter[str] = Counter()
     records = []
     artifacts = [intake]
+    asked = []
     admitted = 0
     for number, question in enumerate(register.questions, 1):
         nominations = origins[question.question_id]
@@ -230,6 +235,11 @@ def publish_club(*, scope: AcceptedScope, ctx: ReviewContext, works: Sequence[Pa
             result = {"execution": "not_dispatched", "answer": None, "reason": reason,
                       "application_dispatched": False, "dispatched_evidence_ids": [],
                       "cited_evidence_ids": None, "receipt": None}
+        asked.append((question, intake_ids, assignment_id, card, reason, result))
+
+    second = ask_again() if ask_again is not None else {}
+    for number, (question, intake_ids, assignment_id, card, reason, result) in enumerate(asked, 1):
+        result = second.get(question.question_id, result)
         call_pin = _pin_comparison(scope, ctx.attempt_id, result)
         if call_pin is not None:
             artifacts.append(call_pin)

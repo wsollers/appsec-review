@@ -1062,12 +1062,20 @@ def _close_part_resolver_thread_pool(resolver: Any) -> None:
 def _part_reply(outcome: Mapping[str, Any]) -> Reply:
     if outcome.get("no_answer"):
         return Reply.MISSING
-    if outcome["status"] in {"reused", PART_FAILED}:
+    if outcome["status"] == "reused":
         return Reply.STORED
+    if outcome["status"] == PART_FAILED:
+        return Reply.NO_CALL
     if not any(attempt.get("dispatched") for attempt in outcome["attempts"]):
         return Reply.NOT_ASKED
     # Everything else ended by an answer, if only by an unusable one or a refusal.
     return Reply.SPENT if outcome["status"] in {"input_budget", "execution_deadline"} else Reply.ANSWERED
+
+
+def part_answered(part: Mapping[str, Any]) -> bool:
+    """Whether a published part ended by an answer, also an earlier one, a refusal or an unusable one."""
+    return not part.get("no_answer") and part.get("status") not in {
+        "input_budget", "execution_deadline", "not_dispatched", PART_FAILED}
 
 
 def _of_both_asks(asks: Sequence[dict[str, Any]], kept: dict[str, Any]) -> dict[str, Any]:
@@ -1147,13 +1155,17 @@ def investigate(*, repository_root: Path, run_root: Path, batch: Mapping[str, An
         if outage_gate is None:
             return _asked_part(idx, part_resolver)
         asks: list[dict[str, Any]] = []
+        first_end: list[float] = []
 
         def ask() -> dict[str, Any]:
             asks.append(_asked_part(idx, part_resolver))
+            first_end.append(time.time())
             return asks[-1]
 
         name = "/".join((batch["batch_id"], role, str(profile["model"]), *parts[idx].row_ids[:1], str(idx)))
-        return _of_both_asks(asks, outage_gate.ask(name, ask, _part_reply))
+        providers = sorted({str(asked["provider"]) for asked in (profile, rescue_profile) if asked is not None})
+        kept = _of_both_asks(asks, outage_gate.ask(name, ask, _part_reply, providers=providers))
+        return {**kept, "first_miss": {"at": first_end[0], "providers": providers}} if kept.get("no_answer") else kept
 
     def _asked_part(idx: int, part_resolver: EvidenceResolver) -> dict[str, Any]:
         """One part's outcome; a failure of its own leaves its rows unassessed and its siblings running."""
@@ -1346,7 +1358,7 @@ def investigate(*, repository_root: Path, run_root: Path, batch: Mapping[str, An
                       settings.review_flow is ReviewFlow.STAGED and outcome.get("receipt") else {}),
                    **_calibration(outcome["attempts"]),
                    **({"unread_sources": outcome["unread_sources"]} if outcome.get("unread_sources") else {}),
-                   **({"no_answer": outcome["no_answer"]} if outcome.get("no_answer") else {}),
+                   **{key: outcome[key] for key in ("no_answer", "first_miss") if outcome.get(key)},
                    "dispatch": part.dispatch, "trimmed": part.view.get("trimmed"), "status": outcome["status"]}
                   for part, outcome in zip(parts, outcomes, strict=True)],
         "row_status": row_status, "row_gaps": {key: sorted(set(item)) for key, item in row_gaps.items()},

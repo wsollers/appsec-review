@@ -164,7 +164,7 @@ from appsec_review.review.club_gate import (
 from appsec_review.review.issue_gate import IssueGate
 from appsec_review.review.issue_stream import LaneClaim, lane_claims
 from appsec_review.review.pre_vetting import budget_end, scored_with
-from appsec_review.review.provider_outage import OutageGate, cell_reply, record_unanswered
+from appsec_review.review.provider_outage import OutageGate, answers_of_job, cell_reply, record_unanswered
 from appsec_review.review.risk_exceptions import job_policy, keep_propositions, review_tracker_exceptions
 from appsec_review.review.scope import AcceptedScope
 from appsec_review.review.verifier_models import machine_check_missing, package_label, panel_slots, stand_ins_for
@@ -3251,7 +3251,8 @@ def preverify_independent_club_propositions(
 
                 (outcome, active_spec, active_cid, captured_requests, executed_provider, executed_model,
                  used_last_resort_non_distinct) = outages.ask(
-                    cid, _ask, lambda asked: cell_reply(asked[0]), group=prop.proposition_id)
+                    cid, _ask, lambda asked: cell_reply(asked[0]), group=prop.proposition_id,
+                    providers={profile.provider for profile in (spec, effective_fallback) if profile is not None})
 
                 club_origin_actors = [
                     ActorRecord(
@@ -4026,7 +4027,9 @@ def preverify_independent_club_propositions(
                 spool=spool,
                 name_prefix="club-verifier",
             )
-            outages = OutageGate(settings.lanes.incomplete_gap_ratio, cancelled=lambda: pipeline.aborted)
+            outages = OutageGate(settings.lanes.incomplete_gap_ratio, cancelled=lambda: pipeline.aborted,
+                                 answered_elsewhere=answers_of_job(
+                                     run_root, "job_inference_security_review", unit.job.attempt_id))
             seeds = [_PropositionSeedItem(idx=idx, prop=prop) for idx, prop in vetted]
             pipeline.run(
                 seeds,

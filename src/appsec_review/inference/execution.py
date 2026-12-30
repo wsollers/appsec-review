@@ -6,7 +6,7 @@ Infer implementations must honor their timeout and finish cancellation before re
 """
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
 import hashlib
 import json
@@ -36,7 +36,7 @@ from .cyber_filter import (
 )
 from .errors import (
     CopilotRoutingError, ExecutionContractError, ExecutionLimit, FailureCategory, ModelOutputError,
-    ModelTimeout, ModelTokenCapExceeded, PromptLimitExceeded, ProviderError, failure_category,
+    ModelTimeout, ModelTokenCapExceeded, PromptLimitExceeded, ProviderError, REQUEST_DECLINED, failure_category,
 )
 from .recording import answer_rejected
 from .refusal_fallback import RefusalFallback, raise_if_refused, refusal_fallback_of
@@ -300,6 +300,34 @@ def _sanitize_provider_detail(error: BaseException | None) -> dict[str, Any] | N
             scrubbed = scrub_provider_text(str(value), max_chars=256).strip()
             cleaned[name] = scrubbed or None
     return cleaned or None
+
+
+def _receipt_folder(job_id: str, attempt_id: str) -> str:
+    return f"data/inference-executions/{_digest({'job_id': job_id, 'attempt_id': attempt_id})}"
+
+
+def answered_since(run_root: Path, job_id: str, attempt_id: str, *, providers: Iterable[str], since: float) -> bool:
+    """Whether one of ``providers`` answered any call of this attempt after ``since`` (``time.time()``).
+
+    It reads the receipts, so it also sees the calls of the job's other processes. A refusal and an unusable answer
+    are answers too, a replayed one is not.
+    """
+    wanted = {_identity(provider) for provider in providers}
+    try:
+        with os.scandir(Path(run_root) / _receipt_folder(job_id, attempt_id)) as found:
+            executions = [entry.path for entry in found if entry.stat().st_mtime >= since]
+    except FileNotFoundError:
+        return False
+    for execution in executions:
+        for path in Path(execution).glob("[0-9]*.json"):
+            if path.stat().st_mtime < since:
+                continue
+            receipt = json.loads(path.read_bytes())
+            if receipt["requested_provider"] in wanted and receipt["usage"]["source"] != "replay" and (
+                    receipt["response_sha256"] or receipt["category"] in {None, FailureCategory.SCHEMA.value}
+                    or receipt["failure_code"] in REQUEST_DECLINED):
+                return True
+    return False
 
 
 class Execution:
@@ -671,9 +699,9 @@ class Execution:
             self.receipts.append(receipt)
             if self.context is not None:
                 context = self.context
-                scope = _digest({"job_id": context.job_id, "attempt_id": context.attempt_id})
                 self.receipt_refs.append(immutable_bytes(context.run_root,
-                    f"data/inference-executions/{scope}/{self.execution_id}/{receipt.sequence:06d}.json",
+                    f"{_receipt_folder(context.job_id, context.attempt_id)}/{self.execution_id}/"
+                    f"{receipt.sequence:06d}.json",
                     canonical_json({**asdict(receipt), "run_id": context.run_id,
                                     "job_id": context.job_id, "attempt_id": context.attempt_id,
                                     "step_id": context.step_id, "task_id": context.task_id})))

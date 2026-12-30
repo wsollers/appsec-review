@@ -265,7 +265,7 @@ def is_system_fault(error: BaseException) -> bool:
 
 
 # The provider turned this one request away for its size, or refused it. It did answer.
-_NOT_AN_OUTAGE = frozenset({"content_filter", "content_filter_json", "http_413", "output_limit_rejected"})
+REQUEST_DECLINED = frozenset({"content_filter", "content_filter_json", "http_413", "output_limit_rejected"})
 
 
 def is_provider_outage(error: object) -> bool:
@@ -281,6 +281,6 @@ def is_provider_outage(error: object) -> bool:
     from appsec_review.inference.cyber_filter import is_cyber_refusal_exception
     from appsec_review.inference.refusal_fallback import unanswered_refusal
 
-    return not (str(getattr(error, "code", "")).strip().lower() in _NOT_AN_OUTAGE
+    return not (str(getattr(error, "code", "")).strip().lower() in REQUEST_DECLINED
                 or (getattr(error, "provider_detail", None) or {}).get("unrequested_budget_limit")
                 or is_cyber_refusal_exception(error) or unanswered_refusal(error))

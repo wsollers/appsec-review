@@ -28,7 +28,7 @@ from appsec_review.observability.events import MAX_RECORD_BYTES
 from appsec_review.inference.recording import share_answers_with
 from appsec_review.retrieval.core import RetrievalCore, resolve_context_manifest
 from appsec_review.retrieval.index import IndexSelection
-from appsec_review.review.provider_outage import DEFAULT_GAP_RATIO, OutageGate, require_answers
+from appsec_review.review.provider_outage import DEFAULT_GAP_RATIO, OutageGate, answers_of_job, require_answers
 from appsec_review.runtime import DispatchClass, Job, TargetAccess, Unit, UnitContext, UnitExecutor
 from appsec_review.runtime.capacity import CapacityExecutor, model_slots, share_calls
 from appsec_review.runtime.oom_guard import (
@@ -106,6 +106,7 @@ from appsec_review.owasp_workbench.assessment import (
     DYNAMIC_POOL_MAX_WORKERS,
     MAX_PART_WORKERS,
     gaps_before_review,
+    part_answered,
     prepare_guidance,
     run_batch,
 )
@@ -887,12 +888,26 @@ def _outage_ratio(unit: UnitContext) -> float:
         parse_frozen_inference_review_settings(review["settings"]).lanes.incomplete_gap_ratio)
 
 
+def _outage_gate(unit: UnitContext, failed: threading.Event) -> OutageGate:
+    return OutageGate(_outage_ratio(unit), cancelled=failed.is_set, answered_elsewhere=answers_of_job(
+        unit.job.run_root, "job_owasp_control_assessment", unit.job.attempt_id))
+
+
 def _require_answers(unit: UnitContext, batches: Iterable[Mapping[str, Any]], *roles: str) -> None:
-    """Stop the job if the provider left too many parts of this step's batches without an answer."""
+    """Stop the job if the provider left too many parts of these batches without an answer."""
     parts = [part for batch in batches for role in roles for part in (batch.get(role) or {}).get("parts", ())
              if part.get("dispatch")]
-    if missing := sum(bool(part.get("no_answer")) for part in parts):
-        require_answers(missing, len(parts), _outage_ratio(unit))
+    missing = [part for part in parts if part.get("no_answer")]
+    misses = [part["first_miss"] for part in missing if "first_miss" in part]
+
+    def answered_elsewhere() -> bool:
+        return bool(misses) and answers_of_job(
+            unit.job.run_root, "job_owasp_control_assessment", unit.job.attempt_id)(
+                {provider for miss in misses for provider in miss["providers"]}, min(miss["at"] for miss in misses))
+
+    if missing:
+        require_answers(len(missing), len(parts), _outage_ratio(unit), answered=any(map(part_answered, parts)),
+                        answered_elsewhere=answered_elsewhere)
 
 
 class _EarlyReviews:
@@ -1774,7 +1789,7 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
                 gate: OutageGate | None = None
                 failed = threading.Event()
                 if remaining_launched > 0 and typed.mode is AssessmentMode.ASSESSMENT:
-                    gate = OutageGate(_outage_ratio(unit), cancelled=failed.is_set)
+                    gate = _outage_gate(unit, failed)
                     base_resolver = _resolver(unit)
                     _warm_resolver(base_resolver)
                     shared_part_pool = _part_pool(limit, "owasp-val-part")
@@ -2117,7 +2132,7 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
             gate: OutageGate | None = None
             failed = threading.Event()
             if base_resolver is not None:
-                gate = OutageGate(_outage_ratio(unit), cancelled=failed.is_set)
+                gate = _outage_gate(unit, failed)
                 _warm_resolver(base_resolver)
                 review_part_pool = _part_pool(verify_workers, "owasp-rev-part")
             try:
@@ -2252,7 +2267,7 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
             base_resolver_box: list[Any] = []
             part_pool_box: list[CapacityExecutor] = []
             failed = threading.Event()
-            gate = OutageGate(_outage_ratio(unit), cancelled=failed.is_set)
+            gate = _outage_gate(unit, failed)
 
             def _ensure_resources() -> tuple[Any, CapacityExecutor]:
                 with res_lock:
@@ -2578,13 +2593,15 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
                 batches,
                 worker_cap=verify_cap,
             )
-            _require_answers(unit, reviewed_batches, "independent_review", "failure_check")
             reviewed_batches = sorted(
                 reviewed_batches,
                 key=lambda item: str(item.get("batch_id") or ""),
             )
             gaps = _row_gaps(unit, verified, _package_places(
                 unit.output("batching.build_packages").get("packages", {})))
+        # An outage may have left so few open questions in each cell that none of them stopped.
+        _require_answers(unit, reviewed_batches, "worker")
+        _require_answers(unit, reviewed_batches, "independent_review", "failure_check")
         row_gap_reasons = [gap for result in verified for gap in result.get("gaps", ())]
         gap_count = len(row_gap_reasons) + len({gap["reason"] for gap in gaps} - set(row_gap_reasons))
         states = [observation.get("state") for value in verified

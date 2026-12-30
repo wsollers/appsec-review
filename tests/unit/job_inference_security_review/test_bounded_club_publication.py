@@ -117,6 +117,27 @@ def test_granted_but_not_shown_and_stale_approval_do_not_dispatch(tmp_path):
     assert counts["execution"] == {"not_dispatched": 2} and counts["decided"] == 0
 
 
+def test_second_answers_replace_the_first_results_of_their_questions(tmp_path):
+    args, order = setup_review(tmp_path), []
+    first, second = args["register"].questions
+    args["register"] = replace(args["register"], questions=(first, replace(first, question_id="offset-test")))
+    empty = {"execution": "not_dispatched", "answer": None, "receipt": None}
+
+    def compare(_ctx, _work, question, _evidence):
+        order.append(question.question_id)
+        return {**empty, "reason": "first"}
+
+    def ask_again():
+        order.append("again")
+        return {"offset-test": {**empty, "reason": "second"}}
+
+    ref, counts, _ = publish_club(**args, compare=compare, ask_again=ask_again)
+    records = read_bound_json(tmp_path, ref)["records"]
+    reasons = [read_bound_json(tmp_path, row["outcome"])["comparison"]["reason"] for row in records]
+    assert order == ["utc", "offset-test", "again"] and reasons == ["first", "second"]
+    assert counts["execution"] == {"not_dispatched": 2}
+
+
 def test_failed_comparison_does_not_publish_or_silently_redispatch(tmp_path):
     args = setup_review(tmp_path)
     calls = []

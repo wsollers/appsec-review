@@ -90,15 +90,28 @@ retries and fallback models. Refusals, invalid answers, spent budgets and too la
 
 1. A question without an answer waits until the step has asked nothing else for two minutes, then it is asked once more.
    So a short outage leaves no gap.
-2. If more than `lanes.incomplete_gap_ratio` of the step's questions are still open, the job stops at once. The setting
-   of the inference review holds for all three jobs; without that review in the run it is 0.25. Nothing is
+2. If more than `lanes.incomplete_gap_ratio` of the step's questions are still open, the job stops, provided that one of
+   these is also true:
+   - At least four packages have open questions.
+   - The provider seems to be down: this step got no answer at all, and neither did any other question that the job sent
+     to that provider since the first miss.
+
+   The setting of the inference review holds for all three jobs; without that review in the run it is 0.25. Nothing is
    sealed. Restart the same run when the provider answers again, and only the open questions are paid for.
-3. Up to that share, each package gets the gap `not checked: no answer from the provider`. The final report counts and
+3. Otherwise each package gets the gap `not checked: no answer from the provider`. The final report counts and
    names them (`packages_not_checked`). A finished job is reused at a restart, so they aren't asked again.
 4. After 30 failures in a row the step sends nothing new until it is quiet. It then tries at most 30 questions. If none
-   gets an answer, the job stops without sending the rest.
+   gets an answer and one of the two conditions of point 2 holds, the job stops without sending the rest.
 
-The share is taken per step, as the average over its packages. A step with two or three questions therefore stops when one of them stays open.
+The share is taken per step, as the average over its packages. A package is a lead, an area or a claim, and in the
+control assessment one request about some controls. That job counts per cell, and at the end over all its cells.
+
+The two conditions are there because one question that always times out must not stop the review at every restart.
+Only one case is left: a small step gets no answer at all while nothing else in the job is being asked. An outage then
+looks the same as a question that is too slow, so the job stops.
+
+If a step ends because nothing finished any more (`stage_stall_seconds`), the share doesn't matter, and the packages that
+it never got to count as open too.
 
 Steps whose result everything later depends on have stricter rules of their own: the severity check of leads, the hunt
 plan, the rating of claims and the reachability judgments.

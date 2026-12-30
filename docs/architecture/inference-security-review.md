@@ -1049,8 +1049,8 @@ Every ordinary failure becomes a typed, recorded gap, and the job publishes with
 A failure of the machine or of our own code, even in one package, is not one of them: it faults its whole step. The
 step is retried once, and a second
 fault fails the job and the run (`Job.stop_on_fault`), so an empty review is never published as finished.
-If a step has more than `incomplete_gap_ratio` of its questions without an answer from the provider, the job stops
-too (`review/provider_outage.py`, [rule](../operations/recovery-repair.md#when-the-model-provider-gives-no-answer)).
+If a step has more than `incomplete_gap_ratio` of its questions without an answer from the provider, and that isn't
+only a few packages, the job stops too (`review/provider_outage.py`, [rule](../operations/recovery-repair.md#when-the-model-provider-gives-no-answer)).
 
 A model *requesting* a forbidden tool, path, or capability is expected adversarial input. It
 produces a security event and feedback to the model (review protocol v2: the denial code, a reason and the corrected

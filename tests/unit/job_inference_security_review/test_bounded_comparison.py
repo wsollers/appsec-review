@@ -1,3 +1,4 @@
+from contextlib import nullcontext
 from dataclasses import replace
 import json
 import time
@@ -12,11 +13,12 @@ from appsec_review.inference import ModelOutputError, ModelResult
 from appsec_review.inference.errors import ExecutionLimit, ProviderError
 from appsec_review.inference.recording import MODE_ENVIRONMENT
 from appsec_review.inference.request import review_prompt
-from appsec_review.jobs.job_inference_security_review.bounded_comparison import SCHEMA, compare_question
+from appsec_review.jobs.job_inference_security_review.bounded_comparison import SCHEMA, asked_together, compare_question
 from appsec_review.jobs.job_inference_security_review.schemas import schema_set
 from appsec_review.review.bounded_club import ClubQuestion
 from appsec_review.review.budget import JobBudget
 from appsec_review.review.models import IntegrityError, Lane, Role
+from appsec_review.review.provider_outage import OutageGate
 from appsec_review.storage.shared import verify_reference
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -65,6 +67,31 @@ class Fixture:
 @pytest.fixture
 def cell(tmp_path):
     return Fixture(tmp_path)
+
+
+def test_questions_without_an_answer_are_asked_again_after_all_others(cell):
+    asked, slots = [], []
+    cell.ctx.budget = JobBudget(cell.ctx.run_root / "larger", BudgetSettings(1, 8, 65536, 8192, 2, 120),
+                                clock=time.monotonic, timing_mode="active_v2")
+    assert cell.ctx.budget.reserve(Lane.HUNT)
+
+    def infer(request, *, timeout_seconds):
+        question = request.task_input["question"]["question_id"]
+        asked.append(question)
+        if question == "q2" or asked.count(question) == 1:
+            raise ProviderError("scripted outage", code="upstream_error")
+        return cell.infer(request, timeout_seconds=timeout_seconds)
+
+    cell.ctx.infer = infer
+    cell.ctx.semaphore = SimpleNamespace(acquire=lambda lane: slots.append(lane) or nullcontext())
+    gate = OutageGate(0.25)
+    compare, ask_again = asked_together(gate, cell.profile.provider)
+    cards = [cell.card, replace(cell.card, question_id="q2")]
+    assert [compare(cell.ctx, cell.work, card, cell.evidence)["execution"] for card in cards] == 2 * ["exhausted"]
+    second = ask_again()
+    assert asked == ["q1", "q2", "q1", "q2"] and slots == 2 * [Lane.HUNT]
+    assert {key: item["execution"] for key, item in second.items()} == {"q1": "valid_final", "q2": "exhausted"}
+    assert not any("no_answer" in item for item in second.values()) and set(gate.finish()) == {"q2"}
 
 
 @pytest.mark.parametrize("disposition", ["property_supported", "mismatch_supported", "no_conclusion", "blocked"])

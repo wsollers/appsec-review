@@ -222,7 +222,7 @@ from appsec_review.review.package_view import (
     build_view,
 )
 from appsec_review.review import red_discovery
-from appsec_review.review.provider_outage import OutageGate, cell_reply
+from appsec_review.review.provider_outage import OutageGate, answers_of_job, cell_reply
 from appsec_review.review.red_discovery import RED_ROLES, Citation, RedInvocation
 import heapq
 from appsec_review.review.packages import (
@@ -2074,7 +2074,8 @@ def _store_requests(ctx: ReviewContext, cell: _Cell) -> None:
 @contextmanager
 def outage_gate(ctx: ReviewContext, lane: Lane) -> Iterator[None]:
     """Ask the unanswered cells of ``lane`` once more, and fail the step if too many stay without an answer."""
-    gate = OutageGate(ctx.settings.lanes.incomplete_gap_ratio, cancelled=lambda: _is_aborted(ctx))
+    gate = OutageGate(ctx.settings.lanes.incomplete_gap_ratio, cancelled=lambda: _is_aborted(ctx),
+                      answered_elsewhere=answers_of_job(ctx.run_root, "job_inference_security_review", ctx.attempt_id))
     ctx._outage_gates[lane] = gate
     try:
         yield
@@ -2200,7 +2201,8 @@ def _run_cell_inner(ctx: ReviewContext, cell: _Cell, validate: Callable[[Mapping
 
     gate = getattr(ctx, "_outage_gates", {}).get(cell.spec.lane)
     try:
-        outcome = ask() if gate is None else gate.ask(cell.cell_id, ask, cell_reply, group=cell.spec.package_id)
+        outcome = ask() if gate is None else gate.ask(cell.cell_id, ask, cell_reply, group=cell.spec.package_id,
+                                                      providers=(cell.spec.provider,))
     except CellNotLaunched:
         replay = os.environ.get(MODE_ENVIRONMENT) == "replay"
         exhausted = (

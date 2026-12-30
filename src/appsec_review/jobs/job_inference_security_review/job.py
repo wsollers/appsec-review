@@ -126,7 +126,7 @@ from appsec_review.review.packages import (
     GraphContext, admission_reasons, admitted_leads, first_check_first, rank_hunt_candidates, reviewable_leads,
     sorted_collection,
 )
-from appsec_review.review.provider_outage import OutageGate, record_unanswered
+from appsec_review.review.provider_outage import OutageGate, answers_of_job, record_unanswered
 from appsec_review.review.reach_judgment_sources import AcceptedFunctionSources
 from appsec_review.review.references import load_cwe_reference
 from appsec_review.review.result_cache import cache_from_settings
@@ -1789,7 +1789,7 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
         register = settings.bounded_club
         if register is None:
             return {"enabled": False, "gaps": [], "terminal_status": "SKIPPED_POLICY"}
-        from .bounded_comparison import compare_question, comparison_reply
+        from .bounded_comparison import ROLE, asked_together
         scope = _scope(unit)
         sets = {lane: _read(unit.job.run_root, unit.output(f"packages.assemble_{lane}_packages")["artifact"])
                 for lane in ("lead", "hunt")}
@@ -1806,20 +1806,17 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
             repository_root=repo(unit), settings=settings, infer=infer or _default_infer(),
             manifest_sha256=scope.manifest_sha256, manifest_path=scope.manifest_path,
             packages_doc=sets["lead"], scope_out=unit.output("scope.assemble_scope"))
-        gate = OutageGate(settings.lanes.incomplete_gap_ratio)
-
-        def compare(ctx: ReviewContext, work: PackageWork, question: Any, evidence: Any) -> dict[str, Any]:
-            outcome = gate.ask(question.question_id, lambda: compare_question(ctx, work, question, evidence),
-                               comparison_reply)
-            return {key: value for key, value in outcome.items() if key != "no_answer"}
-
+        gate = OutageGate(settings.lanes.incomplete_gap_ratio, answered_elsewhere=answers_of_job(
+            unit.job.run_root, "job_inference_security_review", unit.job.attempt_id))
+        compare, ask_again = asked_together(gate, ctx.profile(ROLE).provider)
         try:
             report, counts, members = bounded_publication.publish_club(
                 scope=scope, ctx=ctx, works=works, register=register,
                 root=unit.job.output_dir(BOUNDED_CLUB_RECORDS),
                 report_dir=unit.job.output_dir(BOUNDED_CLUB_REPORT),
                 ledger_head=ledger["ledger_head_sha256"],
-                claim_states={row["claim_id"]: row["state"] for row in projection["claims"]}, compare=compare)
+                claim_states={row["claim_id"]: row["state"] for row in projection["claims"]}, compare=compare,
+                ask_again=ask_again)
             record_unanswered(unit, gate.finish())
         finally:
             ctx.core.close()

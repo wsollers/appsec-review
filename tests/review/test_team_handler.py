@@ -27,12 +27,13 @@ from appsec_review.jobs.job_inference_security_review.teams import (
     lane_allocation, run_lane, run_team, team_semaphore_for_run,
 )
 from appsec_review.retrieval.core import RetrievalGap
+from appsec_review.review import provider_outage
 from appsec_review.review.accounting import exact_accounting
 from appsec_review.review.adjudication import adjudicate
 from appsec_review.review.budget import JobBudget
 from appsec_review.review.ledger import merge_shards, project
 from appsec_review.review.models import CellStatus, ClaimState, GapClass, Lane, Role
-from appsec_review.review.provider_outage import ProviderOutageError
+from appsec_review.review.provider_outage import ProviderOutageError, answers_of_job
 from appsec_review.review.request_store import StoredRequests
 from appsec_review.review.scope import SourceFile
 from appsec_review.review.verifier_pair import VerifierPanel
@@ -353,7 +354,7 @@ def test_lane_dispatch_and_shared_reservations_follow_profile(tmp_path, monkeypa
                                                              lane_order) -> None:
     settings = load_config(ROOT / "appsec-review.toml", profile=profile).job(JOB).typed_settings
     budget = JobBudget(tmp_path / "budget", settings.budgets, clock=_mono_clock)
-    ctx = SimpleNamespace(settings=settings, budget=budget,
+    ctx = SimpleNamespace(settings=settings, budget=budget, run_root=tmp_path, attempt_id="attempt_0001",
                           semaphore=team_semaphore_for_run(tmp_path, settings.teams.review_teams),
                           _red_pool=None, _review_pool=None, _judge_pool=None, _outage_gates={}, unanswered=set())
     counts = {Lane.LEAD: 485, Lane.HUNT: 114}
@@ -857,6 +858,7 @@ def test_a_short_outage_leaves_no_gap(prepared, monkeypatch) -> None:
 
 
 def test_an_outage_above_the_allowed_share_stops_and_the_restart_asks_only_what_is_missing(prepared, monkeypatch) -> None:
+    monkeypatch.setattr(provider_outage, "STOPPING_PACKAGES", 1)        # the lane has only two packages
     healed, tried, answered = prepared.tmp / "healed", Calls(prepared.tmp / "tried"), Calls(prepared.tmp / "answered")
 
     def infer(request, *, timeout_seconds):
@@ -880,11 +882,12 @@ def test_an_outage_above_the_allowed_share_stops_and_the_restart_asks_only_what_
     assert len(answered.all()) > len(kept) and len(answered.all()) == len(set(answered.all())), "paid twice"
 
 
-def test_an_outage_below_the_allowed_share_is_a_named_gap_of_the_package(prepared, monkeypatch) -> None:
+@pytest.mark.parametrize("whole", [False, True], ids=["below the share", "one of two packages"])
+def test_a_package_that_never_gets_an_answer_is_a_named_gap(prepared, monkeypatch, whole) -> None:
     hit = prepared.work("lead", "sast_high").package_id
 
     def infer(request, *, timeout_seconds):
-        if request.role == "independent_verifier" and _about(prepared, request, "sast_high"):
+        if (whole or request.role == "independent_verifier") and _about(prepared, request, "sast_high"):
             raise _no_answer()
         return prepared.infer(request, timeout_seconds=timeout_seconds)
 
@@ -893,6 +896,8 @@ def test_an_outage_below_the_allowed_share_is_a_named_gap_of_the_package(prepare
     _projection, cells = _lane_result(folder)
     assert set(cells.values()) == {CellStatus.SUCCEEDED, CellStatus.FAILED}
     assert _packages_without_answer(folder) == [hit]
+    answered = answers_of_job(prepared.context(infer, attempt="partly").run_root, JOB, "partly")
+    assert answered({cell.provider for cell in prepared.settings.models.values()}, 0)
 
 
 def test_refusals_never_count_as_an_outage(prepared, monkeypatch) -> None:

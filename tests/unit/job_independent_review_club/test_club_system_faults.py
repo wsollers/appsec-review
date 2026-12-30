@@ -12,7 +12,7 @@ import pytest
 from appsec_review.config.vetting import SEVERITY_LEVELS, VettingSettings
 from appsec_review.inference import recording
 from appsec_review.inference.errors import ProviderError, process_limit_error
-from appsec_review.review import cells
+from appsec_review.review import cells, provider_outage
 from appsec_review.review.provider_outage import NOT_CHECKED
 from tests.guarded_step import Calls, run_step
 from tests.unit.job_independent_review_club.test_club_issue_gate import _handler, _unit
@@ -112,17 +112,20 @@ def test_a_short_outage_leaves_no_gap(club) -> None:
     assert result["gaps"] == [] and result["state"]["accounting"]["areas_closed"] == AREAS
 
 
-def test_a_lasting_outage_of_one_question_is_a_named_gap_of_its_area(club) -> None:
+@pytest.mark.parametrize("whole_area", [False, True], ids=["one question", "one of three areas"])
+def test_a_lasting_outage_of_one_area_is_its_named_gap(club, whole_area) -> None:
     def fail() -> None:
         club.faults.add("outage")
         raise _no_answer()
 
-    result = club.run(1, fail)
-    assert len(club.faults.all()) == 2, "asked once more"
+    result = club.run(1, fail, whole_area=whole_area)
+    assert whole_area or len(club.faults.all()) == 2, "asked once more"
     assert [gap["scope_id"] for gap in result["gaps"] if NOT_CHECKED in gap["reason"]] == ["area:part1"]
 
 
-def test_an_outage_above_the_allowed_share_stops_and_the_restart_asks_only_what_is_missing(club) -> None:
+def test_an_outage_above_the_allowed_share_stops_and_the_restart_asks_only_what_is_missing(club, monkeypatch) -> None:
+    monkeypatch.setattr(provider_outage, "STOPPING_PACKAGES", 1)        # the board has only three areas
+
     def fail() -> None:
         club.faults.add("outage")
         raise _no_answer()
