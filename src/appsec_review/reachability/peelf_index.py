@@ -317,7 +317,8 @@ class PeelfIndex:
                 "virtual_targets_missing": missing | ({"in_another_binary": imports} if imports else {}),
                 "pointer_targets_in_other_binaries": self._db.execute("SELECT count(*) FROM external_candidate").fetchone()[0],
                 **{name: self._counts[name] for name in ("settled_calls_kept_open", "calls_with_unplaced_object",
-                                                         "candidates_without_code", "candidates_of_unknown_kind")}}
+                                                         "calls_with_a_type_without_a_set", "candidates_without_code",
+                                                         "candidates_of_unknown_kind")}}
 
     def closed_callers(self) -> Iterable[Callers]:
         """Functions whose callers are all known. The tool has some, under assumptions, so none here."""
@@ -350,16 +351,18 @@ class PeelfIndex:
         PDB files have a field for it, and without it the place isn't known. DWARF has no such field, because the pointer then
         always leads to the object itself. That only counts if the set says 0, too.
 
-        A call can have several types of object. Its targets are possible even if the place of another type isn't
+        A call can have several types of object. Its targets are possible even if the place or the set of another type isn't
         known, but then some are missing.
         """
         found = self._beside("SELECT site,target,kind FROM candidate_record ORDER BY image_id,site")
         sources = self._beside(
-            "SELECT s.site,s.set_id,s.shared,g.adjustment IS NOT NULL AND g.adjustment IS CASE "
+            "SELECT s.site,s.set_id,s.shared,s.type_evidence_id,g.adjustment IS NOT NULL AND g.adjustment IS CASE "
             "WHEN d.receiver_adjustment IS NOT NULL THEN d.receiver_adjustment "
             "WHEN d.member=0 OR d.member=1 AND d.class_type_id NOT GLOB 'tpi:*' THEN 0 END "
             "FROM virtual_source s LEFT JOIN debug_signature d ON d.evidence_id=s.type_evidence_id "
             "LEFT JOIN virtual_set g ON g.set_id=s.set_id ORDER BY s.image_id,s.site")
+        types = self._beside("SELECT c.site,c.evidence_id FROM call_signature c LEFT JOIN debug_signature s USING(evidence_id) "
+                             "WHERE s.member IS NOT 0 ORDER BY c.image_id,c.site")
 
         @lru_cache(4096)
         def options(number: int) -> tuple[frozenset[int], bool]:
@@ -385,18 +388,20 @@ class PeelfIndex:
                 if kind != "virtual_slot" and kind not in _BASES:
                     self._counts["candidates_of_unknown_kind"] += 1
                 kinds[kind if kind == "virtual_slot" else _BASES.get(kind, UNKNOWN_KIND)].add(self._entry(int(target, 16)))
-            slots, sets = kinds.pop("virtual_slot", set()), sources(site)
+            slots, sets, own = kinds.pop("virtual_slot", set()), sources(site), types(site)
             results = [Result(frozenset(targets - self._guards), basis) for basis, targets in sorted(kinds.items())]
-            known = [(number, shared) for number, shared, placed in sets if placed]
+            known = [(number, shared) for number, shared, _, placed in sets if placed]
             unplaced = len(known) < len(sets) or bool(slots and not sets)
+            without_set = bool(sets) and not {evidence for evidence, in own} <= {evidence for _, _, evidence, _ in sets}
             self._counts["calls_with_unplaced_object"] += unplaced
+            self._counts["calls_with_a_type_without_a_set"] += without_set
             if known:
                 # The slots are the targets of all sets together. They don't say which are those of an unplaced one.
                 if unplaced:
                     slots = set()
                 lists = [options(number)[0] for number, shared in known if shared != 0 or unplaced]
                 every = lists[0] if len(lists) == 1 and not slots else frozenset(slots - self._guards).union(*lists)
-                lacking = unplaced or any(options(number)[1] for number, _ in known)
+                lacking = unplaced or without_set or any(options(number)[1] for number, _ in known)
                 results.insert(0, Result(every, VIRTUAL_LACKING if lacking else VIRTUAL))
             return [result for result in results if result.targets]
 

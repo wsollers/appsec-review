@@ -168,6 +168,7 @@ index lacks for another:
 | The index lacks | Targets of the call | Count |
 |---|---|---|
 | the place of the object for one of its sets | those of its other sets. The slots that the index lists for all sets together aren't used, because they don't say which set they are from | `calls_with_unplaced_object` |
+| a set for one of its types | those of its sets | `calls_with_a_type_without_a_set` |
 | a table, a slot or a target of a set. This includes `subobject_not_identified`: a class for which no table was identified | those that the set has | `virtual_targets_missing` |
 
 In each case the basis says that some may be missing, and the call stays open.
@@ -220,6 +221,7 @@ Unmatched functions are normal: most belong to libraries that the store doesn't 
 | `settled_calls_kept_open` | pointer calls for which it does. They stay open here |
 | `virtual_targets_missing` | tables, slots and targets that the virtual sets lack, by reason. `in_another_binary`: the target is an import |
 | `calls_with_unplaced_object` | calls for which at least one set wasn't used, because the place of the object in its class isn't known |
+| `calls_with_a_type_without_a_set` | calls that have a set, but not for each type of object |
 | `candidates_without_code`, `candidates_of_unknown_kind` | candidates without an address or with a place on the stack, which aren't used, and candidates of a new kind, which are |
 | `pointer_targets_in_other_binaries` | candidates that are imports |
 

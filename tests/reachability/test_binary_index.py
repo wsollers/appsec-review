@@ -893,6 +893,24 @@ def test_virtual_targets_without_a_known_place_are_not_used(export):
     assert gaps["calls_with_unplaced_object"] == 2
 
 
+@pytest.mark.parametrize(("member", "lacking"), [(1, True), (None, True), (0, False)], ids=("method", "not-known", "plain-function"))
+def test_a_type_without_a_set_is_a_lack(export, member, lacking):
+    """The call has two types of object, and the index looked up only one of them."""
+    export.function(0x10, "run", 1)
+    export.virtual_set(1, 0x100)
+    export.call(0x11, "run", 1)
+    export.receiver(0x11, 1)
+    export.add("call_signature", "image-1", Address(0x11), "object:17:1")
+    export.call(0x12, "run", 2)
+    export.receiver(0x12, 1)
+    export.add("call_signature", "image-1", Address(0x12), "object:18:1")
+    export.add("debug_signature", "other", "site", None, "Other", member, None, None, 0, "tpi:9", None)
+    export.add("call_signature", "image-1", Address(0x12), "other")
+    found, gaps = read(export)
+    assert found == [{VIRTUAL: {0x100}}, {VIRTUAL_LACKING if lacking else VIRTUAL: {0x100}}]
+    assert gaps["calls_with_a_type_without_a_set"] == lacking and gaps["calls_with_unplaced_object"] == 0
+
+
 def test_a_set_that_is_not_shared_gives_only_the_targets_of_this_call(export):
     export.function(0x10, "run", 1)
     export.virtual_set(1, 0x100, 0x200)
