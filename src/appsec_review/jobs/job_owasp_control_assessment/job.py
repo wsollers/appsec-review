@@ -135,6 +135,7 @@ from appsec_review.reachability.published import published_stores
 from appsec_review.review.issue_gate import stores_of_target
 from appsec_review.review.line_owners import C_FAMILY
 from appsec_review.review.scope import accept_manifest
+from appsec_review.storage.whole_file import read_file_bytes
 
 
 PRODUCES = (
@@ -490,13 +491,13 @@ def _mirror_owasp_outputs(
     if manifest_src.is_file():
         atomic_bytes(
             unit.job.output_file(OWASP_DOCUMENTS, "owasp-workbench-manifest.json"),
-            manifest_src.read_bytes(),
+            read_file_bytes(manifest_src),
         )
     for shard in shards:
         shard_src = unit.job.run_root / str(shard["path"])
         if shard_src.is_file():
             rel = f"{shard['family']}/{shard_src.parent.name}/{shard_src.name}"
-            atomic_bytes(unit.job.output_file(OWASP_WORKBENCH, rel), shard_src.read_bytes())
+            atomic_bytes(unit.job.output_file(OWASP_WORKBENCH, rel), read_file_bytes(shard_src))
     sqlite_summary = unit.job.output_file(OWASP_WORKBENCH, "owasp_workbench.sqlite")
     if sqlite_summary.exists():
         sqlite_summary.unlink()

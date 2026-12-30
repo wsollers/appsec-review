@@ -8,6 +8,8 @@ import json
 from pathlib import Path
 from typing import Any
 
+from appsec_review.storage.whole_file import read_file_text
+
 JOB = "job_owasp_control_assessment"
 WORK, PACKAGES = "validation-work.json", "finding-packages.json"
 
@@ -21,7 +23,7 @@ def documents(run: Path, attempt: str | None = None) -> Path:
 
 
 def _read(path: Path) -> Any:
-    return json.loads(path.read_text(encoding="utf-8"))
+    return json.loads(read_file_text(path))
 
 
 def _asked(packages: Sequence[Mapping[str, Any]]) -> Counter[str]:

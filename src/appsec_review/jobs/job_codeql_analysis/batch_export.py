@@ -26,6 +26,8 @@ import threading
 import time
 from typing import Any
 
+from appsec_review.storage.whole_file import read_pieces
+
 
 WINDOWS = os.name == "nt"
 CODEQL = r"C:\codeql\codeql.exe" if WINDOWS else "/opt/codeql/codeql"
@@ -73,7 +75,7 @@ def _scratch_path(scratch: Path, value: str, *, strict: bool) -> Path:
 def _sha256(path: Path) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+        for chunk in read_pieces(stream):
             digest.update(chunk)
     return digest.hexdigest()
 
