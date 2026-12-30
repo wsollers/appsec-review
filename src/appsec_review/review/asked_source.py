@@ -359,8 +359,8 @@ def _read_before(read: Sequence[Lines], held: Lines) -> list[tuple[str, int, int
     return [place[1:] for place in sorted(places)]
 
 
-_FACING = ("path", "excerpt", "function", "file_lines", "read_before", "read_on", "excerpt_truncated", "uses_of", "uses",
-           "more_uses_at", "caller_of")
+_FACING = ("path", "excerpt", "function", "file_lines", "read_before", "read_on", "excerpt_truncated", "cut_lines",
+           "characters", "uses_of", "uses", "more_uses_at", "caller_of")
 
 
 def facing(rows: Iterable[Mapping[str, Any]], labels: Mapping[str, str]) -> list[dict[str, Any]]:

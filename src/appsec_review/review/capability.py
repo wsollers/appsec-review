@@ -460,17 +460,20 @@ class CellCapability:
             fields = {"path", "line"}
             if isinstance(locator, Mapping) and "line" not in locator and tool not in SITE_LOCATOR_TOOLS:
                 fields = {"path"}
-            elif tool == READ_SOURCE_TOOL and isinstance(locator, Mapping) and "end_line" in locator:
-                fields = {"path", "line", "end_line"}
+            elif tool == READ_SOURCE_TOOL and isinstance(locator, Mapping):
+                fields |= {"end_line", "character"} & set(locator)
             if (not isinstance(locator, Mapping) or set(locator) != fields or not isinstance(locator["path"], str)
                     or not 1 <= len(locator["path"]) <= 1024
                     or "line" in fields and (isinstance(locator["line"], bool) or not isinstance(locator["line"], int)
                                              or not 1 <= locator["line"] <= 10_000_000)
                     or "end_line" in fields and (type(locator["end_line"]) is not int
-                                                 or not locator["line"] <= locator["end_line"] <= 10_000_000)):
+                                                 or not locator["line"] <= locator["end_line"] <= 10_000_000)
+                    or "character" in fields and (type(locator["character"]) is not int
+                                                  or not 1 <= locator["character"] <= 1_000_000_000)):
                 return deny("invalid_locator", 'a locator is {"path": <relative file path>, "line": <positive integer>}'
                             + ("" if tool in SITE_LOCATOR_TOOLS else "; without line it names the whole file")
-                            + ("; with end_line it names the lines from line to end_line"
+                            + ("; with end_line it names the lines from line to end_line, with character a long line "
+                               "from that character on"
                                if tool == READ_SOURCE_TOOL else ""))
             if _PATH_LIKE.search(locator["path"]) or _REGEX_LIKE.search(locator["path"]) or _SQL_LIKE.search(locator["path"]):
                 return deny("path_like_value", "locator path must be a plain relative path named by the package")
@@ -561,7 +564,7 @@ class CellCapability:
             if loc_line is None:
                 pass
             elif tool == READ_SOURCE_TOOL:
-                normalized.update({key: locator[key] for key in ("line", "end_line") if key in locator})
+                normalized.update({key: locator[key] for key in ("line", "end_line", "character") if key in locator})
             elif tool == "query_observations":
                 normalized.update(start_line=loc_line, end_line=loc_line)
                 line = loc_line

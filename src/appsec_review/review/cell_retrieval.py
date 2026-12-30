@@ -640,7 +640,8 @@ def corrected_shape(
         }
     if tool == READ_SOURCE_TOOL:
         return {"tool": tool, "parameters": {"locator": {"path": path or "<a file path>", "line": "<line number>"}},
-                "note": "add end_line for exactly those lines; or give name for a definition and its uses"}
+                "note": "add end_line for exactly those lines, or character for a long line from there on; or give name "
+                        "for a definition and its uses"}
     if tool in LOCATOR_TOOLS and (path is not None or code == "invalid_locator"):
         shape = {"tool": tool, "parameters": {"locator": {"path": path or "<a file path shown in the package>",
                                                           "line": "<line number>"}}}

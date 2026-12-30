@@ -187,13 +187,15 @@ def review_tool_catalog(tools: Sequence[str], *, lookup_page_size: int | None = 
         elif name == READ_SOURCE_TOOL:
             catalog.append({"name": name, "parameters": {**READ_SOURCE_SCHEMA, "properties": {
                 **READ_SOURCE_SCHEMA["properties"], "locator": {"type": "object", "required": ["path"], "properties": {
-                    **locator["properties"], "end_line": {"type": "integer", "minimum": 1}}}}}, "description": (
+                    **locator["properties"], "end_line": {"type": "integer", "minimum": 1},
+                    "character": {"type": "integer", "minimum": 1}}}}}, "description": (
                 "Read source with line numbers, from any file of the source snapshot. locator {path, line} gives the "
                 "whole function around the line; {path, line, end_line} exactly those lines; {path} the file from its "
                 "start. name gives the definition of a function or type in full and every line that uses the name "
                 "(calls, reads, writes), each with its enclosing function; add locator {path} to keep to one file. "
-                "Where an answer was cut, read_on is the locator that continues it. Works where the graph and syntax "
-                "tools have nothing.")})
+                "Where an answer was cut, read_on is the locator that continues it; cut_lines lists lines that are too "
+                "long to show whole, and {path, line, character} gives such a line from that character on. Works where "
+                "the graph and syntax tools have nothing.")})
         elif name in by_name:
             schema = by_name[name]["inputSchema"]
             description = by_name[name].get("description", "")

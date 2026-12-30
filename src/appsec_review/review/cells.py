@@ -2352,7 +2352,7 @@ def _as_source_read(request: Any, view: Any) -> dict[str, Any] | None:
     """The ``read_source`` request for a file named in the shape of another tool; ``None`` for every other request."""
     if not isinstance(request, Mapping) or not isinstance(parameters := request.get("parameters"), Mapping):
         return None
-    tool, path, line, end = request.get("tool"), None, None, None
+    tool, path, line, end, character = request.get("tool"), None, None, None, None
     if tool == EXPAND_TOOL and set(parameters) <= {"files", "offset"}:
         path, offset = parameters.get("files"), parameters.get("offset")
         if view is not None and path in getattr(view, "files", ()) or is_context_group(view, path):
@@ -2362,17 +2362,18 @@ def _as_source_read(request: Any, view: Any) -> dict[str, Any] | None:
     elif tool in {"find", "search", "read_excerpt", READ_SOURCE_TOOL}:
         locator = parameters.get("locator")
         if isinstance(parameters.get("path"), str) and "identity" not in parameters:
-            path, line, end = (parameters.get(key) for key in ("path", "line", "end_line"))
+            path, line, end, character = (parameters.get(key) for key in ("path", "line", "end_line", "character"))
         elif tool != READ_SOURCE_TOOL and isinstance(locator, Mapping) and (
-                "end_line" in locator or tool != "find"):
-            path, line, end = (locator.get(key) for key in ("path", "line", "end_line"))
+                {"end_line", "character"} & set(locator) or tool != "find"):
+            path, line, end, character = (locator.get(key) for key in ("path", "line", "end_line", "character"))
     if not isinstance(path, str) or "." not in path and "/" not in path:
         return None
     name = parameters.get("name", parameters.get("query") if tool == "search" else None)
     return {"tool": READ_SOURCE_TOOL, "parameters": {
         **({"name": name} if isinstance(name, str) and name and line is None else {}),
         "locator": {"path": path, **({"line": line} if line is not None else {}),
-                    **({"end_line": end} if line is not None and end is not None else {})}}}
+                    **({"end_line": end} if line is not None and end is not None else {}),
+                    **({"character": character} if line is not None and character is not None else {})}}}
 
 
 def _read_source(core: Any, tool: str, parameters: Mapping[str, Any], capability: CellCapability, *,

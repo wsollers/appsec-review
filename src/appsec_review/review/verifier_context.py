@@ -204,13 +204,13 @@ def _callers(reader: SourceReads, graph: _Graph, known_callers: KnownCallers | N
                   **({"through": list(call.toward)} if call.toward else {}),
                   **({"outside_input_reaches_the_caller": True} if call.from_input else {})}
                  for call in known.calls if not never_shown(call.path)]
-        return _with_text(reader, found), known.left_out
+        return _with_text(reader, found, word), known.left_out
     calls, whole = graph.callers(file.path, file.sha256, first, last, word)
     if calls:
         return _with_text(reader, [
             {"caller": short_name(call.caller) or call.caller, "path": call.path, "line": call.line,
              "certainty": EXACT if call.rank == 0 else POSSIBLE, **({"how": call.reason} if call.reason else {})}
-            for call in calls if call.path and not never_shown(call.path)]), 0 if whole else -1
+            for call in calls if call.path and not never_shown(call.path)], word), 0 if whole else -1
     paths = reader.named_in(word)
     if len(paths) > _COMMON:
         return [], -1
@@ -226,7 +226,7 @@ def _callers(reader: SourceReads, graph: _Graph, known_callers: KnownCallers | N
                 continue                                # a declaration, or the head of a definition
             found.append({"caller": around[2] or "a function without a name", "path": path, "line": number,
                           "certainty": POSSIBLE, "how": "found by name in the source text"})
-    return _with_text(reader, found), -1 if found or not whole else 0
+    return _with_text(reader, found, word), -1 if found or not whole else 0
 
 
 def _callees(reader: SourceReads, graph: _Graph, known_callees: KnownCallees | None, file: Any, first: int, last: int,
@@ -268,11 +268,11 @@ def _heads(file: Any, first: int, line: int) -> bool:
     return not any("{" in text for text in file.lines[first - 1:line - 1])
 
 
-def _with_text(reader: SourceReads, calls: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _with_text(reader: SourceReads, calls: list[dict[str, Any]], word: str) -> list[dict[str, Any]]:
     for call in calls:
         file, _problem = reader.file(call["path"])
         if file is not None and type(call["line"]) is int and 1 <= call["line"] <= len(file.lines):
-            call["text"] = reader.line_text(file, call["line"])[:240]
+            call["text"] = reader.line_text(file, call["line"], word, 240)
     return sorted(calls, key=lambda call: (call["certainty"] != EXACT, not call.get("outside_input_reaches_the_caller"),
                                            call["path"], call["line"] or 0, call["caller"]))
 

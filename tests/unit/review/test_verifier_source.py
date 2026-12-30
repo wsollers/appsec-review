@@ -337,6 +337,25 @@ def test_a_verifier_that_asks_for_lines_gets_them_and_the_receipt_says_which(tmp
     assert receipt["turns"][0]["retrievals"][0]["places"][0][:2] == ["src/net.cpp", 1]
 
 
+@pytest.mark.parametrize(("request_", "status"), [
+    ({"tool": "read_source", "parameters": {"locator": {"path": "a.js", "line": 1, "character": 1001}}}, "ok"),
+    ({"tool": "read_source", "parameters": {"path": "a.js", "line": 1, "character": 1001}}, "ok"),
+    ({"tool": "find", "parameters": {"locator": {"path": "a.js", "line": 1, "character": 1001}}}, "ok"),
+    ({"tool": "read_source", "parameters": {"locator": {"path": "a.js", "character": 1001}}}, "denied"),
+    ({"tool": "read_source", "parameters": {"locator": {"path": "a.js", "line": 1, "character": 0}}}, "denied"),
+], ids=["locator", "without-locator", "with-another-tool", "without-line", "character-0"])
+def test_a_verifier_reads_the_rest_of_a_long_line(tmp_path, request_, status):
+    asked = capability(role=Role.INDEPENDENT_VERIFIER, read_view_sha256=CellCore.read_view_sha256, entities=(LEAD,),
+                       tools=("find", "search", "read_excerpt", "read_source"))
+    infer = ScriptedInfer(retrieve(request_), final(LEAD))
+    run(tmp_path, infer, core=CellCore({"a.js": "x();" * 250 + "last();"}, []), cap=asked,
+        cell_spec=spec(role=Role.INDEPENDENT_VERIFIER))
+    [answer] = infer.requests[1].transcript[-1]["responses"]
+    assert answer["status"] == status
+    if status == "ok":
+        assert answer["results"][0]["excerpt"] == "1| last();"
+
+
 def test_a_role_without_the_tool_is_refused_and_its_other_requests_stay_what_they_were(tmp_path):
     infer = ScriptedInfer(retrieve({"tool": "read_source", "parameters": {"locator": {"path": "src/net.cpp"}}}), final(LEAD))
     run(tmp_path, infer, core=CellCore(), cap=capability(read_view_sha256=CellCore.read_view_sha256))

@@ -21,13 +21,16 @@ from appsec_review.review.neighborhood import function_extent
 from appsec_review.review.reach_judgment_sources import AcceptedFunctionSources
 from appsec_review.review.shown_lines import ShownLines
 from appsec_review.review.slicing.spans import function_extents, language_of
-from appsec_review.review.source_windows import clip_line, never_shown
+from appsec_review.review.source_windows import MAX_LINE_CHARS, clip_line, never_shown
 
 DEFAULT_ROOM = 32 * 1024            # bytes of one answer where the cell sets no limit
 _ROW_BYTES = 1_100                  # what a row holds beside its lines
 _LEAST_ROOM = 600                   # less than this shows no useful lines
 _NAMED_PLACES = 12                  # places or files an answer names when it can't show them; the rest is counted
 _FEW_FILES = 12                     # a name in more files is common: its uses are read in the named files only
+_CUT_LINES = 12                     # lines shown in part that a row lists with the place to read on
+_CUT_BYTES = 40                     # what one of them holds
+_AROUND_USE = 200                   # characters before and after a use in a line that is too long to show whole
 _KEPT_EXTENTS = 256
 _KEPT_WORDS = 4096
 
@@ -62,6 +65,8 @@ class SourceReads(AcceptedFunctionSources):
         line, end = parameters.get("line"), parameters.get("end_line")
         if line is not None and line > len(file.lines):
             return _response([], f"{file.path} has {len(file.lines)} lines, so there is no line {line}")
+        if line is not None and parameters.get("character") is not None:
+            return self._rest_of_line(file, line, parameters["character"], indexes, room)
         return _response([self.place(file, line, end, indexes=indexes, max_lines=max_lines, room=room)])
 
     def place(self, file: _File, line: int | None, end: int | None = None, *, indexes: Sequence[str],
@@ -130,15 +135,15 @@ class SourceReads(AcceptedFunctionSources):
                 self._extents.popitem(last=False)
         return found
 
-    def shown(self, file: _File, first: int, last: int) -> list[str]:
-        """The lines without credentials, each at most as long as a package shows it."""
+    def _whole(self, file: _File, first: int, last: int) -> list[str]:
+        """The lines without credentials, whole however long they are."""
         key = (file.path, file.sha256)
         with self._extents_lock:
             kept = self._shown.pop(key, None) or ShownLines(file.path, file.lines)
             self._shown[key] = kept
             while len(self._shown) > _KEPT_EXTENTS:
                 self._shown.popitem(last=False)
-        return [clip_line(text) for text in kept.lines(first, last)]
+        return kept.lines(first, last)
 
     def enclosing(self, file: _File, line: int) -> Function | None:
         """The innermost function with the line."""
@@ -149,7 +154,7 @@ class SourceReads(AcceptedFunctionSources):
     def _named(self, name: str, file: _File | None, indexes: Sequence[str], room: int) -> dict[str, Any]:
         """The definitions of the name in full, then the lines that use it, with the function each is in."""
         word = short_name(name)
-        used = re.compile(rf"(?<![A-Za-z0-9_]){re.escape(word)}(?![A-Za-z0-9_])")
+        used = _word(word)
         if file is not None:
             paths, complete = (file.path,), True
         else:
@@ -223,9 +228,14 @@ class SourceReads(AcceptedFunctionSources):
         """The definitions of the name with a body that the index has, without a search through the files."""
         return self._definitions(name, short_name(name), (), None)[0]
 
-    def line_text(self, file: _File, line: int) -> str:
-        """One line as a package shows it."""
-        return self.shown(file, line, line)[0].strip()
+    def line_text(self, file: _File, line: int, word: str, limit: int) -> str:
+        """At most ``limit`` characters of a line, with the first use of the word if it has one."""
+        text = self._whole(file, line, line)[0].strip()
+        found = _word(word).search(text)
+        if found is None or found.end() <= limit:
+            return text[:limit]
+        start = max(0, min(found.start() - limit // 2, len(text) - limit))
+        return f"[from character {start + 1}] {text[start:start + limit]}"
 
     def named_in(self, name: str) -> tuple[str, ...]:
         """The files that have the last part of the name as a word, code first."""
@@ -245,7 +255,7 @@ class SourceReads(AcceptedFunctionSources):
         """One row per file with the lines that use the name, as far as ``room`` allows, and how many files are left.
         The files in ``first`` come before the others; of a name in many files only these are read."""
         word = short_name(name)
-        used = re.compile(rf"(?<![A-Za-z0-9_]){re.escape(word)}(?![A-Za-z0-9_])")
+        used = _word(word)
         rows: list[dict[str, Any]] = []
         everywhere = self.named_in(word)
         paths = sorted(everywhere, key=lambda path: path not in first)
@@ -307,8 +317,12 @@ class SourceReads(AcceptedFunctionSources):
     # -- rows -------------------------------------------------------------------------------------------
     def _lines_row(self, file: _File, first: int, last: int, function: Function | None, *, indexes: Sequence[str],
                    room: int, focus: int | None = None) -> dict[str, Any]:
-        shown = [f"{first + offset}| {text}" for offset, text in enumerate(self.shown(file, first, last))]
-        start, stop = _window(shown, room - _ROW_BYTES, None if focus is None else focus - first)
+        texts = self._whole(file, first, last)
+        long = [first + offset for offset, text in enumerate(texts) if len(text) > MAX_LINE_CHARS]
+        shown = [f"{first + offset}| {clip_line(text)}" for offset, text in enumerate(texts)]
+        start, stop = _window(shown, room - _ROW_BYTES - _CUT_BYTES * min(len(long), _CUT_LINES),
+                              None if focus is None else focus - first)
+        cut = [number for number in long if first + start <= number < first + stop]
         row = self._identity_row(file, function, indexes)
         row["location"] = {"path": file.path, "start_line": first + start, "end_line": first + stop - 1,
                            "file_sha256": file.sha256}
@@ -321,22 +335,65 @@ class SourceReads(AcceptedFunctionSources):
             row["read_before"] = {"path": file.path, "line": first, "end_line": first + start - 1}
         if stop < len(shown):
             row["read_on"] = {"path": file.path, "line": first + stop, "end_line": last}
-        if start or stop < len(shown):
+        elif cut:
+            row["read_on"] = {"path": file.path, "line": cut[0], "character": MAX_LINE_CHARS + 1}
+        if cut:
+            row["cut_lines"] = [{"line": number, "character": MAX_LINE_CHARS + 1} for number in cut[:_CUT_LINES]]
+        if start or stop < len(shown) or cut:
             row["excerpt_truncated"] = True
         return row
 
+    def _rest_of_line(self, file: _File, line: int, character: int, indexes: Sequence[str], room: int
+                      ) -> dict[str, Any]:
+        """A line that is too long to show whole, from the character on."""
+        text = self._whole(file, line, line)[0]
+        if character > len(text):
+            return _response([], f"line {line} of {file.path} has {len(text)} characters, so there is no character "
+                                 f"{character}")
+        rest, space = text[character - 1:], max(_LEAST_ROOM, room - _ROW_BYTES)
+        fits, over = 1, min(len(rest), space) + 1
+        while over - fits > 1:
+            middle = (fits + over) // 2
+            fits, over = (middle, over) if _bytes(rest[:middle]) <= space else (fits, middle)
+        function = self.enclosing(file, line)
+        row = self._identity_row(file, function, indexes)
+        row.update(location={"path": file.path, "start_line": line, "end_line": line, "file_sha256": file.sha256},
+                   excerpt=f"{line}| {rest[:fits]}", excerpt_start_line=line, excerpt_end_line=line,
+                   file_lines=len(file.lines),
+                   characters={"first": character, "last": character + fits - 1, "of": len(text)})
+        if function is not None:
+            row["function"] = {"name": function[2], "first_line": function[0], "last_line": function[1]}
+        if fits < len(rest):
+            row["read_on"] = {"path": file.path, "line": line, "character": character + fits}
+            row["excerpt_truncated"] = True
+        return _response([row])
+
     def _uses_row(self, file: _File, lines: Sequence[int], word: str, room: int) -> dict[str, Any]:
-        texts = []
-        for number in lines:
+        long = [number for number in lines if len(file.lines[number - 1]) > MAX_LINE_CHARS]
+        room -= _ROW_BYTES + _CUT_BYTES * min(len(long), _CUT_LINES)
+        uses = [(number, part) for number in lines for part in (
+            _parts_with(word, self._whole(file, number, number)[0]) if number in long else (None,))]
+        texts: list[str] = []
+        for number, part in uses:
             around = self.enclosing(file, number)
-            texts.append(f"{number}{f' in {around[2]}' if around is not None and around[2] else ''}| "
-                         f"{self.shown(file, number, number)[0].strip()}")
-        _start, stop = _window(texts, room - _ROW_BYTES, None)
+            text = (f"{number}{f' in {around[2]}' if around is not None and around[2] else ''}| "
+                    f"{part[1] if part is not None else clip_line(self._whole(file, number, number)[0].strip())}")
+            if texts and _bytes(text) > room:
+                break
+            texts.append(text)
+            room -= _bytes(text)
+        shown, left = uses[:len(texts)], uses[len(texts):]
         row = self._identity_row(file, None, ())
-        row.update(uses_of=word, uses=len(lines), excerpt="\n".join(texts[:stop]), location={
-            "path": file.path, "start_line": lines[0], "end_line": lines[stop - 1], "file_sha256": file.sha256})
-        if stop < len(texts):
-            row["more_uses_at"] = list(lines[stop:stop + _NAMED_PLACES])
+        row.update(uses_of=word, uses=len(uses), excerpt="\n".join(texts), location={
+            "path": file.path, "start_line": lines[0], "end_line": shown[-1][0], "file_sha256": file.sha256})
+        if left:
+            row["more_uses_at"] = list(dict.fromkeys(number for number, _part in left))[:_NAMED_PLACES]
+            if left[0][1] is not None:
+                row["read_on"] = {"path": file.path, "line": left[0][0], "character": left[0][1][0]}
+        cut = list(dict.fromkeys(number for number, part in shown if part is not None))
+        if cut:
+            row["cut_lines"] = [{"line": number, "character": 1} for number in cut[:_CUT_LINES]]
+        if left or cut:
             row["excerpt_truncated"] = True
         return row
 
@@ -353,6 +410,24 @@ class SourceReads(AcceptedFunctionSources):
         rows, _cut = self._rows(self.core.find, kind="source_file", path=file.path, indexes=("source",))
         return {key: rows[0][key] for key in ("identity", "kind", "index", "name") if rows[0].get(key) is not None
                 } if rows else {"kind": "source_file", "name": file.path}
+
+
+def _word(word: str) -> re.Pattern[str]:
+    return re.compile(rf"(?<![A-Za-z0-9_]){re.escape(word)}(?![A-Za-z0-9_])")
+
+
+def _parts_with(word: str, text: str) -> list[tuple[int, str]]:
+    """The first character and the text of each part of a long line that has the word; its start if none shows it."""
+    parts: list[tuple[int, int]] = []
+    for found in _word(word).finditer(text):
+        first, last = max(0, found.start() - _AROUND_USE), min(len(text), found.end() + _AROUND_USE)
+        if parts and first <= parts[-1][1] and last - parts[-1][0] <= MAX_LINE_CHARS:
+            parts[-1] = (parts[-1][0], last)
+        else:
+            parts.append((first, last))
+    if not parts:
+        return [(1, clip_line(text))]
+    return [(first + 1, f"[characters {first + 1}-{last} of {len(text)}] {text[first:last]}") for first, last in parts]
 
 
 def _declaration_end(file: _File, line: int) -> int:
