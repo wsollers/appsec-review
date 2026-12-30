@@ -950,7 +950,8 @@ def test_sets_that_differ_only_in_the_place_of_the_object_stay_apart(export):
 @pytest.mark.parametrize(("place", "member", "owner", "adjustment", "known"), [
     (0, 1, "tpi:7", 0, True), (None, 1, "tpi:7", 0, False), (None, 1, None, 0, False), (None, None, "die:7", 0, False),
     (None, 1, "die:7", 0, True), (None, 1, "die:7", 8, False), (None, 0, None, 0, True), (8, 1, "tpi:7", 0, False), (0, 1, "tpi:7", None, False),
-], ids=("zero", "null", "no-class", "no-member", "dwarf", "dwarf-elsewhere", "pointer-argument", "other-place", "null-in-set"))
+    (None, 1, "tpi:7", None, False),
+], ids=("zero", "null", "no-class", "no-member", "dwarf", "dwarf-elsewhere", "pointer-argument", "other-place", "null-in-set", "null-in-both"))
 def test_an_unknown_place_of_the_object_is_not_zero(export, place, member, owner, adjustment, known):
     export.function(0x10, "run", 1)
     export.virtual_set(1, 0x100, adjustment=adjustment)
