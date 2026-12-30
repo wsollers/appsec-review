@@ -497,6 +497,7 @@ def _trim_manifest_window_chars(
 ) -> tuple[int, list[str]]:
     if not window:
         return first, window
+    # A long line counts for no more than this, so that it doesn't push the others out. It is shown whole all the same.
     lengths = [min(len(item.rstrip()), MAX_LINE_CHARS) + 1 for item in window]
     if sum(lengths) <= max_chars:
         return first, window
@@ -671,7 +672,8 @@ def finding_input(lead: Lead, *, settings: TriageSettings, reader: ExcerptReader
                 max_excerpt_lines=settings.max_excerpt_lines,
             )
             secret = lead.family == "secret"
-            excerpt = [f"{first + offset}| {(redact_source_line(text) if secret else text).rstrip()[:MAX_LINE_CHARS]}"
+            # Lines are never cut: a finding that is too large for a request on its own gets no rating.
+            excerpt = [f"{first + offset}| {(redact_source_line(text) if secret else text).rstrip()}"
                        for offset, text in enumerate(window)]
     payload: dict[str, Any] = {
         "lead_id": lead.observation_id, "family": lead.family, "scanner": _short(lead.scanner, 80),

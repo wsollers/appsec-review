@@ -273,17 +273,18 @@ def test_no_count_limits_the_queue() -> None:
     assert max(Counter(lead_id for _stage, lead_ids in model.asked for lead_id in lead_ids).values()) == 1
 
 
-def test_oversized_evidence_is_shortened_around_the_line_and_recorded() -> None:
+def test_oversized_evidence_is_shortened_around_the_line_and_the_lead_goes_on() -> None:
     small = replace(PROFILE, max_input_tokens=2_000)
     model = _Model(lambda *_args: "does_not_look_real")
 
     outcome = _run([_lead("lead-0", line=700)], model, sources=_Sources(lines=1_000), profile=small)
 
     row = outcome.document["leads"][0]
-    assert row["state"] == "does_not_look_real" and "over the request limit" in row["shortened"]
+    assert row["state"] == "undecided" and "over the request limit" in row["shortened"]
+    assert row["gap"]["code"] == "first_check_undecided:own_code_cut"
     source = row["evidence"][1]
     assert source["first_line"] <= 700 <= source["last_line"]
-    assert outcome.gaps == ("lead_first_check: 1 of 1 leads were judged on shortened evidence",)
+    assert outcome.gaps[-1] == "lead_first_check: 1 of 1 leads were judged on shortened evidence"
 
 
 def test_a_provider_outage_ends_the_dispatch_and_leaves_the_rest_unchecked(monkeypatch) -> None:

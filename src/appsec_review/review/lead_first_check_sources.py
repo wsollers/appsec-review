@@ -76,7 +76,7 @@ FUNCTION_KINDS = frozenset({"function", "method", "member", "instancemethod", "s
                             "destructor"})
 ALIAS_KINDS = frozenset({"typedef", "typealias"})
 TYPE_KINDS = ALIAS_KINDS | {"class", "struct", "union", "enum", "interface", "trait"}
-_CUT = " ...[line cut]"
+LINE_CUT = " ...[line cut]"
 
 
 @dataclass(frozen=True, slots=True)
@@ -89,6 +89,7 @@ class SourceBlock:
     lines: tuple[str, ...]
     name: str | None = None
     partial: str | None = None          # what the block leaves out, in words
+    cut: tuple[int, ...] = ()           # the lines of which only the start is shown
 
     @property
     def last_line(self) -> int:
@@ -105,7 +106,8 @@ class SourceBlock:
         """What the model sees of the block."""
         return {"kind": self.kind, "path": self.path, "first_line": self.first_line, "last_line": self.last_line,
                 **({"name": self.name} if self.name else {}), "lines": list(self.lines),
-                **({"partial": self.partial} if self.partial else {})}
+                **({"partial": self.partial} if self.partial else {}),
+                **({"cut_lines": list(self.cut)} if self.cut else {})}
 
     def citation(self) -> dict[str, Any]:
         return {"kind": "source", "path": self.path, "first_line": self.first_line, "last_line": self.last_line}
@@ -115,7 +117,21 @@ class SourceBlock:
         first, last = _window(line, count, self.first_line, self.last_line)
         offset = first - self.first_line
         return SourceBlock("window", self.path, first, self.lines[offset:offset + last - first + 1], self.name,
-                           f"shortened to lines {first}-{last} to fit the request limit")
+                           f"shortened to lines {first}-{last} to fit the request limit",
+                           tuple(number for number in self.cut if first <= number <= last))
+
+    def with_cut(self, numbers: Iterable[int]) -> "SourceBlock":
+        """The block with only the start of the given lines."""
+        lines = list(self.lines)
+        for number in numbers:
+            head, _, text = lines[number - self.first_line].partition("| ")
+            lines[number - self.first_line] = f"{head}| {text[:MAX_LINE_CHARS]}{LINE_CUT}"
+        return replace(self, lines=tuple(lines), cut=tuple(sorted({*self.cut, *numbers})))
+
+    def long_lines(self) -> dict[int, int]:
+        """The lines that can be cut, with the characters that this would save."""
+        return {number: over for number, line in enumerate(self.lines, self.first_line) if number not in self.cut
+                and (over := len(line.partition("| ")[2]) - MAX_LINE_CHARS - len(LINE_CUT)) > 0}
 
 
 @dataclass(frozen=True, slots=True)
@@ -135,7 +151,7 @@ class Look:
         if not self.blocks:
             return "none"
         main = self.blocks[0]
-        return "full" if main.kind in WHOLE_KINDS and main.partial is None else "partial"
+        return "full" if main.kind in WHOLE_KINDS and main.partial is None and not main.cut else "partial"
 
 
 @dataclass(frozen=True, slots=True)
@@ -447,12 +463,13 @@ class AcceptedLookSources:
 
     def _block(self, kind: str, file: _File, first: int, last: int, *, name: str | None = None,
                partial: str | None = None, redact: bool = False) -> SourceBlock:
+        """The lines whole, however long: only what a request can't hold is cut, and then the block says so."""
         redact = redact or file.path in self.secret_paths
         rendered = []
         for number in range(first, last + 1):
             text = file.lines[number - 1]
             text = (redact_source_line(text) if redact else text).rstrip()
-            rendered.append(f"{number}| {text if len(text) <= MAX_LINE_CHARS else text[:MAX_LINE_CHARS] + _CUT}")
+            rendered.append(f"{number}| {text}")
         return SourceBlock(kind, file.path, first, tuple(rendered), name, partial)
 
     # -- lookups ----------------------------------------------------------------------------------------
