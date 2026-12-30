@@ -101,6 +101,8 @@ PANELS = (
         (
             ("team_props", "external_entity", "Reconciled propositions",
              "Neutral security predicates", "Zero-prop skips Embedded Blue"),
+            ("issue_gate", "process", "Issue gate",
+             "Severity, then reachability", "Set aside: kept with its reason"),
             ("emb_blue", "process", "Embedded Blue (no veto)",
              "contradicts / narrows / unresolved", "Lead disagreement preserved"),
             ("handoff_br", "process", "Blind verifier & policy",
@@ -113,7 +115,8 @@ PANELS = (
              "independent-club-challenge/1", "Dispute & skip accounting"),
         ),
         (
-            ("team_props", "emb_blue"),
+            ("team_props", "issue_gate"),
+            ("issue_gate", "emb_blue"),
             ("emb_blue", "handoff_br"),
             ("emb_blue", "blue_rec"),
             ("handoff_br", "pub_gate"),
@@ -125,7 +128,7 @@ PANELS = (
         ),
         (
             ("Embedded Blue challenge (no veto; dissent preserved)",
-             ("team_props", "emb_blue")),
+             ("team_props", "issue_gate", "emb_blue")),
             ("Protected challenge & dissent audit",
              ("blue_rec", "blue_store")),
         ),

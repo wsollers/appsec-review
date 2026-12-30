@@ -560,9 +560,19 @@ def test_base_entity_labels_stay_pinned_across_all_phases_when_extra_entities_ad
                 "missing_fact": None,
                 "missing_supplier": None,
             }
+        elif req.role == "club_team_lead" and inner.get("phase_name") == "answer_cross_team_inbox":
+            phase_base_prefix["answer"] = area_ents[:base_count]
+            assert len(area_ents) == base_count + len(extra_ids)
+            payload = {
+                "schema": "appsec-review/club-lead-reconciliation/1",
+                "outcome": "no_claim",
+                "reconciliation_summary": f"Helper A{base_count + 1} doesn't apply to {src_lbl}.",
+                "propositions": [],
+                "cross_team_questions": [],
+                "followup_requests": [],
+            }
         elif req.role == "club_team_lead" and task_name == "reconcile_readings":
             phase_base_prefix["reconcile"] = area_ents[:base_count]
-            assert len(area_ents) == base_count + len(extra_ids)
             payload = {
                 "schema": "appsec-review/club-lead-reconciliation/1",
                 "outcome": "propositions_emitted",
@@ -573,7 +583,7 @@ def test_base_entity_labels_stay_pinned_across_all_phases_when_extra_entities_ad
                         "security_predicate": "sql_injection",
                         "cwe_id": "CWE-89",
                         "affected_entities": [sink_lbl],
-                        "citations": [src_lbl, sym_lbl, f"A{base_count + 1}"],
+                        "citations": [src_lbl, sym_lbl],
                         "lead_position": "disagrees_proceed",
                     }
                 ],
@@ -609,7 +619,7 @@ def test_base_entity_labels_stay_pinned_across_all_phases_when_extra_entities_ad
         infer=_label_check_infer,
         retry_backoff_seconds=(),
     )
-    # Seed inbox collaborative citations into team lead so reconcile receives lexicographically earlier extra_ids
+    # Questions with lexicographically earlier citations, so the answer turn receives extra_ids
     other_team = mgr.store.register_team(99)
     for idx, eid in enumerate(extra_ids):
         msg_id, _ = mgr.store.enqueue_cross_team_question(
@@ -623,9 +633,10 @@ def test_base_entity_labels_stay_pinned_across_all_phases_when_extra_entities_ad
 
     res = mgr.run()
     assert res.accounting.areas_closed == 1
-    assert set(phase_base_prefix) == {"outside_in", "inside_out", "reconcile", "blue"}
+    assert set(phase_base_prefix) == {"outside_in", "inside_out", "reconcile", "answer", "blue"}
     assert phase_base_prefix["outside_in"] == phase_base_prefix["inside_out"]
     assert phase_base_prefix["outside_in"] == phase_base_prefix["reconcile"]
+    assert phase_base_prefix["outside_in"] == phase_base_prefix["answer"]
     assert phase_base_prefix["outside_in"] == phase_base_prefix["blue"]
 
 

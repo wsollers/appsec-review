@@ -1849,3 +1849,172 @@ def test_a_lead_that_the_filter_set_aside_is_undetermined_and_named_as_such(tmp_
     assert {row["line"]: (row["triage_status"], row["triage_label"]) for row in bundle["findings"]} == {
         33: ("unclear", "Unclear: not vetted"), 44: ("unclear", "Unclear: not reachable"),
         55: ("unclear", "Unclear: no input path found (model-judged)")}
+
+
+def _club_answers(run_root: Path, dispositions: list[str | None], decisions: dict[str, Any] | None) -> None:
+    """Give the fixture's propositions these answers of Blue; ``decisions`` is what the club's issue gate published."""
+    path = run_root / "jobs/job_independent_review_club/default/current/out/verifier_handoffs/verifier-handoffs.json"
+    handoffs = json.loads(path.read_text("utf-8"))
+    for proposition, disposition in zip(handoffs["propositions"], dispositions, strict=True):
+        proposition["blue_disposition"] = disposition
+    if decisions is not None:
+        handoffs["issue_decisions"] = decisions
+    _write_json(path, handoffs)
+
+
+def _club_trackers(run_root: Path, out_dir: Path) -> tuple[dict[str, Any], dict[str, Any], str]:
+    refresh_run_issue_trackers(run_root, out_dir=out_dir)
+    leads, hunt = (json.loads((out_dir / name).read_text("utf-8")) for name in (VERIFIER_LEADS_JSON_NAME, HUNT_BLIND_JSON_NAME))
+    return leads, hunt, (out_dir / VERIFIER_LEADS_HTML_NAME).read_text("utf-8")
+
+
+def test_a_club_lead_without_a_challenge_never_looks_as_if_blue_had_checked_it(tmp_path: Path) -> None:
+    run_root = tmp_path / "runs" / "2026-12-17-test"
+    claims = _build_club_fixture(run_root)
+    not_vetted = {"outcome": "below_severity", "label": "not vetted", "rating": None, "reachability": None}
+    _club_answers(run_root, [None, "unresolved", None], {"prp_111111111111111111111111": not_vetted})
+
+    leads, hunt, html = _club_trackers(run_root, tmp_path / "out")
+
+    expected = {claims[0]: "Not challenged (not vetted)", claims[1]: "Unresolved",
+                claims[2]: "Not challenged (no challenge recorded)"}
+    assert {row["claim_id"]: row["club_challenge"] for row in leads["leads"]} == expected
+    assert {key: leads["summary"][key] for key in (
+        "narrowed_by_challenger", "unresolved_by_challenger", "not_challenged", "set_aside_before_verification")} == {
+        "narrowed_by_challenger": 0, "unresolved_by_challenger": 1, "not_challenged": 2, "set_aside_before_verification": 0}
+    assert {row["claim_id"]: (row["blue_challenge"], row["blue_stance"]) for row in hunt["vulnerabilities"]} == {
+        claims[0]: (expected[claims[0]], None), claims[1]: ("Unresolved", "unresolved"), claims[2]: (expected[claims[2]], None)}
+    assert "<strong>0 / 1 / 2</strong>narrowed / unresolved / no challenge" in html
+    assert "<h1>3 leads sent to verification</h1>" in html
+
+
+def test_a_club_lead_that_the_review_job_set_aside_is_not_shown_as_sent_to_the_verifier(tmp_path: Path) -> None:
+    from appsec_review.reporting.suite import extract_findings_bundle
+
+    run_root = tmp_path / "runs" / "2026-12-17-test"
+    claims = _build_club_fixture(run_root)
+    missing_fact = {"outcome": "missing_fact", "label": "no route found, not ruled out (missing fact)", "rating": None, "reachability": None}
+    _club_answers(run_root, [None, "narrows", "unresolved"], {"prp_111111111111111111111111": missing_fact})
+    _write_json(
+        _seal_job(run_root, "job_inference_security_review") / "out/independent_club_verification/preverified-propositions.json",
+        {"items": [], "all_board_entities": [], "warrants_enabled": False, "set_aside": [
+            {"idx": 0, "proposition_id": "prp_111111111111111111111111", "claim_id": claims[0], "area_id": "area:auth",
+             "cwe_id": "CWE-287", "security_predicate": "authn_bypass", **missing_fact}]})
+
+    leads, hunt, html = _club_trackers(run_root, tmp_path / "out")
+
+    assert {row["claim_id"]: row["live_stage"] for row in leads["leads"]} == {
+        claims[0]: "set_aside:missing_fact", claims[1]: "queued_for_verification", claims[2]: "queued_for_verification"}
+    assert leads["summary"]["set_aside_before_verification"] == 1
+    assert "<h1>3 club leads, 2 sent to verification</h1>" in html
+    assert "The issue gate set 1 of them aside, the independent verifier got 2." in html
+    assert {row["claim_id"]: row["settled_tickets"] for row in hunt["vulnerabilities"]} == dict.fromkeys(claims, 0)
+
+    bundle = extract_findings_bundle(run_root, trackers={"verifier_leads": leads, "hunt_and_blind": hunt})
+    assert {row["claim_id"]: row["triage_label"] for row in bundle["findings"]} == {
+        claims[0]: "Unclear: no route found, not ruled out (missing fact)", claims[1]: "Unclear", claims[2]: "Unclear"}
+
+
+def _link_first_two(run_root: Path) -> list[dict[str, Any]]:
+    """Make the fixture's first two propositions statements about one place."""
+    path = run_root / "jobs/job_independent_review_club/default/current/out/verifier_handoffs/verifier-handoffs.json"
+    handoffs = json.loads(path.read_text("utf-8"))
+    one, other, _third = handoffs["propositions"]
+    one["same_place_as"], other["same_place_as"] = [other["proposition_id"]], [one["proposition_id"]]
+    _write_json(path, handoffs)
+    return handoffs["propositions"]
+
+
+def _checked(idx: int, prop: dict[str, Any], real: bool) -> dict[str, Any]:
+    """The review job's record of a proposition that its verifier confirmed or refuted."""
+    entity, = prop["affected_entities"]
+    predicates = ("affected_construct", "attacker_input_control", "source_to_sink_reachability", "missing_or_ineffective_guard",
+                  "security_impact")
+    return {
+        "idx": idx, "proposition": prop, "granted_entities": [entity], "ind_gaps": [], "outcome_gaps": [], "rel_gaps": [],
+        "claim": {
+            "affected_entities": [entity], "claim_id": prop["claim_id"], "duplicate_of": None, "lane": "hunt",
+            "origin_cell_ids": [], "package_id": f"independent_club:{prop['proposition_id']}", "preconditions": [],
+            "schema": "appsec-review/claim/1", "security_predicate": prop["security_predicate"], "state": "proposed",
+            "statement": prop["neutral_predicate"], "weakness_cwe": prop["cwe_id"]},
+        "relations": [_rel_json(prop["claim_id"], entity, predicate, "supports" if real else "contradicts", 10 * idx + number)
+                      for number, predicate in enumerate(predicates if real else predicates[1:2], start=1)],
+        "verifier_cell_id": f"cell-{idx}", "verifier_independent": True, "verifier_status": "succeeded",
+        "verifier_worker_gap": None, "bounces_executed": 0}
+
+
+@pytest.mark.parametrize("real", [0, 1], ids=["first_is_real", "second_is_real"])
+def test_statements_about_one_place_are_shown_together_and_each_with_its_own_verdict(tmp_path: Path, real: int) -> None:
+    run_root = tmp_path / "runs" / "2026-12-17-test"
+    claims = _build_club_fixture(run_root)
+    props = _link_first_two(run_root)
+    _write_json(
+        _seal_job(run_root, "job_inference_security_review") / "out/independent_club_verification/preverified-propositions.json",
+        {"items": [_checked(idx, prop, idx == real) for idx, prop in enumerate(props[:2])],
+         "all_board_entities": [prop["affected_entities"][0] for prop in props], "warrants_enabled": False})
+
+    leads, _hunt, html = _club_trackers(run_root, tmp_path / "out")
+
+    rows = {row["claim_id"]: row for row in leads["leads"]}
+    verdicts = {claims[real]: STATUS_REAL_ISSUE, claims[1 - real]: STATUS_NOT_AN_ISSUE, claims[2]: STATUS_UNDETERMINED}
+    assert {claim: row["status"] for claim, row in rows.items()} == verdicts
+    assert {claim: [(other["proposition_id"], other["status"]) for other in row["same_place_as"]] for claim, row in rows.items()} == {
+        claims[0]: [(props[1]["proposition_id"], verdicts[claims[1]])],
+        claims[1]: [(props[0]["proposition_id"], verdicts[claims[0]])], claims[2]: []}
+    for number, other in ((1, 2), (2, 1)):
+        row_html = html.split(f'<tr id="lead-{number}"')[1].split("</tr>")[0]
+        verdict = rows[claims[other - 1]]["status_label"]
+        assert f'Same place and weakness type as <a href="#lead-{other}">lead {other}</a> ({verdict}).' in row_html
+    assert {name: leads["summary"][name] for name in ("total_leads", "places", "real_issue", "places_real_issue")} == {
+        "total_leads": 3, "places": 2, "real_issue": 1, "places_real_issue": 1}
+    assert "The 3 are statements about 2 places." in html
+
+
+def test_two_confirmed_statements_about_one_place_count_as_one_place(tmp_path: Path) -> None:
+    run_root = tmp_path / "runs" / "2026-12-17-test"
+    _build_club_fixture(run_root)
+    props = _link_first_two(run_root)
+    _write_json(
+        _seal_job(run_root, "job_inference_security_review") / "out/independent_club_verification/preverified-propositions.json",
+        {"items": [_checked(idx, prop, True) for idx, prop in enumerate(props)],
+         "all_board_entities": [prop["affected_entities"][0] for prop in props], "warrants_enabled": False})
+
+    leads, _hunt, html = _club_trackers(run_root, tmp_path / "out")
+
+    assert (leads["summary"]["real_issue"], leads["summary"]["places_real_issue"]) == (3, 2)
+    assert "Of the 3 real issues, 2 are at different places." in html
+
+
+def test_what_the_club_withdrew_is_shown_by_area_and_is_no_lead(tmp_path: Path) -> None:
+    run_root = tmp_path / "runs" / "2026-12-17-test"
+    _build_club_fixture(run_root)
+    leads, _hunt, html = _club_trackers(run_root, tmp_path / "out")
+    assert (leads["summary"]["withdrawn_by_club"], leads["withdrawn"]) == (0, []) and "withdrawn" not in html
+
+    def withdrawn(digit: str, statement: str, blue: str | None) -> dict[str, Any]:
+        return {"proposition_id": "prp_" + digit * 24, "claim_id": "claim-" + digit * 64, "neutral_predicate": statement,
+                "security_predicate": "path_traversal", "cwe_id": "CWE-22", "affected_entities": ["asr:symbol:" + digit * 64],
+                "citations": [], "blue_disposition": blue, "blue_critique": blue and "<b>open_report</b> gets a fixed name.",
+                "bounce_index": 1, "answer_outcome": "no_claim", "reason": "The only caller passes a constant."}
+
+    path = run_root / "jobs/job_independent_review_club/default/current/out/sealed_observations/reconciliations.json"
+    document = json.loads(path.read_text("utf-8"))
+    document["reconciliations"][1]["withdrawn_propositions"] = [withdrawn("4", "save_motd follows a link in the data folder.", None)]
+    document["reconciliations"].append({
+        "area_id": "area:files", "reconciliation_id": "rec_cccc3333", "team_id": "tm_beta", "outcome": "no_claim", "propositions": [],
+        "withdrawn_propositions": [withdrawn(digit, f"open_report opens any path, number {digit}.", "contradicts") for digit in "56"]})
+    _write_json(path, document)
+
+    leads, _hunt, html = _club_trackers(run_root, tmp_path / "out")
+
+    assert (leads["summary"]["total_leads"], leads["summary"]["withdrawn_by_club"]) == (3, 3)
+    assert [(area["review_area"], area["claims_left"], [(claim["statement"], claim["club_challenge"]) for claim in area["withdrawn"]])
+            for area in leads["withdrawn"]] == [
+        ("app/api", 2, [("save_motd follows a link in the data folder.", "Not challenged (no challenge recorded)")]),
+        ("files", 0, [(f"open_report opens any path, number {digit}.", "Contradicted") for digit in "56"])]
+    table, section = html.split('<h2 id="withdrawn">')
+    assert "open_report" not in table and table.count('<tr id="lead-') == 3 and "<tr" not in section
+    assert "<summary>app/api: 1 withdrawn, 2 left</summary>" in section and "<summary>files: 2 withdrawn, 0 left</summary>" in section
+    assert "open_report opens any path, number 5." in section and "&lt;b&gt;open_report&lt;/b&gt; gets a fixed name." in section
+    assert section.count("The only caller passes a constant.") == 3
+    assert '<a href="#withdrawn">3 more</a> were withdrawn after the club' in table

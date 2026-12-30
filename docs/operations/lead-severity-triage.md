@@ -207,8 +207,9 @@ set a lead aside (`review/issue_scores.py`, shared with the
 
 - It names source lines that were shown. Otherwise the lead is asked about once more and then counts as unrated.
 - When a tool reported the lead as critical or high, or its CWE usually has that impact, or its rule has the tag
-  `external/cert/severity/high`, the other model is asked in a second conversation that doesn't mention the first
-  one. The higher rating counts, and it is enough when one of the two names lines. Without a second answer the lead
+  `external/cert/severity/high`, or the rating itself says critical or high, the other model is asked in a second
+  conversation that doesn't mention the first one. The last case only exists where `[vetting] severities` leaves out
+  high: then each lead rated high takes a second question, and the estimate counts one for every lead. The higher rating counts, and it is enough when one of the two names lines. Without a second answer the lead
   is unrated. The CWE's impact is the worst one of all the lead's CWEs. The CERT tag rates the rule in general, so it
   is not used as the lead's reported severity and not shown to the model.
 - A usually critical CWE asks for the second opinion and does nothing more: two low ratings set the lead aside. (A claim
@@ -277,13 +278,15 @@ The same limit holds for the claims of the hunt, the lead packages and the club,
 ([score before vetting](../architecture/inference-security-review.md#score-before-vetting)). Their number isn't known
 beforehand. So the job looks after each package, and the share is of all claims that this process has rated so far in the
 attempt. The hunt and the lead packages are rated in processes of their own, so `merge.claims` looks once more at the
-claims of both together, before anything else is paid for. The club keeps its own count. The message then says "scoring
+claims of both together, before anything else is paid for. `job_independent_review_club` rates its claims itself and has a
+count of its own, and so has the review when it rates the ones that the club left open. The message then says "scoring
 stopped" and names the claims.
 
 A budget that ends before every claim has a score doesn't stop the job, but it leaves the review incomplete. The job then
 ends `COMPLETED_WITH_GAPS` with the gap `claim_scoring_unfinished`, or `club_claim_scoring_unfinished` for the claims of the
 club. The gap gives the number of claims that were never asked about, and `merge.json` lists those of the hunt and the lead
-packages under `accounting.claim_scoring`.
+packages under `accounting.claim_scoring`. `job_independent_review_club` can end with `club_claim_scoring_unfinished`, too: when
+the budget for its ratings ends, or when its deadline passes before every claim has a score.
 
 The share is `0.1` in `appsec-review.toml`. With one lead in ten open, the model or the prompt is at fault and not the
 leads, and a review that passes over a tenth of them looks more complete than it is. It is a share and not a number, so

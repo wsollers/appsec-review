@@ -1239,6 +1239,28 @@ def test_a_second_opinion_decides_before_a_serious_report_is_set_aside(
     assert "reported" not in str([request.task_input for request in model.requests])
 
 
+@pytest.mark.parametrize("second, state, floor, opinion", [
+    ("low", "rated_below_vetting", "high", "confirmed"), ("critical", "admitted_rated", "critical", "raised"),
+    (None, "admitted_unrated", None, "missing")])
+@pytest.mark.parametrize("tag", [None, "high"])
+def test_where_only_critical_is_vetted_one_high_rating_alone_sets_no_lead_aside(
+        tag, second, state, floor, opinion) -> None:
+    model = _Model(YES, lambda lead_id, request: (
+        second if "copy" in request.task_input else "high" if lead_id == "lead" else "medium"))
+
+    outcome = _run([replace(_lead("lead", "medium", line=2), rule_author_severity_tag=tag), _lead("other", "medium", line=3)],
+                   model, admitted=dict.fromkeys(("lead", "other"), ["reported_severity"]),
+                   vetting=VettingSettings(("critical",)))
+
+    rows, counts = _rows(outcome), outcome.document["sources"]["tool-semgrep"]
+    assert (rows["lead"]["state"], rows["lead"]["score"]["severity_floor"], rows["lead"]["score"]["second_opinion"]) == (
+        state, floor, opinion)
+    assert (rows["other"]["state"], rows["other"]["score"]["second_opinion"]) == ("rated_below_vetting", None)
+    assert outcome.document["counts"]["second_opinions_asked"] == 1
+    assert outcome.document["estimate"]["second_opinions_at_most"] == 2
+    assert counts["second_opinions_by_cert_severity"] == 0      # the rating asked for it, too
+
+
 LOW_UNBACKED = {"severity": "low", "lines": []}
 
 

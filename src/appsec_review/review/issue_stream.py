@@ -100,6 +100,11 @@ HELD = (Outcome.NO_ROUTE_FOUND, Outcome.MISSING_FACT, Outcome.FILE_NOT_BUILT, Ou
 PROGRESS = {Outcome.BELOW_SEVERITY: 0, Outcome.NOT_SCORED: 1, Outcome.NOT_REACHABLE: 2, Outcome.NO_INPUT_PATH: 3,
             Outcome.NO_ROUTE_FOUND: 4, Outcome.MISSING_FACT: 5, Outcome.FILE_NOT_BUILT: 6, Outcome.FILE_NOT_PARSED: 7,
             Outcome.PASSED: 8}
+#: Which of several copies of a claim stands for all of them before the review is done: one that goes on, then one that
+#: nobody has scored, then a held one. A low rating never stands for a copy that is still open.
+COPY_ORDER: Mapping[Outcome, int] = {
+    Outcome.PASSED: 0, Outcome.NOT_SCORED: 1, **dict.fromkeys(HELD, 2), Outcome.NO_INPUT_PATH: 3,
+    Outcome.NOT_REACHABLE: 4, Outcome.BELOW_SEVERITY: 5}
 
 
 def without_use(vetting: VettingSettings) -> frozenset[str]:

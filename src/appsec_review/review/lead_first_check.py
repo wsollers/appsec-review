@@ -9,10 +9,11 @@ scanner's label and the weakness type. A lead it takes loses its package when th
 rating counts as if it did here, but then ``review.lead_gate`` holds it as ``not_scored``: it gets no package until a
 restart brings a rating, unless it is known to be exploited or about an open password or key. A rated lead that is
 admitted for something else than its severity keeps its package. The conditions for a rating below the setting are in
-``review.issue_scores``: it names source lines, and a second conversation agrees when a tool or the weakness type says
-critical or high. ``lead_score`` takes the rating of a known library vulnerability from its published CVSS score
-instead. A set-aside lead keeps its row with rating and reason. It is not called false, and the hunt still covers its
-code. When every severity is vetted, no rating decides anything and the leads that admission takes are not sent.
+``review.issue_scores``: it names source lines, and a second conversation agrees when a tool, the weakness type or the
+rating itself says critical or high. ``lead_score`` takes the rating of a known library vulnerability from its published
+CVSS score instead. A set-aside lead keeps its row with rating and reason. It is not called false, and the hunt still
+covers its code. When every severity is vetted, no rating decides anything and the leads that admission takes are not
+sent.
 
 The answers to the first question, for a lead that admission leaves out:
 
@@ -71,8 +72,8 @@ from appsec_review.review.budget import JobBudget
 from appsec_review.review.identity import sha256_hex
 from appsec_review.review.issue_scores import (
     CONFIRMED, CVSS, MISSING, NO_CVSS, NO_LINE, NO_SECOND_OPINION, SCORED, SECOND_COPY, UNDECIDED, UNSCORED,
-    PreVettingScore, combined, higher, needs_second_opinion, rating_of, reversed_range, score_counts, settled,
-    with_second_opinion,
+    PreVettingScore, combined, higher, needs_second_opinion, rating_of, reversed_range, score_counts,
+    serious_can_be_below, settled, with_second_opinion,
 )
 from appsec_review.review.lead_families import (
     ADVISORY_FAMILIES, FIRST_CHECK_ADMITTED, FIRST_CHECK_HARMLESS, FIRST_CHECK_HARMLESS_SET_ASIDE,
@@ -129,7 +130,7 @@ GAP_NO_SOURCE = "first_check_no_source"
 # Causes that don't mean the model is gone: it answered, was not asked, or has no room for the moment (``unreached``).
 REACHED = frozenset({"invalid_output", "invalid_item", "missing_item", "duplicate_item", "uncited_item",
                      "unbacked_rating", "refused", "model_token_limit", "request_too_large", "source_unreadable",
-                     "budget", RATE_LIMIT})
+                     "budget", "stopped", RATE_LIMIT})
 
 
 class FirstCheckAccountingError(IntegrityError):
@@ -436,6 +437,7 @@ class _Check:
     announce: Callable[[int, int], None] | None = None      # told once how many answers are stored and calls planned
     opinion: int = 0                                        # number of the group that is asked for a second opinion
     accounting: Any = None
+    stop: Callable[[], bool] | None = None                  # once it says so, no new request begins
     impact: ImpactCatalog | None = None
     catalog: dict[str, Any] = field(default_factory=dict)
     batches: list[dict[str, Any]] = field(default_factory=list)
@@ -607,6 +609,13 @@ class _Check:
             if entry.answer is None and entry.cause is None:
                 raise FirstCheckAccountingError(f"no result for lead {entry.lead.observation_id}")
 
+    def _over(self) -> bool:
+        """Whether no new request may begin."""
+        if self.stopped is None and self.stop is not None and self.stop():
+            with self._lock:
+                self.stopped = self.stopped or "stopped"
+        return self.stopped is not None
+
     def _batch(self, batch_id: str, group: list[_Entry], stage: str) -> tuple[list[dict[str, Any]], int]:
         """One batch until each of its leads has an answer or was asked alone without one."""
         records: list[dict[str, Any]] = []
@@ -617,7 +626,7 @@ class _Check:
         while queue:
             safety.check_running()
             current_id, entries = queue.pop(0)
-            if self.stopped is not None:
+            if self._over():
                 for entry in entries:
                     entry.cause, entry.detail = self.stopped, "the check stopped before this lead was answered"
                 continue
@@ -651,6 +660,8 @@ class _Check:
             del record["results"]                   # the lead rows hold the answers
             records.append({**record, "stage": stage, "answered": len(entries) - len(missing)})
             too_large, cause = failure_cause(gap, attempts)
+            if cause == "budget" and self.stop is not None and self.stop():
+                cause = "stopped"
             self.limits.end(begun, None if cause == "refused" else gap)
             if (cause == "provider_error" and self.limits.silent(begun) and attempts[-1].get("retryable", True)
                     and self.stopped is None and not safety.active() and (delay := next(delays)) <= patience):
@@ -688,7 +699,8 @@ class _Check:
     def _wait(self, seconds: float, begun: int) -> None:
         """Wait, but not longer than until another request is answered."""
         end = time.monotonic() + seconds
-        while (left := end - time.monotonic()) > 0 and self.limits.silent(begun):
+        while ((left := end - time.monotonic()) > 0 and self.limits.silent(begun)
+               and not (self.stop is not None and self.stop())):
             safety.check_running()
             time.sleep(min(1.0, left))
 
@@ -699,7 +711,7 @@ class _Check:
         return [(f"{batch_id}-{number}", part) for number, part in enumerate(parts, start=1)]
 
     def _watch(self, cause: str | None, *, answered: bool) -> None:
-        """Stop the dispatch when the call budget is gone or the provider stays down.
+        """Stop the dispatch when the call budget is gone, the caller has to stop or the provider stays down.
 
         Without it every lead of the queue would wait for its own timeouts. A refusal for load is not counted here: the
         dispatcher or ``_converse`` has waited and asked again, and ``limits`` tells whether that was in vain. Nor is a
@@ -707,7 +719,7 @@ class _Check:
         """
         spent = cause == "budget" and self.accounting is not None and self.accounting.exhausted()
         with self._lock:
-            if cause == "model_profile_disabled" or spent:
+            if cause in {"model_profile_disabled", "stopped"} or spent:
                 self.stopped = self.stopped or cause
             elif cause in BUSY:
                 self.stopped = self.stopped or self.limits.stopped
@@ -848,9 +860,11 @@ def run_first_check(leads: Sequence[Lead], admitted: Mapping[str, Sequence[str]]
     estimate: dict[str, int] = {}
 
     def announce(stored: int, calls: int) -> None:
-        opinions = sum(1 for lead_id, entry in first.items()
-                       if (len(entry.unused_ratings) < len(ANSWERS) or lead_id in rejecting)
-                       and needs_second_opinion(reported[lead_id], entry.usual_impact, author[lead_id]))
+        opinions = 0
+        for lead_id, entry in first.items():
+            is_used = len(entry.unused_ratings) < len(ANSWERS)
+            opinions += (is_used and serious_can_be_below(vetting) or (is_used or lead_id in rejecting)
+                         and needs_second_opinion(reported[lead_id], entry.usual_impact, author[lead_id]))
         estimate.update(leads=len(leads), rated_by_cvss=len(library), issues=len(first), stored_answers=stored,
                         second_opinions_at_most=opinions, questions_at_most=len(first) - stored + opinions, calls=calls,
                         calls_at_most=calls + -(-opinions // settings.batch_size))
@@ -894,15 +908,19 @@ def run_first_check(leads: Sequence[Lead], admitted: Mapping[str, Sequence[str]]
         if asked:
             check.ask(asked, SECOND_LOOK, size=check.batch_size(SECOND_LOOK))
         doubted = []
+        by_rating = set()                   # the leads whose own rating asked for a second opinion
         for lead_id, entry in {**first, **second}.items():
             scores[lead_id] = _claim(entry)
-            if entry.answer is None or not needs_second_opinion(
-                    reported[lead_id], entry.usual_impact, author[lead_id]):
+            if entry.answer is None:
                 continue
             answer = entry.answer["answer"]
-            if (answer == ANSWER_NOT_REAL and lead_id in rejecting
-                    or answer not in entry.unused_ratings and below(settled(scores[lead_id], vetting))):
-                doubted.append((SECOND_LOOK if lead_id in second else FIRST_LOOK, entry))
+            is_low = answer not in entry.unused_ratings and below(settled(scores[lead_id], vetting))
+            if is_low and needs_second_opinion(None, rated=scores[lead_id].ceiling):
+                by_rating.add(lead_id)
+            elif not ((is_low or answer == ANSWER_NOT_REAL and lead_id in rejecting)
+                      and needs_second_opinion(reported[lead_id], entry.usual_impact, author[lead_id])):
+                continue
+            doubted.append((SECOND_LOOK if lead_id in second else FIRST_LOOK, entry))
         opinions = {entry.lead.observation_id: entry for entry in (check.ask_again(doubted) if doubted else ())}
         failed = False
     finally:
@@ -910,7 +928,8 @@ def run_first_check(leads: Sequence[Lead], admitted: Mapping[str, Sequence[str]]
             check.accounting.close(failed=failed)
     not_real: dict[str, _Entry] = {}        # the second conversation about each lead that the first called unreal
     by_cert = {lead.observation_id for lead_id, opinion in opinions.items()     # nothing else asked for theirs
-               if not needs_second_opinion(reported[lead_id], opinion.usual_impact) for lead in members[lead_id]}
+               if lead_id not in by_rating and not needs_second_opinion(reported[lead_id], opinion.usual_impact)
+               for lead in members[lead_id]}
     for lead_id, entry in {**first, **second}.items():
         opinion = opinions.get(lead_id)
         used = any(said is not None and (said.answer is None or said.answer["answer"] not in entry.unused_ratings)
@@ -924,7 +943,8 @@ def run_first_check(leads: Sequence[Lead], admitted: Mapping[str, Sequence[str]]
                 scores[lead_id] = higher(scores[lead_id], other)
         scores[lead_id] = settled(scores[lead_id], vetting, reported=reported[lead_id] if used else None,
                                   usual_impact=entry.usual_impact if used else None,
-                                  rule_author_severity=author[lead_id] if used else None)
+                                  rule_author_severity=author[lead_id] if used else None,
+                                  rated=scores[lead_id].ceiling if used else None)
 
     def row_of(lead: Lead) -> dict[str, Any]:
         lead_id = lead.observation_id

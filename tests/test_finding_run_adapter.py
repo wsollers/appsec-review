@@ -263,9 +263,8 @@ def _admitted_operational_revision_run(tmp_path, monkeypatch):
     from appsec_review.runtime.configuration import persist_configuration_revision
 
     monkeypatch.setattr(runtime_cfg, "CONFIGURATION_SCHEMA", "appsec-review/run-configuration/3")
-    from appsec_review.storage import atomic_json, canonical_json, file_sha256
     from tests.capture_fakes import build_capture_toml
-    from tests.release_support import write_release
+    from tests.release_support import admit_revision, write_release
 
     release_dir = tmp_path / "release"
     cfg_path = tmp_path / "appsec-review.toml"
@@ -290,42 +289,7 @@ def _admitted_operational_revision_run(tmp_path, monkeypatch):
     persist_configuration_revision(revised_config, root)
     assert adapter.run_identities(root)["configuration_sha256"] == base_config.resolved_sha256
 
-    rel_copy = root / "data/recovery/release.json"
-    rel_bytes = canonical_json(rel_doc)
-    rel_copy.parent.mkdir(parents=True, exist_ok=True)
-    rel_copy.write_bytes(rel_bytes)
-    rev_manifest_rel = f"data/configuration/revisions/{revised_config.resolved_sha256}/manifest.json"
-    rev_manifest_file = root / rev_manifest_rel
-    repair_doc = {
-        "schema": "appsec-review/repair-admission/1",
-        "admitted": True,
-        "run_id": root.name,
-        "deployment": "platform",
-        "release_sha256": rel_doc["sha256"],
-        "resolved_config_sha256": revised_config.resolved_sha256,
-        "configuration": {
-            "path": rev_manifest_rel,
-            "sha256": file_sha256(rev_manifest_file),
-            "size_bytes": rev_manifest_file.stat().st_size,
-        },
-    }
-    repair_file = root / "data/recovery/repair.json"
-    repair_file.write_bytes(canonical_json(repair_doc))
-    atomic_json(root / "data/recovery/current.json", {
-        "schema": "appsec-review/implementation-binding/1",
-        "deployment": "platform",
-        "release_sha256": rel_doc["sha256"],
-        "release": {
-            "path": "data/recovery/release.json",
-            "sha256": file_sha256(rel_copy),
-            "size_bytes": rel_copy.stat().st_size,
-        },
-        "repair": {
-            "path": "data/recovery/repair.json",
-            "sha256": file_sha256(repair_file),
-            "size_bytes": repair_file.stat().st_size,
-        },
-    })
+    admit_revision(root, revised_config.resolved_sha256, rel_doc)
     return root, base_config, revised_config, None
 
 

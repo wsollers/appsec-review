@@ -44,13 +44,13 @@ from appsec_review.jobs.job_independent_review_club.manager import (
     CLUB_SCHEMA_DIRECTORY,
     ClubSchemaSet,
     _build_area_view,
-    _extract_entity_line_span,
     _infer_stack_profile,
     build_inline_module_excerpts,
     lookup_sast_blind_caller_entities,
     lookup_sast_blind_entity_meta,
     merge_partial_caller_lists,
     model_facing_area_entities,
+    proposition_places,
     ranges_holding,
     relabel_for_model,
 )
@@ -112,6 +112,7 @@ from appsec_review.review.independent_club import (
     PROPOSITION_HANDOFF_SCHEMA,
     BlueChallengeDisposition,
     NeutralVerifierProposition,
+    count_places,
     source_ranges_from,
 )
 from appsec_review.review import ship_block
@@ -156,8 +157,11 @@ from appsec_review.review.scoring.factors import predicate_fallback_impact
 from appsec_review.jobs.bound_artifacts import artifact_ref, read_bound_json
 from appsec_review.jobs.job_independent_review_club.job import open_club_worker_core
 from appsec_review.review.budget import JobBudget
+from appsec_review.review.club_gate import (
+    SCORING_STAGE, RatingContext, gate_propositions, not_vetted, ratings_to_keep,
+)
 from appsec_review.review.issue_gate import IssueGate
-from appsec_review.review.pre_vetting import IssueLocation, budget_end
+from appsec_review.review.pre_vetting import budget_end, scored_with
 from appsec_review.review.risk_exceptions import job_policy, keep_propositions, review_tracker_exceptions
 from appsec_review.review.scope import AcceptedScope
 from appsec_review.review.verifier_models import package_label, panel_slots, stand_ins_for
@@ -177,7 +181,6 @@ from appsec_review.storage.validation import validation_scope
 
 from appsec_review.graph.contract import MAX_TOOL_DEPTH
 
-from .club_gate import ClaimPlaces, RatingContext, gate_propositions, not_vetted
 from .evidence_fulfillment import fulfill_evidence_requests
 from .schemas import SchemaSet
 from .teams import MAX_RESULT_BYTES as _TEAMS_MAX_RESULT_BYTES, has_binary_or_dissection_evidence
@@ -1123,6 +1126,7 @@ def _parse_proposition(raw: Mapping[str, Any]) -> NeutralVerifierProposition:
         blue_disposition=blue_disp,
         forbidden_markers=tuple(str(m) for m in raw.get("forbidden_markers", ()) if str(m)),
         origin_actor_records=tuple(dict(r) for r in raw.get("origin_actor_records", ())),
+        same_place_as=tuple(str(other) for other in raw.get("same_place_as", ())),
     )
 
 
@@ -2519,20 +2523,6 @@ def _publish_request_check(run_root: Path, sidecar: Path, document: Mapping[str,
     }
 
 
-def _proposition_places(core: Any, prop: NeutralVerifierProposition) -> ClaimPlaces:
-    affected = prop.affected_entities or prop.admitted_evidence_ids
-    places = {}
-    for entity_id, meta in lookup_sast_blind_entity_meta(
-            core, tuple(dict.fromkeys((*affected, *prop.admitted_evidence_ids)))).items():
-        span = _extract_entity_line_span(meta)
-        if span is not None and meta.get("path"):
-            places[entity_id] = IssueLocation(_normalize_rel_path(str(meta["path"])), *span)
-    return ClaimPlaces(
-        affected=tuple(sorted({places[found] for found in affected if found in places})),
-        evidence=tuple(sorted({place for found, place in places.items()
-                               if found not in affected and not found.startswith("asr:source_file:")})))
-
-
 def preverify_independent_club_propositions(
     *,
     unit: UnitContext,
@@ -2651,21 +2641,29 @@ def preverify_independent_club_propositions(
         vetted = list(enumerate(propositions))
         set_aside: list[dict[str, Any]] = []
         scoring = None
+        asked_again: dict[str, int] = {}
         if issue_gate is not None and propositions:
             attempt_root = Path(unit.job.attempt_root)
+            ratings, others = ratings_to_keep(
+                verifier_handoffs_doc.get("issue_decisions") or {},
+                scored_with(settings, issue_gate.vetting, Path(repository_root).resolve()))
+            if issue_gate.vetting.rates and others:
+                asked_again = dict(sorted(others.items()))
+                unit.job.events.write("INFERENCE_REVIEW_CLUB_RATINGS_ASKED_AGAIN", ratings=others.total(),
+                                      because=asked_again)
             records = gate_propositions(
                 issue_gate, propositions,
-                places=[_proposition_places(blind_raw_core, prop) for prop in propositions],
+                places=[proposition_places(blind_raw_core, prop) for prop in propositions],
                 context=RatingContext(
                     run_root=run_root, run_id=unit.job.run_id, attempt_id=attempt_root.name,
                     attempt_root=attempt_root, repository_root=Path(repository_root).resolve(),
                     budget=JobBudget(attempt_root / "budget", settings.budgets, _new_timing_mode="active_v2"),
                     infer=infer, schemas=schemas),
-                settings=settings, open_sources=open_sources, slots=model_slots)
+                settings=settings, open_sources=open_sources, slots=model_slots, ratings=ratings)
             decided = list(zip(vetted, records, strict=True))
             vetted = [item for item, record in decided if record.goes_on]
             set_aside = [not_vetted(idx, prop, record) for (idx, prop), record in decided if not record.goes_on]
-            scoring = budget_end("club_claim_scoring", {
+            scoring = budget_end(SCORING_STAGE, {
                 prop.proposition_id: record.rating.missing_because for (_idx, prop), record in decided})
 
         out_dir = unit.job.output_dir(INDEPENDENT_CLUB_VERIFICATION).resolve()
@@ -4089,6 +4087,7 @@ def preverify_independent_club_propositions(
         "items": [_work_to_preverified_item(run_root, work) for work in verified_work],
         "set_aside": set_aside,
         "gaps": preverify_gaps,
+        **({"ratings_asked_again": asked_again} if asked_again else {}),
         **({"accepted_risk_propositions": accepted_risks} if accepted_risks else {}),
     }
     preverified_path = out_dir / "preverified-propositions.json"
@@ -4109,6 +4108,10 @@ def preverify_independent_club_propositions(
         "gaps": preverify_gaps,
         "terminal_status": "COMPLETED_WITH_GAPS" if preverify_gaps else "SUCCEEDED",
     }
+
+
+def _places(rows: Iterable[Mapping[str, Any]]) -> int:
+    return count_places((str(row["proposition_id"]), row.get("same_place_as") or ()) for row in rows)
 
 
 def finalize_independent_club_verification(
@@ -4415,6 +4418,8 @@ def finalize_independent_club_verification(
               "cwe_id": prop.cwe_id,
               "required_predicates": [p.value for p in prop.required_predicates],
               "affected_entities": list(prop.affected_entities),
+              "statement": prop.neutral_predicate,
+              "same_place_as": list(prop.same_place_as),
               "disputed_by_embedded_blue": prop.disputed_by_embedded_blue,
               "blue_disposition": None if prop.blue_disposition is None else prop.blue_disposition.value,
               "embedded_blue_challenges": list(blue_challenges_by_prop.get(prop.proposition_id, ())),
@@ -4502,6 +4507,13 @@ def finalize_independent_club_verification(
         "promoted_findings": len(promoted_items),
         "promoted_poc_candidates": len(promoted_poc_entries),
         **({"verifier_decisions": dict(sorted(verifier_decisions.items()))} if verifier_slots else {}),
+        # The counts above are statements. Several can be about one place and weakness type.
+        "places_total": _places([*proposition_records, *not_vetted_rows]),
+        "places_evaluated": _places(proposition_records),
+        "places_confirmed": _places(
+            rec for rec in proposition_records if rec["state"] == ClaimState.CONFIRMED.value),
+        "places_supported": _places(
+            rec for rec in proposition_records if rec["state"] == ClaimState.SUPPORTED.value),
     }
 
     ordered_promoted_items = sorted(promoted_items, key=lambda item: str(item["claim_id"]))

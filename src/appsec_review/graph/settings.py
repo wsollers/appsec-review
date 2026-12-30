@@ -25,19 +25,8 @@ class RunConfigurationError(ValueError):
 def _active_config_sha256(run_root: Path, expected_sha256: str | None = None) -> str | None:
     if isinstance(expected_sha256, str) and expected_sha256:
         return expected_sha256
-    root = Path(run_root).resolve()
-    from appsec_review.storage.shared import current as current_publication
-    owner = current_publication()
-    if owner is not None and Path(owner.run_root).resolve() == root:
-        if owner.context is not None and owner.context.resolved_config_sha256:
-            return str(owner.context.resolved_config_sha256)
-        claim_path = owner.attempt_root / "claim.json"
-        if claim_path.is_file():
-            claim = json.loads(claim_path.read_bytes())
-            sha = claim.get("resolved_config_sha256")
-            if isinstance(sha, str) and sha:
-                return sha
-    return None
+    from appsec_review.storage.shared import active_configuration_sha256
+    return active_configuration_sha256(run_root)
 
 
 def run_configuration(run_root: Path, expected_sha256: str | None = None) -> Mapping[str, Any] | None:

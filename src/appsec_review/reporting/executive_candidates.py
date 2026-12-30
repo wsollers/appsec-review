@@ -1196,6 +1196,16 @@ class _IndependentClubSummary:
     novel: int
     overlapping: int
     not_vetted: int = 0
+    evaluated_places: int | None = None     # None: the review job of that run counted statements only
+    confirmed_places: int | None = None
+
+    @property
+    def places_text(self) -> str:
+        """Empty when every evaluated proposition is about a place of its own, or when the run didn't count them."""
+        if self.evaluated_places is None or self.evaluated_places == self.evaluated:
+            return ""
+        return (f"The {self.evaluated} propositions are statements about {self.evaluated_places} places, "
+                f"the {self.confirmed} confirmed ones about {self.confirmed_places}.")
 
     @property
     def not_vetted_text(self) -> str:
@@ -1297,6 +1307,8 @@ def _extract_independent_club_summary(final_report: Mapping[str, Any]) -> _Indep
         novel=novel,
         overlapping=overlapping,
         not_vetted=not_vetted,
+        evaluated_places=_int_val("places_evaluated", evaluated) if "places_evaluated" in counts_raw else None,
+        confirmed_places=_int_val("places_confirmed", confirmed) if "places_evaluated" in counts_raw else None,
     )
 
 
@@ -1790,6 +1802,7 @@ def _build_candidate_c_blocks(
             Cell(
                 f"SAST-blind propositions: {club_summary.confirmed} confirmed, {club_summary.supported} supported, "
                 f"{club_summary.contradicted} contradicted; {club_summary.novel} novel vs {club_summary.overlapping} overlapping."
+                + (f" {club_summary.places_text}" if club_summary.places_text else "")
                 + (f" {club_summary.not_vetted_text}" if club_summary.not_vetted else "")
             ),
         ))
@@ -1841,6 +1854,7 @@ def _build_candidate_c_blocks(
                     f"({club_summary.novel} novel with no primary-lane overlap; {club_summary.overlapping} overlapping).",
                     max_len=320,
                 )),
+                *([Para(club_summary.places_text)] if club_summary.places_text else []),
                 *([Para(club_summary.not_vetted_text)] if club_summary.not_vetted else []),
                 Fields(rows=(
                     Field("SAST-Blind Isolation", "yes" if club_summary.sast_blind else "unknown"),

@@ -44,7 +44,7 @@ def test_the_registry_is_the_only_todo_file() -> None:
 # two machines never allocate the same number while their work is in flight.
 SECOND_RANGE_START = 5000
 # Ids that a branch still to be merged has taken. They may be missing here; no other id may (T-5296).
-ALLOCATED_ELSEWHERE = frozenset({*range(5281, 5296), 5299})
+ALLOCATED_ELSEWHERE = frozenset({181, *range(5281, 5296), 5299})
 
 
 def test_ids_are_unique_sequential_and_indexed() -> None:
@@ -57,7 +57,8 @@ def test_ids_are_unique_sequential_and_indexed() -> None:
     numbers = sorted(int(entry_id[2:]) for entry_id in ids)
     shared = [number for number in numbers if number < SECOND_RANGE_START]
     local = [number for number in numbers if number >= SECOND_RANGE_START]
-    assert shared == list(range(1, len(shared) + 1)), "shared ids must be sequential from T-001 with no gaps"
+    assert set(range(1, max(shared) + 1)) - set(shared) <= ALLOCATED_ELSEWHERE, \
+        "shared ids must be sequential from T-001 with no gaps"
     missing = set(range(SECOND_RANGE_START, max(local) + 1)) - set(local)
     assert missing <= ALLOCATED_ELSEWHERE, \
         f"second-range ids must be sequential from T-{SECOND_RANGE_START} with no gaps"

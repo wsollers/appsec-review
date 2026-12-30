@@ -525,34 +525,30 @@ def test_multi_area_cross_team_inbox_targets_earlier_claimed_area_and_answers_cl
             ),
             (
                 "beta",
-                "beta/metrics_worker.py",
-                "flush_metrics",
-                "def flush_metrics(batch: list) -> int:\n"
-                "    return len(batch)\n"
-                "# beta worker\n",
-            ),
-            (
-                "gamma",
-                "gamma/api_client.py",
+                "beta/api_client.py",
                 "forward_photo_delete",
                 "def forward_photo_delete(client, user_hdr: str, photo_id: str):\n"
                 "    return client.delete(f'/alpha/{photo_id}', headers={'X-Subject': user_hdr})\n"
-                "# gamma caller\n",
+                "# beta caller\n",
+            ),
+            (
+                "gamma",
+                "gamma/metrics_worker.py",
+                "flush_metrics",
+                "def flush_metrics(batch: list) -> int:\n"
+                "    return len(batch)\n"
+                "# gamma worker\n",
             ),
         ),
     )
 
-    assign_lock = threading.Lock()
-    primary_thread_ident: list[int] = []
-    team_a_entered_beta = threading.Event()
+    team_a_entered_gamma = threading.Event()
     team_b_question_queued = threading.Event()
     inbox_answer_requests: list[ReviewModelRequest] = []
-    beta_reconcile_delivered: list[list[dict[str, Any]]] = []
-    mgr_holder: list[ClubManager] = []
+    gamma_reconcile_delivered: list[list[dict[str, Any]]] = []
 
     def _infer(req: ReviewModelRequest, *, timeout_seconds: int) -> ModelResult:
         del timeout_seconds
-        mgr = mgr_holder[0]
         task_name = str(req.task_input.get("task"))
         inner = dict(req.task_input.get("input") or {})
         area_ents = inner.get("area_entities") or []
@@ -566,25 +562,15 @@ def test_multi_area_cross_team_inbox_targets_earlier_claimed_area_and_answers_cl
         )
 
         if req.role == "club_team_lead" and task_name == "select_and_frame_area":
-            tid_ident = threading.get_ident()
-            with assign_lock:
-                if not primary_thread_ident:
-                    primary_thread_ident.append(tid_ident)
-                is_primary = tid_ident == primary_thread_ident[0]
-
-            if is_primary:
-                board_states = {str(b["area_id"]): str(b["state"]) for b in mgr.store.list_board()}
-                chosen_id = "area:alpha" if board_states["area:alpha"] == "available" else "area:beta"
-            else:
-                assert team_a_entered_beta.wait(timeout=5.0)
-                chosen_id = "area:gamma"
+            (offered,) = inner["available_areas"]
+            chosen_id = str(offered["area_id"])
             payload: dict[str, Any] = {
                 "schema": "appsec-review/club-lead-selection/1",
                 "area_id": chosen_id,
-                "selection_reason": f"Claim {chosen_id} in deterministic multi-area sequence.",
+                "selection_reason": f"Claim {chosen_id}.",
                 "outside_in_question": "What boundary contract is promised?",
                 "inside_out_question": "What checks execute in code?",
-                "shared_boundaries_noted": ["area:alpha"] if chosen_id == "area:gamma" else [],
+                "shared_boundaries_noted": ["area:alpha"] if chosen_id == "area:beta" else [],
             }
         elif req.role in {"club_outside_in_reviewer", "club_inside_out_reviewer"}:
             direction = "outside_in" if req.role == "club_outside_in_reviewer" else "inside_out"
@@ -614,13 +600,13 @@ def test_multi_area_cross_team_inbox_targets_earlier_claimed_area_and_answers_cl
             }
         elif req.role == "club_team_lead" and task_name == "reconcile_readings":
             area_id = str((inner.get("area") or {}).get("area_id") or "")
-            if area_id == "area:beta":
-                beta_reconcile_delivered.append(list(inner.get("delivered_inbox_messages") or ()))
             if area_id == "area:gamma":
+                gamma_reconcile_delivered.append(list(inner.get("delivered_inbox_messages") or ()))
+            if area_id == "area:beta":
                 payload = {
                     "schema": "appsec-review/club-lead-reconciliation/1",
                     "outcome": "no_claim",
-                    "reconciliation_summary": f"Gamma {sym_lbl} forwards X-Subject to alpha.",
+                    "reconciliation_summary": f"Beta {sym_lbl} forwards X-Subject to alpha.",
                     "propositions": [],
                     "cross_team_questions": [
                         {
@@ -660,22 +646,18 @@ def test_multi_area_cross_team_inbox_targets_earlier_claimed_area_and_answers_cl
         infer=_infer,
         retry_backoff_seconds=(),
     )
-    mgr_holder.append(mgr)
 
     orig_claim = mgr.store.claim_primary_area
-    orig_deliver = mgr.store.deliver_turn_boundary_messages
     orig_enqueue = mgr.store.enqueue_cross_team_question
 
     def _tracked_claim(lead_token, area_id: str, reason: str):
+        if area_id == "area:beta":
+            assert team_a_entered_gamma.wait(timeout=5.0)
         res = orig_claim(lead_token, area_id, reason)
-        if res[0] and area_id == "area:beta":
-            team_a_entered_beta.set()
-        return res
-
-    def _tracked_deliver(recipient_token, recipient_capability, **kwargs):
-        if kwargs.get("target_area_id") == "area:beta":
+        if res[0] and area_id == "area:gamma":
+            team_a_entered_gamma.set()
             assert team_b_question_queued.wait(timeout=5.0)
-        return orig_deliver(recipient_token, recipient_capability, **kwargs)
+        return res
 
     def _tracked_enqueue(lead_token, **kwargs):
         res = orig_enqueue(lead_token, **kwargs)
@@ -683,14 +665,13 @@ def test_multi_area_cross_team_inbox_targets_earlier_claimed_area_and_answers_cl
         return res
 
     monkeypatch.setattr(mgr.store, "claim_primary_area", _tracked_claim)
-    monkeypatch.setattr(mgr.store, "deliver_turn_boundary_messages", _tracked_deliver)
     monkeypatch.setattr(mgr.store, "enqueue_cross_team_question", _tracked_enqueue)
 
     def _wrapped_settle(*, message_ids=None) -> None:
         if message_ids is None:
-            gamma_item = mgr.store.get_board_item("area:gamma")
-            assert gamma_item is not None and gamma_item.claimed_by_team is not None
-            asking_team = next(t for t in mgr._teams if t.team_id == gamma_item.claimed_by_team)
+            beta_item = mgr.store.get_board_item("area:beta")
+            assert beta_item is not None and beta_item.claimed_by_team is not None
+            asking_team = next(t for t in mgr._teams if t.team_id == beta_item.claimed_by_team)
             orig_enqueue(
                 asking_team.lead,
                 target_area_id="area:alpha",
@@ -712,9 +693,9 @@ def test_multi_area_cross_team_inbox_targets_earlier_claimed_area_and_answers_cl
     )
     assert alpha_board_doc["claimed_by_team"] is not None
     owner_claimed = [it.area_id for it in mgr._team_claimed_areas[str(alpha_board_doc["claimed_by_team"])]]
-    assert owner_claimed == ["area:alpha", "area:beta"]
-    # Beta's turn MUST NOT steal or deny-gate alpha's queued cross-team question!
-    assert beta_reconcile_delivered == [[]]
+    assert owner_claimed == ["area:alpha", "area:gamma"]
+    # Gamma's turn MUST NOT steal or deny-gate alpha's queued cross-team question!
+    assert gamma_reconcile_delivered == [[]]
 
     assert len(inbox_answer_requests) == 1
     ans_req = inbox_answer_requests[0]

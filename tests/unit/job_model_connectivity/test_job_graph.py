@@ -2,18 +2,23 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+from datetime import datetime, timezone
+import hashlib
+import json
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from appsec_review.config import load_config
+from appsec_review.inference.refusal_fallback import FALLBACK_PROVIDER
 from appsec_review.jobs.job_model_connectivity import job as connectivity
 from appsec_review.jobs.job_model_connectivity.job import build_job
-from appsec_review.runtime import UnitExecutor
+from appsec_review.runtime import JobRunner, UnitExecutor
+from appsec_review.runtime.configuration import persist_configuration_revision
 
-import hashlib
-from .support import ATTEMPT, PUBLISH, RESOLVE, SCHEMA, VERIFY, artifact_path, configuration, context, handler, model
+from .support import ATTEMPT, PUBLISH, RESOLVE, SCHEMA, VERIFY, artifact_path, configuration, context, handler, model, serving
 
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -189,6 +194,35 @@ def test_verify_wires_the_callback_timeout_unit_and_output_to_the_report_writer(
         "unit_id": VERIFY, "provider_count": 2, "model_count": 4,
         "unavailable_count": 0, "unavailable_not_required_count": 2,
     })]
+
+
+def test_a_restart_checks_the_models_that_it_adopted(tmp_path: Path) -> None:
+    base = load_config(ROOT / "appsec-review.toml")
+    base = replace(base, runtime=replace(base.runtime, runs_dir=tmp_path / "runs", data_dir=tmp_path / "data",
+                                         metadata_dir=tmp_path / "metadata"))
+    document = json.loads(base.resolved_json)
+    verifier = document["jobs"]["job_inference_security_review"]["settings"]["models"]["verifier"]
+
+    def configured():
+        resolved = json.dumps(document).encode()
+        return replace(base, resolved_json=resolved, resolved_sha256=hashlib.sha256(resolved).hexdigest())
+
+    verifier["provider"] = FALLBACK_PROVIDER  # the fallback models are asked only with this provider
+    original = configured()
+    verifier["model"] = "adopted-verifier"
+    document["inference"]["refusal_fallback_models"] = ["adopted-fallback"]
+    changed = configured()
+    run_id, root = JobRunner(original).runs.create(datetime(2099, 1, 1, tzinfo=timezone.utc))
+
+    def checked(config) -> set[str]:
+        calls: list = []
+        JobRunner(config, oom_guard=False).run(build_job(check_models=serving(calls)), run_id=run_id)
+        return {name for _provider, names, _seconds in calls for name in names}
+
+    before = checked(original)
+    persist_configuration_revision(changed, root)
+    assert not before & {"adopted-verifier", "adopted-fallback"} and checked(original) == before
+    assert {"adopted-verifier", "adopted-fallback"} <= checked(changed)
 
 
 def test_publish_wires_only_the_verified_summary_and_keeps_gaps_on_the_observing_unit(

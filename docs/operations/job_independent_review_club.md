@@ -14,7 +14,9 @@ last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 Run a strictly SAST-blind, multi-team dissection review over first-party components and publish
 sealed independent observations, peer reconciliations, advisory Embedded Blue challenges, depth-1
 follow-up ledgers, and neutral predicate propositions (`verifier_handoffs`) for downstream blind
-confirmation in `job_inference_security_review` ([T-5275](../TODO.md)).
+confirmation in `job_inference_security_review` ([T-5275](../TODO.md)). Only propositions that are severe
+enough and reachable are challenged; the others are published with the
+[reason why they weren't](../architecture/filtered-issue-stream.md#the-clubs-propositions).
 
 `settings.sast_blind = true` is a hard architectural invariant (any other value is refused): the job
 refuses inputs from `SAST_PRODUCER_JOBS` (`job_evidence_collection`, `job_codeql_analysis`,
@@ -43,10 +45,10 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `board` | `board.assemble_board` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_independent_review_club/job.py#L461) |
-| `club` | `club.run_teams` | 1 | `inference_teams` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_independent_review_club/job.py#L488) |
-| `publication` | `publication.publish_handoff` | 1 | `lifecycle` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_independent_review_club/job.py#L570) |
-| `publication` | `publication.publish_ledger_and_timeline` | 1 | `lifecycle` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_independent_review_club/job.py#L554) |
+| `board` | `board.assemble_board` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_independent_review_club/job.py#L535) |
+| `club` | `club.run_teams` | 1 | `inference_teams` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_independent_review_club/job.py#L568) |
+| `publication` | `publication.publish_handoff` | 1 | `lifecycle` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_independent_review_club/job.py#L663) |
+| `publication` | `publication.publish_ledger_and_timeline` | 1 | `lifecycle` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_independent_review_club/job.py#L647) |
 
 ### Accepted input declarations
 
@@ -133,6 +135,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 | `job_document_issue_analysis` | `validation_snapshot` | `appsec-review/validation-snapshot/2` | current_out | optional | gap |
 | `job_document_issue_analysis` | `document_issue_ledger` | `appsec-review/document-issue-ledger/1` | current_out | required | reject |
 | `job_document_issue_analysis` | `document_drift_issues` | `appsec-review/document-drift-issue/1` | current_out | required | reject |
+| `job_program_reachability` | `program_reachability_summary` | `appsec-review/program-reachability/1` | current_out | optional | gap |
 
 ### Published dataset declarations
 
@@ -189,7 +192,7 @@ These are job-level declarations; exact per-task selection is not declared ([T-1
 | acceptance | None declared |
 | integration | None declared |
 | live | None declared |
-| unit | `tests/test_job_selection.py`<br>`tests/orchestration/test_topology.py` |
+| unit | `tests/test_job_selection.py`<br>`tests/orchestration/test_topology.py`<br>`tests/unit/job_independent_review_club/test_club_issue_gate.py` |
 
 ### Dagster placement
 
@@ -607,6 +610,11 @@ flowchart LR
   input_schema80["appsec-review/document-drift-issue/1"]
   producer80 --> input80 --> job
   input80 -. schema .-> input_schema80
+  producer81["job_program_reachability"]
+  input81["program_reachability_summary"]
+  input_schema81["appsec-review/program-reachability/1"]
+  producer81 --> input81 --> job
+  input81 -. schema .-> input_schema81
   output0["autonomous_followup_ledger"]
   output_schema0["appsec-review/independent-club-followup-ledger/1"]
   job --> output0
@@ -690,7 +698,10 @@ Source: [job handler](../../src/appsec_review/jobs/job_independent_review_club/j
      A file with a function or a direct graph fact is never skipped. Code and build files that the source
      policy leaves out (vendored, test, generated and other sources that aren't first party) are listed
      with their `disposition`, and one gap per disposition states how many they are.
-4. Write the board (`appsec-review/independent-club-board/1`) with scope IDs, file manifests, source
+4. Open the [issue gate](../architecture/filtered-issue-stream.md) with the program stores of
+   `job_program_reachability`. If reachability can't be decided, the attempt ends here with `ReachabilityMissingError`,
+   before anything is paid for. With a `[vetting]` table that filters nothing there is no gate and no store is needed.
+5. Write the board (`appsec-review/independent-club-board/1`) with scope IDs, file manifests, source
    SHA-256 digests, and coverage dispositions. The step keeps it as `dissection-board-scope.json`;
    publication writes it as `out/club_board_and_coverage/board.json`. A board without areas makes no
    model calls. The job never ends `NOT_APPLICABLE`: it ends `COMPLETED_WITH_GAPS` when there is a gap
@@ -721,14 +732,26 @@ Source: [job handler](../../src/appsec_review/jobs/job_independent_review_club/j
    `max_cross_team_questions_per_team = 2`, `appsec-review/independent-club-followup-ledger/1`
    under `out/autonomous_followup_ledger/`). A follow-up below the allowed depth is not run; the
    ledger records it as `denied_depth_limit`.
-4. Run [`club_blue_challenger`](../generated/guidance.md#roles-club_blue_challenger)
+4. Rate the propositions of the area, then check those that are severe enough for reachability
+   (`review/club_gate.py`, with the scorer and the settings of `job_inference_security_review`). What is below the setting,
+   held or not reachable isn't challenged. It stays in the published propositions, `issue_decisions` gives the reason, and
+   `propositions_set_aside` in `accounting.json` counts it. `scored_with` in each decision names the models, prompt and settings
+   of the rating; the review job asks again if its own differ. When several teams made the same claim, one that was let through is
+   kept, otherwise one without a score, then a held one. A copy below the setting is only kept if all copies are.
+   The issue trackers show such a claim as "Not challenged" with the reason, never as unresolved by Blue.
+   Once the club's time limit is over, no new rating or reachability question starts; one that was already sent is finished and
+   its answer kept. A claim whose reachability wasn't settled by then goes on as `unknown`, without a challenge, and the review job
+   asks the open questions.
+5. Run [`club_blue_challenger`](../generated/guidance.md#roles-club_blue_challenger)
    (`team_composition.blue_per_team = 1`; answer schema `appsec-review/club-blue-challenge/1`,
    published as `appsec-review/independent-club-challenge/1` under `out/embedded_blue_challenges/`) to test
    candidate claims against concrete code guards, caller preconditions, and type invariants without
    veto authority (`BlueChallengeDisposition`), then assemble neutral predicate propositions
    (`NeutralVerifierProposition`, `appsec-review/independent-club-verifier-handoff/1`) under
    `out/verifier_handoffs/` preserving lead/blue disagreements and `proposition.verifier_view()`
-   projections.
+   projections. A challenge stays with its claim when the Lead's answer to it changes the order or drops claims.
+   `club_blue_challenge_without_claim` in `gaps.jsonl` counts the challenges whose claim the answer doesn't have any more, so
+   the job ends as `completed_with_gaps` then.
 
 ### `publication`
 
@@ -754,7 +777,9 @@ flowchart LR
   job --> board["board.assemble_board -> out/club_board_and_coverage/"]
   board --> sealed["club.run_teams: sealed outside-in + inside-out -> out/sealed_observations/"]
   sealed --> reconcile["peer exchange + lead reconciliation -> out/autonomous_followup_ledger/"]
-  reconcile --> blue["advisory Embedded Blue challenge -> out/embedded_blue_challenges/"]
+  reconcile --> gate["issue gate: severity, then reachability"]
+  gate -->|"goes on"| blue["advisory Embedded Blue challenge -> out/embedded_blue_challenges/"]
+  gate -->|"set aside or held, with its reason"| handoffs
   blue --> handoffs["neutral verifier propositions -> out/verifier_handoffs/ + out/club_coordination_store/"]
   handoffs --> pub["publication.publish_ledger_and_timeline + publish_handoff -> out/club_operator_timeline/ + out/club_accounting_and_metrics/"]
   pub --> current["chmod a-w + atomic current -> attempt_<NNNN>"]
@@ -762,7 +787,7 @@ flowchart LR
   board -. "area/file bounds or missing optional indices" .-> gaps["streaming gaps.jsonl (producer-gap/1)"]
   reconcile -. "budget / timeout / unverified citation" .-> gaps
   gaps --> current
-  inputs -. "SAST input or evaluator root" .-> stop["attempt fails"]
+  inputs -. "SAST input, evaluator root or missing program store" .-> stop["attempt fails"]
 ```
 
 ## Model usage
@@ -775,6 +800,14 @@ runtime skill:
 - [`club_outside_in_reviewer`](../generated/guidance.md#roles-club_outside_in_reviewer) (`reasoning` role): traces attacker-controlled inputs from external entrypoints and trust boundaries inward, submitting sealed observations before peer exchange.
 - [`club_inside_out_reviewer`](../generated/guidance.md#roles-club_inside_out_reviewer) (`reasoning` role): audits security-sensitive sinks, invariants, and state/memory primitives outward toward callers, submitting sealed observations before peer exchange.
 - [`club_blue_challenger`](../generated/guidance.md#roles-club_blue_challenger) (`reasoning` role): attempts concrete code-cited falsification of reconciled candidates (`contradicts`, `narrows`, `unresolved`) without vetoing handoff publication.
+
+The ratings of the propositions are model calls as well, but not of a club role: the
+[review's scorer](../architecture/inference-security-review.md#score-before-vetting) makes them with the review's `models`,
+`pre_vetting`, `first_check`, `reach_judgments` and `budgets` settings. They count against a budget of their own in this attempt
+and carry this job's id in the run log and in the usage figures. That budget is as large as the review's own (`budgets` of
+`job_inference_security_review`), and the review job starts with a full one again. So the ratings of the club and all calls that
+the review counts can together use up to twice the configured amount. The questions about reachability count toward none of
+these budgets, in either job.
 
 Python `ClubManager` owns scheduling, phase gates, answer-schema validation (`ClubSchemaSet`), concurrency
 (`max_concurrent_inflight_calls = 4`), whole-job budgets (`budgets.max_model_turns = 20000`,
@@ -801,6 +834,8 @@ in `O(1)` memory:
   up to the board (`work_accounting` in the board document, `areas_unfinished` and `work_complete`
   in `accounting.json`). An area left by the deadline, a used-up budget or a failed reading is
   reported with its reason, so the club cannot end `SUCCEEDED` with areas left over.
+- Unrated propositions: `club_claim_scoring_unfinished` gives the number of propositions that were never asked about, because the
+  budget for ratings or the time of the club was used up. They are held as `not_scored`.
 - Partial caller lists: `caller_edges` ends with one `{"caller_list": "partial", "reasons": [...]}`
   entry when a caller lookup was unanswered, cut or joined to an incomplete graph. The verifier is
   told not to read such a list as all the callers.
@@ -811,6 +846,9 @@ in `O(1)` memory:
 - Invariant violations: SAST producer leakage, evaluator-root access or a premature read of peer
   observations fail the attempt (`IntegrityError` or `ValueError`) rather than publishing degraded
   club outputs.
+- Stops of the issue gate: a missing program store (`ReachabilityMissingError`), a run without a `[vetting]` table
+  (`VettingNotConfiguredError`), an outage of the scorer (`LeadCheckOutageError`) and too many unusable ratings
+  (`UnusableAnswersError`) end the attempt with the name of what is wrong.
 
 ## Acceptance
 

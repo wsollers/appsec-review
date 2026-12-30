@@ -951,7 +951,8 @@ rounds:
 A `yes` or `no` must cite a line that was shown and isn't empty, or it counts as `cannot_tell`. A `no` counts only if the
 source was shown whole and a second request, which doesn't mention the first one, also says `no`. If the model can't be
 reached, the budget is spent or an answer is invalid, the items that wait stay `unknown` and in scope; the summary counts
-them in `unanswered`. Answers are stored by the content of the question, so a restart doesn't pay for them again.
+them in `unanswered`. The same holds, with the cause `stopped`, if the caller's time is over (`stop`): no question starts
+after that. Answers are stored by the content of the question, so a restart doesn't pay for them again.
 
 A question's text is made once to plan it (id, hashes, token count) and dropped. It is made again when a model slot is
 free, and dropped with the answer, which goes to a temporary file beside the output. So at most slots × `batch_size`

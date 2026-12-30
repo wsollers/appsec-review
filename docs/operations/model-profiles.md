@@ -280,7 +280,8 @@ From the second turn on, most of the input should be read, until the conversatio
 there every turn pays the full price. So does a turn that waits some minutes, because the cache expires.
 
 **Switch it off** with `continue_copilot_sessions = false` under `[inference]`, in `appsec-review.toml` or in a
-profile. Every turn is then sent in full in a new session.
+profile. Every turn is then sent in full in a new session. A change at a restart counts for the attempts that the
+restart starts.
 
 ## Copilot with a separate GitHub identity
 

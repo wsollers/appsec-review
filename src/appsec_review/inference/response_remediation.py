@@ -98,6 +98,12 @@ def resolve_response_remediation_attempts(
             candidate_root = owner.run_root
 
     if candidate_root is not None:
+        from appsec_review.runtime.configuration import attempt_configuration_revision
+        revision = attempt_configuration_revision(candidate_root)
+        if revision is not None:
+            limits = revision.get("turn_limits")
+            val = limits.get("response_remediation_attempts") if isinstance(limits, Mapping) else None
+            return val if type(val) is int and 0 <= val <= 16 else DEFAULT_RESPONSE_REMEDIATION_ATTEMPTS
         for rel in (
             Path("data") / "configuration" / "resolved-configuration.json",
             Path("data") / "configuration" / "resolved.json",

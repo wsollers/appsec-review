@@ -34,7 +34,6 @@ from appsec_review.config.inference_review import (
     JOB_ID, InferenceSecurityReviewSettings, semantic_settings_sha256,
 )
 from appsec_review.graph.contract import ADMISSIBILITY_RULE as GRAPH_FACT_ADMISSIBILITY_RULE, FACT_PREDICATES_RULE
-from appsec_review.graph.settings import run_configuration
 from appsec_review.guidance import load_persona_covers, load_registry
 from appsec_review.guidance.coverage import crosswalk_tags
 from appsec_review.guidance.compose import pin_bundle
@@ -98,9 +97,10 @@ from appsec_review.review.sast_accounting import build_sast_alert_accounting
 from appsec_review.review.budget import JobBudget
 from appsec_review.review.claim_gate import check_lanes
 from appsec_review.review.claims import normalize_cwe
+from appsec_review.review.club_gate import SCORING_STAGE
 from appsec_review.review.finding_links import AcceptedLinks
 from appsec_review.review.identity import sha256_hex
-from appsec_review.review.issue_gate import IssueGate, ReachStep, require_configured, store_job, stores_of_target
+from appsec_review.review.issue_gate import IssueGate, open_issue_gate, require_configured, stores_of_target
 from appsec_review.review.issue_stream import (
     LANES as ISSUE_LANES, RECORDS_FILE, gate_decisions, merge_records, read_records,
 )
@@ -703,18 +703,11 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
                                  "rates claims before it vets them")
         stores = published_stores(unit.job.run_root, unit.job.metadata_root)
         stores = stores_of_target(stores, (item.path for item in scope.source_files))
-
-        step = ReachStep(
-            settings=settings, infer=infer or _default_infer(), repository_root=repo(unit),
-            schemas=SchemaSet(repo(unit) / SCHEMA_DIRECTORY), shared=SharedArtifacts.for_job(unit.job), slots=slots,
-            cache=Path(unit.job.attempt_root) / "issue-gate" / "sweeps", open_sources=_open_function_sources(unit, scope),
-            pin=lambda guidance: pin_bundle(unit.job.run_root, guidance.bundle, files={"prompt.md": guidance.text}),
-            calls_settle=not stores.gaps, not_reachable_is_proof=vetting.not_reachable_is_proof,
-            allow_files_not_built=vetting.allow_files_not_built)
-        parsed = bool(scope.select(lambda shard: shard.get("producer", {}).get("job") == SYNTAX_JOB))
-        configured = run_configuration(unit.job.run_root, unit.job.resolved_config_sha256) if stores.gaps else None
-        return IssueGate(unit.job.attempt_root, vetting=vetting, stores=stores, judge=step, parsed=parsed,
-                         record=unit.job.events.write, close=step.close, store_job=store_job(configured))
+        return open_issue_gate(
+            unit.job, vetting=vetting, stores=stores, settings=settings, infer=infer or _default_infer(),
+            parsed=bool(scope.select(lambda shard: shard.get("producer", {}).get("job") == SYNTAX_JOB)),
+            repository_root=repo(unit), schemas=SchemaSet(repo(unit) / SCHEMA_DIRECTORY), slots=slots,
+            open_sources=_open_function_sources(unit, scope))
 
     def _open_function_sources(
             unit: UnitContext, scope: AcceptedScope) -> Callable[[], tuple[AcceptedFunctionSources, Callable[[], None]]]:
@@ -2172,6 +2165,8 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
             gaps.extend(bounded_gap_messages(handoff_input_gaps, 16))
         unfinished = [text for document in (hunt_packages, lead_packages, *lanes_docs, merged_doc)
                       for text in map(unfinished_gap, document.get("accounting", {}).values()) if text]
+        if irc_verification is not None:
+            unfinished += [gap for gap in irc_verification.gaps if gap.startswith(f"{SCORING_STAGE}_unfinished:")]
         gaps.extend(unfinished)
         origin, config_ref = audit.trusted_origin(unit, scope, artifact, settings.decision_audit)
         inputs = audit.AuditInputs(

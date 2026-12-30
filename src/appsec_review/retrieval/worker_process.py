@@ -80,6 +80,14 @@ def unpacked_error(chain: list[tuple[Any, ...]]) -> BaseException:
     return cause
 
 
+def limit_memory(limit: int) -> None:
+    """From here on, more memory than this is a ``MemoryError``. Pages of mapped files do not count."""
+    import resource
+
+    hard = resource.getrlimit(resource.RLIMIT_DATA)[1]
+    resource.setrlimit(resource.RLIMIT_DATA, (limit if hard == resource.RLIM_INFINITY else min(limit, hard), hard))
+
+
 def private_bytes() -> int | None:
     """Memory only this process uses, without the pages of index files, which the system can drop.
 

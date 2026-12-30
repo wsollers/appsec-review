@@ -3,7 +3,8 @@
 ``score_issues`` asks a cheap model how bad each candidate would be **if it is true**. It does not ask whether the
 candidate is true. Which ratings are vetted is ``job.vetting``'s decision (``config.vetting``). A rating that keeps an
 issue out has to meet more conditions (``review.issue_scores``): it names shown source lines, and where a tool reported
-critical or high or the weakness type usually is, a second conversation that knows nothing of the first one agrees.
+critical or high, the weakness type usually is or the rating itself says so, a second conversation that knows nothing of
+the first one agrees.
 
 An issue without a valid answer is ``unscored`` with the cause and never reads as harmless. ``issue_stream.decide``
 holds it, except for the kinds that ``issue_gate.ScoredIssue`` names. What one model refuses, the other one is asked.
@@ -19,7 +20,7 @@ and changed issues, whatever else is in their batches.
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from functools import lru_cache, partial, reduce
 from pathlib import Path
@@ -32,8 +33,8 @@ from appsec_review.observability.events import PipelineLog
 from appsec_review.review.identity import sha256_hex
 from appsec_review.review.issue_scores import (
     CONFIRMED, CVSS, INVALID, MISSING, MODEL, RAISED, SCORED, SECOND_COPY, UNSCORED, PreVettingScore, combined,
-    in_scope, needs_second_opinion, rating_of, reversed_range, score_counts, settled, with_critical_type,
-    with_second_opinion,
+    in_scope, needs_second_opinion, rating_of, reversed_range, score_counts, serious_can_be_below, settled,
+    with_critical_type, with_second_opinion,
 )
 from appsec_review.review.lead_first_check import (
     NOT_THE_MODELS, LeadCheckOutageError, REACHED, check_usable, failure_cause,
@@ -628,6 +629,24 @@ def _profiles(settings: Any) -> list[Any]:
     return [profile] + ([replace(profile, model=fallback)] if fallback and fallback != profile.model else [])
 
 
+def scored_with(settings: Any, vetting: VettingSettings, repository_root: Path) -> dict[str, Any]:
+    """What a rating rests on besides the issue and its source: the models in their order, the prompt and the settings.
+
+    It is published next to a rating that another job may take over. That job compares it with its own, and asks again
+    when they differ. ``vetting.severities`` belongs to it: the setting says which rating needs a second opinion.
+    """
+    return {
+        "models": [{key: getattr(profile, key) for key in (
+            "provider", "model", "reasoning", "max_input_tokens", "max_output_tokens")} for profile in _profiles(settings)],
+        "prompt_sha256": _guidance(Path(repository_root), SCORE.role, SCORE.task).prompt_sha256,
+        "answer_schema": SCORE.schema,
+        "severities": list(vetting.severities),
+        "max_function_lines": settings.reach_judgments.max_function_lines,
+        "cwe_impact_overrides_sha256": sha256_hex({
+            weakness: override.document() for weakness, override in settings.scoring.cwe_impact_overrides.items()}),
+    }
+
+
 def _ask(context: Any, settings: Any, kind: _Kind, *, scope_id: str, lane: str, entries: Sequence[_Entry],
          vetting: VettingSettings, stop: Callable[[], bool] | None, not_first: int | None = None,
          announce: Callable[[], None] | None = None) -> None:
@@ -639,7 +658,7 @@ def _ask(context: Any, settings: Any, kind: _Kind, *, scope_id: str, lane: str, 
         return
     profiles, reach = _profiles(settings), _reach_of(context)
     shared = SharedArtifacts(Path(context.run_root), Path(getattr(context, "attempt_root", None) or context.run_root), {
-        "run_id": context.run_id, "job_id": JOB, "attempt_id": context.attempt_id})
+        "run_id": context.run_id, "job_id": getattr(context, "job_id", JOB), "attempt_id": context.attempt_id})
     accounting = _Accounting(context, stop)
     failed = True
     try:
@@ -685,11 +704,12 @@ def _score(entry: _Entry) -> PreVettingScore:
     return PreVettingScore(entry.observation_id, SCORED, floor, ceiling, entry.model, found["reason"], found["lines"])
 
 
-def _estimate(settings: Any, issues: int, entries: Sequence[_Entry]) -> dict[str, int]:
+def _estimate(settings: Any, issues: int, entries: Sequence[_Entry], vetting: VettingSettings) -> dict[str, int]:
     """What asking about the issues of one scope takes, before any call. Repairs and repeats come on top."""
     size = settings.pre_vetting.batch_size
     waiting = sum(entry.found is None for entry in entries)
-    seconds = sum(needs_second_opinion(entry.issue.reported, entry.usual_impact) for entry in entries)
+    any_can = serious_can_be_below(vetting)
+    seconds = sum(any_can or needs_second_opinion(entry.issue.reported, entry.usual_impact) for entry in entries)
     calls, more = len(_open_groups(entries, size)), -(-seconds // size)
     return {"issues": issues, "stored_answers": len(entries) - waiting, "second_opinions_at_most": seconds,
             "questions_at_most": waiting + seconds, "calls": calls, "calls_at_most": calls + more}
@@ -697,7 +717,7 @@ def _estimate(settings: Any, issues: int, entries: Sequence[_Entry]) -> dict[str
 
 def _event(context: Any, name: str, scope_id: str, lane: str, **details: Any) -> None:
     PipelineLog(Path(context.run_root)).write(
-        name, run_id=context.run_id, job_id=JOB, attempt_id=context.attempt_id,
+        name, run_id=context.run_id, job_id=getattr(context, "job_id", JOB), attempt_id=context.attempt_id,
         task_id=SCORE.task, details={"package_id": scope_id, "lane": lane, **details})
 
 
@@ -737,16 +757,16 @@ def score_issues(context: Any, settings: Any, *, scope_id: str, lane: Any, issue
                different_contents=len(rows[issue_id]))
     ask = partial(_ask, context, settings, SCORE, scope_id=scope_id, lane=lane, vetting=vetting, stop=stop)
     ask(entries=entries, announce=lambda: _event(context, ESTIMATED_EVENT, scope_id, lane,
-                                                 **_estimate(settings, len(rows), entries)))
+                                                 **_estimate(settings, len(rows), entries, vetting)))
     scores: dict[str, PreVettingScore] = {}
     doubted: dict[int, list[_Entry]] = {}
     for entry in entries:
         score = scores[entry.observation_id] = _score(entry)
-        if needs_second_opinion(entry.issue.reported, entry.usual_impact) and score.status == SCORED:
-            checked = settled(score, vetting, known_exploited=entry.issue.known_exploited)
-            if not in_scope(checked, vetting):
-                doubted.setdefault(entry.asked, []).append(
-                    _Entry(entry.observation_id, entry.issue, entry.shown, entry.issue.excerpts))
+        checked = settled(score, vetting, known_exploited=entry.issue.known_exploited)
+        if not in_scope(checked, vetting) and needs_second_opinion(
+                entry.issue.reported, entry.usual_impact, rated=checked.ceiling):
+            doubted.setdefault(entry.asked, []).append(
+                _Entry(entry.observation_id, entry.issue, entry.shown, entry.issue.excerpts))
     for model, again in sorted(doubted.items()):
         ask(entries=again, not_first=model)
         for entry in again:
@@ -758,7 +778,7 @@ def score_issues(context: Any, settings: Any, *, scope_id: str, lane: Any, issue
     for entry in entries:
         scores[entry.observation_id] = settled(
             scores[entry.observation_id], vetting, reported=entry.issue.reported, usual_impact=entry.usual_impact,
-            known_exploited=entry.issue.known_exploited)
+            known_exploited=entry.issue.known_exploited, rated=scores[entry.observation_id].ceiling)
     critical = {entry.observation_id: entry.issue.weakness or entry.issue.predicate for entry in entries
                 if entry.usual_impact == "critical"}
     found = {issue_id: with_critical_type(
@@ -781,14 +801,16 @@ def check_claims_usable(causes: Counter[str | None], settings: Any) -> None:
                  model=f"models.{settings.pre_vetting.model_profile}")
 
 
-def budget_end(stage: str, causes: Mapping[str, str | None]) -> dict[str, Any] | None:
+def budget_end(stage: str, causes: Mapping[str, str | None], *, ends: Collection[str] = ("budget",)
+               ) -> dict[str, Any] | None:
     """The accounting of ``stage`` if the review's call budget ended before every issue had a score, else None.
 
-    ``causes`` says for each issue why it has no score, None for a scored one. Issues that only a model left without a
+    ``causes`` says for each issue why it has no score, None for a scored one. ``ends`` are the causes that mean the
+    budget: a job whose budget is a deadline adds ``"stopped"``. Issues that only a model left without a
     score don't make a review incomplete: they were asked about, and their share has a limit of its own. They share one
     reason here, because the gap text names only the three most frequent ones and has to name the budget.
     """
-    if "budget" not in causes.values():
+    if set(ends).isdisjoint(causes.values()):
         return None
     never_asked = {key: CAUSES[cause] for key, cause in causes.items() if cause in {"budget", "stopped"}}
     return account(stage, causes, done=[key for key, cause in causes.items() if cause is None], waiting=never_asked,
@@ -798,4 +820,4 @@ def budget_end(stage: str, causes: Mapping[str, str | None]) -> dict[str, Any] |
 
 __all__ = ["CONFIRMED", "CVSS", "IssueLocation", "MISSING", "MODEL", "PreVettingScore", "RAISED", "SCORED",
            "ScoringIssue", "SourceExcerpt", "UNSCORED", "budget_end", "check_claims_usable", "in_scope",
-           "issues_from_package", "score_counts", "score_issues", "settled", "source_excerpts"]
+           "issues_from_package", "score_counts", "score_issues", "scored_with", "settled", "source_excerpts"]

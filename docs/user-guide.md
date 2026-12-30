@@ -328,8 +328,8 @@ verification and deterministic adjudication contract:
   predicates.
 - **SAST-Blind Club Refinements & Downstream Promotion:** `job_independent_review_club` refines
   umbrella MITRE Pillar/Class CWEs (such as `CWE-119`, `CWE-20`, `CWE-664`, `CWE-691`, `CWE-707`,
-  `CWE-74`) into specific Base/Variant CWEs (`refine_club_proposition_cwe`), deduplicates
-  overlapping propositions across teams (`propositions_deduplicated`), and hands neutral predicates
+  `CWE-74`) into specific Base/Variant CWEs (`refine_club_proposition_cwe`), merges what
+  several teams state in the same words (`propositions_deduplicated`), and hands neutral predicates
   to the parallelized blind `independent_verifier` bridge (`independent-club-verifier-bridge/1`).
   Novel Club findings that pass blind verification without duplicating Lane A/B claims are
   synthesized into hash-bound downstream packages (`appsec-review/independent-club-promoted-downstream/1`

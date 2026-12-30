@@ -80,13 +80,19 @@ def rating_of(severity: str, ceiling: str | None, *, known_exploited: bool = Fal
     return ends[1], ends[0]
 
 
-def needs_second_opinion(reported: object, usual_impact: object = None, rule_author_severity: object = None) -> bool:
+def needs_second_opinion(reported: object, usual_impact: object = None, rule_author_severity: object = None,
+                         rated: object = None) -> bool:
     """Whether one answer is not enough to rate an issue below the setting.
 
-    That is so when a tool reported it as critical or high, when its weakness type usually has that impact, or when
-    CERT gives the rule that found it a high severity.
+    That is so when a tool reported it as critical or high, when its weakness type usually has that impact, when CERT
+    gives the rule that found it a high severity, or when the answer itself says so: ``rated`` is its worse end.
     """
-    return bool(SERIOUS & {severity_level(level) for level in (reported, usual_impact, rule_author_severity)})
+    return bool(SERIOUS & {severity_level(level) for level in (reported, usual_impact, rule_author_severity, rated)})
+
+
+def serious_can_be_below(vetting: VettingSettings) -> bool:
+    """Whether the setting leaves out critical or high, so that any issue may turn out to need a second opinion."""
+    return not all(vetting.admits(level) for level in SERIOUS)
 
 
 def higher(first: PreVettingScore, second: PreVettingScore) -> PreVettingScore:
@@ -109,8 +115,8 @@ def with_second_opinion(first: PreVettingScore, second: PreVettingScore, vetting
 
 
 def settled(score: PreVettingScore, vetting: VettingSettings, *, reported: object = None,
-            usual_impact: object = None, rule_author_severity: object = None, known_exploited: bool = False
-            ) -> PreVettingScore:
+            usual_impact: object = None, rule_author_severity: object = None, known_exploited: bool = False,
+            rated: object = None) -> PreVettingScore:
     """The score as it may be used.
 
     Every score: what is known to be exploited is never rated below high. Only a model's score, when it does not reach
@@ -128,7 +134,7 @@ def settled(score: PreVettingScore, vetting: VettingSettings, *, reported: objec
     if not score.lines:
         return unscored(score, f"rated {ceiling} without a source line that backs the rating: {score.reason}",
                         cause=NO_LINE)
-    if needs_second_opinion(reported, usual_impact, rule_author_severity) and score.second_opinion is None:
+    if needs_second_opinion(reported, usual_impact, rule_author_severity, rated) and score.second_opinion is None:
         return unscored(score, f"rated {ceiling}, but the second opinion that this needs is missing",
                         second_opinion=MISSING, cause=NO_SECOND_OPINION)
     return score

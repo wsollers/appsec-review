@@ -22,9 +22,9 @@ kept, without reasons. Report the job counts and reasons separately from any top
 `schedule_after` dependency boundary rather than choosing a new run or forcing the whole graph. New
 runs still require the operator's explicit decision.
 
-When `job_inference_security_review` runs again, read `vetting` in the plan first. It shows which severities are vetted and
+When `job_independent_review_club` or `job_inference_security_review` runs again, read `vetting` in the plan first. It shows which severities are vetted and
 whether reachability can be decided. `program_stores_note` says whether the run builds the program stores itself. If
-`reachability_limits` isn't empty, the review stops before its first model call until what it names is there. With `[vetting] allow_missing_reachability = true` it goes on, vets more and costs more:
+`reachability_limits` isn't empty, both stop before their first model call until what it names is there. With `[vetting] allow_missing_reachability = true` they go on, vet more and cost more:
 see [filtered issue stream](../architecture/filtered-issue-stream.md#when-reachability-cant-be-decided).
 
 A run that was frozen before the `[vetting]` table existed can't pay for a review with its old configuration, because it would
@@ -133,9 +133,12 @@ If the validation code has changed, the repair request differs and is asked live
   use each other's answers, because the cell that starts first asks for all of them. An attempt without a
   `max_batches` cap and without `only_batches` reuses everything that a limited one of the same run paid for. A run started with `appsec-review` and one started with Dagster don't share
   answers for jobs with units.
-- A restarted `job_independent_review_club` reuses its answers for an area even if another team takes it this time.
-  Which areas are still free, and which team's question has arrived, depends on timing, so the choice of an area or an
-  answer with other questions in it can be asked again, and what follows from it too.
+- A restarted `job_independent_review_club` reuses its answers for an area even if another team takes it this time, and
+  its choices of an area. Which questions of other teams an area answers in one turn still depends on timing, so a
+  turn with other questions in it is asked again, and what follows from it too.
+- The issue gate of the club asks the same scoring requests after a restart. Areas that wait at the same moment share a
+  reachability request, so its content depends on timing, but every answer is stored for its own question: no question
+  is paid for twice, whichever areas share a request.
 - `job_project_build` builds again in every attempt, and its repair request holds the end of the build log. A repair
   is reused only if the log is the same to the byte, so a log with times or parallel output is asked again.
 
@@ -156,6 +159,18 @@ fingerprint changes cause whole-job recomputation, never partial or fallback out
   claims, sealed `outside_in`/`inside_out` observations, or partial propositions. Its requests don't
   name the attempt, team or assignment, so [paid answers](#reusing-paid-answers-after-a-restart)
   are reused.
+- **Changed `[vetting]` or scorer settings:** they don't make an accepted club output invalid, so the paid club hunt isn't
+  repeated. What they do change:
+  - A changed `[vetting]` table alone runs nothing again: it is no part of a finished job's identity, for the review job
+    neither. It counts when the review job runs again for another reason, or because it was chosen as the restart job.
+  - Each rating of the club says how it came about: the scoring models, a hash of the prompt, `severities` and the other
+    settings that decide it. A review job that would have asked in another way asks about that claim again. An older club
+    result doesn't say it, so all of its ratings are asked again. `INFERENCE_REVIEW_CLUB_RATINGS_ASKED_AGAIN` in the run log and
+    `ratings_asked_again` in `preverified-propositions.json` count them by reason.
+  - Asking again is cheap when model and prompt are the same: the run's stored answers are used, and only second opinions
+    that the new `severities` need are new calls. With another model or prompt it is one new question per claim, up to
+    `pre_vetting.batch_size` claims per call, plus the second opinions.
+  - A claim that the club set aside and that the new settings let through is verified without the club's challenge.
 - **Attempt-scoped `club_board.sqlite3`:** the SQLite coordination database and its
   `team_inbox` / `cross_team_inbox` mailbox rows are attempt-local operational state, never
   published under `out/` and never reused across attempts or read by downstream jobs.
@@ -195,6 +210,26 @@ not a mutable latest pointer. Admitted changes affect fresh attempts, never an a
 attempt's deadline. Retaining an accepted output does not claim expanded coverage or erase
 its original limitations. Configuration compatibility does not waive source, target,
 contract, custody, stopped-worker or publication-integrity checks.
+
+Code that has only the run's folder uses `runtime.configuration.attempt_configuration_revision(run_root)`.
+It gives the revision that the active attempt was admitted with, or nothing if the attempt uses the original
+configuration. This is how `inference.continue_copilot_sessions`, `inference.refusal_fallback_models` and
+`turn_limits.response_remediation_attempts` take effect after a restart:
+
+- A key that the revision leaves out has its default, whatever the original says.
+- A revision on disk that the attempt was not admitted with is never read.
+- If the admitted revision is missing or damaged, the attempt fails with `AttemptConfigurationError`. It never goes on
+  with the original settings, and it doesn't become a failed cell or a gap.
+- `review-restart` stores the revision before it starts anything. A changed configuration that nobody stored, for
+  example with a direct `appsec-review resume`, stops at the first job that needs it.
+
+`job_program_reachability` takes the settings of the CodeQL job the same way: the Windows engine, threads, memory and
+the resource limits of its containers. They only decide how missing queries run. Stored query results and stores are found
+by the database, the query and the CodeQL release, so a change of these settings doesn't make finished queries run again.
+
+`job_model_connectivity` asks the models of the revision, so a newly adopted model is checked before the review uses it.
+The issue trackers have no active attempt. They take the number of independent verifiers from the last admitted repair
+(`observability.monitor_inputs.admitted_run_configuration`).
 
 ## Targeted parent re-execution
 
