@@ -3813,7 +3813,7 @@ max_leads = 60
 # The share also holds for the last leads in a row (100 at 0.1, or this share of all leads if that is more), so a model
 # that breaks late stops the job as well.
 # The same share holds for the claims that pre_vetting below rates: in each lane for those rated so far, then for both
-# lanes together.
+# lanes together. One package alone never stops a review that has others.
 # max_questions: the most scoring questions that the whole run may ask, about leads and claims, in all of its jobs together.
 # "all" = no limit. Above a number the job stops before it asks more. It leaves nothing out, and a restart with a higher
 # number asks only the rest.

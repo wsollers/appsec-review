@@ -55,5 +55,8 @@ def check_lanes(attempt_root: Path, settings: Any, vetting: VettingSettings) -> 
     if not vetting.rates:
         return None
     causes = claim_causes(attempt_root)
-    check_claims_usable(Counter(causes.values()), settings)
-    return budget_end("claim_scoring", causes)
+    packages: dict[tuple[str, str], Counter[str | None]] = {}
+    for (lane, package_id, _claim_id), cause in causes.items():
+        packages.setdefault((lane, package_id), Counter())[cause] += 1
+    check_claims_usable(packages.values(), settings, complete=True)
+    return budget_end("claim_scoring", {":".join(key): cause for key, cause in causes.items()})

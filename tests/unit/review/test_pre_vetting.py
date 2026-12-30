@@ -499,11 +499,13 @@ def test_too_many_claims_without_a_usable_answer_end_the_job_and_a_restart_asks_
     context = _context(tmp_path, settings, refusing)
     for _again in range(2):                     # a package that is rated again counts once
         _score(context, settings, range(6))
+    _score(context, settings, range(10, 14), "package-2")
     with pytest.raises(UnusableAnswersError, match="scoring stopped: 11 of 13 claims have no usable answer") as stopped:
-        _score(context, settings, range(10, 17), "package-2")
+        _score(context, settings, range(20, 23), "package-3")
     model = _Model()
     context = _context(tmp_path, settings, model, "attempt_0002")
-    scores = {**_score(context, settings, range(6)), **_score(context, settings, range(10, 17), "package-2")}
+    scores = {**_score(context, settings, range(6)), **_score(context, settings, range(10, 14), "package-2"),
+              **_score(context, settings, range(20, 23), "package-3")}
 
     assert is_fail_closed_exception(stopped.value)
     assert {number for request in model.requests for number in _numbers(request)}.isdisjoint({0, 1})
@@ -516,10 +518,25 @@ def test_a_model_that_breaks_late_ends_the_job_although_most_claims_have_a_ratin
     for package in range(12):
         _score(context, settings, range(20), f"package-{package}")
     broken.append(True)
-    _score(context, settings, range(500, 510), "package-late")      # 10 of 100 are the share and not more
-    with pytest.raises(UnusableAnswersError, match="scoring stopped: 11 of 100 claims in a row have no usable answer"):
+    _score(context, settings, range(500, 510), "package-late")
+    _score(context, settings, range(510, 520), "package-later")     # 20 of 100, but only two packages
+    with pytest.raises(UnusableAnswersError, match="scoring stopped: 21 of 100 claims in a row have no usable answer"):
         score_issues(context, settings, scope_id="package-0", lane="hunt",      # a changed claim is one of the last
                      issues=[_issue(0, statement="another statement 0")])
+
+
+@pytest.mark.parametrize("before", [0, 12], ids=["at_the_start", "late"])
+def test_one_package_that_no_model_answers_about_does_not_end_the_job(before, tmp_path, settings) -> None:
+    refusing = _failing(_Model(), lambda request: _refusal() if any(number >= 500 for number in _numbers(request)) else None)
+    context = _context(tmp_path, settings, refusing)
+    for package in range(before):
+        _score(context, settings, range(20), f"package-{package}")
+
+    odd = _score(context, settings, range(500, 530), "package-odd")
+    others = [_score(context, settings, (*range(19), 500), f"package-after-{package}") for package in range(3)]
+
+    assert {score.status for score in odd.values()} == {"unscored"}
+    assert [Counter(score.status for score in found.values()) for found in others] == [{"scored": 19, "unscored": 1}] * 3
 
 
 def test_refused_claims_that_are_spread_over_the_packages_do_not_end_the_job(tmp_path, settings) -> None:

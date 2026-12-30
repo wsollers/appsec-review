@@ -67,6 +67,7 @@ MAX_REASON_CHARS = 300          # what a result keeps
 CLAIM_LANES = frozenset({"hunt", "lead"})       # where a usually critical weakness type is never set aside by ratings
 MIN_TRIES = 2                   # no issue is given up after one conversation
 GONE_AFTER = 3                  # conversations in a row a model did not answer; then the other one is asked first
+UNUSABLE_PACKAGES = 3           # from fewer packages, claims without a usable answer don't stop a job (``check_claims_usable``)
 SILENT_AFTER = 5                # questions in a row that no model answered in time; then the provider counts as gone
 CAUSES = {
     "refused": "the model refused to answer for this issue",
@@ -371,7 +372,7 @@ class _Reach:
     late: int = 0                               # questions since the last answer that every model let time out
     _failures: Counter[int] = field(default_factory=Counter)    # per model, conversations in a row without an answer
     _ended: dict[tuple[str, str, str], str | None] = field(default_factory=dict)    # per issue, why it has no rating
-    _causes: Counter[str | None] = field(default_factory=Counter)
+    _causes: dict[tuple[str, str], Counter[str | None]] = field(default_factory=dict)       # per scope
     _lock: Any = field(default_factory=threading.Lock)
 
     def order(self, wanted: Sequence[int]) -> list[int]:
@@ -387,20 +388,24 @@ class _Reach:
             self.late = self.late + 1 if cause == "timeout" else 0
 
     def rated(self, lane: str, scope_id: str, causes: Mapping[str, str | None], limit: float = 1.0
-              ) -> tuple[Counter[str | None], Counter[str | None]]:
+              ) -> tuple[list[Counter[str | None]], list[Counter[str | None]]]:
         """Note how the issues of one scope ended, ``None`` for a rating.
 
-        Returns the counts over the whole attempt, and those over the last issues in a row that ``limit`` holds for.
+        Returns the counts of each scope of the attempt, and those over the last issues in a row that ``limit`` holds for.
         """
         with self._lock:
+            of_scope = self._causes.setdefault((lane, scope_id), Counter())
             for issue_id, cause in causes.items():
                 key = lane, scope_id, issue_id
                 if key in self._ended:          # rated again in the same attempt: counts once, as one of the last
-                    self._causes[self._ended.pop(key)] -= 1
+                    of_scope[self._ended.pop(key)] -= 1
                 self._ended[key] = cause
-                self._causes[cause] += 1
-            row = answers_in_a_row(limit, len(self._ended))
-            return Counter(self._causes), Counter(islice(reversed(self._ended.values()), row))
+                of_scope[cause] += 1
+            last: dict[tuple[str, str], Counter[str | None]] = {}
+            for (*scope, _issue_id), cause in islice(
+                    reversed(self._ended.items()), answers_in_a_row(limit, len(self._ended))):
+                last.setdefault((scope[0], scope[1]), Counter())[cause] += 1
+            return [Counter(found) for found in self._causes.values()], list(last.values())
 
 
 _reaches: dict[tuple[str, str], _Reach] = {}
@@ -822,12 +827,25 @@ def score_issues(context: Any, settings: Any, *, scope_id: str, lane: Any, issue
     return found
 
 
-def check_claims_usable(causes: Counter[str | None], settings: Any, *, in_a_row: bool = False) -> None:
-    """Raise when too many claims have no usable answer. ``causes`` counts why, and the rated ones under ``None``.
+def check_claims_usable(packages: Collection[Mapping[str | None, int]], settings: Any, *, in_a_row: bool = False,
+                        complete: bool = False) -> None:
+    """Raise when too many claims have no usable answer. Each of ``packages`` counts why, and the rated ones under ``None``.
 
-    ``in_a_row`` says that they are the claims that were rated last, and not all.
+    One package that no model can answer about is no broken model, however many claims it has. So several packages must
+    have such claims, and there must be too many of them without the package that has the most as well. ``in_a_row`` says
+    that they are the claims that were rated last, and not all. ``complete`` says that no package comes after these, so
+    that a review of one or two packages stops too.
     """
-    check_usable(causes, checked=causes.total(), stopped=None, limit=settings.first_check.max_unusable_share,
+    limit = settings.first_check.max_unusable_share
+    unusable = sorted((sum(count for cause, count in causes.items() if cause is not None and cause not in NOT_THE_MODELS),
+                       sum(causes.values())) for causes in packages)
+    if sum(missing > 0 for missing, _ in unusable) < (min(UNUSABLE_PACKAGES, len(unusable)) if complete else UNUSABLE_PACKAGES):
+        return
+    others = unusable[:-1]
+    if others and sum(missing for missing, _ in others) <= limit * sum(claims for _, claims in others):
+        return
+    causes = sum(map(Counter, packages), Counter())
+    check_usable(causes, checked=causes.total(), stopped=None, limit=limit,
                  profiles=_profiles(settings), step="scoring", what="claims",
                  model=f"models.{settings.pre_vetting.model_profile}", in_a_row=in_a_row)
 

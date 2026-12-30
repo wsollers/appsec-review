@@ -478,11 +478,12 @@ def test_merge_adjudicate_and_score_units_and_tamper_guards(_early_units_templat
     merged = json.loads((job_ctx.run_root / ended["artifact"]["path"]).read_text(encoding="utf-8"))
     assert merged["accounting"]["claim_scoring"]["waiting"] == 4        # what the published result repeats
 
-    # Claims of both lanes that no model rated: few in each lane, too many together
+    # Claims of both lanes that no model rated: few in each lane and package, too many together
     for lane in ("lead", "hunt"):
         writer = IssueGateWriter(job_ctx.attempt_root, lane)
         for number in range(6):
-            writer.add(gate_record(f"{lane}-{number}", lane=lane, rating=Rating(cause="refused")))
+            writer.add(gate_record(f"{lane}-{number}", lane=lane, package_id=f"{lane}-package-{number % 2}",
+                                   rating=Rating(cause="refused")))
     with pytest.raises(UnusableAnswersError, match="scoring stopped: 12 of"):
         _run_unit(job, job_ctx, "merge.claims", outputs)
 

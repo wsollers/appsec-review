@@ -278,7 +278,10 @@ The same limit holds for the claims of the hunt, the lead packages and the club,
 ([score before vetting](../architecture/inference-security-review.md#score-before-vetting)). Their number isn't known
 beforehand. So the job looks after each package, and the share is of all claims that this process has rated so far in the
 attempt. The hunt and the lead packages are rated in processes of their own, so `merge.claims` looks once more at the
-claims of both together, before anything else is paid for. `job_independent_review_club` rates its claims itself and has a
+claims of both together, before anything else is paid for. One package that no model can answer about doesn't stop the
+job, however many claims it has: at least three packages must have claims without a usable answer, and there must be more
+of them than the share without the package that has the most, too. `merge.claims` also stops a review that has only one or
+two packages in all. The claims without an answer are held as `not_scored` either way. `job_independent_review_club` rates its claims itself and has a
 count of its own, and so has the review when it rates the ones that the club left open. The message then says "scoring
 stopped" and names the claims.
 
@@ -290,8 +293,7 @@ refuses from ending a large review. The message then says "11 of 100 leads in a 
 - For leads the row goes by the order in which they are asked about, second looks and second opinions included, and it is
   checked while the first check still asks. The leads that were not asked about yet cost nothing. Because the order
   doesn't depend on when an answer arrives, a restart with the stored answers comes to the same verdict.
-- For claims it is the claims that were rated last, checked after each package. One package with 11 refused claims can
-  therefore stop a review at `0.1` at any time, and not only near its start. `merge.claims` looks at all claims only.
+- For claims it is the claims that were rated last, checked after each package. `merge.claims` looks at all claims only.
 - Timeouts and provider errors don't count here. They count in the share of all leads, and when they come in a row,
   [the second model takes over](#first-check-of-every-lead) or the job stops.
 

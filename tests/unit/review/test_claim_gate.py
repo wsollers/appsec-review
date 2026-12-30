@@ -236,6 +236,25 @@ def test_too_many_claims_of_both_lanes_together_without_a_usable_answer_stop_the
     claim_gate.check_lanes(tmp_path / "no-claims", limited, VettingSettings())
 
 
+def test_one_package_without_a_usable_answer_stops_a_review_only_if_it_is_the_only_one(tmp_path) -> None:
+    root = Path(__file__).resolve().parents[3]
+    settings = parse_inference_review_settings(
+        toml_document(root / "appsec-review.toml")["jobs"]["job_inference_security_review"]["settings"])
+
+    def attempt(name: str, *packages: tuple[int, int]) -> Path:
+        writer = IssueGateWriter(tmp_path / name, "hunt")
+        for package, (refused, claims) in enumerate(packages):
+            for number in range(claims):
+                writer.add(gate_record(f"{package}-{number}", lane="hunt", package_id=f"package-{package}",
+                                       rating=Rating(cause="refused") if number < refused else Rating("high", "high")))
+        return tmp_path / name
+
+    claim_gate.check_lanes(attempt("one-odd", (30, 30), (1, 20), (1, 20), (0, 20)), settings, VettingSettings())
+    for name, packages in (("only-one", [(30, 30)]), ("several", [(30, 30), (3, 20), (3, 20), (0, 5)])):
+        with pytest.raises(UnusableAnswersError, match="scoring stopped"):
+            claim_gate.check_lanes(attempt(name, *packages), settings, VettingSettings())
+
+
 def test_a_budget_that_ends_before_every_claim_has_a_score_is_named(tmp_path) -> None:
     root = Path(__file__).resolve().parents[3]
     settings = parse_inference_review_settings(
