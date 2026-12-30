@@ -473,7 +473,8 @@ job stops with `LeadCheckOutageError`, because an outage says nothing about an i
 `UnusableAnswersError` when more than `first_check.max_unusable_share` of the tools' leads, or of the claims, have no usable
 answer, over all of them or over the last ones in a row, and for claims not only because of one package. Each lane
 checks the claims it has rated so far, and `merge.claims` checks those of both lanes together. The club's claims are
-checked after each area and once more at the end
+checked after each area and once more at the end. Fewer than 10 claims stop a job too when none of a lane or of the club has a
+rating, unless every model refused all of them: then the review goes on with a named gap
 ([why](../operations/lead-severity-triage.md#when-too-many-answers-cant-be-used)). Two issues with one id are each
 rated, the higher rating counts for the id, and the run log names it (`PRE_VETTING_DUPLICATE_ISSUE`). A job also stops, with
 `ScoringLimitError`, before the run asks more scoring questions than `first_check.max_questions`

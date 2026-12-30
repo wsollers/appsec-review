@@ -23,7 +23,7 @@ from appsec_review.inference.recording import request_key
 from appsec_review.jobs.job_inference_security_review.schemas import SchemaSet
 from appsec_review.review import pre_vetting, scoring_total
 from appsec_review.review.budget import JobBudget
-from appsec_review.review.issue_scores import combined, in_scope, score_counts, settled
+from appsec_review.review.issue_scores import REFUSALS, combined, in_scope, score_counts, settled
 from appsec_review.review.lead_first_check import LeadCheckOutageError, ScoringLimitError, UnusableAnswersError
 from appsec_review.review.lead_triage import request_sha256
 from appsec_review.review.references import CweConsequence, CweEntry, CweReference
@@ -515,7 +515,52 @@ def test_refusals_while_the_other_model_is_gone_do_not_stop_the_job(tmp_path, se
 
     for package in range(8):
         score = _score(context, settings, (1,), f"package-{package}")["claim-001"]
-        assert (score.status, score.reason) == ("unscored", pre_vetting.CAUSES["refused"])
+        assert (score.status, score.cause) == ("unscored", "provider_error")        # one of them didn't refuse
+
+
+def _refused_with(**fallback: Any) -> ProviderError:
+    error = _refusal()
+    error.refusal_fallback = {"refused_models": [MAIN], "failed_models": [], **fallback}
+    return error
+
+
+@pytest.mark.parametrize(("main", "second", "cause"), [
+    (_refusal, _refusal, "refused"),
+    (_refusal, lambda: ModelTimeout("no reply"), "timeout"),
+    (lambda: ModelTimeout("no reply"), _refusal, "timeout"),
+    # What the call itself asked after the refusal
+    (lambda: _refused_with(refused_models=[MAIN, SECOND]), _refusal, "refused"),
+    (lambda: _refused_with(failed_models=[{"model": SECOND, "reason": "timeout"}]), _refusal, "refused"),
+    (lambda: _refused_with(failed_models=[{"model": "a-third", "reason": "timeout"}]), _refusal, "timeout"),
+    (lambda: _refused_with(stopped_by="execution_deadline"), _refusal, "timeout")])
+def test_an_issue_counts_as_refused_only_if_every_model_refused_it(main, second, cause, tmp_path, settings) -> None:
+    infer = _failing(_Model(), lambda request: main() if request.model == MAIN else second())
+    score = _score(_context(tmp_path, settings, infer), settings, (1,))["claim-001"]
+    assert (score.status, score.cause) == ("unscored", cause)
+
+
+@pytest.mark.parametrize(("error", "cause"), [
+    (_refusal, "second_opinion_refused"), (lambda: ModelTimeout("no reply"), "second_opinion_missing")])
+def test_a_refused_second_opinion_is_told_from_one_that_another_try_can_bring(error, cause, tmp_path, settings) -> None:
+    asked: list[Any] = []
+
+    def fails(request: Any) -> Exception | None:
+        asked.append(request)
+        return error() if len(asked) > 1 else None
+
+    infer = _failing(_Model(lambda _number: "low"), fails)
+    score, = score_issues(_context(tmp_path, settings, infer), settings, scope_id="package-1", lane="hunt",
+                          issues=[_issue(1, reported="critical")]).values()
+    assert (score.status, score.cause) == ("unscored", cause)
+
+
+@pytest.mark.parametrize("refused", [1, 2])               # their order follows from what they say
+def test_two_issues_with_one_id_count_as_refused_only_if_both_are(refused, tmp_path, settings) -> None:
+    infer = _failing(_Model(lambda _number: None), lambda request: _refusal() if refused in _numbers(request) else None)
+    issues = [_issue(1, statement=f"statement {number}") for number in (1, 2)]
+    score, = score_issues(_context(tmp_path, settings, infer), settings, scope_id="package-1", lane="hunt",
+                          issues=issues).values()
+    assert score.status == "unscored" and score.cause not in REFUSALS
 
 
 def test_one_refused_issue_does_not_cost_its_neighbours_their_rating(tmp_path, settings) -> None:

@@ -17,10 +17,9 @@ from .credential_context import names_credential
 from .independent_club import NeutralVerifierProposition, claim_ids_by_statement, stated_claim
 from .issue_gate import IssueGate, ScoredIssue
 from .issue_stream import COPY_ORDER, NOT_RATED, IssueRecord, Rating
-from .lead_first_check import NOT_THE_MODELS
 from .lead_triage import run_queue
 from .models import SecurityPredicate
-from .pre_vetting import JOB, IssueLocation, ScoringIssue, SourceExcerpt, check_claims_usable, score_issues
+from .pre_vetting import JOB, IssueLocation, ScoringIssue, SourceExcerpt, check_scored, score_issues
 from .without_input import SECRET_FAMILY
 
 LANE = "club"
@@ -116,18 +115,13 @@ def check_ratings(ratings: Iterable[tuple[str, Rating]], settings: Any) -> str |
     """The gate's last look at the claims of the club, each with its area. A stop costs less than a result without ratings.
 
     ``score_issues`` looks after every area, and waits for claims of several areas before it stops. Here no area comes any
-    more, so a club with one or two of them stops too, with ``UnusableAnswersError``. Too few claims for a stop can still
-    have no rating at all because of the model. That is no working club either, and the text of its gap is returned.
+    more, so a club with one or two of them stops too, with ``UnusableAnswersError``. So does a club without a single
+    rating, unless every model refused all of its claims: then the text of its gap is returned (``check_scored``).
     """
     areas: dict[str, Counter[str | None]] = {}
     for area_id, rating in ratings:
         areas.setdefault(area_id, Counter())[rating.missing_because] += 1
-    check_claims_usable(areas.values(), settings, complete=True)
-    causes = sum(areas.values(), Counter())
-    if causes[None] or NOT_THE_MODELS.issuperset(causes):
-        return None
-    return (f"none of the club's claims ({causes.total()}) has a rating: "
-            + ", ".join(f"{cause} ({count})" for cause, count in causes.most_common()))
+    return next(iter(check_scored({LANE: areas.values()}, settings, stage=SCORING_STAGE)), None)
 
 
 def decision(record: IssueRecord) -> dict[str, Any]:

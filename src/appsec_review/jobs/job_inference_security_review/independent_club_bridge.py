@@ -4016,7 +4016,7 @@ def preverify_independent_club_propositions(
     verified_work = [settled_by_idx[idx] for idx in sorted(settled_by_idx)]
     preverify_gaps: list[str] = [unfinished_gap(scoring)] if scoring is not None else []
     if unrated is not None:
-        preverify_gaps.append(f"{SCORING_STAGE}: {unrated}")
+        preverify_gaps.append(unrated)
     for work in verified_work:
         for run in work.verifiers:
             if run.outcome.record.status is not CellStatus.SUCCEEDED:

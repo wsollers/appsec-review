@@ -67,6 +67,7 @@ def publication_fixture(tmp_path, monkeypatch, *, enabled=True, triage_enabled=T
             f.root, ATTEMPT + f"/steps/packages/tasks/assemble_{lane}_packages/package-manifest.json",
             {"schema": "appsec-review/inference-review-package-manifest/1", "lane": lane,
              "unit_contexts": [], "packages": []})
+    f.outputs["merge.claims"]["gaps"] = []
     for unit_id in job.LEDGER_UNITS:
         f.outputs[unit_id]["ledger_shard"] = put(
             f.root, ATTEMPT + f"/{unit_id.replace('.', '-')}.jsonl", b"")

@@ -471,6 +471,7 @@ source-supplied retryability override.
 | --- | --- |
 | `review_degraded`, `review_empty`, `review_incomplete`, `lane_degraded` | Review/lane completion; emptiness or failed coverage is never clean. |
 | `gaps_recorded`, `coverage_incomplete` | Ledger gap classes and nonreviewed hunt-coverage rows. |
+| `claims_not_scored` | Claims were held and not vetted because they have no severity rating (`claim_scoring_unrated`, `claim_scoring_unfinished` and the same for the club). The statement repeats those gap texts of the review, and the count is their number. |
 | `pending_distinct_verification` | Finding cannot receive the stronger shipment disposition without required independent verification. |
 | `technical_severity_unrated`, `decision_pending`, `findings_without_scores` | Missing scoring or decision evidence, not low severity. |
 | `withheld_packages`, `possible_duplicates` | Referenced outcome class unavailable, or unresolved duplicate pair. |

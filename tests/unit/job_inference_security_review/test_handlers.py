@@ -478,6 +478,23 @@ def test_merge_adjudicate_and_score_units_and_tamper_guards(_early_units_templat
     merged = json.loads((job_ctx.run_root / ended["artifact"]["path"]).read_text(encoding="utf-8"))
     assert merged["accounting"]["claim_scoring"]["waiting"] == 4        # what the published result repeats
 
+    # No claim about a lead has a rating, although the hunt's have one: a gap if every model refused, else no result
+    def few(attempt: str, *causes: str) -> JobContext:
+        context = replace(job_ctx, attempt_root=job_ctx.attempt_root.with_name(attempt))
+        for lane, ratings in (("lead", [Rating(cause=cause) for cause in causes]), ("hunt", [Rating("high", "high")] * 3)):
+            writer = IssueGateWriter(context.attempt_root, lane)
+            for number, rating in enumerate(ratings):
+                writer.add(gate_record(f"{lane}-{number}", lane=lane, package_id=f"{lane}-package-0", rating=rating))
+        return context
+
+    unrated = _run_unit(job, few("attempt-u2", "refused", "second_opinion_refused"), "merge.claims", outputs)
+    assert unrated["terminal_status"] == "COMPLETED_WITH_GAPS"
+    assert [gap for gap in unrated["gaps"] if gap.startswith("claim_scoring")] == [
+        "claim_scoring_unrated: none of the claims about leads (2) has a rating: refused: 1, second_opinion_refused: 1. "
+        "They are listed as not scored and were not vetted"]
+    with pytest.raises(UnusableAnswersError, match="none of the claims about leads \\(2\\) has a rating: "):
+        _run_unit(job, few("attempt-u3", "refused", "timeout"), "merge.claims", outputs)
+
     # Claims of both lanes that no model rated: few in each lane and package, too many together
     for lane in ("lead", "hunt"):
         writer = IssueGateWriter(job_ctx.attempt_root, lane)
@@ -971,6 +988,8 @@ def test_late_synthesis_and_publication_units_execute_directly(_early_units_temp
 
     # The call budget ended before every claim of the club had a score
     unscored = "club_claim_scoring_unfinished: 0 failed and 2 waiting of 5: the review's call budget is used up (2)"
+    unrated = "club_claim_scoring_unrated: none of the claims of the club (3) has a rating: refused: 3"
+    lane_unrated = "claim_scoring_unrated: none of the claims about leads (3) has a rating: refused: 3"
     written = {}
     for name, document in (("preverified", {}), ("report", {"propositions": []})):
         path = job_ctx.output_dir(INDEPENDENT_CLUB_VERIFICATION) / f"{name}.json"
@@ -981,18 +1000,21 @@ def test_late_synthesis_and_publication_units_execute_directly(_early_units_temp
     monkeypatch.setattr(
         independent_club_bridge, "finalize_independent_club_verification",
         lambda **_options: independent_club_bridge.IndependentClubVerificationResult(
-            report_ref=written["report"], counts={}, gaps=(unscored, "independent_club_verifier:prop-1:REFUSED")))
+            report_ref=written["report"], counts={}, gaps=(unscored, unrated, "independent_club_verifier:prop-1:REFUSED")))
 
     outputs: dict[str, dict] = {
         **_early_units_template.outputs,
         "club_verification.verify_propositions": {"enabled": True, "preverified": written["preverified"]}}
+    merged = outputs["merge.claims"]
+    outputs["merge.claims"] = {**merged, "gaps": [*merged["gaps"], lane_unrated, "claim scope: something else"]}
     for uid in LATE_UNITS:
         outputs[uid] = _run_unit(job, job_ctx, uid, outputs)
 
     handoff_out = outputs["publication.publish_handoff"]
     assert handoff_out["terminal_status"] == "COMPLETED_WITH_GAPS"
     assert [gap for gap in handoff_out["gaps"] if "club" in gap] == [
-        "independent_review_club: blind verification or upstream club reported coverage gaps", unscored]
+        "independent_review_club: blind verification or upstream club reported coverage gaps", unscored, unrated]
+    assert [gap for gap in handoff_out["gaps"] if gap.startswith("claim")] == [lane_unrated]
     handoff_doc = _read(job_ctx.run_root, handoff_out["artifact"])
     assert handoff_doc["schema"] == "appsec-review/inference-review-handoff/3"
 

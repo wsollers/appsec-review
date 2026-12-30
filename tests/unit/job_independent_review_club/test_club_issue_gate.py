@@ -15,7 +15,7 @@ from appsec_review.config.independent_club import parse_independent_club_setting
 from appsec_review.config.inference_review import parse_inference_review_settings
 from appsec_review.config.vetting import SEVERITY_LEVELS, VettingSettings
 from appsec_review.inference import ModelResult
-from appsec_review.inference.errors import ProviderError
+from appsec_review.inference.errors import ModelTimeout, ProviderError
 from appsec_review.jobs.job_independent_review_club import job as club_job
 from appsec_review.jobs.job_independent_review_club.manager import ClubManager
 from appsec_review.jobs.job_independent_review_club.publication import serialize_club_run_result
@@ -538,4 +538,18 @@ def test_a_club_whose_few_claims_have_no_rating_reports_that(area, monkeypatch) 
 
     assert published["terminal_status"] == "COMPLETED_WITH_GAPS"
     assert [gap["reason"] for gap in published["gaps"] if gap["scope_id"] == "club_claim_scoring"] == [
-        "none of the club's claims (2) has a rating: refused (2)"]
+        "club_claim_scoring_unrated: none of the claims of the club (2) has a rating: refused: 2. "
+        "They are listed as not scored and were not vetted"]
+
+
+def test_a_club_whose_few_claims_another_try_can_rate_stops(area, monkeypatch) -> None:
+    class Failing(Club):
+        def _rate(self, task: dict[str, Any]) -> ModelResult:
+            if any(issue["statement"] == MINOR[0] for issue in task["issues"]):
+                raise ModelTimeout("no reply")
+            raise ProviderError("Refused.", retryable=False, code="content_filter")
+
+    unit = _unit(area(), monkeypatch)
+    with pytest.raises(UnusableAnswersError, match=r"claims of the club \(2\) has a rating: refused: 1, timeout: 1"):
+        _handler("club.run_teams", Failing([SEVERE, MINOR]))(unit)
+    assert list(unit.unit_root.iterdir()) == []

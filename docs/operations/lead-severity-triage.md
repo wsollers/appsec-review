@@ -285,9 +285,22 @@ two packages in all. The claims without an answer are held as `not_scored` eithe
 stopped" and names the claims.
 
 `job_independent_review_club` rates its claims itself and has a count of its own, and so has the review when it rates the
-ones that the club left open. Both look once more when the last area is rated, so a club with one or two areas stops too. If
-the model rated none of the club's claims and they are too few for a stop (fewer than 10), the job goes on with the gap
-`none of the club's claims (3) has a rating: refused (3)`, under `club_claim_scoring`.
+ones that the club left open. Both look once more when the last area is rated, so a club with one or two areas stops too.
+
+Fewer than 10 claims are too few for the share. But a finished job is never asked again, so the last look also stops when
+not one claim of the hunt, about the leads, or of the club has a rating. Each of these three groups counts for itself:
+
+- **Another try can help.** At least one claim failed for something other than a refusal: a timeout, a provider error, an
+  invalid or empty answer, or a cause that the job doesn't know. The job stops with `UnusableAnswersError`. A request that
+  is too large, a model's token limit and a switched-off model profile count here too, although they need a change first. The
+  message gives the number per cause, and a restart asks only about the open claims again.
+- **Every configured model refused every claim.** A restart wouldn't change that, so the job goes on. The claims are held as
+  `not_scored`, and the job records the gap `claim_scoring_unrated: none of the claims about leads (3) has a rating:
+  refused: 3`, or `club_claim_scoring_unrated` for the club. The final report names it under `claims_not_scored`.
+- With `max_unusable_share = 1.0` the job goes on in the first case too, with the same gap.
+
+Claims that a model left undecided or rated without a valid source line, and those that the budget didn't reach, are no
+reason to stop here.
 
 A model that breaks late would stay below that share for a long time, and in a large review until the end. So the share
 also holds for the last issues in a row. There are as many of them as it takes for 10 to be the share, 100 at `0.1`, and
@@ -303,7 +316,8 @@ refuses from ending a large review. The message then says "11 of 100 leads in a 
 
 A budget that ends before every claim has a score doesn't stop the job, but it leaves the review incomplete. The job then
 ends `COMPLETED_WITH_GAPS` with the gap `claim_scoring_unfinished`, or `club_claim_scoring_unfinished` for the claims of the
-club. The gap gives the number of claims that were never asked about, and `merge.json` lists those of the hunt and the lead
+club. The gap gives the number of claims that were never asked about, the final report names it under
+`claims_not_scored`, and `merge.json` lists those of the hunt and the lead
 packages under `accounting.claim_scoring`. `job_independent_review_club` can end with `club_claim_scoring_unfinished`, too: when
 the budget for its ratings ends, or when its deadline passes before every claim has a score.
 
@@ -397,7 +411,7 @@ the check admits:
 - `max_unusable_share` (`0.1` in `appsec-review.toml`): the largest share of the asked leads, and of the claims, that may
   stay without a usable answer, over all of them and over the last ones in a row, see
   [above](#when-too-many-answers-cant-be-used). `1` switches the limit off, and so does a configuration without it, as a
-  run frozen before it existed has.
+  run frozen before it existed has. Then a job also goes on when none of its claims has a rating.
 - `max_questions` (default `"all"`): the most scoring questions of the whole run, see
   [above](#a-limit-on-the-questions-of-a-run).
 - `outage_fallback_model` (default empty, no second model): the model that answers the remaining leads when the

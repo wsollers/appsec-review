@@ -10,7 +10,8 @@ An issue without a valid answer is ``unscored`` with the cause and never reads a
 holds it, except for the kinds that ``issue_gate.ScoredIssue`` names. What one model refuses, the other one is asked.
 When no configured model can be reached any more, the call raises ``LeadCheckOutageError`` and the job stops. A rate
 limit is waited for. The job also stops when too large a share of the attempt's issues, or of the last ones, has no
-usable answer (``check_claims_usable``), and before the run asks more scoring questions than it may (``ScoringTotal``).
+usable answer (``check_claims_usable``), when no claim of a finished stage has a rating (``check_scored``), and before the
+run asks more scoring questions than it may (``ScoringTotal``).
 
 One request holds issues of one scope (a review package) only. Everything in it follows from the issues themselves: no
 run or attempt id, no time, no running number. A restarted attempt that finds the same candidates therefore sends the
@@ -33,12 +34,12 @@ from appsec_review.config.vetting import SEVERITY_LEVELS, VettingSettings, sever
 from appsec_review.observability.events import PipelineLog
 from appsec_review.review.identity import sha256_hex
 from appsec_review.review.issue_scores import (
-    CONFIRMED, CVSS, INVALID, MISSING, MODEL, RAISED, SCORED, SECOND_COPY, UNSCORED, PreVettingScore, combined,
-    in_scope, needs_second_opinion, rating_of, reversed_range, score_counts, serious_can_be_below, settled,
-    with_critical_type, with_second_opinion,
+    CONFIRMED, CVSS, INVALID, MISSING, MODEL, RAISED, REFUSALS, REFUSED_SECOND_OPINION, SCORED, SECOND_COPY, UNSCORED,
+    PreVettingScore, combined, in_scope, needs_second_opinion, rating_of, reversed_range, score_counts, serious_can_be_below,
+    settled, with_critical_type, with_second_opinion,
 )
 from appsec_review.review.lead_first_check import (
-    NOT_THE_MODELS, LeadCheckOutageError, REACHED, answers_in_a_row, check_usable, failure_cause,
+    NOT_THE_MODELS, LeadCheckOutageError, REACHED, UnusableAnswersError, answers_in_a_row, check_usable, failure_cause,
 )
 from appsec_review.review.lead_triage import (
     BUSY, RateLimitWatch, TriageGuidance, _batch_record, _converse, _limit_delays, _TriageCallAccounting, cache_read,
@@ -49,7 +50,7 @@ from appsec_review.review.references import CweReference, load_cwe_reference
 from appsec_review.review.scoring.cwe_impact import ImpactCatalog
 from appsec_review.review.scoring.factors import ImpactClassExtractor
 from appsec_review.review.scoring.factors import MissingFactor
-from appsec_review.review.scoring_total import ScoringTotal
+from appsec_review.review.scoring_total import LANES, ScoringTotal
 from appsec_review.runtime import execution_safety as safety
 from appsec_review.runtime.capacity import model_slots
 from appsec_review.runtime.work_accounting import account
@@ -521,12 +522,19 @@ class _Questions:
             begun = self.reach.limits.begin()
             cause, lost = None, False
             refused = tuple(index for index in self.order if index not in models)
+            refusing: set[str] = set()
+            silent: dict[str, str] = {}         # the models that said nothing, and why
             for index in self.reach.order(models):
-                cause = self._turn(entries, index)
+                cause, others = self._turn(entries, index)
                 lost = cause not in REACHED | set(BUSY) | {None, "model_profile_disabled"}
                 self.reach.note(index, lost)
+                silent.update(_silent(others))
+                if lost:
+                    silent[self.profiles[index].model.lower()] = str(cause)
                 if cause == "refused":          # the other model may answer
                     refused += (index,)
+                    refusing.update(str(name).lower() for name in (
+                        self.profiles[index].model, *(others.get("refused_models") or ())))
                 elif not lost:
                     break
             if refused and lost:                # a model that refuses is not gone
@@ -561,6 +569,8 @@ class _Questions:
                 queue[:0] = [(half, self.order) for half in
                              (_halves(missing) if len(missing) == len(entries) else [missing])]
                 continue
+            if cause == "refused":              # not by all of them: one that said nothing may answer after a restart
+                cause = next((why for name, why in silent.items() if name not in refusing), cause)
             for entry in missing:
                 entry.cause = cause or (f"no valid answer after {entry.tries} tries"
                                         + (f": {entry.problem}" if entry.problem else ""))
@@ -574,8 +584,11 @@ class _Questions:
         profile = self.profiles[0]
         return estimated_tokens(self._request(entries, profile)) <= profile.max_input_tokens
 
-    def _turn(self, entries: Sequence[_Entry], index: int) -> str | None:
-        """One conversation. Stores the valid answers; returns why the others are missing, if the call says so."""
+    def _turn(self, entries: Sequence[_Entry], index: int) -> tuple[str | None, Mapping[str, Any]]:
+        """One conversation. Stores the valid answers; returns why the others are missing, if the call says so.
+
+        Next to that stands what the call recorded about other models that it asked after a refusal (``refusal_fallback``).
+        """
         profile = self.profiles[index]
         request = self._request(entries, profile)
         begun = self.reach.limits.begin()
@@ -602,7 +615,7 @@ class _Questions:
                 if answer is not None:
                     entry.found, entry.asked, entry.model = answer, index, attempts[-1].get("model", profile.model)
                     self._store(entry, index, record)
-        return cause
+        return cause, (attempts[-1].get("refusal_fallback") if attempts else None) or {}
 
     def _wait(self, seconds: float, begun: int) -> None:
         """Wait, but not longer than until another question is answered or the review stops."""
@@ -612,6 +625,16 @@ class _Questions:
             if self.accounting.over() is not None:
                 return
             time.sleep(min(1.0, left))
+
+
+def _silent(fallback: Mapping[str, Any]) -> dict[str, str]:
+    """The models that a call asked after a refusal and that said nothing, with the cause."""
+    found = {str(item["model"]).lower(): "timeout" if item["reason"] == "timeout" else "provider_error"
+             for item in fallback.get("failed_models") or ()}
+    if stopped := fallback.get("stopped_by"):   # before the other models were asked
+        found["the other models"] = {"execution_deadline": "timeout", "input_byte_bound": "model_token_limit"}.get(
+            stopped, "budget")
+    return found
 
 
 def _halves(entries: list[_Entry]) -> list[list[_Entry]]:
@@ -807,6 +830,8 @@ def score_issues(context: Any, settings: Any, *, scope_id: str, lane: Any, issue
             score = with_second_opinion(scores[entry.observation_id], second, vetting)
             if second.cause in NOT_THE_MODELS:          # then that is why there is no rating, and not the model
                 score = replace(score, cause=second.cause)
+            elif second.cause == "refused":
+                score = replace(score, cause=REFUSED_SECOND_OPINION)
             scores[entry.observation_id] = score
     for entry in entries:
         scores[entry.observation_id] = settled(
@@ -815,7 +840,9 @@ def score_issues(context: Any, settings: Any, *, scope_id: str, lane: Any, issue
     critical = {entry.observation_id: entry.issue.weakness or entry.issue.predicate for entry in entries
                 if entry.usual_impact == "critical"}
     found = {issue_id: with_critical_type(
-                 replace(reduce(combined, (scores[key] for key in contents)), issue_id=issue_id), vetting,
+                 # The first cause stands for all of them, so a refusal comes after what another try can repair.
+                 replace(reduce(combined, sorted((scores[key] for key in contents), key=lambda score: score.cause in REFUSALS)),
+                         issue_id=issue_id), vetting,
                  next((critical[key] for key in contents if key in critical), None), goes_on=lane in CLAIM_LANES)
              for issue_id, contents in rows.items()}
     _event(context, SCORED_EVENT, scope_id, lane, duplicate_ids=len(duplicates),
@@ -852,6 +879,31 @@ def check_claims_usable(packages: Collection[Mapping[str | None, int]], settings
                  model=f"models.{settings.pre_vetting.model_profile}", in_a_row=in_a_row)
 
 
+def check_scored(lanes: Mapping[str, Collection[Mapping[str | None, int]]], settings: Any, *, stage: str) -> list[str]:
+    """The last look at the claims of a stage, when no more of them come. Returns its gap texts, one per lane without a rating.
+
+    ``lanes`` has the counts of ``check_claims_usable`` per package (or area of the club) of each lane. That check lets fewer
+    than 10 claims pass. But a finished job is never asked again, so a lane without a single rating raises
+    ``UnusableAnswersError`` as well if another try can get one. When every configured model refused all of its claims, a
+    restart would change nothing: the review goes on and names the gap. With ``first_check.max_unusable_share`` = 1 it always
+    does.
+    """
+    check_claims_usable([package for packages in lanes.values() for package in packages], settings, complete=True)
+    counts = {LANES.get(lane, lane): sum(map(Counter, packages), Counter()) for lane, packages in lanes.items()}
+    unrated = {lane: causes for lane, causes in counts.items() if not causes[None] and not NOT_THE_MODELS.issuperset(causes)}
+    texts = {lane: f"none of the {lane} ({causes.total()}) has a rating: "
+                   + ", ".join(f"{cause}: {count}" for cause, count in causes.most_common())
+             for lane, causes in unrated.items()}
+    again = [texts[lane] for lane, causes in unrated.items() if not (REFUSALS | NOT_THE_MODELS).issuperset(causes)]
+    if again and settings.first_check.max_unusable_share < 1:
+        names = ", ".join(f"{profile.provider}/{profile.model}" for profile in _profiles(settings))
+        raise UnusableAnswersError(
+            f"scoring stopped: {'; '.join(again)}. Asked: {names}. These are not all refusals, so another try can still "
+            "get ratings. The answers so far are stored, so a restart asks only about the open claims again. To go on without "
+            "ratings, set first_check.max_unusable_share = 1.0; the claims are then held and reported as not scored.")
+    return [f"{stage}_unrated: {text}. They are listed as not scored and were not vetted" for text in texts.values()]
+
+
 def budget_end(stage: str, causes: Mapping[str, str | None], *, ends: Collection[str] = ("budget",)
                ) -> dict[str, Any] | None:
     """The accounting of ``stage`` if the review's call budget ended before every issue had a score, else None.
@@ -870,5 +922,5 @@ def budget_end(stage: str, causes: Mapping[str, str | None], *, ends: Collection
 
 
 __all__ = ["CONFIRMED", "CVSS", "IssueLocation", "MISSING", "MODEL", "PreVettingScore", "RAISED", "SCORED",
-           "ScoringIssue", "SourceExcerpt", "UNSCORED", "budget_end", "check_claims_usable", "in_scope",
-           "issues_from_package", "score_counts", "score_issues", "scored_with", "settled", "source_excerpts"]
+           "ScoringIssue", "SourceExcerpt", "UNSCORED", "budget_end", "check_claims_usable", "check_scored",
+           "in_scope", "issues_from_package", "score_counts", "score_issues", "scored_with", "settled", "source_excerpts"]

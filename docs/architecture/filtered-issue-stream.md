@@ -92,7 +92,9 @@ password or key that lies open (`SECRET_TYPES`, or a finding of a secret scanner
 score is needed and every issue goes on.
 
 If too many issues of a review have no usable answer,
-[the job stops](../operations/lead-severity-triage.md#when-too-many-answers-cant-be-used) instead of holding them all.
+[the job stops](../operations/lead-severity-triage.md#when-too-many-answers-cant-be-used) instead of holding them all. If
+every model refused all claims of a lane or of the club and they are fewer than 10, they are held and the gap
+`claim_scoring_unrated` (for the club `club_claim_scoring_unrated`) names them.
 If the call budget ends before every claim has a score, the review isn't complete: the job ends `COMPLETED_WITH_GAPS`, and
 the gap `claim_scoring_unfinished` (for the club's claims `club_claim_scoring_unfinished`) says how many claims are open.
 The club rates its claims in its own job with a second budget of the same size, so with the club the limit is up to

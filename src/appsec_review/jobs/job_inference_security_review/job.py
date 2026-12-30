@@ -95,7 +95,7 @@ from appsec_review.review.package_view import audit_scanner_blind_leakage
 from appsec_review.review.accounting import describe_incomplete
 from appsec_review.review.sast_accounting import build_sast_alert_accounting
 from appsec_review.review.budget import JobBudget
-from appsec_review.review.claim_gate import check_lanes
+from appsec_review.review.claim_gate import SCORING_STAGE as CLAIM_SCORING, check_lanes
 from appsec_review.review.claims import normalize_cwe
 from appsec_review.review.club_gate import SCORING_STAGE
 from appsec_review.review.finding_links import AcceptedLinks
@@ -1537,7 +1537,7 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
 
     def merge(unit: UnitContext) -> Mapping[str, Any]:
         # Before anything more is paid for.
-        scoring = check_lanes(unit.job.attempt_root, _settings(unit), unit.job.config.vetting)
+        scoring, unrated = check_lanes(unit.job.attempt_root, _settings(unit), unit.job.config.vetting)
         lanes = lane_documents(unit)
         entities = {}
         for lane in ("lead", "hunt"):
@@ -1573,6 +1573,7 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
         if scoring is not None:
             merged["accounting"] = {scoring["stage"]: scoring}
             gaps.append(unfinished_gap(scoring))
+        gaps.extend(unrated)
         return {"artifact": _write(unit, "merge.json", merged, artifact=CLAIM_LEDGER),
                 "claim_count": len(merged["claims"]),
                 "duplicate_proposal_count": sum(sum(item.values()) for item in merged["duplicate_proposals"].values()),
@@ -2056,8 +2057,10 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
             gaps.extend(bounded_gap_messages(handoff_input_gaps, 16))
         unfinished = [text for document in (hunt_packages, lead_packages, *lanes_docs, merged_doc)
                       for text in map(unfinished_gap, document.get("accounting", {}).values()) if text]
+        unfinished += [gap for gap in unit.output("merge.claims")["gaps"] if gap.startswith(f"{CLAIM_SCORING}_unrated:")]
         if irc_verification is not None:
-            unfinished += [gap for gap in irc_verification.gaps if gap.startswith(f"{SCORING_STAGE}_unfinished:")]
+            unfinished += [gap for gap in irc_verification.gaps
+                           if gap.startswith((f"{SCORING_STAGE}_unfinished:", f"{SCORING_STAGE}_unrated:"))]
         gaps.extend(unfinished)
         origin, config_ref = audit.trusted_origin(unit, scope, artifact, settings.decision_audit)
         inputs = audit.AuditInputs(

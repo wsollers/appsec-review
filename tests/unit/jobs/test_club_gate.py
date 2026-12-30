@@ -347,6 +347,10 @@ def test_a_club_statement_and_a_lane_claim_with_one_id_are_two_issues(club, tmp_
     assert verified.counts["promoted_findings"] == len(model.verified) == int(said == "high")
 
 
+UNRATED = ("club_claim_scoring_unrated: none of the claims of the club ({}) has a rating: {}. "
+           "They are listed as not scored and were not vetted")
+
+
 class Refusing(Model):
     """No model rates a claim."""
 
@@ -360,14 +364,18 @@ def test_a_review_that_can_rate_no_claim_of_the_club_reports_that(club, tmp_path
     model = Refusing()
     verified, _report = _verify(club, model, gate(tmp_path / "gate", PathJudge({})))
     assert not model.verified
-    assert "club_claim_scoring: none of the club's claims (1) has a rating: refused (1)" in verified.gaps
+    assert UNRATED.format(1, "refused: 1") in verified.gaps
 
 
 @pytest.mark.parametrize(("areas", "stops", "gap"), [
     ([{"refused": 12}], True, None),
     ([{"refused": 6}, {"refused": 6}], True, None),
     ([{"refused": 12}, {None: 2}], False, None),                                     # one odd area is no broken model
-    ([{"refused": 2}, {"timeout": 1}], False, "none of the club's claims (3) has a rating: refused (2), timeout (1)"),
+    ([{"refused": 2}, {"second_opinion_refused": 1}], False, UNRATED.format(3, "refused: 2, second_opinion_refused: 1")),
+    ([{"refused": 2}, {"undecided": 1}], False, UNRATED.format(3, "refused: 2, undecided: 1")),
+    ([{"refused": 2}, {"timeout": 1}], True, None),
+    ([{"undecided": 2, "something new": 1}], True, None),                            # an unknown cause may pass
+    ([{"timeout": 1}, {None: 1}], False, None),
     ([{"budget": 12}, {"undecided": 1}], False, None),                               # not the model's doing
     ([{None: 200, "refused": 12}], False, None),
 ])
@@ -379,6 +387,15 @@ def test_the_last_look_at_the_ratings_of_the_club(settings, areas, stops, gap) -
             check_ratings(ratings, settings)
     else:
         assert check_ratings(ratings, settings) == gap
+
+
+def test_a_club_without_a_rating_goes_on_when_the_share_allows_it(settings) -> None:  # noqa: F811
+    ratings = [("area-1", Rating(cause="refused")), ("area-2", Rating(cause="timeout"))]
+    with pytest.raises(UnusableAnswersError, match=r"none of the claims of the club \(2\) has a rating: refused: 1, timeout: 1"
+                                                   r".*restart asks only about the open claims.*max_unusable_share = 1\.0"):
+        check_ratings(ratings, settings)
+    settings = replace(settings, first_check=replace(settings.first_check, max_unusable_share=1.0))
+    assert check_ratings(ratings, settings) == UNRATED.format(2, "refused: 1, timeout: 1")
 
 
 def test_no_model_for_the_reachability_question_stops_the_job(club, tmp_path) -> None:
