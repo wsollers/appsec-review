@@ -7,7 +7,7 @@ for something that the source names, can have lost a caller. Where this can't be
 """
 from __future__ import annotations
 
-from bisect import bisect_left
+from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict, deque
 from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass, field
@@ -454,8 +454,9 @@ class _Assessment:
                 for name, body in each.macros:
                     found[_decoded(name)].add(_macro_body(body))
         users: dict[str, set[str]] = defaultdict(set)
+        counted = found.keys() | _RETURN | _COROUTINE       # once: a large program has hundreds of thousands of macros
         for name, bodies in found.items():
-            for word in set().union(*map(_words, bodies)) & (found.keys() | _RETURN | _COROUTINE):
+            for word in set().union(*map(_words, bodies)) & counted:
                 users[word].add(name)
 
         def with_users(names: set[str]) -> set[str]:
@@ -1038,6 +1039,9 @@ def _with_joined_words(sources: Mapping[str, list[bytes]], macros: Mapping[str, 
             joined, queue, seen = set(), list(pieces), set()
             while queue:
                 start = queue.pop()
+                longer = bisect_right(names, start)
+                if longer == len(names) or not names[longer].startswith(start):
+                    continue            # no name goes on after this
                 for piece in pieces:
                     if (text := start + piece) in seen or not (at := bisect_left(names, text)) < len(names) or not names[at].startswith(text):
                         continue
