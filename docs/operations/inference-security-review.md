@@ -317,9 +317,9 @@ verifiers' proof: the claim is shown as confirmed by all verifiers with the miss
 machine-proven, never ships as blocking by itself and stays out of the issues. This needs several verifiers; a run
 with one verifier behaves as before.
 
-Judged are the sinks that the claim, the citation or the same answer names by identity and those at the cited lines and
-at the places the claim names, so a bound recorded at the cited guard line counts although another copy is named as the
-sink. The sinks of a whole function count only when nothing more exact names one. If any of them has a recorded bound,
+Judged are the sinks that the claim, the citation or the same answer names by identity and those at a single line that is
+cited or that the claim names, so a bound recorded at the cited guard line counts although another copy is named as the
+sink. The sinks of a whole function or of a block of lines count only when nothing more exact names one. If any of them has a recorded bound,
 that verifier stays undecided. So it does when a recorded fact, whoever cited it, speaks against any other required point, for example a data flow path against
 reachability. The review lanes and the club use the same rule. As for a full confirmation, one of the verifiers may run
 on the model that found the claim as long as another confirming verifier does not.
@@ -332,7 +332,8 @@ The same fault means that the citations for the place (`affected_construct`) and
 configuration) meet, at least one of them at the same or neighbouring lines. One verifier's place may be the other's
 mechanism. The same function counts as the same place; the mechanism must then be the very lines both cite, so two
 different faults in one function are no agreement. If one verifier cites its place only as a whole file, that meets the other's
-lines in this file only when the claim itself names the file; lines it cites for the mechanism must still be the other's.
+lines in this file only when these are what the claim is about: the lines or the item its own evidence names there, or any
+line if the claim names the file itself and nothing in it. Lines cited for the mechanism must still be the other's.
 `same_fault` records how they met (`line_in_named_file` in this case). A judge cannot change the
 result. If a verifier's model refuses a request, a model of `refusal_fallback_models` may answer for it only when its
 model and its model family differ from the other verifiers' and from the models that may stand in for them; the record

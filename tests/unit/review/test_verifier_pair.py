@@ -256,6 +256,39 @@ def test_a_whole_file_the_claim_names_meets_the_lines_in_it_unless_other_lines_a
         _assert_open(decision, PanelOutcome.DIFFERENT_FAULTS, "verifiers confirm different faults")
 
 
+THE_FILE = _relation("red", PLACE, (1, 900), entity=SITE, entity_kind="source_file")
+HANDLER = _relation("red", PLACE, FUNCTION[:2], entity=SITE, entity_kind="symbol")
+WHOLE_FILE = (FILE, FILE, FILE)
+
+
+@pytest.mark.parametrize("claimed,whole,place,agree", [
+    ([_relation("red", PLACE, (12, 12), entity=SITE)], WHOLE_FILE, (12, 12), True),
+    ([_relation("red", PLACE, (12, 12), entity=SITE)], WHOLE_FILE, (300, 300), False),
+    ([_relation("red", PLACE, (12, 12), entity=SITE)], WHOLE_FILE, (13, 13), False),
+    ([_relation("red", PLACE, (12, 12))], WHOLE_FILE, (300, 300), False),
+    ([_relation("red", GUARD, (12, 12))], WHOLE_FILE, (300, 300), False),
+    ([THE_FILE], WHOLE_FILE, (300, 300), True),
+    ([THE_FILE, _relation("red", PLACE, (12, 12))], WHOLE_FILE, (300, 300), False),
+    ([THE_FILE, _relation("red", GUARD, (12, 12))], WHOLE_FILE, (300, 300), False),
+    ([THE_FILE, _relation("red", GUARD, (12, 12))], WHOLE_FILE, (12, 12), True),
+    ([HANDLER], WHOLE_FILE, (300, 300), False),
+    ([HANDLER], (FILE, *MECHANISM), (300, 300), True),
+    ([HANDLER], (FILE, *MECHANISM), (500, 500), False),
+    ([], WHOLE_FILE, (300, 300), False),
+], ids=["named-setting", "other-setting", "next-setting", "place-not-named", "only-a-guard-line",
+        "the-file-itself", "the-file-and-a-place", "the-file-and-a-guard", "that-guard-line", "file-throughout-in-the-function", "same-guard-in-the-function",
+        "same-guard-outside-the-function", "nothing-in-the-file"])
+@pytest.mark.parametrize("swapped", [False, True], ids=["file-first", "line-first"])
+def test_a_whole_file_confirms_only_the_place_the_claim_states(claimed, whole, place, agree, swapped):
+    lined = (place, *(MECHANISM if whole is not WHOLE_FILE else (place, place)))
+    first, second = (lined, whole) if swapped else (whole, lined)
+    decision = _decide([*claimed, *_fault("a", *first), *_fault("b", *second)], _both())
+    if agree:
+        assert decision.state is ClaimState.CONFIRMED
+    else:
+        _assert_open(decision, PanelOutcome.DIFFERENT_FAULTS, "verifiers confirm different faults")
+
+
 def test_a_file_both_cite_as_the_place_meets_the_lines_only_one_of_them_adds():
     more = [*_fault("b", (100, 102), *MECHANISM), _relation("b", PLACE, FILE[:2], **FILE[2])]
     decision = _decide([THE_CLAIM, *_fault("a", FILE, FILE, FILE), *more], _both())
