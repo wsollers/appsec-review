@@ -118,15 +118,36 @@ def test_a_cell_without_any_answer_stops_if_the_provider_is_down(cell, elsewhere
     assert (rows and _open_rows(rows)) == (["row-0"] if elsewhere else None)
 
 
+def test_a_cell_without_any_answer_stops_once_and_is_a_named_gap_the_next_time(cell) -> None:
+    assert cell.run(1, _down("row-0"), count=1) is None
+    row, = cell.run(2, _down("row-0"), count=1)
+    assert cell.asked.all() == ["row-0"] * 4
+    assert any(f"{NOT_CHECKED}, asked in 2 attempts of this run (" in gap for gap in row["gaps"])
+
+
+def _part(gone: bool, attempts: int = 1) -> dict:
+    return {"dispatch": True, "status": "invalid_or_provider_error" if gone else "succeeded", **({
+        "no_answer": ["row"], "first_miss": {"at": 0.0, "providers": ["p"], "question": "q", "attempts": attempts},
+    } if gone else {})}
+
+
+@pytest.mark.parametrize("attempts", [(1,), (2, 2), (2, 1)])
+def test_cells_that_only_together_have_no_answer_stop_once(cell, attempts) -> None:
+    outputs = {f"verification.{name}": {"verified_results": (), "gaps": (), "batch_results": [
+        {"batch_id": name, "worker": {"parts": [_part(True, tries)]}} for tries in attempts[number:number + 1]]}
+        for number, name in enumerate(job.CELLS)}
+    if 1 in attempts:
+        with pytest.raises(ProviderOutageError, match="100% of this step"):
+            cell.handle("verification.independent_review", 2, seen=outputs)
+    else:
+        cell.handle("verification.independent_review", 2, seen=outputs)
+
+
 @pytest.mark.parametrize("role", ["worker", "independent_review"])
 @pytest.mark.parametrize("lost", [3, 4])
 def test_an_outage_that_is_spread_over_the_cells_counts_as_one(cell, role, lost) -> None:
-    def part(gone: bool) -> dict:
-        return {"dispatch": True, "status": "invalid_or_provider_error" if gone else "succeeded",
-                **({"no_answer": ["row"], "first_miss": {"at": 0.0, "providers": ["p"]}} if gone else {})}
-
     outputs = {f"verification.{name}": {"verified_results": (), "gaps": (), "batch_results": [
-        {"batch_id": name, role: {"parts": [part(number < lost), part(False)]}}]}
+        {"batch_id": name, role: {"parts": [_part(number < lost), _part(False)]}}]}
         for number, name in enumerate(job.CELLS)}
     if lost == 4:
         with pytest.raises(ProviderOutageError, match="50% of this step"):

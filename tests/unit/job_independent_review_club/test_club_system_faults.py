@@ -149,6 +149,8 @@ def test_a_lasting_outage_of_one_area_is_its_named_gap(club, whole_area) -> None
     result = club.run(1, fail, whole_area=whole_area)
     assert whole_area or len(club.faults.all()) == 2, "asked once more"
     assert [gap["scope_id"] for gap in result["gaps"] if NOT_CHECKED in gap["reason"]] == ["area:part1"]
+    again = club.run(2, fail, whole_area=whole_area)
+    assert [gap["scope_id"] for gap in again["gaps"] if f"{NOT_CHECKED}, asked in 2 attempts" in gap["reason"]] == ["area:part1"]
 
 
 def test_an_outage_above_the_allowed_share_stops_and_the_restart_asks_only_what_is_missing(club, monkeypatch) -> None:

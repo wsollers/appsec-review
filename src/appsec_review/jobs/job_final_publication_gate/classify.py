@@ -60,18 +60,24 @@ def reference_feed_gaps(gaps: Iterable[ProducerGap]) -> list[dict[str, str]]:
 ASKED_PACKAGES = {"job_inference_security_review": "inference review", "job_independent_review_club": "review club",
                   "job_owasp_control_assessment": "OWASP control assessment"}
 _MAX_NAMED = 20
-_UNANSWERED = re.compile(rf"(.+?: )?{re.escape(NO_ANSWER)} \((.+)\)", re.DOTALL)
+_UNANSWERED = re.compile(
+    rf"(.+?: )?{re.escape(NO_ANSWER)}(?:, asked in ([0-9]+) attempts of this run)? \((.+)\)", re.DOTALL)
 
 
 def unanswered_packages(gaps: Mapping[str, Iterable[ProducerGap]]) -> dict[str, list[str]]:
-    """By job, the packages with a question that the model provider never answered."""
+    """By job, the packages with a question that the model provider never answered. Those that several attempts of the
+    run asked about say so, and come first."""
     found: dict[str, list[str]] = {}
     for job, recorded in gaps.items():
         # An assessed control names itself in the reason, after the role that was not answered.
-        names = {match[2] if match[1] or not gap.scope_id else gap.scope_id
-                 for gap in recorded if (match := _UNANSWERED.fullmatch(gap.reason))}
+        names: dict[str, int] = {}
+        for gap in recorded:
+            if match := _UNANSWERED.fullmatch(gap.reason):
+                name = match[3] if match[1] or not gap.scope_id else gap.scope_id
+                names[name] = max(names.get(name, 1), int(match[2] or 1))
         if names:
-            found[job] = sorted(names)
+            found[job] = [f"{name} (asked in {attempts} attempts)" if attempts > 1 else name
+                          for name, attempts in sorted(names.items(), key=lambda item: (-item[1], item[0]))]
     return found
 
 

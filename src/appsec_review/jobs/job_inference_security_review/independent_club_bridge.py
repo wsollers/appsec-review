@@ -174,7 +174,7 @@ from appsec_review.review.club_gate import (
 from appsec_review.review.issue_gate import IssueGate
 from appsec_review.review.issue_stream import LaneClaim, lane_claims
 from appsec_review.review.pre_vetting import budget_end, scored_with
-from appsec_review.review.provider_outage import OutageGate, answers_of_job, cell_reply, record_unanswered
+from appsec_review.review.provider_outage import JobHistory, OutageGate, cell_reply, record_unanswered
 from appsec_review.review.risk_exceptions import job_policy, keep_propositions, review_tracker_exceptions
 from appsec_review.review.scope import AcceptedScope
 from appsec_review.review.source_reads import source_reads
@@ -4163,8 +4163,7 @@ def preverify_independent_club_propositions(
                 name_prefix="club-verifier",
             )
             outages = OutageGate(settings.lanes.incomplete_gap_ratio, cancelled=lambda: pipeline.aborted,
-                                 answered_elsewhere=answers_of_job(
-                                     run_root, "job_inference_security_review", unit.job.attempt_id))
+                                 history=JobHistory(run_root, "job_inference_security_review", unit.job.attempt_id))
             seeds = [_PropositionSeedItem(idx=idx, prop=prop) for idx, prop in vetted]
             pipeline.run(
                 seeds,

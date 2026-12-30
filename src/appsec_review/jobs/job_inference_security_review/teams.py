@@ -226,7 +226,7 @@ from appsec_review.review.package_view import (
     build_view,
 )
 from appsec_review.review import red_discovery
-from appsec_review.review.provider_outage import OutageGate, answers_of_job, cell_reply
+from appsec_review.review.provider_outage import JobHistory, OutageGate, cell_reply
 from appsec_review.review.red_discovery import RED_ROLES, Citation, RedInvocation
 import heapq
 from appsec_review.review.packages import (
@@ -860,8 +860,9 @@ class ReviewContext:
         default=None, repr=False, compare=False
     )
     _outage_gates: dict[Lane, OutageGate] = field(default_factory=dict, repr=False, compare=False)
-    # The packages with a cell that got no answer from the provider, also when it was asked once more.
-    unanswered: set[str] = field(default_factory=set, repr=False, compare=False)
+    # The packages with a cell that got no answer from the provider, also when it was asked once more, and in how many
+    # attempts of the run.
+    unanswered: dict[str, int] = field(default_factory=dict, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         if self._had_prior_receipts is None:
@@ -2131,12 +2132,13 @@ def _store_requests(ctx: ReviewContext, cell: _Cell) -> None:
 def outage_gate(ctx: ReviewContext, lane: Lane) -> Iterator[None]:
     """Ask the unanswered cells of ``lane`` once more, and fail the step if too many stay without an answer."""
     gate = OutageGate(ctx.settings.lanes.incomplete_gap_ratio, cancelled=lambda: _is_aborted(ctx),
-                      answered_elsewhere=answers_of_job(ctx.run_root, "job_inference_security_review", ctx.attempt_id))
+                      history=JobHistory(ctx.run_root, "job_inference_security_review", ctx.attempt_id))
     ctx._outage_gates[lane] = gate
     try:
         yield
         exhausted = getattr(ctx.budget, "usage_exhausted", lambda: None)()
-        ctx.unanswered.update(gate.finish(stalled=exhausted == "stage_stall_seconds"))
+        for package, attempts in gate.finish(stalled=exhausted == "stage_stall_seconds").items():
+            ctx.unanswered[package] = max(attempts, ctx.unanswered.get(package, 1))
     finally:
         del ctx._outage_gates[lane]
 

@@ -57,7 +57,7 @@ from appsec_review.inference.response_remediation import (
 from appsec_review.inference.usage import total_reported
 from appsec_review.observability import PipelineLog
 from appsec_review.retrieval.core import retrieval_caller
-from appsec_review.review.provider_outage import NOT_CHECKED, OutageGate, Reply
+from appsec_review.review.provider_outage import OutageGate, Reply, not_checked
 from appsec_review.storage import canonical_json, file_sha256
 from appsec_review.storage.shared import PublicationThreadPoolExecutor, consume_named, publish_named, safe_path
 from .batching import (
@@ -1167,7 +1167,10 @@ def investigate(*, repository_root: Path, run_root: Path, batch: Mapping[str, An
         name = "/".join((batch["batch_id"], role, str(profile["model"]), *parts[idx].row_ids[:1], str(idx)))
         providers = sorted({str(asked["provider"]) for asked in (profile, rescue_profile) if asked is not None})
         kept = _of_both_asks(asks, outage_gate.ask(name, ask, _part_reply, providers=providers))
-        return {**kept, "first_miss": {"at": first_end[0], "providers": providers}} if kept.get("no_answer") else kept
+        if not kept.get("no_answer"):
+            return kept
+        return {**kept, "first_miss": {"at": first_end[0], "providers": providers, "question": name,
+                                       "attempts": outage_gate.attempts(name)}}
 
     def _asked_part(idx: int, part_resolver: EvidenceResolver) -> dict[str, Any]:
         """One part's outcome; a failure of its own leaves its rows unassessed and its siblings running."""
@@ -3359,9 +3362,11 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
                 gaps.append(f"{role}: {role_status}"
                             + _lost_to_budget(package, role, role_status, answered_ids - unreviewed, reviewed_ids))
             gaps.extend(f"{role}: {_readable(gap, packages)}" for gap in result.get("row_gaps", {}).get(package["row_id"], ()))
-        gaps.extend(f"{role}: {NOT_CHECKED} ({_scope_name(package)})" for role, result in (
-            ("worker", worker), ("reviewer", reviewer), ("second verifier", checker))
-            if any(package["row_id"] in part.get("no_answer", ()) for part in result.get("parts", ())))
+        for role, result in (("worker", worker), ("reviewer", reviewer), ("second verifier", checker)):
+            attempts = [part.get("first_miss", {}).get("attempts", 1) for part in result.get("parts", ())
+                        if package["row_id"] in part.get("no_answer", ())]
+            if attempts:
+                gaps.append(f"{role}: {not_checked(_scope_name(package), max(attempts))}")
         results.append({
             "row_id": package["row_id"], "package_id": package["package_id"],
             "status": status, "execution_completion": row_completion,

@@ -168,17 +168,18 @@ def test_packages_without_an_answer_are_counted_and_named() -> None:
     review, club, owasp = gate_classify.ASKED_PACKAGES
     unanswered = gate_classify.unanswered_packages({
         review: [gap(f"{NOT_CHECKED} (hunt.a)", "pkg-2"), gap(f"{NOT_CHECKED} (verify.a)", "pkg-2"),
-                 gap("the model declined", "pkg-3"), *(gap(f"{NOT_CHECKED} (hunt.a)", f"r{n:02}") for n in range(24))],
+                 gap("the model declined", "pkg-3"),
+                 gap(f"{NOT_CHECKED}, asked in 3 attempts of this run (hunt.a)", "s99"), *(gap(f"{NOT_CHECKED} (hunt.a)", f"r{n:02}") for n in range(24))],
         club: [gap("budget spent", "area:a")],
         # The same control, once for each role without an answer.
         owasp: [gap(f"{role}: {NOT_CHECKED} (component api, control V1)", "row-1") for role in ("worker", "reviewer")]})
-    assert {job: len(names) for job, names in unanswered.items()} == {review: 25, owasp: 1}
+    assert {job: len(names) for job, names in unanswered.items()} == {review: 26, owasp: 1}
     doc = verified_document()
     doc["unanswered_packages"] = unanswered
     classified = gate_classify.classify(doc)
     row, = [row for row in classified["limitations"] if row["limitation_id"] == "packages_not_checked"]
-    assert classified["status"] == "PUBLISHABLE_WITH_LIMITATIONS" and (row["kind"], row["count"]) == ("gap", 26)
-    assert "inference review: 25 (pkg-2, r00" in row["statement"] and "r18 and 5 more)" in row["statement"]
+    assert classified["status"] == "PUBLISHABLE_WITH_LIMITATIONS" and (row["kind"], row["count"]) == ("gap", 27)
+    assert "inference review: 26 (s99 (asked in 3 attempts), pkg-2, r00" in row["statement"] and "r17 and 6 more)" in row["statement"]
     assert "OWASP control assessment: 1 (component api, control V1)" in row["statement"]
 
 

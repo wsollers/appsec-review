@@ -33,7 +33,7 @@ from appsec_review.review.adjudication import adjudicate
 from appsec_review.review.budget import JobBudget
 from appsec_review.review.ledger import merge_shards, project
 from appsec_review.review.models import CellStatus, ClaimState, GapClass, Lane, Role
-from appsec_review.review.provider_outage import ProviderOutageError, answers_of_job
+from appsec_review.review.provider_outage import JobHistory, ProviderOutageError
 from appsec_review.review.request_store import StoredRequests
 from appsec_review.review.scope import SourceFile
 from appsec_review.review.verifier_models import finding_words
@@ -310,7 +310,7 @@ def prepared(tmp_path: Path, monkeypatch, _prepared_template):
             _populations={},
             _population_lock=threading.Lock(),
             _outage_gates={},
-            unanswered=set(),
+            unanswered={},
         )
 
     def work(lane: str, lead_key: str):
@@ -357,7 +357,7 @@ def test_lane_dispatch_and_shared_reservations_follow_profile(tmp_path, monkeypa
     budget = JobBudget(tmp_path / "budget", settings.budgets, clock=_mono_clock)
     ctx = SimpleNamespace(settings=settings, budget=budget, run_root=tmp_path, attempt_id="attempt_0001",
                           semaphore=team_semaphore_for_run(tmp_path, settings.teams.review_teams),
-                          _red_pool=None, _review_pool=None, _judge_pool=None, _outage_gates={}, unanswered=set())
+                          _red_pool=None, _review_pool=None, _judge_pool=None, _outage_gates={}, unanswered={})
     counts = {Lane.LEAD: 485, Lane.HUNT: 114}
 
     def reserve_team(ctx, work, *, launch, not_launched_reason):
@@ -769,7 +769,7 @@ def _lane_step(prepared, monkeypatch, name: str, infer):
                                   attempt_id=name, unit_id="lead_review"):
             document = run_lane(ctx, Lane.LEAD, works, other_lane_count=0, ledger_path=folder / "lead.jsonl",
                                 stream="lead_review.teams", signal_dir=folder / "lanes")
-        (folder / "unanswered.json").write_text(json.dumps(sorted(ctx.unanswered)), encoding="utf-8")
+        (folder / "unanswered.json").write_text(json.dumps(ctx.unanswered), encoding="utf-8")
         return {"done_count": len(document["launched"])}
     return folder, step
 
@@ -850,7 +850,7 @@ def _no_answer():
     return ProviderError("scripted outage", code="upstream_error")
 
 
-def _packages_without_answer(folder: Path) -> list[str]:
+def _packages_without_answer(folder: Path) -> dict[str, int]:
     return json.loads((folder / "unanswered.json").read_text(encoding="utf-8"))
 
 
@@ -871,7 +871,7 @@ def test_a_short_outage_leaves_no_gap(prepared, monkeypatch) -> None:
     projection, cells = _lane_result(folder)
     assert tries.all() and set(cells.values()) == {CellStatus.SUCCEEDED} and projection.claims
     assert not [gap for gap in projection.gaps if gap.gap_class is GapClass.WORKER_GAP]
-    assert _packages_without_answer(folder) == []
+    assert _packages_without_answer(folder) == {}
 
 
 def test_an_outage_above_the_allowed_share_stops_and_the_restart_asks_only_what_is_missing(prepared, monkeypatch) -> None:
@@ -895,8 +895,20 @@ def test_an_outage_above_the_allowed_share_stops_and_the_restart_asks_only_what_
     folder, step = _lane_step(prepared, monkeypatch, "restarted", infer)
     assert run_step(prepared.tmp / "job-restarted", monkeypatch, JOB, step) is not None
     _projection, cells = _lane_result(folder)
-    assert set(cells.values()) == {CellStatus.SUCCEEDED} and _packages_without_answer(folder) == []
+    assert set(cells.values()) == {CellStatus.SUCCEEDED} and _packages_without_answer(folder) == {}
     assert len(answered.all()) > len(kept) and len(answered.all()) == len(set(answered.all())), "paid twice"
+
+
+def test_a_small_lane_without_any_answer_stops_once_and_is_named_gaps_the_next_time(prepared, monkeypatch) -> None:
+    def infer(_request, *, timeout_seconds):
+        raise _no_answer()
+
+    _folder, step = _lane_step(prepared, monkeypatch, "attempt_0001", infer)
+    assert run_step(prepared.tmp / "job-1", monkeypatch, JOB, step) is None
+    folder, step = _lane_step(prepared, monkeypatch, "attempt_0002", infer)
+    assert run_step(prepared.tmp / "job-2", monkeypatch, JOB, step) is not None
+    assert _packages_without_answer(folder) == {
+        prepared.work("lead", key).package_id: 2 for key in ("sast_high", "sast_critical")}
 
 
 @pytest.mark.parametrize("whole", [False, True], ids=["below the share", "one of two packages"])
@@ -912,9 +924,9 @@ def test_a_package_that_never_gets_an_answer_is_a_named_gap(prepared, monkeypatc
     assert run_step(prepared.tmp / "job", monkeypatch, JOB, step) is not None
     _projection, cells = _lane_result(folder)
     assert set(cells.values()) == {CellStatus.SUCCEEDED, CellStatus.FAILED}
-    assert _packages_without_answer(folder) == [hit]
-    answered = answers_of_job(prepared.context(infer, attempt="partly").run_root, JOB, "partly")
-    assert answered({cell.provider for cell in prepared.settings.models.values()}, 0)
+    assert _packages_without_answer(folder) == {hit: 1}
+    history = JobHistory(prepared.context(infer, attempt="partly").run_root, JOB, "partly")
+    assert history.answered({cell.provider for cell in prepared.settings.models.values()}, 0)
 
 
 def test_refusals_never_count_as_an_outage(prepared, monkeypatch) -> None:
@@ -924,7 +936,7 @@ def test_refusals_never_count_as_an_outage(prepared, monkeypatch) -> None:
     folder, step = _lane_step(prepared, monkeypatch, "refusals", infer)
     assert run_step(prepared.tmp / "job", monkeypatch, JOB, step) is not None
     _projection, cells = _lane_result(folder)
-    assert set(cells.values()) == {CellStatus.FAILED} and _packages_without_answer(folder) == []
+    assert set(cells.values()) == {CellStatus.FAILED} and _packages_without_answer(folder) == {}
 
 
 def test_budgets_end_cells_not_launched_or_timed_out_and_are_never_retried(prepared) -> None:

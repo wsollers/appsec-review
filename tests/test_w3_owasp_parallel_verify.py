@@ -784,7 +784,7 @@ def test_w3_owasp_multiprocess_verification_spool_steals_straggler_batches_and_p
     )
     monkeypatch.setattr(owasp_job, "_resolver", lambda _u, _r=boundary.resolver: _r)
     # The scripted model leaves no receipts that would show that the provider answers other questions.
-    monkeypatch.setattr(owasp_job, "answers_of_job", lambda *_args: lambda *_since: True)
+    monkeypatch.setattr(owasp_job.JobHistory, "answered", lambda *_args: True)
 
     call_lock = threading.Lock()
     reviewer_calls: list[str] = []

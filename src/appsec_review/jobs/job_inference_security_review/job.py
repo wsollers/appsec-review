@@ -126,7 +126,7 @@ from appsec_review.review.packages import (
     GraphContext, admission_reasons, admitted_leads, first_check_first, rank_hunt_candidates, reviewable_leads,
     sorted_collection,
 )
-from appsec_review.review.provider_outage import OutageGate, answers_of_job, record_unanswered
+from appsec_review.review.provider_outage import JobHistory, OutageGate, record_unanswered
 from appsec_review.review.reach_judgment_sources import AcceptedFunctionSources
 from appsec_review.review.references import load_cwe_reference
 from appsec_review.review.result_cache import cache_from_settings
@@ -1814,7 +1814,7 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
             repository_root=repo(unit), settings=settings, infer=infer or _default_infer(),
             manifest_sha256=scope.manifest_sha256, manifest_path=scope.manifest_path,
             packages_doc=sets["lead"], scope_out=unit.output("scope.assemble_scope"))
-        gate = OutageGate(settings.lanes.incomplete_gap_ratio, answered_elsewhere=answers_of_job(
+        gate = OutageGate(settings.lanes.incomplete_gap_ratio, history=JobHistory(
             unit.job.run_root, "job_inference_security_review", unit.job.attempt_id))
         compare, ask_again = asked_together(gate, ctx.profile(ROLE).provider)
         try:

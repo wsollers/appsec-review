@@ -28,7 +28,7 @@ from appsec_review.observability.events import MAX_RECORD_BYTES
 from appsec_review.inference.recording import share_answers_with
 from appsec_review.retrieval.core import RetrievalCore, resolve_context_manifest
 from appsec_review.retrieval.index import IndexSelection
-from appsec_review.review.provider_outage import DEFAULT_GAP_RATIO, OutageGate, answers_of_job, require_answers
+from appsec_review.review.provider_outage import DEFAULT_GAP_RATIO, JobHistory, OutageGate, require_answers
 from appsec_review.runtime import DispatchClass, Job, TargetAccess, Unit, UnitContext, UnitExecutor
 from appsec_review.runtime.capacity import CapacityExecutor, model_slots, share_calls
 from appsec_review.runtime.oom_guard import (
@@ -891,7 +891,7 @@ def _outage_ratio(unit: UnitContext) -> float:
 
 
 def _outage_gate(unit: UnitContext, failed: threading.Event) -> OutageGate:
-    return OutageGate(_outage_ratio(unit), cancelled=failed.is_set, answered_elsewhere=answers_of_job(
+    return OutageGate(_outage_ratio(unit), cancelled=failed.is_set, history=JobHistory(
         unit.job.run_root, "job_owasp_control_assessment", unit.job.attempt_id))
 
 
@@ -900,16 +900,16 @@ def _require_answers(unit: UnitContext, batches: Iterable[Mapping[str, Any]], *r
     parts = [part for batch in batches for role in roles for part in (batch.get(role) or {}).get("parts", ())
              if part.get("dispatch")]
     missing = [part for part in parts if part.get("no_answer")]
-    misses = [part["first_miss"] for part in missing if "first_miss" in part]
-
-    def answered_elsewhere() -> bool:
-        return bool(misses) and answers_of_job(
-            unit.job.run_root, "job_owasp_control_assessment", unit.job.attempt_id)(
-                {provider for miss in misses for provider in miss["providers"]}, min(miss["at"] for miss in misses))
-
-    if missing:
-        require_answers(len(missing), len(parts), _outage_ratio(unit), answered=any(map(part_answered, parts)),
-                        answered_elsewhere=answered_elsewhere)
+    if not missing:
+        return
+    misses = [part["first_miss"] for part in missing]
+    history = JobHistory(unit.job.run_root, "job_owasp_control_assessment", unit.job.attempt_id)
+    history.record({row_id for part in missing for row_id in part["no_answer"]}, {miss["question"] for miss in misses})
+    require_answers(
+        len(missing), len(parts), _outage_ratio(unit), answered=any(map(part_answered, parts)),
+        answered_elsewhere=lambda: history.answered(
+            {provider for miss in misses for provider in miss["providers"]}, min(miss["at"] for miss in misses)),
+        repeated=lambda: all(miss["attempts"] > 1 for miss in misses))
 
 
 class _EarlyReviews:
