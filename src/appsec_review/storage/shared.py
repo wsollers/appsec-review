@@ -27,6 +27,7 @@ from .validation import (
     validation_scope,
     verified_digest,
 )
+from .whole_file import read_file_bytes
 
 if TYPE_CHECKING:
     from appsec_review.runtime.job import JobContext
@@ -212,7 +213,7 @@ def immutable_bytes(root: Path, relative: str, payload: bytes) -> dict[str, Any]
     digest = hashlib.sha256(payload).hexdigest()
     if path.exists() or path.is_symlink():
         with activity("file.verify_existing", path=path):
-            if not path.is_file() or path.is_symlink() or path.read_bytes() != payload:
+            if not path.is_file() or path.is_symlink() or read_file_bytes(path) != payload:
                 raise ValueError(f"immutable shared artifact conflicts: {relative}")
         remember_digest(root, path, digest)
         return reference(root, path, expected_sha256=digest)
@@ -229,7 +230,7 @@ def immutable_bytes(root: Path, relative: str, payload: bytes) -> dict[str, Any]
             try:
                 os.link(temporary, path)
             except FileExistsError:
-                if not path.is_file() or path.is_symlink() or path.read_bytes() != payload:
+                if not path.is_file() or path.is_symlink() or read_file_bytes(path) != payload:
                     raise ValueError(f"immutable shared artifact conflicts: {relative}") from None
         remember_digest(root, path, digest)
         return reference(root, path, expected_sha256=digest)

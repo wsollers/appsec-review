@@ -80,6 +80,7 @@ from appsec_review.runtime.artifacts import Artifact, completed_instances, iter_
 from appsec_review.runtime.contracts import DispatchClass, TargetAccess
 from appsec_review.storage import atomic_bytes, atomic_json, canonical_json, file_sha256
 from appsec_review.storage.shared import SharedArtifacts
+from appsec_review.storage.whole_file import read_file_text
 
 
 JOB_ID = "job_review_data_indexing"
@@ -591,7 +592,7 @@ def _resolve_owasp_control_gaps_artifact(
         rel = item.path.relative_to(root_path).as_posix()
         checked = safe_path(root_path, rel)
         try:
-            doc = json.loads(checked.read_text(encoding="utf-8"))
+            doc = json.loads(read_file_text(checked))
         except (OSError, ValueError):
             continue
         if not isinstance(doc, Mapping) or doc.get("schema") != "appsec-review/owasp-control-gap/1":
@@ -663,7 +664,7 @@ def _threat_model_shortfall(
     gaps: list[Any] = []
     for _instance, attempt_dir, _status in completed_instances(run_root, "job_threat_model_generation"):
         try:
-            result = json.loads((attempt_dir / "result.json").read_text(encoding="utf-8"))
+            result = json.loads(read_file_text(attempt_dir / "result.json"))
         except (OSError, ValueError):
             result = None
         if isinstance(result, Mapping):
@@ -842,7 +843,7 @@ def _read_unit_status(status_path: Path, default_unit_id: str, *, prefer_unit_id
     result_path = status_path.with_name("result.json")
     if result_path.is_file():
         try:
-            result_doc = json.loads(result_path.read_text(encoding="utf-8"))
+            result_doc = json.loads(read_file_text(result_path))
         except (OSError, ValueError):
             result_doc = None
         terminal = result_doc.get("terminal_status") if isinstance(result_doc, Mapping) else None

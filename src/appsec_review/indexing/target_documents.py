@@ -20,6 +20,7 @@ from appsec_review.retrieval.source_text import SourceEncodingError, decode_sour
 from appsec_review.indexing.document_interfaces import (
     DocumentParseError, idl_operations, json_document, structured_operations,
 )
+from appsec_review.storage.whole_file import read_pieces
 
 
 PARSER_IDENTITY = "target-documents/6"
@@ -213,7 +214,7 @@ def collect_target_documents(
             raise InventoryIntegrityError(f"accepted target source missing or escaped: {path}")
         digest = hashlib.sha256()
         with source.open("rb") as stream:
-            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            for chunk in read_pieces(stream):
                 digest.update(chunk)
         if digest.hexdigest() != sha:
             raise InventoryIntegrityError(f"accepted target source hash mismatch: {path}")

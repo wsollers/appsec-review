@@ -11,6 +11,8 @@ import sqlite3
 from typing import Any
 from urllib.parse import quote
 
+from appsec_review.storage.whole_file import read_file_text
+
 # Canonical Job Card / User & Developer Guide Palette (from appsec-palette.tex & generate-job-dossiers.py)
 PALETTE: dict[str, str] = {
     "ink": "#0F172A",
@@ -277,7 +279,7 @@ def read_json_ro(path: Path) -> Any | None:
     try:
         if not path.is_file():
             return None
-        text = path.read_text(encoding="utf-8-sig")
+        text = read_file_text(path, "utf-8-sig")
         if not text.strip():
             return None
         return json.loads(text)
