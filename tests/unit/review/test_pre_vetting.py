@@ -704,6 +704,36 @@ def test_the_output_limit_stands_only_when_every_try_met_it(errors, cause, tmp_p
     assert (scores["claim-001"].cause, scores["claim-002"].status) == (cause, "scored")
 
 
+@pytest.mark.parametrize(("others", "asked"), [(_refusal, 3), (_too_large, 5)])     # too large: once more without the source
+def test_an_answer_over_the_limit_gets_its_second_try_although_the_other_model_cannot_answer(
+        others, asked, tmp_path, settings) -> None:
+    calls: list[str] = []
+
+    def fails(request: Any) -> Exception | None:
+        calls.append(request.model)
+        if request.model == SECOND:
+            return others()
+        return _over_output() if len(calls) < asked else None
+
+    score = _score(_context(tmp_path, settings, _failing(_Model(lambda _number: "high"), fails)), settings, (1,))["claim-001"]
+    assert (score.status, score.model, calls) == ("scored", MAIN, [MAIN, SECOND] * (asked // 2) + [MAIN])
+
+
+def test_two_models_over_their_output_limit_are_two_tries(tmp_path, settings) -> None:
+    calls: list[str] = []
+    infer = _failing(_Model(), lambda request: calls.append(request.model) or _over_output())
+    score = _score(_context(tmp_path, settings, infer), settings, (1,))["claim-001"]
+    assert (score.cause, calls) == ("output_limit_every_try", [MAIN, SECOND])
+
+
+def test_the_only_model_is_not_asked_again_about_an_issue_that_is_too_large_without_its_source(tmp_path, settings) -> None:
+    alone = replace(settings, first_check=replace(settings.first_check, outage_fallback_model=""))
+    asked: list[int] = []
+    infer = _failing(_Model(), lambda request: asked.append(len(request.task_input["sources"])) or _too_large())
+    score = _score(_context(tmp_path, alone, infer), alone, (1,))["claim-001"]
+    assert (score.cause, asked) == ("request_too_large", [1, 0])
+
+
 @pytest.mark.parametrize(("error", "cause"), [
     (_refusal, "second_opinion_refused"), (lambda: ModelTimeout("no reply"), "second_opinion_missing"),
     (_too_large, "request_too_large"), (_over_output, "output_limit_every_try")])

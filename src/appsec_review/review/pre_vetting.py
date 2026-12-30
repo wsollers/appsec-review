@@ -578,7 +578,7 @@ class _Questions:
             for entry in missing:
                 entry.tries += max(1, len(unable))
             if len(entries) == 1:
-                missing[0].ends += [cause] * max(1, len(unable))
+                missing[0].ends += [cause] * max(1, sum(said == OVER_OUTPUT for said in unable.values()))
             tries = len(missing[0].ends) if cause == OVER_OUTPUT else missing[0].tries
             final = safety.active() or cause in {"budget", "stopped", "model_profile_disabled", TOO_LARGE}
             if not final and (len(entries) > 1 or tries < MIN_TRIES):

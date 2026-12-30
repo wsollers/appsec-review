@@ -302,8 +302,10 @@ not one claim of the hunt, about the leads, or of the club has a rating. Each of
   - `refused`: every configured model refused the claim.
   - `request_too_large`: the claim alone, without any source, is over the input limit of every configured model that
     didn't refuse it.
-  - `output_limit_every_try`: each of the at least two tries with the claim alone went over the model's output limit (with
-    `stop_on_fault`, the only one). `model_token_limit` means that another try ended differently, and stops the job.
+  - `output_limit_every_try`: each of the at least two tries with the claim alone went over the model's output limit. A
+    model that refused isn't counted as a try. In a run in
+    [first-error mode](../architecture/review-inference-and-guidance.md) one try is enough. `model_token_limit` means that
+    another try ended differently, and stops the job.
 
   If one model refuses or is over a limit, the other one is asked. When that one fails in a way that can be repaired, its
   cause counts, and the job stops.
