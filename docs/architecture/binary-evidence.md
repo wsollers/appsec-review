@@ -68,6 +68,7 @@ one. If not, it's an incomplete candidate, and nothing is said about callers or 
 | direct call whose caller has no certain match | `call_targets` with a made-up caller, see below, not complete |
 | direct call whose target has no certain match, but may be functions of the store | a candidate for each of them, not complete, see below |
 | direct call without an address, or to an address that nothing names | `open_call` for its caller |
+| direct call to a function that starts in the code of others | proven for the function that starts there, and a candidate for each of the others. If that code also belongs to a function that nothing names, an `open_call` too |
 | any call that would be an `open_call`, but whose caller may be no function of the store | counted in one `open_calls_without_caller` row, also beside `open_call` rows |
 | call through a pointer that the export doesn't have as an open call at its place, with or without known targets | `open_call`, one row per caller with the number of calls, beside the row with the targets |
 | jump into another function, at its start or in the middle, also a conditional one | candidate for the function that has the address, not complete. For joined code each of its functions |
@@ -75,9 +76,10 @@ one. If not, it's an incomplete candidate, and nothing is said about callers or 
 | import | as a direct call to a function with that linkage name. By number only: `open_call`, because nothing names the function |
 | call to a function that can't be any of the store | no row, only counted |
 
-Calls in inlined code belong to the inlined function, not to the one around it. If the inlined function has no certain match, they
-belong to the function around it, because this copy runs only as a part of that one. Lists that several calls share are written
-once as a `target_set`.
+Calls in inlined code belong to the inlined function and to the function around it: this copy runs only as a part of that one, and the
+store may not have the call from one to the other. The row of the function around it has no line. Unproven targets of a pointer call have
+rows only for the inlined function, or for the one around it if the inlined one has no certain match. The open call counts for both.
+Lists that several calls share are written once as a `target_set`.
 
 A pointer call is `complete` only if its targets are proven, the index says that they are all, every target has a key, and
 nothing else on that line could be meant. Candidates are never complete.
@@ -90,7 +92,7 @@ store doesn't have as an open call leaves an `open_call` row for its caller:
 
 - also if its line is unknown or isn't in the caller, and if the store has a call at that place that it did resolve
 - if the caller has no certain match, for each function that it [may be](#functions-that-it-may-be)
-- for a call in inlined code, for the inlined function, and also for the function around it if the inlined one has no certain match
+- for a call in inlined code, for the inlined function and for the function around it
 
 The row has no place, so nothing closes it. A direct call without a known target is treated the same way, and so is a call to a function
 that only checks a pointer and then calls it.
@@ -120,6 +122,7 @@ runs other code, so the reader goes through all of them:
 | instruction that the index couldn't read | `open_call` | `not_read` |
 
 - The code of functions can overlap. A jump out of code that several share is one of each, and stays inside only for those that have both ends.
+  If it leads to other code and one of them starts there, it can still be a call of that one by the others, so they get a candidate.
   The index calls some of these jumps `intra_body_jump`; the reader compares the owners of both ends all the same.
 - A known target needs no open call. The index has no line for a jump, so its rows have none, and they are never proven.
 - A part of a function that was put elsewhere has its owner in `instance.parent_id` (kind `fragment`). A jump to such a part of another
@@ -130,8 +133,12 @@ runs other code, so the reader goes through all of them:
   all. It has a gap for some tables that it couldn't resolve. The others have none, but that doesn't prove anything.
 - The code of a caller that only has a public name counts as the function with that linkage name.
 - A jump in inlined code belongs to every function whose inlined copy has the address, since the index names the innermost one only for calls.
+  From there, a jump to the start of the function around it counts as a possible call of that function by the inlined ones: it's a loop or a
+  call that became a jump, and the index doesn't say which. A jump to another place of the function around it is no call.
 - `without_caller` counts the jumps of code without a known function. If the target is known, it gets the row of a
   [caller without a match](#callers-without-a-match), else it is one of the `open_calls_without_caller`.
+- `call_into_function` and `call_to_code_without_a_function` count direct calls, not jumps: those to a function that starts in the code of
+  others, and those to code that also belongs to a function that nothing names. Their extra rows are the same as for a jump.
 - Jumps of a linker stub aren't counted: the calls that go through it have rows of their own.
 
 `open_calls_added_by_basis` in the summary of the store counts these open calls by reason, and `by_source` the added possible calls.
@@ -208,9 +215,12 @@ but only under assumptions, for example that no other binary changes the memory.
 - a target whose direct caller has no match gets the gap `caller_not_named_in_binary`
 - an open call in code that may be no function of the store makes everything `unknown` that nothing leads to (`open_calls_without_caller`)
 - **some calls stay hidden.** A function whose name and place both differ from those in the export can't be found there, so a call to it
-  is only counted. The same is true for an import with a name that the store lacks: another binary can call back into this one. A function
-  that runs into the next one without a jump has no row, and a direct call has one only for the function that starts at its address,
-  even if the code there belongs to others too. A function that only runs as an inlined copy gets no call from the code around it.
+  is only counted. The same is true for an import with a name that the store lacks: another binary can call back into this one, and the
+  index has no place in the source for an import. A function that runs into the next one without a jump has no row. Nor has a jump within
+  code that functions with different starts share, not even one to the start of one of them. A call or jump through a linker stub has
+  a row only for the function behind the stub, even if the code there belongs to others too. A function that only runs as an inlined copy
+  gets no call from the code around it. If a copy is in another copy, a call in the inner one has rows for the innermost function and the
+  outermost one, but none for those between.
 
 The converter can write the other rows already; an index that proves more only needs a change in `peelf_index.py`. A function without a
 caller in the index is no proof that nothing calls it.
@@ -299,8 +309,8 @@ Unmatched functions are normal: most belong to libraries that the store doesn't 
 
 | Counter in `calls` | Calls |
 |---|---|
-| `direct`, `indirect`, `import`, `jump` | all calls of that kind. A jump counts once for its targets and once if it is an open call too |
-| `direct_without_place`, `jump_rows` | rows with a matched caller and no line, for calls and for jumps |
+| `direct`, `indirect`, `import`, `jump` | all calls of that kind. A jump counts once for its targets and once if it is an open call too. `jump` also has what a direct call adds for others that share the code of its target |
+| `direct_without_place`, `jump_rows` | rows with a matched caller and no line, for calls and for jumps. A caller can have a certain and a possible one for the same target. The store then keeps the certain one only |
 | `unnamed_caller_*` | direct calls whose caller has no certain match, by reason |
 | `target_*` | direct calls and imports to code that has no certain match, by reason. `target_partly_in_store`: joined code, of which some functions have one. They have a row if the target may be in the store |
 | `direct_without_target` | direct calls for which the index has no address. Each is an open call of its caller |
