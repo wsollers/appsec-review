@@ -62,6 +62,18 @@ def test_callers_that_can_be_missing_carry_no_pass(world, lacking, gap, said):  
     assert bool(said) == any(str(said) in text for text in result["gaps"])
 
 
+@pytest.mark.parametrize("broken", [False, True], ids=["no-store", "store-that-can't-be-read"])
+def test_a_build_without_a_usable_store_can_have_more_callers(world, stores, tmp_path, broken):  # noqa: F811
+    (bad := tmp_path / "bad").write_text("no store")
+    good = stores(*DIRECT)._paths
+    found = ProgramCallers([*good, bad]) if broken else ProgramCallers(good, ["reachability: no program store for the C++ database 1"])
+    package, _ = world(SOURCES).package("V16.5.1", stores=found)
+    question = next(value for name, value in _questions(package).items() if name.endswith("parse"))
+    asked = package[KNOWN_CALLERS][question["evidence_ids"][0]][0]
+    assert not asked["complete"]
+    assert asked["because"] == ["the program store bad can't be used (StoreError)" if broken else "no program store for the C++ database 1"]
+
+
 @pytest.mark.parametrize("text, stands", [(b"int reparse;", True), (b"#define ALL(x) x->parse()", False)])
 def test_a_file_that_was_not_read_fully_blocks_a_pass_only_if_it_can_name_the_function(world, lacking, text, stands):  # noqa: F811
     result = _answer(world, lacking(LOST, text=text), NAMED, *DIRECT)

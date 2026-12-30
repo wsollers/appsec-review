@@ -660,6 +660,9 @@ its established callers (`known_callers`, `owasp_workbench/known_callers.py`), w
 the question if these are all. They are all (`complete`) only if
 
 - each known call is made by name, and the lines around each can be shown,
+- every build has a program store that can be used,
+- no store says that it lacks calls of its program as a whole: it isn't declared complete, the producer cut calls, or there is
+  code that belongs to no known function,
 - no program store has a gap about the function, such as a file with compile errors, a call without a known target that may
   mean it, a library that can call it, an address that is taken while calls through unknown pointers exist, or a start from
   outside the program,
@@ -678,8 +681,8 @@ are searched.
 | there is no text; the store says that another file is missing, or that a module is imported; or the function is called without its name (constructor, destructor, operator, conversion, `begin`, `end`, `get` and the functions of a coroutine) | the same, because nobody can tell |
 | no such file of any build with the function has the name | the list can be complete, and the answer has a limitation with the number of files |
 
-This search doesn't see a macro in such a file that calls the function by way of a macro in another file. What else a store
-lacks for its program as a whole, such as the insides of prebuilt libraries, isn't counted but stays a limitation of the answer.
+This search doesn't see a macro in such a file that calls the function by way of a macro in another file. What a
+prebuilt library calls inside isn't counted but stays a limitation of the answer.
 So `complete` means "nothing known speaks against it", not a proof.
 
 If the rationale of `satisfied` or `not_applicable` names a known caller, or speaks of callers and cites one, it must name or
