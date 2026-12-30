@@ -27,6 +27,7 @@ from appsec_review.reachability.published import FOLDER as STORES, published_sto
 from appsec_review.reachability.query import query
 from appsec_review.runtime import JobRunner
 from appsec_review.runtime.artifacts import INSTANCE_STATUS_SCHEMA, Artifact, iter_instance_gaps
+from appsec_review.runtime.configuration import persist_configuration_revision
 from tests.reachability.test_program_export import PLUGIN, SOURCE, Case, call, MAIN, PARSE, RUN
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -271,13 +272,27 @@ class Run:
             _on_windows(self.containers, monkeypatch)
         else:
             monkeypatch.setattr(codeql_job, "_default_container_runner", self.containers.docker)
-            monkeypatch.setattr(codeql_job, "_resolve_image", lambda *_args, **_options: (linux_image(), b"", b""))
+            resolve = codeql_job._resolve_image
+            monkeypatch.setattr(codeql_job, "_resolve_image", lambda *args, **options: (
+                resolve(*args, **options) if options["windows"] else (linux_image(), b"", b"")))
 
     def go(self) -> dict[str, Any]:
         """The published summary."""
         self.outcome = self.runner.run(build_job(), run_id=self.run_id, target_root=self.source, source_fingerprint=FINGERPRINT)
         (path,) = (self.root / "jobs" / JOB / "default/current/out").rglob(module.SUMMARY_FILENAME)
         return json.loads(path.read_text())
+
+    def restart_with(self, monkeypatch: pytest.MonkeyPatch, **settings: Any) -> None:
+        """The next attempt is one of a restart that adopted these settings of the CodeQL job."""
+        self.runner._bind_configuration(self.root)
+        document = json.loads(self.config.resolved_json)
+        document["jobs"]["job_codeql_analysis"]["settings"].update(settings)
+        resolved = json.dumps(document).encode()
+        changed = replace(self.config, resolved_json=resolved, resolved_sha256=hashlib.sha256(resolved).hexdigest())
+        persist_configuration_revision(changed, self.root)
+        self.runner = JobRunner(changed, oom_guard=False)
+        if "windows_analysis" in settings:
+            _on_windows(self.containers, monkeypatch)
 
     def answers(self, *places: str) -> dict[str, str]:
         """What the vetting of this run learns about each "file:line", from the stores that belong to the run."""

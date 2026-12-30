@@ -16,6 +16,7 @@ from appsec_review.reachability.published import database_lock, published_stores
 from appsec_review.reachability.tables import KEY_VERSION
 from appsec_review.runtime import execution_safety
 from appsec_review.runtime.artifacts import unseal_tree
+from appsec_review.runtime.configuration import AttemptConfigurationError
 from tests.reachability.test_program_export import SOURCE
 
 from .support import CLIENT, JOB, ROOT, SERVER, Run, _WINDOWS, module
@@ -29,6 +30,10 @@ def _unseal(tmp_path: Path):
 
 def _contents(folder: Path) -> dict[str, bytes]:
     return {str(path.relative_to(folder)): path.read_bytes() for path in sorted(folder.rglob("*")) if path.is_file()}
+
+
+def _manifests(run: Run) -> dict[str, object]:
+    return {path.name: json.loads(path.read_text())["producer"] for path in sorted(run.store().glob("manifest-*.json"))}
 
 
 @pytest.mark.parametrize("windows", [False, True], ids=["linux", "windows"])
@@ -84,6 +89,59 @@ def test_a_failed_query_stops_the_review_and_a_restart_runs_only_what_is_missing
     summary = run.go()
     assert run.containers.queries() == ["roots", *ORDER[5:]]
     assert [row["query"] for row in summary["databases"][0]["queries"] if row["reused"]] == ["gaps", "functions", "calls", "shapes"]
+
+
+def test_a_restart_that_adopted_the_windows_engine_runs_what_is_missing_in_it(tmp_path, monkeypatch):
+    run = Run(tmp_path, monkeypatch, attempts=1)
+    assert "windows_analysis" not in json.loads(run.config.resolved_json)["jobs"]["job_codeql_analysis"]["settings"]
+    run.containers.fail("roots")
+    with pytest.raises(Exception, match="roots failed"):
+        run.go()
+    assert {platform for platform, _names, _ram in run.containers.runs} == {"linux"}
+
+    run.containers.repair()
+    run.containers.runs.clear()
+    run.containers.commands.clear()
+    run.restart_with(monkeypatch, windows_analysis=_WINDOWS, ram_mb=5000, threads=2)
+    summary = run.go()
+    assert run.containers.queries() == ["roots", *ORDER[5:]]
+    assert {(platform, ram) for platform, _names, ram in run.containers.runs} == {("windows", 5000)}
+    assert not [words for words in run.containers.commands if words[0] == "docker"], "nothing runs in a Linux container"
+    assert [row["query"] for row in summary["databases"][0]["queries"] if row["reused"]] == ["gaps", "functions", "calls", "shapes"]
+
+
+def test_adopted_codeql_settings_keep_the_results_and_the_identity_of_the_store(tmp_path, monkeypatch):
+    run = Run(tmp_path, monkeypatch)
+    run.go()
+    results, stores = run.metadata / "program-results", _manifests(run)
+    before = _contents(results)
+    unseal_tree(run.store())
+    shutil.rmtree(run.store())
+    run.containers.runs.clear()
+    run.containers.commands.clear()
+
+    run.restart_with(monkeypatch, windows_analysis=_WINDOWS, ram_mb=5000, threads=2, query_timeout_seconds=28_800)
+    summary = run.go()
+    assert run.containers.runs == []
+    assert {words[0] for words in run.containers.commands} == {"info"}, "only the memory of the host is looked up"
+    assert [row["query"] for row in summary["databases"][0]["queries"] if row["reused"]] == list(ORDER)
+    assert before and _contents(results) == before and _manifests(run) == stores
+
+
+def test_a_damaged_configuration_of_a_restart_stops_the_job(tmp_path, monkeypatch):
+    run = Run(tmp_path, monkeypatch)
+    run.restart_with(monkeypatch, windows_analysis=_WINDOWS)
+    path = run.root / f"data/configuration/revisions/{run.runner.config.resolved_sha256}/resolved.json"
+    original = module.codeql_settings
+
+    def damaged(run_root):
+        path.chmod(0o644)
+        path.write_text("{")
+        return original(run_root)
+    monkeypatch.setattr(module, "codeql_settings", damaged)
+    with pytest.raises(AttemptConfigurationError, match="can't be used"):
+        run.go()
+    assert run.containers.runs == []
 
 
 @pytest.mark.parametrize("windows, kept", [(False, ["gaps", "functions"]), (True, [])], ids=["linux", "windows"])

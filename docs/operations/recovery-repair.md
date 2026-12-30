@@ -206,6 +206,10 @@ configuration. This is how `inference.continue_copilot_sessions`, `inference.ref
 - If the admitted revision is missing or damaged, the attempt fails with `AttemptConfigurationError`. It never goes on
   with the original settings, and it doesn't become a failed cell or a gap.
 
+`job_program_reachability` takes the settings of the CodeQL job the same way: the Windows engine, threads, memory and
+the resource limits of its containers. They only decide how missing queries run. Stored query results and stores are found
+by the database, the query and the CodeQL release, so a change of these settings doesn't make finished queries run again.
+
 ## Targeted parent re-execution
 
 **In normal use, run `review-restart`.** It does this whole procedure for one application run: stop,
