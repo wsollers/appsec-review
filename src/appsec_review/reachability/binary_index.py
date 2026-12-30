@@ -205,7 +205,7 @@ class _Converter:
         self._lists: dict[frozenset[int], tuple[int, ...]] = {}     # one object for each list of targets, so its id() names it
         self._sets: dict[int, tuple[str, int]] = {}     # by list of targets, the name of its set and _KINDS of its callers
         self._said: set[tuple[int, str]] = set()        # lists of unsure targets, and why their callers have no name
-        self._run: tuple[tuple[int, ...], set[tuple[tuple[int, str], int, int]]] = (), set()
+        self._run: tuple[tuple[int, ...], set[tuple[tuple[int, str], bool, int, int]]] = (), set()
         self._fold = str.lower if windows_paths else str
         self._paths: dict[int, str] = dict(program.store.execute("SELECT id,path FROM files"))
         self._by_path: dict[str, list[int]] = defaultdict(list)
@@ -634,16 +634,18 @@ class _Converter:
         sure, text = targets is found.every, result.basis + (found.notes if targets is found.every else UNSURE)
         proven = sure and not found.possible and result.proven
         for number in callers:
-            if (pair := (self._owner(number), *((0, address) if sure else (1, id(targets))))) not in self._run[1]:
+            match = self.matches[number]
+            assert match
+            certain = proven and match.exact and match.group < 0
+            # A possible call to the same functions doesn't make a certain one needless.
+            if (pair := (self._owner(number), certain, *((0, address) if sure else (1, id(targets))))) not in self._run[1]:
                 self._run[1].add(pair)
-                match = self.matches[number]
-                assert match
                 if match.group >= 0:
                     self._unsettled.add(match.group)
                 for function in match.functions:
                     self.calls["jump_rows" if site.kind == "jump" else "direct_without_place"] += 1
-                    self._write_call(self.functions[function].key, address, targets, proven and match.exact and match.group < 0,
-                                     text, LAMBDAS if match.group >= 0 else "" if match.exact else WEAK, put)
+                    self._write_call(self.functions[function].key, address, targets, certain, text,
+                                     LAMBDAS if match.group >= 0 else "" if match.exact else WEAK, put)
         if not why:
             return
         if not sure:

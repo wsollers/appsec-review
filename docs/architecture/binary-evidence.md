@@ -133,6 +133,8 @@ runs other code, so the reader goes through all of them:
   all. It has a gap for some tables that it couldn't resolve. The others have none, but that doesn't prove anything.
 - The code of a caller that only has a public name counts as the function with that linkage name.
 - A jump in inlined code belongs to every function whose inlined copy has the address, since the index names the innermost one only for calls.
+  From there, a jump to the start of the function around it counts as a possible call of that function by the inlined ones: it's a loop or a
+  call that became a jump, and the index doesn't say which. A jump to another place of the function around it is no call.
 - `without_caller` counts the jumps of code without a known function. If the target is known, it gets the row of a
   [caller without a match](#callers-without-a-match), else it is one of the `open_calls_without_caller`.
 - `call_into_function` and `call_to_code_without_a_function` count direct calls, not jumps: those to a function that starts in the code of
@@ -308,7 +310,7 @@ Unmatched functions are normal: most belong to libraries that the store doesn't 
 | Counter in `calls` | Calls |
 |---|---|
 | `direct`, `indirect`, `import`, `jump` | all calls of that kind. A jump counts once for its targets and once if it is an open call too. `jump` also has what a direct call adds for others that share the code of its target |
-| `direct_without_place`, `jump_rows` | rows with a matched caller and no line, for calls and for jumps |
+| `direct_without_place`, `jump_rows` | rows with a matched caller and no line, for calls and for jumps. A caller can have a certain and a possible one for the same target. The store then keeps the certain one only |
 | `unnamed_caller_*` | direct calls whose caller has no certain match, by reason |
 | `target_*` | direct calls and imports to code that has no certain match, by reason. `target_partly_in_store`: joined code, of which some functions have one. They have a row if the target may be in the store |
 | `direct_without_target` | direct calls for which the index has no address. Each is an open call of its caller |

@@ -351,7 +351,7 @@ class PeelfIndex:
                 # The code there can belong to others too. Only the function that starts there is certain, so they get a site of
                 # their own, like a jump.
                 into = [name for role, name in ends if role == "target"]
-                if shared := frozenset(self._function_starts(into) & self.code.keys() - address):
+                if shared := frozenset((self._function_starts(into) & self.code.keys()) - address):
                     self._jump_counts["call_into_function"] += 1
                     yield Site("jump", (), owners, (Result(shared, JUMP_INTO),), False, *where)
                 # Without a name for its start, the call is an open one already. The code of a stub is no target.
@@ -395,7 +395,9 @@ class PeelfIndex:
             "SELECT 1 FROM transfer_body b WHERE b.image_id=t.image_id AND b.site=t.site AND NOT EXISTS("
             "SELECT 1 FROM transfer_body g WHERE g.image_id=t.image_id AND g.site=t.site AND g.role<>b.role "
             "AND g.body_id=b.body_id)) OR t.kind='conditional_jump' AND NOT EXISTS("
-            "SELECT 1 FROM transfer_body b WHERE b.image_id=t.image_id AND b.site=t.site AND b.role='caller')) "
+            "SELECT 1 FROM transfer_body b WHERE b.image_id=t.image_id AND b.site=t.site AND b.role='caller') "
+            # From an inlined copy, a jump to the start of the function around it can be a call of that function.
+            "OR t.target IN (SELECT start FROM instance WHERE kind='standalone')) "
             "ORDER BY t.image_id,t.site")
         for site, kind, target in rows:
             if kind not in _JUMPS | _FIXED | _POINTER:
@@ -411,13 +413,14 @@ class PeelfIndex:
                 continue        # The jump of a linker stub. Calls to the stub count as calls to the function behind it.
             inner = self._inlined_at(callers, address)
             owners, around = inner or body, body if inner else None
-            for name, targets, basis in self._jump(kind, None if target is None else int(target, 16), callers, within["target"]):
+            for name, targets, basis in self._jump(kind, None if target is None else int(target, 16), callers, within["target"],
+                                                   bool(inner)):
                 self._jump_counts[name] += 1
                 self._jump_counts["without_caller"] += not owners
                 yield Site("jump", (), owners, (Result(targets, basis),), False, address, around)
 
-    def _jump(self, kind: str, target: int | None, callers: set[str],
-              bodies: set[str]) -> Iterator[tuple[str, frozenset[int], str]]:
+    def _jump(self, kind: str, target: int | None, callers: set[str], bodies: set[str],
+              inlined: bool) -> Iterator[tuple[str, frozenset[int], str]]:
         """What one jump can do besides staying in its function: its class, the targets and the basis. Often nothing."""
         if kind in _POINTER or kind == "dispatch":
             yield "through_register_or_table", _NOTHING, JUMP_REGISTER
@@ -426,9 +429,10 @@ class PeelfIndex:
         elif target is None:
             yield "without_target", _NOTHING, JUMP_UNKNOWN
         else:
-            yield from self._fixed_jump(target, callers, bodies)
+            yield from self._fixed_jump(target, callers, bodies, inlined)
 
-    def _fixed_jump(self, target: int, callers: set[str], bodies: set[str]) -> Iterator[tuple[str, frozenset[int], str]]:
+    def _fixed_jump(self, target: int, callers: set[str], bodies: set[str],
+                    inlined: bool) -> Iterator[tuple[str, frozenset[int], str]]:
         entry = self._entry(target)
         imported, named = self._import_stubs.get(entry, (_NOTHING, True))
         if imported:
@@ -447,7 +451,7 @@ class PeelfIndex:
             there.add(entry)
         # In code that several functions share, the jump can lead from one of them to another.
         if stays and (not others or len(own) < 2 and all(map(self._is_whole, callers))):
-            there -= own
+            there -= own - {entry} if inlined else own
         if there & self._guards:
             yield "through_register_or_table", _NOTHING, JUMP_REGISTER
         for name, targets, basis in (("to_function_start", there & {entry}, JUMP_START),

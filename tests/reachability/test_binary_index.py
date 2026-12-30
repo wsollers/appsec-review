@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections import Counter
+from collections.abc import ItemsView, KeysView, ValuesView
 from random import Random
 
 import pytest
@@ -1425,6 +1426,20 @@ def test_a_jump_to_code_that_its_function_shares_with_unknown_code_is_an_open_ca
     assert convert(case, export) == [] and case.why_open == {("run", JUMP_NAMELESS)} and case.pair("run", "leaf") == "unknown"
 
 
+@pytest.mark.parametrize("kind", ["conditional_jump", "unknown_jump", "intra_body_jump"])
+@pytest.mark.parametrize(("site", "target", "state"), [
+    (0x12, 0x10, "unknown"), (0x12, 0x14, "not_reachable"), (0x15, 0x10, "not_reachable")], ids=("start", "middle", "not-inlined"))
+def test_a_jump_of_an_inlined_copy_to_the_start_of_the_function_around_it_is_a_possible_call(tmp_path, export, kind, site, target, state):
+    case = with_jumps(tmp_path, export)
+    export.function(0x5000, "small", 4, "inline")
+    export.db.execute("UPDATE instance SET body_id=NULL,start=?,end=?,parent_id='standalone:run' WHERE kind='inline'",
+                      (f"{0x11:016x}", f"{0x14:016x}"))
+    export.jump(site, ["run"], kind, target, ["run"])
+    convert(case, export)
+    assert case.pair("small", "run") == state and case.pair("small", "leaf") == "not_reachable" and case.open == {}
+    assert case.counts["index"]["jumps"] == ({"to_function_start": 1} if state == "unknown" else {})
+
+
 @pytest.mark.parametrize("both", [False, True], ids=("part", "part-and-target"))
 def test_a_jump_of_shared_code_to_the_start_of_one_of_its_functions_is_a_call_of_the_other(tmp_path, export, both):
     case = with_jumps(tmp_path, export)
@@ -1447,6 +1462,25 @@ def test_a_call_into_another_function_is_a_possible_call_of_that_too(tmp_path, e
     found = [(targets, certainty, basis) for caller, _, targets, certainty, _, basis in convert(case, export) if caller == "run"]
     assert sorted(found) == [(["leaf"], "proven", DIRECT), (["step"], "candidate", JUMP_INTO)] and case.open == {}
     assert case.pair("run", "step") == "unknown" and case.counts["index"]["jumps"] == {"call_into_function": 1}
+
+
+@pytest.mark.parametrize("targets", [(0x24, 0x20), (0x20, 0x24)], ids=("leaf-first", "step-first"))
+def test_a_possible_call_does_not_hide_a_certain_one_to_the_same_function(tmp_path, export, targets):
+    """``leaf`` starts in the code of ``step``, so a call to one may also be one of the other. Here ``run`` calls both."""
+    case = with_jumps(tmp_path, export)
+    export.add("instance", "within", "standalone:leaf", "body:step", Address(0x24), "standalone", Address(0x28), None)
+    for site, target in enumerate(targets * 2, 0x11):
+        export.call(site, "run", 7, target=target)
+        export.add("transfer_body", "image-1", Address(site), "target", "body:step")
+    found = [(targets, certainty, basis) for caller, _, targets, certainty, _, basis in convert(case, export) if caller == "run"]
+    assert sorted(found) == [(["leaf"], "candidate", JUMP_INTO), (["leaf"], "proven", DIRECT),
+                             (["step"], "candidate", JUMP_INTO), (["step"], "proven", DIRECT)]
+    assert case.pair("run", "step") == case.pair("run", "leaf") == "reachable"
+    # The second time, the same calls add nothing to the counts, and in the store only the certain ones count.
+    calls = case.counts["calls"]
+    assert [calls[name] for name in ("direct_without_place", "jump_rows")] == [2, 2]
+    assert {name.rpartition(": ")[2]: counts for name, counts in case.loaded["by_source"].items()} == {
+        DIRECT: {"edges_added": 2}}
 
 
 def test_a_call_to_code_that_unknown_code_shares_is_an_open_call_too(tmp_path, export):
@@ -1751,6 +1785,45 @@ def test_no_table_is_read_again_for_each_jump(tmp_path, export):
             assert not [step for *_, step in plan if step.startswith("SCAN") and step != "SCAN inside"], query
 
 
+def test_no_list_of_all_functions_is_read_again_for_each_call(tmp_path, export):
+    """An export has a hundred thousand functions and a million calls."""
+    with_jumps(tmp_path, export)
+    export.add("instance", "within", "standalone:leaf", "body:step", Address(0x24), "standalone", Address(0x28), None)
+    export.stub(0x90, 0x30)
+    for site, target, body in ((0x11, 0x20, "step"), (0x12, 0x24, "step"), (0x13, 0x26, "step"), (0x14, 0x90, "leaf")):
+        export.call(site, "run", 1, target=target)
+        export.add("transfer_body", "image-1", Address(site), "target", f"body:{body}")
+    export.call(0x15, "run", 1)
+    export.jump(0x16, ["run"], "conditional_jump", 0x24, ["step"])
+    export.jump(0x17, ["run"], "unknown_jump", 0x30, ["leaf"])
+    read = Counter()
+
+    class Watched(dict):
+        def __init__(self, name, items):
+            super().__init__(items)
+            self.name = name
+
+        def __iter__(self):
+            read[self.name] += 1
+            return super().__iter__()
+
+        def keys(self):
+            return KeysView(self)
+
+        def values(self):
+            return ValuesView(self)
+
+        def items(self):
+            return ItemsView(self)
+
+    with PeelfIndex(export.folder) as index:
+        for name, value in list(vars(index).items()):
+            if type(value) is dict:
+                setattr(index, name, Watched(name, value))
+        assert Counter(site.kind for site in index.sites()) == {"direct": 4, "indirect": 1, "jump": 6}
+    assert not read
+
+
 # -- random programs --------------------------------------------------------------------------------------------
 class Machine:
     """Random code: functions that share, overlap and jump into each other, some of it without a name.
@@ -1816,8 +1889,9 @@ class Machine:
         for owner in owners:
             self.calls[owner] |= found
         if inlined:
-            # Back to the code around it is no call.
-            self.calls["small"] |= found - owners if kind != "direct_call" and len(owners) == 1 else found
+            # Back to the code around it is no call, unless that function starts there.
+            back = {owner for owner in owners if self.functions[owner] != target} if kind != "direct_call" and len(owners) == 1 else set()
+            self.calls["small"] |= (found | {name for name, start in self.functions.items() if start == target}) - back
 
     def reached(self, function):
         """All that this function can run, or None if that can be anything."""
