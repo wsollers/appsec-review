@@ -520,6 +520,12 @@ def test_code_files_preserve_exact_max_excerpt_lines_and_manifest_batches_prespl
         assert item["excerpt"] == expected_excerpt
         assert len(item["excerpt"]) == 24
 
+    # A line is shown to its end, however long it is.
+    long = "int n = " + "a + " * 200 + "b; copy(to, from, n);"
+    item = finding_input(_lead("lead-long", path="src/a.c", line=1), settings=cfg, reader=lambda _l: ([long], None),
+                         reference=None, impact=None)
+    assert item["excerpt"] == [f"1| {long}"]
+
     # Secret redaction still applies inside declarative manifests.
     secret_yaml = _lead(
         "lead-yaml-secret",

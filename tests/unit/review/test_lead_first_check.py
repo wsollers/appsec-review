@@ -34,6 +34,7 @@ from appsec_review.review.lead_first_check import (
     RESULT_SCHEMA, FirstCheckAccountingError, LeadCheckOutageError, ScoringLimitError, UnusableAnswersError,
     check_accounting, first_check_states, run_first_check,
 )
+from appsec_review.review.lead_gate import lead_rating
 from appsec_review.review.lead_first_check_sources import AcceptedLookSources, Look, SourceBlock
 from appsec_review.review.lead_triage import TriageGuidance, run_queue
 from appsec_review.review.lead_triage_settings import FirstCheckSettings
@@ -61,14 +62,14 @@ def _lead(identifier: str, reported: str = "low", *, line: int = 2, path: str = 
 
 
 class _Sources:
-    """A window per lead; the second look adds one caller, or nothing for the leads in ``no_more``."""
+    """All of a short file per lead; the second look adds one caller, or nothing for the leads in ``no_more``."""
 
     def __init__(self, no_more: tuple[str, ...] = (), lines: int = 3) -> None:
         self.no_more, self.lines = no_more, lines
 
     def first_look(self, lead: Lead) -> Look:
         text = tuple(f"{number}| use(buffer_{number});" for number in range(1, self.lines + 1))
-        return Look((SourceBlock("window", str(lead.path), 1, text),))
+        return Look((SourceBlock("window", str(lead.path), 1, text, whole=True),))
 
     def second_look(self, lead: Lead) -> Look:
         first = self.first_look(lead)
@@ -276,17 +277,277 @@ def test_no_count_limits_the_queue() -> None:
     assert max(Counter(lead_id for _stage, lead_ids in model.asked for lead_id in lead_ids).values()) == 1
 
 
-def test_oversized_evidence_is_shortened_around_the_line_and_recorded() -> None:
+def test_oversized_evidence_is_shortened_around_the_line_and_the_lead_goes_on() -> None:
     small = replace(PROFILE, max_input_tokens=2_000)
     model = _Model(lambda *_args: "does_not_look_real")
 
     outcome = _run([_lead("lead-0", line=700)], model, sources=_Sources(lines=1_000), profile=small)
 
     row = outcome.document["leads"][0]
-    assert row["state"] == "does_not_look_real" and "over the request limit" in row["shortened"]
+    assert row["state"] == "undecided" and "over the request limit" in row["shortened"]
+    assert row["gap"]["code"] == "first_check_undecided:own_code_not_whole"
     source = row["evidence"][1]
     assert source["first_line"] <= 700 <= source["last_line"]
-    assert outcome.gaps == ("lead_first_check: 1 of 1 leads were judged on shortened evidence",)
+    assert outcome.gaps[-1] == "lead_first_check: 1 of 1 leads were judged on shortened evidence"
+
+
+LONG_LINE = "    int n = first(" + "a + " * 80 + "b); if (n) { copy(to, from, n); }"
+
+
+def _with_long_line(length: int = 1, **options) -> tuple[Lead, AcceptedLookSources]:
+    """A lead on the third line of a function; that line is ``LONG_LINE``, with its text before the end ``length`` times."""
+    text = LONG_LINE.replace("a + " * 80, "a + " * 80 * length)
+    files = {"src/a.c": ["void take(char *to, char *from) {", "    int other = 0;", text, "}"],
+             "src/b.c": ["int main(void) {", *["    step();"] * 60, "    take(0, 0);", "}"]}
+    lead = _lead("src/a.c#lead", path="src/a.c", line=3)
+    core = _Core(files, [("take", "src/a.c", 1), ("main", "src/b.c", 1)], callers=[("take", "src/b.c", 62)])
+    return replace(lead, **options), AcceptedLookSources(core, settings=FirstCheckSettings(True), job_id="test")
+
+
+def test_a_long_line_is_shown_to_its_end_and_an_answer_about_it_settles_the_lead() -> None:
+    lead, sources = _with_long_line()
+    model = _Model(lambda *_args: "does_not_look_real")
+
+    outcome = _run([lead], model, sources=sources)
+
+    shown = next(iter(model.requests[0].task_input["sources"].values()))
+    assert shown["lines"][2] == f"3| {LONG_LINE}" and "cut_lines" not in shown
+    assert _states(outcome) == {lead.observation_id: "does_not_look_real"} and outcome.gaps == ()
+
+
+@pytest.mark.parametrize("answer", ["does_not_look_real", "true_but_harmless"])
+@pytest.mark.parametrize("rating", ["low", "high"])
+@pytest.mark.parametrize("admitted", [False, True])
+def test_no_answer_and_no_low_rating_sets_a_lead_aside_whose_line_does_not_fit(answer, rating, admitted) -> None:
+    lead, sources = _with_long_line(40, reported_severity="high")
+    model = _Model(lambda *_args: answer, lambda *_args: rating)
+
+    outcome = _run([lead], model, sources=sources, vetting=VETTED, profile=replace(PROFILE, max_input_tokens=2_000),
+                   admitted={lead.observation_id: ["reported_severity"]} if admitted else None, admit_undecided=False)
+
+    shown = next(iter(model.requests[0].task_input["sources"].values()))
+    assert shown["cut_lines"] == [3] and shown["lines"][2].endswith("...[line cut]")
+    row = outcome.document["leads"][0]
+    harmless = answer == "true_but_harmless" and rating == "high"       # its rating takes it on
+    assert (row["state"], row["score"]["severity_floor"]) == (
+        "admitted_rated" if admitted else answer if harmless else "undecided", rating)
+    code = None if rating == "high" and (admitted or harmless) else "first_check_undecided:own_code_not_whole"
+    assert (row["gap"] or {}).get("code") == code and "1 lines shown only in part" in row["shortened"]
+    assert len(model.asked) == 1            # a second opinion couldn't settle it either
+    assert _goes_on(row)
+
+
+def test_a_low_rating_of_a_lead_that_looks_real_does_not_count_when_its_line_was_cut() -> None:
+    lead, sources = _with_long_line(40, reported_severity="medium")
+
+    outcome = _run([lead], _Model(lambda *_args: "looks_real", lambda *_args: "low"), sources=sources, vetting=VETTED,
+                   profile=replace(PROFILE, max_input_tokens=2_000))
+
+    row = outcome.document["leads"][0]
+    assert (row["state"], row["score"]["severity_floor"]) == ("looks_real", "low") and _goes_on(row)
+
+
+def _goes_on(row: dict[str, Any]) -> bool:
+    return row["state"] not in FIRST_CHECK_RESIDUALS and lead_rating(row).goes_on
+
+
+def _in_a_long_file(lines: int, *, at: int | None = None, function: bool = True, path: str = "src/a.c", closed: bool = True
+                    ) -> tuple[Lead, AcceptedLookSources]:
+    """A lead in the middle of a function, or of a file without one, of so many lines."""
+    body = [f"    step({number});" for number in range(2, lines)] if function else [f"set {at}" for at in range(2, lines)]
+    text = [*(["void take(char *to) {"] if function else ["set 1"]), *body, "}" if function and closed else "set last"]
+    lead = replace(_lead(f"{path}#lead", path=path, line=at or lines // 2), reported_severity="medium")
+    core = _Core({path: text}, [("take", path, 1)] if function else [])
+    return lead, AcceptedLookSources(core, settings=FirstCheckSettings(True), job_id="test")
+
+
+LOW_ANSWERS = [("does_not_look_real", "low", "does_not_look_real"), ("does_not_look_real", "high", "does_not_look_real"),
+               ("true_but_harmless", "low", "true_but_harmless_not_admitted"), ("looks_real", "low", "rated_below_vetting")]
+
+
+@pytest.mark.parametrize("answer, rating, state", LOW_ANSWERS)
+@pytest.mark.parametrize("lines, function, path", [
+    (161, True, "src/a.c"), (401, True, "src/a.c"), (900, True, "src/a.c"), (81, False, "src/a.txt"),
+    (900, False, "src/a.txt"), (900, False, "src/a.yaml")])
+def test_only_a_look_at_all_of_its_code_sets_a_lead_aside(lines, function, path, answer, rating, state) -> None:
+    lead, sources = _in_a_long_file(lines, function=function, path=path)
+    model = _Model(lambda *_args: answer, lambda *_args: {"severity": rating, "lines": [f"S1:{lines // 2}"]})
+
+    outcome = _run([lead], model, sources=sources, vetting=VETTED)
+
+    assert [stage for stage, _ids in model.asked] == ["first_look", "second_look"]
+    first, second = (request.task_input["sources"]["S1"]["lines"] for request in model.requests)
+    assert len(first) < lines == len(second)
+    row = outcome.document["leads"][0]
+    assert (row["state"], row["looks"], row["gap"]) == (state, 2, None) and not _goes_on(row)
+
+
+@pytest.mark.parametrize("answer, rating, _state", LOW_ANSWERS)
+@pytest.mark.parametrize("function", [True, False])
+def test_a_lead_goes_on_when_all_of_its_code_does_not_fit_into_a_request(function, answer, rating, _state) -> None:
+    lead, sources = _in_a_long_file(2_000, function=function)
+    model = _Model(lambda *_args: answer, lambda *_args: {"severity": rating, "lines": ["S1:1000"]})
+
+    outcome = _run([lead], model, sources=sources, vetting=VETTED, profile=replace(PROFILE, max_input_tokens=6_000),
+                   admit_undecided=False)
+
+    row = outcome.document["leads"][0]
+    assert [stage for stage, _ids in model.asked] == ["first_look"]        # another look would change nothing
+    assert row["state"] == ("looks_real" if answer == "looks_real" else "undecided") and _goes_on(row)
+
+
+def test_a_function_without_an_end_is_never_shown_whole() -> None:
+    lead, sources = _in_a_long_file(900, at=100, closed=False)
+    model = _Model(lambda *_args: "does_not_look_real", lambda *_args: {"severity": "low", "lines": ["S1:100"]})
+
+    row = _run([lead], model, sources=sources, vetting=VETTED).document["leads"][0]
+
+    assert not sources.second_look(lead).whole and row["state"] == "undecided" and _goes_on(row)
+
+
+@pytest.mark.parametrize("path, text, whole", [
+    ("src/a.c", "void take(char *to)\n{\n#if A\n    if (a) {\n        one(to); }\n    }\n#else\n    }\n#endif\n    more(to);\n}\n", False),
+    ("src/a.c", "void take(char *to)\n{\n    if (a) {\n#if A\n    one(to); }\n#else\n    two(to); }\n#endif\n    more(to);\n}\n", False),
+    ("src/a.c", "void take(char *to)\n{\n    {\n#ifdef A\n    one(to); }\n#endif\n}\n    more(to);\n}\n", False),
+    ("src/a.c", "void take(char *to)\n{\n#if A\n    if (a) {\n#else\n    if (b) {\n#endif\n    one(to);\n#if A\n    }\n#else\n    }\n#endif\n}\n}\n", True),
+    ("src/a.c", "void take(char *to)\n{\n#ifdef A\n    if (a) {\n#endif\n    one(to);\n#ifdef A\n    }\n#endif\n}\n", True),
+    ("src/a.c", "void take(char *to)\n{\n#if A\n    one(to);\n#else\n    two(to);\n#endif\n}\n", True),
+    ("src/a.c", "void take(char *to)\n{\n    one(to);\n#endif\n}\n", False),
+    ("src/a.c", "void take(char *to)\n{\n#define END }\n    one(to);\n}\n", True)])
+def test_a_function_whose_end_depends_on_the_preprocessor_is_not_shown_whole(path, text, whole) -> None:
+    lead = replace(_lead(f"{path}#lead", path=path, line=3), reported_severity="medium")
+    sources = AcceptedLookSources(_Core({path: text.splitlines()}, [("take", path, 1)]), settings=FirstCheckSettings(True), job_id="test")
+    model = _Model(lambda *_args: "does_not_look_real", lambda *_args: {"severity": "low", "lines": ["S1:3"]})
+
+    row = _run([lead], model, sources=sources, vetting=VETTED).document["leads"][0]
+
+    assert sources.second_look(lead).whole == whole and _goes_on(row) != whole
+    assert row["state"] == ("does_not_look_real" if whole else "undecided")
+
+
+@pytest.mark.parametrize("answer, admitted, rating", [
+    ("looks_real", False, "high"), ("true_but_harmless", False, "high"), ("does_not_look_real", True, "high")])
+def test_an_answer_that_leaves_no_lead_out_needs_no_second_look(answer, admitted, rating) -> None:
+    lead, sources = _in_a_long_file(900)
+    model = _Model(lambda *_args: answer, lambda *_args: {"severity": rating, "lines": ["S1:450"]})
+
+    outcome = _run([lead], model, sources=sources, vetting=VETTED,
+                   admitted={lead.observation_id: ["reported_severity"]} if admitted else None)
+
+    row = outcome.document["leads"][0]
+    assert len(model.asked) == 1 and row["gap"] is None and _goes_on(row)
+
+
+def test_a_second_look_that_finds_the_lead_real_takes_it_on() -> None:
+    lead, sources = _in_a_long_file(900)
+    model = _Model(lambda _lead_id, stage: "does_not_look_real" if stage == "first_look" else "looks_real",
+                   lambda *_args: {"severity": "high", "lines": ["S1:450"]})
+
+    row = _run([lead], model, sources=sources, vetting=VETTED).document["leads"][0]
+
+    assert (row["state"], row["first_look"]["answer"]) == ("looks_real", "does_not_look_real")
+
+
+@pytest.mark.parametrize("answer, rating, _state", LOW_ANSWERS)
+def test_a_lead_goes_on_when_the_look_at_all_of_its_code_has_no_answer(answer, rating, _state) -> None:
+    lead, sources = _in_a_long_file(900)
+    model = _Model(lambda _lead_id, stage: answer if stage == "first_look" else None,
+                   lambda *_args: {"severity": rating, "lines": ["S1:450"]})
+
+    row = _run([lead], model, sources=sources, vetting=VETTED, admit_undecided=False).document["leads"][0]
+
+    assert {stage for stage, _ids in model.asked} == {"first_look", "second_look"} and _goes_on(row)
+    assert row["state"] == ("looks_real" if answer == "looks_real" else "undecided")
+    assert row["score"]["severity_floor"] == rating
+
+
+def test_a_lead_goes_on_when_one_of_its_entries_was_left_out_for_the_limit() -> None:
+    class Sources(_Sources):
+        def first_look(self, lead: Lead) -> Look:
+            return Look(tuple(SourceBlock("manifest_entry", str(lead.path), first, tuple(
+                f"{number}| name = {number}" for number in range(first, first + count)), whole=True) for first, count in ((1, 3), (10, 1_000))))
+
+    model = _Model(lambda *_args: "does_not_look_real", lambda *_args: "low")
+    row = _run([_lead("lead-0")], model, sources=Sources(no_more=("lead-0",)), profile=replace(PROFILE, max_input_tokens=2_500),
+               vetting=VETTED, admit_undecided=False).document["leads"][0]
+
+    assert all(len(finding["sources"]) == 1 for request in model.requests for finding in request.task_input["findings"]) and _goes_on(row)
+
+
+def test_the_second_look_is_asked_when_only_it_is_known_to_show_everything() -> None:
+    class Sources(_Sources):
+        def first_look(self, lead: Lead) -> Look:
+            block, = super().first_look(lead).blocks
+            return Look((replace(block, whole=False),))
+
+        def second_look(self, lead: Lead) -> Look:
+            return super().first_look(lead)
+
+    model = _Model(lambda *_args: "does_not_look_real", lambda *_args: "low")
+    row = _run([_lead("lead-0")], model, sources=Sources(), vetting=VETTED, admit_undecided=False).document["leads"][0]
+
+    assert [stage for stage, _ids in model.asked] == ["first_look", "second_look"] and not _goes_on(row)
+
+
+def test_looks_at_all_of_the_code_that_a_lost_model_leaves_open_stop_the_check() -> None:
+    files, symbols = {}, []
+    for number in range(60):
+        files[f"src/{number}.c"] = ["void take(char *to) {", *(f"    step({number}, {line});" for line in range(2, 200)), "}"]
+        symbols.append(("take", f"src/{number}.c", 1))
+    leads = [replace(_lead(f"{path}#lead", path=path, line=100), reported_severity="medium") for path in files]
+    good = _Model(lambda *_args: "does_not_look_real", lambda *_args: "low")
+
+    def infer(request: Any, *, timeout_seconds: int) -> ModelResult:
+        if request.task_input["stage"] == "second_look":
+            raise ModelTimeout("no reply")
+        return good(request, timeout_seconds=timeout_seconds)
+
+    with pytest.raises(LeadCheckOutageError):
+        _run(leads, infer, vetting=VETTED,
+             sources=AcceptedLookSources(_Core(files, symbols), settings=FirstCheckSettings(True), job_id="test"))
+
+
+def test_related_code_is_left_out_before_any_of_the_leads_own_code_the_largest_block_first() -> None:
+    class Sources(_Sources):
+        def first_look(self, lead: Lead) -> Look:
+            block = lambda kind, name, line, count: SourceBlock(  # noqa: E731
+                kind, name, 1, tuple(f"{number}| {line}" for number in range(1, count + 1)),
+                whole=kind == "enclosing_function")
+            return Look((block("enclosing_function", "src/a.c", LONG_LINE, 3), block("callee", "src/small.c", "use(1);", 5),
+                         block("caller", "src/large.c", "use(buffer);", 1_000), block("type", "src/last.h", "int n;", 5)))
+
+    model = _Model(lambda *_args: "does_not_look_real")
+    outcome = _run([_lead("lead-0")], model, sources=Sources(), profile=replace(PROFILE, max_input_tokens=2_500))
+
+    shown = [source["path"] for source in model.requests[0].task_input["sources"].values()]
+    assert sorted(shown) == ["src/a.c", "src/last.h", "src/small.c"]
+    assert _states(outcome) == {"lead-0": "does_not_look_real"}
+
+
+def test_the_flagged_line_is_the_last_one_to_be_cut() -> None:
+    long = "x" * 3_000
+
+    class Sources(_Sources):
+        def first_look(self, lead: Lead) -> Look:
+            text = tuple(f"{number}| {long}" for number in range(1, 6))
+            return Look((SourceBlock("enclosing_function", "src/a.c", 1, text, whole=True),))
+
+    model = _Model(lambda *_args: "looks_real")
+    outcome = _run([_lead("lead-0", line=2)], model, sources=Sources(), profile=replace(PROFILE, max_input_tokens=3_300))
+
+    shown, = model.requests[0].task_input["sources"].values()
+    assert shown["lines"][1] == f"2| {long}" and shown["cut_lines"] and 2 not in shown["cut_lines"]
+    assert _states(outcome) == {"lead-0": "looks_real"}
+
+
+def test_a_secret_far_out_on_a_long_line_is_redacted() -> None:
+    line = "x = 1; " * 400 + "password = 'correct-horse-battery-staple-99'"
+    core = _Core({"src/a.c": [line]}, [])
+    lead = replace(_lead("src/a.c#lead", path="src/a.c", line=1), family="secret", rule_cwe=("CWE-798",))
+
+    look = AcceptedLookSources(core, settings=FirstCheckSettings(True), job_id="test").first_look(lead)
+
+    assert "battery-staple" not in look.blocks[0].lines[0] and len(look.blocks[0].lines[0]) > 2_000
 
 
 def test_a_provider_outage_ends_the_dispatch_and_leaves_the_rest_unchecked(monkeypatch) -> None:
@@ -1066,7 +1327,7 @@ def test_a_dependency_lead_without_source_is_judged_from_its_record_and_admitted
     assert len(seen) == 2 and seen[0]["findings"][0]["evidence_record"]["id"] == "R1"
 
 
-def test_an_advisory_in_a_lock_file_shows_the_entry_of_its_package() -> None:
+def test_an_advisory_in_a_lock_file_shows_the_entry_of_its_package(monkeypatch) -> None:
     lock = ["# generated", "", "[[package]]", 'name = "first"', 'version = "1.0.0"', 'dependencies = [', ' "parcelkit",',
             "]", "", "[[package]]", 'name = "parcelkit"', 'version = "2.1.3"', "", "[[package]]", 'name = "parcelkit-sys"',
             'version = "9.0.0"', ""]
@@ -1074,11 +1335,14 @@ def test_an_advisory_in_a_lock_file_shows_the_entry_of_its_package() -> None:
         {"identity": "src/a.lock#lead", "payload": {"package_name": "parcelkit"}}])
     sources = AcceptedLookSources(core, settings=FirstCheckSettings(True), job_id="test")
 
-    look = sources.first_look(_advisory("src/a.lock#lead", path="src/a.lock", line=1))
+    lead = _advisory("src/a.lock#lead", path="src/a.lock", line=1)
+    look = sources.first_look(lead)
 
     assert [(block.kind, block.first_line, len(block.lines)) for block in look.blocks] == [
         ("manifest_entry", 10, 3), ("manifest_entry", 4, 5)]
-    assert look.source == "partial" and look.record["package"] == "parcelkit"
+    assert look.source == "partial" and look.record["package"] == "parcelkit" and look.whole
+    monkeypatch.setattr(lead_first_check_sources, "FIRST_ENTRIES", 1)
+    assert not sources.first_look(lead).whole and sources.second_look(lead).whole
 
 
 @pytest.mark.parametrize("kind, admit_undecided, state", [

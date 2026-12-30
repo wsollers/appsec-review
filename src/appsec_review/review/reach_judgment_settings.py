@@ -11,8 +11,9 @@ _OPTIONAL_MODEL = re.compile(r"[A-Za-z0-9._:/@-]{0,128}")
 
 @dataclass(frozen=True, slots=True)
 class ReachJudgmentSettings:
-    """``batch_size`` questions go into one request, if they fit. A function longer than ``max_function_lines`` is shown
-    in part, and then a no about it doesn't count. ``outage_fallback_model`` answers the remaining questions when the
+    """``batch_size`` questions go into one request, if they fit. ``max_function_lines`` is the length of the parts in which
+    the rating of the club's propositions shows a long function; the questions about reachability show a function whole, or
+    in parts that fill a request. ``outage_fallback_model`` answers the remaining questions when the
     profile's model can't be reached any more; empty means none, and what is unanswered stays in scope."""
 
     enabled: bool = False

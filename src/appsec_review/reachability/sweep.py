@@ -14,20 +14,24 @@ from functools import cached_property
 import hashlib
 from itertools import chain, islice
 import json
+from operator import and_
 import os
 from pathlib import Path
 import threading
 from typing import Any
 
-from .store import (ANY, BINARY, BINARY_DIRECT, CODES, CORE_VERSION, GAPS, INPUT, KINDS, OWN, POINTER, RETURNED, RETURNED_POSSIBLE,
-                    Meter, Program, Progress, numbers, packed, publish, short_name)
+from .store import (ANY, BINARY, BINARY_DIRECT, CODES, CORE_VERSION, GAPS, INPUT, KINDS, OPEN, OWN, POINTER, RETURNED,
+                    RETURNED_POSSIBLE, Meter, Program, Progress, numbers, packed, publish, short_name)
 
 NOTHING, DATA, CERTAIN, POSSIBLE, HANDED_BACK, PROGRAM, UNCOVERED, JUDGED, CLOSED = range(9)
 ORDERS = ("not_reached", "data", "certain", "possible", "handed_back", "program", "uncovered", "judged", "ruled_out")
 # Marks of a judged sweep: may hold input; and what else may lead here: a recorded gap, code outside the program, or a
 # call through an unknown pointer in code that has input.
 HOLDS, GAP, OUTSIDE, POINTED = 1, 2, 4, 8
-RULES = 5           # raise it when the same store gets another pass, so that kept passes aren't used
+OPEN_CALLS = "open_calls_in_running_code"   # why a function that nothing leads to may still run
+# The same for calls in code that the store doesn't have. Neither keeps judgments from setting a function aside.
+OPEN_ANYWHERE = frozenset((OPEN_CALLS, *(kind for kind, effect in GAPS.items() if effect == OPEN)))
+RULES = 6           # raise it when the same store gets another pass, so that kept passes aren't used
 STARTS = ("main", "entry_point", "export")   # without one of these nobody knows where the program starts
 BY_NAME = ("virtual", "template")   # unresolved calls that say what they call, but not of which class
 _ADDRESS_TAKEN = frozenset(CODES[kind] for kind in (
@@ -68,6 +72,7 @@ class Graph:
         self.indirect = bytearray(count)                  # its address is taken, so a call through a pointer may run it
         self.callbacks: set[int] = set()                  # handed to code that isn't in the program
         self.pointers: dict[int, set[int]] = {}           # argument counts of the calls through unknown pointers; -1: not known
+        self.open = bytearray(count)                      # has a call of any kind whose targets aren't all known
         self._load_calls(meter)
         store = program.store
         for number, in store.execute("SELECT function FROM roots WHERE kind='address_in_global_data'"):
@@ -106,6 +111,7 @@ class Graph:
         callers: dict[tuple[str, str], array[int]] = {}
         for number, kind, short, arguments in store.execute(
                 "SELECT DISTINCT function,kind,short,arguments FROM unresolved ORDER BY function"):
+            self.open[number] = 1
             if kind not in BY_NAME:
                 self.pointers.setdefault(number, set()).add(arguments if kind == "pointer" else -1)
             if short and (kind is None or kind in BY_NAME):
@@ -183,6 +189,7 @@ class Graph:
         self.cut: dict[int, set[str]] = {}
         self.anywhere: set[str] = set() if self.program.meta["complete"] else {"calls_incomplete"}
         self.open_calls: set[str] = set()   # why a call may go to any function whose address is taken
+        self.hidden_calls: set[str] = set()     # why code outside the store may call any function
         self.input_facts_missing = False
         store = self.program.store
         # Something in a binary may take the address of these.
@@ -196,6 +203,8 @@ class Graph:
                 self.input_facts_missing = True
             elif effect == POINTER:
                 self.open_calls.add(kind)
+            elif effect == OPEN:
+                self.hidden_calls.add(kind)
             elif name:
                 self.own.update(set(self.named(short_name(name))).difference(lifted if kind == "callers_not_recorded" else ()))
             elif function >= 0:
@@ -628,6 +637,15 @@ class Pass:
                 self.order[number] = CLOSED
                 self.parent[number] = parent[number]
 
+    def count_open_calls(self, reason: str) -> None:
+        """If a function that may run has a call whose targets aren't all known, that call may be to any function.
+
+        Nobody knows from where the code outside the store runs, so its open calls count for every start.
+        """
+        if any(map(and_, self.graph.open, map(bool, self.order))):
+            self.anywhere.add(reason)
+        self.anywhere |= self.graph.hidden_calls
+
     def cover(self, runs: Iterable[int]) -> None:
         """Mark what a gap may hide, given the functions that may run.
 
@@ -773,6 +791,7 @@ def run(graph: Graph, meter: Meter, judgments: Judgments | None = None) -> Sweep
         if not graph.starts_known:
             found.anywhere.add("no_program_roots")
         found.cover(number for number, order in enumerate(bytes(found.order)) if order)
+        found.count_open_calls(OPEN_CALLS)
         if facts is not None:
             found.close(order, parent)
     orders = Counter(found.order)

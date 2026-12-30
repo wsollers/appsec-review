@@ -8,7 +8,7 @@ import sqlite3
 
 import pytest
 
-from appsec_review.reachability import Program, StoreError, query, query_pairs
+from appsec_review.reachability import evidence, Program, StoreError, query, query_pairs
 from appsec_review.reachability.__main__ import main
 from appsec_review.reachability.evidence import SCHEMA
 from appsec_review.reachability.export import load_export
@@ -36,6 +36,7 @@ def pointer(caller, line, text="hook", kind="unresolved_pointer"):
 # ``recv`` gets the input. ``first`` and ``second`` are only ever named in the table that ``setup`` fills.
 CALLS = [row("main", "setup"), row("main", "recv"), row("recv", "parse"), pointer("parse", 7), pointer("setup", 7),
          row("setup", "first", "address_taken", 3), row("setup", "second", "address_taken", 4), row("main", "idle", line=9)]
+KNOWN = [call for call in CALLS if call[2] != "unresolved_pointer"]     # without an open call
 NAMES = ("main", "setup", "recv", "parse", "first", "second", "idle", "lonely", "helper")
 
 
@@ -80,7 +81,7 @@ class Case:
         sha, rows, header = item if len(item) == 3 else (*item, {})
         path = self.folder / (name or f"{sha[:4]}.jsonl")
         head = {"schema": SCHEMA, "build": "b", "key_version": "k2", "database_sha256": "d" * 64, "tool": "reader",
-                "tool_version": "4", "binary": f"bin/{sha[0]}", "binary_sha256": sha, "symbols_sha256": None, **header}
+                "tool_version": "4", "binary": f"bin/{sha[0]}", "binary_sha256": sha, "symbols_sha256": None, "open_calls_listed": True, **header}
         rows = [head, *rows, {"kind": "end", "rows": len(rows)}]
         path.write_text("".join(json.dumps(item) + "\n" for item in rows if item is not None), encoding="utf-8")
         return path
@@ -133,17 +134,119 @@ def no_other_callers(function, references=(), inlined_at=(), **changes):
             "basis": "every reference in the image", **changes}
 
 
+def open_call(function, calls=1):
+    return {"kind": "open_call", "caller": key(function), "calls": calls, "basis": "calls in the machine code"}
+
+
 def not_in_binary(function, inlined_at=None):
     return {"kind": "not_in_binary", "function": key(function), "basis": "no symbol",
             "inlined_at": None if inlined_at is None else [key(name) for name in inlined_at]}
 
 
+# ---- calls through a pointer that the export doesn't have
+
+@pytest.mark.parametrize("header", [{"open_calls_listed": False}, {}], ids=("says-no", "older"))
+def test_evidence_that_may_leave_out_open_calls_rules_nothing_out(program, header):
+    """A file from before ``open_call`` rows looks like one of a binary that has no such call."""
+    export = program.export(gaps=(), base=KNOWN)
+    program.load((ONE, []), export=export)
+    assert program.results("lonely", "recv") == ["not_reachable", "reachable"]
+    path = program.write((ONE, [], header))
+    if not header:
+        path.write_text(path.read_text(encoding="utf-8").replace(', "open_calls_listed": true', ""), encoding="utf-8")
+        assert "open_calls_listed" not in path.read_text(encoding="utf-8")
+    [warning] = [text for text in program.load(path, (TWO, []), binaries=(ONE, TWO), export=export)["warnings"] if "open call" in text]
+    answer = program.ask("lonely", "recv")
+    assert (answer["lonely"]["result"], answer["lonely"]["reasons"]) == ("unknown", ["open_calls_not_listed"])
+    assert answer["recv"]["result"] == "reachable" and program.pair("helper", "second")["result"] == "unknown"
+    with Program(program.store) as store:
+        [detail] = [row[0] for row in store.store.execute("SELECT detail FROM gaps WHERE kind='open_calls_not_listed'")]
+    assert ONE in detail and detail in warning
+
+
+def test_only_evidence_can_lack_the_list_of_open_calls(program):
+    program.load(binaries=(), gaps=(), base=KNOWN)
+    assert program.tables()["gaps"] == [] and program.results("lonely", "recv") == ["not_reachable", "reachable"]
+
+
+def test_an_open_call_of_a_binary_keeps_every_pair_of_its_caller_open(program):
+    program.load((ONE, []))
+    assert program.pair("helper", "second")["result"] == program.pair("idle", "second")["result"] == "not_reachable"
+    found = program.load((ONE, [open_call("helper", 3)]))
+    assert (found["rows_used"], found["open_calls_added"]) == ({"open_call": 1}, 3)
+    assert program.pair("helper", "second")["reasons"] == program.pair("helper", "idle")["reasons"] == ["unresolved_calls"]
+    assert program.pair("idle", "second")["result"] == "not_reachable"
+
+
+def test_the_texts_of_open_calls_are_counted_and_limited(program, monkeypatch):
+    rows = [open_call("helper", 3), {**open_call("helper", 2), "basis": "jumps"}, open_call("parse")]
+    found = program.load((ONE, rows))
+    assert found["open_calls_added_by_basis"] == {"calls in the machine code": 4, "jumps": 2} and found["open_calls_added"] == 6
+    monkeypatch.setattr(evidence, "BASES", 1)
+    with pytest.raises(ValueError, match="more than 1 different texts"):
+        program.load((ONE, rows))
+
+
+def test_nothing_closes_an_open_call_that_only_a_binary_has(program):
+    """It has no place, so a complete list can't be that of this call."""
+    rows = [open_call("helper"), call_targets("helper", ["first"], line=0), call_targets("helper", ["first"])]
+    assert program.load((ONE, rows))["open_calls_closed"] == 0
+    assert program.pair("helper", "second")["result"] == "unknown"
+
+
+def test_an_open_call_leaves_the_calls_of_the_export_as_they_are(program):
+    closing = call_targets("parse", ["first"])
+    assert program.load((ONE, [closing, open_call("helper")]))["open_calls_closed"] == 1
+    assert program.pair("parse", "second")["result"] == "not_reachable"
+    assert program.load((ONE, [closing, open_call("parse")]))["open_calls_closed"] == 1
+    assert program.pair("parse", "second")["result"] == "unknown"
+
+
+def hidden(calls=1):
+    """Open calls in code that no function of the export may have."""
+    return {"kind": "open_calls_without_caller", "calls": calls, "basis": "jumps of a library"}
+
+
+@pytest.mark.parametrize("rows", [[hidden(3)], [hidden(1), hidden(2)], [{**open_call("nobody"), "calls": 3}]],
+                         ids=("one-row", "two-rows", "unknown-caller"))
+def test_an_open_call_without_a_caller_in_the_export_can_reach_anything(program, rows):
+    export = program.export(gaps=(), base=KNOWN)
+    program.load((ONE, []), export=export)
+    before = program.ask("recv")["recv"]
+    assert program.results("lonely") == ["not_reachable"] and program.pair("helper", "second")["result"] == "not_reachable"
+    found = program.load((ONE, rows), (TWO, []), binaries=(ONE, TWO), export=export)
+    assert (found["open_calls_without_caller"], found["open_calls_added"]) == (3, 0)
+    assert found["rows_ignored"] == ({"unknown_caller": 1} if "caller" in rows[0] else {})
+    [warning] = [text for text in found["warnings"] if "3 calls" in text]
+    answer = program.ask("lonely", "recv")
+    assert (answer["lonely"]["result"], answer["lonely"]["reasons"]) == ("unknown", ["open_calls_without_caller"])
+    assert answer["recv"]["result"] == before["result"] == "reachable"
+    pair = program.pair("helper", "second")
+    assert (pair["result"], program.pair("recv", "parse")["result"]) == ("unknown", "reachable")
+    with Program(program.store) as store:
+        [detail] = [row[0] for row in store.store.execute("SELECT detail FROM gaps WHERE kind='open_calls_without_caller'")]
+    assert ONE in detail and detail.endswith(": 3 calls") and detail.partition(": 3")[0] in warning
+
+
+@pytest.mark.parametrize("changes", [{"calls": 0}, {"calls": True}, {"calls": None}, {"basis": ""}, {"caller": "x"}])
+def test_a_malformed_row_of_open_calls_without_a_caller_is_refused(program, changes):
+    with pytest.raises(ValueError, match="line 2"):
+        program.load((ONE, [{**hidden(), **changes}]))
+
+
+@pytest.mark.parametrize("changes", [
+    {"calls": 0}, {"calls": -1}, {"calls": True}, {"calls": 1.0}, {"calls": None}, {"caller": None}, {"basis": ""}, {"basis": 3}, {"line": 4}])
+def test_a_malformed_open_call_is_refused(program, changes):
+    with pytest.raises(ValueError, match="line 2"):
+        program.load((ONE, [{**open_call("helper"), **changes}]))
+
+
 # ---- a gap about the callers of a function
 
 def test_a_gap_is_lifted_if_the_binary_has_every_reference(program):
-    program.load(binaries=())
+    program.load(binaries=(), base=KNOWN)
     assert program.results("lonely") == ["unknown"]
-    found = program.load((ONE, [no_other_callers("lonely")]))
+    found = program.load((ONE, [no_other_callers("lonely")]), base=KNOWN)
     assert (found["gaps_lifted"], found["gaps_kept"]) == (1, {})
     [answer] = program.ask("lonely")["lonely"]["builds"]
     assert (answer["result"], answer["path"]) == ("not_reachable", None)
@@ -178,11 +281,11 @@ def test_every_binary_of_the_build_must_say_so(program):
     for files, binaries, reason in (
             ([first], (), "binaries_not_listed"), ([first, second], (), "binaries_not_listed"),
             ([first], (ONE, TWO), "binary_without_row"), ([first, (TWO, [])], (ONE, TWO), "binary_without_row")):
-        found = program.load(*files, binaries=binaries)
+        found = program.load(*files, binaries=binaries, base=KNOWN)
         assert (found["gaps_lifted"], found["gaps_kept"]) == (0, {reason: 1})
         assert program.results("lonely") == ["unknown"]
     assert [TWO in warning for warning in program.load(first, binaries=(ONE, TWO))["warnings"]] == [True]
-    found = program.load(second, first, binaries=(ONE, TWO))
+    found = program.load(second, first, binaries=(ONE, TWO), base=KNOWN)
     assert (found["gaps_lifted"], len(program.ask("lonely")["lonely"]["builds"][0]["callers_known_from"])) == (1, 2)
     assert program.results("lonely") == ["not_reachable"]
 
@@ -224,10 +327,10 @@ def test_a_source_call_that_the_binary_lacks_keeps_the_gap(program):
     ([not_in_binary("helper", ["nobody"])], "unknown_copy", 1)],
     ids=("without_key", "image_gaps", "reference", "copy", "copies_not_known", "call", "call_of_a_set", "possible_call", "only_a_copy"))
 def test_a_caller_without_a_name_keeps_a_function_and_what_it_calls_open(program, rows, reason, shown, binaries):
-    calls = [row("helper", "below")]
-    program.load(binaries=(), calls=calls, names=(*NAMES, "below"))
+    export = program.export([row("helper", "below")], names=(*NAMES, "below"), base=KNOWN)
+    program.load(binaries=(), export=export)
     assert program.results("helper", "below") == ["not_reachable", "not_reachable"]
-    found = program.load((ONE, rows), calls=calls, names=(*NAMES, "below"), binaries=binaries)
+    found = program.load((ONE, rows), export=export, binaries=binaries)
     assert [program.ask(name)[name]["builds"][0]["reasons"] for name in ("helper", "below")] == [[UNNAMED], ["caller_not_covered"]]
     assert program.results("helper", "below") == ["unknown", "unknown"]
     assert f" in build b: {shown}; bin/1 sha256 {ONE} (reader 4): " in program.unnamed()["helper"]
@@ -236,7 +339,7 @@ def test_a_caller_without_a_name_keeps_a_function_and_what_it_calls_open(program
 
 
 def test_a_function_that_nothing_refers_to_stays_ruled_out(program):
-    found = program.load((ONE, [no_other_callers("helper"), call_targets("nobody", ["first"]), not_in_binary("helper")]))
+    found = program.load((ONE, [no_other_callers("helper"), call_targets("nobody", ["first"]), not_in_binary("helper")]), base=KNOWN)
     assert (program.results("helper"), list(program.unnamed())) == (["not_reachable"], ["first"])
     assert found["functions_with_unnamed_callers"] == {"unknown_caller": 1}
 
@@ -244,7 +347,7 @@ def test_a_function_that_nothing_refers_to_stays_ruled_out(program):
 @pytest.mark.parametrize("virtual", [True, None], ids=("virtual", "not_known"))
 def test_a_vtable_is_no_caller_of_a_virtual_function(program, virtual):
     """The sweep keeps such a function open anyway. A caller in code still gets the gap."""
-    options = {"virtual": {"helper": virtual}}
+    options = {"virtual": {"helper": virtual}, "base": KNOWN}
     program.load(binaries=(), **options)
     before = program.ask("helper")["helper"]["builds"][0]
     assert (before["result"], before["reasons"]) == ("unknown", ["unresolved_calls"])
@@ -272,7 +375,7 @@ def test_all_rows_and_binaries_make_one_gap_with_a_count(program):
 @pytest.mark.parametrize("extra", [call_targets("nobody", ["lonely"]), candidates("nobody", ["lonely"])])
 def test_a_call_from_an_unknown_caller_keeps_the_gap(program, extra):
     """The other row says that nothing calls the function, and a lifted function would lose its gaps."""
-    found = program.load((ONE, [no_other_callers("lonely"), extra]))
+    found = program.load((ONE, [no_other_callers("lonely"), extra]), base=KNOWN)
     assert (found["gaps_lifted"], found["gaps_kept"]) == (0, {"unknown_caller": 1})
     assert program.ask("lonely")["lonely"]["builds"][0]["reasons"] == [UNNAMED, "callers_not_recorded"]
 
@@ -317,7 +420,7 @@ def test_a_function_listed_twice_keeps_the_gap(program):
 
 
 def test_a_lifted_gap_leaves_the_other_functions_of_the_file_alone(program):
-    export = program.export(gaps=())
+    export = program.export(gaps=(), base=KNOWN)
     (export / "gaps.jsonl").write_text(json.dumps(["callers_not_recorded", FILE, "error", "", "", 0]) + "\n", encoding="utf-8")
     assert program.load((ONE, [no_other_callers("lonely")]), export=export)["gaps_lifted"] == 1
     assert program.results("lonely", "helper") == ["not_reachable", "unknown"]
@@ -512,6 +615,7 @@ REFUSED = {
     "older keys": ({"key_version": "k1"}, (), "key_version is 'k1'"), "database": ({"database_sha256": "e" * 64}, (), "database_sha256"),
     "hash": ({"symbols_sha256": "E" * 64}, (), "symbols_sha256 must be"), "header field": ({"note": 1}, (), "exactly these fields"),
     "libraries": ({"shared_libraries": "a.dll"}, (), "shared_libraries must"), "a library": ({"shared_libraries": ["bin/"]}, (), "shared_libraries must"),
+    "listed": ({"open_calls_listed": 1}, (), "open_calls_listed must"),
     "unlisted binary": ({"binary_sha256": THREE}, (), "doesn't list"),
     "kind": ({}, ({"kind": "guess"},), "line 2: unknown kind"), "row field": ({}, (not_in_binary("idle") | {"note": 1},), "exactly these"),
     "no field": ({}, ({"kind": "call_targets", "caller": "x"},), "exactly these"), "no list": ({}, (call_targets("idle", []) | {
@@ -574,14 +678,14 @@ def test_what_input_reaches_is_never_ruled_out(program, seed):
     chance = random.Random(seed)
     names = ["recv", *(f"f{number}" for number in range(11)), "setup"]
     ruled_out = []
-    for _ in range(4):
+    for _ in range(8):
         built = {name: chance.choice([(0,), (1,), (0, 1), (0, 1)]) for name in names}       # the binaries with this caller
         direct = {(chance.choice(names[:-1]), chance.choice(names[1:-1])) for _ in range(7)}
         hidden = {(chance.choice(names[:-1]), chance.choice(names[1:-1])) for _ in range(2)}
-        opened = {(chance.choice(names[:-1]), line): set(chance.sample(names[1:-1], chance.randint(1, 2))) for line in (20, 21)}
+        opened = {(chance.choice(names[:-1]), line): set(chance.sample(names[1:-1], chance.randint(1, 2))) for line in chance.choice([(20, 21), (20,), ()])}
         taken = set().union(*opened.values())
-        seen = {name for name in taken if chance.random() < .6}
-        table = {name for name in taken - seen if chance.random() < .3}          # its address is in data only
+        seen = {name for name in sorted(taken) if chance.random() < .6}
+        table = {name for name in sorted(taken - seen) if chance.random() < .3}          # its address is in data only
         references = direct | hidden | {("setup", name) for name in taken - table}
         files, told = [], set()
         for binary, sha in enumerate((ONE, TWO)):
@@ -645,14 +749,15 @@ def test_the_example_in_the_page_loads(program):
     export = program.export(names=(), base=(), gaps=())
     (export / "functions.jsonl").write_text("".join(json.dumps([name, "f", FILE, 1, 1, True]) + "\n" for name in sorted(keys)))
     (export / "calls.jsonl").write_text("".join(json.dumps(
-        [item["caller"], "", "unresolved_pointer", item["path"], item["line"], "p"]) + "\n" for item in rows if "caller" in item))
+        [item["caller"], "", "unresolved_pointer", item["path"], item["line"], "p"]) + "\n" for item in rows if "path" in item))
     (export / "gaps.jsonl").write_text("".join(json.dumps(
         ["callers_not_recorded", FILE, "why", "", item["function"]]) + "\n" for item in rows if "references" in item))
     (program.folder / "page.jsonl").write_text(text)
     found = load_export(export, program.folder / "page", build="server", evidence=[program.folder / "page.jsonl"],
                         binaries=[ONE])["evidence"]
     assert (found["open_calls_closed"], found["open_calls_left_open"], found["gaps_lifted"]) == (1, {"candidate": 1, "not_complete": 1}, 1)
-    assert (found["edges_added"], found["calls_with_target_set"], found["warnings"]) == (3, 1, [])
+    assert (found["edges_added"], found["calls_with_target_set"], found["open_calls_added"], found["open_calls_without_caller"]) == (3, 1, 2, 5)
+    assert ["5 calls" in warning for warning in found["warnings"]] == [True]
 
 
 def test_the_command_loads_and_reports_the_evidence(program, capsys):

@@ -2,14 +2,16 @@
 
 ``peelf_index.py`` reads the index. This module finds the store function for each function of the binary and writes the rows.
 In doubt it says less: a row is ``proven`` only if it's certain which functions the machine code belongs to. A direct call
-is never left out for that reason: without a caller in the store, its row names the place in the binary instead.
+is never left out for that reason: without a caller in the store, its row names the place in the binary instead. Without a
+certain target, it has a row with every function that the target may be.
 """
 from __future__ import annotations
 
-from bisect import bisect_left
+from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from functools import lru_cache
+from itertools import accumulate
 import json
 from pathlib import Path
 import re
@@ -26,8 +28,11 @@ LINKAGE, COLUMN, FULL = "linkage_name", "column", "full_name"
 
 SHARED = "; the linker may have joined several functions here"
 WEAK = "; a function was recognised by its place and a part of its name"
+UNSURE = "; the called function may be any of these, or none"
 LAMBDAS = "; lambdas of one line can't be told apart"
 LAMBDA = "<lambda>"
+ONLY_HERE = "calls without a known list of targets that the export doesn't have as open calls at their place"
+NO_CALLER = "calls without a known list of targets in code that may be of no function of the export"
 
 # Why a caller has no certain function in the store, as its row says it. If several fit, the first one counts.
 _UNNAMED = {
@@ -65,6 +70,7 @@ class Index(Protocol):
     code: dict[int, Code]
 
     def sites(self) -> Iterable[Site]: ...
+    def gaps(self) -> dict[str, Any]: ...
     def closed_callers(self) -> Iterable[Callers]: ...
     def absent(self) -> Iterable[Absent]: ...
 
@@ -103,13 +109,25 @@ class _Group(NamedTuple):
 
 
 class _Found(NamedTuple):
-    """What some addresses are in the store. ``missing``: at least one is no function of the store."""
+    """What some addresses are in the store. ``missing``: at least one isn't surely a function of the store.
+
+    ``unsure``: for each such address, the functions that it may be. Those aren't in the other lists.
+    """
 
     certain: tuple[int, ...]
     possible: tuple[int, ...]
     every: tuple[int, ...]
     missing: bool
     notes: str
+    unsure: tuple[tuple[int, ...], ...]
+
+
+class _Around(NamedTuple):
+    """The functions of a file by their first line. ``highest``: the last line of those up to here."""
+
+    starts: list[int]
+    highest: list[int]
+    functions: list[_Function]
 
 
 class _Row(NamedTuple):
@@ -122,12 +140,13 @@ class _Row(NamedTuple):
 class _Place:
     """The calls of one function at one line."""
 
-    __slots__ = ("complete", "direct", "indirect")
+    __slots__ = ("complete", "direct", "indirect", "pointers")
 
     def __init__(self) -> None:
         self.direct: set[int] = set()
         self.indirect: dict[tuple[str, bool], set[frozenset[int]]] = {}
         self.complete = True
+        self.pointers = 0       # how many calls through a pointer
 
 
 def convert(folder: Path | str, store: Path | str, output: Path | str, *, export: Path | str | None = None,
@@ -179,9 +198,14 @@ class _Converter:
         self.not_found: dict[str, int] = {}
         self._elsewhere: set[tuple[int, int]] = set()   # lines with a pointer call that wasn't given to a caller
         self._somewhere: set[int] = set()               # callers with such a call at an unknown line
+        # By caller and kind of call, the calls that the store lacks as open calls, and the same for calls of one of several.
+        self._only_here: Counter[tuple[int, str]] = Counter()
+        self._only_among: Counter[tuple[frozenset[frozenset[int]], str]] = Counter()
         self._unsettled: set[int] = set()
-        self._sets: dict[int, int] = {}                 # address of joined functions with a target set, and _KINDS of its callers
-        self._run: tuple[tuple[int, ...], set[tuple[tuple[int, str], int]]] = (), set()
+        self._lists: dict[frozenset[int], tuple[int, ...]] = {}     # one object for each list of targets, so its id() names it
+        self._sets: dict[int, tuple[str, int]] = {}     # by list of targets, the name of its set and _KINDS of its callers
+        self._said: set[tuple[int, str]] = set()        # lists of unsure targets, and why their callers have no name
+        self._run: tuple[tuple[int, ...], set[tuple[tuple[int, str], int, int]]] = (), set()
         self._fold = str.lower if windows_paths else str
         self._paths: dict[int, str] = dict(program.store.execute("SELECT id,path FROM files"))
         self._by_path: dict[str, list[int]] = defaultdict(list)
@@ -192,6 +216,7 @@ class _Converter:
         self.one = lru_cache(10_000)(lambda address: self._resolve(frozenset((address,))))
         self.unnamed = lru_cache(1000)(self._unnamed)
         self.resolve = lru_cache(None)(self._resolve)
+        self.may_be = lru_cache(10_000)(self._may_be)
         self._load(details)
         self._match_symbols()
         self._kinds = bytearray(max(self.functions, default=0) + 1)     # by store function, _KINDS of its callers without a name
@@ -211,6 +236,8 @@ class _Converter:
         self._named: dict[tuple[int, str], list[_Function]] = defaultdict(list)
         self._lambdas: dict[int, list[_Function]] = defaultdict(list)
         self._linkage: dict[str, list[int]] = defaultdict(list)
+        by_file: dict[int, list[_Function]] = defaultdict(list)
+        by_name: dict[str, set[int]] = defaultdict(set)
         spans: dict[int, set[tuple[int, int, str]]] = defaultdict(set)
         for number, key, name, file, start, end, generated in self.program.store.execute(
                 "SELECT id,key,name,file,start_line,end_line,generated FROM functions WHERE has_body ORDER BY id"):
@@ -224,8 +251,16 @@ class _Converter:
                 self._named[file, last].append(function)
             if function.linkage:
                 self._linkage[function.linkage].append(number)
+            by_file[file].append(function)
+            by_name[_short(last)].add(number)
             if not function.generated:
                 spans[file].add((start, end, last))
+        self._by_name = {name: frozenset(found) for name, found in by_name.items()}
+        self._around: dict[int, _Around] = {}
+        for file, functions in by_file.items():
+            functions.sort(key=lambda function: function.start)
+            self._around[file] = _Around([function.start for function in functions],
+                                         list(accumulate((function.end for function in functions), max)), functions)
         self._spans = {file: sorted(found) for file, found in spans.items()}
         self._open: set[_At] = set(self.program.store.execute("SELECT DISTINCT function,file,line FROM unresolved"))
         self._open_calls: set[_At] = set(self.program.store.execute(
@@ -251,7 +286,8 @@ class _Converter:
                 match = self.matches[number] = found.get(symbol)
                 reasons[number] = "no_function_there" if match is None else "lambda_group" if match.group >= 0 else "matched"
         # The same function can be there with its own code and as inlined copies.
-        counts = Counter({symbol[:3]: reason for symbol, reason in zip(symbols, reasons, strict=True)}.values())
+        counts = Counter({symbol[:3]: reason for symbol, reason in zip(symbols, reasons, strict=True)
+                          if any(symbol)}.values())
         self.symbol_counts = {
             **{name: counts.pop(name, 0) for name in ("matched", "matched_by_part_of_the_name", "lambda_group", "ambiguous")},
             "unmatched": dict(sorted(counts.items()))}
@@ -356,10 +392,12 @@ class _Converter:
         possible: set[int] = set()
         groups: dict[int, set[str]] = defaultdict(set)
         notes: set[str] = set()
+        unsure: dict[tuple[int, ...], None] = {}
         missing = False
-        for address in addresses:
-            functions, shared, whole = self.at(address)
+        for address in sorted(addresses):
+            functions, shared, whole, others = self.at(address)
             missing |= not whole
+            unsure.update(dict.fromkeys(others))
             if shared and functions:
                 notes.add(SHARED)
             for name, match in functions:
@@ -378,22 +416,44 @@ class _Converter:
                 possible.update(self.groups[group].functions)
                 notes.add(LAMBDAS)
                 self._unsettled.add(group)
-        return _Found(tuple(sorted(certain)), tuple(sorted(possible - certain)), tuple(sorted(certain | possible)), missing,
-                      "".join(sorted(notes)))
+        every = self._list(frozenset(certain | possible))
+        return _Found(tuple(sorted(certain)), tuple(sorted(possible - certain)), every, missing, "".join(sorted(notes)),
+                      tuple(functions for functions in unsure if not certain.union(possible).issuperset(functions)))
 
-    def _at(self, address: int) -> tuple[list[tuple[str, _Match]], bool, bool]:
-        """The functions at an address, whether the code may be that of several, and whether all of them are in the store."""
+    def _list(self, functions: frozenset[int]) -> tuple[int, ...]:
+        if (found := self._lists.get(functions)) is None:
+            found = self._lists[functions] = tuple(sorted(functions))
+        return found
+
+    def _at(self, address: int) -> tuple[list[tuple[str, _Match]], bool, bool, tuple[tuple[int, ...], ...]]:
+        """The functions at an address, whether the code may be that of several, and whether all of them are in the store.
+
+        The last part is for the functions that aren't surely there: a list for each, with all that it may be.
+        """
         code = self.index.code.get(address)
         if code is None:
-            return [], False, False
+            return [], False, False, ()
+        others = self._others(code)
         found = [(self.index.symbols[number].name, match) for number in code.symbols if (match := self.matches[number])]
         whole = bool(code.symbols) and len(found) == len(code.symbols)
         if len(code.symbols) != 1 or len(code.linkage) > 1:
             found += [(name, _Match((same[0],), True)) for name in code.linkage if len(same := self._linkage.get(name, ())) == 1]
-            return found, True, whole
+            return found, True, whole, others
         symbol = self.index.symbols[code.symbols[0]]
         surely_one = _belongs(code.linkage[0], symbol.name) if code.linkage else bool(symbol.path and symbol.line)
-        return found, not surely_one, whole
+        return found, not surely_one, whole, others
+
+    def _others(self, code: Code) -> tuple[tuple[int, ...], ...]:
+        found = [functions for number in code.symbols if self.matches[number] is None for functions in self.may_be(number)]
+        for name in _more_names(code.linkage, [self.index.symbols[number].name for number in code.symbols]):
+            same = self._linkage.get(name, ())
+            if len(same) != 1:      # else it's surely that one
+                found += [frozenset(same)] if same else self._with_name(_short_names(name))
+        return tuple(dict.fromkeys(self._list(functions) for functions in found if functions))
+
+    def _with_name(self, names: Iterable[str]) -> list[frozenset[int]]:
+        """The functions of the store with one of these short names, anywhere: a list for each name, always the same object."""
+        return [functions for name in sorted(names) if (functions := self._by_name.get(name))]
 
     # -- calls ------------------------------------------------------------------------------------------
     def _collect(self, put: _Put) -> dict[_Caller, _Place]:
@@ -404,10 +464,18 @@ class _Converter:
         places: dict[_Caller, _Place] = defaultdict(_Place)
         for site in self.index.sites():
             self.calls[site.kind] += 1
-            if site.kind == "import":
+            if site.kind == "import" and not site.results:
+                self.calls["import_without_name"] += 1
+                self._count_without_place(site, set())
                 continue
+            if site.kind == "import" and not any(self._is_known(address) for result in site.results for address in result.targets):
+                continue        # a function of a library
             if site.kind == "direct" and not site.results:
                 self.calls["direct_without_target"] += 1
+                self._count_without_place(site, set())
+                continue
+            if site.kind == "jump":
+                self._collect_jump(site, put)
                 continue
             callers, reason = self._callers(site)
             if proven := [result for result in site.results if result.proven]:
@@ -419,15 +487,92 @@ class _Converter:
                     self._elsewhere.update((file, line) for path, line in site.lines if (file := self.file(path)) is not None)
                     self._somewhere.update(function for number in site.owners if not site.lines and (match := self.matches[number])
                                            for function in match.functions)
+            if site.kind == "indirect":
+                self._count_without_place(site, {caller[:2] for caller in callers})
+            elif any(self._is_nameless(address) for result in site.results for address in result.targets):
+                self._count_without_place(site, set())
             for caller in callers:
                 place = places[caller]
-                if site.kind == "direct":
+                if site.kind != "indirect":
                     place.direct.update(*(result.targets for result in site.results))
                     continue
+                place.pointers += 1
                 place.complete &= site.complete
                 for result in site.results:
                     place.indirect.setdefault((result.basis, result.proven), set()).add(result.targets)
         return places
+
+    def _collect_jump(self, site: Site, put: _Put) -> None:
+        """A jump to another function is a possible call, and one with an unknown target is an open call. It has no line."""
+        for result in site.results:
+            if not result.targets:
+                self._count_without_place(site, set(), result.basis)
+                self._somewhere.update(function for number in site.owners if (match := self.matches[number])
+                                       for function in match.functions)
+                continue
+            self._write_callers(site, [result], set(), put)
+            if any(self._is_nameless(address) for address in result.targets):
+                self._count_without_place(site, set())
+
+    def _is_known(self, address: int) -> bool:
+        """Whether a function of the store is or may be there."""
+        found = self.one(address)
+        return bool(found.every or found.unsure)
+
+    def _is_nameless(self, address: int) -> bool:
+        """Whether nothing says which function is there, so it can be any. A function that only the store lacks has a name.
+
+        If several functions share the code, each of them needs a name.
+        """
+        code = self.index.code.get(address)
+        if code is None or not code.linkage and not code.symbols:
+            return True
+        return len(code.linkage) < len(code.symbols) and not all(self.index.symbols[number].name for number in code.symbols)
+
+    def _count_without_place(self, site: Site, placed: set[tuple[int, str]], why: str = ONLY_HERE) -> None:
+        """Count a call with unknown targets for each function that may make it and gets no row with a place for it.
+
+        If the store may not have the caller, the call also counts for the whole binary: it can be to any function. A list of
+        what the caller may be doesn't change that, because none of them has to be the caller.
+        """
+        callers = [number for number in site.owners if self.matches[number] is None or self._owner(number) not in placed]
+        if site.around and any(self._why[number] for number in site.owners):
+            callers += site.around
+        if found := frozenset(functions for number in callers for functions in self.may_be(number)):
+            self._only_among[found, why] += 1
+        if self.unnamed(site.owners if site.around is None else site.around)[0] or not found and not placed:
+            self.calls["open_calls_without_caller"] += 1
+
+    def _may_be(self, number: int) -> tuple[frozenset[int], ...]:
+        """The functions of the store that this one of the binary can be, also if nothing says which of them it is.
+
+        A function with its name at its place is enough. Without one, the place can be wrong, and then its name counts, or the
+        name, such as one that a macro made, and then its place counts. These are lists of their own, because a name can have
+        thousands of functions: all that have only the name in common then share one list.
+        """
+        if match := self.matches[number]:
+            return (frozenset(match.functions),)
+        symbol = self.index.symbols[number]
+        found = set(self._linkage.get(symbol.linkage, ())) if symbol.linkage else set()
+        last = _last(_normal(symbol.name))
+        names = {_short(last)} if symbol.name and not symbol.name.startswith(("?", "_Z")) else _short_names(symbol.name or symbol.linkage)
+        if symbol.path and symbol.line and (file := self.file(symbol.path)) is not None:
+            around = self._functions_around(file, symbol.line)
+            if there := [function.id for function in around if _short(_last(function.name)) in names]:
+                return (frozenset(found.union(there)),)
+            found.update(function.id for function in around)
+        same = self._with_name(names)
+        return (frozenset(found), *same) if found and not any(found <= functions for functions in same) else tuple(same)
+
+    def _functions_around(self, file: int, line: int) -> list[_Function]:
+        if (there := self._around.get(file)) is None:
+            return []
+        found, at = [], bisect_right(there.starts, line) - 1
+        while at >= 0 and there.highest[at] >= line:
+            if there.functions[at].end >= line:
+                found.append(there.functions[at])
+            at -= 1
+        return found
 
     def _callers(self, site: Site) -> tuple[list[_Caller], str]:
         """Which function calls, and at which line. The code of joined functions can have a line for each of them."""
@@ -472,53 +617,62 @@ class _Converter:
             self._run = around, set()
         for result in results:
             for address in result.targets:
-                functions, _, whole = self.at(address)
-                if not whole:
-                    self.calls["target_partly_in_store" if functions else f"target_{self._why_no_function(address)}"] += 1
-                if not functions:
-                    continue
-                for number in callers:
-                    if (pair := (self._owner(number), address)) not in self._run[1]:
-                        self._run[1].add(pair)
-                        self._write_caller(number, address, result.basis, put)
-                if why:
+                found = self.one(address)
+                if found.missing:
+                    self.calls["target_partly_in_store" if found.every else f"target_{self._why_no_function(address)}"] += 1
+                if why and self._is_known(address):
                     self.calls[f"unnamed_caller_{why}"] += 1
-                    kind = _KINDS.get(why, _OTHER)
-                    targets = self._write_call(self._place_in_binary(site, names), address, why != "uncertain_match", result.basis,
-                                               "; " + _UNNAMED[why], put, site.lines)
-                    if len(targets) == 1 or not self._sets[address] & kind:     # a set can be long
-                        for target in targets:
-                            self._kinds[target] |= kind
-                        if len(targets) > 1:
-                            self._sets[address] |= kind
                     for number in around:
                         self._nameless[number] |= self._why[number] > 0
+                for targets in ((found.every,) if found.every else ()) + found.unsure:
+                    self._write_calls(site, address, targets, result, callers, (why, names), put)
 
-    def _write_caller(self, number: int, address: int, basis: str, put: _Put) -> None:
-        match = self.matches[number]
-        assert match
-        if match.group >= 0:
-            self._unsettled.add(match.group)
-        for function in match.functions:
-            self.calls["direct_without_place"] += 1
-            self._write_call(self.functions[function].key, address, match.exact and match.group < 0, basis,
-                             LAMBDAS if match.group >= 0 else "" if match.exact else WEAK, put)
+    def _write_calls(self, site: Site, address: int, targets: tuple[int, ...], result: Result, callers: list[int],
+                     unnamed: tuple[str, str], put: _Put) -> None:
+        """Write a call to these functions for each of its callers."""
+        found, (why, names) = self.one(address), unnamed
+        sure, text = targets is found.every, result.basis + (found.notes if targets is found.every else UNSURE)
+        proven = sure and not found.possible and result.proven
+        for number in callers:
+            if (pair := (self._owner(number), *((0, address) if sure else (1, id(targets))))) not in self._run[1]:
+                self._run[1].add(pair)
+                match = self.matches[number]
+                assert match
+                if match.group >= 0:
+                    self._unsettled.add(match.group)
+                for function in match.functions:
+                    self.calls["jump_rows" if site.kind == "jump" else "direct_without_place"] += 1
+                    self._write_call(self.functions[function].key, address, targets, proven and match.exact and match.group < 0,
+                                     text, LAMBDAS if match.group >= 0 else "" if match.exact else WEAK, put)
+        if not why:
+            return
+        if not sure:
+            if (id(targets), why) in self._said:        # another such row would say nothing new about these functions
+                return
+            self._said.add((id(targets), why))
+        kind = _KINDS.get(why, _OTHER)
+        self._write_call(self._place_in_binary(site, names), address, targets, proven and why != "uncertain_match", text,
+                         "; " + _UNNAMED[why], put, site.lines)
+        name, kinds = self._sets.get(id(targets), ("", 0))
+        if not kinds & kind:        # a set can be long
+            for target in targets:
+                self._kinds[target] |= kind
+            if name:
+                self._sets[id(targets)] = name, kinds | kind
 
-    def _write_call(self, caller: str, address: int, proven: bool, basis: str, note: str, put: _Put,
-                    lines: tuple[tuple[str, int], ...] = ()) -> tuple[int, ...]:
-        """Write a call to the functions at one address, and return them."""
-        found = self.one(address)
-        targets: dict[str, Any] = {"targets": [self.functions[target].key for target in found.every]}
-        if len(found.every) > 1:
-            name = f"0x{address:x}"
-            if address not in self._sets:
-                self._sets[address] = 0
-                put({"kind": "target_set", "set": name, **targets})
-            targets = {"target_set": name}
+    def _write_call(self, caller: str, address: int, targets: tuple[int, ...], proven: bool, basis: str, note: str, put: _Put,
+                    lines: tuple[tuple[str, int], ...] = ()) -> None:
+        listed: dict[str, Any] = {"targets": [self.functions[target].key for target in targets]} if (
+            len(targets) == 1 or id(targets) not in self._sets) else {}
+        if len(targets) > 1:
+            if listed:
+                name = f"0x{address:x}" if targets is self.one(address).every else f"may be {len(self._sets)}"
+                self._sets[id(targets)] = name, 0
+                put({"kind": "target_set", "set": name, **listed})
+            listed = {"target_set": self._sets[id(targets)][0]}
         file = self.file(lines[0][0]) if len(lines) == 1 else None
-        self._put_call(put, caller, "" if file is None else self._paths[file], 0 if file is None else lines[0][1], targets,
-                       proven and not found.possible, False, basis + found.notes + (note if note not in found.notes else ""))
-        return found.every
+        self._put_call(put, caller, "" if file is None else self._paths[file], 0 if file is None else lines[0][1], listed, proven,
+                       False, basis + (note if note not in basis else ""))
 
     def _put_call(self, put: _Put, caller: str, path: str, line: int, targets: dict[str, Any], proven: bool, complete: bool,
                   basis: str) -> None:
@@ -540,7 +694,8 @@ class _Converter:
         return tuple(_UNNAMED)[min(reasons) - 1], ("" if missing else "joined with ") + self._names(missing or around)
 
     def _names(self, numbers: Sequence[int]) -> str:
-        name = self.index.symbols[numbers[0]].name
+        first = self.index.symbols[numbers[0]]
+        name = first.name or first.linkage or "code without a name"
         return name[:_NAME_CHARS] + (f" and {len(numbers) - 1} more" if len(numbers) > 1 else "")
 
     def _place_in_binary(self, site: Site, names: str) -> str:
@@ -551,6 +706,8 @@ class _Converter:
 
     def _why_no_function(self, address: int) -> str:
         code = self.index.code.get(address)
+        if address < 0:
+            return "imported"
         if code is None:
             return "without_function"
         return tuple(_UNNAMED)[self._why[code.symbols[0]] - 1] if code.symbols else "with_linkage_name_only"
@@ -576,12 +733,13 @@ class _Converter:
 
         rows = []
         if place.direct:
-            found = self._resolve(frozenset(place.direct))
+            found = self.one(next(iter(place.direct))) if len(place.direct) == 1 else self._resolve(frozenset(place.direct))
             whole = not (found.missing or found.possible or place.indirect or is_open)
             if found.certain and exact:
                 rows.append(_Row(found.certain, DIRECT, True, whole))
             if loose := found.possible if exact else found.every:
                 rows.append(_Row(loose, basis(DIRECT, found), False, False))
+            rows += (_Row(targets, DIRECT + UNSURE + ("" if exact else WEAK), False, False) for targets in found.unsure)
         # One list must have everything that is called on the line.
         complete = place.complete and exact and alone and not place.direct and len(place.indirect) == 1
         for (method, proven), results in sorted(place.indirect.items()):
@@ -603,7 +761,9 @@ class _Converter:
             if owner < 0:
                 groups[-1 - owner, file, line][name] = place
                 continue
-            for row in self._rows(place, exact[owner], (owner, file, line) in self._open, alone(owner, file, line)):
+            rows = self._rows(place, exact[owner], (owner, file, line) in self._open, alone(owner, file, line))
+            self._count_open((owner, file, line), rows, place.pointers)
+            for row in rows:
                 yield owner, file, line, row
         for (number, file, line), members in groups.items():
             group = self.groups[number]
@@ -617,8 +777,14 @@ class _Converter:
                 rows = sorted({row._replace(basis=row.basis if LAMBDAS in row.basis else row.basis + LAMBDAS, proven=False,
                                             complete=False) for some in found for row in some})
             for function in group.functions:
+                self._count_open((function, file, line), rows, sum(place.pointers for place in members.values()))
                 for row in rows:
                     yield function, file, line, row
+
+    def _count_open(self, at: _At, rows: Iterable[_Row], pointers: int) -> None:
+        """The store must know of every pointer call that can have more targets, also if the source analysis doesn't have it."""
+        if pointers and at not in self._open and not any(row.complete for row in rows):
+            self._only_here[at[0], ONLY_HERE] += pointers
 
     # -- functions whose callers are known, and functions that aren't there -----------------------------
     def _known(self) -> list[tuple[int, Absent, bool]]:
@@ -638,7 +804,7 @@ class _Converter:
                 members[match.group][self.index.symbols[known.symbol].name] = known, absent
 
         for callers in self.index.closed_callers():
-            functions, shared, whole = self.at(callers.address)
+            functions, shared, whole, _ = self.at(callers.address)
             if shared or not whole or not functions[0][1].exact:
                 self.calls["known_callers_without_certain_function"] += 1
             else:
@@ -706,7 +872,9 @@ class _Converter:
     def _count_not_found(self) -> None:
         """Count the functions of the store without a body here. That proves nothing, so they get no row."""
         body, copy = set(), set()
+        # Only the code of a function has a linkage name, never an inlined copy.
         own = {number for code in self.index.code.values() for number in code.symbols}
+        own.update(number for number, symbol in enumerate(self.index.symbols) if symbol.linkage)
         for number, match in enumerate(self.matches):
             if match:
                 (body if number in own else copy).update(match.functions)
@@ -721,7 +889,7 @@ class _Converter:
         index, meta = self.index, self.program.meta
         put({"schema": SCHEMA, "build": meta["build"], "key_version": KEY_VERSION, "database_sha256": meta["origin"],
              "tool": index.tool, "tool_version": index.tool_version, "binary": index.binary, "binary_sha256": index.binary_sha256,
-             "symbols_sha256": index.symbols_sha256})
+             "symbols_sha256": index.symbols_sha256, "open_calls_listed": True})
         self.rows.clear()
         with_row: set[_At] = set()
         with_targets: set[_At] = set()
@@ -744,6 +912,12 @@ class _Converter:
                     with_targets.add(place)
         for found in self._caller_rows(known):
             put(found)
+        for (lists, why), calls in self._only_among.items():
+            self._only_here.update(dict.fromkeys(((caller, why) for caller in frozenset().union(*lists)), calls))
+        for (caller, why), calls in sorted(self._only_here.items()):
+            put({"kind": "open_call", "caller": self.functions[caller].key, "calls": calls, "basis": why})
+        if hidden := self.calls["open_calls_without_caller"]:
+            put({"kind": "open_calls_without_caller", "calls": hidden, "basis": NO_CALLER})
         put({"kind": "end", "rows": self.rows.total()})
         del self.rows["end"]
         self.open_calls = {"places": len(self._open_calls), "with_row": len(with_row), "with_targets": len(with_targets)}
@@ -761,7 +935,8 @@ class _Converter:
     def summary(self) -> dict[str, Any]:
         """The counts. ``open_calls``: places where the store has a pointer or virtual call whose targets it doesn't know."""
         return {
-            "binary": self.index.binary, "binary_sha256": self.index.binary_sha256, "functions_of_binary": self.symbol_counts,
+            "binary": self.index.binary, "binary_sha256": self.index.binary_sha256, "index": self.index.gaps(),
+            "functions_of_binary": self.symbol_counts,
             "lambda_groups": {"several_lambdas": len(self.groups), "not_settled": len(self._unsettled)},
             "calls": dict(sorted(self.calls.items())), "unnamed_callers": self.unnamed_callers,
             "open_calls": self.open_calls, "rows": dict(sorted(self.rows.items())),
@@ -874,13 +1049,72 @@ _VARIANT = re.compile(r"^\?\?_[EG]()|^(_Z.*[CD])[0-5](?=E)")
 
 def _more_functions(linkage: Iterable[str], names: list[str]) -> bool:
     """Whether code has linkage names of functions that the debug data doesn't have there. Then the linker joined them."""
-    found = {_VARIANT.sub(r"\1\2", name) for name in linkage}
-    return len(found) > len(names) or any(
-        not name.startswith("_Z") and not any(_belongs(name, own) or _belongs(name.removeprefix("_"), own) for own in names)
-        for name in found)
+    return bool(_more_names(linkage, names))
+
+
+def _more_names(linkage: Iterable[str], names: list[str]) -> list[str]:
+    """Those linkage names, or all if they are too many for the functions there and nothing says which ones are too many."""
+    found = {_VARIANT.sub(r"\1\2", name): name for name in linkage}
+    if len(found) > len(names):
+        return list(found.values())
+    return [name for variant, name in found.items() if not variant.startswith("_Z")
+            and not any(_belongs(variant, own) or _belongs(variant.removeprefix("_"), own) for own in names)]
 
 
 def _belongs(linkage: str, name: str) -> bool:
     """Whether a linkage name can be the function's own. If the linker joined functions, it can be that of another."""
     match = re.match(r"\?(?:\?\$)?(\w+)@", linkage) or re.fullmatch(r"(\w+)", linkage)
     return not match or name.startswith("?") or match[1] == _last(_normal(name))
+
+
+# The first sign of each operator by its code in a linkage name. One with a name, such as new, has none.
+_SIGNS = {**dict.fromkeys(("2", "3", "B", "_U", "_V"), ""), **{f"_{number}": sign for number, sign in enumerate("/%><&|^")},
+          **dict(zip("456789ACDEFGHIJKLMNOPQRSTUVWXYZ", "=><!=![-*+--+&-/%<<>>,(~^|&|*+-", strict=True))}
+_ITANIUM_SIGNS = {code: sign for sign, codes in {
+    "": "nw na dl da cv", "=": "aS eq", "+": "pl ps pL pp", "-": "mi ng mI mm pt pm", "*": "ml de mL", "/": "dv dV", "%": "rm rM",
+    "&": "an ad aN aa", "|": "or oR oo", "^": "eo eO", "~": "co", "<": "ls lS lt le ss", ">": "rs rS gt ge", "!": "ne nt", "(": "cl",
+    "[": "ix", ",": "cm"}.items() for code in codes.split()}
+_PART = re.compile(r"([1-9]\d{0,3})|[CD][0-5]|A\d+_|L[a-z]n?[0-9a-f]+E|S[0-9A-Z]*_|T\d*_")
+
+
+def _short(last: str) -> str:
+    """The last part of a name for a search that must not miss any. Operators only have their first sign, because what follows
+    can be template arguments, and those with a name can have that of a template parameter."""
+    return last if not last.startswith("operator") else last[:9] if re.match(r"operator\W", last) else "operator"
+
+
+@lru_cache(200_000)
+def _short_names(linkage: str) -> frozenset[str]:
+    """The short names that a function with this linkage name can have, or more."""
+    found = {LAMBDA} if "<lambda" in linkage or linkage.startswith("_Z") and "Ul" in linkage else set()
+    if linkage.startswith("_Z"):
+        # A name can end with a digit, and then the length of the next one follows, so a length can start at each digit.
+        names = {linkage[size.end(1):size.end(1) + int(size[1])] for size in re.finditer(r"(?=([1-9]\d{0,3}))", linkage)}
+        found.update(names)
+        starts, seen = [2], set()
+        while starts:       # the operators are between the names
+            if (at := starts.pop()) >= len(linkage) or at in seen:
+                continue
+            seen.add(at)
+            if (code := linkage[at:at + 2]) in _ITANIUM_SIGNS:
+                found.add(f"operator{_ITANIUM_SIGNS[code]}")
+            if not (part := _PART.match(linkage, at)):
+                starts.append(at + 1)
+                continue
+            starts.append(part.end() + int(part[1] or 0))
+            if part[1] and (linkage[part.end():part.end() + 1] in ("E", "_") or starts[-1] > len(linkage)):
+                starts.append(part.end())       # it can also be the value of a template argument or the size of a vector
+        if re.search(r"D[0-5]", linkage):
+            found.update(f"~{name}" for name in names)
+    elif linkage.startswith("?"):
+        if operator := re.match(r"\?(?:\?\$)?\?(_?\w)", linkage):
+            if operator[1] in _SIGNS:
+                found.add(f"operator{_SIGNS[operator[1]]}")
+            elif operator[1] in ("0", "1", "_G", "_E"):
+                sign = "" if operator[1] == "0" else "~"
+                found.update(sign + name for name in re.findall(r"(?<![A-Za-z_])([A-Za-z_]\w*)@", linkage[operator.end():]))
+        elif name := re.match(r"\?(?:\?\$)?(\w+)@", linkage):
+            found.add(name[1])
+    elif name := re.match(r"@?(\w+)", linkage):
+        found.update((name[1], name[1].removeprefix("_")))
+    return frozenset(found)

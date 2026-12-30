@@ -555,7 +555,7 @@ def test_only_complete_evidence_about_a_function_rules_out_that_its_library_call
         def evidence():
             keys, sha, path = {row[9]: row[0] for row in case.rows("functions")}, "1" * 64, folder / "evidence.jsonl"
             rows = [{"schema": SCHEMA, "build": "b", "key_version": "k2", "database_sha256": "d" * 64, "tool": "reader", "tool_version": "1",
-                     "binary": "bin/a", "binary_sha256": sha, "symbols_sha256": None, **header},
+                     "binary": "bin/a", "binary_sha256": sha, "symbols_sha256": None, "open_calls_listed": True, **header},
                     *({"kind": "no_other_callers", "function": keys[name], "references": [], "inlined_at": copies, "without_key": 0,
                        "image_gaps": 0, "basis": "every reference"}
                       for name, copies in (("net::Conn::flush()", []), ("net::grow<int>(int)", []), ("net::hash(int)", None))),
