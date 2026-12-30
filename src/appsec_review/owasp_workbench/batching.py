@@ -42,7 +42,9 @@ _PROCEDURE_KEYS = ("rule_version", "control_identity", "component_id", "procedur
                    "caller_dependence", "prerequisites",
                    "subject_scope", "criteria", "evidence_mode", "required_categories", "static_limits",
                    "insufficient")
-TRIM_TIERS = ("graph_context", "routing_context", "limitations", "looked_up_source", "distant_evidence",
+# Questions are asked apart before the source that was looked up for them is left out.
+LOOKED_UP_TIER = "looked_up_source"
+TRIM_TIERS = ("graph_context", "routing_context", "limitations", LOOKED_UP_TIER, "distant_evidence",
               "uncited_evidence")
 READING_RULE = ("Each row cites its evidence by evidence_ids into `evidence`; its component context is under "
                 "`components`; the fields of a row's `procedure` apply to every one of its proof_obligations. "
@@ -212,12 +214,12 @@ def _apply(view: dict[str, Any], tier: str) -> dict[str, Any] | None:
         for item in view["components"].values():
             item["limitations"] = []
         return {"component_limitations_omitted": count}
-    if tier in {"looked_up_source", "distant_evidence", "uncited_evidence"}:
+    if tier in {LOOKED_UP_TIER, "distant_evidence", "uncited_evidence"}:
         cited = _cited(view)
         kept = {link["evidence_id"] for row in view["packages"] for link in row.get("call_context", {}).get("links", ())
                 if link["relation"] == "caller" or called_function(str((view["evidence"].get(link["evidence_id"], {}).get(
                     "source_subject") or {}).get("name", ""))) == 0}
-        chosen = {"looked_up_source": lambda identity, record: record.get("looked_up"),
+        chosen = {LOOKED_UP_TIER: lambda identity, record: record.get("looked_up"),
                   # The callers and the called checks that the code graph linked are the last context to go.
                   "distant_evidence": lambda identity, record: identity not in kept,
                   "uncited_evidence": lambda identity, record: True}[tier]
@@ -358,7 +360,7 @@ def _split_obligations(package: Mapping[str, Any], *, estimate: Callable[[Mappin
         sub_trimmed, sub_tiers, sub_after = trim(sub_view, estimate=estimate, budget=target, before=sub_size)
         if "trimmed" in sub_trimmed:
             sub_trimmed["trimmed"]["max_input_tokens"] = budget
-        if sub_after <= target:
+        if sub_after <= target and not (len(items) > 1 and LOOKED_UP_TIER in sub_tiers):
             names = ", ".join(sub_tiers) if sub_tiers else "nothing trimmable"
             gap = (f"input_budget: request estimate {sub_size} tokens exceeded max_input_tokens {budget}; trimmed "
                    f"{names} to {sub_after} tokens; omitted material stays reachable only through bounded "
@@ -433,7 +435,7 @@ def plan_parts(packages: Sequence[Mapping[str, Any]], *, estimate: Callable[[Map
     row_id = str(packages[0].get("row_id", "row-0"))
     trimmed, tiers, after = trim(view, estimate=estimate, budget=budget, before=size)
     headroom_budget = max(1, budget * 4 // 5)
-    if after > headroom_budget:
+    if after > headroom_budget or LOOKED_UP_TIER in tiers:
         split = _split_obligations(packages[0], estimate=estimate, budget=budget,
                                    max_supported_obligations=max_supported_obligations)
         if split is not None:

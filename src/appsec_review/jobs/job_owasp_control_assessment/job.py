@@ -126,7 +126,7 @@ from appsec_review.owasp_workbench.engine import (
 from appsec_review.owasp_workbench.evidence import EvidenceResolver, accepted_inputs
 from appsec_review.owasp_workbench.earlier_failures import Earlier, note_earlier, read_earlier, with_findings
 from appsec_review.owasp_workbench.observations import (
-    ASSESSOR_ONLY, DISPUTED, NO_FAILURE_FOUND, NOT_APPLICABLE, REVIEWER_ONLY, dispute_of,
+    ASSESSOR_ONLY, BESIDES, DISPUTED, NO_FAILURE_FOUND, NOT_APPLICABLE, REVIEWER_ONLY, dispute_of,
 )
 from appsec_review.owasp_workbench.control_groups import (
     asked_beyond_sample, leave_out, leave_out_controls, refuse_unknown_controls,
@@ -138,7 +138,9 @@ from appsec_review.owasp_workbench.question_sets import handler_gap, uncovered_h
 from appsec_review.owasp_workbench.compiled_branches import load as load_branches
 from appsec_review.owasp_workbench.recorded_expansions import load as load_macro_facts
 from appsec_review.owasp_workbench.repeats import ask_once, is_repeat, record_repeats
+from appsec_review.owasp_workbench.switches import DEPENDS_ON_SWITCH
 from appsec_review.owasp_workbench.versions import implemented_parser_versions
+from appsec_review.owasp_workbench.whole_source import WholeSource
 from appsec_review.reachability.callers import ProgramCallers
 from appsec_review.reachability.published import published_stores
 from appsec_review.review.issue_gate import stores_of_target
@@ -689,6 +691,7 @@ def _resolver(unit: UnitContext) -> EvidenceResolver:
                                                       selection=core.selection),
                                 max_source_lines=typed.max_source_lines)
     resolver.definitions = (unit.outputs.get("batching.build_packages") or {}).get("definitions")
+    resolver.whole_source = WholeSource(resolver.scope.source_files, open_source=resolver.source_text, root=core.target_root)
     return resolver
 
 
@@ -2647,6 +2650,7 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
             "disputed_observation_count": states.count(DISPUTED),
             "reviewer_only_observation_count": states.count(REVIEWER_ONLY),
             "assessor_only_observation_count": states.count(ASSESSOR_ONLY),
+            "besides_the_question_observation_count": states.count(BESIDES),
             "unreviewed_cannot_verify_count": _unreviewed_cannot_verify(reviewed_batches),
             "gap_count": gap_count})
         value = {"schema": "appsec-review/verified-control-results/1", "results": verified}
@@ -2814,6 +2818,8 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
                 item.get("final_outcome") == NOT_APPLICABLE for row in results for item in row.get("obligations", ())),
             "questions_without_a_failure_found": sum(
                 item.get("final_outcome") == NO_FAILURE_FOUND for row in results for item in row.get("obligations", ())),
+            "questions_that_depend_on_a_switch": sum(
+                item.get("final_outcome") == DEPENDS_ON_SWITCH for row in results for item in row.get("obligations", ())),
             "failures_claimed_by_one_model": sum(
                 (dispute_of(item) or {}).get("reason") == ASSESSOR_ONLY
                 for row in results for item in row.get("obligations", ())),

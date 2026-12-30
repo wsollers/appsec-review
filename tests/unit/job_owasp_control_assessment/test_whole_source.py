@@ -1,0 +1,203 @@
+"""A name that an answer calls missing is looked for in every file, and only a complete search says that it is nowhere."""
+from __future__ import annotations
+
+import errno
+from types import SimpleNamespace
+
+import pytest
+
+from appsec_review.owasp_workbench import named_code, side_context, subject_selection
+from appsec_review.owasp_workbench.read_focus import SourceText
+from appsec_review.owasp_workbench.whole_source import MAX_PARSED, WholeSource, choose
+
+FILES = {
+    "engine/queue.h": """#pragma once
+namespace engine {
+constexpr int kMaxItems = 64;
+enum class Kind { kFirst, kSecond };
+class Queue : public Base {
+public:
+    Queue();
+    explicit Queue(int size) : m_size(size) {}
+    Queue(const Queue &) = delete;
+    int Size() const;
+    void Add(int size);
+private:
+    int m_size = 0;
+    unsigned short m_count;
+};
+}
+""",
+    "engine/queue.cpp": """#include "queue.h"
+// Queue::Lost() { } is only spoken of
+namespace engine {
+Queue::Queue() {
+    m_size = 1;
+}
+#ifdef SMALL
+int Queue::Size() const {
+#else
+int Queue::Size() const
+{
+#endif
+    return m_size;
+}
+}
+""",
+    "engine/base.h": "class Base {\npublic:\n    bool Ready() { return true; }\n    void Stop();\nprotected:\n    char *m_name;\n};\n",
+    "game/first.cpp": "static const int kLimit = 4;\nbool First::Check(int a) {\n    return a < kLimit;\n}\n",
+    "game/second.cpp": "static const int kLimit = 8;\nbool Second::Check(int a) {\n    return Check(a - 1) && a < kLimit;\n}\n",
+    "game/use.cpp": "void Use() {\n    if (Check(1)) {\n        Missing();\n    }\n    MadeBy(2);\n    Spoken();\n}\n",
+    "game/made.cpp": "DEFINE_HANDLER(MadeBy)\n",
+    "game/value.h": "#ifdef WIDE\n#define ROWS 32\n#else\n#define ROWS 16\n#endif\n",
+    "tool/build.lua": "Spoken = 1\n",
+}
+
+
+def whole(files=FILES, broken=None, **about):
+    def read(identity):
+        if identity == broken:
+            raise ValueError("not readable")
+        lines, language = files[identity].splitlines(), subject_selection.subject_language(identity)
+        return SourceText(identity, "s", lines, subject_selection.parse_subjects(files[identity], language=language)
+                          if language else (), language, None)
+
+    return WholeSource([SimpleNamespace(path=path, identity=path, language=None, **about.get(path, {})) for path in files],
+                       open_source=read)
+
+
+@pytest.mark.parametrize("name, own, match, places", [
+    ("Queue::Size", "", "named", [("engine/queue.cpp", (10, 14))]),
+    ("engine::Queue::Size", "", "named", [("engine/queue.cpp", (10, 14))]),
+    ("Queue::Ready", "", "in_base_class", [("engine/base.h", (3, 3))]),
+    ("Ready", "Queue", "in_base_class", [("engine/base.h", (3, 3))]),
+    ("Size", "", "only_definition", [("engine/queue.cpp", (10, 14))]),
+    ("Use", "", "only_definition", [("game/use.cpp", (1, 7))]),
+    ("Queue", "", "only_definition", [("engine/queue.h", (5, 15))]),
+    ("Queue::Queue", "", "one_of_several", [("engine/queue.cpp", (4, 6)), ("engine/queue.h", (8, 8))]),
+    ("kMaxItems", "", "only_definition", [("engine/queue.h", (3, 3))]),
+    ("kSecond", "", "only_definition", [("engine/queue.h", (4, 4))]),
+    ("Check", "", "one_of_several", [("game/first.cpp", (2, 4)), ("game/second.cpp", (2, 4))]),
+    ("Second::Check", "", "named", [("game/second.cpp", (2, 4))]),
+    ("Check", "Second", "one_of_several", [("game/second.cpp", (2, 4))]),
+    ("kLimit", "", "one_of_several", [("game/first.cpp", (1, 1)), ("game/second.cpp", (1, 1))]),
+], ids=lambda value: value if isinstance(value, str) else "")
+def test_a_definition_is_found_in_any_file(name, own, match, places):
+    found = choose(whole(), name, own)
+    assert (found.match, sorted((place.path, place.lines) for place in found.places)) == (match, places)
+
+
+@pytest.mark.parametrize("name", ["Queue::Lost", "Missing", "MadeBy", "Spoken", "return", "ROWS", "Stop"])
+def test_what_only_has_the_name_is_no_definition(name):
+    assert choose(whole(), name) is None
+
+
+@pytest.mark.parametrize("name, nowhere", [
+    ("Missing", True), ("Queue::Lost", True), ("Queue::Stop", True), ("Gone::Check", True), ("Nowhere::Never", True),
+    ("Queue::Size", False), ("Queue::Ready", False), ("Check", False),
+    ("engine", False), ("m_size", False), ("Queue::m_count", False), ("size", False),  # declared, though not defined
+    ("engine", False), ("m_size", False), ("Queue::m_count", False), ("size", False),  # declared, though not defined
+    ("MadeBy", False),  # a macro can define it
+    ("Spoken", False),  # in a file that isn't parsed
+    ("ROWS", False),
+])
+def test_only_a_complete_search_says_that_a_name_is_nowhere(name, nowhere):
+    assert whole().nowhere(name) is nowhere
+
+
+def test_a_file_that_cannot_be_read_leaves_the_search_open():
+    assert not whole(broken="game/value.h").nowhere("Missing")
+    found = choose(whole(broken="game/value.h"), "Size")
+    assert (found.match, found.complete) == ("one_of_several", False)
+
+
+def test_a_definition_outside_the_reviewed_code_leaves_the_search_open():
+    source = whole(**{"game/first.cpp": {"disposition": "third_party"}})
+    assert [place.path for place in choose(source, "Check").places] == ["game/second.cpp"]
+    assert choose(source, "Check").match == "one_of_several"
+
+
+def test_a_name_that_too_many_files_define_is_not_chosen():
+    many = {f"app/f{number}.cpp": f"bool C{number}::Run() {{\n    return true;\n}}\n" for number in range(MAX_PARSED + 1)}
+    assert choose(whole(many), "Run") is None and not whole(many).nowhere("Run")
+    assert choose(whole(many), "C3::Run").match == "named"
+
+
+def test_a_failing_disk_is_not_a_file_without_the_name():
+    def broken(identity):
+        raise OSError(errno.EIO, "disk")
+
+    source = WholeSource([SimpleNamespace(path="a.cpp", identity="a.cpp", language=None)], open_source=broken)
+    with pytest.raises(OSError, match="disk"):
+        source.look("Check")
+
+
+@pytest.mark.parametrize("name, lines", [
+    ("m_size", [(13, 13)]), ("m_count", [(14, 14)]), ("m_name", [(6, 6)]), ("Stop", [(4, 4)]), ("size", []), ("Lost", []),
+])
+def test_the_declaration_of_a_member_is_found_in_the_class_or_its_base(name, lines):
+    assert [place.lines for place in whole().declared("Queue", name)] == lines
+
+
+def given(name, *, source=None, own="", listed=(), held=()):
+    return named_code.entries(source or whole(), [name], own=own, path="game/use.cpp", listed=listed, held=held, hide=str)
+
+
+def test_a_member_that_two_bases_define_is_not_chosen():
+    files = {"left.h": "class Left {\npublic:\n    int Size() { return 1; }\n    int Only() { return 1; }\n};\n",
+             "right.h": "class Right {\npublic:\n    int Size() { return 2; }\n};\n",
+             "both.h": "class Both : public Left, public Right {\n    int m_own;\n};\n"}
+    source = whole(files)
+    assert source.inherited("Both", "Size") is None
+    assert source.inherited("Both", "Only")[0] == "Left"
+
+
+def test_one_definition_is_given_with_how_it_was_found():
+    entry, = given("Queue::Size")
+    assert (entry["found_as"], entry["path"], entry["lines"]) == ("named", "engine/queue.cpp", [10, 14])
+    assert "return m_size" in entry["text"] and entry["conditions"] and not side_context.is_possible(entry)
+
+
+def test_of_several_definitions_all_are_given_or_each_is_only_possible():
+    assert [(entry["one_of"], side_context.is_possible(entry)) for entry in given("kLimit")] == [(2, False), (2, False)]
+    one, = given("kLimit", listed=["game/first.cpp"])
+    assert side_context.is_possible(one) and one["other_places"] == [{"path": "game/first.cpp", "line": 1}]
+    one, = given("kLimit", held=[("game/first.cpp", 1, 4)])
+    assert not side_context.is_possible(one) and one["one_of"] == 2
+
+
+def test_a_namesake_of_another_class_is_only_possible():
+    assert {side_context.is_possible(entry) for entry in given("Gone::Check")} == {True}
+
+
+def test_a_macro_and_a_member_without_a_body_are_given_too():
+    macro, = given("ROWS")
+    assert [one["definition"] for one in macro["definitions"]] == ["#define ROWS 32", "#define ROWS 16"]
+    member, = given("Queue::m_count")
+    assert (member["found_as"], member["text"].strip()) == ("declared", "unsigned short m_count;")
+
+
+@pytest.mark.parametrize("said, known, wanted", [
+    ("Queue::Size is not shown and kLimit is unknown", [], ["Queue::Size", "kLimit"]),
+    ("engine::Queue::Size and Size", [], ["engine::Queue::Size"]),
+    ("Queue::Size", ["engine::Queue::Size"], []),
+    ("Queue::Size", ["Stack::Size"], ["Queue::Size"]),
+    ("Size", ["Stack::Size"], []),
+    ("the size in RowTable.cpp and std::string::find", [], []),
+])
+def test_what_an_answer_names_is_looked_for_once(said, known, wanted):
+    assert named_code.wanted(said, {"Size", "kLimit", "size", "find", "RowTable"}, known) == wanted
+
+
+def test_a_pass_that_names_what_was_only_possible_is_noticed():
+    entries = [{"kind": "named_code", "name": "First::Check", "match": "possible", "primary_evidence_ids": ["e"]},
+               {"kind": "named_code", "name": "First::Size", "primary_evidence_ids": ["e"]}]
+    names = named_code.only_possible(entries, ["e"])
+    assert names == ["Check"] and named_code.only_possible(entries, ["other"]) == []
+    assert named_code.rests_on_possible(names, "Check bounds it", "Own::Run") == ["Check"]
+    assert named_code.rests_on_possible(names, "Checked and rechecks", "Own::Run") == []
+    assert named_code.rests_on_possible(names, "Check bounds it", "Own::Check") == []
+
+def test_only_files_with_every_whole_word_are_looked_at():
+    source = whole({"a.cpp": "int Rows;\nTable t;", "b.cpp": "int RowsLeft; Table t;", "c.cpp": "int Rows;", "d.cpp": ""}, "d.cpp")
+    assert [(path, text) for path, *_, text in source.holding("Rows", "Table")] == [("a.cpp", "int Rows;\nTable t;"), ("d.cpp", None)]

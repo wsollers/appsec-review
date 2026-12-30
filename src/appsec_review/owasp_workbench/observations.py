@@ -7,6 +7,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
+from . import other_flaws
 from .standards import digest
 
 
@@ -15,6 +16,8 @@ REVIEWER_ONLY = "reviewer_only"
 ASSESSOR_NOT_APPLICABLE = "assessor_not_applicable"
 # The assessor failed it with a valid citation, and neither the reviewer nor the second verifier confirmed that.
 ASSESSOR_ONLY = "assessor_only"
+# A model mentioned the flaw in a limitation while it answered another question. Nobody was asked about it.
+BESIDES = "besides_the_question"
 # On a batch without any answer of the assessor: the verifiers still check what an earlier attempt found.
 EARLIER_TO_CHECK = "earlier_failures_to_check"
 # How the limitations begin that say on how little a confirmed failure rests.
@@ -38,6 +41,7 @@ _LABELS = {
     ASSESSOR_NOT_APPLICABLE: "Disputed, the assessor said the question does not apply and the independent reviewer "
                              "failed it: ",
     ASSESSOR_ONLY: "Claimed by the assessor only, neither other model confirmed it: ",
+    BESIDES: "To be checked, mentioned in an answer to another question about this function and checked by nobody: ",
 }
 
 
@@ -53,6 +57,8 @@ def no_failure_found(outcome: Any, review: Any) -> bool:
 
 def dispute_of(obligation: Mapping[str, Any]) -> dict[str, str] | None:
     """Who said what, if only one of assessor and reviewer failed an obligation and the result does not fail it."""
+    if obligation.get("besides"):
+        return {"assessor": "not_asked", "independent_reviewer": "not_asked", "reason": BESIDES}
     outcomes = (obligation.get("outcome"), (obligation.get("independent_assessment") or {}).get("outcome"))
     if outcomes == ("satisfied", "not_satisfied") and obligation.get("disposition") == "dissent":
         return {"assessor": "satisfied", "independent_reviewer": "not_satisfied"}
@@ -69,7 +75,7 @@ def dispute_of(obligation: Mapping[str, Any]) -> dict[str, str] | None:
 
 def disputed_answer(obligation: Mapping[str, Any], dispute: Mapping[str, Any]) -> Mapping[str, Any]:
     """The answer that found the disputed failure; only its evidence counts for the lead."""
-    return obligation if dispute.get("reason") == ASSESSOR_ONLY else obligation["independent_assessment"]
+    return obligation if dispute.get("reason") in {ASSESSOR_ONLY, BESIDES} else obligation["independent_assessment"]
 
 
 def dispute_label(dispute: Mapping[str, Any] | None) -> str:
@@ -109,10 +115,21 @@ def disputed_observations(row_id: str, obligation: Mapping[str, Any]) -> list[di
         return []
     return [{**item, "observation_id": digest({"observation": item["observation_id"], "dispute": dispute,
                                                "obligation": item["obligation_id"]}),
-             "state": dispute["reason"] if dispute.get("reason") in {REVIEWER_ONLY, ASSESSOR_ONLY} else DISPUTED,
+             "state": dispute["reason"] if dispute.get("reason") in {REVIEWER_ONLY, ASSESSOR_ONLY, BESIDES} else DISPUTED,
              "dispute": dispute}
             for item in obligation_observations(row_id, disputed_answer(obligation, dispute),
                                                 obligation["disposition"])]
+
+
+def besides_observations(row_id: str, obligation: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """The flaws that the answers mention besides the question, as one observation that nobody has checked."""
+    if (finding := other_flaws.finding(obligation)) is None:
+        return []
+    evidence, dispute = finding["contradictory"], dispute_of(finding)
+    return [{"mechanism": finding["rationale"], "severity": "unknown", "ship_blocking": False,
+             "observation_id": digest({"row": row_id, "obligation": finding["obligation"]["obligation_id"]}),
+             "state": BESIDES, "obligation_id": finding["obligation"]["obligation_id"], "evidence": evidence,
+             "verification_outcome": "unresolved", "dispute": dispute}]
 
 
 def missing_reviewer_only(row_id: str, obligations: Iterable[Mapping[str, Any]],

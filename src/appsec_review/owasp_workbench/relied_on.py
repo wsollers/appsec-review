@@ -36,6 +36,10 @@ _OF_CALLERS = re.compile(r"(?<!\w)(?<!::)(?:callers?|call(?:ing)?[\s_-]*(?:sites
 # These mostly speak of what the asked function gives back or gets, not of what a caller does: see ``_without_handed``.
 _HANDED = re.compile(r"\bto\s+(?:(?:the|its|their|any|every|each|all)\s+)?callers?\b|\bcallers?(?:['\u2019]s?\b|-(?=\w))", re.IGNORECASE)
 _CHECK = r"\w*(?:check|valid|guard|limit|authori[sz]|enforc|ensur|guarant|reject|verif|restrict|clamp|saniti[sz])"
+# That an answer holds whoever calls: it then rests on no caller, unless it also speaks of one in other words.
+_WHOEVER_CALLS = re.compile(
+    r"(?<!\bnot )(?<!\bnever )\b(?:regardless|irrespective|independent(?:ly)?)\s+of\s+"
+    r"(?:(?:the|its|their|any|all|what|which|how|actual)\s+){0,2}callers?(?:['\u2019]s?)?(?!\w|::)", re.IGNORECASE)
 _THEIR_CHECK = re.compile(rf"\s*(?:(?!(?:is|are|was|were|has|have)\b)[\w-]+\s+){{0,2}}{_CHECK}", re.IGNORECASE)
 _THEIR_LIMIT = re.compile(r"\w*['\u2019]s?\s+limit\s+(?:parameter|argument|value)\b", re.IGNORECASE)  # What they pass
 _THEY_DO = re.compile(r"\s*,?\s*(?:which|who|that|to)\b", re.IGNORECASE)
@@ -66,11 +70,12 @@ class Callers(NamedTuple):
     called: list[Caller]  # what the asked function calls: its name can be the same as that of a caller
     maybe_called: list[Caller]  # called functions that no established call leads to
     known: Sequence[Mapping[str, Any]] = ()  # what the run knows about all callers, see ``known_callers``
+    local: bool = False  # the asked function's own code can decide the question
 
 
 def callers(context: Mapping[str, Any], records: Mapping[str, Mapping[str, Any]], primaries: Iterable[str],
             *, bound: Iterable[str] = (), reached: Iterable[Mapping[str, Any]] = (),
-            known: Sequence[Mapping[str, Any]] = ()) -> Callers:
+            known: Sequence[Mapping[str, Any]] = (), local: bool = False) -> Callers:
     """The known callers of these questions.
 
     ``bound`` holds the cited records in whose source a plain call of the asked function by its name was found, ``reached``
@@ -85,7 +90,7 @@ def callers(context: Mapping[str, Any], records: Mapping[str, Mapping[str, Any]]
              for identity in sorted(primaries) if (record := records.get(identity)) and "source_subject" in record
              and "lines" in (locator := record["reference"]["locator"])]
     return Callers(asked, sure, _not_among(sure, found), called,
-                   _not_among([item for item in called if item.established], called), known)
+                   _not_among([item for item in called if item.established], called), known, local)
 
 
 def only_possible(known: Callers, rationale: str) -> list[str]:
@@ -98,6 +103,8 @@ def only_possible(known: Callers, rationale: str) -> list[str]:
         _short(name) for caller in known.established for name in caller.names}
     said: dict[str, None] = {}
     for caller in known.possible:
+        if _makes_what_ends(known, caller):
+            continue
         if any(_says_caller(known, rationale, name, others) or _short(name) in as_callers for name in caller.names) \
                 or _points_at(_places_for(known, caller, places), caller, others):
             said[_placed(caller)] = None
@@ -116,7 +123,7 @@ def all_callers(callers: Callers, rationale: str, cited: Iterable[tuple[str, Seq
     if not callers.asked:
         return [], []
     cited = [(calls._spelling(path), (lines[0], lines[1])) for path, lines in cited]
-    said = _without_files(rationale)
+    said = _without_whoever(callers, _without_files(rationale))
     word = _OF_CALLERS.search(said if cited else _without_handed(said))
     cited = cited if word else []
     places = _places(rationale, callers.asked[0].path, {item.path for item in (
@@ -128,6 +135,8 @@ def all_callers(callers: Callers, rationale: str, cited: Iterable[tuple[str, Seq
         seen = {caller: any(caller.lines and calls._spelling(caller.path) == path and _overlap(caller.lines, lines)
                             for path, lines in cited) for caller in direct}
         said = [caller for caller in direct if seen[caller] or _named(callers, caller, rationale, places)]
+        if all(_makes_what_ends(callers, caller) for caller in said):
+            said = []
         if len(direct) > 1 and said:  # Then a caller called "check" isn't named by the word alone.
             seen.update((caller, seen[caller] or _surely_named(caller, rationale, places)) for caller in said)
         else:
@@ -163,6 +172,20 @@ def all_callers(callers: Callers, rationale: str, cited: Iterable[tuple[str, Seq
         else:
             limits += _limits(known)
     return gaps, list(dict.fromkeys(limits))
+
+
+def _without_whoever(known: Callers, text: str) -> str:
+    """The text without "regardless of callers", if the asked function's own code can decide the question."""
+    return _WHOEVER_CALLS.sub(" ", text) if known.local else text
+
+
+def _makes_what_ends(known: Callers, caller: Caller) -> bool:
+    """A constructor of the class whose destructor is asked about, or that class.
+
+    An answer names it for what it does with the members, and that holds whether or not it also runs the destructor.
+    """
+    ended = {_short(name)[1:] for asked in known.asked for name in asked.names if _short(name).startswith("~")}
+    return bool(ended) and {_short(name) for name in caller.names} <= ended
 
 
 def _without_handed(rationale: str) -> str:
@@ -264,7 +287,7 @@ def of_callers(known: Callers, rationale: str) -> str | None:
     """The word with which a rationale speaks of callers, if every known caller is only possible."""
     if known.established or not known.possible:
         return None
-    found = _OF_CALLERS.search(_without_files(rationale))
+    found = _OF_CALLERS.search(_without_whoever(known, _without_files(rationale)))
     return " ".join(found[0].split()) if found else None
 
 

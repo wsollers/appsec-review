@@ -540,7 +540,8 @@ job refuses to start otherwise.
 `owasp-request-assembly/2` applies a second bound to the fully assembled request, including
 actual guidance, contracts and limits. It hoists shared evidence/component context per request
 and common procedure fields across each row's obligations, not all procedure text across rows.
-Oversized multi-row batches bisect recursively. An oversized singleton trims graph context,
+Oversized multi-row batches bisect recursively, and a row is split by question before source the assessor looked up is left
+out. An oversized singleton trims graph context,
 nonclassifying routing context, shared limitations, source the assessor looked up (in a review) and uncited
 evidence, in that order. Of the uncited evidence, callers and called checks that the code graph linked go last.
 A list of more than 12 coverage gaps enters a request as a count per reason, plus the few gaps on the lines of an
@@ -709,6 +710,11 @@ place once, within the same bounds.
   Otherwise one comparison with a sibling function would lose the defect. If the cited text has a call with the short name of the
   asked function, the answer stays `cannot_verify`, because that call may mean another function; a declaration is no call. The
   second model and the failure check still judge the answer. `satisfied` and `not_applicable` have no such exception.
+- **Links that the text proves.** The code graph misses calls when a build is incomplete, and it has no link from a method to its
+  class. A citation still counts as linked in three cases (`own_links.py`): the body of the function's own class; a method of
+  the same class that is called without an object; and a function that is called with its class or namespace. Nothing else in
+  the whole source may be meant. A call through an object, or one that a derived class can take over, stays unlinked, and
+  a call that the graph has as only possible stays possible.
 - **Behind library code.** Often the direct caller is code whose source can't be shown, such as the library function that runs a
   stored lambda. The reader then goes up to the nearest functions with readable source, for example the dispatcher that picks
   a handler from a table. Such a caller has `toward` with the functions between and is always `possible`. It goes up at most 8 calls, stops where a
@@ -775,6 +781,10 @@ that the caller makes or that is left to it ("the caller's permission check cove
 such as `check` names one of several callers only with its class, quoted or with a bracket. `not_satisfied` can rest on a single
 caller with an established call.
 
+An answer to a question about one operation (a copy, a calculation, a release, a log line) can say that it holds whatever the
+callers pass, for example because all sizes are constants. Such an answer rests on no caller and needs none. A constructor or the
+body of the function's own class doesn't count as a caller that the answer cites.
+
 **The code of each caller must have been given.** A name isn't enough: each of these callers needs its code in what the answer
 was made from, in the first request or in source that was read later. The whole function counts, or, for a long one, the
 part around the call; if a caller calls twice, both calls. Text that was cut off or left out for lack of room doesn't count. If
@@ -838,7 +848,7 @@ through the missing-source step, which gives them in the same form: every defini
 a line alone. For a macro that only a readable file shows, `list_may_be_incomplete` says that no build was asked. A macro
 never removes a question.
 
-Source that was looked up for the assessor and does not fit into the reviewer's request is counted in the package's
+Source that was looked up for the assessor and does not fit into the reviewer's request is named in the package's
 limitations and in the gaps of the row. Continued lines are joined before credentials are hidden, so that a value on the
 line after a backslash is hidden too; the excerpt keeps its number of lines. Of a long function only parts are sent; its
 credentials are hidden in the whole text first, since one can begin on a line that is left out.
@@ -955,8 +965,11 @@ repeated questions are joined. They are recorded as not assessed and counted by 
 Assessment dispatches actual configured `Infer` requests over bounded packages. A separate fresh
 **blinded reviewer** receives the original evidence and the source the worker looked up, never the worker's
 answer or transcript (two exceptions, both below: a failure that one model found and then no longer stated, and one that two models found in an earlier attempt). Looked-up source is read again from the accepted files and sent as ordinary evidence, in the
-order of the lookups, up to a quarter of the reviewer's input limit (`looked_up.py`). The reviewer is not told what
+order of the lookups (`looked_up.py`). Each question has its own room, a third of the reviewer's input limit, whatever else its
+batch asks. If the request gets too large, it is split before any of this source is left out. What still doesn't fit is named in
+the limitations and gaps with its place and question. The reviewer is not told what
 the worker concluded from it, asked for in vain or cited.
+Definitions, callers and the other code of the follow-up turns go with it, for the questions that they were given to.
 It answers every obligation the worker judged `satisfied` or `not_satisfied`. Of those without a verdict it
 answers the share set by `cannot_verify_review_share` (none by default); the others stay `cannot_verify` and
 are counted as not reviewed.
@@ -1012,19 +1025,62 @@ Functions that established calls lead to from the asked one, up to three calls a
 (`called_functions` in the package; the request itself doesn't list them). Then all files that the request may read are
 searched, the asked function's own file first. The class that the answer gives with a name counts: a function of the
 same name in another class is read only if there is no better match. What was read this way can be cited like other source.
-Named functions that no readable source has are listed in the `limitations` of the answer, so the reason for an open
-question is a fact that is really missing.
-If the open answer speaks of callers, a call site, a dispatcher or what is upstream, the turn gives the code of the known callers
-that it had not (at most 8 and 16,000 characters, a long one around its call) and a `known_callers` list with `complete`, the
+What none of these files has is looked for by its name in every accepted file of the reviewed source, whatever component it
+belongs to (`whole_source.py`, `named_code.py`). The entry (`named_code`) says how the definition was found:
+
+| `found_as` | Meaning | Can a pass rest on it? |
+|---|---|---|
+| `named` | the only one in the class that the answer gave | yes |
+| `only_definition` | the only one with this name | yes |
+| `in_base_class` | the one in a base of that class | yes |
+| `one_of_several` | one of `one_of` that can be meant; `other_places` names the rest | only if all of them were given |
+| `declared` | a declaration without its body | no body was found |
+
+`limitations` says that a name was "looked for in the whole reviewed source and not defined there" only if that is so. It isn't
+said if a file couldn't be read, the word is in a file whose language isn't parsed, a macro gets or defines the name, another part of
+the source defines it, or more than 16 files seem to define it.
+If the open answer speaks of callers, a call site, a dispatcher or what is upstream, or the function has at most three known
+callers, the turn gives the code of the known callers that it had not (at most 8 and 16,000 characters, a long one around its call) and a `known_callers` list with `complete`, the
 reasons why there can be others, and which code is `not given`. If all of these were shown, the callers of the callers come next.
 A dispatcher that runs many asked functions through a table is given once, marked `possible`, with all of them in `asked`. A
 known caller with an established call can also be cited when a lookup read it. The files are searched for calls of the asked name
 only if no caller is known, because a common name also finds calls of other functions.
 The same extra turn gives definitions of what the answer names as missing even if no listed file has them: a macro, a
 constant, the size of an array, a type or a function, from the headers the asked file includes and the sources beside
-them. At most six and 6,000 characters are sent, small ones first; others are only named. They are plain lines and
-cannot be cited. A header with one source per platform gives the one a reviewed build read. The first request of a
-question does not change.
+them, or from anywhere in the reviewed source as above. At most ten and 16,000 characters are sent, small ones first; up to
+twelve others are only named. They are plain lines and cannot be cited. A header with one source per platform gives the one
+a reviewed build read. The first request of a question does not change.
+
+Three more things are given in such a turn, and only for C and C++:
+
+- **What handles queued work** (`queued.py`). A function that puts a request into a queue ends before the work is done, so
+  no call leads to the code that does it. If the open answer speaks of later work, the source is searched for what links the two:
+  a `case` for the constant that the function puts into the request, a function whose address it hands on, or the override of
+  an object that it makes. At most four places are given. None of these is a call, so each is marked `possible`: it can
+  support a failure, but no pass.
+- **Where a released member is used** (`member_uses.py`). If the function releases a member of its class, the turn gives the
+  member's declaration, the copy constructor and assignments that the class writes out, and the lines that set the member,
+  return it or hand it on: for at most three members, 24 files and 40 lines each. `all_uses` is true only if no other line
+  of the source can use the member. Callers of a function that returns the member are not followed.
+- **Switches** (`switches.py`). See [answers that depend on a switch](#answers-that-depend-on-a-switch).
+
+A pass that relies on code marked `possible`, or that says there is no other owner after a search that was not complete, becomes
+`cannot_verify` with the gap `the answer relies on code that was only given as possibly what is meant`.
+
+#### Answers that depend on a switch
+
+Some code is right only while a build option or a runtime setting has the value it is shipped with. That is no failure, and to
+call it a pass would hide the switch. If an open answer speaks of a switch, a deciding line of the shown code uses it, and the
+whole source defines it exactly once, the follow-up turn gives that definition (at most three). The model may then answer
+`satisfied` with the fixed limitation `Holds only while NAME is as shipped.`
+
+- If both models say so and nothing else is missing, the question gets `final_outcome` and `disposition`
+  `depends_on_switch`, and the field `depends_on_switch` has the names.
+- It is **not a pass anywhere**. The row stays `cannot_verify` with a gap that says why, its coverage is partial, and
+  `coverage.questions_that_depend_on_a_switch` counts it. The index does not project it as control evidence, the threat model does
+  not take the control as met, and there is no lead.
+- An answer that names a switch whose definition it was not given, or that says "as shipped" without the sentence, stays
+  `cannot_verify`. So does one about a plain global variable, which anything can change, or an option that only build files set.
 Models propose; application validation and deterministic joins derive states. Assumptions,
 evidence requests, dissent, counterevidence, hypotheses and limitations remain in the publication.
 Malformed scalar identifiers, outcomes, hypothesis fields, citations and retrieval locators are
@@ -1044,6 +1100,13 @@ validation reason as a row gap rather than throwing away earlier batches in the 
 - When the worker judged an obligation `satisfied` and the independent reviewer judged it `not_satisfied`, the row
   stays `cannot_verify` and also gives a lead in the state `disputed`. Its text says who passed and who failed it,
   and its locations are the reviewer's citations. A disputed lead is not a verified control gap.
+- A limitation can report another flaw of the same function that the question didn't ask about, for example a leak beside a
+  bounds question. It is kept with the answer in `other_flaws` (`other_flaws.py`). Bounds, arithmetic, use after release, access and
+  input flaws also give one finding of their own per question. Its text starts with "To be checked", it has no CWE and its
+  row is `cannot_verify`: nobody checked it, so it is no verified control gap and doesn't change the answer.
+  `besides_the_question_observation_count` counts these findings. If the flaw is of just the kind that the control asks about, and
+  in the asked function, an answer `satisfied` or `not_applicable` isn't accepted. A flaw that the text places in another function
+  is only kept as a note.
 - When the worker answered `cannot_verify` and the independent reviewer judged the obligation `not_satisfied`, the
   row also stays `cannot_verify` and gives a lead in the state `reviewer_only`, with `dispute.reason`
   `reviewer_only`. Its text says that only the reviewer found it and the assessor could not verify it. The

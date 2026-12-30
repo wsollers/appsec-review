@@ -9,7 +9,7 @@ import pytest
 
 from appsec_review.indexing.products import control_evidence_candidate
 from appsec_review.jobs.job_owasp_control_assessment.job import coverage_disposition
-from appsec_review.owasp_workbench import assessment, control_groups, evidence
+from appsec_review.owasp_workbench import assessment, control_groups, earlier_failures, evidence
 from appsec_review.owasp_workbench.evidence import component_evidence
 from appsec_review.owasp_workbench.repeats import ask_once, record_repeats
 from appsec_review.review.scope import Component
@@ -93,6 +93,28 @@ def test_an_answer_is_recorded_for_every_component_with_its_own_citations(shared
         if copy["obligation"]["supported"]}
     assert [gap for gap in tool["gaps"] if "not selected" in gap] == [
         gap for gap in api["gaps"] if "not selected" in gap] != []
+
+
+@pytest.mark.parametrize("found_before", [True, False])
+def test_a_reviewers_answer_alone_is_shared_only_for_an_earlier_failure(shared, tmp_path, found_before):
+    boundary, packages, settings = shared
+    ask_once(packages)
+    copy, asked = packages["one"][0], packages["two"][0]
+    identity = next(item["obligation_id"] for item in copy["proof_obligations"] if "not_asked" in item)
+    if found_before:
+        reference = copy["evidence_references"][0]["reference"]
+        copy[earlier_failures.FINDINGS] = {identity: {
+            "attempt": "attempt_0001", "text": "load: failed before", "reason": "The name is joined into the query.",
+            "cited": [{key: reference[key] for key in ("source_identity", "locator")}]}}
+    common = {"repository_root": ROOT, "run_root": tmp_path, "settings": settings, "worker_profile": PROFILE,
+              "reviewer_profile": REVIEWER, "resolver": boundary.resolver}
+    batch = assessment.run_batch(**common, batch={**BATCH, "batch_id": "two"}, packages=[asked],
+                                 infer=judged((None, asked, None), {role: ["satisfied"] * 4 for role in ASSESSOR}))
+    batch["worker"]["proposal"] = None
+    for answer in batch["results"][0]["obligations"]:
+        answer["gaps"] = []  # Nothing was against what the asked row says.
+    row = record_repeats(packages, [batch], [capped("row-tool"), *batch["results"]], **common)[0]
+    assert row.get("shared_answer_count", 0) == (1 if found_before else 0)
 
 
 @pytest.mark.parametrize(("own", "reviewer", "status"), [

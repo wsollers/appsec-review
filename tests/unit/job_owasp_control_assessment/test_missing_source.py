@@ -4,12 +4,13 @@ from __future__ import annotations
 from dataclasses import replace
 import errno
 import sqlite3
+from types import SimpleNamespace
 
 import pytest
 
 from appsec_review.inference import ModelResult
 from appsec_review.machine_faults import MachineFault
-from appsec_review.owasp_workbench import assessment, macros, missing_source, side_context, subject_selection
+from appsec_review.owasp_workbench import assessment, macros, missing_source, side_context, subject_selection, whole_source
 from appsec_review.owasp_workbench.assessment import ModelOutputError
 from appsec_review.owasp_workbench.evidence import EvidenceLookupError
 from appsec_review.owasp_workbench.macros import Macros
@@ -131,6 +132,7 @@ def test_both_readings_get_their_turn_when_the_settings_leave_none(case, tmp_pat
 
 
 def test_what_is_in_no_readable_source_is_named_in_the_answer(case, tmp_path):
+    case[0].resolver.whole_source = whole_source.WholeSource(case[0].resolver.scope.source_files, open_source=case[0].resolver.source_text)
     _, result, _ = assess(case, tmp_path, "The bodies of clean_name() and lost_check() are not in the evidence")
     said, = {text for item in result["results"][0]["obligations"] for text in item["limitations"]
              if text.startswith(missing_source.NOT_FOUND)}
@@ -142,6 +144,17 @@ CLASSES = {
     "app/b.cpp": "void Own::run() {\n    Validate();\n}\nbool Third::Validate() {\n    return a;\n}\n"
                  "bool Own::Validate() {\n    return b;\n}\n",
 }
+
+
+def whole(source, files=tuple(CLASSES)):
+    return whole_source.WholeSource([SimpleNamespace(path=path, identity=path, language="C++") for path in files],
+                                    open_source=source)
+
+
+def told(proposal, packages, source, files=tuple(CLASSES), **limits):
+    row, = missing_source.with_not_found(proposal, packages, (), source and whole(source, files),
+                                         **{"max_items": 9, "max_chars": 900, **limits})["results"]
+    return row["obligations"][0]["limitations"]
 
 
 def undecided(rationale, reached=(), **answer):
@@ -191,19 +204,28 @@ def test_every_readable_file_is_searched_and_the_own_one_comes_first():
     given = missing_source.missing_source(proposal, packages, (), (), [*listed, "app/b.cpp"], open_source=read, most=2,
                                           max_lines=100)
     assert (given[0]["source_identity"], given[0]["locator"]["lines"]) == OWN and len(set(opened)) == 61
-    told = missing_source.with_not_found(proposal, packages, [*listed, "app/b.cpp"], (), None, open_source=read,
-                                         max_items=9, max_chars=900)
-    assert told["results"][0]["obligations"][0]["limitations"] == [missing_source.NOT_FOUND + "Gone::check"]
+    assert told(proposal, packages, source) == [missing_source.NOT_FOUND + "Gone::check"]
+
+
+def test_only_a_search_of_the_whole_source_says_that_something_is_nowhere():
+    proposal, packages, source = undecided("The body of Gone::check() is missing.")
+
+    def partly(identity):
+        if identity == "app/a.cpp":
+            raise ValueError("not readable")
+        return source(identity)
+
+    assert told(proposal, packages, None) == told(proposal, packages, partly) == []
 
 
 def test_a_failing_disk_is_not_a_function_that_is_nowhere():
     proposal, packages, _ = undecided("The body of Gone::check() is missing.")
 
     def broken(identity):
-        raise OSError("the disk doesn't answer")
+        raise OSError(errno.EIO, "the disk doesn't answer")
 
     with pytest.raises(OSError, match="doesn't answer"):
-        missing_source.with_not_found(proposal, packages, CLASSES, (), None, open_source=broken, max_items=9, max_chars=900)
+        told(proposal, packages, broken)
 
 
 def test_a_lookup_that_failed_through_the_disk_is_not_a_function_that_is_nowhere():
@@ -213,14 +235,10 @@ def test_a_lookup_that_failed_through_the_disk_is_not_a_function_that_is_nowhere
     def broken(identity):
         raise failed
 
-    def told():
-        return missing_source.with_not_found(proposal, packages, CLASSES, (), None, open_source=broken, max_items=9,
-                                             max_chars=900)["results"][0]["obligations"][0]["limitations"]
-
-    assert told() == [missing_source.NOT_FOUND + "Gone::check"]
+    assert told(proposal, packages, broken) == []
     failed.__cause__ = sqlite3.OperationalError("disk I/O error")
     with pytest.raises(MachineFault, match="disk I/O error"):
-        told()
+        told(proposal, packages, broken)
 
 
 @pytest.mark.parametrize("fault", [OSError(errno.EMFILE, "too many open files"), OSError(errno.EIO, "disk")], ids=str)
@@ -275,9 +293,7 @@ def test_an_established_callee_of_another_component_is_given_as_plain_code():
 def test_a_namesake_of_another_class_is_not_what_was_missing():
     proposal, packages, source = undecided("The bodies of Gone::Validate and Third::Validate are missing. " + " ".join(
         f"Lost::part{number} is missing." for number in range(9)))
-    item, = missing_source.with_not_found(proposal, packages, CLASSES, (), None, open_source=source, max_items=5,
-                                          max_chars=400)["results"][0]["obligations"]
-    assert item["limitations"] == [missing_source.NOT_FOUND + "Gone::Validate, Lost::part0, Lost::part1, Lost::part2"]
+    assert told(proposal, packages, source, max_items=5, max_chars=400) == [missing_source.NOT_FOUND + "Gone::Validate, Lost::part0, Lost::part1, Lost::part2"]
 
 
 def test_a_refusal_reads_nothing_and_the_next_model_may_read_once(case, tmp_path, fallbacks):  # noqa: F811

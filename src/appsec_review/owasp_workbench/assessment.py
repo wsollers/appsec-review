@@ -61,6 +61,7 @@ from appsec_review.review.provider_outage import OutageGate, Reply, not_checked
 from appsec_review.storage import canonical_json, file_sha256
 from appsec_review.storage.shared import PublicationThreadPoolExecutor, consume_named, publish_named, safe_path
 from .batching import (
+    LOOKED_UP_TIER,
     REQUEST_RULE,
     Part,
     _slice_package_obligations,
@@ -72,7 +73,7 @@ from .batching import (
     reading_order,
     trim,
 )
-from . import c_subjects, relied_on, unmet_condition
+from . import c_subjects, member_uses, named_code, other_flaws, own_links, queued, relied_on, switches, unmet_condition
 from .call_context import REACHED, exact_link, is_indirect, known_link, possible_links, reached_link
 from .containment import MAX_ERROR_CHARS, PART_FAILED, ReceiptIntegrityError, containable_failure, error_text
 from .control_groups import for_cheaper_model
@@ -85,7 +86,7 @@ from .guidance import compose, pin_bundle
 from .known_callers import KNOWN_CALLERS, given_callers
 from .looked_up import definitions_of, lookups_of, with_gaps, with_looked_up
 from .missing_source import MAX_FOLLOW_UPS, Missing, missing_definitions, missing_source, with_not_found
-from .obligations import CALLER_RULES, VERSION, as_asked, rule_asked, subjects
+from .obligations import CALLER_RULES, LOCAL, VERSION, as_asked, rule_asked, subjects
 from .read_budget import (
     COMPLETE, NOT_RETURNED, SHORTENED, TurnReads, UnreadSource, add_limitations, fit_turn, tokens_of,
 )
@@ -96,7 +97,7 @@ from .stages import (
 )
 from .observations import (
     ALSO_CITES, ASSESSOR_ONLY, EARLIER_TO_CHECK, NO_FAILURE_FOUND, NOT_APPLICABLE, NOT_APPLICABLE_RULE, dispute_of,
-    disputed_observations, missing_reviewer_only, no_failure_found, obligation_observations,
+    besides_observations, disputed_observations, missing_reviewer_only, no_failure_found, obligation_observations,
 )
 from .standards import digest
 
@@ -149,6 +150,8 @@ def _round_limit(settings: OwaspSettings, role: str) -> int:
         return min(settings.max_turns, settings.max_assessor_rounds)
     return settings.max_turns
 SOME_NOT_APPLICABLE = "question(s) do not apply to the code they name; the row is not counted as satisfied"
+SOME_DEPEND_ON_SWITCH = ("question(s) hold only with a build option or runtime setting as shipped; the row is not counted "
+                         "as satisfied")
 SOME_WITHOUT_FAILURE = ("question(s) without a failure found: one answer says satisfied, the other that the question does "
                         "not apply; the row is not counted as satisfied")
 CONTROL_UNRESOLVED = "material obligations remain unresolved; no safe/unsafe conclusion"
@@ -1023,7 +1026,7 @@ def _plan_packed_parts(
             )
             if "trimmed" in sub_trimmed:
                 sub_trimmed["trimmed"]["max_input_tokens"] = budget
-            if sub_after <= headroom_budget and "excerpts" not in sub_tiers:
+            if sub_after <= headroom_budget and not {"excerpts", LOOKED_UP_TIER} & {*sub_tiers}:
                 names = ", ".join(sub_tiers) if sub_tiers else "nothing trimmable"
                 gap = (
                     f"input_budget: request estimate {sub_size} tokens exceeded max_input_tokens {budget}; trimmed "
@@ -1904,7 +1907,8 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
             open_source=_open, max_lines=settings.max_source_lines,
             most=min(max_requests, settings.max_queries - queries + refunded)),
             _clean(missing_definitions(final, packages, getattr(resolver, "definitions", None), listed=allowed,
-                                       transcript=transcript, open_source=_open, given=callers_given)))
+                                       transcript=transcript, open_source=_open, given=callers_given,
+                                       whole=getattr(resolver, "whole_source", None))))
 
     def _one_more_turn(needed: int) -> None:
         """Room to answer again after the reading, also when the settings leave no turn for it."""
@@ -1955,9 +1959,8 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
         last_answer = max((item for items in answered_in.values() for item in items.values()), default=0)
         kept = {row_id: turns for row_id, items in answered_in.items()
                 if (turns := {identity: made for identity, made in items.items() if made < last_answer})}
-        safe = _clean(with_not_found(final, packages, allowed, transcript, getattr(resolver, "definitions", None),
-                                     open_source=_open, max_items=settings.max_list_items,
-                                     max_chars=settings.max_text_chars))
+        safe = _clean(with_not_found(final, packages, transcript, getattr(resolver, "whole_source", None),
+                                     max_items=settings.max_list_items, max_chars=settings.max_text_chars))
         if unread:
             safe = add_limitations(safe, packages, unread, max_items=settings.max_list_items,
                                    max_chars=settings.max_text_chars)
@@ -2659,7 +2662,8 @@ def _callers_asked_about(package: Mapping[str, Any], context: Mapping[str, Any],
         context, {record.get("evidence_id"): record for record in package["evidence_references"]},
         obligation["evidence_ids"], bound=bound,
         reached=[entry for identity in obligation["evidence_ids"] for entry in package.get(REACHED, {}).get(identity, ())],
-        known=[known for identity in obligation["evidence_ids"] for known in package.get(KNOWN_CALLERS, {}).get(identity, ())])
+        known=[known for identity in obligation["evidence_ids"] for known in package.get(KNOWN_CALLERS, {}).get(identity, ())],
+        local=obligation.get("caller_dependence") == LOCAL)
 
 
 def _with_callers_to_read(final: Mapping[str, Any], packages: Sequence[Mapping[str, Any]],
@@ -2755,8 +2759,14 @@ def _names(text: Mapping[str, Any], function: Mapping[str, Any]) -> bool:
 def accept_obligations(package: Mapping[str, Any], proposal: Mapping[str, Any] | None,
                        resolver: EvidenceResolver | None, *,
                        refused: Mapping[str, str] | None = None,
-                       answered_by: Mapping[str, Mapping[str, Any]] | None = None) -> list[dict[str, Any]]:
-    """What each proposed answer is worth. ``answered_by`` says per question what it was answered from."""
+                       answered_by: Mapping[str, Mapping[str, Any]] | None = None,
+                       looked_up: Iterable[Mapping[str, Any]] = ()) -> list[dict[str, Any]]:
+    """What each proposed answer is worth. ``answered_by`` says per question what it was answered from.
+
+    Of what was ``looked_up`` for it, and of the context of its package, code that is only possibly meant carries no pass.
+    """
+    shown = named_code.shown([*(item.get("context") or {} for item in looked_up),
+                              *(package.get("call_context") or {}).get("context", ())])
     from_package: Mapping[str, Sequence[str]] | None = None
     proposals = {item["obligation_id"]: item for item in proposal["obligations"]} if proposal else {}
     accepted = []
@@ -2827,6 +2837,7 @@ def accept_obligations(package: Mapping[str, Any], proposal: Mapping[str, Any] |
         primary = [resolved for _, resolved, check in resolved_citations if check["subject_binding"]]
         primary_identities = {str(subject["reference"]["source_identity"]) for subject in primary}
         second_pass_gaps: list[str] = []
+        whole, cited_records = getattr(resolver, "whole_source", None), [resolved for _, resolved, _ in resolved_citations]
         for relation, resolved, check in resolved_citations:
             try:
                 if not check["subject_binding"]:
@@ -2841,6 +2852,12 @@ def accept_obligations(package: Mapping[str, Any], proposal: Mapping[str, Any] |
                             bindings.append(linked)
                             continue
                         unsure = possible_links(package.get("call_context"), subject, resolved)
+                        if not unsure and (linked := own_links.binding(whole, subject, resolved, cited_records, [
+                                other for other in cited_records if (
+                                    exact_link(package.get("call_context"), subject, other)
+                                    or reached_link(package, subject, other) or {}).get("kind") == "callee"])):
+                            bindings.append(linked)
+                            continue
                         if not unsure and (caller := known_link(package, subject, resolved)):
                             if caller[0]["match"] == "exact":
                                 bindings.append(caller[1])
@@ -2913,12 +2930,20 @@ def accept_obligations(package: Mapping[str, Any], proposal: Mapping[str, Any] |
             value["gaps"].append("material prerequisites remain assumed or requested, not established")
         if outcome == "satisfied" and (not value["supporting"] or value["contradictory"]):
             value["gaps"].append("satisfied proposal has unresolved material proof requirements")
+        as_shipped, limitations = switches.said(item["limitations"], str(item["rationale"]))
         if outcome in {"satisfied", NOT_APPLICABLE}:
+            if switches.unnamed(limitations) or as_shipped and outcome == NOT_APPLICABLE:
+                value["gaps"].append(switches.UNNAMED)
+            elif unseen := switches.not_given(as_shipped, shown, obligation["evidence_ids"]):
+                value["gaps"].append(switches.NOT_SHOWN + ", ".join(unseen))
             cited = [resolved for _, resolved, check in resolved_citations if check.get("reason") is None]
-            if unmet := unmet_condition.gap(item["limitations"], [
+            if unmet := unmet_condition.gap(limitations, [
                     lines for resolved in cited if (lines := resolved["reference"]["locator"].get("lines"))], [
                     str((resolved.get("source_subject") or {}).get("name") or "") for resolved in cited]):
                 value["gaps"].append(unmet)
+            if flaw := other_flaws.gap(package["control"]["id"], limitations,
+                                       str((obligation.get("subject") or {}).get("name") or "").rpartition(" in ")[2]):
+                value["gaps"].append(flaw)
         if outcome == NOT_APPLICABLE and (not value["supporting"] or value["contradictory"]):
             value["gaps"].append("not_applicable proposal lacks uncontested evidence of what the named code does")
         if outcome == "not_satisfied" and not value["contradictory"]:
@@ -2953,12 +2978,23 @@ def accept_obligations(package: Mapping[str, Any], proposal: Mapping[str, Any] |
                     value["limitations"].append(relied_on.called_limitation(called))
                 else:
                     value["gaps"].append(relied_on.called_gap(called))
+        if shown and outcome in {"satisfied", NOT_APPLICABLE} and (unsure := named_code.rests_on_possible(
+                named_code.only_possible(shown, obligation["evidence_ids"]), str(item["rationale"]),
+                str((obligation.get("subject") or {}).get("name") or ""))):
+            value["gaps"].append(named_code.POSSIBLE_GAP + ", ".join(unsure))
+        elif shown and outcome in {"satisfied", NOT_APPLICABLE} and (unsure := [name for read in (queued, member_uses)
+                for name in read.rests_on([entry for entry in shown if set(entry.get("primary_evidence_ids", ()))
+                                           & set(obligation["evidence_ids"])], str(item["rationale"]))]):
+            value["gaps"].append(named_code.POSSIBLE_GAP + ", ".join(unsure))
         if obligation["evidence_mode"] in {"dynamic_runtime", "manual_observation"}:
             value["gaps"].append("no accepted environment-bound runtime/manual evidence adapter is available")
+        if as_shipped and outcome == "satisfied" and not value["gaps"]:
+            value[switches.FIELD] = as_shipped
+            value["gaps"].append(switches.HOLDS_AS_SHIPPED + ", ".join(as_shipped))
         value["outcome"] = outcome if not value["gaps"] else "cannot_verify"
         if value["outcome"] == "not_satisfied":
             value["hypotheses"] = list(item["hypotheses"])
-        if value["outcome"] == "cannot_verify" and not value["evidence_requests"]:
+        if value["outcome"] == "cannot_verify" and not value["evidence_requests"] and switches.FIELD not in value:
             value["evidence_requests"] = ["Obtain decisive subject-bound evidence for the invariant and alternate paths."]
         accepted.append(value)
     return accepted
@@ -3193,7 +3229,8 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
     worker_rows = {row["row_id"]: row for row in worker["proposal"]["results"]} if worker["proposal"] else {}
     accepted = {package["row_id"]: accept_obligations(
         package, worker_rows.get(package["row_id"]), resolver,
-        refused=_refused_in(result, package["row_id"]), answered_by=result.get("answered_by", {}).get(package["row_id"]))
+        refused=_refused_in(result, package["row_id"]), answered_by=result.get("answered_by", {}).get(package["row_id"]),
+        looked_up=result.get("looked_up", ()))
         for package in packages for result in (worker if package["row_id"] in ready_ids else empty,)}
     # A failure of an earlier attempt that this assessor does not find; one that it finds is checked without a hint.
     # The first pass or an assessor without an answer keeps no such question from the verifiers.
@@ -3258,7 +3295,7 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
         reviewed_obligations = accept_obligations(
             verified, review_rows.get(package["row_id"]), resolver,
             refused=_refused_in(row_reviewer, package["row_id"]),
-            answered_by=row_reviewer.get("answered_by", {}).get(package["row_id"]))
+            answered_by=row_reviewer.get("answered_by", {}).get(package["row_id"]), looked_up=row_reviewer.get("looked_up", ()))
         answered_ids = {item["obligation_id"]
                         for item in (worker_rows.get(package["row_id"]) or {}).get("obligations", ())}
         reviewed_ids = {item["obligation_id"]
@@ -3269,7 +3306,7 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
         rechecked = {item["obligation"]["obligation_id"]: item for item in accept_obligations(
             verified, checker_rows.get(package["row_id"]), resolver,
             refused=_refused_in(checker, package["row_id"]),
-            answered_by=checker.get("answered_by", {}).get(package["row_id"]))} if failure_profile is not None else {}
+            answered_by=checker.get("answered_by", {}).get(package["row_id"]), looked_up=checker.get("looked_up", ()))} if failure_profile is not None else {}
         same_model: dict[str, int] = {}
         for first, second in zip(assessed, reviewed_obligations, strict=True):
             status = first["outcome"]
@@ -3281,8 +3318,11 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
             shared = _shared_models(written.get(obligation_id), checked.get(obligation_id)) if reviewed else []
             for model in shared[:1]:
                 same_model[model] = same_model.get(model, 0) + 1
+            depends_on = switches.of_both(first, second) if reviewed and not shared else []
             disposition = (
-                "independently_assessed"
+                switches.DEPENDS_ON_SWITCH
+                if depends_on
+                else "independently_assessed"
                 if reviewed and not shared and status == review_status and status != "cannot_verify"
                 else NO_FAILURE_FOUND
                 if reviewed and not shared and no_failure_found(status, review_status)
@@ -3304,7 +3344,7 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
                     and package["row_id"] in to_review_ids and obligation_id not in unreviewed
                     and not earlier_failures.settle(first, second, rechecked[obligation_id], finding, written=[
                         checked.get(obligation_id), checker.get("answered_by", {}).get(package["row_id"], {}).get(
-                            obligation_id)]) and disposition in {"independently_assessed", NO_FAILURE_FOUND}):
+                            obligation_id)]) and disposition in {"independently_assessed", NO_FAILURE_FOUND, switches.DEPENDS_ON_SWITCH}):
                 disposition = "unresolved"
             # A failure that the second verifier confirms against the reviewer is settled, but the dispute stays visible.
             settled = disposition == "independently_assessed" and status != review_status
@@ -3317,14 +3357,18 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
                                           "second_verifier_rationale": again.get("rationale")}
                                          if (again := first.get(failure_check.NAME)) else {}),
                                       **({"settled": True} if settled else {})})
-            if disposition == NO_FAILURE_FOUND:
-                status = NO_FAILURE_FOUND
+            if disposition in {NO_FAILURE_FOUND, switches.DEPENDS_ON_SWITCH}:
+                status = disposition
             elif status == failure_check.FAILED and not failure_check.stands(first):
                 status = "cannot_verify"
             elif status in {"satisfied", NOT_APPLICABLE} and disposition != "independently_assessed":
                 status = "cannot_verify"
             first.update({"disposition": disposition, "independent_assessment": second,
-                          "final_outcome": status})
+                          "final_outcome": status, **({switches.FIELD: depends_on} if status == switches.DEPENDS_ON_SWITCH else {})})
+            if besides := other_flaws.of_answers(package["control"]["id"], first["obligation"], {
+                    "assessor": first, "independent_reviewer": second}):
+                first[other_flaws.FIELD] = besides
+                observations.extend(besides_observations(package["row_id"], first))
             states.append(status)
             refs.extend((*first["supporting"], *first["contradictory"], *second["supporting"], *second["contradictory"]))
             again = first.get(failure_check.NAME) or (first.get(earlier_failures.RECORD) or {}).get("second_verifier") or {}
@@ -3341,7 +3385,7 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
         observations.extend(missing_reviewer_only(package["row_id"], assessed, observations))
         # A row with some questions that do not fit is neither satisfied nor not_applicable as a whole.
         status = ("not_satisfied" if "not_satisfied" in states else states[0]
-                  if len(set(states)) == 1 and states[0] != NO_FAILURE_FOUND else "cannot_verify")
+                  if len(set(states)) == 1 and states[0] not in {NO_FAILURE_FOUND, switches.DEPENDS_ON_SWITCH} else "cannot_verify")
         supported_items = [item for item in assessed if item["obligation"].get("supported")]
         has_verified_violation = (
             status == "not_satisfied"
@@ -3365,7 +3409,8 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
                 gaps.append(CONTROL_UNRESOLVED)
             else:
                 gaps.extend(f"{states.count(state)} {text}" for state, text in (
-                    (NOT_APPLICABLE, SOME_NOT_APPLICABLE), (NO_FAILURE_FOUND, SOME_WITHOUT_FAILURE)) if state in states)
+                    (NOT_APPLICABLE, SOME_NOT_APPLICABLE), (NO_FAILURE_FOUND, SOME_WITHOUT_FAILURE),
+                    (switches.DEPENDS_ON_SWITCH, SOME_DEPEND_ON_SWITCH)) if state in states)
         # A batch dispatched in parts (batching.plan_parts) reports each row's own status and budget gaps.
         row_completion = _row_completion(row_worker, package["row_id"])
         for role, result in (("worker", row_worker), ("reviewer", row_reviewer)):
@@ -3392,7 +3437,7 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
             "status": status, "execution_completion": row_completion,
             "verification_status": verification, "coverage_completeness": NOT_APPLICABLE
             if status == NOT_APPLICABLE else "partial"
-            if not states or any(state == "cannot_verify" for state in states) else "scoped",
+            if not states or {"cannot_verify", switches.DEPENDS_ON_SWITCH} & set(states) else "scoped",
             "assessment_mode": "assessment", "obligations": assessed,
             "observations": observations, "disagreements": disagreements,
             "worker_attempt_count": sum(attempt.get("dispatched", False)

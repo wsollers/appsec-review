@@ -144,6 +144,9 @@ not a persistent verification bypass. Duplicate-row ambiguity still fails expans
 The projection adds a missing `reviewer_only` observation from the saved obligations: the assessor answered
 `cannot_verify` and the independent reviewer failed the obligation with cited evidence. The row keeps its
 status. An observation that the OWASP job already recorded is not added again.
+A flaw that an answer only mentions besides its question gives a lead of its own whose text starts with "To be checked". It is no verified
+control gap. A question that holds only with a build option or runtime setting as shipped (`depends_on_switch`) is neither
+control evidence nor a lead.
 
 The dataset inventory selects the same admitted OWASP handoff manifest, never the floating
 `data/indexes/owasp/accepted.json` pointer. It verifies the run and target snapshot, exact
