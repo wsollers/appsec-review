@@ -244,8 +244,9 @@ by the database, the query and the CodeQL release, so a change of these settings
 `job_model_connectivity` asks the models of the revision, so a newly adopted model is checked before the review uses it.
 The issue trackers have no active attempt. They take the number of independent verifiers from the configuration that the
 `claim.json` of the attempt they show names (`resolved_config_sha256`). A run without `data/configuration/revisions/` uses
-its original configuration. If the claim or the configuration it names can't be verified, the number is unknown: the
-trackers show the answer of each model, leave the claim undetermined and say why.
+its original configuration unless its claim names another one. If the claim or the configuration it names can't be
+verified, the number is unknown: the trackers show every answer, leave a claim that is still open undetermined and say
+why.
 
 ## Targeted parent re-execution
 

@@ -6,6 +6,7 @@ from dataclasses import dataclass, replace
 import hashlib
 import json
 from pathlib import Path
+import shutil
 
 import pytest
 
@@ -37,11 +38,11 @@ class Run:
     def claim(self, sha256: str | None, number: int = 1) -> None:
         (self.attempt(number) / "claim.json").write_text(json.dumps({"resolved_config_sha256": sha256}))
 
-    def answer(self, disposition: str, *, cell: int = 1, number: int = 1) -> None:
+    def answer(self, disposition: str, *, cell: int = 1, number: int = 1, model: str | None = None) -> None:
         path = self.attempt(number) / f"cells/cell-{cell}/attempt-1.json"
         path.parent.mkdir(parents=True)
         path.write_text(json.dumps({
-            "status": "succeeded", "model": f"model-{cell}", "compact_result": {"disposition": disposition},
+            "status": "succeeded", "model": model or f"model-{cell}", "compact_result": {"disposition": disposition},
             "result": {"schema": "appsec-review/verifier-result/1", "claim_id": "claim-1"}}))
 
     def decision(self) -> tuple[str, str | None]:
@@ -124,6 +125,28 @@ def test_an_unknown_count_keeps_both_answers_and_refutes_nothing(tmp_path: Path)
     assert run.decision() == (STATUS_UNDETERMINED, f"contradicted; {UNKNOWN}")
     run.answer("confirmed", cell=2)
     assert run.decision() == (STATUS_UNDETERMINED, f"verifiers: contradicted / confirmed; {UNKNOWN}")
+    run.answer("refuted", cell=3, model="model-1")
+    assert run.decision() == (STATUS_UNDETERMINED, f"verifiers: contradicted / confirmed / refuted; {UNKNOWN}")
+
+
+def test_a_claim_that_names_a_deleted_revision_decides_nothing(tmp_path: Path) -> None:
+    run = _run(tmp_path)
+    run.claim(run.adopted)
+    shutil.rmtree(run.revision.parent)
+    run.answer("contradicted", cell=1)
+    assert run.decision() == (STATUS_UNDETERMINED, f"contradicted; {UNKNOWN}")
+    run.answer("confirmed", cell=2)
+    assert run.decision() == (STATUS_UNDETERMINED, f"verifiers: contradicted / confirmed; {UNKNOWN}")
+
+
+def test_a_claim_that_the_review_has_decided_is_not_called_unknown(tmp_path: Path) -> None:
+    run = _run(tmp_path)
+    run.answer("confirmed")
+    assert run.decision() == (STATUS_UNDETERMINED, f"confirmed; {UNKNOWN}")
+    decided = run.attempt() / "out/review_decisions/adjudications.json"
+    decided.parent.mkdir(parents=True)
+    decided.write_text(json.dumps({"adjudications": [{"claim_id": "claim-1", "state": "confirmed"}]}))
+    assert run.decision() == ONE
 
 
 def test_a_run_without_revisions_uses_its_original_configuration(tmp_path: Path) -> None:
@@ -131,6 +154,8 @@ def test_a_run_without_revisions_uses_its_original_configuration(tmp_path: Path)
     run.answer("contradicted", cell=1)
     run.answer("confirmed", cell=2)
     assert run.decision() == ONE, "one verifier: its last answer counts"
+    run.claim(run.original)
+    assert run.decision() == ONE
 
 
 def test_the_count_is_read_without_the_validation_snapshot_of_the_run(

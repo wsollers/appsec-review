@@ -822,8 +822,8 @@ _VERIFIER_COUNT_UNKNOWN = "number of required verifiers unknown: the attempt's c
 def _verifiers_required(run_root: Path, attempt_dir: Path) -> int | None:
     """How many independent verifiers the shown review attempt asks for each claim; ``None`` when that is unknown.
 
-    The attempt's claim names its configuration, also one that a restart adopted. A run without stored revisions has
-    only the original one.
+    The attempt's claim names its configuration, also one that a restart adopted. A run without stored revisions uses
+    the original one, unless the claim names another.
     """
     from appsec_review.runtime.configuration import configuration_snapshot
     from appsec_review.storage.validation import validation_scope
@@ -832,6 +832,10 @@ def _verifiers_required(run_root: Path, attempt_dir: Path) -> int | None:
     document: Any
     try:
         if not (configuration / "revisions").exists():
+            claim = safe_read_json(attempt_dir / "claim.json")
+            named = claim.get("resolved_config_sha256") if isinstance(claim, Mapping) else None
+            if named and named != sha256_file_safe(configuration / "resolved.json"):
+                return None
             document = safe_read_json(configuration / "resolved.json")
         else:
             claim = json.loads((attempt_dir / "claim.json").read_text(encoding="utf-8"))
@@ -2157,6 +2161,8 @@ def _collect_inflight_isr_cells(run_root: Path, isr_att: JobAttemptRef, snap: Do
                 cid = str(res["claim_id"])
                 disp, rat = _extract_verifier_rationale(cdoc)
                 answered_by = str(cdoc.get("model") or cf.parent.name)
+                if verifiers_required is None:
+                    answered_by = f"{answered_by} {cf.parent.name}"
                 verifier_by_claim[cid]["" if verifiers_required == 1 else answered_by] = (
                     str(disp or res.get("proposed_disposition") or ""), rat)
             elif rschema == "appsec-review/blue-result/1" and res.get("claim_id"):
@@ -2169,6 +2175,13 @@ def _collect_inflight_isr_cells(run_root: Path, isr_att: JobAttemptRef, snap: Do
                 j_verd = str(res.get("verdict") or "")
                 j_rat = normalize_redacted_text(str(res.get("reason") or "").strip()) or None
                 judge_by_claim[cid].append((j_verd, j_rat))
+
+    adjudicated: set[str] = set()       # the caller takes their status from the same file afterwards
+    if verifiers_required is None:
+        adj_doc = safe_read_json(isr_att.out_dir / "review_decisions" / "adjudications.json")
+        if isinstance(adj_doc, Mapping):
+            adjudicated = {str(row.get("claim_id")) for row in adj_doc.get("adjudications") or adj_doc.get("items") or ()
+                           if isinstance(row, Mapping)}
 
     all_cell_claims = set(verifier_by_claim) | set(blue_by_claim) | set(judge_by_claim)
     for cid in sorted(all_cell_claims):
@@ -2183,7 +2196,9 @@ def _collect_inflight_isr_cells(run_root: Path, isr_att: JobAttemptRef, snap: Do
         b_rat = b_list[-1][1] if b_list else None
         j_verd = j_list[-1][0] if j_list else None
         j_rat = j_list[-1][1] if j_list else None
-        if verifiers_required is None and (v_list or j_list):
+        is_open = cid not in adjudicated and (
+            existing is None or (existing.status == STATUS_UNDETERMINED and existing.stage != "isr_adjudicated"))
+        if verifiers_required is None and is_open and (v_list or j_list):
             v_stance = "; ".join(part for part in (v_stance, _VERIFIER_COUNT_UNKNOWN) if part)
 
         b_rat_trim = (b_rat[:417].rstrip() + "...") if b_rat and len(b_rat) > 420 else b_rat
