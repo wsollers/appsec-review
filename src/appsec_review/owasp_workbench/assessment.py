@@ -67,7 +67,7 @@ from .batching import (
     reading_order,
     trim,
 )
-from . import c_subjects, relied_on
+from . import c_subjects, relied_on, unmet_condition
 from .call_context import REACHED, exact_link, is_indirect, known_link, possible_links, reached_link
 from .containment import MAX_ERROR_CHARS, PART_FAILED, ReceiptIntegrityError, containable_failure, error_text
 from .control_groups import for_cheaper_model
@@ -102,7 +102,7 @@ OUTCOMES = {"satisfied", "not_satisfied", NOT_APPLICABLE, "cannot_verify"}
 RESULT_RULE = "owasp-assessment-acceptance/5"
 # What the model is told and may answer. Not a declared parser version: a restart of the same run may change it, and
 # the saved answers to the earlier text are then not used again.
-ANSWER_RULE = "owasp-answer-contract/2"
+ANSWER_RULE = "owasp-answer-contract/3"
 DEFAULT_MIN_REQUESTS_PER_TURN = 1
 DEFAULT_MAX_REQUESTS_PER_TURN = 24
 DEFAULT_MAX_TEXT_CHARS = 8000
@@ -559,6 +559,7 @@ _CONTRACT = {
         }]}],
     },
     "not_applicable": NOT_APPLICABLE_RULE,
+    "unshown_condition": unmet_condition.RULE.format(field="assumptions"),
     "citation": "Copy a complete typed reference from accepted evidence or expansion.",
     "hypothesis": {"mechanism": "concrete potential failure mechanism",
                    "severity": "unknown|info|low|medium|high|critical", "ship_blocking": False},
@@ -2818,6 +2819,8 @@ def accept_obligations(package: Mapping[str, Any], proposal: Mapping[str, Any] |
             value["gaps"].append("material prerequisites remain assumed or requested, not established")
         if outcome == "satisfied" and (not value["supporting"] or value["contradictory"]):
             value["gaps"].append("satisfied proposal has unresolved material proof requirements")
+        if outcome == "satisfied" and (unmet := unmet_condition.gap(item["limitations"])):
+            value["gaps"].append(unmet)
         if outcome == NOT_APPLICABLE and (not value["supporting"] or value["contradictory"]):
             value["gaps"].append("not_applicable proposal lacks uncontested evidence of what the named code does")
         if outcome == "not_satisfied" and not value["contradictory"]:

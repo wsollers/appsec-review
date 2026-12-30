@@ -615,6 +615,11 @@ place once, within the same bounds.
   leave a question open that was decided without it; the other mistake would pass a control. The request asks the models to name
   a caller that the conclusion depends on in `assumptions`, which has the same effect, and one that it doesn't depend on only in
   `limitations`.
+- **A pass with an unmet condition.** Both models are told that an answer that holds only when something unseen is true is
+  `cannot_verify`, with the condition in `assumptions`. In practice they write it as a limitation of a pass, so
+  `owasp_workbench/unmet_condition.py` also reads the limitations of `satisfied`: a size, count or index said to have no check, or
+  something unseen that is "relied on to" do its part, makes the answer `cannot_verify` with that limitation as the gap. A
+  limitation that calls itself separate or outside the question is left alone. Only plain wordings are found.
 - **Callers without a name.** If every known caller is only possible, those two answers are also refused when their rationale
   speaks of callers at all ("the callers check it", "call site", "upstream", "dispatcher", "called by", "input route"), with a
   gap that has the word found. This also stops an answer that only says "returns the error to its caller". A rationale that rests on

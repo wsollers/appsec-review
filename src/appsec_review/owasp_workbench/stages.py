@@ -8,6 +8,7 @@ from typing import Any
 
 from appsec_review.config.owasp import OwaspSettings
 from .follow_up import merged_assessments
+from . import unmet_condition
 from .observations import NOT_APPLICABLE, NOT_APPLICABLE_RULE
 from .standards import digest
 
@@ -80,6 +81,7 @@ def stage_contract(stage: Stage, expected: Mapping[str, list[str]], settings: Ow
         contract["last_round"] = ("No more source can be asked for. Judge every obligation from the evidence gathered, "
                                   "and use cannot_verify only where that evidence does not decide the question.")
         contract["not_applicable"] = NOT_APPLICABLE_RULE
+        contract["unshown_condition"] = unmet_condition.RULE.format(field="basis")
     return contract
 
 
