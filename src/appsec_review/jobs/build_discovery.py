@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from collections import defaultdict
-import ast
 import hashlib
 import json
 import os
@@ -12,6 +11,7 @@ from typing import Any, Callable, Literal, Mapping, Sequence
 import xml.etree.ElementTree as ET
 
 from appsec_review.jobs.engine_contracts import UNITY_BUILD_SYSTEM, UNITY_LANGUAGE_FAMILY
+from appsec_review.python_source import python_literal
 
 
 BUILD_DESCRIPTOR_SCHEMA = "appsec-review/build-descriptor-package/1"
@@ -1669,7 +1669,7 @@ def _node_grunt_commands(unit: Mapping[str, Any]) -> list[tuple[list[str], str]]
             if registrations.count(name) != 1:
                 continue
             try:
-                tasks = ast.literal_eval(literal)
+                tasks = python_literal(literal)
             except (ValueError, SyntaxError):
                 continue
             if (isinstance(tasks, list) and tasks and

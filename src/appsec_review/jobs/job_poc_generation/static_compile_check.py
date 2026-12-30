@@ -16,6 +16,7 @@ from appsec_review.jobs.job_poc_generation.poc_execution_gate import (
     GENERATED_CODE_EXECUTION_POLICY,
     enforce_poc_non_execution,
 )
+from appsec_review.python_source import parse_python
 
 POC_COMPILE_CHECK_SCHEMA = "appsec-review/poc-compile-check/2"
 SUPPORTED_POC_LANGUAGES: tuple[str, ...] = (
@@ -366,7 +367,7 @@ def scan_lexical_structure(source_text: str, language: str) -> tuple[bool, str |
 
 def _python_ast_check(source_text: str) -> tuple[bool, str | None, list[str], bool]:
     try:
-        tree = ast.parse(source_text)
+        tree = parse_python(source_text)
     except SyntaxError as exc:
         return False, f"Python syntax error on line {exc.lineno}: {exc.msg}", [], True
     entrypoints: list[str] = []

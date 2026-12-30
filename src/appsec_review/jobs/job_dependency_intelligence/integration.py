@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import ast
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import asdict, replace
@@ -28,6 +27,7 @@ from appsec_review.jobs.artifacts import (
 )
 from appsec_review.jobs.job_language_build.native import tool_kind as native_tool_kind
 from appsec_review.observability.spans import operation_span
+from appsec_review.python_source import python_literal
 from appsec_review.runtime import UnitContext
 from appsec_review.runtime.artifacts import Artifact, resolve_artifact_inputs
 from appsec_review.storage import atomic_bytes, atomic_json, canonical_json, file_sha256, protected_json
@@ -73,7 +73,7 @@ def _parse_structured_gap(value: Any) -> Any:
     if isinstance(value, str):
         text = value.strip()
         if len(text) <= 16384 and text.startswith("{") and text.endswith("}"):
-            for parser in (json.loads, ast.literal_eval):
+            for parser in (json.loads, python_literal):
                 try:
                     parsed = parser(text)
                 except (ValueError, SyntaxError, TypeError, RecursionError):

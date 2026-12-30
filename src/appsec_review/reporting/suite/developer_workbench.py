@@ -9,13 +9,13 @@ Public entrypoint:
 """
 from __future__ import annotations
 
-import ast
 import json
 from collections import Counter
 from collections.abc import Mapping
 import re
 from typing import Any
 
+from appsec_review.python_source import python_literal
 from appsec_review.reporting.revision_display import revision_from_fields
 
 from ._common import PALETTE, esc, esc_json_script, fmt_int
@@ -198,7 +198,7 @@ def _parse_judge_field(
             pass
         if parsed_dict is None:
             try:
-                cand = ast.literal_eval(s)
+                cand = python_literal(s)
                 if isinstance(cand, Mapping):
                     parsed_dict = cand
             except (ValueError, SyntaxError):

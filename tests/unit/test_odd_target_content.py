@@ -17,9 +17,12 @@ import pytest
 from appsec_review.jobs.archives import ARCHIVE_ERRORS, blame_archive
 from appsec_review.jobs.cataloging import inventory, raw_snapshot
 from appsec_review.jobs.job_artifact_security_analysis import formats
+from appsec_review.jobs.job_dependency_intelligence.reachability import _python_symbol_uses
 from appsec_review.jobs.job_language_build import python
 from appsec_review.jobs.job_post_build_security_assessment import job as post_build
 from appsec_review.jobs.job_project_build import job as project_build
+from appsec_review.jobs.job_remediation_validation.static_validator import extract_declared_functions, verify_patched_syntax
+from appsec_review.python_source import parse_python, python_literal
 from appsec_review.storage import canonical_json, file_sha256
 from appsec_review.storage.odd_names import decode_path, storable_path
 
@@ -144,3 +147,28 @@ def test_odd_text_is_stored_as_an_escape_and_reads_back_unchanged() -> None:
     assert json.loads(stored) == odd and stored.decode("utf-8") == '{"path":"caf\\udce9.py","plain":"?\\n"}\n'
     assert storable_path("ordinary/?.py") == "ordinary/?.py"
     assert storable_path(os.fsdecode(ODD)) == decode_path(ODD) != storable_path(os.fsdecode(b"caf\xe8.py"))
+
+
+TOO_COMPLEX = {"chain of signs": "x = " + "-" * 20_000 + "1\n", "long branch": "if 1:\n pass\n" + "elif 1:\n pass\n" * 20_000,
+               "long sum": "x = 1" + " + 1" * 20_000 + "\n", "large": "#" * 2_000_001}
+
+
+@pytest.mark.parametrize("text", TOO_COMPLEX.values(), ids=TOO_COMPLEX.keys())
+def test_too_complex_python_is_unusable_code_and_no_full_memory(text: str) -> None:
+    with pytest.raises(SyntaxError):
+        parse_python(text)
+    with pytest.raises(ValueError):
+        python_literal(text.removeprefix("x = "))
+    assert _python_symbol_uses(text, "a.py", set())[2] == ["reachability_python_parse_failed:a.py"]
+    assert verify_patched_syntax(text, "python")[0] is False
+    assert extract_declared_functions(text, "python") == set()
+
+
+def test_a_full_memory_while_python_is_parsed_stays_a_fault(monkeypatch) -> None:
+    def full(*_args, **_kwargs):
+        raise MemoryError
+
+    monkeypatch.setattr("ast.parse", full)
+    for read in (parse_python, python_literal):
+        with pytest.raises(MemoryError):
+            read("x = 1")
