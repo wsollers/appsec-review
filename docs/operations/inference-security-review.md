@@ -341,6 +341,30 @@ says how. A verifier that confirmed and can no longer tell has withdrawn its con
 the same holds for a rejection. When a further look gives no answer at all, the last confirmation or rejection stands and
 the failed look is recorded; an earlier "cannot tell" is then a missing answer.
 
+Every verifier, also a single one, can read the code it asks for. Its tool `read_source` takes a path with a line or line
+range, a path alone, or a function's name, and returns the numbered lines of the accepted snapshot with the item to cite.
+It needs no syntax data, withholds secrets as every other read does, and says when a file is not in the snapshot or
+how to read on. A request for lines or a file with another tool is answered in the same way.
+
+Its first request already holds, as far as the run has them (`review/verifier_context.py`):
+
+| Part of the request | Contents |
+| --- | --- |
+| `source_lines` | the functions around the claim's places and those its text names, whole as far as they fit |
+| `calls_around_the_claim` | the direct callers and callees of those functions, each `exact` or `possible`. If none is recorded, the request says that this does not mean that there are none |
+| `route_from_untrusted_input` | the result of the reachability check if the claim had one before, with its path (`exact`, `possible` or none found). A route does not show that the value is under outside control |
+| `source_notes` | what could not be given, and why |
+
+What a verifier names as missing at the end of a round (a file with lines, a function, the uses of a name) is given to all
+verifiers of the claim in the next round, together with what they had read before (`review/asked_source.py`). They see
+only the source, never who asked or what the other one answered. In the club, such a request starts another round if it
+brings source that nobody has seen; if it brings none, there is no further round
+(`reanalysis_short_circuited_unchanged_scope`). In the review lanes the source comes with the next challenge of the claim, but
+a request alone starts none. The weakest link check of a chain has the tool, not the prepared parts.
+
+`copilot-prod-neon` gives verifiers `max_turns = 12` and `max_queries = 96`: with 4 turns nearly every conversation ended
+because of the limit while it was still getting answers. A frozen run adopts both values with a restart.
+
 A claim that a dependency's version rules out afterwards is recorded as `confirmed_then_ruled_out`. Every claim's
 adjudication holds `verifier_panel` with the finders' models, each verifier's model, result, reason and citations. The
 handoff lists the claims that were not confirmed by all in `verifier-results.json`; the reports show them under "Not

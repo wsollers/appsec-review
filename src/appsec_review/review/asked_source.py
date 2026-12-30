@@ -29,7 +29,8 @@ _LEAST = 2_000                          # bytes that a further row needs at leas
 
 Lines = dict[str, set[int]]
 
-_FILE = re.compile(r"(?<![\w/.-])((?:[\w.+-]+/)*[\w+-][\w.+-]*\.[A-Za-z][A-Za-z0-9+]{0,7})(?![\w/])")
+_FILE = re.compile(r"(?<![\w/.-])((?:[\w.+-]+/)*[\w+-][\w.+-]*\.[A-Za-z][A-Za-z0-9+]{0,7})(?!\w)")
+_TWO_FILES = re.compile(r"(?<=\.[ch])/|(?<=\.(?:cc|py|cs))/|(?<=\.(?:cpp|cxx|hpp|hxx))/")   # "map.h/map.cpp"
 _ONE = r"\d+(?:\s*(?:-|\u2013|\u2014|\bto\b|\bthrough\b)\s*\d+|\s*\+|\s+onwards?\b)?"
 _LIST = rf"{_ONE}(?:\s*(?:,|&|/|\band\b|\bor\b)+\s*(?:lines?\s+)?{_ONE})*"
 _ATTACHED = re.compile(rf":({_LIST})")
@@ -78,6 +79,7 @@ class NextSource:
 
 def wants_in(text: str, reader: SourceReads, near: Sequence[str] = ()) -> list[Want]:
     """The places and names in one text. ``near`` are the files of the claim, for names that several files define."""
+    text = _TWO_FILES.sub(" ", text)
     files: list[tuple[int, int, list[Any]]] = []     # where, and the files that can be meant
     wants: list[Want] = []
     for match in _FILE.finditer(text):
@@ -260,9 +262,13 @@ def next_source(reader: SourceReads, asked: Sequence[Sequence[str]], shown: Sequ
     what each asker had read with its tools. Nothing in the rows says who asked or why.
     """
     askers: dict[Want, set[int]] = {}
+    use_in: dict[str, set[str]] = defaultdict(set)
     for number, texts in enumerate(asked):
         for text in texts:
             for want in wants_in(text, reader, near):
+                if want.kind == "uses":
+                    use_in[want.name] |= set(want.path.split(",")) - {""}
+                    want = Want("uses", name=want.name)
                 askers.setdefault(want, set()).add(number)
     rows: list[Mapping[str, Any]] = []
     notes: list[str] = []
@@ -280,9 +286,10 @@ def next_source(reader: SourceReads, asked: Sequence[Sequence[str]], shown: Sequ
             if left < _LEAST:
                 notes.append(f"no room for the lines that use {want.name}; read_source with this name gives them")
                 continue
-            found, files_left = reader.uses(want.name, room=min(left, _USES_ROOM), first=want.path.split(","))
+            found, files_left = reader.uses(want.name, room=min(left, _USES_ROOM), first=sorted(use_in[want.name]))
             if files_left:
-                notes.append(f"{want.name} is used in {files_left} further files; read_source with this name goes on")
+                notes.append(f"{want.name} is also used in {files_left} files that are not shown here; read_source with "
+                             "this name gives them")
         else:
             file, _problem = reader.file(want.path)
             if file is None:
@@ -301,9 +308,10 @@ def next_source(reader: SourceReads, asked: Sequence[Sequence[str]], shown: Sequ
             if left < _LEAST:
                 notes.append(f"no room for {want.path}:{first}-{last}; read_source gives it")
                 continue
-            unseen = min((min(lines) for lines in missing.values() if lines), default=None)
-            found = [reader.lines(file, first, last, indexes=indexes, room=min(left, DEFAULT_ROOM),
-                                  focus=want.first if want.last is None and want.first in needed else unseen)]
+            unseen = min(set().union(*missing.values()) - held[want.path], default=None)
+            first, last = min(needed - held[want.path]), max(needed - held[want.path])
+            found = [reader.window(file, first, last, indexes=indexes, room=min(left, DEFAULT_ROOM),
+                                  focus=want.first if want.last is None and first <= want.first <= last else unseen)]
         got = lines_shown(found)
         for number in askers[want]:
             new |= any(lines - shown[number].get(path, set()) for path, lines in got.items())
@@ -315,17 +323,17 @@ def next_source(reader: SourceReads, asked: Sequence[Sequence[str]], shown: Sequ
                 held[path] |= lines
         answered.append(want)
     if not new:
-        return NextSource(notes=tuple(notes), answered=tuple(answered))
+        return NextSource(notes=tuple(dict.fromkeys(notes)), answered=tuple(answered))
     for path, first, last in _read_before(read, held):
         file, _problem = reader.file(path)
         if file is None or left < _LEAST:
             if file is not None:
                 notes.append(f"{path}:{first}-{last} belongs to this claim, too; read_source gives it")
             continue
-        row = reader.lines(file, first, last, indexes=indexes, room=min(left, DEFAULT_ROOM))
+        row = reader.window(file, first, last, indexes=indexes, room=min(left, DEFAULT_ROOM))
         rows.append(row)
         left -= len(json.dumps(row, sort_keys=True, default=str))
-    return NextSource(tuple(rows), tuple(notes), True, tuple(answered))
+    return NextSource(tuple(rows), tuple(dict.fromkeys(notes)), True, tuple(answered))
 
 
 def _read_before(read: Sequence[Lines], held: Lines) -> list[tuple[str, int, int]]:

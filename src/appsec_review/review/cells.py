@@ -3512,7 +3512,8 @@ def _bound(tool: str, response: Mapping[str, Any], capability: CellCapability,
                 bounded["truncated"] = True
                 row_bytes[0] = rows_total = size(kept[0]) + len(", ")
                 continue
-        if len(kept) == 1 and soft_capped and not compacted_single_row and not short:
+        # The syntax data of an item can be larger than any answer; its source must still arrive.
+        if len(kept) == 1 and (soft_capped or tool == "read_excerpt") and not compacted_single_row and not short:
             compacted_single_row = True
             whole = kept[0]
             kept[0] = _shortened_row(whole, max(256, allowed() - size({**bounded, "results": []}) - len(", ")))

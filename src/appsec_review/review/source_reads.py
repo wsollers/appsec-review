@@ -27,6 +27,7 @@ DEFAULT_ROOM = 32 * 1024            # bytes of one answer where the cell sets no
 _ROW_BYTES = 1_100                  # what a row holds beside its lines
 _LEAST_ROOM = 600                   # less than this shows no useful lines
 _NAMED_PLACES = 12                  # places or files an answer names when it can't show them; the rest is counted
+_FEW_FILES = 12                     # a name in more files is common: its uses are read in the named files only
 _KEPT_EXTENTS = 256
 _KEPT_WORDS = 4096
 _LITERAL = re.compile(r'"((?:[^"\\]|\\.)*)"|' + r"'((?:[^'\\]|\\.)*)'")
@@ -80,7 +81,7 @@ class SourceReads(AcceptedFunctionSources):
             focus = line
         return self._lines_row(file, first, last, around, indexes=indexes, room=room, focus=focus)
 
-    def lines(self, file: _File, first: int, last: int, *, indexes: Sequence[str], room: int,
+    def window(self, file: _File, first: int, last: int, *, indexes: Sequence[str], room: int,
               focus: int | None = None) -> dict[str, Any]:
         """The row for the lines, around ``focus`` if they don't fit."""
         return self._lines_row(file, first, last, self.enclosing(file, focus or first), indexes=indexes, room=room,
@@ -212,7 +213,7 @@ class SourceReads(AcceptedFunctionSources):
         """The definitions of the name with a body that the index has, without a search through the files."""
         return self._definitions(name, short_name(name), (), None)[0]
 
-    def text(self, file: _File, line: int) -> str:
+    def line_text(self, file: _File, line: int) -> str:
         """One line as a package shows it."""
         return _clean(file, line, line)[0].strip()
 
@@ -232,19 +233,22 @@ class SourceReads(AcceptedFunctionSources):
 
     def uses(self, name: str, *, room: int, first: Sequence[str] = ()) -> tuple[list[dict[str, Any]], int]:
         """One row per file with the lines that use the name, as far as ``room`` allows, and how many files are left.
-        The files in ``first`` come before the others."""
+        The files in ``first`` come before the others; of a name in many files only these are read."""
         word = short_name(name)
         used = re.compile(rf"(?<![A-Za-z0-9_]){re.escape(word)}(?![A-Za-z0-9_])")
         rows: list[dict[str, Any]] = []
-        paths = sorted(self.named_in(word), key=lambda path: path not in first)
+        everywhere = self.named_in(word)
+        paths = sorted(everywhere, key=lambda path: path not in first)
+        if len(paths) > _FEW_FILES:
+            paths = [path for path in paths if path in first]
         for at, path in enumerate(paths):
             if room < _ROW_BYTES + 200:
-                return rows, len(paths) - at
+                return rows, len(everywhere) - at
             file = self._code_file(path, "")
             if file is not None and (lines := [number for number, text in enumerate(file.lines, 1) if used.search(text)]):
                 rows.append(self._uses_row(file, lines, word, room))
                 room -= _bytes(rows[-1])
-        return rows, 0
+        return rows, len(everywhere) - len(paths)
 
     def _definitions(self, name: str, word: str, paths: Sequence[str], only: _File | None
                      ) -> tuple[list[tuple[_File, int, int, str | None]], bool]:

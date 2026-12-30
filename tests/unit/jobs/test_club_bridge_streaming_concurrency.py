@@ -260,6 +260,7 @@ def _build_two_hop_club_fixture(
     *,
     include_second_hop: bool,
     max_reanalysis_bounces: int,
+    other_files: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     run_root = tmp_path / "2026-12-15-0001"
     target_root = tmp_path / "target_src"
@@ -280,7 +281,7 @@ def _build_two_hop_club_fixture(
         "}\n"
     )
 
-    files = {worker_rel: worker_text}
+    files = {worker_rel: worker_text, **(other_files or {})}
     if include_second_hop:
         files[ingress_rel] = ingress_text
 
@@ -1142,3 +1143,39 @@ def test_a_verifiers_answer_of_an_earlier_round_is_never_lost(tmp_path: Path, se
     assert opus["changed"] is changed
     assert ("it confirmed the claim at look 1 and could not tell at look 2" if changed else
             "its answer at look 1 stands") in opus["reason"]
+
+
+@pytest.mark.parametrize(("asked", "rounds"), [
+    ("Lines 1-3 of src/service/limits.cpp are not shown.", [0, 1]),
+    ("Lines 1-3 of src/generated/protocol.cpp are not shown.", [0]),
+    ("Whether the operator exposes the port is not known.", [0]),
+], ids=["in-the-snapshot", "not-in-the-snapshot", "names-no-place"])
+def test_a_place_named_as_missing_starts_a_round_only_when_its_source_can_be_given(tmp_path: Path, asked, rounds) -> None:
+    fx = _build_two_hop_club_fixture(tmp_path, include_second_hop=False, max_reanalysis_bounces=2, other_files={
+        "src/service/limits.cpp": "int command_allowed(const char* cmd) {\n    return cmd != nullptr;\n}\n"})
+    seen: list[ReviewModelRequest] = []
+
+    def infer(req: ReviewModelRequest, *, timeout_seconds: int) -> ModelResult:
+        seen.append(req)
+        assert "PRIVATE-WHY" not in json.dumps([req.guidance_text, req.task_input], default=str)
+        by_kind = _labels_by_kind(req)
+        cites = {name.value: [by_kind["sink_site"], by_kind["symbol"]] for name in fx["prop"].required_predicates}
+        open_point = "missing_or_ineffective_guard"
+        return ModelResult(proposal={"action": "final", "result": {
+            "schema": "appsec-review/verifier-compact/1", "disposition": "insufficient_evidence", "why": "PRIVATE-WHY",
+            "per_predicate": {name: {"stance": "supports", "cites": labels, "why": "Read."} if name != open_point else
+                              {"stance": "unresolved", "cites": [], "why": "PRIVATE-WHY", "missing": [asked]}
+                              for name, labels in cites.items()},
+        }}, input_tokens=1, output_tokens=1)
+
+    verify_independent_club_propositions(
+        unit=fx["unit"], scope=fx["scope"], settings=fx["settings"], repository_root=REPO_ROOT, infer=infer,
+        schemas=fx["schemas"], projection=fx["projection"],
+    )
+    assert [req.task_input["round"] for req in seen] == rounds
+    first, *later = (req.task_input["input"] for req in seen)
+    assert "command_allowed" not in json.dumps(first) and first["calls_around_the_claim"]
+    for given in later:
+        [row] = given["source_lines"]
+        assert "src/service/limits.cpp" in json.dumps(row)
+        assert "1| int command_allowed(const char* cmd) {" in row["excerpt"] and "3| }" in row["excerpt"]

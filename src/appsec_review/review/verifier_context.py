@@ -108,7 +108,7 @@ def claim_context(reader: SourceReads | None, core: Any, *, places: Sequence[Pla
         if left < 2_000:
             notes.append(f"no room for {file.path}:{first}-{last}; read_source gives it")
             continue
-        row = reader.lines(file, first, last, indexes=indexes, room=min(left, DEFAULT_ROOM), focus=focus)
+        row = reader.window(file, first, last, indexes=indexes, room=min(left, DEFAULT_ROOM), focus=focus)
         rows.append(row)
         left -= _bytes(row)
     graph = _Graph(core)
@@ -213,7 +213,7 @@ def _callers(reader: SourceReads, graph: _Graph, known_callers: KnownCallers | N
                 continue                                # a declaration, or the head of a definition
             found.append({"caller": around[2] or "a function without a name", "path": path, "line": number,
                           "certainty": POSSIBLE, "how": "found by name in the source text"})
-    return _with_text(reader, found), -1 if found else 0
+    return _with_text(reader, found), -1 if found or not whole else 0
 
 
 def _callees(reader: SourceReads, graph: _Graph, file: Any, first: int, last: int, word: str
@@ -229,10 +229,13 @@ def _callees(reader: SourceReads, graph: _Graph, file: Any, first: int, last: in
              if name not in _NOT_CALLED and name != word]
     for name in names[:_MAX_NAMES]:
         places = [item for item in reader.indexed(name) if item[0].path != file.path or item[1] != first]
-        same = [item for item in places if item[0].path == file.path] or places
+        same = [item for item in places if item[0].path == file.path]
+        same = same or (places if len(places) < 3 else [])
+        if not same:
+            continue                                    # the name alone does not tell which of them is called
         listed += [{"name": name, "path": at.path, "line": start, "certainty": POSSIBLE,
-                    "how": "found by name in the source text"} for at, start, _last, _called in same[:3]]
-    return listed, -1 if listed or len(names) > _MAX_NAMES else 0
+                    "how": "found by name in the source text"} for at, start, _last, _called in same]
+    return listed, -1 if names else 0
 
 
 def _heads(file: Any, first: int, line: int) -> bool:
@@ -244,7 +247,7 @@ def _with_text(reader: SourceReads, calls: list[dict[str, Any]]) -> list[dict[st
     for call in calls:
         file, _problem = reader.file(call["path"])
         if file is not None and type(call["line"]) is int and 1 <= call["line"] <= len(file.lines):
-            call["text"] = reader.text(file, call["line"])[:240]
+            call["text"] = reader.line_text(file, call["line"])[:240]
     return sorted(calls, key=lambda call: (call["certainty"] != EXACT, not call.get("outside_input_reaches_the_caller"),
                                            call["path"], call["line"] or 0, call["caller"]))
 
@@ -253,34 +256,45 @@ class _Graph:
     """The calls in the merged code graph. A lookup that can't be finished leaves its list incomplete."""
 
     def __init__(self, core: Any) -> None:
-        self.core = core if callable(getattr(core, "_database", None)) and hasattr(core, "indexes") else None
+        self.core = core if callable(getattr(core, "run_read", None)) and hasattr(core, "indexes") else None
 
     def callers(self, *function: Any) -> tuple[list[Any], bool]:
-        return self._read(incoming_calls, *function)
+        return self._read("callers", *function)
 
     def callees(self, *function: Any) -> tuple[list[Any], bool]:
-        return self._read(outgoing_calls, *function)
+        return self._read("callees", *function)
 
-    def _read(self, calls: Callable[..., tuple[list[Any], bool]], path: str, sha256: str, first: int, last: int,
-              word: str) -> tuple[list[Any], bool]:
-        found, whole = [], True
-        for shard in alternate_cpg_shards(self.core) if self.core is not None else ():
-            deadline = self.core.clock() + self.core.limits.timeout_ms / 1000
+    def _read(self, direction: str, *function: Any) -> tuple[list[Any], bool]:
+        if self.core is None or not alternate_cpg_shards(self.core):
+            return [], True
+        try:
+            return self.core.run_read(f"{__name__}:recorded_calls", direction, *function)
+        except RetrievalGap:
+            return [], False
+
+
+def recorded_calls(core: Any, direction: str, path: str, sha256: str, first: int, last: int, word: str
+                   ) -> tuple[list[Any], bool]:
+    """The calls of the function in the merged code graph, and whether these are all. Runs where the connections are."""
+    calls: Callable[..., tuple[list[Any], bool]] = incoming_calls if direction == "callers" else outgoing_calls
+    found, whole = [], True
+    deadline = core.clock() + core.limits.timeout_ms / 1000
+    for shard in alternate_cpg_shards(core):
+        try:
+            database = core._database(shard, deadline)
+            database.set_progress_handler(lambda: int(core.clock() > deadline), 10_000)
             try:
-                database = self.core._database(shard, deadline)
-                database.set_progress_handler(lambda end=deadline: int(self.core.clock() > end), 10_000)
-                try:
-                    here = functions_at(database, path, sha256, first, last)
-                    asked = [item.identity for item in here if short_name(item.name) == word]
-                    if asked:
-                        some, complete = calls(database, asked, _MAX_CALLS)
-                        found += some
-                        whole &= complete
-                finally:
-                    database.set_progress_handler(None, 0)
-            except (RetrievalGap, sqlite3.OperationalError):
-                whole = False
-        return found, whole
+                here = functions_at(database, path, sha256, first, last)
+                asked = [item.identity for item in here if short_name(item.name) == word]
+                if asked:
+                    some, complete = calls(database, asked, _MAX_CALLS)
+                    found += some
+                    whole &= complete
+            finally:
+                database.set_progress_handler(None, 0)
+        except (RetrievalGap, sqlite3.OperationalError):
+            whole = False
+    return found, whole
 
 
 # -- route ---------------------------------------------------------------------------------------------
