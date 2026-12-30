@@ -16,6 +16,7 @@ from yaml.nodes import MappingNode, Node, ScalarNode, SequenceNode
 
 from appsec_review.indexing import document_interfaces as spec
 from appsec_review.identifiable_data import Category, PrivacyCatalog
+from appsec_review.machine_faults import raise_machine_fault
 from appsec_review.retrieval import EntityKind, LogicalIdentity
 from appsec_review.retrieval.source_resolution import MAX_SOURCE_BYTES, read_source_bytes
 from appsec_review.review.dispositions import FIRST_PARTY, SourceDispositions
@@ -290,6 +291,7 @@ def _load(indexes: AcceptedIndexes, path: str, digest: str, byte_limit: int) -> 
                                 target_snapshot=indexes.target_snapshot, path=path, sha256=digest,
                                 limit=min(byte_limit, MAX_SOURCE_BYTES))
     except (ValueError, OSError) as exc:
+        raise_machine_fault(exc)
         code = "source_bound" if exc.args == ("source exceeds excerpt verification bound",) else "source_unavailable"
         raise _Gap(code) from None
     try:

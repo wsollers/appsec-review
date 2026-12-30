@@ -40,6 +40,7 @@ from appsec_review.jobs.job_independent_review_club.area_slices import (
     slice_area,
 )
 from appsec_review.jobs.project_sources import ProjectListing, ProjectUnreadable, project_listing
+from appsec_review.machine_faults import raise_machine_fault
 from appsec_review.retrieval.index import INDEX_NAMES, IndexSelection, load_verified_manifest
 from appsec_review.retrieval.source_resolution import read_source_bytes, source_lines, source_native
 from appsec_review.review.capability import (
@@ -1283,7 +1284,8 @@ def _read_source_lines(
             native=json.loads(native),
         )
         return source_lines(data)
-    except (OSError, ValueError):
+    except (OSError, ValueError) as exc:
+        raise_machine_fault(exc)
         return None
 
 
@@ -1309,6 +1311,7 @@ def _project_lists(
                 native=json.loads(native),
             )
         except (OSError, ValueError) as exc:
+            raise_machine_fault(exc)
             raise ProjectUnreadable(path) from exc
 
     return project_listing(

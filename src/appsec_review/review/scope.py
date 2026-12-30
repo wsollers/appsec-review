@@ -17,6 +17,7 @@ from typing import Any
 
 from appsec_review.indexing.store import ShardSet, shard_key, shard_summary
 from appsec_review.jobs.component_roots import Component, owners_or_folder, root_of, under
+from appsec_review.machine_faults import raise_machine_fault
 from appsec_review.retrieval.core import RetrievalGap, resolve_accepted_manifest
 from appsec_review.retrieval.index import IndexSelection, load_verified_manifest
 from appsec_review.review.dispositions import DISPOSITIONS, DISPOSITION_RULE, FIRST_PARTY, SourceDispositions
@@ -484,6 +485,7 @@ def _verified(run_root: Path, manifest_path: Path | None = None,
             accepted_sha = manifest_sha256
         manifest, actual = load_verified_manifest(run_root, manifest_path, accepted_sha, selection=selection)
     except (RetrievalGap, ValueError, OSError, json.JSONDecodeError, TypeError) as exc:
+        raise_machine_fault(exc)    # an IntegrityError would forbid the second try
         raise IntegrityError(f"accepted index set failed verification: {exc}") from exc
     if actual != accepted_sha:
         raise IntegrityError("accepted manifest hash does not match the accepted pointer")

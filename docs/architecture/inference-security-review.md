@@ -1048,6 +1048,14 @@ Every ordinary failure becomes a typed, recorded gap, and the job publishes with
 A fault of a whole step, for example of an entire lane, is not one of them. The step is retried once, and a second
 fault fails the job and stops the review (`Job.stop_on_fault`), so an empty review is never published as finished.
 
+Neither is a fault of the machine the review runs on: too many open files, a disk error or a full disk, no memory, no
+thread, a lookup process that was lost (`machine_faults.shows_machine_fault`). It says nothing about the target, so it
+is no team failure and no tool error, even when it happens inside one package or one request of a model. It stops the
+lane: no new model call starts, a call that is under way ends and its answer is recorded, and the step runs again. The
+second try reuses every answer already paid for and does not count its team packages twice. The verification of club
+propositions, the club and the OWASP assessment follow the same rule. A target file that is missing, unreadable, too
+large or a link loop is odd content, not such a fault, and stays a named gap.
+
 A model *requesting* a forbidden tool, path, or capability is expected adversarial input. It
 produces a security event and feedback to the model (review protocol v2: the denial code, a reason and the corrected
 request shape, costing one query), not a job failure. It becomes a cell `authority_error` gap only when the same

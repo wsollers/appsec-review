@@ -41,7 +41,7 @@ from .executive_candidates import (
     _classify_poc,
 )
 from appsec_review.review import verifier_models
-from appsec_review.review.secret_redaction import redact_source_for_people
+from appsec_review.review.secret_redaction import redact_source_for_people, redact_with_arguments
 from .executive_posture import build_attack_chain_cards, build_executive_posture
 from .html import _badge, _block, _radar_chart, csp_header_for_script, css as base_css
 from .model import Box, Para, RadarAxis, RadarChart, RadarLegendRow, RadarSeries
@@ -367,6 +367,13 @@ def _scrub_html_redactions(html_fragment: str) -> str:
     )
 
 
+def _redact_code(text: str) -> str:
+    return _REDACTED_MARKER_RE.sub("[REDACTED]", redact_with_arguments(
+        text.replace("\r\n", "\n").replace("\r", "\n"),
+        lambda whole: "\n".join(redact_source_for_people(line) for line in whole.split("\n")),
+    ))
+
+
 def _redact_exact_patch(patch: Mapping[str, Any]) -> dict[str, Any]:
     files_out: list[dict[str, Any]] = []
     for f_entry in patch.get("files") or ():
@@ -378,15 +385,7 @@ def _redact_exact_patch(patch: Mapping[str, Any]) -> dict[str, Any]:
                 continue
             old_txt = str(ed.get("old") or "")
             new_txt = str(ed.get("new") or "")
-            old_red = "\n".join(
-                _REDACTED_MARKER_RE.sub("[REDACTED]", redact_source_for_people(ln))
-                for ln in old_txt.replace("\r\n", "\n").replace("\r", "\n").split("\n")
-            )
-            new_red = "\n".join(
-                _REDACTED_MARKER_RE.sub("[REDACTED]", redact_source_for_people(ln))
-                for ln in new_txt.replace("\r\n", "\n").replace("\r", "\n").split("\n")
-            )
-            edits_out.append({**dict(ed), "old": old_red, "new": new_red})
+            edits_out.append({**dict(ed), "old": _redact_code(old_txt), "new": _redact_code(new_txt)})
         files_out.append({**dict(f_entry), "edits": edits_out})
     return {**dict(patch), "files": files_out}
 

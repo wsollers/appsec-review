@@ -214,6 +214,7 @@ def test_a_stand_in_counts_only_when_it_is_no_earlier_model_and_not_from_an_earl
 @pytest.mark.parametrize(("reviewer", "served", "agrees", "confirmed"), [
     ("gemini-other", "claude-checker", True, True),     # a stand-in of the assessor's maker never settles it alone
     ("gemini-other", "gemini-checker", True, False),
+    ("claude-reviewer", "gpt-checker", True, True),
     ("gpt-reviewer", "gemini-checker", False, False),   # two models of one maker are not two opinions
     ("gpt-reviewer", "claude-checker", False, True)])
 def test_a_failure_needs_the_models_of_two_makers(reviewer, served, agrees, confirmed):
@@ -223,8 +224,44 @@ def test_a_failure_needs_the_models_of_two_makers(reviewer, served, agrees, conf
     disposition = failure_check.settle(
         first, second, third, configured=served if agrees is False else "claude-checker", completion="succeeded",
         written=[{"asked": ["gemini-assessor"]}, {"asked": [reviewer]}, {"asked": [served]}], agrees=agrees)
-    assert (disposition == "independently_assessed", failure_check.stands(first)) == (confirmed, confirmed or agrees)
-    assert confirmed or first["gaps"][0].startswith(failure_check.MISSING if agrees else failure_check.CLAIMED)
+    assert (disposition == "independently_assessed", failure_check.stands(first)) == (confirmed, confirmed)
+    assert confirmed or first["gaps"][0].startswith(failure_check.CLAIMED_BY_MAKER if agrees else failure_check.CLAIMED)
+
+
+@pytest.mark.parametrize(("reviewer", "stands", "gap"), [
+    ("gemini-other", False, f"{failure_check.CLAIMED_BY_MAKER}: the reviewer failed it too, but on a model of the same maker, "
+                            "the second verifier says satisfied"),
+    ("gpt-reviewer", True, failure_check.DISAGREE)])
+def test_two_failures_of_one_maker_against_a_pass_are_a_claim_and_no_result(reviewer, stands, gap):
+    first = {"gaps": []}
+    failed = {"outcome": "not_satisfied", "rationale": "The input reaches the query."}
+    disposition = failure_check.settle(
+        first, failed, {"outcome": "satisfied", "rationale": "The text is bound.", "gaps": []},
+        configured="claude-checker", completion="succeeded", agrees=True,
+        written=[{"asked": ["gemini-assessor"]}, {"asked": [reviewer]}, {"asked": ["claude-checker"]}])
+    assert (disposition, failure_check.stands(first)) == ("dissent", stands)
+    assert first["gaps"][0].startswith(gap)
+
+
+@pytest.mark.parametrize("assessor", [None, {}, {"asked": [], "served": []}, {"asked": ["gemini-assessor"]}])
+@pytest.mark.parametrize("agrees", [True, False])
+def test_a_failure_of_an_unknown_assessor_is_confirmed_by_nobody(assessor, agrees):
+    first = {"gaps": []}
+    second = {"outcome": "not_satisfied" if agrees else "cannot_verify", "rationale": "The caller is not shown."}
+    disposition = failure_check.settle(
+        first, second, {"outcome": "not_satisfied", "rationale": "The input reaches the query.", "gaps": []},
+        configured="claude-checker", completion="succeeded", agrees=agrees,
+        written=[assessor, {"asked": ["gpt-reviewer"]}, {"asked": ["claude-checker"]}])
+    known = bool((assessor or {}).get("asked"))
+    assert ((disposition == "independently_assessed"), failure_check.stands(first)) == (known, known)
+
+
+def test_a_failure_of_one_maker_is_an_open_answer_and_a_named_lead(case, tmp_path):  # noqa: F811
+    changed = {"worker_profile": {**PROFILE, "model": "gemini-assessor"}, "reviewer_profile": {**REVIEWER, "model": "gemini-other"}}
+    row, = checked(case, tmp_path, ["satisfied"] * 4, **changed)[0]["results"]
+    assert not agreed_failures(row) and {item["final_outcome"] for item in row["obligations"]
+                                         if item["obligation"]["supported"]} == {"cannot_verify"}
+    assert any(gap.startswith(failure_check.CLAIMED_BY_MAKER) for gap in row["gaps"]) and row["lead_eligible"]
 
 
 def test_without_the_setting_nothing_changes(case, tmp_path):  # noqa: F811

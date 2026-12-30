@@ -7,10 +7,11 @@ import shutil
 
 import pytest
 
-from appsec_review.owasp_workbench import earlier_failures
+from appsec_review.owasp_workbench import earlier_failures, first_pass
 from appsec_review.owasp_workbench.engine import agreed_failures
 from tests.unit.job_owasp_control_assessment.support import ScriptedAssessment, accepted_fixture, execute
 from tests.unit.job_owasp_control_assessment.test_disputed_leads import judged
+from tests.unit.job_owasp_control_assessment.test_first_pass import QUICK, said
 from tests.unit.job_owasp_control_assessment.test_repeats import one_store_in_two_components
 from tests.unit.job_owasp_control_assessment.test_reviewer_independence import case, run  # noqa: F401
 from tests.unit.job_owasp_control_assessment.test_second_failure_check import (  # noqa: F401
@@ -220,6 +221,76 @@ def test_without_a_second_verifier_an_earlier_failure_changes_no_request(failed_
     assert all(earlier_failures.RECORD not in item for item in result["results"][0]["obligations"])
 
 
+def not_asked_first(case, tmp_path, *, how, verdict="satisfied"):  # noqa: F811
+    """A run in which the first pass set the first question aside, or the assessor never answered."""
+    seen = []
+    quick = ["no" if question["key"][1] == supported(case)[0] else "yes" for question in first_pass._questions([case[1]])[0]]
+    assert quick.count("no") == 1
+    script = judged(case, {"control_assessor": ["satisfied"] * 4, "independent_reviewer": [verdict] + ["satisfied"] * 3})
+
+    def infer(request, **options):
+        seen.append(request)
+        if request.role == first_pass.ROLE:
+            return said(request, quick)
+        if how == "no answer" and request.role == "control_assessor":
+            raise TimeoutError("the model did not answer")
+        return script(request, **options)
+
+    profile = {"first_pass_profile": QUICK} if how == "set aside" else {}
+    result = run(case, tmp_path, infer, failure_profile=CHECKER, **profile)
+    return result, seen
+
+
+def answerable(request):
+    return {item["obligation_id"] for package in request.task_input["packages"] for item in package["proof_obligations"]
+            if item.get("supported")}
+
+
+def verified(requests):
+    return {name for request in requests if request.role == "independent_reviewer" and request.model == CHECKER["model"]
+            for name in answerable(request)}
+
+
+@pytest.mark.parametrize("how", ["set aside", "no answer"])
+@pytest.mark.parametrize("verdict", ["satisfied", "not_satisfied", "cannot_verify"])
+def test_an_earlier_failure_that_the_assessor_never_answered_is_checked_too(failed_before, tmp_path, how, verdict):
+    result, seen = not_asked_first(failed_before, tmp_path, how=how, verdict=verdict)
+    first = supported(failed_before)[0]
+    assert verified(seen) == {first}
+    assert all(told(request)[first]["reason"] == REASON for request in seen
+               if request.role == "independent_reviewer" and first in asked(request))
+    assert how == "no answer" or not any(first in answerable(request) for request in seen if request.role == "control_assessor")
+    row, = result["results"]
+    answer = next(item for item in row["obligations"] if item["obligation"]["obligation_id"] == first)
+    # Nobody but the assessor can pass it; what both verifiers say of the earlier failure is told.
+    assert answer["final_outcome"] == "cannot_verify" and not agreed_failures(row)
+    assert answer[earlier_failures.RECORD]["settled"] is (verdict == "satisfied")
+    if verdict == "satisfied":
+        assert any(FAILED in text for text in row["limitations"]) and not any(FAILED in text for text in row["gaps"])
+    else:
+        assert any(text.startswith(earlier_failures.NOT_SETTLED) and "the assessor gave no answer" in text
+                   for text in row["gaps"])
+
+
+@pytest.mark.parametrize("how", ["set aside", "no answer"])
+def test_a_question_without_an_earlier_failure_is_not_checked_and_no_request_changes(case, tmp_path, how):  # noqa: F811
+    _, plain = not_asked_first(case, tmp_path / "plain", how=how)
+    assert not verified(plain)
+    first = supported(case)[0]
+    assert not any(first in answerable(request) for request in plain if request.role == "independent_reviewer")
+    package = case[1]
+    reference = package["evidence_references"][0]["reference"]
+    package[earlier_failures.FINDINGS] = {first: {"attempt": "attempt_0001", "text": f"load: {FAILED}", "reason": REASON,
+                                                  "cited": [{key: reference[key] for key in ("source_identity", "locator")}]}}
+    _, seen = not_asked_first(case, tmp_path / "found", how=how)
+
+    def sent(requests):
+        return [json.dumps(request.task_input, default=str, sort_keys=True) for request in requests
+                if request.role != "independent_reviewer"]
+
+    assert sent(seen) == sent(plain)
+
+
 def test_two_answers_of_one_maker_do_not_reject_an_earlier_failure():
     first = {"outcome": "satisfied", "gaps": []}
     second = {"outcome": "satisfied", "rationale": "The text is bound."}
@@ -245,6 +316,14 @@ def test_a_changed_function_or_snapshot_has_no_earlier_finding():
     assert earlier_failures.with_findings([package()], [{**row, "target_id": "t2"}], found) == 0
 
 
+class NoAssessor(ScriptedAssessment):
+    def __call__(self, request, **options):
+        if request.role == "control_assessor":
+            self.calls.append(request)
+            raise TimeoutError("the model did not answer")
+        return super().__call__(request, **options)
+
+
 def with_a_third_model(fixture, raw, *outcomes):
     """Run the job once per outcome; how often each attempt asked the third model, and the last attempt's rows."""
     folder = fixture.run_root / "jobs" / "job_owasp_control_assessment" / "default"
@@ -253,7 +332,7 @@ def with_a_third_model(fixture, raw, *outcomes):
     asked_third = []
     for number, outcome in enumerate(outcomes, 1):
         shutil.rmtree(fixture.run_root / "data" / "indexes" / "owasp", ignore_errors=True)
-        transport = ScriptedAssessment(outcome)
+        transport = NoAssessor("satisfied") if outcome is None else ScriptedAssessment(outcome)
         outputs = execute(fixture, transport, attempt=number, changes=changes)
         (folder / f"attempt_{number:04d}" / "status.json").write_text(json.dumps({"terminal_status": "COMPLETED_WITH_GAPS"}))
         asked_third.append(sum(call.model == "gpt-checker" for call in transport.calls))
@@ -278,3 +357,12 @@ def test_the_job_checks_a_settled_earlier_failure_once(tmp_path, raw):  # noqa: 
         accepted_fixture(tmp_path), raw, "not_satisfied", "satisfied", "satisfied")
     assert asked_third[0] and asked_third[1] and not asked_third[2]
     assert rows and not checked_again(rows)
+
+
+def test_the_job_checks_an_earlier_failure_when_the_assessor_does_not_answer(tmp_path, raw):  # noqa: F811
+    asked_third, rows = with_a_third_model(one_store_in_two_components(tmp_path), raw, "not_satisfied", None)
+    assert all(asked_third)
+    again = checked_again(rows)
+    assert len({row["component_id"] for row in again}) >= 2
+    assert all(any(FAILED in text for text in row["limitations"]) for row in again)
+    assert {row["control_status"] for row in again} == {"cannot_verify"}

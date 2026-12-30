@@ -9,6 +9,7 @@ import json
 import re
 from typing import Any
 
+from appsec_review.review.secret_redaction import holds_hidden_part
 from .dimensions import DIMENSIONS, Dimension, dimension_of_package, owasp_of_cwe_or_domain
 
 SARIF_SCHEMA_URI = (
@@ -348,12 +349,15 @@ def build_sarif_fixes(
         return []
 
     diff_text = _clean_str(merged.get("unified_diff") or merged.get("proposed_patch") or merged.get("patch"))
+    replacement = _clean_str(merged.get("replacement_text") or merged.get("patched_code"))
+    if holds_hidden_part(diff_text) or holds_hidden_part(replacement):
+        return []  # applied, it would write the placeholder into the code
     target_uri = _normalize_uri(merged.get("target_path") or primary_uri)
     artifact_changes: list[dict[str, Any]] = []
     if "@@" in diff_text:
         artifact_changes = parse_unified_diff_to_artifact_changes(diff_text, fallback_uri=target_uri)
     else:
-        snippet = _clean_str(merged.get("replacement_text") or merged.get("patched_code"))
+        snippet = replacement
         if not snippet and diff_text and not diff_text.startswith(("diff ", "--- ")):
             snippet = diff_text
         if snippet and target_uri != "unknown":

@@ -52,6 +52,7 @@ from appsec_review.debug_symbols.inlining import (
     build_compiled_debug_layouts,
 )
 from appsec_review.graph.bounds import compiled_function_has_no_guard
+from appsec_review.machine_faults import raise_machine_fault
 from appsec_review.retrieval.short_rows import CONTEXT, line_bytes
 from appsec_review.review.context_rows import OwnLines, list_context
 from appsec_review.review.identity import sha256_hex
@@ -301,7 +302,8 @@ class _Builder:
         if ref not in self._locations:
             try:
                 found = self.core.find(identity=ref, limit=1)["results"]
-            except (ValueError, LookupError):
+            except (ValueError, LookupError) as exc:
+                raise_machine_fault(exc)
                 found = []
             location = found[0].get("location") if found else None
             self._locations[ref] = location if isinstance(location, Mapping) else None
@@ -311,7 +313,8 @@ class _Builder:
         if ref not in self._names:
             try:
                 found = self.core.find(identity=ref, limit=1)["results"]
-            except (ValueError, LookupError):
+            except (ValueError, LookupError) as exc:
+                raise_machine_fault(exc)
                 found = []
             self._names[ref] = str(found[0].get("name")) if found and found[0].get("name") else None
         return self._names[ref]
@@ -321,6 +324,7 @@ class _Builder:
             try:
                 self._lines[ref] = self.core.read_source_lines(identity=ref)
             except (ValueError, LookupError, OSError) as exc:
+                raise_machine_fault(exc)
                 self._lines[ref] = (None, f"source could not be read: {type(exc).__name__}")
         return self._lines[ref]
 
@@ -931,9 +935,11 @@ class _Builder:
                 except TypeError:
                     try:
                         resp = self.core.find(kind="binary_function", path=qpath, limit=eff_limit)
-                    except (ValueError, LookupError, PermissionError, TypeError, OSError):
+                    except (ValueError, LookupError, PermissionError, TypeError, OSError) as exc:
+                        raise_machine_fault(exc)
                         resp = {}
-                except (ValueError, LookupError, PermissionError, OSError):
+                except (ValueError, LookupError, PermissionError, OSError) as exc:
+                    raise_machine_fault(exc)
                     resp = {}
                 results = resp.get("results") if isinstance(resp, Mapping) else ()
                 for item in results or ():
@@ -1012,7 +1018,8 @@ class _Builder:
                         r for r in (resp.get("results") or () if isinstance(resp, Mapping) else ())
                         if isinstance(r, Mapping)
                     ]
-                except (ValueError, LookupError, PermissionError, TypeError, OSError):
+                except (ValueError, LookupError, PermissionError, TypeError, OSError) as exc:
+                    raise_machine_fault(exc)
                     blint_rows = []
             scans_by_art: dict[str, list[Mapping[str, Any]]] = {}
             for brow in blint_rows:
@@ -1047,7 +1054,8 @@ class _Builder:
                         f_rows = f_resp.get("results") or () if isinstance(f_resp, Mapping) else ()
                         if f_rows and isinstance(f_rows[0], Mapping):
                             ent_payload = f_rows[0].get("payload") if isinstance(f_rows[0].get("payload"), Mapping) else None
-                    except (ValueError, LookupError, PermissionError, TypeError, OSError):
+                    except (ValueError, LookupError, PermissionError, TypeError, OSError) as exc:
+                        raise_machine_fault(exc)
                         ent_payload = None
                 extracted = extract_scan_security_properties(
                     scans_by_art.get(aid, ()),
@@ -1144,7 +1152,8 @@ class _Builder:
                                 parsed_pl = json.loads(row[0])
                                 if isinstance(parsed_pl, Mapping):
                                     return parsed_pl
-                        except Exception:  # noqa: BLE001
+                        except Exception as exc:  # noqa: BLE001
+                            raise_machine_fault(exc)
                             continue
             return None
 
@@ -1164,7 +1173,8 @@ class _Builder:
                     if pl is None:
                         try:
                             found = self.core.find(identity=eid, limit=1).get("results") or ()
-                        except (ValueError, LookupError, PermissionError, TypeError, OSError):
+                        except (ValueError, LookupError, PermissionError, TypeError, OSError) as exc:
+                            raise_machine_fault(exc)
                             found = ()
                         if found and isinstance(found[0], Mapping) and isinstance(found[0].get("payload"), Mapping):
                             pl = found[0]["payload"]
@@ -1197,7 +1207,8 @@ class _Builder:
                 seen_q.add((aid_q, pkg_q))
                 try:
                     q_resp = query_fn(advisory_id=aid_q, package=pkg_q, limit=8)
-                except (ValueError, LookupError, PermissionError, TypeError, OSError):
+                except (ValueError, LookupError, PermissionError, TypeError, OSError) as exc:
+                    raise_machine_fault(exc)
                     q_resp = {}
                 for row in (q_resp.get("results") or () if isinstance(q_resp, Mapping) else ()):
                     if not isinstance(row, Mapping):
@@ -1266,7 +1277,8 @@ class _Builder:
                         if s_rows and isinstance(s_rows[0], Mapping) and str(s_rows[0].get("identity") or "").startswith("asr:source_file:"):
                             src_ref = str(s_rows[0]["identity"])
                             source_id_by_path[clean_cp] = src_ref
-                    except (ValueError, LookupError, PermissionError, TypeError, OSError):
+                    except (ValueError, LookupError, PermissionError, TypeError, OSError) as exc:
+                        raise_machine_fault(exc)
                         src_ref = None
                 if src_ref:
                     citable_refs.add(src_ref)
@@ -1648,7 +1660,8 @@ class _Builder:
                     break
                 try:
                     resp = self.core.search(query=rtok, indexes=("documents",), limit=eff_limit)
-                except (ValueError, LookupError, PermissionError, TypeError, OSError):
+                except (ValueError, LookupError, PermissionError, TypeError, OSError) as exc:
+                    raise_machine_fault(exc)
                     resp = {}
                 for item in (resp.get("results") if isinstance(resp, Mapping) else ()) or ():
                     if len(out_rows) >= MAX_CONTRACT_REF_ROWS or not isinstance(item, Mapping):
@@ -1700,7 +1713,8 @@ class _Builder:
                     break
                 try:
                     resp = self.core.search(query=rtok, indexes=peer_indexes, limit=eff_limit)
-                except (ValueError, LookupError, PermissionError, TypeError, OSError):
+                except (ValueError, LookupError, PermissionError, TypeError, OSError) as exc:
+                    raise_machine_fault(exc)
                     resp = {}
                 for item in (resp.get("results") if isinstance(resp, Mapping) else ()) or ():
                     if peer_count >= MAX_PEER_ROUTE_REF_ROWS or not isinstance(item, Mapping):

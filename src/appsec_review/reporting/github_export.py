@@ -35,6 +35,11 @@ from appsec_review.jobs.bound_artifacts import read_bound_json
 from appsec_review.reporting.dimensions import DIMENSIONS, dimension_of_package, owasp_of_cwe_or_domain
 from appsec_review.reporting.sarif_contracts import SARIF_DOCUMENT_NAME
 from appsec_review.reporting.sarif_export import export_sarif_bundle
+from appsec_review.review.secret_redaction import (
+    holds_hidden_part,
+    redact_diff_for_people,
+    redact_source_for_people,
+)
 from appsec_review.runtime.artifacts import (
     current_link_path,
     resolve_artifact_inputs,
@@ -906,6 +911,9 @@ def _build_suggestion_block(
     if s_line is None or e_line is None or replacement_full is None or e_line < s_line:
         return None
 
+    if holds_hidden_part(replacement_full):
+        return None  # the dossier's copy of the patch: one click would commit the placeholder
+
     if replacement_full == "":
         fence = "```"
         return edit_path, s_line, e_line, f"{fence}suggestion\n{fence}"
@@ -915,6 +923,8 @@ def _build_suggestion_block(
         if replacement_full.endswith("\r\n")
         else (replacement_full[:-1] if replacement_full.endswith("\n") else replacement_full)
     )
+    if redact_source_for_people(body_text) != body_text:
+        return None  # a comment would show the credential, or commit its placeholder
     fence = _markdown_fence(body_text)
     return edit_path, s_line, e_line, f"{fence}suggestion\n{body_text}\n{fence}"
 
@@ -1429,6 +1439,8 @@ def export_github_bundle(
             rem_info.source_files if rem_info is not None else None,
             dossier,
         )
+        if unified_diff is not None:
+            unified_diff = redact_diff_for_people(unified_diff)
 
         violated_inv = (
             (_clean_str(rem_info.violated_invariant) if rem_info is not None else "")

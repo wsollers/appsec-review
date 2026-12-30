@@ -601,7 +601,8 @@ admission, evidence fulfillment, identity resolution, OWASP, and cell queries.
 The aggregate `retrieval_failures` counts lookups that gave no answer, per tool:
 `<tool>:timeout` for an exceeded deadline, `<tool>:unanswered` when no worker process answered it and
 `<tool>:graph_lookup_unavailable` for a missing or different graph or CFG lookup index. An empty
-result of such a lookup is a coverage gap.
+result of such a lookup is a coverage gap. A lookup that lost two worker processes
+(`lookup_unanswered: lost` in its record) has no result: it is raised as a fault of the machine.
 
 Read prompt size from the turn receipt or model invocation, not both. `catalog_deduped`
 means the rendered prompt actually used typed signatures in place of repeated full schemas.

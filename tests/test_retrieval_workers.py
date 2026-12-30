@@ -18,7 +18,7 @@ import pytest
 from appsec_review.debug_symbols import inlining
 from appsec_review.retrieval import RetrievalCore, RetrievalLimits, workers
 from appsec_review.retrieval.core import RetrievalGap, resolve_accepted_manifest
-from appsec_review.retrieval.workers import LookupUnanswered, WorkerRetrievalCore, open_worker_core
+from appsec_review.retrieval.workers import LookupLost, LookupUnanswered, WorkerRetrievalCore, open_worker_core
 from tests.lookup_worker_fakes import (
     broken_core, connected_core, debug_core, dying_core, restless_core, stuck_core, threaded_core,
 )
@@ -153,11 +153,10 @@ def test_a_killed_workers_lookup_is_answered_by_another_worker_of_the_same_helpe
     assert [outcome for _, outcome in seen] == ["lost", "answered", "answered"]
 
 
-def test_a_lookup_that_loses_two_workers_is_unanswered_and_not_empty(run):
+def test_a_lookup_that_loses_two_workers_is_a_fault_of_the_machine_and_no_answer(run):
     with opened(run, dying_core) as core:
-        answer = core.find(name="handle")
-        assert answer["status"] == "timeout" and answer["truncated"] is True and answer["results"] == []
-        assert answer["coverage_gaps"] == ["lookup unanswered: its worker process ended twice (last exit status -9)"]
+        with pytest.raises(LookupLost, match=r"its worker process ended twice \(last exit status -9\)"):
+            core.find(name="handle")
         assert core.search(query="handle")["status"] == "ok"
     assert [event["details"]["attempt"] for event in _events(run, "RETRIEVAL_WORKER_LOST")] == [1, 2]
     unanswered, answered = _events(run, "RETRIEVAL_QUERY")
@@ -221,10 +220,10 @@ def test_a_helper_that_fails_after_opening_is_named_and_replaced_by_the_next_loo
     with opened(run, broken_core) as core:
         with monkeypatch.context() as patched:
             patched.setattr(core.lookups, "_start_helper", start_helper)
-            answer = core.find(name="handle")
-        assert (answer["status"], answer["results"]) == ("timeout", [])
-        assert answer["coverage_gaps"] == ["lookup unanswered: the lookup helper process ended (RuntimeError: no "
-                                           "split today) and a new one did not open: no room"]
+            with pytest.raises(LookupLost) as lost:
+                core.find(name="handle")
+        assert str(lost.value) == ("lookup lost: the lookup helper process ended (RuntimeError: no split today) and a new "
+                                   "one did not open: no room")
         (run[0] / RUN_ID / "mended").touch()
         assert core.find(name="handle")["status"] == "ok"
 

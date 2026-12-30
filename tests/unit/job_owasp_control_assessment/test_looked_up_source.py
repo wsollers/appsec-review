@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 from dataclasses import replace
+import errno
 import json
+import sys
 
 import pytest
 
@@ -123,3 +125,26 @@ def test_looked_up_source_has_a_share_of_the_input_and_goes_first_when_room_is_s
     trimmed, tiers, after = trim(view, estimate=estimate_tokens, budget=size - 1, before=size,
                                  tiers=("looked_up_source", "uncited_evidence"))
     assert tiers == ["looked_up_source"] and after < size and len(trimmed["evidence"]) == 1
+
+
+@pytest.mark.parametrize("asking, answers", [("_investigate_part", 1), ("with_looked_up", 2)])
+def test_a_fault_of_the_machine_is_not_a_source_that_cannot_be_read(case, tmp_path, monkeypatch, asking, answers):
+    """No further answer is paid for after it, and the reviewer isn't asked without the source."""
+    resolver, calls, errors = case[0].resolver, [], []
+    real = type(resolver).materialize
+
+    def materialize(self, *args, **options):
+        if errors and sys._getframe(1).f_code.co_name == asking:
+            raise errors[0]
+        return real(self, *args, **options)
+
+    monkeypatch.setattr(type(resolver), "materialize", materialize)
+    errors.append(OSError(errno.EMFILE, "too many open files"))
+    with pytest.raises(OSError, match="too many open files"):
+        assess(case, tmp_path / "fault", calls)
+    assert len(calls) == answers and not reviews(calls)
+
+    errors[:] = [PermissionError(errno.EACCES, "refused")]
+    calls.clear()
+    assess(case, tmp_path / "refused", calls)
+    assert len(reviews(calls)) == 1

@@ -31,10 +31,13 @@ Narrative text has two readers and one entry point for each, over the same core:
 * :func:`redact_prose_for_request` and :func:`redact_message_for_request` write text that can reach a model request. A
   paid answer is found again by the exact bytes of its request, so their output must not change while a run can resume.
 * :func:`redact_prose_for_people`, :func:`redact_message_for_people` and :func:`redact_code_for_people` write logs,
-  reports, dossiers and exported results. They also hide a short or plain password after its name (``password=x``) and
-  keep code that only names one (``password = get_password()``).
+  reports, dossiers and exported results. They also hide a short or plain password after its name (``password=x``) or
+  passed as an argument (``login(user, "x")``, :mod:`.argument_credentials`), and keep code that only names one
+  (``password = get_password()``).
 
-They differ in one rule, :class:`_ProseRules`: which unquoted value after a credential name stays readable.
+They differ in :class:`_ProseRules`, which unquoted value after a credential name stays readable, and in
+:func:`redact_with_arguments`, which only text for people goes through. A page that shows source uses
+:func:`redact_source_for_display`, which cuts a very long line.
 """
 from __future__ import annotations
 
@@ -43,6 +46,7 @@ from dataclasses import dataclass
 import math
 import re
 
+from appsec_review.review.argument_credentials import credential_arguments, is_shown_literal
 from appsec_review.review.command_secrets import command_secret_spans
 from appsec_review.review.credential_context import (
     follows_credential_word,
@@ -59,10 +63,25 @@ from appsec_review.review.readable_names import (
 
 REDACTION_RULE = "appsec-review/secret-redaction/1"
 _MARK = "<redacted:"
-_QUOTED = re.compile(r"""(?P<open>["'`])(?P<body>(?:\\.|(?!(?P=open)).)+)(?P=open)""")
-_QUOTED_NO_BACKTICK = re.compile(r"""(?P<open>["'])(?P<body>(?:\\.|(?!(?P=open)).)+)(?P=open)""")
+
+
+def _quoted_text(group: str) -> str:
+    """The text up to the quote in ``group``. An escaped quote ends it only when no other quote does.
+
+    Each backslash is read in one way: with two ways, a quote that is never closed takes twice as long for each one.
+    """
+    return rf"(?!(?P={group}))(?:\\.|(?!(?P={group}))[^\\\n])*\\?"
+
+
+_QUOTED = re.compile(rf"""(?P<open>["'`])(?P<body>{_quoted_text("open")})(?P=open)""")
+_QUOTED_NO_BACKTICK = re.compile(rf"""(?P<open>["'])(?P<body>{_quoted_text("open")})(?P=open)""")
+_PROSE_DOUBLE = r"""(?P<dq>"(?P<dbody>(?!")(?:\\.|[^"\\\n])*\\?)")"""
+_DOUBLE_QUOTED = re.compile(_PROSE_DOUBLE)
+# A quote before a letter doesn't close ``sq``, so after an even number of backslashes it belongs to the text there.
+_SINGLE_TEXT = r"""(?!')(?:[^'\\\n]|\\+(?![\\'])|(?:\\\\)*\\'|(?:\\\\)+'(?=[A-Za-z0-9_]))"""
 _PROSE_QUOTED = re.compile(
-    r"""(?P<dq>"(?P<dbody>(?:\\.|[^"\n])+)")|(?<![A-Za-z0-9_])(?P<sq>'(?P<sbody>(?:\\.|[^'\n])+)')(?![A-Za-z0-9_])"""
+    rf"""{_PROSE_DOUBLE}|(?<![A-Za-z0-9_])(?:(?P<sq>'(?P<sbody>{_SINGLE_TEXT}*\\*)')(?![A-Za-z0-9_])"""
+    rf"""|'(?P<unclosed>{_SINGLE_TEXT}++))"""
 )
 _INLINE_BACKTICK = re.compile(r"`(?P<code>[^`\n]+)`")
 _ASSIGNED = re.compile(r"""(?P<head>(?<!:)[=:](?!:|=)\s*)(?P<value>[^\s,;"'`<>()\[\]{}]{6,})""")
@@ -79,11 +98,13 @@ _NON_SECRET_LHS_SUFFIX = re.compile(
     r"regex|pattern|format|prefix|suffix|scope|scopes|issuer|audience|error|msg|message|"
     r"validator|handler|provider|service|store|cache|bucket|table_name))$"
 )
+# The word that makes a name a credential is looked for ahead, once: the name always goes on to its last character.
 _NAME_BEFORE_ASSIGNED = (
-    r"""(?i)(?P<head>(?<![A-Za-z0-9_.-])(?P<lhs>[A-Za-z0-9_.-]*(?:secret|password|passwd|pwd|token|api[_-]?key|private[_-]?key|access[_-]?key|client[_-]?secret|credential|authorization|oauth|bearer|cookie|session[_-]?key|signing[_-]?key|encryption[_-]?key|master[_-]?key|passphrase)[A-Za-z0-9_.-]*|(?:[A-Za-z0-9_.-]+[_.-])?auth(?:[_.-][A-Za-z0-9_.-]+)?)\s*"""
+    r"""(?i)(?P<head>(?<![A-Za-z0-9_.-])(?P<lhs>(?=[A-Za-z0-9_.-]*(?:secret|password|passwd|pwd|token|api[_-]?key|private[_-]?key|access[_-]?key|client[_-]?secret|credential|authorization|oauth|bearer|cookie|session[_-]?key|signing[_-]?key|encryption[_-]?key|master[_-]?key|passphrase)"""
+    r"""|(?:[A-Za-z0-9_.-]+[_.-])?auth(?:[_.-][A-Za-z0-9_.-]|(?![A-Za-z0-9_.-])))[A-Za-z0-9_.-]+)\s*"""
 )
 _ASSIGNED_VALUE = (
-    r"""\s*)(?:(?P<q>["'])(?P<qval>(?:\\.|(?!(?P=q)).)+)(?P=q)|(?P<uval>[^\s,;"'`<>()\[\]{}]+))"""
+    rf"""\s*)(?:(?P<q>["'])(?P<qval>{_quoted_text("q")})(?P=q)|(?P<uval>[^\s,;"'`<>()\[\]{{}}]+))"""
 )
 _SECRET_NAME_ASSIGNED = re.compile(_NAME_BEFORE_ASSIGNED + r"(?P<op>=|:|=>|:=)" + _ASSIGNED_VALUE)
 # Also reads ``:=`` and ``==`` as one sign, and no scope (``secret::name``) as an assignment.
@@ -106,7 +127,8 @@ _TYPE_NAMES = frozenset({
     "string", "text", "varchar", "void",
 })
 _CODE_SECRET_ASSIGNED = re.compile(
-    r"""(?i)(?P<head>(?<![A-Za-z0-9_.-])["']?(?P<lhs>[A-Za-z0-9_.-]*(?:secret|password|passwd|pwd|token|api[_-]?key|private[_-]?key|access[_-]?key|client[_-]?secret|credential|authorization|bearer|session[_-]?key|signing[_-]?key|encryption[_-]?key|master[_-]?key|hmac[_-]?key|passphrase)[A-Za-z0-9_.-]*|(?:[A-Za-z0-9_.-]+[_.-])?(?:auth[_-]?key|auth[_-]?token|auth[_-]?secret))["']?\s*(?P<op>=|:|=>|:=)\s*)(?:(?P<q>["'])(?P<qval>(?:\\.|(?!(?P=q)).)+)(?P=q)|(?P<uval>[^\s,;"'`<>()\[\]{}]+))"""
+    r"""(?i)(?P<head>(?<![A-Za-z0-9_.-])["']?(?P<lhs>(?=[A-Za-z0-9_.-]*(?:secret|password|passwd|pwd|token|api[_-]?key|private[_-]?key|access[_-]?key|client[_-]?secret|credential|authorization|bearer|session[_-]?key|signing[_-]?key|encryption[_-]?key|master[_-]?key|hmac[_-]?key|passphrase))[A-Za-z0-9_.-]+|(?:[A-Za-z0-9_.-]+[_.-])?auth[_-]?key)["']?\s*(?P<op>=|:|=>|:=)"""
+    + _ASSIGNED_VALUE
 )
 _PROSE_BEARER = re.compile(r"(?i)\b(?P<head>(?:bearer|basic|token)\s+)(?P<value>[A-Za-z0-9._~+/=-]{4,512})")
 _CODE_BEARER = re.compile(
@@ -205,17 +227,28 @@ _BENIGN_TECH_TOKEN_DIGITS = re.compile(
 _CODE_SYMBOL_CHAIN = re.compile(
     r"^[A-Za-z_][A-Za-z0-9_]*(?:(?:\.|::|->)[A-Za-z_][A-Za-z0-9_]*)*$"
 )
-_SUBSCRIPT_BEFORE_RE = re.compile(r"[A-Za-z0-9_)\]}]\s*\[\s*$")
-_LOOKUP_CALL_BEFORE_RE = re.compile(
-    r"(?:\bgetenv|\benviron\.get|\.get|\.pop|\.setdefault|\.has_key|\.contains|\.find|\.at|\.value|\.header)\s*\(\s*$"
+_BLANKS = re.compile(r"[ \t]*")
+_SUBSCRIPTED = re.compile(r"[A-Za-z0-9_)\]}]")
+_LOOKUP_CALL = re.compile(
+    r"(?:\bgetenv|\.get|\.pop|\.setdefault|\.has_key|\.contains|\.find|\.at|\.value|\.header)\Z"
 )
+_LOOKUP_REACH = 16  # longer than every name in ``_LOOKUP_CALL``
 _URL_SCHEME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*://")
 _PRIVATE_KEY_BEGIN = re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----")
 _PRIVATE_KEY_END = re.compile(r"-----END [A-Z0-9 ]*PRIVATE KEY-----")
 
 
+_HIDDEN_PART = re.compile(r"(?i)\[redacted\]|<redacted[:>]|\[line cut: [0-9]")
+_PLACEHOLDER = re.compile(re.escape(_MARK) + r"(?P<length>[0-9]{1,9}) chars>")
+
+
 def placeholder(length: int) -> str:
     return f"{_MARK}{length} chars>"
+
+
+def holds_hidden_part(text: str) -> bool:
+    """Whether a part of ``text`` was hidden or cut, in the wording of any report: such code or patch can't be used."""
+    return _HIDDEN_PART.search(text) is not None
 
 
 def _already(value: str) -> bool:
@@ -433,22 +466,57 @@ def _is_non_secret_protocol_or_alg(value: str) -> bool:
     return False
 
 
+def _replace_prose_quoted(text: str, replace: Callable[[re.Match[str]], str]) -> str:
+    """Replace each quoted part. After a single quote that nothing closes, no other one before its end can be closed."""
+    pieces: list[str] = []
+    cursor = position = 0
+    double, double_start = None, -1
+    while (match := _PROSE_QUOTED.search(text, position)) is not None:
+        if match["unclosed"] is not None:
+            position = match.end()
+            if double_start < match.start():
+                double = _DOUBLE_QUOTED.search(text, match.start())
+                double_start = double.start() if double is not None else len(text)
+            if double is None or double_start >= position:
+                continue
+            match = double
+        pieces += (text[cursor:match.start()], replace(match))
+        cursor = position = match.end()
+    return "".join((*pieces, text[cursor:]))
+
+
+def _after_blanks(text: str, start: int) -> int:
+    return _BLANKS.match(text, start).end()
+
+
+def _opened_by(text: str, end: int, bracket: str) -> int:
+    """Where the text before ``bracket`` ends if only that and white space stand before ``end``, otherwise 0."""
+
+    def before_space(place: int) -> int:
+        while place and text[place - 1].isspace():
+            place -= 1
+        return place
+
+    place = before_space(end)
+    return before_space(place - 1) if place and text[place - 1] == bracket else 0
+
+
 def _is_quoted_lookup_or_key_context(body: str, start: int, end: int, inner: str) -> bool:
     if _KNOWN_SECRET_TOKEN.search(inner) and _valid_known_secret_match(inner):
         return False
     if _PRIVATE_KEY_BEGIN.search(inner):
         return False
-    before = body[:start]
-    after = body[end:].lstrip(" \t")
-    if after.startswith("]") and _SUBSCRIPT_BEFORE_RE.search(before):
-        return True
-    before_trimmed = before.rstrip(" \t")
-    if after.startswith(":") and not after.startswith("::") and (
-        not before_trimmed or before_trimmed[-1] in "{,(["
-    ):
-        return True
-    if (after.startswith(")") or after.startswith(",")) and _LOOKUP_CALL_BEFORE_RE.search(before):
-        return True
+    after = _after_blanks(body, end)
+    if body.startswith("]", after):
+        place = _opened_by(body, start, "[")
+        return place > 0 and _SUBSCRIPTED.match(body, place - 1) is not None
+    if body.startswith(":", after) and not body.startswith("::", after):
+        while start and body[start - 1] in " \t":
+            start -= 1
+        return start == 0 or body[start - 1] in "{,(["
+    if body.startswith((")", ","), after):
+        place = _opened_by(body, start, "(")
+        return _LOOKUP_CALL.search(body[max(0, place - _LOOKUP_REACH):place]) is not None
     return False
 
 
@@ -495,7 +563,22 @@ def _is_compound_symbol(core: str, longest_word: int) -> bool:
     )
 
 
-def _is_used_as_code(text: str, start: int, end: int) -> bool:
+class _Quotes:
+    """Counts the quotes in ``text`` once, for places that are asked about from left to right."""
+
+    def __init__(self, text: str) -> None:
+        self._text = text
+        self._place = 0
+        self._counts = dict.fromkeys("\"'`", 0)
+
+    def all_closed(self, place: int) -> bool:
+        for quote in self._counts:
+            self._counts[quote] += self._text.count(quote, self._place, place)
+        self._place = place
+        return not any(count % 2 for count in self._counts.values())
+
+
+def _is_used_as_code(text: str, start: int, end: int, quotes: _Quotes) -> bool:
     """Whether an unquoted name at ``start`` is dereferenced, called or used as a scope (``name->``, ``name(``)."""
     name = text[start:end]
     after = text[end:end + 2]
@@ -507,7 +590,7 @@ def _is_used_as_code(text: str, start: int, end: int) -> bool:
         re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name) is not None
         and not re.search(r"[0-9a-fA-F]{16,}", name)
         and not (_KNOWN_SECRET_TOKEN.search(name) and _valid_known_secret_match(name))
-        and all(text.count(quote, 0, start) % 2 == 0 for quote in "\"'`")
+        and quotes.all_closed(start)
     )
 
 
@@ -526,8 +609,7 @@ def _is_unquoted_code_expression(line_body: str, val_start: int, val_end: int, u
         return True
     if uval.isdigit() or re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", uval):
         return True
-    rest = line_body[val_end:].lstrip(" \t")
-    if rest.startswith(("(", "[", ".", "->", "::")):
+    if line_body.startswith(("(", "[", ".", "->", "::"), _after_blanks(line_body, val_end)):
         return True
     if _KNOWN_SECRET_TOKEN.search(uval) and _valid_known_secret_match(uval):
         return False
@@ -610,8 +692,8 @@ def _apply_scanner_secrets(body: str, secrets: tuple[str, ...]) -> str:
             if match.group("q") is not None:
                 q = match.group("q")
                 return f"{q}{placeholder(sec_len)}{q}"
-            after = out[match.end():].lstrip(" \t")
-            if after.startswith(("=", ":=", ":")) and not after.startswith(("==", "::")):
+            after = _after_blanks(out, match.end())
+            if out.startswith(("=", ":"), after) and not out.startswith(("==", "::"), after):
                 return match.group(0)
             return placeholder(sec_len)
 
@@ -920,7 +1002,7 @@ def _redact_single_code_line(
                 return match.group(0)
             return f"{head}{q}{placeholder(len(qval))}{q}"
         uval = match.group("uval")
-        if op == ":" and "=" in out[match.end():]:
+        if op == ":" and last_equals >= match.end():
             return match.group(0)
         if _is_unquoted_code_expression(out, match.start("uval"), match.end("uval"), uval):
             return match.group(0)
@@ -928,6 +1010,7 @@ def _redact_single_code_line(
             return match.group(0)
         return f"{head}{placeholder(len(uval))}"
 
+    last_equals = out.rfind("=")
     out = _CODE_SECRET_ASSIGNED.sub(secret_assign, out)
     out = _redact_known_tokens(out)
 
@@ -961,7 +1044,7 @@ def _redact_single_code_line(
         if _is_charset_table(core) or _preserve_non_secret_token(out, match.start(), match.end(), value):
             return value
         if _is_safe_code_identifier(core) or (named_credentials and (
-            _is_compound_symbol(core, 24) or _is_used_as_code(out, match.start(), match.end())
+            _is_compound_symbol(core, 24) or _is_used_as_code(out, match.start(), match.end(), quotes)
         )):
             return value
         if not _is_genuine_code_secret_literal(
@@ -970,6 +1053,7 @@ def _redact_single_code_line(
             return value
         return placeholder(len(core)) + trailing
 
+    quotes = _Quotes(out)
     return _TOKEN.sub(bare_token, out)
 
 
@@ -1253,7 +1337,7 @@ def _redact_prose_segment(segment: str, around: _Around, rules: _ProseRules) -> 
                 return f"{quote}{placeholder(len(inner))}{quote}"
         return match.group(0)
 
-    out = _PROSE_QUOTED.sub(prose_quoted, out)
+    out = _replace_prose_quoted(out, prose_quoted)
     out = _redact_known_tokens(out)
 
     def prose_bare_token(match: re.Match[str], line: str, offset: int) -> str:
@@ -1332,28 +1416,214 @@ def redact_prose_for_request(text: str, *, secret_context: bool = False) -> str:
     return _redact_prose(text, secret_context=secret_context, rules=_REQUEST_RULES)
 
 
+def redact_arguments_for_people(text: str, *, prose: bool = False) -> str:
+    """``text`` without the literal passwords, keys and tokens that code in it passes to a call or gives to a macro.
+
+    Give it the whole excerpt: a call can go over several lines. The number of lines stays the same. Not for text that
+    can reach a model request. ``prose`` is for sentences that quote code between backticks.
+    """
+    return redact_with_arguments(text, lambda unchanged: unchanged, prose=prose)
+
+
+def redact_with_arguments(text: str, redact: Callable[[str], str], *, prose: bool = False) -> str:
+    """``redact(text)``, also without what :func:`redact_arguments_for_people` hides.
+
+    Both read the original. In a row, the first would take away what the second needs: a name that says what a literal
+    is, or a part of a literal that the second hides as a whole. So everything that ``redact`` hides stays hidden.
+    """
+    shown = redact(text)
+    found = _by_line(text, _argument_spans(text, prose))
+    if not found:
+        return shown
+    lines, shown_lines = text.split("\n"), shown.split("\n")
+    if len(lines) != len(shown_lines):
+        return "\n".join(_hide_spans(line, [(0, len(line.rstrip("\r")))]) if line.strip() else line for line in lines)
+    for number, spans in found.items():
+        line = lines[number]
+        shown_lines[number] = _hide_spans(line, [*_hidden_spans(line, shown_lines[number]), *spans])
+    return "\n".join(shown_lines)
+
+
+def _by_line(text: str, spans: list[tuple[int, int]]) -> dict[int, list[tuple[int, int]]]:
+    """The spans as places in each line that they touch, without the line ends."""
+    found: dict[int, list[tuple[int, int]]] = {}
+    number = first = 0
+    line_end = text.find("\n")
+    for start, end in spans:
+        while -1 < line_end < start:
+            number, first = number + 1, line_end + 1
+            line_end = text.find("\n", first)
+        for offset, piece in enumerate(text[start:end].split("\n")):
+            column = start - first if offset == 0 else 0
+            if piece.strip():
+                found.setdefault(number + offset, []).append((column, column + len(piece.rstrip("\r"))))
+    return found
+
+
+def _argument_spans(text: str, prose: bool) -> list[tuple[int, int]]:
+    spans = list(credential_arguments(text, prose=prose))
+    if "efine" in text or "-D" in text:
+        first = 0
+        for line in text.splitlines(keepends=True):
+            spans += ((first + found.start, first + found.end) for found in defined_credential_values(line)
+                      if not is_shown_literal(line[found.start:found.end], found.name))
+            first += len(line)
+        spans.sort()
+    return spans
+
+
+def _hidden_spans(line: str, shown: str) -> list[tuple[int, int]]:
+    """The parts of ``line`` that ``shown`` has a placeholder for; more than those when the two do not fit together."""
+    spans: list[tuple[int, int]] = []
+    position = cursor = 0
+    marks = list(_PLACEHOLDER.finditer(shown))
+    for mark in marks:
+        before = shown[cursor:mark.start()]
+        if not line.startswith(before, position):
+            break
+        position += len(before)
+        cursor = mark.end()
+        if line.startswith(mark[0], position):
+            position += len(mark[0])
+        else:
+            spans.append((position, position + int(mark["length"])))
+            position = spans[-1][1]
+    else:
+        if line[position:] == shown[cursor:] and position <= len(line):
+            return spans
+    head = shown[:marks[0].start()] if marks else ""
+    tail = shown[marks[-1].end():] if marks else ""
+    if len(head) + len(tail) <= len(line) and line.startswith(head) and line.endswith(tail):
+        return [(len(head), len(line) - len(tail))]
+    return [(0, len(line))]
+
+
+def _hide_spans(line: str, spans: list[tuple[int, int]]) -> str:
+    pieces: list[str] = []
+    cursor = 0
+    merged: list[list[int]] = []
+    for start, end in sorted(spans):
+        if merged and start <= merged[-1][1]:
+            merged[-1][1] = max(end, merged[-1][1])
+        else:
+            merged.append([start, end])
+    for start, end in merged:
+        pieces += (line[cursor:start], placeholder(end - start), "\n" * line.count("\n", start, end))
+        cursor = end
+    return "".join((*pieces, line[cursor:]))
+
+
+_HUNK = re.compile(r"@@ -[0-9]{1,9}(?:,(?P<old>[0-9]{1,9}))? \+[0-9]{1,9}(?:,(?P<new>[0-9]{1,9}))? @@")
+
+
+def redact_diff_for_people(diff: str) -> str:
+    """A unified diff in a report, as :func:`redact_source_for_people`, with the old and the new side read on their own.
+
+    Between the lines of one side stand the lines of the other, so a call over several lines is only whole per side.
+    """
+    lines = diff.split("\n")
+    headers: set[int] = set()
+    starts: list[int] = []
+    old = new = 0  # lines of each side that the hunk still has to give
+    for index, line in enumerate(lines):
+        if line.startswith("@@"):
+            starts.append(index)
+            counts = _HUNK.match(line)
+            old, new = (int(counts["old"] or 1), int(counts["new"] or 1)) if counts is not None else (0, 0)
+        elif old > 0 or new > 0:
+            old -= not line.startswith(("+", "\\"))
+            new -= not line.startswith(("-", "\\"))
+        elif line.startswith("--- ") and index + 1 < len(lines) and lines[index + 1].startswith("+++ "):
+            headers |= {index, index + 1}
+    for first, last in zip([0, *starts], [*starts, len(lines)]):
+        for other in "+-":
+            side = [index for index in range(first, last)
+                    if index not in headers and not lines[index].startswith((other, "@@", "\\"))]
+            shown = redact_source_for_people("\n".join(lines[index][1:] for index in side)).split("\n")
+            for index, line in zip(side, shown):
+                lines[index] = lines[index][:1] + line
+    return "\n".join(lines)
+
+
 def redact_prose_for_people(text: str, *, secret_context: bool = False) -> str:
-    """Narrative text for a log, report, dossier or export: also without short or plain passwords after their name."""
-    return _redact_prose(text, secret_context=secret_context, rules=_PEOPLE_RULES)
+    """Narrative text for a log, report, dossier or export: also without short or plain passwords in code or prose."""
+    return redact_with_arguments(
+        text, lambda whole: _redact_prose(whole, secret_context=secret_context, rules=_PEOPLE_RULES), prose=True)
 
 
 def redact_code_for_people(text: str) -> str:
     """Code or a configuration line in a report: literals are hidden, expressions and plain identifiers stay."""
-    shown = _redact_prose(redact_code_secrets(text), secret_context=False, rules=_REQUEST_RULES)
-    return "".join(_hide_literals_in_code(line) for line in shown.splitlines(keepends=True))
+    def redact(whole: str) -> str:
+        shown = _redact_prose(redact_code_secrets(whole), secret_context=False, rules=_REQUEST_RULES)
+        return "".join(_hide_literals_in_code(line) for line in shown.splitlines(keepends=True))
+
+    return redact_with_arguments(text, redact)
 
 
 def redact_source_for_people(text: str, *, secret_context: bool = False) -> str:
-    """Target source or a patch in a report: only literals after a credential name go on top of the shared code rule."""
+    """Target source or a patch in a report: the shared code rule, and literals that are a credential by name."""
+    return redact_with_arguments(text, lambda whole: _redact_source_by_line(whole, secret_context))
+
+
+def _redact_source_by_line(text: str, secret_context: bool = False) -> str:
     shown = redact_code_secrets(text, secret_context=secret_context)
     return "".join(_hide_literals_in_code(line) for line in shown.splitlines(keepends=True))
 
 
+_SHOWN_LINE = 2_000
+_READ_AHEAD = 300  # characters after the shown part that can still tell what a value in it is
+_CLOSED_STRING = re.compile(r"\"(?:[^\"\\]|\\.)*+\"|'(?:[^'\\]|\\.)*+'|`[^`]*+`")
+
+
+def redact_source_for_display(text: str) -> str:
+    """:func:`redact_source_for_people` for a page that shows source: a very long line is cut and says so.
+
+    The rules that read single lines take long for many thousand characters, so they get the line cut; calls are read
+    in the whole text. The number of lines stays the same. A string or word that the cut goes through is left out, so
+    no part of a secret shows.
+    """
+    lines = text.split("\n")
+    cut = [_readable_head(line) if len(line) > _SHOWN_LINE else line for line in lines]
+    if all(len(line) <= _SHOWN_LINE for line in lines):
+        return redact_source_for_people(text)
+    shown = _redact_source_by_line("\n".join(cut)).split("\n")
+    if len(shown) != len(cut):
+        return redact_source_for_people("\n".join(cut))
+    found = _by_line(text, _argument_spans(text, prose=False))
+    for index, line in enumerate(cut):
+        spans = [(start, min(end, len(line))) for start, end in found.get(index, ()) if start < len(line)]
+        if len(lines[index]) > _SHOWN_LINE:
+            spans += _hidden_spans(line, shown[index])
+            end = max([min(len(line), _SHOWN_LINE), *(stop for start, stop in spans if start < _SHOWN_LINE)])
+            shown[index] = (_hide_spans(line[:end], [(start, min(stop, end)) for start, stop in spans if start < end])
+                            + f" ... [line cut: {len(lines[index]) - end} more characters]")
+        elif spans:
+            shown[index] = _hide_spans(line, [*spans, *_hidden_spans(line, shown[index])])
+    return "\n".join(shown)
+
+
+def _readable_head(line: str) -> str:
+    head = line[:_SHOWN_LINE + _READ_AHEAD]
+    rest = _CLOSED_STRING.sub(lambda closed: " " * len(closed[0]), head)
+    opened = min((place for quote in "\"'`" if (place := rest.find(quote)) >= 0), default=len(head))
+    return head[:_last_token(rest[:opened])]
+
+
+def _last_token(text: str) -> int:
+    end = len(text)
+    while end and text[end - 1] not in " \t,;(){}":
+        end -= 1
+    return end
+
+
 def redact_assignments_for_people(text: str) -> str:
-    """A log text with only the values after credential names hidden, so hashes and identities in it stay whole."""
-    if ("=" not in text and ":" not in text) or not _CREDENTIAL_NAME.search(text):
-        return text
-    return "".join(_redact_assigned(line, _PEOPLE_RULES) for line in text.splitlines(keepends=True))
+    """A log text with only the values that are a credential by name hidden, so hashes and identities stay whole."""
+    def redact(whole: str) -> str:
+        if ("=" not in whole and ":" not in whole) or not _CREDENTIAL_NAME.search(whole):
+            return whole
+        return "".join(_redact_assigned(line, _PEOPLE_RULES) for line in whole.splitlines(keepends=True))
+
+    return redact_with_arguments(text, redact, prose=True)
 
 
 def redact_path_field(path: str) -> str:
@@ -1437,17 +1707,22 @@ def redact_message_for_people(text: str | None, *, bound: int = 240) -> str | No
 __all__ = [
     "REDACTION_RULE",
     "assignments_safe_prose_token",
+    "holds_hidden_part",
     "placeholder",
+    "redact_arguments_for_people",
     "redact_assignments_for_people",
     "redact_code_for_people",
     "redact_code_secrets",
+    "redact_diff_for_people",
     "redact_keeping_technology_names",
     "redact_message_for_people",
     "redact_message_for_request",
     "redact_path_field",
     "redact_prose_for_people",
     "redact_prose_for_request",
+    "redact_source_for_display",
     "redact_source_for_people",
     "redact_source_line",
     "redact_source_text",
+    "redact_with_arguments",
 ]

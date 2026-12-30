@@ -12,6 +12,7 @@ from typing import Any
 
 from appsec_review.graph.catalog import LANGUAGE_ALIASES
 from appsec_review.graph.crosscheck import SourceFile
+from appsec_review.machine_faults import raise_machine_fault
 from appsec_review.retrieval import EntityKind, LogicalIdentity, SourceLocation
 from appsec_review.retrieval.source_resolution import source_native
 from appsec_review.retrieval.syntax_contract import SCHEMA as SYNTAX_SCHEMA
@@ -342,6 +343,7 @@ def collect_behavior_facts(indexes: AcceptedIndexes, scope: Scope, vocabulary: V
                 try:
                     source = SourceFile(location.file_sha256, indexes.source_bytes(row.location))
                 except (OSError, ValueError, TypeError, KeyError) as exc:
+                    raise_machine_fault(exc)
                     source_error = str(exc)
             if source is None:
                 raise ValueError(source_error)

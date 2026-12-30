@@ -165,10 +165,12 @@ wait for each other.
   closed.
   Opening the shared helper has 24 hours: a shard of tens of GB may be read once in full. A helper that
   is not ready by then is ended and the job reports it.
-- **Failures.** A worker that dies is replaced and its lookup runs once more. If that one dies as well,
-  the answer has status `timeout` and the gap `lookup unanswered: ...`, never an empty `ok`. A worker that
-  overruns its limit by more than a minute is ended and its lookup counts as unanswered. A helper that dies
-  or stops answering is replaced; the new one must report the same read view. When a review cell's
+- **Failures.** A worker that dies is replaced and its lookup runs once more. If that one dies as well, or
+  no new helper can be opened, the lookup is lost and `LookupLost` is raised: that is a fault of the machine,
+  so the step runs once more and then stops. Its `RETRIEVAL_QUERY` record is still written, with
+  `lookup_unanswered: lost`. A worker that overruns its limit by more than a minute is ended and its lookup
+  counts as unanswered: the answer has status `timeout` and the gap `lookup unanswered: ...`, never an empty
+  `ok`. A helper that dies or stops answering is replaced; the new one must report the same read view. When a review cell's
   `query_code_graph` subject has to be looked up first and that lookup has no complete answer, the request
   ends as `tool_error` with a coverage gap, not as a denial.
 
@@ -176,6 +178,11 @@ Code that needs a read with no public method calls `core.run_read("module:functi
 function gets the core first and runs in a worker. `_execute`, `_routed_read` and `_database` raise on
 the calling side. Every other user (the operator MCP server, indexing, OWASP assessment, package
 assembly, claim scoring) opens a `RetrievalCore` and looks up one after another in its own process.
+
+A handler that turns unreadable content into a named answer (`read_source_lines`, `read_excerpt`, a missing
+index, a package section) first calls `machine_faults.raise_machine_fault(error)`. Too many open files, an
+I/O error, no memory, no thread, a full disk or a lost lookup is raised, also when another error wraps it.
+A missing, refused, too large or garbled file keeps its named answer.
 
 Lookups take no shared lock. `RetrievalCore` keeps locks only for its connection-pool list and for
 loading a shard snapshot or route table once; a worker never has to wait for them.
