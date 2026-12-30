@@ -867,7 +867,13 @@ validation reason as a row gap rather than throwing away earlier batches in the 
   answer of the reviewer gives a `disputed` lead with `dispute.reason` `assessor_not_applicable`. It is not a pass, not
   a failure and no evidence of a defect: a row where some questions do not apply and the others are satisfied stays
   `cannot_verify` with a gap that says so. `coverage.not_applicable_rows` and `coverage.questions_that_do_not_apply`
-  count it apart from `assessed_rows`. The index does not project such a row as control evidence. This status is
+  count it apart from `assessed_rows`.
+  Where one model says `satisfied` and the other `not_applicable`, neither saw a fault: the question gets
+  `final_outcome` and `disposition` `no_failure_found`, with both answers kept beside it, and
+  `coverage.questions_without_a_failure_found` counts it. It is no dispute and gives no lead, and it is no pass either: the
+  row stays `cannot_verify` with a gap that says why, and the threat model takes a control as met only where both said
+  `satisfied`. The join decides this from the answers, so it also holds for answers of an earlier attempt that are used
+  again. The index does not project such a row as control evidence. This status is
   about the code; the row's `applicability` is about the component.
 - Unsupported/`not_assessed`, failed work and `cannot_verify` are unresolved coverage, not control
   failures or clean results.

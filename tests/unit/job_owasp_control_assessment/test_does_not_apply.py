@@ -6,8 +6,9 @@ from collections import Counter
 import pytest
 
 from appsec_review.jobs.job_owasp_control_assessment.job import coverage_disposition
-from appsec_review.owasp_workbench.assessment import CONTROL_UNRESOLVED, SOME_NOT_APPLICABLE
+from appsec_review.owasp_workbench.assessment import CONTROL_UNRESOLVED, SOME_NOT_APPLICABLE, SOME_WITHOUT_FAILURE
 from appsec_review.owasp_workbench.engine import verified_control_gap_candidate
+from appsec_review.owasp_workbench.observations import NO_FAILURE_FOUND
 from tests.test_owasp_downstream import _fixture, _publish, _record, _references, project_and_assemble
 from tests.unit.job_owasp_control_assessment.test_disputed_leads import disputed_record, judged
 from tests.unit.job_owasp_control_assessment.test_reviewer_independence import case, run  # noqa: F401
@@ -47,11 +48,28 @@ def test_two_agreeing_answers_make_a_row_that_does_not_apply_and_no_lead(answera
     assert coverage_disposition([published]) == "complete"
 
 
-@pytest.mark.parametrize("reviewer", ["satisfied", "not_satisfied", "cannot_verify"])
+@pytest.mark.parametrize("reviewer", ["not_satisfied", "cannot_verify"])
 def test_without_the_same_answer_of_the_reviewer_the_question_stays_open(case, tmp_path, reviewer):  # noqa: F811
     row = assessed(case, tmp_path, [NA] * 4, [reviewer] * 4)
     assert row["status"] == "cannot_verify" and CONTROL_UNRESOLVED in row["gaps"]
     assert {item["final_outcome"] for item in row["obligations"]} == {"cannot_verify"}
+
+
+@pytest.mark.parametrize(("assessor", "reviewer"), [(NA, "satisfied"), ("satisfied", NA)])
+def test_satisfied_against_does_not_apply_is_no_failure_and_no_pass(answerable, tmp_path, assessor, reviewer):
+    row = assessed(answerable, tmp_path, [assessor] * 4, [reviewer] * 4)
+    assert {(item["outcome"], item["independent_assessment"]["outcome"], item["disposition"], item["final_outcome"])
+            for item in row["obligations"]} == {(assessor, reviewer, NO_FAILURE_FOUND, NO_FAILURE_FOUND)}
+    assert (row["status"], row["coverage_completeness"], row["disagreements"]) == ("cannot_verify", "scoped", [])
+    assert row["verification_status"] != "independently_assessed"
+    assert [gap for gap in row["gaps"] if SOME_WITHOUT_FAILURE in gap] and CONTROL_UNRESOLVED not in row["gaps"]
+    published = {**row, "control_status": row["status"], "applicability": "applicable"}
+    assert not row["lead_eligible"] and not verified_control_gap_candidate(published)
+
+
+def test_a_failure_next_to_such_a_question_still_fails_the_row(answerable, tmp_path):
+    row = assessed(answerable, tmp_path, ["satisfied"] + ["not_satisfied"] * 3, [NA] + ["not_satisfied"] * 3)
+    assert row["status"] == "not_satisfied"
 
 
 def test_without_a_reviewer_the_question_stays_open(case, tmp_path):  # noqa: F811

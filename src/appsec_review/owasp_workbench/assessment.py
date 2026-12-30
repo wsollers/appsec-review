@@ -88,7 +88,10 @@ from .stages import (
     CONCLUSION_CITATION_RULE, REBINDABLE_FIELDS, STAGE_SCHEMA, Stage, StagedReview, obligation_scope,
     question_view, reference_identity, stage_contract,
 )
-from .observations import NOT_APPLICABLE, NOT_APPLICABLE_RULE, disputed_observations, missing_reviewer_only, obligation_observations
+from .observations import (
+    NO_FAILURE_FOUND, NOT_APPLICABLE, NOT_APPLICABLE_RULE, disputed_observations, missing_reviewer_only,
+    no_failure_found, obligation_observations,
+)
 from .standards import digest
 
 
@@ -140,6 +143,8 @@ def _round_limit(settings: OwaspSettings, role: str) -> int:
         return min(settings.max_turns, settings.max_assessor_rounds)
     return settings.max_turns
 SOME_NOT_APPLICABLE = "question(s) do not apply to the code they name; the row is not counted as satisfied"
+SOME_WITHOUT_FAILURE = ("question(s) without a failure found: one answer says satisfied, the other that the question does "
+                        "not apply; the row is not counted as satisfied")
 CONTROL_UNRESOLVED = "material obligations remain unresolved; no safe/unsafe conclusion"
 MAX_PART_WORKERS = 4
 DYNAMIC_POOL_MAX_WORKERS = 10
@@ -2920,6 +2925,8 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
             disposition = (
                 "independently_assessed"
                 if reviewed and not shared and status == review_status and status != "cannot_verify"
+                else NO_FAILURE_FOUND
+                if reviewed and not shared and no_failure_found(status, review_status)
                 else "dissent"
                 if reviewed and status != review_status and "cannot_verify" not in {status, review_status}
                 else "unresolved"
@@ -2941,7 +2948,9 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
                                       **({"second_verifier": again["outcome"],
                                           "second_verifier_rationale": again.get("rationale")}
                                          if (again := first.get(failure_check.NAME)) else {})})
-            if status in {"satisfied", NOT_APPLICABLE} and disposition != "independently_assessed":
+            if disposition == NO_FAILURE_FOUND:
+                status = NO_FAILURE_FOUND
+            elif status in {"satisfied", NOT_APPLICABLE} and disposition != "independently_assessed":
                 status = "cannot_verify"
             first.update({"disposition": disposition, "independent_assessment": second,
                           "final_outcome": status})
@@ -2959,7 +2968,7 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
         observations.extend(missing_reviewer_only(package["row_id"], assessed, observations))
         # A row with some questions that do not fit is neither satisfied nor not_applicable as a whole.
         status = ("not_satisfied" if "not_satisfied" in states else states[0]
-                  if states and len(set(states)) == 1 else "cannot_verify")
+                  if len(set(states)) == 1 and states[0] != NO_FAILURE_FOUND else "cannot_verify")
         supported_items = [item for item in assessed if item["obligation"].get("supported")]
         has_verified_violation = (
             status == "not_satisfied"
@@ -2981,7 +2990,8 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
             if "cannot_verify" in states or not states:
                 gaps.append(CONTROL_UNRESOLVED)
             else:
-                gaps.append(f"{states.count(NOT_APPLICABLE)} {SOME_NOT_APPLICABLE}")
+                gaps.extend(f"{states.count(state)} {text}" for state, text in (
+                    (NOT_APPLICABLE, SOME_NOT_APPLICABLE), (NO_FAILURE_FOUND, SOME_WITHOUT_FAILURE)) if state in states)
         # A batch dispatched in parts (batching.plan_parts) reports each row's own status and budget gaps.
         row_completion = _row_completion(row_worker, package["row_id"])
         for role, result in (("worker", row_worker), ("reviewer", row_reviewer)):
