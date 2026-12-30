@@ -21,6 +21,7 @@ from appsec_review.config.codeql import CodeQLAnalysisSettings, parse_codeql_set
 from appsec_review.container_runtime.identity import grant_runtime_user
 from appsec_review.container_runtime.project_images import derived_base_image_id
 from appsec_review.container_runtime.windows_codeql_build import _WindowsDockerClient
+from appsec_review.indexing.compile_facts import extracted_sources
 from appsec_review.jobs.artifacts import CODEQL_DATABASE, CODEQL_GRAPH_EXPORT, CODEQL_PLAN_AND_SUMMARY
 from appsec_review.jobs.job_codeql_analysis import batch_export
 from appsec_review.jobs.job_codeql_analysis import job as codeql_job
@@ -116,7 +117,10 @@ class Database:
         return self.host_memory_mb - windows.memory_overhead_mb - HOST_RESERVE_MB
 
     def compiled_files(self) -> list[str] | None:
-        """The files that the build's own compile database lists. Only a scope that replayed the build has one."""
+        """The files that the build compiled: from its own compile database if the scope replayed the build, and from the
+        extractor's logs if the database was imported."""
+        if self.scope.mode == "imported":
+            return extracted_sources(self.folder, self.windows_paths)
         receipt = self.receipts.get(self.scope.build_unit_id or "") if self.scope.mode == "manual" else None
         if receipt is None:
             return None

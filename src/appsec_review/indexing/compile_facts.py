@@ -251,6 +251,18 @@ def _extractor_commands(database: Path, windows: bool, problems: Counter[str]) -
         problems["captured databases without any log"] += 1
 
 
+def extracted_sources(database: Path, windows: bool) -> list[str] | None:
+    """The files that the compiler runs behind a CodeQL database compiled, as absolute paths of the build.
+
+    None unless every log of the extractor names its files: a list that lacks one would be taken for the whole build.
+    """
+    problems: Counter[str] = Counter()
+    rules = ntpath if windows else posixpath
+    found = {rules.normpath(rules.join(command.directory, source))
+             for command in _extractor_commands(database, windows, problems) for source in command.sources}
+    return sorted(found) if found and not problems else None
+
+
 def _bound_document(run_root: Path, reference: Mapping[str, Any]) -> Mapping[str, Any]:
     path = safe_path(run_root, str(reference.get("path", "")))
     if not path.is_file() or path.stat().st_size > _DATABASE_BYTES:
