@@ -4,6 +4,7 @@ from __future__ import annotations
 import csv
 import json
 from pathlib import Path
+import shutil
 import time
 
 import pytest
@@ -224,6 +225,24 @@ def test_a_kept_result_that_is_damaged_is_made_again(tmp_path, damage):
     container.batches.clear()
     assert container.go()["roots"].folder == folder
     assert container.batches == [(["roots"], 8192)]
+
+
+@pytest.mark.parametrize("name, value, reused", [
+    ("database_identity", "b" * 64, False), ("codeql_release", "newer", False), ("database_identity", None, True), ("codeql_release", None, True)])
+def test_a_result_of_another_database_or_release_isnt_used_and_one_that_doesnt_name_them_is(tmp_path, name, value, reused):
+    container = Container(tmp_path)
+    container.go()
+    folder = container.cache.folder
+    shutil.copytree(container.cache.path(PACK.queries[3]), part := container.cache.path(PACK.queries[3], (1, 8)))
+    for path in folder.glob("*/*.json"):
+        record = json.loads(path.read_text())
+        assert (record["database_identity"], record["codeql_release"]) == (IDENTITY, "release")
+        if path.parent == part:
+            record["page"] = [1, 8]
+        path.write_text(json.dumps({key: text for key, text in {**record, name: value}.items() if text is not None}))
+    assert set(container.cache.pages(PACK.queries[3])) == ({(1, 8)} if reused else set())
+    container.batches.clear()
+    assert all(outcome.reused is reused for outcome in container.go().values()) and (container.batches == []) is reused
 
 
 def test_results_of_an_older_query_are_removed_and_another_release_shares_nothing(tmp_path):
