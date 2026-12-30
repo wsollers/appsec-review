@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://appsec-review.local/schemas/review-package-view.schema.json",
-  "title": "Review package view (package-view/9; reads /4 to /8)",
+  "title": "Review package view (package-view/10; reads /4 to /9)",
   "description": "The labelled, budgeted, model-facing view of a stored review package (review/package_view.py, review-protocol-v2.md section 4). Built at cell time and never stored as an identity; build_view validates every view against this schema. Persona and stack profile are routing fields the caller sets per cell.",
   "type": "object",
   "additionalProperties": false,
@@ -13,7 +13,8 @@
     "schema": {"const": "appsec-review/review-package-view/1"},
     "rule": {"enum": ["appsec-review/package-view/4", "appsec-review/package-view/5",
                       "appsec-review/package-view/6", "appsec-review/package-view/7",
-                      "appsec-review/package-view/8", "appsec-review/package-view/9"]},
+                      "appsec-review/package-view/8", "appsec-review/package-view/9",
+                      "appsec-review/package-view/10"]},
     "protocol": {"const": "review-protocol/2"},
     "kind": {"type": ["string", "null"]},
     "lane": {"type": ["string", "null"]},
@@ -201,10 +202,11 @@
     "line": {"type": "integer", "minimum": 1},
     "label_B": {"type": "string", "pattern": "^B[1-9][0-9]*$"},
     "trust_boundaries": {
-      "description": "Where the accepted threat model puts the files of the package. unique: every file is in one boundary and in no other; ambiguous: they are in more than one; partial: one boundary holds only a part of them; none: no boundary lists them; unknown: no answer, reason says why. candidates lists at most 8 of total boundaries. basis says what the scope's trust_boundary_id rests on; reason says why there is none. Routing context, never evidence.",
+      "description": "Where the accepted threat model puts the files of the package. unique: every file is in one boundary and in no other; ambiguous: they are in more than one; partial: one boundary holds only a part of them; none: no boundary lists them; unknown: no answer, reason says why. candidates lists at most 8 of total boundaries; package_files and candidates are absent where a full hunt package or view left them out before its leads, and omitted_rows.jsonl of the view then lists every candidate. basis says what the scope's trust_boundary_id rests on; reason says why there is none, or that it comes from the operation's data flow while state and candidates come from the file map. Routing context, never evidence.",
       "type": "object",
       "additionalProperties": false,
-      "required": ["state", "package_files", "total", "candidates", "basis", "reason"],
+      "required": ["state", "total", "basis", "reason"],
+      "dependentRequired": {"candidates": ["package_files"], "package_files": ["candidates"]},
       "properties": {
         "state": {"enum": ["unique", "ambiguous", "partial", "none", "unknown"]},
         "package_files": {"type": "integer", "minimum": 0},

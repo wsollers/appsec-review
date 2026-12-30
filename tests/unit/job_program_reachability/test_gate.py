@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import csv
 import json
+import re
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -12,6 +13,7 @@ from appsec_review.config import VettingSettings
 from appsec_review.config.inference_review import ReachJudgmentSettings
 from appsec_review.jobs.job_program_reachability import container
 from appsec_review.reachability.published import published_stores
+from appsec_review.reachability.tables import FOLLOWED_INPUT, OTHER_INPUT
 from appsec_review.review.issue_gate import IssueGate, ScoredIssue
 from appsec_review.review.issue_stream import merge_records
 from appsec_review.review.lead_first_check import ReachabilityMissingError
@@ -24,6 +26,7 @@ from tests.unit.review.test_issue_gate import HIGH, _no_call, outcomes
 from tests.unit.review.test_reach_outside_code import PROFILE
 
 PLACES = {"called": 3, "nobody-calls-it": 20}
+COMPILED_FILES = container.Database.compiled_files
 FUNCTIONS = SimpleNamespace(parsed=lambda path, *, name: ParsedFile({Node("function_definition", 1, 9, 0, 99),
                                                                      Node("function_definition", 20, 25, 100, 199)}))
 
@@ -40,7 +43,7 @@ def _never(*_args) -> None:
     raise AssertionError("the gate must not wait")
 
 
-def vet(run: Run, folder: str = "vetting", *, go_on: bool = False) -> tuple[dict[str, str], list[str], tuple[str, ...]]:
+def vet(run: Run, folder: str = "vetting", *, go_on: bool = False, path: str = "src/parse.cpp") -> tuple[dict[str, str], list[str], tuple[str, ...]]:
     """The outcome of each issue, the limits that the report shows, and the gaps of the stores.
 
     A gap stops the review, unless it may ``go_on`` without reachability.
@@ -54,7 +57,7 @@ def vet(run: Run, folder: str = "vetting", *, go_on: bool = False) -> tuple[dict
 
     root.mkdir()
     gate = IssueGate(root, vetting=vetting, stores=stores, judge=judge, pause=_never)
-    records = gate.settle("hunt", "p", [ScoredIssue(name, (), name, ({"path": "src/parse.cpp", "start_line": line},), HIGH)
+    records = gate.settle("hunt", "p", [ScoredIssue(name, (), name, ({"path": path, "start_line": line},), HIGH)
                                         for name, line in PLACES.items()])
     return outcomes(records), merge_records(root, root / "out", vetting=vetting)["reachability_limits"], stores.gaps
 
@@ -164,11 +167,19 @@ def test_a_large_program_in_which_a_query_finds_nothing_holds_nothing_back(tmp_p
     assert document["rows"][query] == 0 and retry_required(run) is False
     stops(run, gaps[0])
 
-    # Neither a restart nor the operator's consent runs a query again.
     run.containers.runs.clear()
     run.go()
     assert vet(run, "restarted", go_on=True)[2] == gaps
     assert run.containers.runs == []
+
+
+@pytest.mark.parametrize("query", ["input_parameters", "input_returned", "pointer_calls"])
+def test_an_accepted_empty_table_needs_no_query_again(tmp_path: Path, monkeypatch, query: str) -> None:
+    run = Run(tmp_path, monkeypatch)
+    large(run, 1000)
+    empty(run, f"{query}.{query}")
+    run.go()
+    run.containers.runs.clear()
     run = Run(tmp_path / "accepted", monkeypatch, metadata=run.metadata, accepted_empty_tables=[f"{SERVER}:{query}"])
     (document,) = run.go()["databases"]
     assert run.containers.runs == [] and document["producer"]["accepted_empty"] == [query] and document["rows"][query] == 0
@@ -191,19 +202,32 @@ def test_an_accepted_table_covers_nothing_else(tmp_path: Path, monkeypatch, entr
     stops(run, " input_parameters: ")
 
 
-@pytest.mark.parametrize("kind, stopped", [("command_line", False), ("ipc", True), (None, True)])
-def test_empty_tables_are_right_if_no_input_is_of_a_kind_that_is_followed(tmp_path: Path, monkeypatch, kind, stopped: bool) -> None:
+@pytest.mark.parametrize("kinds, stopped", [(("local", "command_line"), False), (("command_line", "ipc"), True),
+                                            (("command_line", "comand_line"), True), ((), True)],
+                         ids=["not followed", "followed", "unknown", "none"])
+def test_empty_tables_are_right_if_no_input_is_of_a_kind_that_is_followed(tmp_path: Path, monkeypatch, kinds, stopped: bool) -> None:
     run = Run(tmp_path, monkeypatch, declared="src/parse.cpp:plugin_init")
     large(run, 1000)
     empty(run, "inputs.inputs", "input_parameters.input_parameters", "input_returned.input_returned")
-    if kind:
+    for kind in kinds:
         add(run, "inputs.inputs", [MAIN, kind, "main", "parameter", "src/main.cpp", 2])
     (document,) = run.go()["databases"]
     assert document["rows"]["input_parameters"] == document["rows"]["input_returned"] == 0
+    notices = [gap for gap in run.gaps() if "input_parameters.input_parameters and input_returned.input_returned may be empty" in gap]
     if stopped:
         stops(run, " input_parameters: ", " input_returned: ")
+        assert notices == []
     else:
         assert vet(run)[2] == () and document["producer"]["missing"] == []
+        assert len(notices) == 1 and "only input of the kinds command_line, local, which" in notices[0]
+
+
+def test_the_kinds_of_input_are_those_of_the_query_pack() -> None:
+    text = (Path(__file__).parents[3] / "rules/codeql-program-calls/cpp/Inputs.qll").read_text(encoding="utf-8")
+    (followed,) = re.findall(r"predicate untrusted\(string kind\) \{ kind = \[([^]]*)\] \}", text)
+    assert set(re.findall(r'"(\w+)"', followed)) == FOLLOWED_INPUT
+    named = {kind for kinds in re.findall(r'\b(?:kind|result) = (\[[^]]*\]|"[^"]*")', text) for kind in re.findall(r'"(\w+)"', kinds)}
+    assert named == FOLLOWED_INPUT | OTHER_INPUT and not FOLLOWED_INPUT & OTHER_INPUT
 
 
 def test_a_small_program_without_an_input_function_has_a_gap_that_stops_nothing(tmp_path: Path, monkeypatch) -> None:
@@ -264,3 +288,27 @@ def test_a_restart_makes_only_the_failed_part_again_and_then_holds(tmp_path: Pat
     assert run.containers.pages and all(page[0] % 8 == 3 for page in run.containers.pages), run.containers.pages
     assert retry_required(run) is False
     assert vet(run, "again")[0]["nobody-calls-it"] == "no_route_found"
+
+
+@pytest.mark.parametrize("log, outcome", [("", "file_not_built"), ("[E 0] Current directory: /workspace\n", "passed"), (None, "passed")],
+                         ids=["complete", "a log without a command", "no logs"])
+def test_an_imported_database_shows_which_files_its_build_compiled(tmp_path: Path, monkeypatch, log: str | None, outcome: str) -> None:
+    monkeypatch.setattr(container.Database, "compiled_files", COMPILED_FILES)
+    run = Run(tmp_path, monkeypatch, source={**SOURCE, "src/old.cpp": "int old(char *text) {\n  return text[0];\n}\n"})
+    plan = next((run.root / "jobs").rglob("plan.json"))
+    document = json.loads(plan.read_text())
+    document["scopes"][0].update(mode="imported", external_database_id="nightly", external_database_path="/databases/nightly")
+    plan.write_text(json.dumps(document))
+    compiled = [path for path in SOURCE if path.endswith(".cpp")]
+    logs = run.databases[0] / "log/extractor"
+    logs.mkdir(parents=True)
+    for number, path in enumerate(compiled if log is not None else ()):
+        (logs / f"{number}.log").write_text("[E 0] Current directory: /workspace/build\n[E 0] Command: extractor --mimic g++ -c "
+                                            f"../{path}\n[E 0] Processed command line: extractor -- ../{path}\n")
+    if log:
+        (logs / "more.log").write_text(log)
+    run.go()
+    assert set(vet(run, path="src/old.cpp")[0].values()) == {outcome}
+    assert any(f"{len(compiled)} compiled files comes from the extractor's logs" in gap for gap in run.gaps()) is (log == "")
+    assert any("no compile list" in gap for gap in run.gaps()) is (log != "")
+    assert vet(run, "built")[0]["called"] == "passed"

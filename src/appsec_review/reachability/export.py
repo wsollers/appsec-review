@@ -23,6 +23,7 @@ COLUMNS = {
     "input_returned": ("function", "output", "source", "path", "line", "certain", "reader"),
     "input_parameters": ("function", "parameter", "source"),
     "gaps": ("kind", "path", "reason", "name", "function", "line"),
+    "build_files": ("path",),               # missing in older exports
 }
 # Facts that may be missing or partial, with the gap that this is. "pointer_targets" are the function_pointer rows of calls.
 OPTIONAL = {"inputs": "input_facts_missing", "input_returned": "input_facts_missing", "input_parameters": "input_facts_missing",
@@ -86,6 +87,8 @@ def load_export(directory: Path | str, store: Path | str, *, build: str, windows
         builder.add_gaps(Gap(row["kind"], row["function"] or "", row["path"], row["name"] or "", row["reason"] or "", row["line"])
                          if row["kind"] in GAPS else
                          Gap("producer_gap", path=row["path"], detail=f"{row['kind']}: {row['reason']}") for row in rows("gaps"))
+        if (folder / "build_files.jsonl").exists():
+            builder.add_build_files(row["path"] for row in rows("build_files"))
         finished = [part for part in manifest.get("finished", ()) if part in present or part == "pointer_targets"]
         builder.add_gaps(Gap(kind, detail=f"{part}: {'partial' if part in present else 'missing'}")
                          for part, kind in OPTIONAL.items() if part not in finished)

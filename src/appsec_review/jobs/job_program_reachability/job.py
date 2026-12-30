@@ -186,7 +186,11 @@ def _build_store(unit: UnitContext, settings: Settings, database: Database, iden
         raise RuntimeError(f"the store could not be built: {done.stderr.strip()[-600:] or f'exit code {done.returncode}'}")
     job.events.write("PROGRAM_STORE_BUILT", unit_id=unit.unit_id, scope_id=database.scope.scope_id,
                      seconds=round(time.monotonic() - started, 1))
-    return folder / "program.sqlite", json.loads((folder / "result.json").read_text(encoding="utf-8"))
+    built = json.loads((folder / "result.json").read_text(encoding="utf-8"))
+    if compiled is not None and database.scope.mode == "imported":
+        built["warnings"].append(f"the list of the build's {len(compiled)} compiled files comes from the extractor's logs in the "
+                                 "imported database: files that the build took from an earlier one aren't on it")
+    return folder / "program.sqlite", built
 
 
 def _document(identity: str, scope_id: str, manifest: Mapping[str, Any], *, reused: bool, evidence: BinaryEvidence,

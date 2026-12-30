@@ -1084,7 +1084,7 @@ with a line the threat model names as an authentication or key step. `/5` weighs
 unit's own weight; `/4` replaced raw tag counting: language, gap,
 reported and derived tags do not add operation points; multiple labels/producers at one physical
 site count once. Missing or partial evidence remains unknown rather than proving absence.
-Fresh packages use `assemble-review-packages/19` and the model-facing `package-view/9`.
+Fresh packages use `assemble-review-packages/20` and the model-facing `package-view/10`.
 Preceding publications remain readable without being reused as the new semantic output.
 Generated-map bytes remain bound through final certification. Role counts, verifier independence,
 judge policy and execution authority are unchanged; see the

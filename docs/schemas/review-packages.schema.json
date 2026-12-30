@@ -2186,10 +2186,11 @@
       }
     },
     "inference_trust_boundaries": {
-      "description": "Where the accepted threat model puts the files of the package. unique: every file is in one boundary and in no other; ambiguous: they are in more than one; partial: one boundary holds only a part of them; none: no boundary lists them; unknown: no answer, reason says why. candidates lists at most 8 of total boundaries. basis says what the scope's trust_boundary_id rests on; reason says why there is none. Routing context, never evidence.",
+      "description": "Where the accepted threat model puts the files of the package. unique: every file is in one boundary and in no other; ambiguous: they are in more than one; partial: one boundary holds only a part of them; none: no boundary lists them; unknown: no answer, reason says why. candidates lists at most 8 of total boundaries; package_files and candidates are absent where a full hunt package left them out before its leads, and omitted_rows.jsonl of the view then lists every candidate. basis says what the scope's trust_boundary_id rests on; reason says why there is none, or that it comes from the operation's data flow while state and candidates come from the file map. Routing context, never evidence.",
       "type": "object",
       "additionalProperties": false,
-      "required": ["state", "package_files", "total", "candidates", "basis", "reason"],
+      "required": ["state", "total", "basis", "reason"],
+      "dependentRequired": {"candidates": ["package_files"], "package_files": ["candidates"]},
       "properties": {
         "state": {"enum": ["unique", "ambiguous", "partial", "none", "unknown"]},
         "package_files": {"type": "integer", "minimum": 0},
@@ -2510,7 +2511,7 @@
           "enum": ["appsec-review/assemble-review-packages/12", "appsec-review/assemble-review-packages/13",
                    "appsec-review/assemble-review-packages/15", "appsec-review/assemble-review-packages/16",
                    "appsec-review/assemble-review-packages/17", "appsec-review/assemble-review-packages/18",
-                   "appsec-review/assemble-review-packages/19"]
+                   "appsec-review/assemble-review-packages/19", "appsec-review/assemble-review-packages/20"]
         },
         "scope": {
           "$ref": "#/$defs/inference_scope"
