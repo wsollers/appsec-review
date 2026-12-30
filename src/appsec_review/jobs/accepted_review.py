@@ -33,6 +33,7 @@ from appsec_review.review.models import CellRecord, ClaimState, GapClass, Integr
 from appsec_review.review.packages import verify_package_manifest
 from appsec_review.runtime.artifacts import Artifact
 from appsec_review.storage import canonical_json
+from appsec_review.storage.whole_file import read_file_text
 
 if TYPE_CHECKING:
     from appsec_review.jobs.job_inference_security_review.schemas import SchemaSet
@@ -212,7 +213,7 @@ def accepted_handoff_binding(
     claim_doc: Mapping[str, Any] = {}
     if result_path is not None and result_path.is_file():
         try:
-            loaded_result = json.loads(result_path.read_text(encoding="utf-8"))
+            loaded_result = json.loads(read_file_text(result_path))
             if isinstance(loaded_result, Mapping) and loaded_result.get("degraded_after_retry_fault") is True:
                 enriched["degraded_after_retry_fault"] = True
                 enriched["degraded_units"] = list(loaded_result.get("degraded_units") or ())

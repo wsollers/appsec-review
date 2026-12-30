@@ -79,6 +79,7 @@ from appsec_review.runtime import Job, Unit, UnitContext, UnitExecutor
 from appsec_review.runtime.artifacts import resolve_artifact_inputs
 from appsec_review.storage import atomic_bytes, atomic_json, canonical_json, file_sha256
 from appsec_review.storage.shared import safe_path, verify_reference
+from appsec_review.storage.whole_file import read_file_text
 
 from .archives import ArchiveInventory, identity_is_candidate, is_archive, published_names, read_archives
 from .inference import ResolutionBudget, resolve_with_inference
@@ -325,7 +326,7 @@ def _target_dependencies(run_root: Path) -> tuple[list[dict[str, Any]], str]:
         for item in resolve_artifact_inputs(run_root, CATALOG_DOCUMENTS):
             if item.path.suffix != ".json":
                 continue
-            cand = json.loads(item.path.read_text(encoding="utf-8"))
+            cand = json.loads(read_file_text(item.path))
             if isinstance(cand, Mapping) and cand.get("schema") == "appsec-review/target-catalog/1":
                 catalog = cand
                 break
