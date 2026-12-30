@@ -8,7 +8,7 @@ the review doesn't pay for them twice, and doesn't take over one that it would h
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
@@ -19,7 +19,7 @@ from .issue_gate import IssueGate, ScoredIssue
 from .issue_stream import COPY_ORDER, NOT_RATED, IssueRecord, Rating
 from .lead_triage import run_queue
 from .models import SecurityPredicate
-from .pre_vetting import JOB, IssueLocation, ScoringIssue, SourceExcerpt, score_issues
+from .pre_vetting import JOB, IssueLocation, ScoringIssue, SourceExcerpt, check_scored, score_issues
 from .without_input import SECRET_FAMILY
 
 LANE = "club"
@@ -109,6 +109,19 @@ def gate_propositions(
             if stated not in records or COPY_ORDER[record.outcome] < COPY_ORDER[records[stated].outcome]:
                 records[stated] = record
     return tuple(records[stated_claim(prop)] for prop in propositions)
+
+
+def check_ratings(ratings: Iterable[tuple[str, Rating]], settings: Any) -> str | None:
+    """The gate's last look at the claims of the club, each with its area. A stop costs less than a result without ratings.
+
+    ``score_issues`` looks after every area, and waits for claims of several areas before it stops. Here no area comes any
+    more, so a club with one or two of them stops too, with ``UnusableAnswersError``. So does a club without a single
+    rating, unless every model refused all of its claims: then the text of its gap is returned (``check_scored``).
+    """
+    areas: dict[str, Counter[str | None]] = {}
+    for area_id, rating in ratings:
+        areas.setdefault(area_id, Counter())[rating.missing_because] += 1
+    return next(iter(check_scored({LANE: areas.values()}, settings, stage=SCORING_STAGE)), None)
 
 
 def decision(record: IssueRecord) -> dict[str, Any]:

@@ -143,6 +143,23 @@ def test_missing_and_stale_reference_feeds_are_named_limitations() -> None:
     assert "EPSS feed" in stale["statement"]
 
 
+def test_claims_without_a_rating_are_a_named_limitation() -> None:
+    def gap(reason: str) -> ProducerGap:
+        return ProducerGap("0" * 64, str(GapCode.PRODUCER_REPORTED_GAP), "merge.claims", None, reason, False)
+
+    lane = "claim_scoring_unrated: none of the claims about leads (3) has a rating: refused: 3"
+    club = "club_claim_scoring_unrated: none of the claims of the club (2) has a rating: refused: 2"
+    ended = "claim_scoring_unfinished: 0 failed and 2 waiting of 5: the review's call budget is used up (2)"
+    doc = verified_document()
+    doc["unscored_claim_gaps"] = gate_classify.unscored_claim_gaps(
+        [gap(lane), gap(club), gap(ended), gap(lane), gap("claim scope: the index did not answer")])
+    classified = gate_classify.classify(doc)
+    row, = [row for row in classified["limitations"] if row["limitation_id"] == "claims_not_scored"]
+    assert classified["status"] == "PUBLISHABLE_WITH_LIMITATIONS"
+    assert (row["kind"], row["count"]) == ("gap", 3) and all(text in row["statement"] for text in (lane, club, ended))
+    assert "claim scope" not in row["statement"]
+
+
 def test_load_accepted_gate_rejects_corrupt_missing_wrong_job_and_non_object_documents(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:

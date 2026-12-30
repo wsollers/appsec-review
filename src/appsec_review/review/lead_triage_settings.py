@@ -19,6 +19,8 @@ import json
 import re
 from typing import Any, Mapping
 
+from appsec_review.config.limits import ALL, CountLimit, parse_count_limit
+
 RULE_TABLE_VERSION = "lead-severity-rules/1"
 ASSESSABLE = ("critical", "high", "medium", "low", "info")
 RULE_BASES = ("rule_semantics", "exposure")
@@ -198,8 +200,13 @@ class FirstCheckSettings:
     (every one but the KEV-listed). Their answer decides as it does for a left-out lead.
 
     ``max_unusable_share`` is the largest share of the asked leads that may stay without a usable answer (refused,
-    invalid, missing, timed out) after all tries. Above it the job stops, because those leads would be held without a
-    rating and nobody would have looked at them. 1 never stops.
+    invalid, missing, timed out) after all tries, of all of them and of the last ones in a row
+    (``lead_first_check.answers_in_a_row``). Above it the job stops, because those leads would be held without a rating
+    and nobody would have looked at them. 1 never stops.
+
+    ``max_questions`` limits how many scoring questions the whole run asks, for the leads and for the claims of every job
+    (``scoring_total``). Above it the job stops before the next question. It leaves no lead or claim out. ``all`` sets no
+    limit.
     """
 
     enabled: bool = False
@@ -214,6 +221,7 @@ class FirstCheckSettings:
     outage_fallback_model: str = ""
     check_admitted: str = "none"
     max_unusable_share: float = 1.0
+    max_questions: CountLimit = ALL
 
     def __post_init__(self) -> None:
         for name in ("enabled", "admit_undecided", "admit_true_but_harmless", "admit_not_real"):
@@ -234,6 +242,7 @@ class FirstCheckSettings:
             raise ValueError("first_check.outage_fallback_model must be a model name, or empty for none")
         if type(self.max_unusable_share) not in (int, float) or not 0 <= self.max_unusable_share <= 1:
             raise ValueError("first_check.max_unusable_share must be a share between 0 and 1")
+        parse_count_limit(self.max_questions, "first_check.max_questions")
 
     @classmethod
     def from_mapping(cls, value: object, field: str) -> "FirstCheckSettings":

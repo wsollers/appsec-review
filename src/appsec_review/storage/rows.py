@@ -24,11 +24,26 @@ from appsec_review.storage.verify import ArtifactIntegrityError
 _OPEN_FILES = 64
 _WINDOW = 1 << 20
 _DECODER = json.JSONDecoder()
+_READ_ONLY = os.O_RDONLY | getattr(os, "O_BINARY", 0)    # Windows would change line ends and stop at a Ctrl-Z
+_MOVES = threading.Lock()
 
 
 def row_check(row: bytes) -> int:
     """Eight bytes of the row's SHA-256: enough to notice a file that changed since the row was indexed."""
     return int.from_bytes(hashlib.sha256(row).digest()[:8], "big")
+
+
+def _read_at(handle: int, offset: int, length: int) -> bytes:
+    if hasattr(os, "pread"):
+        return os.pread(handle, length, offset)
+    # Windows has no positioned read. The place is put back because a spool goes on writing there.
+    with _MOVES:
+        place = os.lseek(handle, 0, os.SEEK_CUR)
+        try:
+            os.lseek(handle, offset, os.SEEK_SET)
+            return os.read(handle, length)
+        finally:
+            os.lseek(handle, place, os.SEEK_SET)
 
 
 def _close(handles: "OrderedDict[int, int]") -> None:
@@ -51,10 +66,10 @@ class FileSet:
             if handle is None:
                 if len(self._handles) >= _OPEN_FILES:
                     os.close(self._handles.popitem(last=False)[1])
-                handle = self._handles[number] = os.open(self._paths[number], os.O_RDONLY)
+                handle = self._handles[number] = os.open(self._paths[number], _READ_ONLY)
             else:
                 self._handles.move_to_end(number)
-            return os.pread(handle, length, offset)
+            return _read_at(handle, offset, length)
 
 
 class _Spool:
@@ -64,7 +79,7 @@ class _Spool:
         self._stream = stream
 
     def read(self, _number: int, offset: int, length: int) -> bytes:
-        return os.pread(self._stream.fileno(), length, offset)
+        return _read_at(self._stream.fileno(), offset, length)
 
 
 class DiskRows(Sequence[Any]):

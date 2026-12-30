@@ -1180,6 +1180,8 @@ This list is closed and stable. A name keeps its meaning; a new cause gets a new
 | `several_functions_match` | different functions hold this line, and their answers differ |
 | `item_has_no_location` | the item has neither a key nor a path and line |
 
+`file_not_in_program` also means that no gap says why. It doesn't show that the file isn't compiled.
+
 ### What unknown functions wait for
 
 `unknown` covers two different situations. `summary` splits them in its field `unknown` (`unknowns.py`). The stored states, the
@@ -1224,6 +1226,14 @@ The inference review makes many passes in one process. Its passes share `Verifie
 graph built once, before the first use, also when a finished pass is in the cache. Every pass opens the store itself. If the
 file is no longer the one that was verified (another inode, size or time), it is verified and read again first. A store that
 fails isn't kept, so the next pass checks it again.
+
+A process reads a published store once to check it. The review finds a store by the hash that publishing recorded for its file,
+and publishing records it only for a file whose content it has verified. If the file has this hash, its content isn't verified
+again. If the file changes (another inode, size or time), the next use reads it all again.
+
+A file system dates a write only to its last clock tick, so another write of the same size right after the first one can leave
+size and time as they were. Nothing is therefore kept about a file that was written to in the last three seconds, neither here nor
+in `VerifiedGraphs`: it is read each time until it is older.
 
 ## Cost
 

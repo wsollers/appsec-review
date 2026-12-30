@@ -471,11 +471,18 @@ batches and then left unscored. A rate limit is waited out. After a refusal the 
 configured model can't be reached, `first_check.outage_fallback_model` answers the rest; when neither can be reached the
 job stops with `LeadCheckOutageError`, because an outage says nothing about an issue. It stops with
 `UnusableAnswersError` when more than `first_check.max_unusable_share` of the tools' leads, or of the claims, have no usable
-answer. Each lane checks the claims it has rated so far, and `merge.claims` checks those of both lanes together
+answer, over all of them or over the last ones in a row, and for claims not only because of one package. Each lane
+checks the claims it has rated so far, and `merge.claims` checks those of both lanes together. The club's claims are
+checked after each area and once more at the end. Fewer than 10 claims stop a job too when none of a lane or of the club has a
+rating, unless every model refused all of them: then the review goes on with a named gap
 ([why](../operations/lead-severity-triage.md#when-too-many-answers-cant-be-used)). Two issues with one id are each
-rated, the higher rating counts for the id, and the run log names it (`PRE_VETTING_DUPLICATE_ISSUE`).
+rated, the higher rating counts for the id, and the run log names it (`PRE_VETTING_DUPLICATE_ISSUE`). A job also stops, with
+`ScoringLimitError`, before the run asks more scoring questions than `first_check.max_questions`
+([what counts](../operations/lead-severity-triage.md#a-limit-on-the-questions-of-a-run)). The default is no limit.
+Without a limit, a job goes on when the file with the count can't be used, and the number is unknown for the rest of the run.
 
-The run log has `PRE_VETTING_ESTIMATED` before the first call of a scope (issues, questions, calls) and
+The run log has `PRE_VETTING_ESTIMATED` before the first call of a scope (issues, questions, calls, and as
+`run_questions_at_most` the scoring questions of the whole run so far) and
 `PRE_VETTING_SCORED` afterwards: issues per source and severity, unscored ones with their causes
 (`unscored_<cause>`, also in the score's `cause`), ranges, second opinions asked for, missing or higher than the
 first, claims that go on because of a usually critical type (`kept_critical_type`), and issues set aside although their
@@ -2960,6 +2967,7 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 | `settings.first_check.max_context_lines` | `400` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.first_check.max_excerpt_lines` | `80` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.first_check.max_function_lines` | `160` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.first_check.max_questions` | `"all"` | coverage | positive integer or `"all"`, for the scoring questions of the whole run |
 | `settings.first_check.max_unusable_share` | `0.1` | coverage | share between 0 and 1; absent in an older run means `1`, no limit |
 | `settings.first_check.model_profile` | `first_check` | coverage | name of a `settings.models` profile |
 | `settings.first_check.outage_fallback_model` | empty | coverage | model id, or empty for none |

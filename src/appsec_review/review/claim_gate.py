@@ -12,8 +12,10 @@ from appsec_review.config.vetting import VettingSettings
 from .capability import TOOL_OBSERVATION_PREFIX
 from .issue_gate import IssueGate, ScoredIssue
 from .issue_stream import NOT_RATED, IssueRecord, Rating, claim_causes
-from .pre_vetting import budget_end, check_claims_usable, issues_from_package, leads_of_claim, score_issues
+from .pre_vetting import budget_end, check_scored, issues_from_package, leads_of_claim, score_issues
 from .without_input import SECRET_FAMILY
+
+SCORING_STAGE = "claim_scoring"
 
 
 def gate_claims(gate: IssueGate, context: Any, work: Any, candidates: Sequence[tuple[Any, Sequence[tuple[Any, Any]]]],
@@ -46,14 +48,19 @@ def gate_claims(gate: IssueGate, context: Any, work: Any, candidates: Sequence[t
     ) for issue in issues])
 
 
-def check_lanes(attempt_root: Path, settings: Any, vetting: VettingSettings) -> dict[str, Any] | None:
-    """Stop when too large a share of the claims of both lanes together has no usable answer.
+def check_lanes(attempt_root: Path, settings: Any, vetting: VettingSettings
+                ) -> tuple[dict[str, Any] | None, list[str]]:
+    """Stop when too large a share of the claims of both lanes together has no usable answer, or when a lane has no rating at all.
 
     ``score_issues`` checks the same share, but each lane runs in a process of its own and knows only its own claims.
-    Returns the accounting of their scoring if the review's call budget ended before all of them had a score.
+    Returns the accounting of their scoring if the review's call budget ended before all of them had a score, and a gap
+    text for each lane that goes on without any rating (``check_scored``).
     """
     if not vetting.rates:
-        return None
+        return None, []
     causes = claim_causes(attempt_root)
-    check_claims_usable(Counter(causes.values()), settings)
-    return budget_end("claim_scoring", causes)
+    lanes: dict[str, dict[str, Counter[str | None]]] = {}
+    for (lane, package_id, _claim_id), cause in causes.items():
+        lanes.setdefault(lane, {}).setdefault(package_id, Counter())[cause] += 1
+    unrated = check_scored({lane: packages.values() for lane, packages in lanes.items()}, settings, stage=SCORING_STAGE)
+    return budget_end(SCORING_STAGE, {":".join(key): cause for key, cause in causes.items()}), unrated
