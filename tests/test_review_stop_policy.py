@@ -534,3 +534,57 @@ def test_queued_thread_and_inference_work_never_starts_after_stop(tmp_path):
             stopper.join(5)
         assert not stopper.is_alive()
         assert cancelled.is_set()
+
+
+def test_a_run_stopped_by_its_first_error_continues_under_the_policy_of_its_restart(tmp_path):
+    """The same application run goes on: a new controller, the old policy and journal kept, no reopened latch."""
+    from appsec_review.config import load_config
+    from appsec_review.orchestration.dagster.fail_fast import _envelope
+    from appsec_review.runtime.runner import JobRunner
+    sys.path.insert(0, str(ROOT / "deploy/dagster/bin"))
+    import reexecute_run
+
+    runner = JobRunner(load_config(ROOT / "appsec-review.toml"))
+    run_root = tmp_path / "2026-10-21-0007"
+    (run_root / "data/configuration").mkdir(parents=True)
+    first, second, metadata = _policy(), _policy(), tmp_path / "metadata"
+    with _running(metadata, first) as guardian:
+        runner._bind_configuration(run_root)
+        with pytest.raises(safety.ReviewStopped):
+            safety.fail("broken step")
+    assert guardian.state["status"] == "STOPPED"
+    with _running(metadata, second):
+        with pytest.raises(ValueError, match="another execution safety policy"):
+            runner._bind_configuration(run_root)
+
+    third, parent_config = _policy(), {"execution": {"config": {"safety": first}}, "ops": {}}
+    prior = safety.run_policy(run_root)
+    assert prior == first and safety.surviving_processes(metadata, prior) == []
+    continued = reexecute_run.continued_run_config(parent_config, prior, third)
+    assert _envelope(SimpleNamespace(run_id=third["dagster_run_id"], run_config=continued,
+                                     tags=_dagster_run(third).tags), _configuration(tmp_path)) == third
+    for safety_of_restart, prior_policy in ((None, first), (third, None)):
+        with pytest.raises(ValueError, match="first-error mode"):
+            reexecute_run.continued_run_config(parent_config, prior_policy, safety_of_restart)
+    with pytest.raises(ValueError, match="own Dagster UUID"):
+        safety.continue_run(run_root, first)
+    safety.continue_run(run_root, third)
+    with _running(metadata, third):
+        runner._bind_configuration(run_root)
+        with safety.operation("work of the restart"):
+            pass
+    old = run_root / "data/configuration/execution-safety" / f"{first['dagster_run_id']}.json"
+    assert json.loads(old.read_text()) == first
+    journal = json.loads((metadata / "dagster-safety" / f"{first['dagster_run_id']}.json").read_text())
+    assert journal["status"] == "STOPPED" and journal["first_error"]["reason"] == "broken step"
+
+
+def test_a_restart_sees_a_process_that_outlived_the_stopped_controller(tmp_path):
+    import os
+    from appsec_review.runtime.resources import process_identity
+    policy, path = _policy(), tmp_path / "dagster-safety"
+    path.mkdir()
+    alive = {"pid": os.getpid(), "process_identity": process_identity(os.getpid())}
+    (path / f"{policy['dagster_run_id']}.json").write_text(json.dumps({"active": {
+        "one": {"processes": [alive, {"pid": os.getpid(), "process_identity": "another boot:1"}]}, "two": {}}}))
+    assert safety.surviving_processes(tmp_path, policy) == [os.getpid()]

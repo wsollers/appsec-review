@@ -606,7 +606,7 @@ class JobRunner:
         manifest_path = destination / "manifest.json"
         from appsec_review.config.collection import check_collection_binding
         check_collection_binding(run_root, self.config.collection_only, self.config.resolved_sha256)
-        safety_path = destination / "execution-safety.json"
+        safety_path = safety.policy_path(run_root)
         envelope = safety.current_policy()
         if safety_path.exists():
             if envelope != json.loads(safety_path.read_text(encoding="utf-8")):

@@ -538,7 +538,7 @@ def test_review_start_passes_the_application_run_tag_to_resume_a_run(box: Sandbo
     assert box.run("review-start", "--run-id", "latest").returncode == 2
 
 
-def _parent_preview():
+def _parent_preview(**more):
     import hashlib
     from reexecute_run import SCHEMA, canonical
     value = {
@@ -548,7 +548,7 @@ def _parent_preview():
         "retained_outputs": [{"step_key": "catalog__finalize", "output_name": "result",
                               "sha256": "e" * 64, "size_bytes": 12, "run_id": UUID_ONE}],
         "retained_step_count": 30,
-        "retained_handoffs": {"job_catalog": "e" * 64}, "source_repair": None,
+        "retained_handoffs": {"job_catalog": "e" * 64}, "source_repair": None, **more,
     }
     return {**value, "sha256": hashlib.sha256(canonical(value)).hexdigest()}
 
@@ -576,6 +576,34 @@ def test_review_start_parent_reexecution_never_launches_the_full_graph(box: Sand
     assert requests[-1]["dagster_run_id"] == intent["dagster_run_id"]
     assert requests[-1]["tags"]["appsec/submission_identity"] == intent["identity_sha256"]
     assert "2 selected; 30 retained" in result.stdout
+
+
+def test_a_restart_of_a_first_error_run_gets_its_own_policy(box: Sandbox) -> None:
+    from appsec_review.runtime import execution_safety as safety
+    box.dagster.runs()
+    configuration = box.repo / "runs" / APP_ID / "data/configuration"
+    configuration.mkdir(parents=True)
+    (configuration / "execution-safety.json").write_text("{}")
+    plan = _parent_preview(continues_safety_policy="f" * 64)
+    box.state["exec"] = [
+        {"match": '"action": "preview"', "stdout": json.dumps(plan)},
+        {"match": '"action": "launch"', "stdout": "{}"},
+        *box.state.get("exec", []),
+    ]
+    box.save()
+    whole_graph = box.run("review-start", "--run-id", APP_ID)
+    assert whole_graph.returncode == 3 and "review-restart" in whole_graph.stderr
+    result = box.run("review-start", "--run-id", APP_ID, "--parent-run-id", UUID_ONE,
+                     "--restart-from-job", "job_security_tagging")
+    assert result.returncode == 0, result.stdout + result.stderr
+    requests = [json.loads(call[-1]) for call in box.docker_calls()
+                if call[:4] == ["exec", CODE_ID, "python", "-c"] and '"action":' in call[-1]]
+    launch, intent = requests[-1], review_run.read_submission(box.repo)
+    assert launch["action"] == "launch" and safety.validate(launch["safety"]) == launch["safety"]
+    assert launch["safety"]["dagster_run_id"] == launch["dagster_run_id"] == intent["dagster_run_id"]
+    assert launch["safety"]["submission"] == intent["identity"]
+    assert launch["tags"]["appsec/safety_identity"] == safety.identity(launch["safety"])
+    assert launch["tags"]["dagster/max_retries"] == "0"
 
 
 def test_parent_reexecution_preflight_refusal_does_not_record_or_submit(box: Sandbox) -> None:

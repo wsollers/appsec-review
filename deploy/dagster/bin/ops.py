@@ -1288,6 +1288,8 @@ def _review_start(args: argparse.Namespace) -> int:
         manifest = resumed_dir / "data/configuration/manifest.json"
         if manifest.is_file() and json.loads(manifest.read_bytes()).get("selection", {}).get("collection_only"):
             raise OpsError("a collection-only run cannot be resumed as a review; start a fresh run", REFUSED)
+        if not parent_run_id and (resumed_dir / "data/configuration/execution-safety.json").is_file():
+            raise OpsError("a run started with --stop-on-first-error continues only through review-restart", REFUSED)
     (profile, profile_source), (overlay, overlay_source) = run_selection(args, code)
     compiler_target = run_compiler_target(args)
     no_build = run_no_build(args, profile)
@@ -1393,9 +1395,9 @@ def _review_start(args: argparse.Namespace) -> int:
         if restart_steps:
             identity["parent_reexecution"]["from_steps"] = restart_steps
     safety_policy = None
-    if getattr(args, "stop_on_first_error", False):
-        if args.run_id:
-            raise OpsError("first-error mode requires a fresh review; recovery needs separate approval", REFUSED)
+    if getattr(args, "stop_on_first_error", False) and args.run_id:
+        raise OpsError("--stop-on-first-error is only for a fresh review; a restart keeps the run's own mode", REFUSED)
+    if getattr(args, "stop_on_first_error", False) or (reexecution or {}).get("continues_safety_policy"):
         from appsec_review.runtime import execution_safety
         identity["execution_safety"] = execution_safety.SCHEMA
         safety_policy = execution_safety.policy(dagster_run_id, identity)
@@ -1422,7 +1424,8 @@ def _review_start(args: argparse.Namespace) -> int:
             {"execution": {"config": {"safety": safety_policy}}}, sort_keys=True)]
     if reexecution is not None:
         command = reexecute_run.container_command(code.id, {
-            **request, "action": "launch", "plan": reexecution, "dagster_run_id": dagster_run_id, "tags": tags})
+            **request, "action": "launch", "plan": reexecution, "dagster_run_id": dagster_run_id, "tags": tags,
+            **({"safety": safety_policy} if safety_policy is not None else {})})
     say(f"profile:   {profile} ({profile_source})")
     if profile in PROD_PROFILES or profile in COPILOT_DEV_PROFILES or profile in FAST_TRIAGE_PROFILES:
         say(profile_notice(profile))
@@ -1436,6 +1439,8 @@ def _review_start(args: argparse.Namespace) -> int:
     elif cbmc_choice is False:
         say("cbmc:      disabled (--no-cbmc; SKIPPED_POLICY)")
     say(f"recording: {code.settings.get(RECORDING_VARIABLE) or 'off'}")
+    if safety_policy is not None:
+        say("errors:    the first unexpected error stops this review (--stop-on-first-error)")
     if reexecution is not None:
         say(f"parent:    {parent_run_id}; restart from {', '.join(restart_jobs)}")
         say(f"steps:     {len(reexecution['step_keys'])} selected; "
