@@ -929,7 +929,8 @@ rounds:
 
 1. For each unknown item, find the first step on its best path that nobody proved. Many items share such a step, so it is
    asked about once. The question is either "does this function hand untrusted input on, and through what?" or "can this
-   call happen?". It shows the functions' source and where the input comes from. Steps that most items wait for go first.
+   call happen?". It shows the functions' source, where the input comes from, and the source that decides the step (see
+   "What decides an answer is shown"). Steps that most items wait for go first.
    An item that an incomplete export keeps in, that no build has, or that is outside every function stays in scope whatever
    the answer, so a step that only such items wait for isn't asked about; `steps_only_for_items_with_gaps` counts these
    steps. The last two kinds get a question of their own afterwards (see "Issues outside functions"), except for an item in a
@@ -944,12 +945,13 @@ rounds:
    read, can't be shown, so that gap isn't asked about.
 4. An item that is still unknown gets one question about its own function. It shows every caller, the places where a
    caller may be missing, whether code outside the program may call it, and every call through an unknown pointer that fits.
-   A no must hold for all of them. So if they don't all fit into one request, or one can't be shown, the item isn't asked
-   about and stays in scope with the status `evidence_shortened`. There is no limit on rounds or
-   questions.
+   A no must hold for all of them. If they don't all fit into one request, the question is asked in parts (below). If one
+   can't be shown, the item isn't asked about and stays in scope with the status `evidence_shortened`. There is no limit on
+   rounds or questions.
 
 A `yes` or `no` must cite a line that was shown and isn't empty, or it counts as `cannot_tell`. A `no` counts only if the
-source was shown whole and a second request, which doesn't mention the first one, also says `no`. If the model can't be
+source was shown whole and a second request, which doesn't mention the first one, also says `no`. For a question in parts
+that holds for every part. If the model can't be
 reached, the budget is spent or an answer is invalid, the items that wait stay `unknown` and in scope; the summary counts
 them in `unanswered`. The same holds, with the cause `stopped`, if the caller's time is over (`stop`): no question starts
 after that. Answers are stored by the content of the question, so a restart doesn't pay for them again.
@@ -958,6 +960,31 @@ A question's text is made once to plan it (id, hashes, token count) and dropped.
 free, and dropped with the answer, which goes to a temporary file beside the output. So at most slots × `batch_size`
 questions are in memory with their text, however many items wait. If the source changed in between, the question isn't
 asked (`source_unreadable`) and its items stay in scope.
+
+**What decides an answer is shown.** The program store and the source index often have what a step depends on, so a question
+shows it from the start:
+
+- "Does this function hand input on?": the functions of the same file that it calls, and each variable of that file that it
+  uses, with every line in the source that names the variable.
+- "Can this call happen?": the functions that the call line or the place where the address is taken passes the pointer to,
+  with what they call in the same file, and the variables and members that the pointer goes through, with every line that
+  names them.
+
+If the answer is still `cannot_tell`, the names in its reason are looked up in all stores and in the source index: a function's
+body, who runs that function, or every line that names a variable, member, type or macro. If that gives something that wasn't
+shown, the question is asked again with it (`also_shown`), and so on until an answer names nothing new. Only complete finds are
+added: a search that didn't see every file, or a body that doesn't fit, gives none. A question about an item or a gap is only
+asked again if everything that its answer named was found, because otherwise a no couldn't count. The other two are also asked
+again with a part of it, and then only a yes counts. The judgments file has `looked_up`, and in `not_shown` each name that
+couldn't be shown, with the reason.
+
+**A question in parts.** There is no limit on the lines of a function: it is shown whole if it fits into the model's
+input. If it doesn't, the question is asked in parts. Each part shows the beginning of the function and a piece of the
+rest, and pieces overlap. Callers and other places are spread over parts, too, with the function's own source, or only its beginning if it is long.
+The parts together show every line and every place. A yes to one part is a yes to the question. A no needs a confirmed no to every
+part. Any other answer to a part leaves the item in scope. Parts are asked in groups of 1, 2, 4 and so on, and the rest isn't
+asked as soon as the answer is known. If the callers or places need more than 8 requests, or one of them fits into none, the
+question isn't asked (`evidence_shortened`).
 
 | `state` | `decision` | Meaning |
 |---|---|---|
@@ -974,7 +1001,8 @@ asked (`source_unreadable`) and its items stay in scope.
 A held item isn't vetted and gets no question ([held issues](filtered-issue-stream.md#held-issues)).
 
 Beside the output are `<name>.estimate.json` (written before the first call), `<name>.judgments.jsonl` (each question with
-both answers and their citations) and `<name>.summary.json`. The settings are in
+all answers and their citations, or its `parts`) and `<name>.summary.json` (among others `questions_in_parts` and
+`asked_again_with_more`). The settings are in
 `[jobs.job_inference_security_review.settings.reach_judgments]`. With `enabled = false` the decisions are the core's answers,
 with the check of the line below, and no call is made; that is also what runs with an older configuration get.
 
@@ -1001,7 +1029,9 @@ answer (`states`), the unknown items that no build has (`items_in_no_build`), th
 their place, by [kind](filtered-issue-stream.md#held-issues) (`places_without_a_function`), those that an incomplete export
 keeps in (`items_kept_in_by_gaps`), those that no answer is about (`items_kept_in_by_type_or_line`), the reasons of both in
 `kept_in_by_reason`, the most questions about gaps, the questions, calls and tokens of the first level, and the most
-questions about single items that can follow. Later levels depend on the answers, so the first level is a lower bound. If
+questions about single items that can follow. `level_1_questions_in_parts` and `level_1_requests` say how many of the first
+level are asked in parts and how many requests all of it takes. Questions that are asked again with more aren't in the
+estimate. Later levels depend on the answers, so the first level is a lower bound. If
 `level_1_without_source` is high, `--source-root` is probably not the folder that the paths in the stores start from.
 `--syntax` takes the SQLite files of the run's `job_tree_sitter_ast`. Without them every line counts as confirmed, so the
 estimate has more questions than a review asks.
@@ -1081,10 +1111,11 @@ itself, and a name with a variable in it don't count, and such an issue gets a q
 | `dependency` | the package's entry in `Cargo.lock`, the packages that need it, the advisory, and every place in that Rust project that names the package or the direct dependency that brings it along |
 | `program` | a script, or code that no build has: the file, and every place that names the script or the function |
 | `declaration` | the file, and every place in the code that names what the line declares; for a macro call also its definition |
-| `no_place` | nothing: there is no path, so it isn't asked |
+| `no_place` | nothing: there is no path in the reviewed source, so it isn't asked. The reason is in `open[].no_place` (below) |
 
 A file of more than 600 lines is shown as the function that holds the line, or as the 20 lines before and after a
-declaration. A place is shown with 8 lines before and after it. An answer counts as described above: only two noes that
+declaration. If there is no such function, all of the file is shown. Evidence that doesn't fit into one request is asked about
+in parts, by the rules above. A place is shown with 8 lines before and after it. An answer counts as described above: only two noes that
 cite shown lines give `set_aside_by_model`, with the reason `ruled_out_by_model`, and that never means that the issue is
 false or the code safe. A yes gives `model_judged`. Everything else stays `unknown` and goes on.
 
@@ -1093,13 +1124,25 @@ A no about part of the evidence would mean nothing. So an issue isn't asked abou
 
 | Status | Meaning |
 |---|---|
-| `item_has_no_location` | the issue has no path, such as a finding on a binary |
+| `item_has_no_location` | the issue has no path in the reviewed source; see below for the reasons |
 | `issue_text_missing` | the item has no `statement`, `rule` or `advisory` |
 | `source_unavailable` | the file or the line can't be read |
 | `not_about_input` | a secret in the source does harm without any input |
 | `wrong_whatever_the_input_is`, `depends_on_who_can_run_it` | the type of weakness, see "Items that no answer is about" |
 | `uses_not_followed` | it isn't clear what names the subject, the search didn't see every file, or the lock file isn't a `Cargo.lock` |
-| `evidence_shortened` | the evidence doesn't fit: a long file without a function around the line, or a name in more than 200 files or 1,200 lines |
+| `evidence_shortened` | the places that name the subject don't fit into 8 requests, or one place fits into none |
+
+An issue without a path keeps the reason `item_has_no_location`, and `open[].no_place` says why it has none. The summary counts
+them in `no_place`. The model never sees this.
+
+| `no_place.reason` | Meaning |
+|---|---|
+| `outside_reviewed_source` | the tool named a file outside the accepted source, such as a header of a dependency or a file that the build made. `file` has its name and `line` the line. Its text is never read |
+| `file_not_matched` | the tool named a file that matches none, or more than one, of the reviewed files |
+| `built_file` | the finding is about a built program or library |
+| `library` | the finding is about a package as a whole |
+| `bytecode_without_source` | the finding is about bytecode whose source isn't in the review; `detail` names it |
+| `tool_names_no_place` | the tool gave none, for example because a protection is missing in the whole app |
 
 The search reads the source index. Files that the run excluded and binary files aren't in it. Any gap of the index other
 than the version-control folder makes the search incomplete. The index holds only the first 131,072 characters of a file,

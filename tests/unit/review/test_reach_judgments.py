@@ -22,7 +22,7 @@ from appsec_review.reachability import Builder, Edge, Function, Gap, Program, Ro
 from appsec_review.reachability.cuts import Cuts
 from appsec_review.reachability.store import Meter
 from appsec_review.reachability.sweep import VerifiedGraphs
-from appsec_review.review import lead_first_check, reach_judgment_estimate
+from appsec_review.review import lead_first_check, reach_judgment_estimate, reach_judgment_text, reach_judgments
 from appsec_review.review.budget import JobBudget
 from appsec_review.review.lead_first_check_sources import SourceBlock
 from appsec_review.review.lead_triage import TriageGuidance
@@ -67,15 +67,15 @@ WHOLE = ParsedFile({node("function_definition", 1, 9)})         # tree-sitter se
 
 
 class Sources:
-    def __init__(self, missing=(), length=9, padding="", files=None):
-        self.missing, self.length, self.padding, self.files, self.read = missing, length, padding, files or {}, 0
+    def __init__(self, missing=(), cut=False, padding="", files=None):
+        self.missing, self.cut, self.padding, self.files, self.read = missing, cut, padding, files or {}, 0
 
     def block(self, path, first, last, *, name, limit, around=None):
         self.read += 1
         if path in self.missing:
             return None
         lines = tuple(f"{line}| code of {name} {line}{self.padding}" if line != 9 else "9| }" for line in range(first, last + 1))[:limit]
-        return SourceBlock("code", path, first, lines, name, "shortened" if self.length > limit else None)
+        return SourceBlock("code", path, first, lines, name, "shortened" if self.cut else None)
 
     def lines(self, path, line, context):
         if path in self.missing:
@@ -85,6 +85,15 @@ class Sources:
 
     def parsed(self, path, *, name):
         return self.files.get(path, WHOLE)
+
+    def text(self, path):
+        return None
+
+    def function_at(self, path, line):
+        return None
+
+    def naming(self, word):
+        return (), True
 
 
 class Model:
@@ -581,14 +590,25 @@ def test_calls_through_unknown_pointers_are_shown_with_the_item(tmp_path):
     assert [(call["name"], call["call_line"]) for call in finding["pointer_calls"]] == [("reader", 4)]
 
 
-@pytest.mark.parametrize(("count", "fits"), [(20, True), (4_000, False)])
-def test_every_call_through_an_unknown_pointer_is_shown_or_a_no_does_not_count(tmp_path, count, fits):
+def shown_together(model, kind, group):
+    """The names that all questions of a kind list, and in how many different texts."""
+    asked = [finding for request in model.requests for finding in request.task_input["findings"] if finding["question"] == kind]
+    return {one["name"] for finding in asked for one in finding.get(group, ())}, len({finding["lead_id"] for finding in asked})
+
+
+@pytest.mark.parametrize(("count", "most", "result"), [(20, 8, "whole"), (1_000, 8, "in_parts"), (1_000, 1, "unasked")])
+def test_every_call_through_an_unknown_pointer_is_shown_or_a_no_does_not_count(tmp_path, monkeypatch, count, most, result):
+    for module in (reach_judgment_text, reach_judgments):
+        monkeypatch.setattr(module, "MOST_REQUESTS", most)
     callers = [f"parse{number}" for number in range(count)]
     edges = [("main", "reader", "direct_call"), ("main", "handler", "address_taken"), *(("reader", caller, "direct_call") for caller in callers)]
     store = build(tmp_path / "a.sqlite", edges, unresolved=[Unresolved(caller, "(*p)", f"{caller}.cpp", 4, "pointer", 1) for caller in callers])
     model = Model(lambda *_: "no")
     decisions, _ = judge(store, model, "handler")
-    if fits:
+    if result == "in_parts":
+        names, texts = shown_together(model, "item", "pointer_calls")
+        assert states(decisions)["handler"] == ASIDE and names == set(callers) and texts > 1
+    elif result == "whole":
         assert states(decisions)["handler"] == ASIDE
         finding = model.requests[-1].task_input["findings"][0]
         assert {(call["name"], call["call_line"]) for call in finding["pointer_calls"]} == {(caller, 4) for caller in callers}
@@ -743,7 +763,7 @@ def test_without_a_program_root_nothing_is_ruled_out_unasked(tmp_path):
 def test_a_no_about_source_that_was_not_shown_whole_does_not_count(tmp_path):
     store = build(tmp_path / "a.sqlite")
     model = Model(lambda *_: "no")
-    decisions, _ = judge(store, model, "parse0", sources=Sources(length=900))
+    decisions, _ = judge(store, model, "parse0", sources=Sources(cut=True))
     assert states(decisions)["parse0"] == KEPT and model.asked == [("hand_back", "reader")]
     assert {row["status"] for row in decisions["parse0"]["open"]} == {"evidence_shortened"}
 
@@ -752,20 +772,26 @@ def test_a_no_about_source_that_was_not_shown_whole_does_not_count(tmp_path):
     assert states(decisions)["parse0"] == KEPT and model.asked == []
 
 
-@pytest.mark.parametrize(("callers", "padding", "fits"), [(40, "", True), (40, " " * 1_000, False), (4_000, "", False)])
-def test_every_caller_is_shown_or_a_no_does_not_count(tmp_path, callers, padding, fits):
+@pytest.mark.parametrize(("callers", "padding", "most", "result"), [
+    (40, "", 8, "whole"), (40, " " * 1_000, 8, "in_parts"), (1_000, "", 8, "in_parts"), (1_000, "", 1, "unasked")])
+def test_every_caller_is_shown_or_a_no_does_not_count(tmp_path, monkeypatch, callers, padding, most, result):
+    for module in (reach_judgment_text, reach_judgments):
+        monkeypatch.setattr(module, "MOST_REQUESTS", most)
     users = [f"user{number}" for number in range(callers)]
     edges = [*CALLS, *(("main", user, "direct_call") for user in users), *((user, "parse0", "direct_call") for user in users)]
     model, sources = Model(lambda *_: "no"), Sources(padding=padding)
     decisions, summary = judge(build(tmp_path / "a.sqlite", edges), model, "parse0", sources=sources)
-    if fits:
+    if result == "in_parts":
+        names, texts = shown_together(model, "item", "callers")
+        assert states(decisions)["parse0"] == ASIDE and names == {"serve", *users} and texts > 1
+    elif result == "whole":
         assert states(decisions)["parse0"] == ASIDE and model.asked[-1] == ("item", "parse0")
         assert {caller["name"] for caller in model.requests[-1].task_input["findings"][0]["callers"]} == {"serve", *users}
         assert len(model.requests[-1].task_input["sources"]) >= callers
     else:
         assert states(decisions)["parse0"] == KEPT and ("item", "parse0") not in model.asked
         assert {row["status"] for row in decisions["parse0"]["open"]} == {"evidence_shortened"}
-        assert summary["effects"]["evidence_shortened"] == 1 and sources.read < 50
+        assert summary["effects"]["evidence_shortened"] >= 1
 
 
 def test_a_possible_call_is_asked_about_with_its_target(tmp_path):

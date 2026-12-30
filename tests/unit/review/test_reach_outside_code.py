@@ -355,9 +355,9 @@ def test_an_issue_goes_on_when_the_two_noes_behind_it_are_missing(tmp_path, monk
 
 
 def test_nothing_is_asked_when_a_no_could_not_count(tmp_path, monkeypatch):
-    monkeypatch.setattr(reach_outside_evidence, "NAMING_FILES", 2)
+    monkeypatch.setattr(reach_outside_evidence, "MOST_REQUESTS", 0.02)          # 160 lines
     files = {**FILES, "src/long.sh": "echo\n" * 700, "src/many.h": "int m_Everywhere;\n\n",
-             **{f"src/user{number}.cpp": "int a = m_Everywhere;\n" for number in range(3)}, "yarn.lock": "left-pad@1:\n"}
+             **{f"src/user{number}.cpp": "int a = m_Everywhere;\n" * 60 for number in range(3)}, "yarn.lock": "left-pad@1:\n"}
     named = {
         "nowhere": {"rule": "CHECK_PIE", "statement": "The binary is not relocatable."},
         "secret": {"path": "scripts/units.py", "line": 1, "family": "secret", "statement": "A key."},
@@ -378,6 +378,37 @@ def test_nothing_is_asked_when_a_no_could_not_count(tmp_path, monkeypatch):
         "gone": "source_unavailable", "past_the_end": "source_unavailable", "long": "evidence_shortened",
         "everywhere": "evidence_shortened", "declares_nothing": "uses_not_followed", "other_lock": "uses_not_followed"}
     assert summary["kinds"]["no_place"]["items_not_asked"] == {"item_has_no_location": 1}
+
+
+def test_a_long_file_is_shown_whole_or_in_parts_that_cover_it(tmp_path):
+    for length, in_parts in ((700, False), (9_000, True)):
+        folder = tmp_path / str(length)
+        script = "".join(f"echo step {number} of the long script\n" for number in range(length))
+        files = source_folder(folder, {**FILES, "src/long.sh": script, "Makefile": "all:\n\tsh src/long.sh\n"})
+        seen = []
+
+        def rule(finding, _look, seen=seen):
+            seen.append(finding)
+            return "no"
+
+        model = Model(rule)
+        long = {"item": "long", "path": "src/long.sh", "line": 5, "statement": "A step runs."}
+        decisions, summary = decide(folder, model, long, folder=files)
+        shown = {int(line.partition("|")[0]) for request in model.requests for source in request.task_input["sources"].values()
+                 if source["path"] == "src/long.sh" for line in source["lines"]}
+        assert states(decisions) == {"long": ASIDE} and shown == set(range(1, length + 1))
+        assert summary["questions_in_parts"] == in_parts and any("only_about" in finding for finding in seen) == in_parts
+        assert any("Makefile" in {source["path"] for source in request.task_input["sources"].values()} for request in model.requests)
+
+
+def test_why_an_issue_has_no_place_is_noted_but_not_asked_about(tmp_path):
+    why = {"reason": "outside_reviewed_source", "file": "zlib.h", "line": 7}
+    kept = {"item": "library", "statement": "An overflow.", "no_place": why}
+    decisions, summary = decide(tmp_path, always("no"), kept, {**SCRIPT_READ, "no_place": why})
+    assert decisions["library"]["reasons"] == ["item_has_no_location"] and states(decisions)["library"] == KEPT
+    assert [one["no_place"] for one in decisions["library"]["open"]] == [why]
+    assert "no_place" not in json.dumps(decisions["script"])                     # it has a path
+    assert summary["no_place"] == {"outside_reviewed_source": 1}
 
 
 def test_only_the_use_of_a_dependency_is_asked_about_if_the_weakness_needs_no_input(tmp_path):
@@ -411,7 +442,7 @@ def test_an_incomplete_search_or_a_shortened_source_is_not_asked_about(tmp_path)
 
 def test_an_issue_is_not_asked_about_if_its_name_is_in_too_many_places(tmp_path, monkeypatch):
     for limit, state in ((6, JUDGED), (5, KEPT)):               # src/server.cpp has 6 lines
-        monkeypatch.setattr(reach_outside_evidence, "PLACE_LINES", limit)
+        monkeypatch.setattr(reach_outside_evidence, "MOST_REQUESTS", (limit * 8 + 1) / PROFILE.max_input_tokens)
         decisions, _ = decide(tmp_path, always("yes"), MEMBER, name=str(limit))
         assert states(decisions) == {"member": state}
 
@@ -590,6 +621,29 @@ def test_what_an_accepted_lead_says_for_its_question():
     assert {**said, "package": "url-parts"} == {name: found[name] for name in (*said, "package")}
     assert found["advisory"] == {"advisories": [{"advisory_id": "GHSA-1", "summary": "parse() overflows."}]}
     assert sources.facts(replace(lead, family="code_scanning")) == {**said, "family": "code_scanning"}
+
+
+@pytest.mark.parametrize(("lead", "location", "why"), [
+    ({"unlocated_disposition": "no_source", "unlocated_detail": "a.jar!/A.class"}, None,
+     {"reason": "bytecode_without_source", "source": "no_source", "detail": "a.jar!/A.class"}),
+    ({"family": "dependency_advisory"}, None, {"reason": "library"}),
+    ({"family": "post_build_hardening"}, None, {"reason": "built_file"}),
+    ({}, {"producer_location": {"outside_target": True, "outside_target_path": "/usr/include/zlib.h"}, "start_line": 7},
+     {"reason": "outside_reviewed_source", "file": "zlib.h", "line": 7}),
+    ({}, {"producer_location": {"outside_target": True, "outside_target_path": "C:\\sdk\\include\\zlib.h"}, "start_line": 7},
+     {"reason": "outside_reviewed_source", "file": "zlib.h", "line": 7}),
+    ({}, {"candidates": ["a/config.h", "b/config.h"], "start_line": 3}, {"reason": "file_not_matched", "file": "config.h", "line": 3}),
+    ({}, None, {"reason": "tool_names_no_place"})])
+def test_a_lead_without_a_place_says_why(lead, location, why):
+    given = Lead(**{**dict(observation_id="lead", family="code_scanning", scanner="codeql", rule_id="r", native_severity=None,
+                           reported_severity="unknown", severity_basis="none", message="m", rule_cwe=(), path=None, start_line=None,
+                           location_exact=False, shard_name="s", shard_id="s", shard_sha256="c" * 64), **lead})
+
+    class Records(Core):
+        def find(self, *, identity=None, **_):
+            return {**self._rows([]), "results": [{"identity": identity, "payload": {"locations": [location] if location else []}}]}
+
+    assert AcceptedFunctionSources(Records({}), job_id="job").facts(given)["no_place"] == why
 
 
 def gap(reason, path):

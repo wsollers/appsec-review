@@ -1,0 +1,215 @@
+"""Finds what a question about reachability lacks: every place in the source that has a name.
+
+An answer that can't tell says what is missing, mostly a member, a global, a macro or a function. ``words`` takes the names
+from it, and ``Places`` finds their lines in the reviewed source. Functions are found in the program store by ``reach_judgments``.
+"""
+from __future__ import annotations
+
+from collections.abc import Callable, Iterable, Iterator, Sequence
+from functools import lru_cache
+from pathlib import PurePosixPath
+import re
+from typing import Any, NamedTuple
+
+from appsec_review.review.line_owners import C_FAMILY
+
+NAMED_FUNCTION_LINES = 40           # a function up to this long is shown whole around a line with the name
+NAMED_CONTEXT = 4                   # lines before and after the line in a longer one
+LINE_TOKENS = 8                     # a shown line takes at least about this much of a request
+
+COMPILED = C_FAMILY | {".rs", ".java", ".kt", ".go", ".swift", ".cs", ".scala"}
+SCRIPTS = frozenset((".py", ".sh", ".bash", ".bat", ".cmd", ".ps1", ".pl", ".rb", ".js", ".mjs", ".cjs", ".ts", ".lua", ".php"))
+KEYWORDS = frozenset((
+    "public", "private", "protected", "default", "else", "return", "new", "delete", "throw", "case", "goto", "if", "for", "while",
+    "switch", "do", "const", "constexpr", "static", "inline", "virtual", "override", "final", "operator", "using", "template",
+    "typename", "sizeof", "let", "mut", "pub", "fn", "extern", "typedef", "void", "int", "char", "bool", "float", "double",
+    "true", "false", "nullptr", "break", "continue", "co_return", "await", "yield", "import", "package", "use"))
+CODE_WORD = re.compile(                             # not an English word: a_b, aB, CName, name(, name::, `name`
+    r"\w*(?:_|[a-z0-9][A-Z]|[A-Z]{2}[a-z])\w*|\w+(?=\(|::)|(?<=::)\w+|(?<=`)\w+")
+_COMMENT_OR_TEXT = re.compile(r'"(?:\\.|[^"\\])*"|//.*|/\*.*?(?:\*/|$)|^\s*\*.*')
+_DEFINE = re.compile(r"^\s*#\s*define\s+(\w+)")
+_TYPE_NAME = re.compile(r"\b(?:class|struct|enum|union|interface|trait|namespace|mod|type|const|static)\s+(?:class\s+|mut\s+)?"
+                        r"(?:[A-Z][A-Z0-9_]+(?:\([^)]*\))?\s+)*(\w+)\s*(?=[{;=(]|:(?!:)|$|final\b|for\b)")
+_FUNCTION_NAME = re.compile(r"^\s*(?:[\w:\[\]]+[\s*&]+)+?(?:\w+::)*(~?[A-Za-z_]\w*)\s*\(")
+_VALUE_OR_TYPE = re.compile(r"=|(?<!:):(?!:)")      # comes after the declared name
+_NO_VARIABLE = re.compile(r"\s*(?:using|typedef|namespace|class|struct|enum|union)\b[^=]*$")
+_VARIABLE_NAME = re.compile(r"([A-Za-z_]\w*)\s*(?:\[[^\]]*\]\s*)*(?:[;{,]|$)")
+_IDENTIFIER = re.compile(r"[A-Za-z_]\w*")
+_QUALIFIED = re.compile(r"~?[A-Za-z_]\w*(?:(?:::|->|\.)~?[A-Za-z_]\w*)*")
+_NEW_TYPE = re.compile(r"\b(?:class|struct|union|enum|interface|trait)\s+(?=\w[^()]*$|\w+\([^)]*\)\s*\w[^()]*$)")
+_LEADS_ON = frozenset(("return", "else", "case", "goto", "delete", "throw", "new", "co_return"))    # what follows is no declaration
+
+
+def suffix(path: str) -> str:
+    return PurePosixPath(path).suffix.casefold()
+
+
+def is_code(path: str) -> bool:
+    return suffix(path) in COMPILED or suffix(path) in SCRIPTS
+
+
+def whole_word(name: str, part: str = r"\w") -> re.Pattern[str]:
+    """The name as a whole word. ``part`` is what a longer name can go on with."""
+    return re.compile(rf"(?<!{part}){re.escape(name)}(?!{part})")
+
+
+def declared_names(text: str) -> list[str]:
+    """What a line outside any function declares. Empty if the line doesn't show that."""
+    if match := _DEFINE.match(text):
+        return [match[1]]
+    text = _COMMENT_OR_TEXT.sub(" ", text)
+    if text.lstrip().startswith("#"):
+        return []
+    before = None
+    while before != text:                               # template arguments
+        before, text = text, re.sub(r"<[^<>]*>", " ", text)
+    if match := _TYPE_NAME.search(text):
+        names = [match[1]]
+    elif (match := _FUNCTION_NAME.match(text)) and not {"return", "else", "new", "throw"} & set(text.split()):
+        names = [match[1]]
+    else:
+        text = _VALUE_OR_TYPE.split(text)[0].rstrip()
+        names = [] if "(" in text else _VARIABLE_NAME.findall(text)
+    return [name for name in dict.fromkeys(names) if name not in KEYWORDS]
+
+
+def declared_variables(text: str) -> list[str]:
+    """The same without types, macros and functions."""
+    plain = _COMMENT_OR_TEXT.sub(" ", text)
+    if any(kind.match(plain) for kind in (_DEFINE, _FUNCTION_NAME, _NO_VARIABLE)):
+        return []
+    return declared_names(text)
+
+
+def identifiers(text: str) -> list[str]:
+    """The names on a line of code."""
+    return [name for name in dict.fromkeys(_IDENTIFIER.findall(_COMMENT_OR_TEXT.sub(" ", text)))
+            if name not in KEYWORDS and name != "this"]
+
+
+def words(reason: str) -> list[str]:
+    """The names in a sentence that are code, in its order: ``Class::name`` as it stands, of ``object->name`` the last part."""
+    found = []
+    for match in _QUALIFIED.finditer(reason):
+        name, code = re.split(r"->|\.", match[0])[-1], {word.start() for word in CODE_WORD.finditer(reason)}
+        if any(at in code for at in range(match.start(), match.end())) and name.rpartition("::")[2] not in KEYWORDS:
+            found.append(name)
+    return list(dict.fromkeys(found))
+
+
+def is_local(name: str, lines: Sequence[str]) -> bool:
+    """Whether the function with these lines declares the name, as a parameter or as a variable."""
+    head = True
+    parameter = re.compile(rf"[(,][^(),=]*[\w>\]&*][\s*&]+{re.escape(name)}\s*(?:\[[^\]]*\]\s*)?(?:[,)=]|$)|"
+                           rf"^\s*[\w:<>\s]*[\w>][\s*&]+{re.escape(name)}\s*(?:=[^,;=]*)?[,)]")
+    variable = re.compile(rf"^\s*(?:for\s*\(\s*)?(\w[\w:]*)(?:<[^;=]*>)?(?:\s+[\w:]+(?:<[^;=]*>)?)*(?:\s*[*&]+\s*|\s+){re.escape(name)}\s*"
+                          r"(?:\[[^\]]*\]\s*)*(?:[=;,{(:]|$)")
+    for line in lines:
+        if head and parameter.search(line.partition("{")[0]):
+            return True
+        head = head and "{" not in line
+        if not head and (match := variable.match(line.rpartition("{")[2])) and match[1] not in _LEADS_ON:
+            return True
+    return False
+
+
+class Place(NamedTuple):
+    path: str
+    first: int
+    last: int
+
+
+class NamedPlaces(NamedTuple):
+    """The places with a name. ``definition``: only those that define a type or macro of this name."""
+
+    places: tuple[Place, ...]
+    definition: bool
+    complete: bool                      # nothing with the name is left out
+
+
+class Places:
+    """Every place in the source that has a name. ``around`` gives the first and last line of the function around a line."""
+
+    def __init__(self, sources: Any, around: Callable[[str, int], tuple[int, int] | None], tokens: int):
+        """``tokens``: what a request can hold. More places than that aren't listed."""
+        self.sources, self.around, self.most = sources, around, tokens // LINE_TOKENS
+        self.of = lru_cache(maxsize=4_096)(self._of)
+
+    def _of(self, name: str) -> NamedPlaces:
+        named = whole_word(name)
+        files, complete = self.sources.naming(name)
+        lines: list[tuple[str, int, bool]] = []
+        defined: list[Place] = []
+        written = re.compile(rf"{named.pattern}[^=;]*(?<![=!<>])=(?!=)")
+        for path in filter(is_code, files):
+            if (text := self.sources.text(path)) is None:
+                complete = False
+                continue
+            for number, line in enumerate(text, start=1):
+                if name in line and named.search(line):
+                    defined.extend(_definition(name, path, number, text))
+                    if len(lines) <= self.most:
+                        lines.append((path, number, written.search(line) is not None or name in declared_names(line)))
+        if defined:
+            return NamedPlaces(tuple(_merged(defined)), True, complete)
+        if len(lines) > self.most:
+            return NamedPlaces((), False, False)
+        first = [self._place(path, number) for path, number, says in lines if says]       # what sets it comes first
+        rest = [self._place(path, number) for path, number, says in lines if not says]
+        merged = list(_merged([*first, *rest]))
+        merged.sort(key=lambda place: not any(place.path == one.path and place.first <= one.first <= place.last for one in first))
+        return NamedPlaces(tuple(merged), False, complete)
+
+    def _place(self, path: str, number: int) -> Place:
+        function = self.around(path, number)
+        if function is not None and (function[1] - function[0] < NAMED_FUNCTION_LINES or number - function[0] < NAMED_CONTEXT):
+            return Place(path, *function)
+        last = len(self.sources.text(path) or ())
+        return Place(path, max(1, number - NAMED_CONTEXT), min(last, number + NAMED_CONTEXT))
+
+
+def _definition(name: str, path: str, number: int, lines: Sequence[str]) -> Iterator[Place]:
+    """All of a macro or type of this name that the line begins to define. Of a type that is made from it, the first lines."""
+    line = lines[number - 1]
+    if (match := _DEFINE.match(line)) and match[1] == name:
+        last = number
+        while last < len(lines) and lines[last - 1].endswith("\\"):
+            last += 1
+        yield Place(path, number, last)
+    elif re.search(rf"^\s*(?:using\s+{re.escape(name)}\s*=|typedef\b.*\b{re.escape(name)}\s*;)", line):
+        yield Place(path, number, number)
+    elif not line.rstrip().endswith(";") and (match := _NEW_TYPE.search(line)) and whole_word(name).search(line[match.end():]):
+        own = whole_word(name).search(re.split(r"(?<!:):(?!:)", line[match.end():])[0])
+        yield Place(path, max(1, number - 1), _closed(lines, number) if own else min(len(lines), number + NAMED_CONTEXT))
+
+
+def _closed(lines: Sequence[str], number: int) -> int:
+    """The line that closes the braces which this one or one soon after it opens."""
+    depth, opened = 0, False
+    for at in range(number, len(lines) + 1):
+        text = _COMMENT_OR_TEXT.sub(" ", lines[at - 1])
+        depth += text.count("{") - text.count("}")
+        opened = opened or "{" in text
+        if opened and depth <= 0:
+            return at
+        if not opened and (";" in text or at > number + NAMED_CONTEXT):
+            break
+    return min(len(lines), number + NAMED_CONTEXT)
+
+
+def _merged(places: Iterable[Place]) -> Iterator[Place]:
+    """The same lines in as few runs as possible, by path."""
+    before: Place | None = None
+    for place in sorted(places):
+        if before is not None and before.path == place.path and place.first <= before.last + 1:
+            before = Place(place.path, before.first, max(before.last, place.last))
+            continue
+        if before is not None:
+            yield before
+        before = place
+    if before is not None:
+        yield before
+
+
+__all__ = ["CODE_WORD", "COMPILED", "KEYWORDS", "LINE_TOKENS", "SCRIPTS", "NamedPlaces", "Place", "Places", "declared_names",
+           "declared_variables", "identifiers", "is_code", "is_local", "suffix", "whole_word", "words"]
