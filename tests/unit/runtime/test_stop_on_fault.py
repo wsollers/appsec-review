@@ -27,7 +27,7 @@ STOPS = (
     "job_inference_security_review", "job_language_build", "job_model_connectivity", "job_openvex_export",
     "job_owasp_control_assessment", "job_program_reachability", "job_project_build", "job_remediation_planning",
     "job_results_repository_push", "job_review_data_indexing", "job_review_intake", "job_review_package_assembly",
-    "job_review_prioritization", "job_security_tagging", "job_source_history_analysis", "job_target_acquisition",
+    "job_review_prioritization", "job_security_tagging", "job_target_acquisition",
     "job_target_analysis_plan", "job_target_catalog", "job_threat_model_generation", "job_tree_sitter_ast",
 )
 builtin_registry()  # importing every job module takes longer than one test

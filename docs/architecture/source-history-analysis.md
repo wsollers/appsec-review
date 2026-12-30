@@ -951,6 +951,8 @@ before interpreting an accepted partial result.
 | `history_not_of_snapshot` | `GAP` | the selected source tree does not describe the reviewed files |
 | `working_tree_divergent`, `untracked_path` | `GAP` | some file attribution unavailable or non-exact |
 | `tree_listing_truncated` | `GAP` | tree listing exceeded the output bound |
+| `git_tree_unparseable`, `git_log_unparseable` | `GAP` | Git's output could not be read as expected; no history for this source |
+| `commit_date_out_of_range` | `GAP` | a commit claims a date outside the calendar's years; it was moved to the nearest date |
 | `submodule_history_not_followed` | `GAP` | gitlinks present (see TODO) |
 | `shallow_history`, `history_window_truncated` | `GAP` | ancestry ends inside the window |
 | `message_stream_misaligned` | `GAP` | message classification incomplete |
@@ -976,6 +978,12 @@ before interpreting an accepted partial result.
 | `changelog_paths_unbound` | `GAP` (`location_unresolved`) | named paths that are ambiguous, unmatched or invalid against the accepted catalog |
 | `pr_timing_not_acquired`, `deployment_timing_not_acquired` | unavailable signal | never inferred from commit timestamps |
 | `replace_refs_ignored`, `grafts_ignored`, `config_includes_ignored`, `mainline_not_found_using_head`, `head_unresolved_using_mainline`, `timestamp_anomaly:<n>` | observation | recorded, never honoured |
+
+File names in Git are bytes. A name that is not UTF-8 is stored as `//bytes/` plus the name with its odd bytes
+written as `\xNN` (and a backslash doubled), so it can be turned back and never matches a reviewed file by accident.
+
+A repository can't stop the review through its history: the job only supplies ranking signals. If it fails twice, the
+review goes on without the history and the final report says so.
 
 Each of the following is a hard failure that blocks publication instead of creating a gap:
 

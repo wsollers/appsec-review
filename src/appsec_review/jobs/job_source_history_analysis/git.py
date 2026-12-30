@@ -64,6 +64,27 @@ class HistoryBoundError(ValueError):
         self.gap = gap
 
 
+class HistoryFormatError(ValueError):
+    """Git output that these parsers cannot read; that part of the history is unavailable."""
+
+
+#: Starts a path that is not UTF-8. No path in Git begins with a slash, so it never equals a real path.
+ESCAPED_PATH = "//bytes/"
+
+
+def decode_path(raw: bytes) -> str:
+    """A path as text that can be stored; one that is not UTF-8 becomes ``ESCAPED_PATH`` and its escaped bytes."""
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return ESCAPED_PATH + raw.replace(b"\\", b"\\\\").decode("utf-8", "backslashreplace")
+
+
+def _seconds(raw: bytes) -> int:
+    """A claimed time; the digits are bounded because the target writes them."""
+    return int(raw[:20])
+
+
 @dataclass(frozen=True, slots=True)
 class GitLimits:
     """Typed execution and parsing bounds for Git history, from central configuration."""
@@ -363,31 +384,31 @@ def parse_log_stream(stream: BinaryIO, *, max_record_bytes: int, max_changed_pat
             parents = header.group(2).decode().split()
             commits.append({
                 "commit": header.group(1).decode(), "parents": parents,
-                "author_time": int(header.group(3)), "commit_time": int(header.group(4)),
+                "author_time": _seconds(header.group(3)), "commit_time": _seconds(header.group(4)),
                 "author_key": header.group(5).strip().lower().decode("utf-8", "replace"),
                 "files": [],
             })
             continue
         if not commits:
-            raise ValueError("git log output does not begin with a commit header")
+            raise HistoryFormatError("git log output does not begin with a commit header")
         fields = token.split(b"\t", 2)
         if len(fields) != 3 or not re.fullmatch(rb"[0-9]+|-", fields[0]) or not re.fullmatch(rb"[0-9]+|-", fields[1]):
-            raise ValueError("git numstat record is malformed")
+            raise HistoryFormatError("git numstat record is malformed")
         binary = fields[0] == b"-" or fields[1] == b"-"
-        added = 0 if binary else int(fields[0])
-        deleted = 0 if binary else int(fields[1])
+        added = 0 if binary else int(fields[0][:18])
+        deleted = 0 if binary else int(fields[1][:18])
         if fields[2]:
             old, new = None, fields[2]
         else:
             old, new = next(tokens, None), next(tokens, None)
             if old is None or new is None:
-                raise ValueError("git rename record is truncated")
+                raise HistoryFormatError("git rename record is truncated")
         changed_paths += 1
         if changed_paths > max_changed_paths:
             raise HistoryBoundError("git_changed_path_bound_reached")
         commits[-1]["files"].append({
-            "path": new.decode("utf-8", "surrogateescape"),
-            "renamed_from": old.decode("utf-8", "surrogateescape") if old is not None else None,
+            "path": decode_path(new),
+            "renamed_from": decode_path(old) if old is not None else None,
             "added": added, "deleted": deleted, "binary": binary,
         })
     return commits
@@ -500,9 +521,10 @@ def parse_tree(data: bytes) -> dict[str, dict[str, str]]:
         meta, _, path = record.partition(b"\t")
         parts = meta.split(b" ")
         if len(parts) != 3 or not path:
-            raise ValueError("git tree record is malformed")
-        entries[path.decode("utf-8", "surrogateescape")] = {
-            "mode": parts[0].decode(), "type": parts[1].decode(), "oid": parts[2].decode()}
+            raise HistoryFormatError("git tree record is malformed")
+        entries[decode_path(path)] = {
+            "mode": parts[0].decode("ascii", "replace"), "type": parts[1].decode("ascii", "replace"),
+            "oid": parts[2].decode("ascii", "replace")}
     return entries
 
 
@@ -514,14 +536,17 @@ def parse_blame(data: bytes) -> list[int]:
     for raw in data.split(b"\n"):
         if raw.startswith(b"\t"):
             if current is None:
-                raise ValueError("blame line precedes its header")
+                raise HistoryFormatError("blame line precedes its header")
             lines.append(times.get(current, 0))
             continue
         header = re.fullmatch(rb"([0-9a-f]{40}|[0-9a-f]{64}) \d+ \d+(?: \d+)?", raw)
         if header is not None:
             current = header.group(1).decode()
         elif raw.startswith(b"committer-time ") and current is not None:
-            times[current] = int(raw.split(b" ", 1)[1])
+            stamp = re.fullmatch(rb"-?[0-9]+", raw.split(b" ", 1)[1].strip())
+            if stamp is None:
+                raise HistoryFormatError("blame committer time is malformed")
+            times[current] = _seconds(stamp.group())
     return lines
 
 

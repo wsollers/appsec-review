@@ -34,6 +34,7 @@ NOT_CHECKED: Mapping[str, str] = {
     "job_profile_data": "execution profiles did not guide what was reviewed first",
     "job_remediation_validation": "the proposed fixes were not checked",
     "job_sanitizer_build": "no sanitizer build was made",
+    "job_source_history_analysis": "the change history did not guide what was reviewed first",
     "job_source_only_judgment": "no finding was judged a second time from the source alone",
     "job_svf_alias_analysis": "pointer analysis was not available to resolve indirect calls",
     "job_test_coverage": "test coverage did not guide what was reviewed first",
@@ -49,24 +50,26 @@ def result_or_none(
     return binding
 
 
+def lost_steps(run_root: Path, job_id: str) -> list[str] | None:
+    """The failed steps if the job's accepted result is only the placeholder of a failed job, otherwise ``None``."""
+    steps: set[str] = set()
+    lost = False
+    for _instance, attempt, _status in completed_instances(run_root, job_id):
+        path = attempt / "result.json"
+        try:
+            result = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+        except ValueError as exc:
+            raise IntegrityError(f"accepted {job_id} result cannot be read: {exc}") from exc
+        if isinstance(result, Mapping) and result.get("degraded_after_retry_fault") is True:
+            lost = True
+            steps.update(str(step) for step in result.get("degraded_units") or ())
+    return sorted(steps) if lost else None
+
+
 def lost_jobs(run_root: Path) -> list[dict[str, Any]]:
     """Every optional job whose accepted result is the placeholder of a failed step, with those steps."""
-    rows = []
-    for job_id in sorted(NOT_CHECKED):
-        steps: set[str] = set()
-        lost = False
-        for _instance, attempt, _status in completed_instances(run_root, job_id):
-            path = attempt / "result.json"
-            try:
-                result = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
-            except ValueError as exc:
-                raise IntegrityError(f"accepted {job_id} result cannot be read: {exc}") from exc
-            if isinstance(result, Mapping) and result.get("degraded_after_retry_fault") is True:
-                lost = True
-                steps.update(str(step) for step in result.get("degraded_units") or ())
-        if lost:
-            rows.append({"job": job_id, "steps": sorted(steps)})
-    return rows
+    found = ((job_id, lost_steps(run_root, job_id)) for job_id in sorted(NOT_CHECKED))
+    return [{"job": job_id, "steps": steps} for job_id, steps in found if steps is not None]
 
 
-__all__ = ["NOT_CHECKED", "lost_jobs", "result_or_none"]
+__all__ = ["NOT_CHECKED", "lost_jobs", "lost_steps", "result_or_none"]

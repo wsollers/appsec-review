@@ -18,7 +18,7 @@ from appsec_review.jobs.component_ownership import resolve_root_ownership
 
 from .filters import formatting_change, is_security_relevant_build_or_code_path, is_test_path, path_exclusion
 from .settings import FilterRules
-from .window import window_start as calendar_window_start
+from .window import clamp_time, window_start as calendar_window_start
 
 
 RULES_IDENTITY = "appsec-review/history-change-rules/2"
@@ -45,25 +45,27 @@ def normalize(commits: list[Mapping[str, Any]], *, current_paths: Iterable[str],
               window_months: int | None, max_changes: int, bulk_threshold: int) -> dict[str, Any]:
     """Map walked first-parent commits to current paths and calendar-month window membership.
 
-    The anchor is the snapshot commit's committer time; the window is inclusive at both ends.
+    The anchor is the snapshot commit's committer time; the window is inclusive at both ends. A claimed time that
+    no calendar date can express counts as the nearest one that can, and the gap says so.
     """
     if not commits:
         return {"changes": [], "anchor_time": None, "window_start": None, "gaps": [], "observations": [],
                 "author_count": 0, "walked_change_count": 0}
-    anchor = int(commits[0]["commit_time"])
+    anchor = clamp_time(int(commits[0]["commit_time"]))
     # None is reserved for bounded lifetime analysis of the already walked commits.
     window_start = calendar_window_start(anchor, window_months) if window_months is not None else -(1 << 63)
     alias = {path: path for path in current_paths}
     shallow_set = set(shallow)
     authors: dict[str, int] = {}
     changes: list[dict[str, Any]] = []
-    anomalies = 0
+    anomalies = unusable_times = 0
     previous_time = anchor
     gaps: list[str] = []
     in_window_count = 0
     reached_window_start = False
     for position, commit in enumerate(commits[:max_changes]):
-        claimed = int(commit["commit_time"])
+        claimed, authored = clamp_time(int(commit["commit_time"])), clamp_time(int(commit["author_time"]))
+        unusable_times += claimed != int(commit["commit_time"]) or authored != int(commit["author_time"])
         effective = min(claimed, previous_time)
         if claimed > previous_time:
             anomalies += 1
@@ -91,12 +93,14 @@ def normalize(commits: list[Mapping[str, Any]], *, current_paths: Iterable[str],
             gaps.append("shallow_history")
         changes.append({
             "change_id": commit["commit"], "position": position, "parents": list(commit["parents"]),
-            "commit_time": claimed, "effective_time": effective, "author_time": int(commit["author_time"]),
+            "commit_time": claimed, "effective_time": effective, "author_time": authored,
             "author": f"author-{ordinal:04d}", "file_count": len(files),
             "bulk": len(files) > bulk_threshold, "files": files,
         })
     if len(commits) > max_changes and not reached_window_start:
         gaps.append("history_window_truncated")
+    if unusable_times:
+        gaps.append("commit_date_out_of_range")
     observations = [f"timestamp_anomaly:{anomalies}"] if anomalies else []
     return {"changes": changes, "anchor_time": anchor, "window_start": window_start,
             "gaps": sorted(set(gaps)), "observations": observations, "author_count": len(authors),

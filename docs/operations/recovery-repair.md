@@ -141,6 +141,7 @@ Every job that isn't in this table fails on a second fault.
 | `job_profile_data` | It only influences which code is reviewed first. |
 | `job_remediation_validation` | The fixes stay proposals that nobody has checked. |
 | `job_sanitizer_build` | It adds a build for run-time checks. The reviews read the source. |
+| `job_source_history_analysis` | It only influences which code is reviewed first. |
 | `job_source_only_judgment` | A second opinion on findings that are already judged. |
 | `job_svf_alias_analysis` | The other indexes still answer lookups about calls. Some indirect calls stay unresolved. |
 | `job_test_coverage` | It only influences which code is reviewed first. |

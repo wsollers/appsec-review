@@ -49,7 +49,7 @@ from . import signals as history_signals
 from .filters import FILTER_IDENTITY, FORMATTING_IDENTITY
 from .git import (
     ARGV_VERSION, CHUNK_BYTES, MAX_LINE_HISTORY_BATCH_BYTES, MAX_LINE_HISTORY_BATCH_FILES,
-    PARSER_IDENTITY, TOOL_ID, GitLimits, GitRunner, HistoryBoundError, parse_blame,
+    PARSER_IDENTITY, TOOL_ID, GitLimits, GitRunner, HistoryBoundError, HistoryFormatError, parse_blame,
     parse_log, parse_log_stream, parse_messages, parse_messages_stream, parse_tree,
     run_git_indexed,
 )
@@ -71,6 +71,7 @@ from appsec_review.jobs.artifacts import (
     REVIEW_INTAKE, SOURCE_FILES, TARGET_ARTIFACT_INPUTS, TARGET_DOCUMENTS,
 )
 from appsec_review.jobs.job_target_catalog.reader import load_accepted_catalog
+from appsec_review.jobs.lost_jobs import lost_steps
 from appsec_review.runtime.artifacts import resolve_artifact_inputs
 from appsec_review.runtime.contracts import DispatchClass, TargetAccess
 
@@ -544,11 +545,11 @@ def _load_inputs(run_root: Path) -> dict[str, Any]:
 
 
 def load_accepted_history(run_root: Path) -> Mapping[str, Any] | None:
-    """Return the accepted history document, or ``None`` when the job has not run in this graph."""
+    """Return the accepted history document, or ``None`` when the job has not run in this graph or failed."""
     run_path = Path(run_root)
     with _run_validation_scope(run_path):
         accepted = _cached_accepted_handoff(run_path, "job_source_history_analysis")
-        if accepted is None:
+        if accepted is None or lost_steps(run_path, "job_source_history_analysis") is not None:
             return None
         handoff, handoff_sha = _unpack_handoff(accepted)
         published = handoff.get("outputs", {}).get("publish.publish_handoff", {})
@@ -885,12 +886,15 @@ def _execute_line_history(
                     and not ren_run.output_limit_reached
                     and ren_run.output is not None
                 ):
-                    with ren_run.output.open("rb") as ren_stream:
-                        renamed_paths = parse_rename_targets_stream(
-                            ren_stream,
-                            max_record_bytes=max_record_bytes,
-                            path_prefix=path_prefix,
-                        )
+                    try:
+                        with ren_run.output.open("rb") as ren_stream:
+                            renamed_paths = parse_rename_targets_stream(
+                                ren_stream,
+                                max_record_bytes=max_record_bytes,
+                                path_prefix=path_prefix,
+                            )
+                    except (HistoryBoundError, HistoryFormatError):
+                        renamed_paths = set(selected)
                     batchable = [
                         path for path in selected
                         if path not in renamed_paths and "\n" not in path and "\r" not in path
@@ -909,13 +913,17 @@ def _execute_line_history(
                             ):
                                 fallback_set.update(batch_paths)
                                 continue
-                            with b_run.output.open("rb") as b_stream:
-                                parsed_map, batch_fb, commits_seen = parse_batched_file_history_stream(
-                                    b_stream,
-                                    batch_paths,
-                                    path_prefix=path_prefix,
-                                    max_file_output_bytes=max_file_out,
-                                )
+                            try:
+                                with b_run.output.open("rb") as b_stream:
+                                    parsed_map, batch_fb, commits_seen = parse_batched_file_history_stream(
+                                        b_stream,
+                                        batch_paths,
+                                        path_prefix=path_prefix,
+                                        max_file_output_bytes=max_file_out,
+                                    )
+                            except HistoryFormatError:
+                                fallback_set.update(batch_paths)
+                                continue
                             fallback_set.update(batch_fb)
                             for path in batch_paths:
                                 if path in fallback_set:
@@ -1105,7 +1113,17 @@ def build_job(*, executor_factory: ExecutorFactory | None = None,
                     "executions": [tree_run.execution], "terminal_status": "PARTIAL",
                     "dispositions": [{"disposition": "GAP", "reason": "git_execution_failed"}]}
         root = lane_source(unit).get("root", ".")
-        tree = {target_path(root, path): value for path, value in parse_tree(tree_run.stdout).items()}
+        listing = tree_run.stdout
+        if tree_run.truncated:
+            listing = listing[:listing.rfind(b"\0") + 1]
+        try:
+            entries = parse_tree(listing)
+        except HistoryFormatError:
+            unit.job.events.write("SOURCE_HISTORY_UNPARSEABLE", producer="tree")
+            return {"binding": "unavailable", "eligible": {}, "gaps": ["git_tree_unparseable"],
+                    "executions": [tree_run.execution], "terminal_status": "PARTIAL",
+                    "dispositions": [{"disposition": "GAP", "reason": "git_tree_unparseable"}]}
+        tree = {target_path(root, path): value for path, value in entries.items()}
         target = (unit.job.target_root or Path()).resolve()
         eligible: dict[str, dict[str, Any]] = {}
         divergent: list[str] = []
@@ -1235,6 +1253,9 @@ def build_job(*, executor_factory: ExecutorFactory | None = None,
                     "resource_limits": _limits(unit).as_dict(),
                     "resource_limit": {"disposition": "LIMIT_REACHED", "mechanism": "bounded-record-parser",
                                        "producers": ["log"], "partial_output": "rejected"}}
+        except HistoryFormatError as exc:
+            unit.job.events.write("SOURCE_HISTORY_UNPARSEABLE", producer="log", detail=str(exc))
+            return {"terminal_status": "PARTIAL", "gaps": ["git_log_unparseable"], "change_count": 0}
         map_commits(commits, lane_source(unit).get("root", "."))
         normalized = history_signals.normalize(
             commits, current_paths=eligible_of(unit), shallow=source_of(unit).shallow,
@@ -1390,7 +1411,11 @@ def build_job(*, executor_factory: ExecutorFactory | None = None,
             if run.exit_code != 0 or run.timed_out or run.truncated:
                 failures += 1
                 continue
-            times = parse_blame(run.stdout)
+            try:
+                times = parse_blame(run.stdout)
+            except HistoryFormatError:
+                failures += 1
+                continue
             if times:
                 shares[path] = round(sum(1 for value in times if value >= threshold) / len(times), 6)
         if failures:
@@ -2351,7 +2376,7 @@ def build_job(*, executor_factory: ExecutorFactory | None = None,
     return Job("job_source_history_analysis", "source_history_analysis", execute_job,
                produces=PRODUCES, consumes=CONSUMES,
                dispatch=DispatchClass.REVIEW_GRAPH, target_access=TargetAccess.CHECKOUT,
-               always_execute=False, propagate_handoff=True, stop_on_fault=True,
+               always_execute=False, propagate_handoff=True,
                input_validators=(_validate,), schema_identity=SCHEMA,
                units=units,
                run_input_identity=_run_history_identity)
