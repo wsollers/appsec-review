@@ -7,6 +7,7 @@ from enum import StrEnum
 from typing import Any
 
 from appsec_review.config.owasp import OwaspSettings
+from .follow_up import merged_assessments
 from .observations import NOT_APPLICABLE, NOT_APPLICABLE_RULE
 from .standards import digest
 
@@ -105,6 +106,8 @@ class StagedReview:
     references: dict[str, dict[str, Any]] = field(default_factory=dict)
     assessments: dict[str, Any] = field(default_factory=dict)
     held: dict[str, Any] | None = None  # The assessment that named readable source as missing.
+    # The held failures that the second assessment does not share, with the note about it.
+    disputed: dict[tuple[str, str], tuple[Mapping[str, Any], str]] = field(default_factory=dict)
 
     @property
     def rereading(self) -> bool:
@@ -163,7 +166,7 @@ class StagedReview:
                         item["outcome"] != "cannot_verify" and not ids):
                     raise ValueError("OWASP decisive assessment requires gathered evidence")
 
-    def advance(self, proposal: Mapping[str, Any]) -> None:
+    def advance(self, proposal: Mapping[str, Any], *, max_chars: int) -> None:
         if self.stage is Stage.CONSIDER:
             self.products.append({**proposal, "scope": self.scope})
             self.stage = Stage.ELABORATE
@@ -174,8 +177,11 @@ class StagedReview:
                 for read in proposal["requests"]]})
             self.stage = Stage.GATHER
         elif self.stage is Stage.ASSESS:
-            self.products.append(dict(proposal))
             self.assessments = proposal["assessments"]
+            if self.held is not None:
+                self.assessments, self.disputed = merged_assessments(
+                    self.held, self.assessments, max_chars=max_chars)
+            self.products.append({**proposal, "assessments": self.assessments})
             self.stage = Stage.CONCLUDE
         else:
             raise ValueError(f"unexpected OWASP model transition from {self.stage}")

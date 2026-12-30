@@ -814,7 +814,7 @@ repeated questions are joined. They are recorded as not assessed and counted by 
 
 Assessment dispatches actual configured `Infer` requests over bounded packages. A separate fresh
 **blinded reviewer** receives the original evidence and the source the worker looked up, never the worker's
-answer or transcript. Looked-up source is read again from the accepted files and sent as ordinary evidence, in the
+answer or transcript (one exception: a failure that one model found and then no longer stated, see below). Looked-up source is read again from the accepted files and sent as ordinary evidence, in the
 order of the lookups, up to a quarter of the reviewer's input limit (`looked_up.py`). The reviewer is not told what
 the worker concluded from it, asked for in vain or cited.
 It answers every obligation the worker judged `satisfied` or `not_satisfied`. Of those without a verdict it
@@ -837,6 +837,29 @@ conversation, only while lookups are left; the second one is for what the new so
 rounds, and after the last round they accept only verdicts. In the staged flow the check follows the assess stage and
 happens once: the source is gathered and assessed again before the conclusion. If a follow-up fails, the newest valid
 answer or assessment stands.
+A follow-up request asks all questions of the part again, because its prefix, its key and its recorded answer would
+otherwise change. The answer is not taken as a whole, though: `follow_up.py` merges it with the earlier one question by
+question, by the same rule for both roles, every follow-up turn and the assess stage of the staged flow.
+
+| Earlier answer | Later answer | What counts |
+|---|---|---|
+| `cannot_verify` | anything | the later one |
+| anything | `not_satisfied` that passes acceptance | the later one |
+| `not_satisfied` that passes acceptance | anything else, also a failure that doesn't pass | the failure, with a limitation that names the later outcome and its reason |
+| `not_satisfied` that doesn't pass | anything else | the later one, with a limitation that names the failure |
+| `satisfied` or `not_applicable` | `cannot_verify`, or a failure that doesn't pass | the later one, so the question is open: a pass that the model no longer supports never stays |
+| `satisfied` | `not_applicable` | the later one |
+| `not_applicable` | `satisfied` | `not_applicable`, with the limitation: only an open question can become satisfied |
+
+An earlier failure is checked by the same acceptance as a final answer, for its question alone and against the source
+read again from the accepted files. A conversation only adds source, so a citation from an earlier round is checked against what
+that round had. The receipt names the kept answers in `answered_in_turn`, so each counts for the model that gave it.
+A kept failure goes on like any other: to the reviewer, and to the failure check if both fail it. For such a question
+only, their request holds both readings of the first model in a fixed order (`readings`), without saying which one is
+its answer, and the rule that neither is evidence. This gives up some of the blinding, so that the point in
+dispute is decided and not overlooked; every other question and request stays the same. If the reviewer denies the
+failure, the question ends as `dissent`, not as a pass. A receipt that was merged by another rule is not used again; the
+recorded answers of the same run are, so a restart merges them anew without paying for them.
 Functions that established calls lead to from the asked one, up to three calls away and at most 80, are found first
 (`called_functions` in the package; the request itself doesn't list them). Then all files that the request may read are
 searched, the asked function's own file first. The class that the answer gives with a name counts: a function of the
@@ -1063,7 +1086,7 @@ hand-offs; they do not replace the concrete proof procedure or expand authority.
 | Inference role | Registered runtime skill | Responsibility |
 |---|---|---|
 | `control_assessor` | `effective-control-verification` | Investigate named obligations against accepted evidence and propose scoped outcomes |
-| `independent_reviewer` | `predicate-verification` | Independently assess the same original obligations/evidence in a fresh blinded context, with the source the worker looked up but without its answer or transcript |
+| `independent_reviewer` | `predicate-verification` | Independently assess the same original obligations/evidence in a fresh blinded context, with the source the worker looked up but without its answer or transcript; only a failure that one model found and then dropped comes with both readings |
 
 Both calls retain the batch's domain persona. Skills are shared role-specific procedures, not
 bespoke skills for every catalog entry. They are loaded only through
