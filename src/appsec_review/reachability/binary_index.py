@@ -65,6 +65,7 @@ class Index(Protocol):
     code: dict[int, Code]
 
     def sites(self) -> Iterable[Site]: ...
+    def gaps(self) -> dict[str, Any]: ...
     def closed_callers(self) -> Iterable[Callers]: ...
     def absent(self) -> Iterable[Absent]: ...
 
@@ -761,7 +762,8 @@ class _Converter:
     def summary(self) -> dict[str, Any]:
         """The counts. ``open_calls``: places where the store has a pointer or virtual call whose targets it doesn't know."""
         return {
-            "binary": self.index.binary, "binary_sha256": self.index.binary_sha256, "functions_of_binary": self.symbol_counts,
+            "binary": self.index.binary, "binary_sha256": self.index.binary_sha256, "index": self.index.gaps(),
+            "functions_of_binary": self.symbol_counts,
             "lambda_groups": {"several_lambdas": len(self.groups), "not_settled": len(self._unsettled)},
             "calls": dict(sorted(self.calls.items())), "unnamed_callers": self.unnamed_callers,
             "open_calls": self.open_calls, "rows": dict(sorted(self.rows.items())),

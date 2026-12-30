@@ -11,7 +11,8 @@ from appsec_review.reachability.__main__ import main
 from appsec_review.reachability.binary_index import LAMBDAS, SHARED, WEAK, write_evidence
 from appsec_review.reachability.export import load_export
 from appsec_review.reachability.peelf_index import (
-    DIRECT, NO_TARGET, SIGNATURE, STORED, VIRTUAL, Absent, Callers, Code, PeelfIndex, Result, Site, Symbol, class_name,
+    ADDRESS, DIRECT, FOLLOWED, NO_TARGET, SIGNATURE, SINGLE, STORED, UNKNOWN_KIND, VIRTUAL, VIRTUAL_LACKING, WRITER, Absent, Callers,
+    Code, PeelfIndex, Result, Site, Symbol,
 )
 
 ONE, TWO, OTHER = "1" * 64, "2" * 64, "3" * 64
@@ -104,6 +105,9 @@ class Fake:
     def sites(self):
         return [site if isinstance(site, Site) else self.direct(*site) for site in self._sites]
 
+    def gaps(self):
+        return {"gaps": {"vtable:no_table": 2}}
+
     def direct(self, caller, line, target):
         return Site("direct", ((BUILT, line),), (self.symbols.index(caller),), (Result(frozenset((target,)), DIRECT, True),), True)
 
@@ -136,6 +140,7 @@ def test_a_direct_call_is_proven(tmp_path):
     case = Case(tmp_path, [("run", 1), ("step", 2)])
     assert case.convert(Fake({1: [[RUN]], 2: [[STEP]]}, [(RUN, 1, 2)])) == [("run", 1, ["step"], "proven", True, DIRECT)]
     assert case.header["binary_sha256"] == ONE and case.end == {"kind": "end", "rows": 1}
+    assert case.counts["index"] == {"gaps": {"vtable:no_table": 2}}
     assert case.counts["functions_of_binary"]["matched"] == 2 and case.counts["rows"] == {"call_targets": 1}
 
 
@@ -564,31 +569,35 @@ def test_a_call_closes_and_a_gap_lifts_only_with_every_binary(tmp_path):
 
 # -- the reader of the tool's export ------------------------------------------------------------------------
 TABLES = {
-    "address_use": "image_id,site,target,kind", "call_candidate": "image_id,site,target,kind,evidence_id",
-    "call_inline": "image_id,site,instance_id", "call_line": "image_id,site,line_id", "call_signature": "image_id,site,evidence_id",
-    "call_site": "image_id,site,kind,target,resolution", "class_base": "class_rva,base_rva,object_offset,virtual",
-    "class_descriptor": "descriptor,raw_name",
-    "debug_signature": "evidence_id,kind,instance_id,class_name,member,return_type,parameters,variadic",
-    "definition": "id,source_id,line,col", "instance": "id,definition_id,body_id,start,kind",
-    "line_span": "id,source_id,line", "name": "definition_id,kind,spelling", "slot_record": "image_id,address_point,evidence_id",
-    "source": "id,path", "thunk": "start,target,kind", "transfer": "image_id,site,base_register", "transfer_body": "image_id,site,role,body_id",
-    "vtable": "image_id,address_point,class_rva,object_offset"}
+    "address_use": "image_id,site,target,kind", "call_inline": "image_id,site,instance_id", "call_line": "image_id,site,line_id",
+    "call_signature": "image_id,site,evidence_id", "call_site": "image_id,site,kind,target,resolution,target_proof,target_reason",
+    "candidate_record": "image_id,site,target,kind",
+    "debug_signature": "evidence_id,kind,instance_id,class_name,member,return_type,parameters,variadic,class_type_id,receiver_adjustment",
+    "definition": "id,source_id,line,col", "external_candidate": "image_id,site,import_id", "gap": "id,family,code", "image": "id,sha256",
+    "instance": "id,definition_id,body_id,start,kind", "line_span": "id,source_id,line", "name": "definition_id,kind,spelling",
+    "source": "id,path", "thunk": "start,target,kind", "transfer": "image_id,site,kind", "transfer_body": "image_id,site,role,body_id",
+    "virtual_import": "set_id,pure_virtual", "virtual_option": "set_id,target_image_id,target,receiver_offset",
+    "virtual_set": "set_id,image_id,identity,byte_offset,adjustment,enclosing,missing_table",
+    "virtual_source": "image_id,site,type_evidence_id,set_id,shared", "virtual_unresolved": "set_id,reason,receiver_offset"}
 FAMILIES = ["symbols", "lines", "inline", "transfers", "call", "indirect_call", "address_taken", "vtable", "vtable_slot", "class_base",
             "function_type", "thunk"]
 
 
 class Export:
-    """A small export in the tool's schema 2, with the columns that the reader uses."""
+    """A small export in the tool's schema 3, with the columns that the reader uses."""
 
-    def __init__(self, folder, **manifest):
+    def __init__(self, folder, tables=TABLES, **manifest):
         self.folder = folder / "index"
         self.folder.mkdir()
         (self.folder / "manifest.json").write_text(json.dumps({
-            "schema_version": 2, "version": "1.0", "commit": "c1", "mode": "audit", "finished": True, "families": FAMILIES,
+            "schema_version": 3, "version": "1.0", "commit": "c1", "mode": "audit", "finished": True, "families": FAMILIES,
+            "complete": False, "gaps": 0,
             "inputs": [{"id": "image-1", "sha256": ONE, "debug_sha256": TWO}], **manifest}), encoding="utf-8")
         self.db = sqlite3.connect(self.folder / "index.sqlite", isolation_level=None)
-        for name, columns in TABLES.items():
+        self.db.execute("PRAGMA user_version=3")
+        for name, columns in tables.items():
             self.db.execute(f"CREATE TABLE {name}({columns})")
+        self.add("image", "image-1", ONE)
         self.add("source", "file", BUILT)
 
     def add(self, table, *values):
@@ -601,21 +610,34 @@ class Export:
         self.add("name", number, "original", name)
         self.add("instance", number, number, f"body:{name}", Address(start), kind)
         if signature:
-            self.add("debug_signature", f"type:{name}", "function", number, None, 0, "int", signature, 0)
+            self.add("debug_signature", f"type:{name}", "function", number, None, 0, "int", signature, 0, None, None)
 
-    def call(self, site, caller, line, target=None, base=None, inside=None, signature=None, object_class=None):
+    def call(self, site, caller, line, target=None, inside=None, signature=None, pointer=None, proof=None, reason=None, transfer=None):
         where = "image-1", Address(site)
-        self.add("call_site", *where, "indirect" if target is None else "direct", target and Address(target),
-                 "candidates" if target is None else "direct_address")
-        self.add("transfer", *where, base)
+        pointer = target is None if pointer is None else pointer
+        self.add("call_site", *where, "indirect" if pointer else "direct", target and Address(target), "", proof, reason)
+        self.add("transfer", *where, transfer or ("indirect_call" if pointer else "direct_call"))
         self.add("transfer_body", *where, "caller", f"body:{caller}")
         self.add("line_span", f"line:{site}", "file", line)
         self.add("call_line", *where, f"line:{site}")
         if inside:
             self.add("call_inline", *where, f"inline:{inside}")
-        if signature or object_class:
-            self.add("debug_signature", f"site:{site}", "site", None, object_class, int(bool(object_class)), "int", signature, 0)
+        if signature:
+            self.add("debug_signature", f"site:{site}", "site", None, None, 0, "int", signature, 0, None, None)
             self.add("call_signature", *where, f"site:{site}")
+
+    def candidate(self, site, target, kind):
+        self.add("candidate_record", "image-1", Address(site), target and Address(target), kind)
+
+    def virtual_set(self, number, *targets, adjustment=0, missing=0):
+        self.add("virtual_set", number, "image-1", "Shape", 16, adjustment, "", missing)
+        for target in targets:
+            self.add("virtual_option", number, "image-1", Address(target), 0)
+
+    def receiver(self, site, number, place=0, member=1, owner="tpi:7", shared=1):
+        """The call uses this virtual set for an object at ``place`` in the class ``owner``."""
+        self.add("debug_signature", f"object:{site}:{number}", "site", None, "Shape", member, None, None, 0, owner, place)
+        self.add("virtual_source", "image-1", Address(site), f"object:{site}:{number}", number, shared)
 
 
 class Address:
@@ -631,8 +653,15 @@ def export(tmp_path):
 
 
 def results(export):
+    return read(export)[0]
+
+
+def read(export):
+    """The targets of each call by basis, and what the index says that it doesn't know. No call through a pointer is ever complete."""
     with PeelfIndex(export.folder) as index:
-        return [{result.basis: set(result.targets) for result in site.results} for site in index.sites()]
+        sites = list(index.sites())
+        assert not any(site.complete for site in sites if site.kind != "direct")
+        return [{result.basis: set(result.targets) for result in site.results} for site in sites], index.gaps()
 
 
 def test_the_command_writes_what_the_loader_reads(tmp_path, export, capsys):
@@ -641,7 +670,7 @@ def test_the_command_writes_what_the_loader_reads(tmp_path, export, capsys):
         export.function(start, name, line, signature="[]")
     export.add("thunk", Address(0x90), Address(0x30), "incremental")
     export.add("address_use", "image-1", Address(0x21), Address(0x90), "code")
-    export.call(0x11, "run", 1, signature="[]", base="rax")
+    export.call(0x11, "run", 1, signature="[]")
     export.call(0x22, "step", 2, target=0x90)
     output = tmp_path / "evidence.jsonl"
     arguments = ["binary-evidence", "--index", str(export.folder), "--store", str(case.store), "--windows-paths", "--output", str(output)]
@@ -686,40 +715,176 @@ def test_signature_candidates_are_functions_of_the_type_whose_address_is_used(ex
         export.function(start, name, start, signature=signature)
     for target in (0x20, 0x40):
         export.add("address_use", "image-1", Address(0x11), Address(target), "code")
-    export.add("address_use", "image-1", Address(0x11), Address(0x30), "exception_table")
-    export.call(0x12, "run", 1, signature="[]", base="rsp")
+    for kind in ("exception_table", "frame_address"):       # neither uses the address of the function
+        export.add("address_use", "image-1", Address(0x11), Address(0x30), kind)
+    export.call(0x12, "run", 1, signature="[]")
     assert results(export) == [{SIGNATURE: {0x20}}]
 
 
-@pytest.mark.parametrize(("base", "expected"), [("rax", {VIRTUAL: {0x100, 0x120}}), ("rsp", {NO_TARGET: set()}), ("rbp", {NO_TARGET: set()})])
-def test_virtual_candidates_need_a_table_of_the_object(export, base, expected):
-    """``Late`` has ``Shape`` at offset 16, so its table at offset 0 is for something else. ``Other`` isn't a ``Shape``."""
+def test_sets_that_differ_only_in_the_place_of_the_object_stay_apart(export):
     export.function(0x10, "run", 1)
-    for number, name in enumerate(("Shape", "Late", "Other")):
-        export.add("class_descriptor", f"class{number}", f".?AV{name}@@")
-    export.add("class_base", "class1", "class0", 16, 0)
-    for number, (owner, offset) in enumerate((("class0", 0), ("class1", 0), ("class1", 16), ("class2", 0))):
-        export.add("vtable", "image-1", f"table{number}", owner, offset)
-        export.add("slot_record", "image-1", f"table{number}", f"slot{number}")
-        export.add("call_candidate", "image-1", Address(0x11), Address(0x100 + 16 * number), "virtual_slot", f"slot{number}")
-    export.call(0x11, "run", 1, base=base, object_class="class Shape")
-    assert results(export) == [expected]
+    export.virtual_set(1, 0x100, adjustment=0)
+    export.virtual_set(2, 0x200, adjustment=8)
+    export.call(0x11, "run", 1)
+    export.receiver(0x11, 1, place=0)
+    export.call(0x12, "run", 2)
+    export.receiver(0x12, 2, place=8)
+    found, gaps = read(export)
+    assert found == [{VIRTUAL: {0x100}}, {VIRTUAL: {0x200}}]
+    assert gaps["calls_with_unplaced_object"] == 0
+
+
+@pytest.mark.parametrize(("place", "member", "owner", "adjustment", "known"), [
+    (0, 1, "tpi:7", 0, True), (None, 1, "tpi:7", 0, False), (None, 1, None, 0, False), (None, None, "die:7", 0, False),
+    (None, 1, "die:7", 0, True), (None, 1, "die:7", 8, False), (None, 0, None, 0, True), (8, 1, "tpi:7", 0, False), (0, 1, "tpi:7", None, False),
+], ids=("zero", "null", "no-class", "no-member", "dwarf", "dwarf-elsewhere", "pointer-argument", "other-place", "null-in-set"))
+def test_an_unknown_place_of_the_object_is_not_zero(export, place, member, owner, adjustment, known):
+    export.function(0x10, "run", 1)
+    export.virtual_set(1, 0x100, adjustment=adjustment)
+    export.call(0x11, "run", 1)
+    export.receiver(0x11, 1, place, member, owner)
+    export.candidate(0x11, 0x300, "virtual_slot")
+    export.candidate(0x11, 0x400, "data_slot")
+    found, gaps = read(export)
+    assert found == [{STORED: {0x400}, **({VIRTUAL: {0x100, 0x300}} if known else {})}]
+    assert gaps["calls_with_unplaced_object"] == (not known)
+
+
+def test_one_unknown_place_spoils_all_virtual_targets_of_the_call(export):
+    export.function(0x10, "run", 1)
+    export.call(0x11, "run", 1)
+    for number, place in ((1, 0), (2, None)):
+        export.virtual_set(number, 0x100 * number, adjustment=8 * (number - 1))
+        export.receiver(0x11, number, place)
+    export.call(0x12, "run", 2)
+    export.candidate(0x12, 0x300, "virtual_slot")       # without a set, nobody knows for which object
+    found, gaps = read(export)
+    assert found == [{NO_TARGET: set()}, {NO_TARGET: set()}]
+    assert gaps["calls_with_unplaced_object"] == 2
+
+
+def test_a_set_that_is_not_shared_gives_only_the_targets_of_this_call(export):
+    export.function(0x10, "run", 1)
+    export.virtual_set(1, 0x100, 0x200)
+    for site, shared in ((0x11, 1), (0x12, 0)):
+        export.call(site, "run", 1)
+        export.receiver(site, 1, shared=shared)
+    export.candidate(0x12, 0x200, "virtual_slot")
+    assert results(export) == [{VIRTUAL: {0x100, 0x200}}, {VIRTUAL: {0x200}}]
+
+
+@pytest.mark.parametrize(("reason", "counted"), [("subobject_not_identified",) * 2, ("slot_not_recorded",) * 2, ("new_reason", "unknown")])
+def test_a_class_without_an_identified_table_is_a_lack(export, reason, counted):
+    export.function(0x10, "run", 1)
+    export.virtual_set(1, 0x100)
+    export.add("virtual_unresolved", 1, reason, None)
+    export.call(0x11, "run", 1, reason="receiver_set_incomplete")
+    export.receiver(0x11, 1)
+    found, gaps = read(export)
+    assert found == [{VIRTUAL_LACKING: {0x100}}]
+    assert gaps["virtual_targets_missing"] == {counted: 1}
+
+
+@pytest.mark.parametrize("missing", [1, None])
+def test_a_set_without_a_table_or_with_foreign_targets_is_a_lack(export, missing):
+    export.function(0x10, "run", 1)
+    export.virtual_set(1, 0x100, missing=missing)
+    for number, table, *values in ((2, "virtual_import", 0), (3, "virtual_option", "image-2", Address(0x300), 0), (4, "virtual_import", 1)):
+        export.virtual_set(number, 0x100, adjustment=number)
+        export.add(table, number, *values)
+    for number, place in ((1, 0), (2, 2), (3, 3), (4, 4)):
+        export.call(0x10 + number, "run", 1)
+        export.receiver(0x10 + number, number, place)
+    found, gaps = read(export)
+    assert found == [{VIRTUAL_LACKING: {0x100}}] * 3 + [{VIRTUAL: {0x100}}]
+    assert gaps["virtual_targets_missing"] == {"in_another_binary": 1}
+
+
+def test_each_kind_of_candidate_has_its_own_basis(export):
+    export.function(0x10, "run", 1)
+    export.call(0x11, "run", 1)
+    for target, kind in enumerate(("relocation", "parameter", "field", "field_writer", "new_kind", "frame_address"), 0x100):
+        export.candidate(0x11, target, kind)
+    export.candidate(0x11, None, "global")
+    export.add("external_candidate", "image-1", Address(0x11), "import1")
+    found, gaps = read(export)
+    assert found == [{STORED: {0x100}, FOLLOWED: {0x101, 0x102}, WRITER: {0x103}, UNKNOWN_KIND: {0x104}}]
+    assert gaps["candidates_of_unknown_kind"] == 1 and gaps["candidates_without_code"] == 2
+    assert gaps["pointer_targets_in_other_binaries"] == 1
+
+
+@pytest.mark.parametrize(("proof", "reason", "basis", "proven"), [
+    ("address_operand", None, ADDRESS, True), ("address_operand", "incoming_paths_incomplete", SINGLE, False),
+    ("readonly_table", None, SINGLE, False), ("new_proof", None, SINGLE, False), (None, None, SINGLE, False)])
+def test_a_single_target_of_a_pointer_is_never_the_only_one(tmp_path, export, proof, reason, basis, proven):
+    case = Case(tmp_path, [("run", 1), ("step", 2), ("hook", 3), ("same", 4)], [("run", 1, "unresolved_pointer")])
+    for start, name, line in ((0x10, "run", 1), (0x20, "step", 2), (0x30, "hook", 3), (0x40, "same", 4)):
+        export.function(start, name, line, signature="[]" if name == "same" else None)
+    export.call(0x11, "run", 1, target=0x20, signature="[]", pointer=True, proof=proof, reason=reason)
+    export.candidate(0x11, 0x30, "global")
+    export.add("address_use", "image-1", Address(0x12), Address(0x40), "lea")
+    with PeelfIndex(export.folder) as index:
+        rows = case.convert(index)
+    assert ("run", 1, ["step"], "proven" if proven else "candidate", False, basis) in rows
+    assert ("run", 1, ["hook"], "candidate", False, FOLLOWED) in rows and ("run", 1, ["same"], "candidate", False, SIGNATURE) in rows
+    assert case.loaded["open_calls_closed"] == 0
+
+
+def test_a_list_that_the_index_calls_complete_stays_open(tmp_path, export):
+    case = Case(tmp_path, [("run", 1), ("step", 2)], [("run", 1, "unresolved_pointer")])
+    export.function(0x10, "run", 1)
+    export.function(0x20, "step", 2)
+    export.virtual_set(1, 0x20)
+    export.call(0x11, "run", 1, proof="receiver_tables")
+    export.receiver(0x11, 1)
+    with PeelfIndex(export.folder) as index:
+        assert case.convert(index) == [("run", 1, ["step"], "candidate", False, VIRTUAL)]
+    assert case.counts["index"]["settled_calls_kept_open"] == 1 and case.loaded["open_calls_closed"] == 0
+
+
+def test_a_direct_call_to_a_stub_with_a_virtual_jump_stays_open(export):
+    export.function(0x10, "run", 1)
+    export.virtual_set(1, 0x100)
+    export.call(0x11, "run", 1, pointer=False, proof="receiver_tables")
+    export.receiver(0x11, 1)
+    export.call(0x12, "run", 1, pointer=False, reason="operand_value_not_identified")
+    with PeelfIndex(export.folder) as index:
+        assert [(site.kind, len(site.results)) for site in index.sites()] == [("indirect", 1), ("direct", 0)]
+
+
+def test_gaps_of_the_index_are_carried_over(tmp_path):
+    """An export that finished with gaps can be used. The gaps and all reasons are in the summary."""
+    export = Export(tmp_path, gaps=3)
+    for number, code in enumerate(("no_table", "no_table", "undecoded")):
+        export.add("gap", f"gap{number}", "vtable", code)
+    export.function(0x10, "run", 1)
+    for site, reason in enumerate(("global_writes_incomplete", "new_reason", None), 0x11):
+        export.call(site, "run", 1, reason=reason)
+    found, gaps = read(export)
+    export.db.close()
+    assert found == [{NO_TARGET: set()}] * 3
+    assert (gaps["schema"], gaps["complete"]) == (3, False)
+    assert gaps["gaps"] == {"vtable:no_table": 2, "vtable:undecoded": 1}
+    assert gaps["open_calls"] == {"global_writes_incomplete": 1, "unknown": 2}
 
 
 def test_a_guard_function_is_no_target(export):
     export.function(0x10, "run", 1)
     export.function(0x20, "_guard_dispatch_icall_nop", 7)
     export.function(0x30, "step", 2)
-    export.add("call_candidate", "image-1", Address(0x11), Address(0x20), "data_slot", "e1")
-    export.add("call_candidate", "image-1", Address(0x11), Address(0x30), "data_slot", "e2")
+    export.virtual_set(1, 0x20, 0x30)
     export.call(0x11, "run", 1)
-    assert results(export) == [{STORED: {0x30}}]
+    export.receiver(0x11, 1)
+    for target in (0x20, 0x30):
+        export.candidate(0x11, target, "data_slot")
+    assert results(export) == [{VIRTUAL: {0x30}, STORED: {0x30}}]
 
 
 @pytest.mark.parametrize(("manifest", "problem"), [
-    ({"schema_version": 3}, "schema 3"), ({"mode": "functions"}, "mode functions"), ({"finished": False}, "didn't finish"),
-    ({"families": FAMILIES[1:]}, "no symbols"), ({"inputs": []}, "one binary"),
-], ids=("schema", "mode", "unfinished", "family", "binaries"))
+    ({"schema_version": 2}, "schema 2"), ({"mode": "functions"}, "mode functions"), ({"finished": False}, "didn't finish"),
+    ({"families": FAMILIES[1:]}, "no symbols"), ({"inputs": []}, "one binary"), ({"gaps": None}, "how many gaps"),
+    ({"gaps": 5}, "0 gaps and its manifest 5"), ({"inputs": [{"id": "image-1", "sha256": TWO}]}, "another binary"),
+], ids=("schema", "mode", "unfinished", "family", "binaries", "gaps", "lost-gaps", "other-binary"))
 def test_other_exports_are_refused(tmp_path, manifest, problem):
     export = Export(tmp_path, **manifest)
     export.db.close()
@@ -727,12 +892,48 @@ def test_other_exports_are_refused(tmp_path, manifest, problem):
         PeelfIndex(export.folder)
 
 
-def test_an_export_without_a_table_is_refused(export):
-    export.db.execute("DROP TABLE thunk")
-    with pytest.raises(ValueError, match="no table thunk"):
+@pytest.mark.parametrize(("table", "column"), [("debug_signature", "receiver_adjustment"), ("virtual_set", "adjustment")])
+def test_an_early_build_of_the_schema_is_refused(tmp_path, table, column):
+    export = Export(tmp_path, {**TABLES, table: ",".join(name for name in TABLES[table].split(",") if name != column)})
+    export.db.close()
+    with pytest.raises(ValueError, match=f"no {table}.{column}, so it's from an early build"):
         PeelfIndex(export.folder)
 
 
-@pytest.mark.parametrize(("raw", "name"), [(".?AVShape@@", "Shape"), (".?AUInner@Outer@@", "Outer::Inner"), (".?AV?$Box@H@@", ""), (".H", "")])
-def test_class_names_of_type_descriptors(raw, name):
-    assert class_name(raw) == name
+def refuse(export, problem):
+    with pytest.raises(ValueError, match=problem), PeelfIndex(export.folder) as index:
+        list(index.sites())
+
+
+@pytest.mark.parametrize(("change", "problem"), [
+    ("DROP TABLE thunk", "no table thunk"), ("PRAGMA user_version=2", "schema 2"),
+    ("INSERT INTO image VALUES ('image-2','')", "several binaries"),
+    ("INSERT INTO call_site(image_id,site) VALUES ('image-2','1')", "calls of another binary"),
+    ("INSERT INTO virtual_source(site,set_id) VALUES ('1',9)", "set 9, which isn't there"),
+    ("INSERT INTO thunk VALUES ('90','10','standard'),('90','20','standard')", "two stubs at 90"),
+], ids=("table", "version", "images", "foreign-call", "unknown-set", "stubs"))
+def test_an_index_that_does_not_fit_is_refused(export, change, problem):
+    export.db.execute(change)
+    refuse(export, problem)
+
+
+@pytest.mark.parametrize("second", [1, 2])
+def test_the_same_virtual_set_twice_is_refused(export, second):
+    export.virtual_set(1, 0x100, adjustment=8)
+    export.virtual_set(second, 0x200, adjustment=0 if second == 1 else 8)
+    refuse(export, "virtual set 1 twice")
+
+
+def test_a_call_twice_or_of_an_unknown_kind_is_refused(export):
+    export.function(0x10, "run", 1)
+    export.call(0x11, "run", 1, transfer="new_call")
+    refuse(export, "is a new_call")
+    export.db.execute("UPDATE transfer SET kind='indirect_call'")
+    export.add("call_site", "image-1", Address(0x11), "indirect", None, "", None, None)
+    refuse(export, "two calls")
+
+
+def test_parts_of_an_index_are_refused(export):
+    export.db.close()
+    (export.folder / "index.sqlite").rename(export.folder / "shard-0.sqlite")
+    refuse(export, "only parts of one")

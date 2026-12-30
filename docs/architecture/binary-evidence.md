@@ -19,8 +19,9 @@ python -m appsec_review.reachability load --export EXPORT --build server --outpu
     --evidence server.jsonl --binary-of-build SHA256_OF_SERVER
 ```
 
-The index is made by `peelf-index`, a separate tool, in `audit` mode. Index each binary of the build alone, and
-write one evidence file for each. `--windows-paths` treats upper and lower case as the same.
+The index is made by `peelf-index`, a separate tool, in `audit` mode and with schema 3. Index each binary of the build alone, and
+write one evidence file for each. If the tool ends with exit code 3, the index is finished but has gaps. It can be used, see
+[An index with gaps](#an-index-with-gaps). `--windows-paths` treats upper and lower case as the same.
 `--export` names the export that the store was made from. The converter takes `full_name`, `column` and `linkage_name` from its
 `functions` file, if that has them. The current export writes the first two. The summary counts the functions without them, because
 fewer functions can then be matched.
@@ -58,7 +59,10 @@ one. If not, it's an incomplete candidate, and nothing is said about callers or 
 |---|---|
 | direct call or jump, also through a linker stub | `call_targets`, proven. Complete if every target has a key and no open call is on the same line |
 | value that the pointer's memory has in the file | candidate, not complete |
-| virtual call | candidates: the slot at this offset in the tables of the object's class and of classes derived from it. Not used if the table address was read from the stack (`rsp`, `rbp`), because the offset is then that of a stack variable |
+| address that the code itself loads for a call through a pointer | proven if the index has no doubt about it, else a candidate. Never complete |
+| value that reaches the call on a path that the index followed: a selection, a table, a parameter, a return value, a field, a variable | candidate, not complete |
+| value that some code stores in the same field of the class, maybe of another object | candidate, not complete, with a basis of its own |
+| virtual call | candidates: the index's own set for the object's class, its place in that class and the slot. Not used if that place isn't known |
 | other call through a pointer | candidates: functions with the signature of the call whose address is used, not complete |
 | direct call whose caller has a match, but whose line is unknown, not the caller's, or one of several | `call_targets` without path and line, not complete |
 | direct call whose caller has no certain match | `call_targets` with a made-up caller, see below, not complete |
@@ -112,21 +116,59 @@ lifts such a gap. The converter doesn't write the field yet.
 
 ## What the index can fill today
 
-The reader supports schema 2 of the tool and refuses any other. That schema doesn't say whether a list of targets is complete,
-whether all callers of a function are known, or whether a function is provably absent. So today:
+The reader supports schema 3 of the tool and refuses any other. For some pointer calls the index says that it knows all targets,
+but only under assumptions, for example that no other binary changes the memory. So it isn't taken over. Today:
 
-- direct calls are proven, and pointer and virtual calls get candidates only
+- direct calls are proven. A pointer call is proven to reach an address that its own code loads, and otherwise gets candidates only
 - there are no `no_other_callers`, `not_in_binary` or empty rows
 - **no open call closes and no `callers_not_recorded` gap lifts.** The evidence only adds calls: certain
   ones (`binary_direct_call`) for direct calls, possible ones (`binary_call`) for the rest.
+- one target of a pointer call never means that it's the only one, and a missing target proves nothing
 - a target whose direct caller has no match gets the gap `caller_not_named_in_binary`
 - **some callers stay hidden.** A direct call to a function that has no match itself is only counted (`target_*`). If that
   function is in the export after all, for example because two store functions fit it, nothing marks it. The same is true for
   imports, which can lead to another binary of the build, and for a function that only runs as an inlined copy in code that the
   export doesn't have.
 
-The converter can write the other rows already; a later schema only needs a change in `peelf_index.py`. A function without a
+The converter can write the other rows already; an index that proves more only needs a change in `peelf_index.py`. A function without a
 caller in the index is no proof that nothing calls it.
+
+### The virtual sets of the index
+
+The reader takes the targets of a virtual call from the index. It no longer works them out from the vtables:
+
+| Earlier check of the reader | What the index does now |
+|---|---|
+| the table's class is the object's class or derived from it, compared by names | the same with the unique names, so it also works for templates and local classes |
+| the table is for the right part of the derived class | the place of the object in its class (`adjustment`) is a part of the set. Virtual bases count too |
+| the table address wasn't read from the stack (`rsp`, `rbp`) | a call gets a slot offset only if its code really read the slot from a table. An object pointer that was kept on the stack for a while now counts too |
+
+The place of the object can be null, which means unknown and not zero. A set then counts only if the type can't have such a field
+(DWARF, or a pointer that is no member function's object) and the set itself is for place 0. If one set of a call isn't
+certain, the call gets no virtual targets at all. It stays open and is counted as `calls_with_unplaced_object`.
+
+A set for which the index lacks a table, a slot or a target gets a basis that says so. This includes `subobject_not_identified`:
+a class for which no table was identified.
+
+### An index with gaps
+
+Nearly every index has gaps, and the tool then ends with exit code 3. Such an index is used. Its gaps, and the reasons why its calls
+are open, are in the field `index` of the summary. A gap can't make a result safer, because no pointer call is complete anyway. A
+reason or a kind of candidate that this version doesn't know counts as `unknown`, and such a candidate is kept as an additional
+target with a basis of its own.
+
+### Which index is refused
+
+- another schema, a mode other than `audit`, an export that didn't finish, or one without the needed families or tables
+- **an early build of schema 3**, without `debug_signature.receiver_adjustment` or `virtual_set.adjustment`. It can give a call one wrong
+  target and not say so. The schema number is the same, so the reader looks for the columns
+- several binaries in one index, or an index about another binary than its manifest
+- unmerged parts (`shard-*.sqlite` without `index.sqlite`)
+- fewer or more gaps than the manifest says
+- two rows for one call or one stub, or for one virtual set. Sets that differ only in `adjustment` are two sets
+- a call that uses a set that isn't there, or a call instruction of an unknown kind. Leaving such a call out would hide a caller
+
+Stores and evidence files that were made from an older index stay valid. They are only read by the loader, which doesn't use the index.
 
 ## The summary
 
@@ -134,6 +176,7 @@ The command prints counts as JSON:
 
 | Field | Content |
 |---|---|
+| `index` | what the index says that it doesn't know, see below |
 | `functions_of_binary` | matched, matched by a part of the name, in a lambda group, ambiguous, and unmatched by reason |
 | `lambda_groups` | lines with several lambdas, and how many couldn't be settled |
 | `calls` | see below |
@@ -144,6 +187,17 @@ The command prints counts as JSON:
 | `missing_in_export` | store functions with a body for which `--export` gave no `linkage_name`, `column` or `full_name`; all of them without `--export` |
 
 Unmatched functions are normal: most belong to libraries that the store doesn't have.
+
+| Field in `index` | Content |
+|---|---|
+| `schema`, `complete` | the schema, and whether the tool says that the index has no gaps |
+| `gaps` | the tool's gaps by family and code |
+| `open_calls` | pointer calls for which the index doesn't claim to know all targets, by its reason |
+| `settled_calls_kept_open` | pointer calls for which it does. They stay open here |
+| `virtual_targets_missing` | tables, slots and targets that the virtual sets lack, by reason. `in_another_binary`: the target is an import |
+| `calls_with_unplaced_object` | calls whose virtual targets weren't used, because the place of the object in its class isn't known |
+| `candidates_without_code`, `candidates_of_unknown_kind` | candidates without an address or with a place on the stack, which aren't used, and candidates of a new kind, which are |
+| `pointer_targets_in_other_binaries` | candidates that are imports |
 
 | Counter in `calls` | Calls |
 |---|---|
