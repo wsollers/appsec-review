@@ -513,6 +513,7 @@ class ClubCohortAccounting:
     stage_stall_seconds: int = 0
     propositions_set_aside: Mapping[str, int] = field(default_factory=dict)
     verifier_handoff_places: int = 0        # ``verifier_handoffs_emitted`` counts statements, also several about one place
+    propositions_withdrawn: int = 0         # not in ``propositions_emitted``
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -557,6 +558,7 @@ class ClubCohortAccounting:
             "propositions_emitted": self.propositions_emitted,
             "propositions_deduplicated": self.propositions_deduplicated,
             "propositions_set_aside": dict(sorted(self.propositions_set_aside.items())),
+            "propositions_withdrawn": self.propositions_withdrawn,
             "propositions_disputed_by_blue": self.propositions_disputed_by_blue,
             "blue_dispositions": dict(sorted(self.blue_dispositions.items())),
             "zero_proposition_blue_skips": self.zero_proposition_blue_skips,

@@ -5568,6 +5568,8 @@ class _AreaChallengeState:
     issue_records: dict[tuple[Any, ...], IssueRecord] = field(default_factory=dict)
     # The id of a claim that the Lead worded anew after a challenge, by identity and new statement.
     reworded: dict[tuple[str, str], str] = field(default_factory=dict)
+    # What the Lead's answers to a challenge don't claim any more, by proposition id.
+    withdrawn: dict[str, dict[str, Any]] = field(default_factory=dict)
 
 
 def _claim_made(prop: NeutralVerifierProposition) -> tuple[Any, ...]:
@@ -6292,7 +6294,8 @@ class ClubManager:
         The same identity is the same claim, and also needs the same statement where an answer has several claims with
         that identity. One that the issue gate had set aside, so that it wasn't challenged, stays that claim if the answer
         repeats it. A record whose claim isn't there any more is dropped. If the Lead withdrew everything it said so.
-        Otherwise it is open what became of the claim, and a gap has the number.
+        Otherwise it is open what became of the claim, and a gap has the number. Either way the claim is published as
+        withdrawn.
         """
         before, after, aside = (
             [self._claim(prop) for prop in rows] for rows in (state.props_list, propositions, state.set_aside))
@@ -6308,6 +6311,7 @@ class ClubManager:
             if BLUE_DISPOSITION_RANK[record.disposition] > BLUE_DISPOSITION_RANK[known.disposition]:
                 records[about(before[idx])] = record
         places = [about(claim) for claim in after]
+        self._keep_withdrawn(state, [idx for idx, claim in enumerate(before) if about(claim) not in places], new_rec)
         lost = sum(about(before[idx]) not in places for idx in state.latest_blue_by_idx)
         if lost and places:
             self._add_gap(producer_gap(
@@ -6323,6 +6327,35 @@ class ClubManager:
         state.latest_blue_by_idx = {idx: records[claim] for idx, claim in enumerate(places) if claim in records}
         state.current_rec = new_rec
         state.props_list = propositions
+
+    def _keep_withdrawn(self, state: _AreaChallengeState, gone: Sequence[int], answer: Mapping[str, Any]) -> None:
+        """Keep the claims at the places ``gone``, which ``answer`` to a challenge doesn't have any more.
+
+        Without them an area whose Lead gave in would read like one where nothing was found.
+        """
+        ids = self._proposition_ids(state, state.props_list) if gone else []
+        for idx in gone:
+            row, challenge = state.props_list[idx], state.latest_blue_by_idx.get(idx)
+            state.withdrawn[ids[idx]] = {
+                "proposition_id": ids[idx],
+                "claim_id": self._claim(row)[0],
+                **{key: row[key] for key in ("neutral_predicate", "security_predicate", "cwe_id", "affected_entities", "citations")},
+                "blue_disposition": None if challenge is None else challenge.disposition.value,
+                "blue_critique": None if challenge is None else challenge.scope_critique,
+                "bounce_index": state.bounce_index,
+                "answer_outcome": str(answer["outcome"]),
+                "reason": str(answer["reconciliation_summary"]),
+            }
+
+    def _name_missing_evidence(self, team: TeamRegistration, area: ComponentBoardItem, answer: Mapping[str, Any]) -> None:
+        if answer["outcome"] == "unresolved_missing_evidence":
+            self._add_gap(producer_gap(
+                GapCode.PRODUCER_REPORTED_GAP,
+                f"team {team.team_id} reported unresolved_missing_evidence on {area.area_id}: {answer['reconciliation_summary'][:200]}",
+                unit_id=self._unit_id,
+                scope_id=area.area_id,
+                retryable=False,
+            ))
 
     def _reviewer_personas(self, area: ComponentBoardItem) -> tuple[str, str]:
         return "generalist", select_club_specialist_persona(area, _area_number(area))
@@ -9157,14 +9190,7 @@ class ClubManager:
                 metadata={"lifecycle": target_lead_lifecycle.value, "outcome": rec_outcome_kind},
             )
 
-        if rec_outcome_kind == "unresolved_missing_evidence":
-            self._add_gap(producer_gap(
-                GapCode.PRODUCER_REPORTED_GAP,
-                f"team {team.team_id} reported unresolved_missing_evidence on {area.area_id}: {current_rec['reconciliation_summary'][:200]}",
-                unit_id=self._unit_id,
-                scope_id=area.area_id,
-                retryable=False,
-            ))
+        self._name_missing_evidence(team, area, current_rec)
 
         if props_list:
             props_list = self._refine_reconciliation_propositions(props_list)
@@ -9413,10 +9439,14 @@ class ClubManager:
         area = state.area
         challenged = state.props_list
         rec_outcome_kind = str(state.current_rec["outcome"])
-        if state.set_aside and rec_outcome_kind != "propositions_emitted":
+        if rec_outcome_kind != "propositions_emitted":
             # The team withdrew what was challenged. The ones that the issue gate set aside were never up for that.
-            rec_outcome_kind, challenged = "propositions_emitted", []
+            self._keep_withdrawn(state, range(len(challenged)), state.current_rec)
+            rec_outcome_kind, challenged = "propositions_emitted" if state.set_aside else rec_outcome_kind, []
         props_list = [*challenged, *state.set_aside]
+        published = set(self._proposition_ids(state, props_list)) if state.withdrawn else set()
+        # A later answer may claim it again.
+        withdrawn = [row for prop_id, row in state.withdrawn.items() if prop_id not in published]
         key = (team.team_id, area.area_id)
         with self._lock:
             existing_doc = self._reconciliations_by_key.get(key)
@@ -9426,6 +9456,7 @@ class ClubManager:
                     "outcome": rec_outcome_kind,
                     "reconciliation_summary": state.current_rec["reconciliation_summary"],
                     "propositions": props_list,
+                    **({"withdrawn_propositions": withdrawn} if withdrawn else {}),
                 }
 
         if rec_outcome_kind == "propositions_emitted" and props_list:
@@ -9494,6 +9525,7 @@ class ClubManager:
             "team_id": team.team_id,
             "outcome": rec_outcome_kind,
             "propositions_count": len(props_list) if rec_outcome_kind == "propositions_emitted" else 0,
+            "propositions_withdrawn": len(withdrawn),
             "bounce_index": state.bounce_index,
             "detail": detail,
         })
@@ -9913,6 +9945,7 @@ class ClubManager:
                     pb_props = self._refine_reconciliation_propositions(pb_rec.get("propositions", ()))
                     pb_rec["propositions"] = pb_props
                     self._take_new_answer(state, pb_rec, pb_props)
+                    self._name_missing_evidence(team, area, pb_rec)
                     pb_summary = str(pb_rec.get("reconciliation_summary") or "").strip()
                     if pb_summary:
                         state.narrative_summaries.append(pb_summary)
@@ -10235,14 +10268,8 @@ class ClubManager:
         )
 
         if rec_outcome_kind != "propositions_emitted" or not raw_new_props:
-            if rec_outcome_kind == "unresolved_missing_evidence":
-                self._add_gap(producer_gap(
-                    GapCode.PRODUCER_REPORTED_GAP,
-                    f"team {team.team_id} reported unresolved_missing_evidence on {area.area_id}: {new_rec['reconciliation_summary'][:200]}",
-                    unit_id=self._unit_id,
-                    scope_id=area.area_id,
-                    retryable=False,
-                ))
+            self._name_missing_evidence(team, area, new_rec)
+            self._keep_withdrawn(state, range(len(state.props_list)), new_rec)
             state.current_rec = {**new_rec, "propositions": []}
             state.props_list = []
             with self._lock:
@@ -10899,6 +10926,8 @@ class ClubManager:
                 propositions_deduplicated=propositions_deduplicated,
                 propositions_set_aside=dict(sorted(Counter(
                     record.outcome.value for record in issue_records.values() if not record.goes_on).items())),
+                propositions_withdrawn=sum(
+                    len(doc.get("withdrawn_propositions", ())) for doc in self._reconciliations_by_key.values()),
                 propositions_disputed_by_blue=self._propositions_disputed_by_blue,
                 blue_dispositions=blue_counts,
                 zero_proposition_blue_skips=self._zero_proposition_blue_skips,

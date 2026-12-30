@@ -952,6 +952,7 @@ def inspect_board_summary(run_root: Path) -> dict[str, Any]:
             "assignments_by_lifecycle": acct.get("assignments_by_lifecycle"),
             "failures_by_layer": acct.get("failures_by_layer"),
             "propositions_emitted": acct.get("propositions_emitted"),
+            "propositions_withdrawn": acct.get("propositions_withdrawn"),
             "propositions_disputed_by_blue": acct.get("propositions_disputed_by_blue"),
             "blue_dispositions": acct.get("blue_dispositions"),
             "zero_proposition_blue_skips": acct.get("zero_proposition_blue_skips"),

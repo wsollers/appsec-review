@@ -124,7 +124,15 @@ claims with that identity. The order of the answer has no part in that or in a `
 had set aside, and that nobody challenged, keeps its own statement even if the answer adds another one with the same identity.
 Statements about one place that differ [stay apart](filtered-issue-stream.md#the-clubs-propositions). A record whose claim isn't in
 the answer any more is dropped and counted in the gap `club_blue_challenge_without_claim`, except when the Lead withdrew every
-claim, which the reconciliation says. A file that is too large for one turn is cut, between functions where possible, and each part is a
+claim, which the reconciliation says.
+
+An answer has no field for a claim that the Lead gives up. It just doesn't have it any more, or has another one (other entities,
+CWE or predicate) in its place. The club keeps each such claim in `withdrawn_propositions` of the area's reconciliation, with
+Blue's word and the summary of the answer as the reason, unless a later answer makes the same claim in the same words again. A
+claim that only changes its wording isn't withdrawn. The number is in the accounting and the claims are in the leads tracker.
+A withdrawal is a decision and not a gap, so it doesn't make the job incomplete.
+
+A file that is too large for one turn is cut, between functions where possible, and each part is a
 board item of its own ([`area_slices.py`](../../src/appsec_review/jobs/job_independent_review_club/area_slices.py)). Any evidence or clarification surfaced through post-seal `team_inbox` or
 `cross_team_inbox` turns carries `fact_origin = "collaborative"` (`FactOrigin.COLLABORATIVE`) and
 never overwrites a `SealedObservation`.

@@ -627,6 +627,7 @@ def build_job(
             sealed_inside_out=acct.sealed_inside_out_count,
             propositions_emitted=acct.propositions_emitted,
             propositions_set_aside=dict(acct.propositions_set_aside),
+            propositions_withdrawn=acct.propositions_withdrawn,
             propositions_disputed_by_blue=acct.propositions_disputed_by_blue,
             zero_proposition_blue_skips=acct.zero_proposition_blue_skips,
             lead_blue_disagreements_preserved=acct.lead_blue_disagreements_preserved,

@@ -1945,3 +1945,38 @@ def test_two_confirmed_statements_about_one_place_count_as_one_place(tmp_path: P
 
     assert (leads["summary"]["real_issue"], leads["summary"]["places_real_issue"]) == (3, 2)
     assert "Of the 3 real issues, 2 are at different places." in html
+
+
+def test_what_the_club_withdrew_is_shown_by_area_and_is_no_lead(tmp_path: Path) -> None:
+    run_root = tmp_path / "runs" / "2026-12-17-test"
+    _build_club_fixture(run_root)
+    leads, _hunt, html = _club_trackers(run_root, tmp_path / "out")
+    assert (leads["summary"]["withdrawn_by_club"], leads["withdrawn"]) == (0, []) and "withdrawn" not in html
+
+    def withdrawn(digit: str, statement: str, blue: str | None) -> dict[str, Any]:
+        return {"proposition_id": "prp_" + digit * 24, "claim_id": "claim-" + digit * 64, "neutral_predicate": statement,
+                "security_predicate": "path_traversal", "cwe_id": "CWE-22", "affected_entities": ["asr:symbol:" + digit * 64],
+                "citations": [], "blue_disposition": blue, "blue_critique": blue and "<b>open_report</b> gets a fixed name.",
+                "bounce_index": 1, "answer_outcome": "no_claim", "reason": "The only caller passes a constant."}
+
+    path = run_root / "jobs/job_independent_review_club/default/current/out/sealed_observations/reconciliations.json"
+    document = json.loads(path.read_text("utf-8"))
+    document["reconciliations"][1]["withdrawn_propositions"] = [withdrawn("4", "save_motd follows a link in the data folder.", None)]
+    document["reconciliations"].append({
+        "area_id": "area:files", "reconciliation_id": "rec_cccc3333", "team_id": "tm_beta", "outcome": "no_claim", "propositions": [],
+        "withdrawn_propositions": [withdrawn(digit, f"open_report opens any path, number {digit}.", "contradicts") for digit in "56"]})
+    _write_json(path, document)
+
+    leads, _hunt, html = _club_trackers(run_root, tmp_path / "out")
+
+    assert (leads["summary"]["total_leads"], leads["summary"]["withdrawn_by_club"]) == (3, 3)
+    assert [(area["review_area"], area["claims_left"], [(claim["statement"], claim["club_challenge"]) for claim in area["withdrawn"]])
+            for area in leads["withdrawn"]] == [
+        ("app/api", 2, [("save_motd follows a link in the data folder.", "Not challenged (no challenge recorded)")]),
+        ("files", 0, [(f"open_report opens any path, number {digit}.", "Contradicted") for digit in "56"])]
+    table, section = html.split('<h2 id="withdrawn">')
+    assert "open_report" not in table and table.count('<tr id="lead-') == 3 and "<tr" not in section
+    assert "<summary>app/api: 1 withdrawn, 2 left</summary>" in section and "<summary>files: 2 withdrawn, 0 left</summary>" in section
+    assert "open_report opens any path, number 5." in section and "&lt;b&gt;open_report&lt;/b&gt; gets a fixed name." in section
+    assert section.count("The only caller passes a constant.") == 3
+    assert '<a href="#withdrawn">3 more</a> were withdrawn after the club' in table

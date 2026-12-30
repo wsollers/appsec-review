@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 import json
 from pathlib import Path
@@ -342,6 +342,62 @@ def _format_label_counts(counts: Counter[str]) -> str:
     return "; ".join(parts) + "."
 
 
+def _affected_places(entity_ids: Iterable[Any], entity_catalog: Mapping[str, Any]) -> tuple[list[str], list[str]]:
+    """The names and the ``path:line`` places of these entities."""
+    symbols: list[str] = []
+    locations: list[str] = []
+    for eid in entity_ids:
+        cat = entity_catalog.get(str(eid))
+        if cat is None:
+            continue
+        if (
+            cat.name
+            and cat.kind in {"symbol", "binary_function", "ir_entity"}
+            and "[" not in cat.name
+            and " -> " not in cat.name
+            and cat.name not in symbols
+        ):
+            symbols.append(cat.name)
+        if cat.path:
+            loc_str = f"{cat.path}:{cat.line}" if cat.line else cat.path
+            if loc_str not in locations:
+                locations.append(loc_str)
+    return symbols, locations
+
+
+def _withdrawn_claims(
+    reconciliations: Iterable[Mapping[str, Any]], area_names: Mapping[str, str], entity_catalog: Mapping[str, Any],
+) -> list[dict[str, Any]]:
+    """By area, the claims that a team didn't make any more in its answer to the club's own challenge."""
+    areas: list[dict[str, Any]] = []
+    for reconciliation in reconciliations:
+        claims: list[dict[str, Any]] = []
+        for claim in reconciliation.get("withdrawn_propositions") or ():
+            symbols, locations = _affected_places(claim.get("affected_entities") or (), entity_catalog)
+            claims.append({
+                "proposition_id": claim.get("proposition_id"),
+                "claim_id": claim.get("claim_id"),
+                "statement": clean_tracker_str(claim.get("neutral_predicate")).strip(),
+                "security_predicate": claim.get("security_predicate"),
+                "cwe_id": claim.get("cwe_id"),
+                "affected_symbols": symbols,
+                "affected_locations": locations,
+                "club_challenge": _challenge_label(claim.get("blue_disposition"), None),
+                "blue_rationale": normalize_redacted_text(claim.get("blue_critique")),
+                "reason": clean_tracker_str(claim.get("reason")).strip(),
+            })
+        if claims:
+            area_id = str(reconciliation["area_id"])
+            areas.append({
+                "area_id": area_id,
+                "review_area": area_names.get(area_id) or area_id.split(":")[-1],
+                "team_id": reconciliation.get("team_id"),
+                "claims_left": len(reconciliation.get("propositions") or ()),
+                "withdrawn": claims,
+            })
+    return areas
+
+
 def _challenge_label(disposition: Any, decision: Mapping[str, Any] | None) -> str:
     """What the club's Blue challenger made of a proposition, or why there is no challenge.
 
@@ -397,6 +453,8 @@ def build_verifier_leads_tracker(
         for rp in r.get("propositions") or ():
             if isinstance(rp, Mapping):
                 all_entity_ids.update(str(e) for e in (rp.get("citations") or ()))
+        for rp in r.get("withdrawn_propositions") or ():
+            all_entity_ids.update(str(e) for e in (rp.get("affected_entities") or ()))
 
     entity_catalog, index_manifest_info = _resolve_club_entities(
         run_root, all_entity_ids, include_inflight=include_inflight
@@ -477,24 +535,7 @@ def build_verifier_leads_tracker(
             extra_label_counts[lbl] += 1
 
         # Resolve affected file & symbol
-        affected_symbols: list[str] = []
-        affected_locs: list[str] = []
-        for eid in prop.get("affected_entities") or ():
-            cat = entity_catalog.get(str(eid))
-            if cat is None:
-                continue
-            if (
-                cat.name
-                and cat.kind in {"symbol", "binary_function", "ir_entity"}
-                and "[" not in cat.name
-                and " -> " not in cat.name
-                and cat.name not in affected_symbols
-            ):
-                affected_symbols.append(cat.name)
-            if cat.path:
-                loc_str = f"{cat.path}:{cat.line}" if cat.line else cat.path
-                if loc_str not in affected_locs:
-                    affected_locs.append(loc_str)
+        affected_symbols, affected_locs = _affected_places(prop.get("affected_entities") or (), entity_catalog)
 
         # Live verification & downstream adjudication state
         club_ver = downstream.club_by_prop.get(prop_id)
@@ -683,6 +724,8 @@ def build_verifier_leads_tracker(
         if d:
             club_digests[rel_name] = d
 
+    withdrawn = _withdrawn_claims((r for rows in recs_by_area.values() for r in rows), area_names, entity_catalog)
+
     json_doc: dict[str, Any] = {
         "schema": VERIFIER_LEADS_TRACKER_SCHEMA,
         "run_id": run_meta.run_id,
@@ -707,6 +750,7 @@ def build_verifier_leads_tracker(
             "unresolved_by_challenger": int(challenge_counts.get("Unresolved", 0)),
             "not_challenged": not_challenged,
             "set_aside_before_verification": sum(1 for r in lead_rows if r["proposition_id"] in downstream.club_set_aside),
+            "withdrawn_by_club": sum(len(area["withdrawn"]) for area in withdrawn),
             "asvs_mapped": mapped_cwe_count,
             "asvs_no_exact_link": unlinked_cwe_count,
             "asvs_no_cwe": no_cwe_count,
@@ -728,6 +772,7 @@ def build_verifier_leads_tracker(
             {k: v for k, v in row.items() if k != "asvs_html"}
             for row in lead_rows
         ],
+        "withdrawn": withdrawn,
     }
 
     html_text = _render_verifier_leads_html(
@@ -751,6 +796,33 @@ def _render_same_place(row: Mapping[str, Any]) -> str:
         for other in row["same_place_as"]
     )
     return f'<br><small class="same-place">Same place and weakness type as {others}. Each was checked by itself.</small>'
+
+
+def _render_withdrawn(areas: Sequence[Mapping[str, Any]]) -> list[str]:
+    """What the club withdrew, by area. No table rows: the filters of the page count those as leads."""
+    if not areas:
+        return []
+    parts = [
+        '<h2 id="withdrawn">Withdrawn by the club</h2>'
+        "<p>The team claimed these at first and no longer did in its answer to the club's own challenge. Nobody else checked "
+        "them, and they aren't leads. So an area with none left isn't one where nothing was found.</p>"
+    ]
+    for area in areas:
+        claims = area["withdrawn"]
+        parts.append(
+            f'<details><summary>{esc(area["review_area"])}: {len(claims)} withdrawn, {int(area["claims_left"])} left</summary><ul>'
+        )
+        for claim in claims:
+            where = ", ".join(esc(x) for x in (claim["affected_locations"] or claim["affected_symbols"]))
+            blue = f': {esc(claim["blue_rationale"])}' if claim["blue_rationale"] else ""
+            parts.append(
+                f'<li>{esc(claim["statement"])} <small>{esc(claim["cwe_id"] or "No CWE")}'
+                f'{f" &middot; <code>{where}</code>" if where else ""} &middot; <code>{esc(claim["proposition_id"])}</code></small>'
+                f'<br><strong>Challenge ({esc(claim["club_challenge"])})</strong>{blue}'
+                f'<br><strong>The team\'s answer:</strong> {esc(claim["reason"])}</li>'
+            )
+        parts.append("</ul></details>")
+    return parts
 
 
 def _render_record_details(row: Mapping[str, Any]) -> str:
@@ -853,6 +925,9 @@ def _render_verifier_leads_html(
         f"handed over {total} propositions. The issue gate set {set_aside} of them aside, the independent verifier got {sent}."
         if set_aside else f"sent {total} propositions to the independent verifier."
     )
+    withdrawn = int(summary["withdrawn_by_club"])
+    if withdrawn:
+        handed_over += f' <a href="#withdrawn">{withdrawn} more</a> {"was" if withdrawn == 1 else "were"} withdrawn after the club\'s own challenge.'
     dups_removed = max(0, proposed - total)
     places, real_places = int(summary["places"]), int(summary["places_real_issue"])
     about_places = "" if places == total else (
@@ -1008,7 +1083,9 @@ def _render_verifier_leads_html(
         '<th scope="col" aria-sort="ascending">Club topic / CWE &#8593;</th>'
         '<th scope="col">ASVS 5.0.0 control area</th><th scope="col">Club challenge</th></tr></thead><tbody>',
         *tr_lines,
-        '</tbody></table></div><footer><h2 id="sources">Sources and counting rules</h2>',
+        "</tbody></table></div>",
+        *_render_withdrawn(json_doc["withdrawn"]),
+        '<footer><h2 id="sources">Sources and counting rules</h2>',
         f"<p>Application run <code>{esc(run_id)}</code> &middot; Dagster dispatch <code>{esc(dagster_str)}</code> &middot; "
         f"Tracker stage <code>{esc(stage)}</code><br>"
         f"Club job <code>job_independent_review_club</code> &middot; <code>{esc(club_att_id)}</code> &middot; "

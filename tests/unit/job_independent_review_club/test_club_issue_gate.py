@@ -45,12 +45,14 @@ HELD = {"no_route_found": Reachability("no_route_found"),
 class Club:
     """Plays every role of the club. The Lead makes ``claims``, and ``again`` after the challenge.
 
-    Blue contradicts every claim, or only ``contradicted`` ones.
+    Blue contradicts every claim, or only ``contradicted`` ones. An answer without claims has the outcome ``empty``.
+    With several answers after challenges, ``later`` has those after the first one.
     """
 
     def __init__(self, claims: list[tuple[str, ...]], again: list[tuple[str, ...]] | None = None,
-                 contradicted: list[tuple[str, ...]] | None = None) -> None:
-        self.claims, self.again = claims, again
+                 contradicted: list[tuple[str, ...]] | None = None, *, empty: str = "no_claim",
+                 later: list[list[tuple[str, ...]]] | None = None) -> None:
+        self.claims, self.again, self.empty, self.later = claims, again, empty, later or []
         self.contradicted = None if contradicted is None else {text for text, *_ in contradicted}
         self.calls: list[str] = []
         self.challenged: list[list[str]] = []
@@ -71,9 +73,12 @@ class Club:
                       "selection_reason": "It is open.", "outside_in_question": "Contract?",
                       "inside_out_question": "Guards?", "shared_boundaries_noted": []}
         elif request.role == "club_team_lead":
-            claims = self.claims if self.again is None or "prior_propositions" not in given else self.again
+            claims = self.claims
+            if self.again is not None and "prior_propositions" in given:
+                claims = self.again
+                self.again = self.later.pop(0) if self.later else self.again
             result = {"schema": "appsec-review/club-lead-reconciliation/1",
-                      "outcome": "propositions_emitted" if claims else "no_claim", "reconciliation_summary": "Read twice.",
+                      "outcome": "propositions_emitted" if claims else self.empty, "reconciliation_summary": "Read twice.",
                       "propositions": [{"neutral_predicate": text, "security_predicate": predicate, "cwe_id": cwe,
                                         "affected_entities": cited[:1] if one_place else cited, "citations": cited,
                                         "lead_position": "disagrees_proceed"}
@@ -162,6 +167,14 @@ def _without_claim(result: Any) -> list[str]:
     return [gap["reason"] for gap in result.producer_gaps if gap["reason"].startswith("club_blue_challenge_without_claim")]
 
 
+def _withdrawn(result: Any) -> dict[str, tuple[str | None, str | None, str]]:
+    """By text, Blue's word about what the only area no longer claims, and the Lead's reason. The count must agree."""
+    document, = result.reconciliations
+    rows = document.get("withdrawn_propositions", [])
+    assert result.accounting.to_dict()["propositions_withdrawn"] == len(rows)
+    return {row["neutral_predicate"]: (row["blue_disposition"], row["blue_critique"], row["reason"]) for row in rows}
+
+
 def _settled(result: Any) -> list[str]:
     return [event.detail for event in result.stage_transitions if event.stage == "claim_settled"]
 
@@ -210,6 +223,67 @@ def test_a_withdrawal_takes_back_only_what_was_challenged(area) -> None:
     kept, = result.verifier_propositions
     assert (kept.disputed_by_embedded_blue, kept.blue_disposition) == (False, None)  # Blue spoke about the other one
     assert _without_claim(result) == []                                              # the Lead said that it withdraws all
+
+
+@pytest.mark.parametrize("bounces", [0, 1, 2])
+def test_an_area_whose_lead_withdraws_every_claim_keeps_them_readable(area, bounces) -> None:
+    result = _run(area(), Club([SEVERE, OPEN], again=[], contradicted=[SEVERE]), None, bounces=bounces)
+
+    document, = result.reconciliations
+    assert (document["outcome"], list(document["propositions"]), list(result.verifier_propositions)) == ("no_claim", [], [])
+    said = ("A caller checks raw.", "Read twice.")
+    assert _withdrawn(result) == {SEVERE[0]: ("contradicts", *said), OPEN[0]: ("unresolved", *said)}
+    assert {(row["cwe_id"], row["answer_outcome"]) for row in document["withdrawn_propositions"]} == {
+        (SEVERE[2], "no_claim"), (OPEN[2], "no_claim")}
+    assert result.accounting.propositions_emitted == 0 and _without_claim(result) == []
+    published = serialize_club_run_result(result)["reconciliations"][0]["withdrawn_propositions"]
+    assert {row["proposition_id"] for row in published} == {record.proposition_id for record in result.blue_challenges}
+
+
+@pytest.mark.parametrize(("claims", "again", "gone"), [
+    ([SEVERE, OPEN], [OPEN], SEVERE),
+    ([SEVERE, OPEN], [MINOR, OPEN], SEVERE),
+    ([SEVERE, TWIN], [TWIN], SEVERE),
+], ids=["dropped", "replaced_by_another_weakness", "one_of_two_with_one_claim_id"])
+@pytest.mark.parametrize("bounces", [0, 1, 2])
+def test_a_claim_that_the_lead_drops_from_its_answer_is_listed_as_withdrawn(area, claims, again, gone, bounces) -> None:
+    result = _run(area(), Club(claims, again=again, contradicted=[SEVERE]), None, bounces=bounces)
+
+    assert _withdrawn(result) == {gone[0]: ("contradicts", "A caller checks raw.", "Read twice.")}
+    assert {prop.neutral_predicate for prop in result.verifier_propositions} == {text for text, *_ in again}
+
+
+@pytest.mark.parametrize("bounces", [0, 1, 2])
+def test_only_what_was_challenged_is_listed_as_withdrawn(area, bounces) -> None:
+    gate = Gate({SEVERE[0]: "severe", MINOR[0]: "minor"})
+    result = _run(area(), Club([SEVERE, MINOR], again=[]), gate, bounces=bounces)
+
+    assert set(_withdrawn(result)) == {SEVERE[0]} and set(_outcomes(result)) == {MINOR[0]}
+
+
+@pytest.mark.parametrize("bounces", [0, 1, 2])
+def test_a_claim_that_the_lead_keeps_in_other_words_is_not_withdrawn(area, bounces) -> None:
+    result = _run(area(), Club([SEVERE, OPEN], again=[OPEN, TWIN]), None, bounces=bounces)
+
+    assert _withdrawn(result) == {} and "withdrawn_propositions" not in result.reconciliations[0]
+
+
+def test_a_claim_that_the_lead_makes_again_is_not_withdrawn(area) -> None:
+    club = Club([SEVERE, OPEN], again=[OPEN], later=[[OPEN, SEVERE]])
+    result = _run(area(), club, None, bounces=2)
+
+    assert [sorted(texts) for texts in club.challenged] == [sorted([SEVERE[0], OPEN[0]]), [OPEN[0]]]
+    assert {prop.neutral_predicate for prop in result.verifier_propositions} == {SEVERE[0], OPEN[0]}
+    assert _withdrawn(result) == {}
+
+
+@pytest.mark.parametrize("bounces", [0, 1, 2])
+def test_an_answer_that_lacks_evidence_is_a_gap_with_and_without_a_bounce(area, bounces) -> None:
+    result = _run(area(), Club([SEVERE], again=[], empty="unresolved_missing_evidence"), None, bounces=bounces)
+
+    named = [gap["reason"] for gap in result.producer_gaps if "reported unresolved_missing_evidence" in gap["reason"]]
+    assert len(named) == 1 and named[0].endswith("Read twice.")
+    assert result.reconciliations[0]["withdrawn_propositions"][0]["answer_outcome"] == "unresolved_missing_evidence"
 
 
 @pytest.mark.parametrize("bounces", [0, 1, 2])
@@ -435,3 +509,15 @@ def test_the_club_job_rates_and_publishes_every_statement_about_one_place(area, 
     done, = [row for name, row in target.events if name == "INDEPENDENT_CLUB_TEAMS_COMPLETED"]
     assert (done["propositions_set_aside"], done["verifier_handoffs_emitted"], done["verifier_handoff_places"]) == (
         {"below_severity": 1}, 2, 1)
+
+
+def test_the_club_job_publishes_what_the_lead_withdrew(area, monkeypatch) -> None:
+    club, target = Club([SEVERE], again=[]), area()
+    published = _handler("club.run_teams", club)(_unit(target, monkeypatch))
+
+    state = json.loads((target.run_root / published["artifact"]["path"]).read_text(encoding="utf-8"))
+    document, = state["reconciliations"]
+    assert (document["outcome"], [row["neutral_predicate"] for row in document["withdrawn_propositions"]]) == (
+        "no_claim", [SEVERE[0]])
+    done, = [row for name, row in target.events if name == "INDEPENDENT_CLUB_TEAMS_COMPLETED"]
+    assert (done["propositions_withdrawn"], done["verifier_handoffs_emitted"]) == (1, 0)
