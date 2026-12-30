@@ -8,7 +8,7 @@ import pytest
 
 from appsec_review.inference import ModelResult
 from appsec_review.owasp_workbench.engine import extract_verified_control_gaps, verified_control_gap_candidate
-from appsec_review.owasp_workbench.observations import missing_reviewer_only
+from appsec_review.owasp_workbench.observations import disputed_observations, missing_reviewer_only
 from appsec_review.review.packages import compact_control_assessment
 from tests.test_owasp_downstream import _fixture, _publish, _record, _references, project_and_assemble
 from tests.unit.job_owasp_control_assessment.test_reviewer_independence import answer, case, run  # noqa: F401
@@ -170,6 +170,27 @@ def reviewer_only_record(fixture, *, recorded):
         record["lead_eligible"] = True
         assert len(record["observations"]) == 1
     return record, failing
+
+
+def test_a_failure_that_only_the_assessor_claims_is_a_lead_on_its_own_evidence(tmp_path):
+    fixture = _fixture(tmp_path)
+    failing, safe = _references(fixture)
+    record = _record(failing, safe)
+    [item] = record["obligations"]
+    item.update(outcome="not_satisfied", final_outcome="cannot_verify", disposition="unresolved",
+                supporting=[], contradictory=[failing], rationale="Request input is joined into the query")
+    item["independent_assessment"].update(outcome="cannot_verify", supporting=[], contradictory=[],
+                                          rationale="The caller is not shown")
+    record["observations"] = disputed_observations(record["row_id"], item)
+    record.update(control_status="cannot_verify", verification_status="unresolved", disagreements=[],
+                  lead_eligible=True)
+    result, [lead] = control_leads(fixture, record)
+    assert lead.message == ("Claimed by the assessor only, neither other model confirmed it: "
+                            "Request input is joined into the query")
+    assert lead.control_assessment["dispute"] == {
+        "assessor": "not_satisfied", "independent_reviewer": "cannot_verify", "reason": "assessor_only"}
+    assert (failing["source_identity"], "source") in lead.related
+    assert not verified_control_gap_candidate(record)
 
 
 def control_leads(fixture, record):

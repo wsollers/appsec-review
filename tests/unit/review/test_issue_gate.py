@@ -18,6 +18,7 @@ from appsec_review.inference.errors import ProviderError
 from appsec_review.reachability import Function
 from appsec_review.reachability.published import PublishedStores
 from appsec_review.reachability.store import Gap, Program
+from appsec_review.review import issue_gate
 from appsec_review.review.issue_gate import (
     KNOWN_EXPLOITED, NO_STORE, NOTHING_PARSED, PAUSES, SILENT_QUESTIONS, STORE_MISSING, SWITCHED_OFF, IssueGate,
     ReachStep, ScoredIssue, reach_totals,
@@ -711,3 +712,27 @@ def test_an_issue_that_is_ruled_out_without_proof_goes_on_and_the_review_too(tmp
     assert event["kept_in_by_reason"] == reach_totals(tmp_path / "attempt")["kept_in_by_reason"] == {UNPROVED: 1}
     assert event["states"] == {"reachable": 1, "model_judged": 0, "unknown": 1, "file_not_parsed": 0, "file_not_built": 0,
                                "set_aside_by_model": 0, "not_reachable": 0}
+
+
+def test_the_callers_that_the_program_stores_know_are_read_once_and_unknown_without_a_store(tmp_path, monkeypatch):
+    made = []
+
+    class Callers:
+        def __init__(self, paths, gaps):
+            made.append((tuple(paths), tuple(gaps)))
+
+        look_up = staticmethod(lambda *function: function)
+        callees = staticmethod(lambda *function: ("callees", *function))
+        close = staticmethod(lambda: made.append("closed"))
+
+    monkeypatch.setattr(issue_gate, "ProgramCallers", Callers)
+    asked = gate(tmp_path / "a")
+    assert [asked.known_callers("a.cpp", 1, 9, name) for name in ("f", "g")] == [
+        ("a.cpp", 1, 9, "f"), ("a.cpp", 1, 9, "g")]
+    assert asked.known_callees("a.cpp", 1, 9, "f") == ("callees", "a.cpp", 1, 9, "f")
+    asked.close()
+    assert made == [(STORE.paths, STORE.gaps), "closed"]
+    without = gate(tmp_path / "b", stores=PublishedStores(gaps=("reachability: no program store",)),
+                   vetting=VettingSettings(allow_missing_reachability=True))
+    assert without.known_callers("a.cpp", 1, 9, "f") is None and without.known_callees("a.cpp", 1, 9, "f") is None
+    assert len(made) == 2

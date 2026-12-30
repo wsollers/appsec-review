@@ -120,8 +120,9 @@ class Unrecorded:
     """Why a function can have calls that no store holds."""
 
     builds: tuple[str, ...]  # that have the function
-    here: tuple[str, ...]  # what a store says about this function, its name or its file, and files that can name it
-    anywhere: tuple[str, ...]  # what it says about its whole program
+    here: tuple[str, ...]  # what a store says about this function, its name or its file, calls that it lacks of its whole
+                           # program, and files that can name the function
+    anywhere: tuple[str, ...]  # what else it says about its whole program
 
 
 class _Build:
@@ -202,12 +203,13 @@ class _Build:
             rows = self.program.store.execute(
                 "SELECT coalesce(p.path,''),coalesce(g.detail,'') FROM gaps g LEFT JOIN files p ON p.id=g.file "
                 "WHERE g.kind=? AND coalesce(g.name,'')='' AND coalesce(g.function,-1)<0", (_UNREAD_FILES,))
-            self._unread = {path: (called, tuple(self._texts(str(self.program.meta.get("origin") or ""), path))
-                                   if self._texts is not None and tells else ())
+            # The words of each file are kept, so that no text is read again for the next function.
+            self._unread = {path: (called, tuple(map(unread_files.words, self._texts(
+                                str(self.program.meta.get("origin") or ""), path))) if self._texts is not None and tells else ())
                             for path, (called, tells) in unread_files.places(rows).items()}
         scope, name = split_scope(without_arguments(self.view.function(number)["name"]))
         name = unread_files.written_name(short_name(scope), name)
-        return {path: (called, _any(unread_files.can_name(text, name) for text in texts) if texts and name else None)
+        return {path: (called, _any(unread_files.can_name(words, name) for words in texts) if texts and name else None)
                 for path, (called, texts) in self._unread.items()}
 
     def gaps(self) -> str:
@@ -348,11 +350,13 @@ class _Build:
 
 
 class ProgramCallers:
-    """The known callers over all builds. The stores are opened by the first question; ``gaps`` says what is missing."""
+    """The known callers over all builds. The stores are opened by the first question; ``gaps`` says what is missing, and
+    ``missing`` only which stores there are none of or can't be used: nobody knows the calls in those builds."""
 
     def __init__(self, stores: Sequence[Path], gaps: Iterable[str] = (), texts: unread_files.Texts | None = None) -> None:
         self._paths, self._builds, self._texts = tuple(stores), None, texts
         self.gaps = [gap.removeprefix("reachability: ") for gap in gaps]
+        self.missing = list(self.gaps)
 
     @property
     def builds(self) -> tuple[str, ...]:
@@ -365,7 +369,8 @@ class ProgramCallers:
                 try:
                     build = _Build(path, self._texts)
                 except (OSError, StoreError, sqlite3.DatabaseError) as exc:
-                    self.gaps.append(f"the program store {path.name[:12]} can't be used ({type(exc).__name__})")
+                    self.missing.append(f"the program store {path.name[:12]} can't be used ({type(exc).__name__})")
+                    self.gaps.append(self.missing[-1])
                     continue
                 self._builds.append(build)
                 if lacking := build.gaps():
@@ -406,6 +411,8 @@ class ProgramCallers:
                 anywhere.update(REASONS.get(kind, kind) for kind in build.view.anywhere if kind != _UNREAD_FILES)
                 for number in ids:
                     here.update(build.unrecorded(number))
+                    # Code that belongs to no known function can call this one too.
+                    here.update(REASONS.get(kind, kind) for kind in build.view.incomplete(number) if kind != _UNREAD_FILES)
                     if _UNREAD_FILES not in build.view.anywhere:
                         continue
                     if not (found := build.unread(number)):

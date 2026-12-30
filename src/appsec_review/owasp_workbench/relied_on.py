@@ -26,10 +26,23 @@ _PLACE = re.compile(r"(?P<path>[\w./\\+-]+\.(?:c\+\+|h\+\+|c|cc|cpp|cxx|h|hh|hpp
                     rf"(?:\blines?\s*|:|\bL)(?P<lines>{_LINES}(?:\s*(?:,|and|&)\s*{_LINES})*)", re.IGNORECASE)
 # Words that speak of callers without naming one; a class or namespace called so is a name.
 _OF_CALLERS = re.compile(r"(?<!\w)(?<!::)(?:callers?|call(?:ing)?[\s_-]*(?:sites?|paths?|chains?)|upstream|dispatchers?|"
-                         r"input[\s_-]*routes?|(?:called|invoked)\s+(?:by|from)|calling\s+(?:code|functions?|methods?))"
+                         r"input[\s_-]*routes?|(?:called|invoked)\s+(?:by|from)|calling\s+(?:code|functions?|methods?)|"
+                         r"(?:every|each|all)\s+(?:\w+\s+)?(?:calls?\s+(?:pass(?:es)?|gives?|suppl(?:y|ies)|provides?)|"
+                         r"entry[\s_-]*points?)|"
+                         r"before\s+(?:this|the)\s+(?:function|method|handler|routine)\s+(?:is|gets)\s+(?:called|invoked|entered|reached))"
                          r"(?!\w|::)", re.IGNORECASE)
-# These speak of what the asked function gives back or gets, not of what a caller does.
-_HANDED = re.compile(r"\bto\s+(?:(?:the|its|their|any|every|each|all)\s+)?callers?\b|\bcallers?(?:['\u2019]s?\b|-\w)", re.IGNORECASE)
+# These mostly speak of what the asked function gives back or gets, not of what a caller does: see ``_without_handed``.
+_HANDED = re.compile(r"\bto\s+(?:(?:the|its|their|any|every|each|all)\s+)?callers?\b|\bcallers?(?:['\u2019]s?\b|-(?=\w))", re.IGNORECASE)
+_CHECK = r"\w*(?:check|valid|guard|limit|authori[sz]|enforc|ensur|guarant|reject|verif|restrict|clamp|saniti[sz])"
+_THEIR_CHECK = re.compile(rf"\s*(?:(?!(?:is|are|was|were|has|have)\b)[\w-]+\s+){{0,2}}{_CHECK}", re.IGNORECASE)
+_THEIR_LIMIT = re.compile(r"\w*['\u2019]s?\s+limit\s+(?:parameter|argument|value)\b", re.IGNORECASE)  # What they pass
+_THEY_DO = re.compile(r"\s*,?\s*(?:which|who|that|to)\b", re.IGNORECASE)
+_LEFT_TO = re.compile(r"\b(?:left|leav(?:es?|ing)|delegat\w*|defer\w*|entrust\w*|rel(?:y|ies)|up|responsib\w*)\b|"
+                      r"\b(?:thanks|due|owing)\s*$", re.IGNORECASE)
+_GIVES = re.compile(r"\b(?:return|report|giv|propagat|throw|expos|signal|visible|available|belong|error|fail|leak|disclos|sen[dt]|"
+                    r"hands?\s+(?:back\s+)?(?:(?:the|its|an?|that|this)\s+)?(?:results?|values?|status|codes?|copy|data)\b)",
+                    re.IGNORECASE)
+_SENTENCES = re.compile(r"(?<=[.;!?])(?=\s)|(?<=\n)")
 _CALLER_NAMED = re.compile(r"\b(?:[Cc]allers?|(?:called|invoked)\s+(?:by|from))[\s`'\"]+(?:(?:the|an?)[\s`'\"]+)?"
                            r"(~?\w+)(?!\w|::)")
 
@@ -100,8 +113,10 @@ def all_callers(callers: Callers, rationale: str, cited: Iterable[tuple[str, Seq
     """
     if not callers.asked:
         return [], []
-    word = _OF_CALLERS.search(_HANDED.sub(" ", _without_files(rationale)))
-    cited = [(calls._spelling(path), (lines[0], lines[1])) for path, lines in cited] if word else []
+    cited = [(calls._spelling(path), (lines[0], lines[1])) for path, lines in cited]
+    said = _without_files(rationale)
+    word = _OF_CALLERS.search(said if cited else _without_handed(said))
+    cited = cited if word else []
     places = _places(rationale, callers.asked[0].path, {item.path for item in (
         *callers.asked, *callers.established, *callers.called) if item.path})
     levels = []
@@ -146,6 +161,27 @@ def all_callers(callers: Callers, rationale: str, cited: Iterable[tuple[str, Seq
         else:
             limits += _limits(known)
     return gaps, list(dict.fromkeys(limits))
+
+
+def _without_handed(rationale: str) -> str:
+    """The rationale without the words for what callers get, such as "returned to the caller" or "the caller's buffer".
+
+    They stay if the sentence can mean that the callers do the check: "left to the callers", "the caller's length check".
+    """
+    def without(sentence: str) -> str:
+        def handed(found: re.Match[str]) -> str:
+            before, after = sentence[:found.start()], sentence[found.end():]
+            if theirs_of := re.match(r"['\u2019]s?(?!\w)", after):  # "to the caller's buffer"
+                theirs = _LEFT_TO.search(before) or _THEIR_CHECK.match(after[theirs_of.end():])
+            elif found[0][:2].casefold() != "to":
+                theirs = _THEIR_CHECK.match(after) and not _THEIR_LIMIT.match(found[0][6:] + after)
+            else:
+                theirs = _LEFT_TO.search(before) or _THEY_DO.match(after) or (
+                    re.search(_CHECK, sentence, re.IGNORECASE) and not _GIVES.search(before))
+            return found[0] if theirs else " "
+        return _HANDED.sub(handed, sentence)
+
+    return "".join(map(without, _SENTENCES.split(rationale)))
 
 
 def _without_code(known: Mapping[str, Any], direct: Sequence[Caller], given: frozenset[str]) -> list[str]:

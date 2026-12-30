@@ -615,6 +615,11 @@ place once, within the same bounds.
   leave a question open that was decided without it; the other mistake would pass a control. The request asks the models to name
   a caller that the conclusion depends on in `assumptions`, which has the same effect, and one that it doesn't depend on only in
   `limitations`.
+- **A pass with an unmet condition.** Both models are told that an answer that holds only when something unseen is true is
+  `cannot_verify`, with the condition in `assumptions`. In practice they write it as a limitation of a pass, so
+  `owasp_workbench/unmet_condition.py` also reads the limitations of `satisfied`: a size, count or index said to have no check, or
+  something unseen that is "relied on to" do its part, makes the answer `cannot_verify` with that limitation as the gap. A
+  limitation that calls itself separate or outside the question is left alone. Only plain wordings are found.
 - **Callers without a name.** If every known caller is only possible, those two answers are also refused when their rationale
   speaks of callers at all ("the callers check it", "call site", "upstream", "dispatcher", "called by", "input route"), with a
   gap that has the word found. This also stops an answer that only says "returns the error to its caller". A rationale that rests on
@@ -628,6 +633,11 @@ place once, within the same bounds.
 - **Citing a possible caller or called function.** `satisfied` and `not_applicable` can't cite one that is reached by an indirect
   call as a prerequisite, also when the source has what looks like a plain call. This also holds for an indirect call that only
   the code graph has. For `not_satisfied` it becomes a limitation, but the answer still has to cite the asked function itself.
+- **A defect that also cites unrelated code.** If `not_satisfied` cites the asked function, and the only thing wrong with another
+  citation is that no call between it and the asked function is known, the answer stands with a limitation that names that place.
+  Otherwise one comparison with a sibling function would lose the defect. If the cited text has a call with the short name of the
+  asked function, the answer stays `cannot_verify`, because that call may mean another function; a declaration is no call. The
+  second model and the failure check still judge the answer. `satisfied` and `not_applicable` have no such exception.
 - **Behind library code.** Often the direct caller is code whose source can't be shown, such as the library function that runs a
   stored lambda. The reader then goes up to the nearest functions with readable source, for example the dispatcher that picks
   a handler from a table. Such a caller has `toward` with the functions between and is always `possible`. It goes up at most 8 calls, stops where a
@@ -660,6 +670,9 @@ its established callers (`known_callers`, `owasp_workbench/known_callers.py`), w
 the question if these are all. They are all (`complete`) only if
 
 - each known call is made by name, and the lines around each can be shown,
+- every build has a program store that can be used,
+- no store says that it lacks calls of its program as a whole: it isn't declared complete, the producer cut calls, or there is
+  code that belongs to no known function,
 - no program store has a gap about the function, such as a file with compile errors, a call without a known target that may
   mean it, a library that can call it, an address that is taken while calls through unknown pointers exist, or a start from
   outside the program,
@@ -678,14 +691,16 @@ are searched.
 | there is no text; the store says that another file is missing, or that a module is imported; or the function is called without its name (constructor, destructor, operator, conversion, `begin`, `end`, `get` and the functions of a coroutine) | the same, because nobody can tell |
 | no such file of any build with the function has the name | the list can be complete, and the answer has a limitation with the number of files |
 
-This search doesn't see a macro in such a file that calls the function by way of a macro in another file. What else a store
-lacks for its program as a whole, such as the insides of prebuilt libraries, isn't counted but stays a limitation of the answer.
+This search doesn't see a macro in such a file that calls the function by way of a macro in another file. What a
+prebuilt library calls inside isn't counted but stays a limitation of the answer.
 So `complete` means "nothing known speaks against it", not a proof.
 
 If the rationale of `satisfied` or `not_applicable` names a known caller, or speaks of callers and cites one, it must name or
 cite every one, and `complete` must hold; the same goes for the callers of a caller. If it speaks of callers without naming one, there may be
 only one known and `complete` must hold. Otherwise the answer becomes `cannot_verify` with a gap that says how many callers are
-missing or why there can be others. "Returns it to the caller" and "the caller's buffer" don't count as such words. A plain word
+missing or why there can be others. "Every call passes a constant" and "all entry points check it" are such words
+too. "Returns it to the caller" and "the caller's buffer" aren't, unless the answer cites a caller or the words are about a check
+that the caller makes or that is left to it ("the caller's permission check covers this", "caller-validated"). A plain word
 such as `check` names one of several callers only with its class, quoted or with a bracket. `not_satisfied` can rest on a single
 caller with an established call.
 
@@ -862,21 +877,27 @@ repeated questions are joined. They are recorded as not assessed and counted by 
 
 Assessment dispatches actual configured `Infer` requests over bounded packages. A separate fresh
 **blinded reviewer** receives the original evidence and the source the worker looked up, never the worker's
-answer or transcript (one exception: a failure that one model found and then no longer stated, see below). Looked-up source is read again from the accepted files and sent as ordinary evidence, in the
+answer or transcript (two exceptions, both below: a failure that one model found and then no longer stated, and one that two models found in an earlier attempt). Looked-up source is read again from the accepted files and sent as ordinary evidence, in the
 order of the lookups, up to a quarter of the reviewer's input limit (`looked_up.py`). The reviewer is not told what
 the worker concluded from it, asked for in vain or cited.
 It answers every obligation the worker judged `satisfied` or `not_satisfied`. Of those without a verdict it
 answers the share set by `cannot_verify_review_share` (none by default); the others stay `cannot_verify` and
 are counted as not reviewed.
-With `failure_verifier_profile` set, one more model checks each obligation that both answers call `not_satisfied`, and
-no other (`failure_check.py`). It is a fresh request with its own cell id, the reviewer's evidence and contract, and it
+With `failure_verifier_profile` set, one more model checks each obligation that the assessor calls `not_satisfied` with
+an accepted citation, whatever the reviewer answered and also when it gave no answer, and no other (`failure_check.py`). It is a fresh request with its own cell id, the reviewer's evidence and contract, and it
 is not told about any earlier answer. An obligation names one subject and one invariant and a citation must lie in that
 subject, so both checks judge the same fault. The failure stays independently assessed only when this answer is
 `not_satisfied` too. If the answer differs, or decides nothing, the obligation gets the gap "verifiers disagree" with
 both reasons; if there is no answer, or it came from a model that is not independent of the first two, the gap is "only
 one of two verifiers answered". In both cases the lead keeps the state `awaiting_independent_verification` and the row
 is no verified control gap. `failure_check` on the obligation records the answer and the models; it is left out of the
-index, so no later prompt shows it. `max_assessor_rounds` limits the worker's rounds in the direct flow;
+index, so no later prompt shows it.
+If the reviewer did not fail the obligation, or only on the assessor's own model, the second verifier decides, and it
+must be of another maker than the assessor. If it fails the obligation too, the failure is independently assessed; the
+reviewer's reason stays in the row as a limitation and, where it passed the obligation, as a disagreement with
+`settled`. If it does not, the obligation ends `cannot_verify` with the gap "failure claimed by one model" and gives a
+lead in the state `assessor_only`; `coverage.failures_claimed_by_one_model` counts them.
+`max_assessor_rounds` limits the worker's rounds in the direct flow;
 the last round of either role, and the last stage of the staged flow, accepts only verdicts.
 A `cannot_verify` answer of either role is not taken at once when it names a function, a file or the callers of
 the asked function, and that source is in the files the request may read but was not sent (`missing_source.py`). The
@@ -952,6 +973,9 @@ validation reason as a row gap rather than throwing away earlier batches in the 
   `cannot_verify_review_share` selects for review.
   The index makes the same lead from the saved obligations of an attempt that did not record the observation, so
   such an attempt needs a rerun from `job_review_data_indexing`, not a new assessment.
+- When only the assessor failed an obligation, and `failure_verifier_profile` is set but that model did not confirm it
+  either, the row stays `cannot_verify` and gives a lead in the state `assessor_only`, with `dispute.reason`
+  `assessor_only` and the assessor's citations. It is no verified control gap.
 - A failed row in the control-gap projection takes its spans from its failing obligations, the confirmed ones when
   there are any: contradicting citations first, then what else was cited for them. Code cited only for a satisfied
   obligation is left out. `mechanisms` holds the
@@ -975,9 +999,15 @@ validation reason as a row gap rather than throwing away earlier batches in the 
   (`earlier_failures.py`, for every control). It is looked up in the finished attempts of this job. If the function and the
   snapshot are the same and this attempt has no agreed answer, or didn't ask the question, the row gets a gap with the
   earlier attempt, the function and "failed, both models agreed". If both models now agree on another answer, a limitation says
-  so. If the question failed again, or its code changed, nothing is added. The answer of this attempt never changes and
-  no lead is made from the older one. `coverage.earlier_failures` lists both kinds: `without_agreed_answer_now` and
+  so. If the question failed again, or its code changed, nothing is added. No lead is made from the older one. `coverage.earlier_failures` lists both kinds: `without_agreed_answer_now` and
   `decided_otherwise`. A finished attempt that can't be read is a gap of the job.
+  With `failure_verifier_profile` set, such a question goes to the reviewer and to the second verifier even if the
+  assessor now passes it or leaves it open. Their request holds the earlier reason and the places that it cited as
+  `earlier_finding`, with the rule that it is no evidence and may be wrong, and the cited source is looked up for them.
+  The assessor's request never holds it, and if the assessor fails the question again, the others are asked without it.
+  The earlier failure is gone only if both decide against it with accepted citations and are models of different makers;
+  a limitation says so, and later attempts don't ask about it again. Otherwise the question ends `cannot_verify` with the
+  gap "failed earlier, not settled now" and all three answers. `earlier_failure` on the obligation records this.
 - Unsupported/`not_assessed`, failed work and `cannot_verify` are unresolved coverage, not control
   failures or clean results.
 - Even High/Critical or ship-blocking hypotheses remain provisional or awaiting independent
@@ -1086,6 +1116,9 @@ a lead with its own file, line, rationale, evidence, score and `untrusted_input`
   dispute makes it `dissent`, so it does not say whether the row holds a verified failure. `verified_gap` does.
 - A verified failure needs evidence that resolves. If the evidence of one does not, the gap list names it under
   `coverage_gaps` and keeps the other verified failures of the row. Citations of other answers have no say.
+- An entry of the gap list and each of its failures carry the `limitations` of the failing answer. The review club's short list
+  repeats those that weaken it, for example that no call to a cited place is known. A cited place without a known call is
+  named after the others.
 - The lead's identity comes from the snapshot, control, place, function and question. The place includes the columns
   of the site, or its text where it has no columns, so two calls on one line are two leads. The identity does not
   change with the attempt, batch, component or wording.

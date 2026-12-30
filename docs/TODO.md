@@ -199,7 +199,7 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 | T-177 | [Rebuild and register container images compile CodeQL packs and refresh Dagster pins](#t-177-rebuild-and-register-container-images-compile-codeql-packs-and-refresh-dagster-pins) | images | done (2026-11-17, docs/tasks/2026-11-17-t177-wsl-container-dagster-smoke-readiness.md) |
 | T-178 | [Publish the delay-load imports of built Windows programs](#t-178-publish-the-delay-load-imports-of-built-windows-programs) | binary | open |
 | T-179 | [Hide credentials that an excerpt shows only in part](#t-179-hide-credentials-that-an-excerpt-shows-only-in-part) | review | open |
-| T-180 | [Hide short and plain passwords in text of model requests](#t-180-hide-short-and-plain-passwords-in-text-of-model-requests) | review | open |
+| T-180 | [Hide credentials that model requests still show](#t-180-hide-credentials-that-model-requests-still-show) | review | open |
 | T-182 | [Read adopted settings in the remaining jobs and reports](#t-182-read-adopted-settings-in-the-remaining-jobs-and-reports) | pipeline | open |
 | T-5000 | [Hunt packages reference their unit's context once](#t-5000-hunt-packages-reference-their-units-context-once) | review | in-progress |
 | T-5001 | [Bound the run-wide pipeline log and stream its reporting consumers](#t-5001-bound-the-run-wide-pipeline-log-and-stream-its-reporting-consumers) | pipeline | open |
@@ -3180,14 +3180,14 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 - **Done when:** unit tests show the value hidden for an excerpt that starts after the name, for a value on the next line and for a string in several parts, with the number of lines unchanged and no change to text without credentials.
 - **Refs:** `src/appsec_review/review/secret_redaction.py`, `src/appsec_review/review/named_credentials.py`, `src/appsec_review/owasp_workbench/evidence.py` (`redact`), `tests/unit/job_owasp_control_assessment/test_shared_redaction.py`.
 
-### T-180 — Hide short and plain passwords in text of model requests
+### T-180 — Hide credentials that model requests still show
 
 - **State:** open
 - **Area:** review
-- **Why:** In narrative text that goes into a model request, a value after a credential name stays readable when it looks like a short word or a snake-case name (`password=x`, `password = super_secret_fixture_pw`). Text for people hides it since the two uses have separate entry points. The request side was left as it is, because a changed byte in a request means that its paid answer is asked again.
-- **Scope:** for the next run that starts fresh, give `redact_prose_for_request` and `redact_message_for_request` the rules of text for people. Not in a run that is to be resumed. `_control_assessment` in `indexing/products.py` and the club's `_looks_unsafe_text`, which rejects a text instead of changing it, use the request side too; check the second for texts that it would newly refuse.
-- **Done when:** `test_products_preserves_diagnostic_token_cap_codes_and_openvex_declares_consumes`, which fails for exactly this until then, passes, and both entry points give the same text for the cases in `tests/unit/review/test_prose_for_people.py`.
-- **Refs:** `src/appsec_review/review/secret_redaction.py` (`_REQUEST_RULES`, `_PEOPLE_RULES`), `src/appsec_review/indexing/products.py`, `src/appsec_review/retrieval/package_view.py`, T-179.
+- **Why:** In narrative text that goes into a model request, a value after a credential name stays readable when it looks like a short word or a snake-case name (`password=x`, `password = super_secret_fixture_pw`). Text for people hides it since the two uses have separate entry points. The request side was left as it is, because a changed byte in a request means that its paid answer is asked again. The same holds for source text. `read_excerpt` gives the lines of the file without any redaction, so a token in a comment, a macro, a string or a docstring and the lines of a private key reach the model. `read_source` hides them (`review/shown_lines.py`). The redaction itself misses a password without a known token form when it stands in JavaScript backticks after its name, and on the line after a macro name that ends with a backslash.
+- **Scope:** for the next run that starts fresh, let `_read_excerpt` in `review/cells.py` use `ShownLines`, teach `redact_code_secrets` the two missed forms, and give `redact_prose_for_request` and `redact_message_for_request` the rules of text for people. Not in a run that is to be resumed. `_control_assessment` in `indexing/products.py` and the club's `_looks_unsafe_text`, which rejects a text instead of changing it, use the request side too; check the second for texts that it would newly refuse.
+- **Done when:** `test_products_preserves_diagnostic_token_cap_codes_and_openvex_declares_consumes`, which fails for exactly this until then, passes, both entry points give the same text for the cases in `tests/unit/review/test_prose_for_people.py`, and the cases in `tests/unit/review/test_shown_lines.py` also hold for `read_excerpt` and for the two missed forms.
+- **Refs:** `src/appsec_review/review/cells.py` (`_read_excerpt`), `src/appsec_review/review/shown_lines.py`, `src/appsec_review/review/secret_redaction.py` (`_REQUEST_RULES`, `_PEOPLE_RULES`), `src/appsec_review/indexing/products.py`, `src/appsec_review/retrieval/package_view.py`, T-179.
 
 ### T-182 — Read adopted settings in the remaining jobs and reports
 

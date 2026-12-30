@@ -5,7 +5,7 @@ from functools import partial
 
 import pytest
 
-from appsec_review.owasp_workbench import batching, call_context, relied_on, side_context
+from appsec_review.owasp_workbench import assessment, batching, call_context, relied_on, side_context
 from appsec_review.owasp_workbench.assessment import accept_obligations
 from appsec_review.owasp_workbench.call_context import exact_link
 from appsec_review.reachability import Edge, Function, Root
@@ -234,6 +234,64 @@ def test_a_defect_that_also_cites_a_possible_caller_of_a_class_stands(world, sto
 def test_a_possible_caller_of_a_class_is_no_evidence_for_a_pass(world, stores, outcome):  # noqa: F811
     result = _answer(world, stores, "The own code decides it.", *WAY, outcome=outcome, cite="Server::forward")
     assert result["outcome"] == "cannot_verify" and result["gaps"]
+
+
+@pytest.mark.parametrize("outcome, taken", [("not_satisfied", "not_satisfied"), ("satisfied", "cannot_verify"),
+                                            ("not_applicable", "cannot_verify")])
+def test_a_citation_that_no_call_ties_to_the_asked_function_takes_no_defect_away(world, stores, outcome, taken):  # noqa: F811
+    result = _answer(world, stores, "The copy has no bound.", *WAY[:1], outcome=outcome, cite="Server::serve")
+    assert result["outcome"] == taken
+    said = [text for text in result["limitations"] if "no call between it and the asked function is known" in text]
+    assert len(said) == (outcome == taken) and bool(result["gaps"]) is not (outcome == taken)
+    assert all("src/serve.cpp lines 1-5" in text for text in said)
+    alone = _answer(world, stores, "The copy has no bound.", *WAY[:1], outcome=outcome, cite="Server::serve", own=False)
+    assert alone["outcome"] == "cannot_verify" and not alone["contradictory"]
+
+
+def test_a_defect_that_cites_code_with_a_call_of_that_name_needs_the_link(world, stores):  # noqa: F811
+    """The finding can rest on that caller, and nothing says that it calls the asked function and not another one."""
+    result = _answer(world, stores, "The copy has no bound.", *WAY[:1], outcome="not_satisfied", cite="Server::forward")
+    assert result["outcome"] == "cannot_verify" and "semantic prerequisite adapter" in " ".join(result["gaps"])
+
+
+@pytest.mark.parametrize("text, call", [
+    ("class Loader {\n  void parse(const char *text) const;\n};", False), ("  virtual bool parse(int a, int b) = 0;", False),
+    ("  void parse(int a);\n  void run() { parse(2); }", True), ("  return parse(text);", True), ("  loader.parse(text);", True),
+    ("  auto x = parse(text);", True), ("  else parse(text);", True), ("bool parse(const char *text) { return true; }", True),
+    ("  // parse(text)\n  int size;", False), ("  hook = &Loader::parse;", True), ("  parse<int>(text);", True),
+    ("  case parse(text): break;", True), ("  delete parse(text);", True), ("  CALL(parse, text);", True),
+    ("  void reparse(int a);\n  int parser;", False)])
+def test_a_declaration_of_the_asked_function_is_no_call_of_it(text, call):
+    assert assessment._may_call({"excerpt": text}, {"source_subject": {"name": "Loader::parse"}}) is call
+
+
+@pytest.mark.parametrize("asked, text, call", [
+    ("Loader::Loader", "  Loader one{text};", True), ("Loader::~Loader", "  std::unique_ptr<Loader> one;", True),
+    ("Box<int>::Box", "  Box one{text};", True), ("Loader::Loader", "  Saver one{text};", False), ("Loader::operator()", "  (*this)(text);", True),
+    ("Loader::operator bool", "  if (one) run();", True), ("Loader::operators", "  if (one) run();", False)])
+def test_functions_that_are_called_without_their_name(asked, text, call):
+    assert assessment._may_call({"excerpt": text}, {"source_subject": {"name": asked}}) is call
+
+
+@pytest.mark.parametrize("asked, cited, call", [
+    ("void Loader::run() { return check(1); }", "Saver::check", True), ("void Loader::run() { other(1); }", "Saver::check", False),
+    ("Loader::Loader(int a) : Saver(a) {}", "Saver::Saver", True), ("void check::run() { other(1); }", "Saver::check", False)])
+def test_what_the_asked_function_may_run_counts_too(asked, cited, call):
+    assert assessment._may_call(
+        {"excerpt": "void f() {}", "source_subject": {"name": cited, "kind": "function"}},
+        {"excerpt": asked, "source_subject": {"name": "Loader::run", "kind": "function"}}) is call
+
+
+def test_a_defect_that_cites_a_namesake_of_a_called_function_needs_the_link(world, stores):  # noqa: F811
+    """The asked function calls the check of its own class, and the finding can rest on that of another one."""
+    body = "check(const char *text) {\n  if (!text) { log_error(text); return false; }\n  return true;\n}\n"
+    sources = {**SOURCES, "src/loader.cpp": ASKED.replace("return true", "return check(text)"),
+               "src/check.cpp": f"bool Loader::{body}bool Saver::{body}"}
+    functions = (*FUNCTIONS, Function("lcheck", "Loader::check(const char *)", "src/check.cpp", 1, 4),
+                 Function("scheck", "Saver::check(const char *)", "src/check.cpp", 5, 8))
+    result = _answer(world, stores, "The failed check is not logged.", Edge("parse", "lcheck", "direct_call", "src/loader.cpp", 6),
+                     outcome="not_satisfied", cite="Saver::check", sources=sources, functions=functions, control="V16.5.3")
+    assert result["outcome"] == "cannot_verify" and "semantic prerequisite adapter" in " ".join(result["gaps"])
 
 
 def test_a_defect_needs_a_citation_of_the_asked_function_itself(world, stores):  # noqa: F811

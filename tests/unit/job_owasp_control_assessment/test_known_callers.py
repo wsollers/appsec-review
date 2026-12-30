@@ -62,6 +62,18 @@ def test_callers_that_can_be_missing_carry_no_pass(world, lacking, gap, said):  
     assert bool(said) == any(str(said) in text for text in result["gaps"])
 
 
+@pytest.mark.parametrize("broken", [False, True], ids=["no-store", "store-that-can't-be-read"])
+def test_a_build_without_a_usable_store_can_have_more_callers(world, stores, tmp_path, broken):  # noqa: F811
+    (bad := tmp_path / "bad").write_text("no store")
+    good = stores(*DIRECT)._paths
+    found = ProgramCallers([*good, bad]) if broken else ProgramCallers(good, ["reachability: no program store for the C++ database 1"])
+    package, _ = world(SOURCES).package("V16.5.1", stores=found)
+    question = next(value for name, value in _questions(package).items() if name.endswith("parse"))
+    asked = package[KNOWN_CALLERS][question["evidence_ids"][0]][0]
+    assert not asked["complete"]
+    assert asked["because"] == ["the program store bad can't be used (StoreError)" if broken else "no program store for the C++ database 1"]
+
+
 @pytest.mark.parametrize("text, stands", [(b"int reparse;", True), (b"#define ALL(x) x->parse()", False)])
 def test_a_file_that_was_not_read_fully_blocks_a_pass_only_if_it_can_name_the_function(world, lacking, text, stands):  # noqa: F811
     result = _answer(world, lacking(LOST, text=text), NAMED, *DIRECT)
@@ -98,6 +110,27 @@ def test_a_cited_caller_counts_as_named_when_the_rationale_speaks_of_callers():
     assert "rests on 1 of 2" in _gap("The exact callers (E6) check it.", known, cited=first)[0]
     assert _gap("The exact callers (E6 and E7) check it.", known, cited=both) == []
     assert _gap("It checks its own buffer.", known, cited=first) == []
+
+
+@pytest.mark.parametrize("rationale, rests", [
+    ("The caller's authorization check covers this path.", True), ("Length is caller-validated before the copy.", True),
+    ("The length check is left to the callers, which reject longer text.", True), ("The size is passed to callers that limit it.", True),
+    ("Every call passes a constant size.", True), ("All entry points validate it.", True),
+    ("It checks the size and returns an error to its caller.", False), ("The caller's buffer is checked against 8 bytes.", False),
+    ("All calls to memcpy in it are bounded.", False), ("The text is validated before this function is called.", True),
+    ("It is safe thanks to the caller's sanitization.", True), ("It is safe thanks to the callers.", True),
+    ("It checks the size and hands the result to the caller.", False),
+    ("The checked text goes to the caller's buffer.", False),
+    ("The caller's limit parameter is compared in line 4.", False),
+    ("The callers' limit check comes first.", True)])
+def test_words_for_what_callers_get_hide_no_check_that_they_do(rationale, rests):
+    known = _known(("Server::forward", 10), ("Tool::check", 20))
+    assert bool(_gap(rationale, known)) is rests
+
+
+def test_with_a_cited_caller_no_word_about_callers_is_passed_over():
+    known = _known(("Server::forward", 10), ("Tool::check", 20))
+    assert "rests on 1 of 2" in _gap("The bound is that of the caller's buffer.", known, cited=[("src/serve.cpp", [10, 15])])[0]
 
 
 @pytest.mark.parametrize("said, all_named", [("Tool::check", True), ("`check`", True), ("check()", True), ("it does check", False)])
